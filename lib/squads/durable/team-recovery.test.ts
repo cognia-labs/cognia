@@ -6,6 +6,7 @@ import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execut
 import {
   ALL_RECOVERY_CHOICES,
   LEGACY_RECOVERY_CHOICES,
+  RECOVERY_REASONS,
   SSH_WORKSPACE_RECOVERY_CHOICES,
   applyTeamRecoveryDecision,
   applyTeamRecoveryFromControl,
@@ -188,6 +189,20 @@ describe("team recovery", () => {
           uncertainChildIds: ["c1", "c2"],
         })
         expect(SSH_WORKSPACE_RECOVERY_CHOICES).not.toContain("retry_host")
+      }
+    )
+
+    it.each(["integration_awaiting_approval", "integration_blocked"])(
+      "offers a run whose changes are not integrated (%s) another try here",
+      async (reason) => {
+        await seedParkedRun(reason)
+        const h = harness()
+        await ensureTeamRecoveryInterrupt(RUN, h.deps)
+        expect(h.armed[0]?.subject).toMatchObject({
+          reason,
+          choices: ["retry_same_host", "restart_run", "terminate"],
+        })
+        expect(RECOVERY_REASONS.has(reason)).toBe(true)
       }
     )
 

@@ -42,6 +42,7 @@ jest.mock("@/lib/ai/agent/execution/local-tauri-environment", () => ({
 
 jest.mock("@/lib/db/agent-team-runtime", () => ({
   getAgentTeamRun: async () => ({ id: "run-durable", status: persistedRunStatus, updatedAt: 1 }),
+  aggregateAgentTeamRunUsage: async () => undefined,
   settleAgentTeamRunIfCurrent: (...args: Parameters<typeof settleAgentTeamRunIfCurrent>) =>
     settleAgentTeamRunIfCurrent(...args),
 }))
@@ -79,7 +80,14 @@ jest.mock("./team-completion-linkage", () => ({
   dispatchTeamCompletedTriggers: (...args: unknown[]) => dispatchTeamCompletedTriggers(...args),
 }))
 
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { runTeamLifecycle } from "./agent-team-runtime"
+
+// The run looks up its workflow row in the database before it starts.
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+beforeEach(dbFixture.restore)
+afterAll(dbFixture.dispose)
 
 const durableTeam = {
   id: "team-1",

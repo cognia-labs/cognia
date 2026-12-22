@@ -158,6 +158,13 @@ export interface StartSquadRunInput {
    * `executionConstraints`, which are already frozen.
    */
   delivery?: SquadDelivery
+  /**
+   * The Squad tasks this run is for, frozen with its authority. The run then
+   * takes the task graph even when the Squad prefers ultracode: an ultracode
+   * plan is drawn from the objective alone, so it would neither read these
+   * tasks nor settle them. Ignored beside `executionConstraints`.
+   */
+  taskScope?: readonly string[]
 }
 
 export type StartSquadRunRefusal =
@@ -276,6 +283,7 @@ export interface StartSquadRunDeps {
     knowledgeAccess?: KnowledgeReadingAccess
     triggerChainDepth?: number
     colocateTeammates?: true
+    taskScope?: readonly string[]
     remoteWorkspace?: SessionSshWorkspaceBinding
     executionOrigin?: ExecutionOrigin
     grantInstructions?: readonly string[]
@@ -369,6 +377,7 @@ async function defaultRunLifecycle(
     ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
     ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
     ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
+    ...(input.taskScope ? { taskScope: input.taskScope } : {}),
     ...(input.remoteWorkspace ? { remoteWorkspace: input.remoteWorkspace } : {}),
     ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
     ...(input.grantInstructions?.length ? { grantInstructions: [...input.grantInstructions] } : {}),
@@ -655,11 +664,13 @@ export async function startSquadRun(
         // The app-side `SshSquadFrozenConstraints` field (validated on read).
         ...(remoteWorkspace ? { remoteWorkspace } : {}),
         ...(entryPersona ? { entryPersona } : {}),
-        ...(delivery
-          ? { ultracode: false, colocateTeammates: true }
+        ...(delivery || input.taskScope
+          ? { ultracode: false }
           : input.ultracode !== undefined
             ? { ultracode: input.ultracode }
             : {}),
+        ...(delivery ? { colocateTeammates: true } : {}),
+        ...(input.taskScope ? { taskScope: [...input.taskScope] } : {}),
         ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
         ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
         ...(input.grantInstructions?.length

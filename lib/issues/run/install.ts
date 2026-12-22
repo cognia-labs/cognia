@@ -134,8 +134,16 @@ export function installIssueRunBridge(options: InstallIssueRunBridgeOptions = {}
     // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build makes
     // `liveQuery` non-enumerable, so SWC's wildcard interop drops it the moment a
     // module also imports the `Dexie` default. See `lib/db/outbound-jobs.ts`.
+    let lastSignature: string | undefined
     const subscription = Dexie.liveQuery(engineChangeSignature).subscribe({
-      next: () => scheduleReconcile(),
+      // Every write in range re-emits, reconcile's own included: retrying an
+      // unconfirmed stop writes the rows it reads, so an unchanged signature
+      // must not start another pass. Those retries wait for the interval.
+      next: (signature) => {
+        if (signature === lastSignature) return
+        lastSignature = signature
+        scheduleReconcile()
+      },
       error: onError,
     })
     unsubscribeLive = () => subscription.unsubscribe()

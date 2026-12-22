@@ -7,7 +7,12 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 const abortTeam = jest.fn((_teamId: string, _reason?: unknown, _runId?: string) => true)
+const runTeamLifecycle = jest.fn(async (_teamId: string, deps: { runId?: string }) => ({
+  runId: deps.runId!,
+  status: "completed" as const,
+}))
 jest.mock("../agent-team-runtime", () => ({
+  runTeamLifecycle: (teamId: string, deps: { runId?: string }) => runTeamLifecycle(teamId, deps),
   abortTeam: (teamId: string, reason?: unknown, runId?: string) => abortTeam(teamId, reason, runId),
 }))
 const setTeamStatus = jest.fn()
@@ -388,7 +393,7 @@ describe("controlSquadRun", () => {
     })
   })
 
-  it("notifies onSquadRunEnded when defaultReenter settles a zero-remaining resumed run (F05)", async () => {
+  it("re-enters the lifecycle even when no task is left, and announces its end (F05, D08)", async () => {
     const { onSquadRunEnded } = await import("../squad/squad-lifecycle-runner")
     await seedRun("paused")
     await getDb().agentTeamRuns.update(RUN, {
@@ -417,6 +422,11 @@ describe("controlSquadRun", () => {
         await new Promise((r) => setTimeout(r, 10))
       }
       expect(ended).toContain(RUN)
+      // Integration, delivery and completion are the lifecycle's to do.
+      expect(runTeamLifecycle).toHaveBeenCalledWith(
+        "team-1",
+        expect.objectContaining({ runId: RUN, resume: true })
+      )
     } finally {
       unsub()
     }

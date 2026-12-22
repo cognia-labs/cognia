@@ -179,8 +179,12 @@ type FakeControllerSurface = Pick<
   | "recordChildResult"
   | "getDispatchSourceRoot"
   | "getDispatchExecutionRoot"
+  | "recover"
   | "reconcile"
 >
+
+const reconcileMock = jest.fn<Partial<AgentTeamWorkspaceReconcileResult>, []>(() => ({}))
+const recoverWorkspacesMock = jest.fn()
 
 const openWorkspaceDispatchMock = jest.fn()
 
@@ -200,6 +204,9 @@ jest.mock("./workspace/registry-controller", () => ({
     getDispatchExecutionRoot(): string | undefined {
       return undefined
     }
+    async recover(children: Parameters<FakeControllerSurface["recover"]>[0]): Promise<void> {
+      recoverWorkspacesMock(children)
+    }
     async reconcile(options: {
       mode: AgentTeamWorkspaceReconcileResult["mode"]
     }): Promise<AgentTeamWorkspaceReconcileResult> {
@@ -208,6 +215,7 @@ jest.mock("./workspace/registry-controller", () => ({
         branches: [],
         handles: [],
         summary: "reconciled",
+        ...reconcileMock(),
       }
     }
   },
@@ -480,6 +488,8 @@ beforeEach(async () => {
     )
   abortWorkspaceMock.mockReset().mockResolvedValue(undefined)
   openWorkspaceDispatchMock.mockReset()
+  reconcileMock.mockReset().mockReturnValue({})
+  recoverWorkspacesMock.mockReset()
   executeEnvironmentMock.mockReset().mockResolvedValue({ success: true })
   await dbFixture.restore()
   await getDb().workflowRuns.clear()
@@ -1369,6 +1379,124 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
     expect(deps._taskStatuses).toMatchObject({ t1: "completed", t2: "completed" })
   })
 
+  describe("merge-all integration", () => {
+    const mergeAll = (config: Partial<AgentTeam["config"]> = {}): AgentTeam => ({
+      ...baseTeam,
+      config: {
+        ...baseTeam.config,
+        workspaceIsolation: { enabled: true, reconcile: "merge-all" },
+        ...config,
+      },
+    })
+    const awaitingApproval = {
+      integration: {
+        changesets: {},
+        roots: [
+          {
+            logicalRootId: "primary",
+            targetRef: "refs/heads/agent/run/integrated",
+            createdBranch: null,
+            outcome: "nothingToIntegrate" as const,
+            integrationId: null,
+            resultSha: null,
+            merged: [],
+            conflicted: [],
+            dropped: [],
+            awaitingApproval: ["cs-1"],
+            changesRequested: [],
+            unchanged: [],
+            abandoned: [],
+            failed: [],
+            holds: [],
+          },
+        ],
+      },
+    }
+    const records = (runId: string) =>
+      createSquadRunRecords({
+        runId,
+        teamId: baseTeam.id,
+        objective: baseTeam.task,
+        origin: "chat",
+        startedAt: Date.now(),
+      })
+
+    it("integrates every wave of an adaptive run, not the first one's again (D07)", async () => {
+      ;(executeAgent as jest.Mock).mockResolvedValue({
+        channel: "text",
+        text: '```json\n{"action":"continue","reasoning":"steady"}\n```',
+      })
+      const team = mergeAll({ adaptiveReplan: { enabled: true } })
+      const deps = buildDeps(team, [task("t1"), task("t2", ["t1"])], [lead, worker("w1")])
+      const result = await runTeamLifecycle(team.id, deps)
+      expect(result.status).toBe("completed")
+      expect(reconcileMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("waits for a person instead of completing or starting the next wave (D08)", async () => {
+      ;(executeAgent as jest.Mock).mockResolvedValue({ channel: "text", text: "done" })
+      reconcileMock.mockReturnValue(awaitingApproval)
+      const team = mergeAll({ adaptiveReplan: { enabled: true } })
+      const deps = buildDeps(team, [task("t1"), task("t2", ["t1"])], [lead, worker("w1")])
+      const beforeCompletion = jest.fn()
+      await records("run-gap")
+      const result = await runTeamLifecycle(team.id, {
+        ...deps,
+        runId: "run-gap",
+        beforeCompletion,
+      })
+      expect(result.status).toBe("failed")
+      expect(result.reason).toContain("1 awaiting approval")
+      expect(await getDb().agentTeamRuns.get("run-gap")).toMatchObject({
+        status: "needs_input",
+        recoveryReason: "integration_awaiting_approval",
+      })
+      expect(deps._taskStatuses.t2).toBeUndefined()
+      expect(beforeCompletion).not.toHaveBeenCalled()
+    })
+
+    it("resumes at the integration when every task is done, and then completes (D08)", async () => {
+      const team = mergeAll()
+      const done = { ...task("t1"), status: "completed" as const }
+      const deps = buildDeps(team, [done], [lead, worker("w1")])
+      const beforeCompletion = jest.fn()
+      await records("run-resume")
+      const lifecycle = {
+        ...deps,
+        runId: "run-resume",
+        resume: true,
+        beforeCompletion,
+        origin: "scheduler" as const,
+        requirePlanApprovalFloor: true,
+      }
+      reconcileMock.mockReturnValueOnce(awaitingApproval)
+      await runTeamLifecycle(team.id, lifecycle)
+      expect((await getDb().agentTeamRuns.get("run-resume"))?.status).toBe("needs_input")
+
+      await getDb().agentTeamRuns.update("run-resume", { status: "running" })
+      const result = await runTeamLifecycle(team.id, lifecycle)
+      expect(result.status).toBe("completed")
+      expect(recoverWorkspacesMock).toHaveBeenCalledTimes(2)
+      expect(reconcileMock).toHaveBeenCalledTimes(2)
+      expect(executeAgent).not.toHaveBeenCalled()
+      expect(beforeCompletion).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it("delivers and completes a resumed run with no task and nothing to integrate left", async () => {
+    const done = { ...task("t1"), status: "completed" as const }
+    const beforeCompletion = jest.fn()
+    const deps = buildDeps(baseTeam, [done], [lead, worker("w1")])
+    const result = await runTeamLifecycle(baseTeam.id, { ...deps, resume: true, beforeCompletion })
+    expect(result.status).toBe("completed")
+    expect(beforeCompletion).toHaveBeenCalledTimes(1)
+    // A first launch with nothing to do is still refused.
+    expect(await runTeamLifecycle(baseTeam.id, deps)).toMatchObject({
+      status: "failed",
+      reason: "No tasks to dispatch",
+    })
+  })
+
   it("does not reopen an operator-cancelled run when the aborted retry gate resumes", async () => {
     const { getDurableTeamCoordinator } = await import("./durable/durable-runtime")
     const { controlSquadRun } = await import("./durable/durable-control")
@@ -1614,6 +1742,130 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
     expect(deps._taskStatuses).toMatchObject({ t1: "completed", t2: "completed" })
   })
 
+  it("works only the tasks it was launched for, never one another run left failed (D02)", async () => {
+    const w1 = worker("w1")
+    const stale: AgentTeamTask = { ...task("stale"), status: "failed" }
+    ;(executeAgent as jest.Mock).mockResolvedValue({
+      channel: "text",
+      text: "ok",
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+    })
+    const deps = {
+      ...buildDeps(baseTeam, [stale, task("mine")], [lead, w1]),
+      taskScope: ["mine"],
+    }
+    const result = await runTeamLifecycle("team-1", deps)
+    expect(result.status).toBe("completed")
+    expect(executeAgent).toHaveBeenCalledTimes(1)
+    expect(deps._taskStatuses).toMatchObject({ mine: "completed" })
+    expect(deps._taskStatuses.stale).toBeUndefined()
+  })
+
+  it.each([undefined, false])(
+    "reviews parallel isolated writers even when task review is %s (D06)",
+    async (enabled) => {
+      ;(executeAgent as jest.Mock).mockResolvedValue({ channel: "text", text: "result" })
+      const team = {
+        ...baseTeam,
+        config: {
+          ...baseTeam.config,
+          writeMode: "isolated-parallel",
+          ...(enabled === undefined ? {} : { taskReview: { enabled } }),
+        },
+      } as AgentTeam
+      const tasks = [task("a"), task("b", ["a"])].map((t) => ({
+        ...t,
+        metadata: { repositoryId: "primary", fileOwnership: [`${t.id}.ts`] },
+      }))
+      const review = jest.fn(async () => ({ verdict: "approved" as const, feedback: "ok" }))
+      const deps = buildDeps(team, tasks, [lead, worker("w1")])
+      const result = await runTeamLifecycle(team.id, { ...deps, runLeadReview: review })
+      expect(result.status).toBe("completed")
+      expect(review).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it("refuses a run that needs a reviewer and has none before anything is written (D06)", async () => {
+    const team = {
+      ...baseTeam,
+      config: { ...baseTeam.config, writeMode: "isolated-parallel" },
+    } as AgentTeam
+    const deps = buildDeps(team, [task("a")], [lead, worker("w1")])
+    const result = await runTeamLifecycle(team.id, { ...deps, runLeadReview: undefined })
+    expect(result).toMatchObject({
+      status: "failed",
+      reason: expect.stringContaining("no lead to review"),
+    })
+    expect(executeAgent).not.toHaveBeenCalled()
+  })
+
+  it("hands downstream the approved revision, never the rejected draft (D03)", async () => {
+    const team: AgentTeam = {
+      ...baseTeam,
+      config: { ...baseTeam.config, taskReview: { enabled: true } },
+    }
+    const replies = ["DRAFT-CEDAR", "APPROVED-MAPLE", "DOWNSTREAM-OAK"]
+    const prompts: string[] = []
+    ;(executeAgent as jest.Mock).mockImplementation(async (prompt: string) => {
+      prompts.push(prompt)
+      return { channel: "text", text: replies.shift() }
+    })
+    const deps = buildDeps(
+      team,
+      [task("source"), task("consumer", ["source"])],
+      [lead, worker("w1")]
+    )
+    const result = await runTeamLifecycle(team.id, {
+      ...deps,
+      runLeadReview: async ({ workerOutput }) =>
+        workerOutput === "DRAFT-CEDAR"
+          ? { verdict: "changes_requested", feedback: "fix it" }
+          : { verdict: "approved", feedback: "ok" },
+    })
+    expect(result.status).toBe("completed")
+    expect(prompts[2]).toContain("APPROVED-MAPLE")
+    expect(prompts[2]).not.toContain("DRAFT-CEDAR")
+  })
+
+  it.each(["isolated-parallel", "single-writer"])(
+    "revises %s work in the repository it was first written in (D04, D05)",
+    async (writeMode) => {
+      const team = {
+        ...baseTeam,
+        config: {
+          ...baseTeam.config,
+          taskReview: { enabled: true },
+          writeMode,
+          repositories: [
+            ...baseTeam.config.repositories!,
+            { id: "other", role: "dependency", path: "/other", writable: true },
+          ],
+        },
+      } as AgentTeam
+      const owned = {
+        ...task("own"),
+        metadata: { repositoryId: "other", fileOwnership: ["src/z.ts"] },
+      }
+      const deps = buildDeps(team, [owned], [lead, worker("w1")])
+      openWorkspaceDispatchMock.mockClear()
+      ;(executeAgent as jest.Mock)
+        .mockResolvedValueOnce({ channel: "text", text: "draft" })
+        .mockResolvedValueOnce({ channel: "text", text: "revised" })
+      const result = await runTeamLifecycle(team.id, {
+        ...deps,
+        runLeadReview: async ({ workerOutput }) =>
+          workerOutput === "draft"
+            ? { verdict: "changes_requested", feedback: "correct" }
+            : { verdict: "approved", feedback: "ok" },
+      })
+      expect(result.status).toBe("completed")
+      expect(openWorkspaceDispatchMock.mock.calls.map(([input]) => input.repositoryId)).toEqual([
+        "other",
+        "other",
+      ])
+    }
+  )
+
   it("taskFilter skips done tasks and treats them as satisfied dependencies", async () => {
     ;(executeAgent as jest.Mock).mockResolvedValue({
       channel: "text",
@@ -1625,6 +1877,7 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
     // externally satisfied instead of throwing invalid_dep, and t1 must not
     // be re-dispatched.
     const done = { ...task("t1"), status: "completed" as const, result: "prior result" }
+    useAgentTeamStore.setState({ sharedMemory: {} })
     const deps = buildDeps(baseTeam, [done, task("t2", ["t1"])], [lead, worker("w1")])
     const result = await runTeamLifecycle("team-1", {
       ...deps,
@@ -2684,7 +2937,7 @@ describe("runTeamLifecycle — budget governance, extension & restart preservati
     const { getDurableTeamCoordinator } = await import("./durable/durable-runtime")
     getDurableTeamCoordinator().setRunPaused(runId, false)
     const { prepareSquadResume, resumeTaskFilter } = await import("./squad/squad-lifecycle-runner")
-    await prepareSquadResume(governedTeam.id)
+    await prepareSquadResume(governedTeam.id, { runId })
     const secondLeg = runTeamLifecycle(governedTeam.id, makeLiveDeps(resumeTaskFilter))
 
     // b3 spends 70 -> 150 + 70 = 220 / 250 (0.88 >= 0.85) -> opens crossing-2!

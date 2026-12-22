@@ -3428,6 +3428,8 @@
         "reasons": {
           "dispatch_initialization_failed": "小队未能准备任务调度",
           "evidence_incomplete": "缺少必需的完成证据",
+          "integration_awaiting_approval": "团队的改动正在“源代码管理”中等你批准；批准或放弃后，重试即可集成",
+          "integration_blocked": "团队的部分改动没有集成（有冲突、检查未通过或被要求修改）；请先在“源代码管理”中处理或放弃，再重试集成",
           "launch_failed": "小队未能启动此运行",
           "missing_checkpoint": "没有写入检查点",
           "missing_execution_constraints": "缺少启动时保存的权限约束，无法安全恢复此运行",
@@ -4487,7 +4489,8 @@
           "requireResultReviewHint": "自动运行成功的任务将进入「评审」列等待人工验收；运行本身不受阻塞。",
           "taskReview": "由 Lead 评审每个任务",
           "taskReviewHint": "在依赖任务开始之前，Lead 会评审每个任务的产出及其实际改动的 diff。被驳回的工作会退回给同一位成员修订。无法通过评审的任务会让整个运行失败。",
-          "taskReviewMaxRevisions": "修订次数"
+          "taskReviewMaxRevisions": "修订次数",
+          "taskReviewRequiredHint": "成员在各自的工作树中并行写入，因此始终启用此评审。"
         },
         "budget": {
           "criticalThreshold": "严重阈值（0–1）",

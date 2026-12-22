@@ -4,9 +4,9 @@
  * `team.config.progressLedger.enabled`. It wraps the lead re-plan with a
  * Magentic-One-style progress ledger:
  *
- *  1. Deterministic (every wave, no LLM): snapshot completed-task count + total
- *     result chars, compare to the prior wave, accumulate a stall counter, and
- *     emit a `progress_update` event for the activity panel.
+ *  1. Deterministic (every wave, no LLM): collect the distinct results and
+ *     workspace changes produced so far, compare to the prior wave, accumulate
+ *     a stall counter, and emit a `progress_update` event for the activity panel.
  *  2. While progressing — or stalled but under the threshold — defer to the
  *     normal lead `runReplanCheckpoint` (behavior unchanged).
  *  3. Once stalled past `stallThreshold`, an LLM judge diagnoses the run and may
@@ -19,13 +19,20 @@
  * escalation simply falls through to the lead re-plan.
  */
 import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamEvidence } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import type { TeamRunContext } from "../team-run-context"
 import { runReplanCheckpoint, type ReplanCheckpointOutcome } from "../durable/replan-checkpoint"
 import { continueDecision } from "../gates/replan-schema"
 import { readDependencyResults } from "../memory/shared-memory-orchestrator"
 import { createConsensus } from "../consensus-orchestrator"
 import { delegateToBackground } from "../delegation-orchestrator"
-import { assessProgressDeterministic, judgeProgress, type LedgerSnapshot } from "./progress-ledger"
+import {
+  assessProgressDeterministic,
+  evidenceLandmark,
+  judgeProgress,
+  resultLandmark,
+  type LedgerSnapshot,
+} from "./progress-ledger"
 
 export interface LedgerCheckpointInput {
   justRanTaskIds: string[]
@@ -44,6 +51,13 @@ export interface CreateLedgerCheckpointDeps {
   consensus?: typeof createConsensus
   /** Injectable delegation (defaults to `delegateToBackground`). */
   delegate?: typeof delegateToBackground
+  /** Injectable evidence reader (defaults to the run's durable evidence). */
+  listEvidence?: (runId: string) => Promise<readonly AgentTeamEvidence[]>
+}
+
+async function defaultListEvidence(runId: string): Promise<readonly AgentTeamEvidence[]> {
+  const { listAgentTeamEvidence } = await import("@/lib/db/agent-team-runtime")
+  return listAgentTeamEvidence(runId)
 }
 
 export function createLedgerCheckpoint(
@@ -67,7 +81,10 @@ export function createLedgerCheckpoint(
   const openConsensus = deps.consensus ?? createConsensus
   const delegate = deps.delegate ?? delegateToBackground
 
+  const listEvidence = deps.listEvidence ?? defaultListEvidence
+
   const doneIds = new Set<string>()
+  const landmarks = new Set<string>()
   let prevSnapshot: LedgerSnapshot | undefined
   let stallCount = 0
 
@@ -78,8 +95,19 @@ export function createLedgerCheckpoint(
 
     // ── 1. Deterministic snapshot + stall assessment ──
     const results = readDependencyResults(ctx.teamId, [...doneIds])
-    const outputChars = results.reduce((sum, r) => sum + r.value.length, 0)
-    const snapshot: LedgerSnapshot = { completedCount: doneIds.size, outputChars }
+    for (const result of results) {
+      const landmark = resultLandmark(result.value)
+      if (landmark) landmarks.add(landmark)
+    }
+    // Unreadable evidence is no evidence: a stall only ever asks the judge.
+    for (const evidence of await listEvidence(ctx.runId).catch(() => [])) {
+      const landmark = evidenceLandmark(evidence)
+      if (landmark) landmarks.add(landmark)
+    }
+    const snapshot: LedgerSnapshot = {
+      completedCount: doneIds.size,
+      landmarks: new Set(landmarks),
+    }
     const assessment = assessProgressDeterministic(prevSnapshot, snapshot, stallCount)
     prevSnapshot = snapshot
     stallCount = assessment.stallCount

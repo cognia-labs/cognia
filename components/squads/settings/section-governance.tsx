@@ -38,6 +38,7 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import {
   clampMaxRevisions,
   DEFAULT_TASK_REVIEW_MAX_REVISIONS,
+  isTaskReviewEnabled,
   MAX_TASK_REVIEW_REVISIONS,
 } from "@/lib/squads/gates/task-review-policy"
 import { resolveEffectiveSquadBudget } from "@/lib/squads/gates/budget-guard"
@@ -79,6 +80,10 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
   const tConfirm = useTranslations("agentTeamsWorkspace.settings.confirm")
   const updateTeamConfig = useAgentTeamStore((s) => s.updateTeamConfig)
   const [pendingCritical, setPendingCritical] = useState<TeamBudgetEscalationAction | null>(null)
+
+  // On whatever the switch says: the policy requires it for parallel writers.
+  const taskReviewRequired =
+    isTaskReviewEnabled(team.config) && team.config.taskReview?.enabled !== true
 
   const effectiveBudget = useMemo(() => resolveEffectiveSquadBudget(team.config), [team.config])
   const policy: TeamGovernancePolicy = useMemo(() => {
@@ -203,14 +208,20 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
           <Label className="text-xs">{t("approval.taskReview")}</Label>
           <Switch
             data-testid="task-review-toggle"
-            checked={team.config.taskReview?.enabled === true}
+            checked={isTaskReviewEnabled(team.config)}
+            disabled={taskReviewRequired}
             onCheckedChange={(v) =>
               patchConfig({ taskReview: { ...team.config.taskReview, enabled: v } })
             }
           />
         </div>
         <p className="text-[11px] text-muted-foreground">{t("approval.taskReviewHint")}</p>
-        {team.config.taskReview?.enabled === true && (
+        {taskReviewRequired && (
+          <p className="text-[11px] text-muted-foreground" data-testid="task-review-required">
+            {t("approval.taskReviewRequiredHint")}
+          </p>
+        )}
+        {isTaskReviewEnabled(team.config) && (
           <div className="flex items-center justify-between gap-2">
             <Label className="text-xs">{t("approval.taskReviewMaxRevisions")}</Label>
             <Input

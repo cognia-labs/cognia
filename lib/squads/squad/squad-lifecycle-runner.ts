@@ -16,6 +16,7 @@
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { stackedDeliveryOn } from "@/lib/stack/team-policy"
 import { parkActiveSquadRun } from "./squad-run-records"
+import { isTaskInRunScope } from "./task-scope"
 import type {
   AgentTeam,
   AgentTeammate,
@@ -163,18 +164,6 @@ const RESUME_SKIP_STATUSES: ReadonlySet<TeamTaskStatus> = new Set([
 export const resumeTaskFilter: NonNullable<RunTeamLifecycleDeps["taskFilter"]> = (task) =>
   !RESUME_SKIP_STATUSES.has(task.status)
 
-/**
- * Put a team's board back into a resumable shape after its lifecycle exited.
- *
- * Tasks the exited run left mid-flight belong to no live run any more, so they
- * go back to `pending` with their run-owned fields cleared. Teammates stuck in
- * run-owned statuses are reset. The blackboard is re-seeded from persisted
- * results (shared memory is in-memory only, so a restart empties it, and the
- * surviving tasks would otherwise read empty upstream results).
- *
- * Returns how many tasks are still runnable, so the caller can settle a team
- * with nothing left instead of entering a lifecycle that fails on it.
- */
 const SQUAD_NOT_READY_REASON = "squad_not_ready"
 
 export interface GuardSquadResumeDeps {
@@ -282,10 +271,23 @@ export async function parkSquadRecovery(
   await ensureTeamRecoveryInterrupt(runId).catch(() => undefined)
 }
 
-export async function prepareSquadResume(teamId: string): Promise<{ remaining: number }> {
+/**
+ * Put a team's board back into a resumable shape after its lifecycle exited.
+ *
+ * Tasks the exited run left mid-flight belong to no live run any more, so they
+ * go back to `pending` with their run-owned fields cleared. Teammates stuck in
+ * run-owned statuses are reset. The blackboard is re-seeded from persisted
+ * results (shared memory is in-memory only, so a restart empties it, and the
+ * surviving tasks would otherwise read empty upstream results).
+ */
+export async function prepareSquadResume(
+  teamId: string,
+  run: { runId: string; taskScope?: readonly string[] }
+): Promise<void> {
   const store = useAgentTeamStore.getState()
   const teamTasks = Object.values(store.tasks).filter((t) => t.teamId === teamId)
   for (const t of teamTasks) {
+    if (!isTaskInRunScope(t, run)) continue
     if (t.status === "claimed" || t.status === "in_progress") {
       store.updateTask(t.id, {
         status: "pending",
@@ -306,17 +308,11 @@ export async function prepareSquadResume(teamId: string): Promise<{ remaining: n
       store.updateTeammate(m.id, { status: "idle", currentTaskId: undefined })
     }
   }
-  const { autoPublishTaskResult } = await import("../memory/shared-memory-orchestrator")
-  for (const t of teamTasks) {
-    if (t.status === "completed" && typeof t.result === "string" && t.result.length > 0) {
-      const writer = t.claimedBy ? useAgentTeamStore.getState().teammates[t.claimedBy] : undefined
-      autoPublishTaskResult({ id: teamId }, t, t.result, writer ?? { id: "system", name: "System" })
-    }
-  }
-  const remaining = Object.values(useAgentTeamStore.getState().tasks).filter(
-    (t) => t.teamId === teamId && !RESUME_SKIP_STATUSES.has(t.status)
-  ).length
-  return { remaining }
+  const { restoreTaskResults } = await import("../memory/shared-memory-orchestrator")
+  await restoreTaskResults(
+    teamId,
+    teamTasks.map((t) => t.id)
+  )
 }
 
 export interface RunSquadLifecycleInput {
@@ -330,6 +326,8 @@ export interface RunSquadLifecycleInput {
   sessionId?: string
   ultracode?: boolean
   taskFilter?: RunTeamLifecycleDeps["taskFilter"]
+  /** Re-enters a run an earlier leg left (`RunTeamLifecycleDeps.resume`). */
+  resume?: true
   planApprovalDelegate?: RunTeamLifecycleDeps["planApprovalDelegate"]
   requirePlanApprovalFloor?: boolean
   permissionCeiling?: AgentPermissionCeiling
@@ -343,6 +341,8 @@ export interface RunSquadLifecycleInput {
   triggerChainDepth?: number
   /** Every teammate stays on this Host (a delivery's run, ADR-0264 §5). */
   colocateTeammates?: true
+  /** The Squad tasks this run is for (`isTaskInRunScope`). Absent: the whole board. */
+  taskScope?: readonly string[]
   /**
    * The lightweight SSH workspace the run works in (ADR-0082, 2026-12-17
    * amendment), frozen with the run's constraints at launch.
@@ -454,6 +454,7 @@ export async function runSquadLifecycle(
       knowledgeAccess: frozen.knowledgeAccess,
       triggerChainDepth: frozen.triggerChainDepth,
       colocateTeammates: frozen.colocateTeammates,
+      taskScope: frozen.taskScope,
       remoteWorkspace: remoteWorkspace ?? undefined,
       grantInstructions: Array.isArray(
         (frozen as unknown as { grantInstructions?: unknown }).grantInstructions
@@ -545,6 +546,7 @@ export async function runSquadLifecycle(
       ...(input.origin ? { origin: input.origin as TeamRunOrigin } : {}),
       ...(input.triggeredFrom ? { triggeredFrom: input.triggeredFrom } : {}),
       ...(input.taskFilter ? { taskFilter: input.taskFilter } : {}),
+      ...(input.resume ? { resume: true } : {}),
       ...(input.planApprovalDelegate ? { planApprovalDelegate: input.planApprovalDelegate } : {}),
       ...(input.requirePlanApprovalFloor ? { requirePlanApprovalFloor: true } : {}),
       ...(input.permissionCeiling ? { parentPermissionCeiling: input.permissionCeiling } : {}),
@@ -553,6 +555,7 @@ export async function runSquadLifecycle(
       ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
       ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
       ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
+      ...(input.taskScope ? { taskScope: input.taskScope } : {}),
       ...(input.remoteWorkspace ? { remoteWorkspace: input.remoteWorkspace } : {}),
       ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
       ...(input.grantInstructions?.length

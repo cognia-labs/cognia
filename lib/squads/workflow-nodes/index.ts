@@ -268,16 +268,29 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
   const access = params.access === "read" ? "read" : "write"
   const taskKind =
     params.taskKind === "ui" || params.taskKind === "general" ? params.taskKind : "code"
+  const { repositoryId, fileOwnership } = writeTargetOf(params)
   let result: Awaited<ReturnType<typeof dispatchTeammate>>
   try {
     const upstream = await readDependencyResultsForRun(teamCtx, depIds)
+    const withheld = upstream.filter((result) => result.withheld).map((result) => result.taskId)
+    if (withheld.length > 0) {
+      // The notice standing in for a result is not the result. Working from it
+      // would finish this task without the input it was planned on.
+      throw nonRetryable(
+        `action.team.task.dispatch: task "${taskId}" needs the results of ${withheld.join(", ")}, ` +
+          "which this run may not read. Run those tasks again first."
+      )
+    }
+    // Kept off the blackboard (personal data in it, or no run recorded it).
+    // The teammate is told, so a gap does not read as "nothing to build on".
+    const missing = depIds.filter((id) => !upstream.some((result) => result.taskId === id))
     // One snapshot for the step (ADR-0236): the upstream heading and the
     // teammate prompt (built later, inside the claim callback) read the same
     // revision set.
     const promptSnapshot = await loadPromptOverrideSnapshot().catch(() => null)
     const promptContext = teamPromptContext(teamCtx.team)
     const upstreamBlock =
-      upstream.length > 0
+      upstream.length > 0 || missing.length > 0
         ? [
             resolvePrompt(TEAMMATE_UPSTREAM_RESULTS_PROMPT, {
               context: promptContext,
@@ -286,6 +299,10 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
             ...upstream.map(
               (u) =>
                 `### ${u.taskTitle ?? u.taskId}${u.writerName ? ` (by ${u.writerName})` : ""}\n${u.value}`
+            ),
+            ...missing.map(
+              (id) =>
+                `### ${id}\n(The result of this finished task is not available to you. Do not guess it: say so if your task depends on it.)`
             ),
             "",
           ].join("\n\n")
@@ -305,14 +322,8 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
       recordToStore: true,
       access,
       taskKind,
-      ...(typeof params.repositoryId === "string" ? { repositoryId: params.repositoryId } : {}),
-      ...(Array.isArray(params.fileOwnership)
-        ? {
-            fileOwnership: params.fileOwnership.filter(
-              (path): path is string => typeof path === "string" && path.length > 0
-            ),
-          }
-        : {}),
+      ...(repositoryId ? { repositoryId } : {}),
+      ...(fileOwnership ? { fileOwnership } : {}),
       // Skill-aware claim: prefer the teammate the task was assigned to.
       ...(params.assignedTo ? { preferTeammateId: params.assignedTo } : {}),
     })
@@ -321,19 +332,16 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
     throw error
   }
 
-  // Blackboard write: publish this task's result under `task:<taskId>` so
-  // downstream teammates can read it. PII-gated + best-effort — a blackboard
-  // write must never fail the task itself.
-  try {
-    autoPublishTaskResult(
-      { id: teamId },
-      { id: taskId, title: params.title ?? taskId },
-      result.text,
-      { id: result.teammateId, name: result.teammateName },
-      teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`
-    )
-  } catch {
-    /* never fail a completed task on a blackboard write */
+  // A reviewed task publishes once its review approves it (`reviewTeamTask`):
+  // a draft the lead sends back must never be on the blackboard.
+  if (!teamCtx.runLeadReview) {
+    publishTaskResult(autoPublishTaskResult, teamCtx, {
+      teamId,
+      taskId,
+      title: params.title ?? taskId,
+      text: result.text,
+      writer: { id: result.teammateId, name: result.teammateName },
+    })
   }
 
   return {
@@ -342,16 +350,65 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
       teammateId: result.teammateId,
       teammateName: result.teammateName,
       // What this task was dispatched as. A lead review's revision re-dispatch
-      // reads them back, so a revision runs with the same access and answers
-      // to the same evidence gate as the work it revises.
+      // reads them back, so a revision runs in the same repository, with the
+      // same access and file ownership, and answers to the same evidence gate
+      // as the work it revises.
       access,
       taskKind,
+      ...(repositoryId ? { repositoryId } : {}),
+      ...(fileOwnership ? { fileOwnership } : {}),
       tokenUsage: result.usage,
       attempt: 1,
       // ADR-0090: surface a degraded dispatch (lesser rail than the
       // teammate's configuration asked for) on the workflow event stream.
       ...(result.degradedReason ? { degradedReason: result.degradedReason } : {}),
     },
+  }
+}
+
+/** Where a task's dispatch works and what it may write, off node params or a dispatch output. */
+function writeTargetOf(source: { repositoryId?: unknown; fileOwnership?: unknown }): {
+  repositoryId?: string
+  fileOwnership?: string[]
+} {
+  return {
+    ...(typeof source.repositoryId === "string" ? { repositoryId: source.repositoryId } : {}),
+    ...(Array.isArray(source.fileOwnership)
+      ? {
+          fileOwnership: source.fileOwnership.filter(
+            (path): path is string => typeof path === "string" && path.length > 0
+          ),
+        }
+      : {}),
+  }
+}
+
+/**
+ * Blackboard write: publish a task's accepted result under `task:<taskId>` so
+ * downstream teammates can read it. PII-gated and best-effort: a blackboard
+ * write must never fail the task itself.
+ */
+function publishTaskResult(
+  autoPublish: typeof import("@/lib/squads/memory/shared-memory-orchestrator").autoPublishTaskResult,
+  teamCtx: import("@/lib/squads/team-run-context").TeamRunContext,
+  accepted: {
+    teamId: string
+    taskId: string
+    title: string
+    text: string
+    writer: { id: string; name: string }
+  }
+): void {
+  try {
+    autoPublish(
+      { id: accepted.teamId },
+      { id: accepted.taskId, title: accepted.title },
+      accepted.text,
+      accepted.writer,
+      teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`
+    )
+  } catch {
+    /* never fail a completed task on a blackboard write */
   }
 }
 
@@ -391,6 +448,7 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
     { DEFAULT_TASK_REVIEW_MAX_REVISIONS },
     { resolvePromptAsync },
     { REVIEW_REVISION_REQUEST_PROMPT, teamPromptContext },
+    { autoPublishTaskResult },
   ] = await Promise.all([
     import("@/lib/squads/team-run-context"),
     import("@/lib/squads/teammate/dispatch-teammate"),
@@ -398,6 +456,7 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
     import("@/lib/squads/gates/task-review-policy"),
     import("@/lib/prompts/resolve"),
     import("@/lib/squads/team-prompts"),
+    import("@/lib/squads/memory/shared-memory-orchestrator"),
   ])
 
   const teamCtx = getTeamRunContext(ctx.runId)
@@ -433,6 +492,8 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
         teammateName?: string
         access?: unknown
         taskKind?: unknown
+        repositoryId?: unknown
+        fileOwnership?: unknown
         cancelled?: boolean
         skipped?: boolean
         blockedByCancelledDependency?: string
@@ -450,10 +511,11 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
       `action.team.task.review: no output from dispatch node "${params.dispatchNodeId}"`
     )
   }
-  // A revision is the same task: same access, same evidence gate. Without
-  // these a read-only research task was revised with write access and then
-  // refused for lacking a code diff. An output from before the dispatch node
-  // recorded them falls back to the dispatch node's own defaults.
+  // A revision is the same task: same repository and file ownership, same
+  // access, same evidence gate. Without these a revision of dependency-repo
+  // work ran in the primary repository, and a read-only research task was
+  // revised with write access and then refused for lacking a code diff.
+  const revisionTarget = writeTargetOf(upstream)
   const revisionAccess = upstream.access === "read" ? "read" : "write"
   const revisionTaskKind =
     upstream.taskKind === "ui" || upstream.taskKind === "general" ? upstream.taskKind : "code"
@@ -542,6 +604,13 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
         requireHumanReview ? "review" : "completed",
         workerOutput
       )
+      publishTaskResult(autoPublishTaskResult, teamCtx, {
+        teamId,
+        taskId,
+        title: task.title,
+        text: workerOutput,
+        writer: { id: workerId ?? "system", name: workerName ?? "System" },
+      })
       return {
         output: {
           text: workerOutput,
@@ -581,6 +650,7 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
         workspaceKey: taskId,
         access: revisionAccess,
         taskKind: revisionTaskKind,
+        ...revisionTarget,
       })
       workerOutput = revised.text
       workerId = revised.teammateId
@@ -680,7 +750,7 @@ async function mergeAllOptions(
       dependencies,
       deps: {
         host: remote.host,
-        review: (changesetId) => remoteRuntime.review(changesetId, ctx.signal),
+        review: (changesetId, options) => remoteRuntime.review(changesetId, ctx.signal, options),
         integrate: (input) => remoteRuntime.integrate(input),
         ...scmGitPortsFor(remote.service),
         signal: ctx.signal,
@@ -717,7 +787,7 @@ async function mergeAllOptions(
     unresolvedDependencies: declared.unresolved,
     deps: {
       host: runtime.host,
-      review: (changesetId) => runtime.review(changesetId, ctx.signal),
+      review: (changesetId, options) => runtime.review(changesetId, ctx.signal, options),
       integrate: (input) => runtime.integrate(input),
       ...scmGitPortsFor(),
       signal: ctx.signal,
@@ -749,6 +819,18 @@ export async function reconcileTeamRun(ctx: StepExecutionContext): Promise<StepE
       mode,
       mergeAll: await mergeAllOptions(ctx, teamCtx.team, teamCtx.remoteWorkspace?.controller),
     })
+    if (result.integration) {
+      ctx.signal.throwIfAborted()
+      const { teamIntegrationGap } = await import("@/lib/squads/workspace/integrate-team-run")
+      const gap = teamIntegrationGap(result.integration)
+      if (gap) {
+        // The tasks are done, their changes are not in: the run waits for a
+        // person (`runTeamLifecycle` parks it on this) instead of completing,
+        // and no later wave starts on a base that is missing this one.
+        teamCtx.integrationGap = gap
+        throw nonRetryable(`The team's changes are not integrated yet (${gap.detail})`)
+      }
+    }
     return { output: { reconciled: true, ...result } }
   }
   const selectStrategy =

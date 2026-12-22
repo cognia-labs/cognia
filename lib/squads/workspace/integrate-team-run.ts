@@ -27,6 +27,13 @@
  *   composes the two repositories yet. A consumer whose provider changed
  *   nothing goes in; one whose declaration names no repository of the run,
  *   or several, waits with that declaration in its record.
+ * - **Across legs.** A later wave, or a run a person sent back after it
+ *   waited for them, finds the changesets it already captured by their
+ *   workspace: one that merged stays merged, one a person abandoned or rolled
+ *   back stays out, and any other is captured again under its own id, so a
+ *   review or an approval of an unchanged head still counts. A person's
+ *   approval of the current head is also the decision a cross-repository
+ *   consumer waits for.
  * - **Where it lands.** By default a branch this run creates,
  *   `agent/<run>/integrated`, starting at the source checkout's HEAD — an
  *   unattended team never moves a branch nobody named. `target: "base"`
@@ -75,11 +82,17 @@ export interface TeamIntegrationCandidate {
   logicalRootId: string
   sourceRoot: string
   workspaceId: string
+  /** The environment's directory, when known: finds its changeset once the workspace is gone. */
+  executionRoot?: string
 }
 
 export interface AgentTeamIntegrationDeps {
   host: ScmHost
-  review: (changesetId: string) => Promise<ChangesetReviewResult>
+  /** `keepPersonVerdict`: a person already approved this head; only run its checks. */
+  review: (
+    changesetId: string,
+    options?: { keepPersonVerdict?: boolean }
+  ) => Promise<ChangesetReviewResult>
   integrate: (input: IntegrateChangesetsInput) => Promise<IntegrationOutcome>
   /** Current branch of a checkout, or null when HEAD is detached. */
   currentBranch: (sourceRoot: string) => Promise<string | null>
@@ -163,6 +176,8 @@ export interface TeamRootIntegrationResult {
   changesRequested: string[]
   /** Candidates with nothing to capture: the teammate changed nothing. */
   unchanged: string[]
+  /** Changesets a person abandoned or rolled back: decided, never integrated here. */
+  abandoned: string[]
   /** Candidates whose capture or review failed, with the host's code. */
   failed: Array<{ key: string; reason: string }>
   /** Changesets held for a prerequisite, each with the one it waits on. */
@@ -174,6 +189,69 @@ export interface AgentTeamIntegrationResult {
   roots: TeamRootIntegrationResult[]
   /** Every changeset this run captured, by candidate key. */
   changesets: Record<string, string>
+}
+
+/** Why a finished run still has work outside its integration target. */
+export type TeamIntegrationGapReason =
+  /** Everything outside waits for a person to approve a change. */
+  | "integration_awaiting_approval"
+  /** Something conflicted, failed, was refused, or was sent back. */
+  | "integration_blocked"
+
+export interface TeamIntegrationGap {
+  reason: TeamIntegrationGapReason
+  /** Changes that did not land, across repositories. */
+  outstanding: number
+  detail: string
+}
+
+const APPROVAL_HOLDS: ReadonlySet<TeamIntegrationHoldCause> = new Set([
+  "provider_awaiting_approval",
+  "provider_held",
+  "provider_changed",
+  "dependency_unresolved",
+  "dependency_cycle",
+])
+
+/**
+ * What an integration left undone, or null when everything the team produced
+ * landed (or changed nothing, or was dropped by a person). A run must not
+ * report itself completed while this names a gap.
+ */
+export function teamIntegrationGap(result: AgentTeamIntegrationResult): TeamIntegrationGap | null {
+  let awaiting = 0
+  let blocked = 0
+  const detail: string[] = []
+  for (const root of result.roots) {
+    const approvalHeld = root.holds.filter((hold) => APPROVAL_HOLDS.has(hold.cause)).length
+    const blockedHeld = root.holds.length - approvalHeld
+    awaiting += root.awaitingApproval.length - blockedHeld
+    const problems =
+      blockedHeld +
+      root.changesRequested.length +
+      root.failed.length +
+      root.conflicted.length +
+      root.dropped.length
+    const refused = ["blocked", "failed", "conflicted"].includes(root.outcome)
+    blocked += refused ? Math.max(problems, 1) : problems
+    const parts = [
+      root.awaitingApproval.length ? `${root.awaitingApproval.length} awaiting approval` : "",
+      root.changesRequested.length ? `${root.changesRequested.length} sent back for changes` : "",
+      root.conflicted.length ? `${root.conflicted.length} conflicted` : "",
+      root.dropped.length ? `${root.dropped.length} dropped by verification` : "",
+      root.failed.length
+        ? `${root.failed.length} not captured or reviewed (${root.failed.map((f) => f.reason).join(", ")})`
+        : "",
+      refused ? `integration ${root.outcome}${root.reason ? `: ${root.reason}` : ""}` : "",
+    ].filter(Boolean)
+    if (parts.length > 0) detail.push(`${root.logicalRootId}: ${parts.join(", ")}`)
+  }
+  if (awaiting + blocked === 0) return null
+  return {
+    reason: blocked > 0 ? "integration_blocked" : "integration_awaiting_approval",
+    outstanding: awaiting + blocked,
+    detail: detail.join("; "),
+  }
 }
 
 /**
@@ -224,11 +302,21 @@ export function orderByDependencies(
   return ordered
 }
 
+/** A person approved exactly this head, and that review of it still stands. */
+function approvedByPerson(changeset: AgentChangeset): boolean {
+  return (
+    changeset.approval?.headSha === changeset.headSha &&
+    changeset.review?.headSha === changeset.headSha &&
+    changeset.review.verdict === "approve"
+  )
+}
+
 function isWaiting(result: ChangesetReviewResult): "approval" | "changes" | null {
   const review = result.changeset.review
   if (!review || review.headSha !== result.changeset.headSha) return "approval"
   if (review.verdict === "requestChanges") return "changes"
-  if (review.verdict !== "approve" || review.requiresHumanApproval) return "approval"
+  if (review.verdict !== "approve") return "approval"
+  if (review.requiresHumanApproval && !approvedByPerson(result.changeset)) return "approval"
   const unmet = result.changeset.requiredChecks
     .concat(result.policy?.requiredChecks ?? [])
     .some(
@@ -363,6 +451,7 @@ export async function integrateTeamRun(
       awaitingApproval: [],
       changesRequested: [],
       unchanged: [],
+      abandoned: [],
       failed: [],
       holds: [],
     })
@@ -389,12 +478,17 @@ export async function integrateTeamRun(
     return merged.has(state.changesetId) ? "provider_changed" : "provider_not_merged"
   }
 
-  /** The first prerequisite that keeps `candidate` out, or null when none does. */
+  /**
+   * The first prerequisite that keeps `candidate` out, or null when none does.
+   * `decided`: a person approved this very head, which settles the holds that
+   * only wait for a person to look at two repositories together.
+   */
   const prerequisiteHold = (
-    candidate: TeamIntegrationCandidate
+    candidate: TeamIntegrationCandidate,
+    decided: boolean
   ): Omit<TeamIntegrationHold, "key" | "changesetId"> | null => {
     const [unresolved] = graph.unresolvedDependencies?.[candidate.logicalRootId] ?? []
-    if (unresolved) {
+    if (unresolved && !decided) {
       return { cause: "dependency_unresolved", provider: null, dependency: unresolved }
     }
     for (const taskId of dependencies[candidate.taskId] ?? []) {
@@ -408,6 +502,7 @@ export async function integrateTeamRun(
     for (const provider of providersOf(candidate)) {
       const cause = holdCause(candidate, provider)
       if (!cause) continue
+      if (decided && (cause === "provider_changed" || cause === "dependency_cycle")) continue
       const state = states.get(provider.key)
       return {
         cause,
@@ -421,6 +516,20 @@ export async function integrateTeamRun(
     }
     return null
   }
+
+  // What earlier legs of this run captured, newest last.
+  const earlier = candidates.length > 0 ? await deps.host.listChangesets({ ownerRef: runId }) : []
+  const earlierOf = (candidate: TeamIntegrationCandidate): AgentChangeset | undefined =>
+    earlier
+      .filter(
+        (changeset) =>
+          changeset.workspaceId === candidate.workspaceId ||
+          (candidate.executionRoot !== undefined &&
+            changeset.executionRoot === candidate.executionRoot)
+      )
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .at(-1)
+  const personApproved = new Set<string>()
 
   for (const logicalRootId of orderRoots([...roots.keys()], rootEdges)) {
     const rootCandidates = roots.get(logicalRootId) ?? []
@@ -448,15 +557,38 @@ export async function integrateTeamRun(
       const dependsOn = (dependencies[candidate.taskId] ?? []).flatMap(
         (taskId) => changesetByTask.get(taskId) ?? []
       )
+      const previous = earlierOf(candidate)
+      if (previous?.state === "merged") {
+        changesetByKey[candidate.key] = previous.changesetId
+        states.set(candidate.key, { kind: "captured", changesetId: previous.changesetId })
+        merged.add(previous.changesetId)
+        continue
+      }
+      if (previous?.state === "abandoned" || previous?.state === "rolledBack") {
+        result.abandoned.push(previous.changesetId)
+        states.set(candidate.key, { kind: "unchanged" })
+        continue
+      }
       try {
-        const changeset = await deps.host.captureChangeset({
+        const capture = {
           workspaceId: candidate.workspaceId,
           targetRef: target.targetRef,
           title: `${candidate.teammateName}: ${candidate.taskId}`,
           dependsOn,
           requiredChecks: config.requiredChecks,
+        }
+        let changeset = await deps.host.captureChangeset({
+          ...capture,
+          ...(previous ? { changesetId: previous.changesetId } : {}),
         })
+        if (changeset.state === "conflicted" || changeset.state === "failed") {
+          // Nothing changed since the queue gave it back, and no review can be
+          // recorded on it: try the same content again as a new changeset.
+          await deps.host.abandonChangeset(changeset.changesetId)
+          changeset = await deps.host.captureChangeset(capture)
+        }
         captured.push(changeset)
+        if (approvedByPerson(changeset)) personApproved.add(changeset.changesetId)
         changesetByKey[candidate.key] = changeset.changesetId
         candidateByChangeset.set(changeset.changesetId, candidate)
         states.set(candidate.key, { kind: "captured", changesetId: changeset.changesetId })
@@ -483,7 +615,10 @@ export async function integrateTeamRun(
     for (const changeset of captured) {
       let reviewed: ChangesetReviewResult
       try {
-        reviewed = await deps.review(changeset.changesetId)
+        reviewed = await deps.review(
+          changeset.changesetId,
+          ...(personApproved.has(changeset.changesetId) ? [{ keepPersonVerdict: true }] : [])
+        )
       } catch (error) {
         result.failed.push({
           key: candidateByChangeset.get(changeset.changesetId)?.key ?? changeset.changesetId,
@@ -513,7 +648,7 @@ export async function integrateTeamRun(
       for (const changeset of captured) {
         if (!ready.has(changeset.changesetId)) continue
         const candidate = candidateByChangeset.get(changeset.changesetId)!
-        const hold = prerequisiteHold(candidate)
+        const hold = prerequisiteHold(candidate, personApproved.has(changeset.changesetId))
         if (!hold) continue
         ready.delete(changeset.changesetId)
         held.set(changeset.changesetId, "dependency")

@@ -74,6 +74,16 @@ export const SSH_WORKSPACE_RECOVERY_REASONS: ReadonlySet<string> = new Set([
   "ssh_workspace_untrusted",
 ])
 
+/**
+ * The team's tasks are done, but `merge-all` left changes outside their target
+ * (`teamIntegrationGap`). Retrying runs the integration again, once a person
+ * approved, fixed or abandoned what it was waiting for.
+ */
+export const INTEGRATION_RECOVERY_REASONS: ReadonlySet<string> = new Set([
+  "integration_awaiting_approval",
+  "integration_blocked",
+])
+
 /** Reason codes under which a parked run needs a recovery decision. */
 export const SQUAD_NOT_READY = "squad_not_ready"
 
@@ -90,6 +100,7 @@ export const RECOVERY_REASONS: ReadonlySet<string> = new Set([
   "dispatch_initialization_failed",
   "evidence_incomplete",
   ...SSH_WORKSPACE_RECOVERY_REASONS,
+  ...INTEGRATION_RECOVERY_REASONS,
 ])
 
 export interface TeamRecoverySubject extends Record<string, unknown> {
@@ -272,7 +283,8 @@ export async function ensureTeamRecoveryInterrupt(
         : [
             ...(childless
               ? LEGACY_RECOVERY_CHOICES
-              : SSH_WORKSPACE_RECOVERY_REASONS.has(run.recoveryReason ?? "")
+              : SSH_WORKSPACE_RECOVERY_REASONS.has(run.recoveryReason ?? "") ||
+                  INTEGRATION_RECOVERY_REASONS.has(run.recoveryReason ?? "")
                 ? SSH_WORKSPACE_RECOVERY_CHOICES
                 : ALL_RECOVERY_CHOICES),
           ],

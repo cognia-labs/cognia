@@ -379,3 +379,37 @@ describe("human decisions", () => {
     )
   })
 })
+
+it("keeps a person's approval of this head and only runs the checks it owes", async () => {
+  const review: ChangesetReview = {
+    headSha: HEAD,
+    verdict: "approve",
+    reviewer: "user",
+    riskTier: "high",
+    reasons: [],
+    findings: [],
+    requiresHumanApproval: true,
+    recordedAt: 1,
+  }
+  const initial = changeset({
+    state: "approved",
+    review,
+    approval: { headSha: HEAD, approver: "user", approvedAt: 1 },
+    requiredChecks: ["unit"],
+  })
+  const deps = {
+    readBlob: async () => null,
+    agent: agentDeps(null),
+    acceptancePort: passingPort,
+    signal: new AbortController().signal,
+  }
+  const kept = hostFor(initial)
+  await reviewChangeset("cs-1", { ...deps, host: kept.host, keepPersonVerdict: true })
+  expect(kept.host.recordChangesetReview).not.toHaveBeenCalled()
+  expect(kept.host.recordChangesetCheck).toHaveBeenCalledTimes(1)
+
+  // An approval of another head is no verdict on this one.
+  const stale = hostFor({ ...initial, approval: { ...initial.approval!, headSha: "old" } })
+  await reviewChangeset("cs-1", { ...deps, host: stale.host, keepPersonVerdict: true })
+  expect(stale.host.recordChangesetReview).toHaveBeenCalledTimes(1)
+})

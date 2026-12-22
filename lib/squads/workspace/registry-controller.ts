@@ -1,6 +1,7 @@
 import {
   acquireWorkspaceBundle,
   createWorkspaceBranch,
+  listWorkspaceBundles,
   runIdForTurn,
   taskIdForMessage,
 } from "@/lib/task-workspace/client"
@@ -109,6 +110,8 @@ export interface AgentTeamRegistryWorkspaceControllerOptions {
   createBranch?: CreateBranch
   /** Test seam; production reads the approved declaration + local consent. */
   resolveProvisioning?: ResolveProvisioning
+  /** Test seam; production lists the Registry's bundles. */
+  listBundles?: () => Promise<WorkspaceBundle[]>
   /**
    * Removes a branch `reconcile` created, when a later branch in the same
    * reconcile fails. Without it a partial reconcile leaves stray branches.
@@ -151,13 +154,23 @@ export interface AgentTeamMergeAllOptions {
   unresolvedDependencies?: Record<string, UnresolvedRepositoryDependency[]>
 }
 
+/** What a re-entered run knows of a child that finished before it was interrupted. */
+export interface CompletedTeamChild {
+  id: string
+  taskId: string
+  teammateId: string
+  repositoryId: string
+  status: string
+  workspacePath?: string
+}
+
 type DeleteBranch = (workspaceId: string, branch: string) => Promise<void>
 
 interface DispatchCandidate {
   bundleTurnId: string
   childRunId?: string
   bundleId: string
-  workspaces: Array<{ workspaceId: string; logicalRootId: string }>
+  workspaces: Array<{ workspaceId: string; logicalRootId: string; executionRoot?: string }>
   key: string
   taskId: string
   teammateName: string
@@ -185,6 +198,7 @@ export class AgentTeamRegistryWorkspaceController implements AgentTeamWorkspaceC
   private readonly openTurn: OpenTurn
   private readonly createBranch: CreateBranch
   private readonly resolveProvisioning: ResolveProvisioning
+  private readonly listBundles: () => Promise<WorkspaceBundle[]>
   private readonly deleteBranch: DeleteBranch | undefined
   private readonly signal: AbortSignal | undefined
   private readonly bundles = new Map<string, Promise<WorkspaceBundle>>()
@@ -209,6 +223,7 @@ export class AgentTeamRegistryWorkspaceController implements AgentTeamWorkspaceC
     this.openTurn = options.openTurn ?? openWorkspaceBundleTurnLease
     this.createBranch = options.createBranch ?? createWorkspaceBranch
     this.resolveProvisioning = options.resolveProvisioning ?? bundleProvisioningForPath
+    this.listBundles = options.listBundles ?? listWorkspaceBundles
     this.deleteBranch = options.deleteBranch
     this.signal = options.signal
   }
@@ -347,6 +362,58 @@ export class AgentTeamRegistryWorkspaceController implements AgentTeamWorkspaceC
       ?.executionRoot
   }
 
+  /**
+   * Take back the environments of the tasks this run completed before it
+   * paused, waited for a person or lost its process, so `merge-all` still
+   * integrates them (or finds they already merged). Found by the directory
+   * each child's durable record names, among the bundles this run owns.
+   */
+  async recover(
+    children: readonly CompletedTeamChild[],
+    teammateName: (teammateId: string) => string | undefined = () => undefined
+  ): Promise<void> {
+    const completed = children.filter(
+      (child) => child.status === "completed" && child.workspacePath
+    )
+    if (completed.length === 0) return
+    const owned = (await this.listBundles()).filter(
+      (bundle) => bundle.ownerType === "team" && bundle.ownerRef === this.runId
+    )
+    for (const child of completed) {
+      const executionRoot = child.workspacePath!
+      const bundle = owned.find((candidate) =>
+        candidate.leases.some((lease) => lease.aliasPath === executionRoot)
+      )
+      const primary =
+        bundle?.leases.find((lease) => lease.aliasPath === executionRoot)?.logicalRootId ??
+        child.repositoryId
+      const root = this.rootsById.get(primary)
+      if (!root) continue
+      const bundleTurnId = `restored:${child.id}`
+      this.candidates.set(bundleTurnId, {
+        bundleTurnId,
+        childRunId: child.id,
+        bundleId: bundle?.bundleId ?? bundleTurnId,
+        // A task whose environment is gone stays a candidate: unless its
+        // change already merged, its capture fails and the run says so,
+        // instead of finishing without that work.
+        workspaces: bundle
+          ? bundle.leases.map((lease) => ({
+              workspaceId: lease.workspaceId,
+              logicalRootId: lease.logicalRootId,
+              executionRoot: lease.aliasPath,
+            }))
+          : [{ workspaceId: bundleTurnId, logicalRootId: primary, executionRoot }],
+        key: `${primary}:${child.taskId}`,
+        taskId: child.taskId,
+        teammateName: teammateName(child.teammateId) ?? child.teammateId,
+        executionRoot,
+        sourceRoot: root.sourceRoot,
+        ok: true,
+      })
+    }
+  }
+
   async reconcile(
     options: AgentTeamWorkspaceReconcileOptions
   ): Promise<AgentTeamWorkspaceReconcileResult> {
@@ -455,6 +522,7 @@ export class AgentTeamRegistryWorkspaceController implements AgentTeamWorkspaceC
           logicalRootId: workspace.logicalRootId,
           sourceRoot: root.sourceRoot,
           workspaceId: workspace.workspaceId,
+          ...(workspace.executionRoot ? { executionRoot: workspace.executionRoot } : {}),
         })
       }
     }
@@ -470,7 +538,8 @@ export class AgentTeamRegistryWorkspaceController implements AgentTeamWorkspaceC
         unsuccessfulTasks: [...unsuccessfulTasks],
       }
     )
-    this.candidates.clear()
+    // Candidates stay: a later wave's change may depend on one of them, and
+    // one that merged is recognized by its changeset.
     const branches = integration.roots.map((root) => root.targetRef).filter((ref) => ref.length > 0)
     const merged = integration.roots.reduce((sum, root) => sum + root.merged.length, 0)
     const waiting = integration.roots.reduce(

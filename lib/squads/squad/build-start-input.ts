@@ -156,6 +156,8 @@ export interface SquadStartRequest {
   authorityParentRunId?: string
   /** The delivery worktree the run works in (ADR-0264 §5). */
   delivery?: SquadDelivery
+  /** The Squad tasks the run is for. Absent: the whole board. */
+  taskScope?: readonly string[]
 }
 
 /** The origin of a run a person named (ADR-0248). */
@@ -299,5 +301,6 @@ export function buildSquadStartInput(request: SquadStartRequest): StartSquadRunI
     ...surfaceInput(request.surface),
     ...(request.authorityParentRunId ? { authorityParentRunId: request.authorityParentRunId } : {}),
     ...(request.delivery ? { delivery: request.delivery } : {}),
+    ...(request.taskScope ? { taskScope: request.taskScope } : {}),
   }
 }

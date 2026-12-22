@@ -3428,6 +3428,8 @@
         "reasons": {
           "dispatch_initialization_failed": "the Squad could not prepare to dispatch its tasks",
           "evidence_incomplete": "required completion evidence is missing",
+          "integration_awaiting_approval": "the team's changes wait for your approval in Source Control; approve or abandon them, then retry to integrate",
+          "integration_blocked": "some of the team's changes were not integrated (a conflict, a failed check or a requested change); fix or abandon them in Source Control, then retry to integrate",
           "launch_failed": "the Squad could not start this run",
           "missing_checkpoint": "no checkpoint was written",
           "missing_execution_constraints": "the saved launch permissions are missing; this run cannot safely resume",
@@ -4487,7 +4489,8 @@
           "requireResultReviewHint": "Successful auto-runs land in the Review column for human acceptance; the run itself keeps progressing.",
           "taskReview": "Lead reviews each task",
           "taskReviewHint": "The lead reviews every task's work — and the diff it produced — before dependent tasks may start. Work the lead rejects goes back to the same teammate to revise. A task that cannot be approved fails the run.",
-          "taskReviewMaxRevisions": "Revision attempts"
+          "taskReviewMaxRevisions": "Revision attempts",
+          "taskReviewRequiredHint": "Teammates write in parallel worktrees, so this review is always on."
         },
         "budget": {
           "criticalThreshold": "Critical threshold (0–1)",

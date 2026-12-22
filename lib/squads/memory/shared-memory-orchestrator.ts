@@ -28,7 +28,7 @@ import type {
 } from "@cognia/plugin-contract/types/agent/agent-team"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
-import { hasNoLeakingPii, hasNoLeakingPiiDeep } from "@cognia/redact"
+import { hasNoLeakingPii, hasNoLeakingPiiDeep, redactText } from "@cognia/redact"
 import { getSharedMemoryAdapter } from "@/lib/plugin/registries/shared-memory-adapter-registry"
 import { loggers } from "@cognia/logging"
 import { contentDigest } from "@cognia/agent"
@@ -149,7 +149,8 @@ export function deleteEntry(teamId: string, key: string): void {
  * Convenience helper for the task-dispatch executor: after a teammate
  * successfully completes a task, publish the result under the canonical
  * `task:<taskId>` key. Falls through silently when the result string is
- * empty or contains PII (returns undefined). Logging is the caller's
+ * empty or contains PII (returns undefined), dropping what an earlier attempt
+ * of the task published so nobody works from it. Logging is the caller's
  * responsibility — keeping this function pure makes it easy to mock in
  * the dispatch executor tests.
  */
@@ -161,8 +162,11 @@ export function autoPublishTaskResult(
   executionRunId?: string
 ): SharedMemoryEntry | undefined {
   const trimmed = result.trim()
-  if (trimmed.length === 0) return undefined
-  if (!hasNoLeakingPii(trimmed)) return undefined
+  if (trimmed.length === 0 || !hasNoLeakingPii(trimmed)) {
+    const key = `task:${task.id}`
+    if (useAgentTeamStore.getState().sharedMemory[team.id]?.[key]) deleteEntry(team.id, key)
+    return undefined
+  }
   const entry = publishEntry({
     teamId: team.id,
     key: `task:${task.id}`,
@@ -174,6 +178,42 @@ export function autoPublishTaskResult(
   return entry
 }
 
+/**
+ * Put finished tasks' results back on the blackboard when it no longer holds
+ * them with their source: the board is in-memory, so a restart empties it
+ * while the tasks keep their results.
+ *
+ * The source is proven from the durable record, never assumed: the run whose
+ * recorded outcome for the task is this exact text. A result no run recorded
+ * (typed on the card, set by a plugin) stays off the board, because whose
+ * content it carries cannot be told.
+ */
+export async function restoreTaskResults(
+  teamId: string,
+  taskIds: readonly string[]
+): Promise<void> {
+  for (const taskId of taskIds) {
+    const state = useAgentTeamStore.getState()
+    const task = state.tasks[taskId]
+    const result = task?.result?.trim()
+    if (task?.teamId !== teamId || !result) continue
+    if (task.status !== "completed") continue
+    const entry = state.sharedMemory[teamId]?.[`task:${taskId}`]
+    if (entry && taskResultSources.has(entry)) continue
+    const { findAgentTeamOutcomeRunId } = await import("@/lib/db/agent-team-runtime")
+    const runId = await findAgentTeamOutcomeRunId(taskId, redactText(task.result!).redacted)
+    if (!runId) continue
+    const writer = task.claimedBy ? state.teammates[task.claimedBy] : undefined
+    autoPublishTaskResult(
+      { id: teamId },
+      task,
+      result,
+      writer ?? { id: "system", name: "System" },
+      `execution:team:${runId}`
+    )
+  }
+}
+
 /** One upstream dependency's result, read back off the blackboard. */
 export interface DependencyResult {
   taskId: string
@@ -181,6 +221,8 @@ export interface DependencyResult {
   taskTitle?: string
   writerName?: string
   value: string
+  /** The reader may not see this result; `value` is the notice shown instead. */
+  withheld?: true
 }
 
 /**
@@ -219,6 +261,7 @@ export async function readDependencyResultsForRun(
   ctx: TeamRunContext,
   depTaskIds: readonly string[]
 ): Promise<DependencyResult[]> {
+  await restoreTaskResults(ctx.teamId, depTaskIds)
   const results = readDependencyResults(ctx.teamId, depTaskIds)
   const entries = await filterSharedMemoryEntriesForRun(
     ctx.teamId,
@@ -233,6 +276,7 @@ export async function readDependencyResultsForRun(
       value: entry.value,
       ...(entry.taskTitle ? { taskTitle: entry.taskTitle } : {}),
       ...(entry.writerName ? { writerName: entry.writerName } : {}),
+      ...(entry.key === `task:${results[index].taskId}` ? {} : { withheld: true as const }),
     }
   })
 }

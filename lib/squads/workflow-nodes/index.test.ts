@@ -538,6 +538,8 @@ describe("dispatchTeamTask", () => {
       teammateName: "Mate",
       access: "write",
       taskKind: "ui",
+      repositoryId: "primary",
+      fileOwnership: ["src/a.ts"],
       tokenUsage: { totalTokens: 5 },
       attempt: 1,
       degradedReason: "fallback rail",
@@ -555,6 +557,33 @@ describe("dispatchTeamTask", () => {
 
     expect(dispatchTeammate.mock.calls[0][1].prompt({ id: "m" })).toBe("base prompt")
     expect(result.output).toMatchObject({ text: "notes", access: "read", taskKind: "code" })
+  })
+
+  it("leaves the publication of a reviewed task to its review (D03)", async () => {
+    getTeamRunContext.mockReturnValue({ team, storeWriter: {}, runLeadReview: jest.fn() })
+    dispatchTeammate.mockResolvedValue({ text: "draft", teammateId: "m", teammateName: "M" })
+    await dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1" }))
+    expect(autoPublishTaskResult).not.toHaveBeenCalled()
+  })
+
+  it("does not start a task whose input this run may not read (D11)", async () => {
+    getTeamRunContext.mockReturnValue({ team, storeWriter: {} })
+    readDependencyResults.mockReturnValue([{ taskId: "dep", value: "[Withheld]", withheld: true }])
+    await expect(
+      dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1", dependencies: ["dep"] }))
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("needs the results of dep"),
+      retryable: false,
+    })
+    expect(dispatchTeammate).not.toHaveBeenCalled()
+  })
+
+  it("tells the teammate which finished input is missing from the board", async () => {
+    getTeamRunContext.mockReturnValue({ team, storeWriter: {} })
+    dispatchTeammate.mockResolvedValue({ text: "done", teammateId: "m", teammateName: "M" })
+    await dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1", dependencies: ["dep"] }))
+    const prompt = dispatchTeammate.mock.calls[0][1].prompt({ id: "m" })
+    expect(prompt).toContain("### dep\n(The result of this finished task is not available to you.")
   })
 
   it("heads upstream results with the project's customized wording, from one frozen snapshot (ADR-0236)", async () => {
@@ -701,6 +730,13 @@ describe("reviewTeamTask", () => {
       revision: 0,
     })
     expect(teamCtx.storeWriter.setTaskStatus).toHaveBeenCalledWith("t1", "completed", "v1")
+    expect(autoPublishTaskResult).toHaveBeenCalledWith(
+      { id: "team-1" },
+      { id: "t1", title: "Build" },
+      "v1",
+      { id: "mate", name: "Mate" },
+      expect.any(String)
+    )
     expect(result.output).toEqual({
       text: "v1",
       verdict: "approved",
@@ -727,14 +763,26 @@ describe("reviewTeamTask", () => {
       .mockResolvedValueOnce({ verdict: "approved", feedback: "good" })
     dispatchTeammate.mockResolvedValue({ text: "v2", teammateId: "mate", teammateName: "Mate" })
 
-    const result = await reviewTeamTask(ctx({ ...params, maxRevisions: 2 }, upstream))
+    const result = await reviewTeamTask(
+      ctx(
+        { ...params, maxRevisions: 2 },
+        {
+          dispatch: { ...upstream.dispatch, repositoryId: "other", fileOwnership: ["src/z.ts"] },
+        }
+      )
+    )
 
+    // Same worker, same worktree, same repository and files (D04, D05).
     expect(dispatchTeammate.mock.calls[0][1]).toMatchObject({
       requireTeammateId: "mate",
       workspaceKey: "t1",
       access: "read",
       taskKind: "code",
+      repositoryId: "other",
+      fileOwnership: ["src/z.ts"],
     })
+    // Only the approved version reaches the blackboard (D03).
+    expect(autoPublishTaskResult.mock.calls.map((call) => call[2])).toEqual(["v2"])
     expect(dispatchTeammate.mock.calls[0][1].prompt).toContain("add tests")
     expect(teamCtx.runLeadReview.mock.calls[1][0]).toMatchObject({
       workerOutput: "v2",
@@ -774,6 +822,7 @@ describe("reviewTeamTask", () => {
       undefined,
       expect.stringContaining("still requested changes")
     )
+    expect(autoPublishTaskResult).not.toHaveBeenCalled()
   })
 
   it("does not treat a reviewer failure as approval", async () => {
@@ -872,7 +921,40 @@ it("integrates a run in a lightweight SSH workspace in the repository on its hos
     integrate: (input: unknown) => Promise<unknown>
   }
   await deps.review("cs-1")
-  expect(review).toHaveBeenCalledWith("cs-1", stepCtx.signal)
+  expect(review).toHaveBeenCalledWith("cs-1", stepCtx.signal, undefined)
   await deps.integrate({ changesetIds: ["cs-1"] })
   expect(integrate).toHaveBeenCalledWith({ changesetIds: ["cs-1"] })
+})
+
+it("fails the step and leaves the run something to wait on when changes did not land (D08)", async () => {
+  createScmRuntime.mockReturnValue({ review: jest.fn(), integrate: jest.fn() })
+  scmGitPortsFor.mockReturnValue({})
+  getStoredTeamTasks.mockReturnValue([])
+  const root = {
+    logicalRootId: "app",
+    outcome: "nothingToIntegrate",
+    awaitingApproval: ["cs-a"],
+    changesRequested: [],
+    conflicted: [],
+    dropped: [],
+    failed: [],
+    holds: [],
+  }
+  const teamCtx = {
+    runId: "run-1",
+    team: { id: "team-1", config: {} },
+    workspaceController: {
+      reconcile: async () => ({
+        mode: "merge-all",
+        integration: { roots: [root], changesets: {} },
+      }),
+    },
+    remoteWorkspace: { controller: { host: {}, service: {} } },
+    integrationGap: undefined as unknown,
+  }
+  getTeamRunContext.mockReturnValue(teamCtx)
+  await expect(reconcileTeamRun(ctx({ mode: "merge-all" }))).rejects.toThrow(
+    "not integrated yet (app: 1 awaiting approval)"
+  )
+  expect(teamCtx.integrationGap).toMatchObject({ reason: "integration_awaiting_approval" })
 })

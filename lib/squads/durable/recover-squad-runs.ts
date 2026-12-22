@@ -95,13 +95,14 @@ export async function recoverSquadRuns(
           return
         }
         if (!(await stillRecovering())) return
-        await prepareSquadResume(team.id)
+        await prepareSquadResume(team.id, restored)
         // Readiness and restore can await host state. A Pause/Stop that won
         // while they were pending owns the run now, not this old continuation.
         if (!(await stillRecovering())) return
         void runSquadLifecycle({
           ...restored,
           taskFilter: resumeTaskFilter,
+          resume: true,
           recovery: { signal: options.signal },
         }).catch(() => parkFailedRecovery(true))
       }

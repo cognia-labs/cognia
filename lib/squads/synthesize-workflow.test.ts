@@ -3,7 +3,8 @@ import {
   synthesizeTeamWorkflow,
   SynthesizeError,
   resolveRetryPolicy,
-  TEAM_RECONCILE_NODE_ID,
+  synthesizeTeamIntegration,
+  teamReconcileNodeId,
 } from "./synthesize-workflow"
 import { DEFAULT_RETRY_POLICY } from "@cognia/plugin-contract/types/workflow/visual"
 import type {
@@ -214,26 +215,44 @@ describe("synthesizeTeamWorkflow — merge-all integration (ADR-0227)", () => {
       task("b", ["a"]),
       task("c"),
     ])
-    const reconcile = workflow.nodes.find((node) => node.id === TEAM_RECONCILE_NODE_ID)
+    const reconcile = workflow.nodes.find(
+      (node) => node.id === teamReconcileNodeId(["c", "a", "b"])
+    )
     expect(reconcile?.type).toBe("action.team.reconcile")
     expect(reconcile?.data.params).toEqual({ mode: "merge-all" })
     const into = workflow.edges
-      .filter((edge) => edge.target === TEAM_RECONCILE_NODE_ID)
+      .filter((edge) => edge.target === teamReconcileNodeId(["c", "a", "b"]))
       .map((edge) => edge.source)
     // `a` is depended on by `b`, so only the terminal `b` and `c` gate it.
     expect(into.sort()).toEqual(["b", "c"])
-    expect(nodeIdToTaskId.has(TEAM_RECONCILE_NODE_ID)).toBe(false)
+    expect(nodeIdToTaskId.has(teamReconcileNodeId(["c", "a", "b"]))).toBe(false)
   })
 
   it("gates on the review node when lead review is on", () => {
     const t = mergeAllTeam({ taskReview: { enabled: true } } as Partial<AgentTeamConfig>)
     const { workflow } = synth(t, [task("a")])
     const into = workflow.edges
-      .filter((edge) => edge.target === TEAM_RECONCILE_NODE_ID)
+      .filter((edge) => edge.target === teamReconcileNodeId(["a"]))
       .map((edge) => edge.source)
     expect(into).toHaveLength(1)
     expect(into[0]).not.toBe("a")
     expect(workflow.nodes.find((node) => node.id === into[0])?.type).toBe("action.team.task.review")
+  })
+
+  it("names each wave's integration after its tasks, so a cached one never answers for another (D07)", () => {
+    const idOf = (...ids: string[]) =>
+      synth(
+        mergeAllTeam(),
+        ids.map((id) => task(id))
+      ).workflow.nodes.find((node) => node.type === "action.team.reconcile")?.id
+    expect(idOf("a", "b")).toBe(idOf("b", "a"))
+    expect(idOf("a", "b")).not.toBe(idOf("c"))
+  })
+
+  it("is the integration alone when no task is left to run", () => {
+    const workflow = synthesizeTeamIntegration({ team: mergeAllTeam(), initialConcurrency: 1 })
+    expect(workflow.nodes.map((node) => node.type)).toEqual(["action.team.reconcile"])
+    expect(workflow.edges).toEqual([])
   })
 
   it("emits nothing for other reconcile modes", () => {
@@ -243,11 +262,11 @@ describe("synthesizeTeamWorkflow — merge-all integration (ADR-0227)", () => {
         config: { ...team.config, workspaceIsolation: { reconcile } },
       } as AgentTeam
       expect(
-        synth(t, [task("a")]).workflow.nodes.some((node) => node.id === TEAM_RECONCILE_NODE_ID)
+        synth(t, [task("a")]).workflow.nodes.some((node) => node.type === "action.team.reconcile")
       ).toBe(false)
     }
     expect(
-      synth(team, [task("a")]).workflow.nodes.some((node) => node.id === TEAM_RECONCILE_NODE_ID)
+      synth(team, [task("a")]).workflow.nodes.some((node) => node.type === "action.team.reconcile")
     ).toBe(false)
   })
 })

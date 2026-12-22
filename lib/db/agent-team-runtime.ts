@@ -669,6 +669,23 @@ export async function listAgentTeamEvidence(
   return rows.filter((item) => evidenceInScope(item, runId, scope)).sortBy("createdAt")
 }
 
+/**
+ * The run whose recorded outcome for this task is exactly this text (as
+ * redacted for the record), newest first; undefined when none is.
+ */
+export async function findAgentTeamOutcomeRunId(
+  taskId: string,
+  text: string
+): Promise<string | undefined> {
+  const { hash } = await makeAgentTeamContent(text, "text/plain", 0)
+  const rows = await getDb()
+    .agentTeamEvidence.where("taskId")
+    .equals(taskId)
+    .filter((row) => row.kind === "outcome" && row.contentHash === hash)
+    .sortBy("createdAt")
+  return rows.at(-1)?.runId
+}
+
 /** One entry per id, `undefined` where none exists. */
 export async function getAgentTeamEvidence(
   ids: readonly string[]

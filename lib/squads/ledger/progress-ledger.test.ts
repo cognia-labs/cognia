@@ -1,6 +1,8 @@
 import {
   assessProgressDeterministic,
+  evidenceLandmark,
   judgeProgress,
+  resultLandmark,
   type LedgerSnapshot,
   type ProgressLedgerVerdict,
 } from "./progress-ledger"
@@ -48,49 +50,66 @@ const verdict = (over: Partial<ProgressLedgerVerdict> = {}): ProgressLedgerVerdi
   ...over,
 })
 
-const snap = (completedCount: number, outputChars: number): LedgerSnapshot => ({
+const snap = (completedCount: number, ...landmarks: string[]): LedgerSnapshot => ({
   completedCount,
-  outputChars,
+  landmarks: new Set(landmarks),
 })
 
 describe("assessProgressDeterministic", () => {
   it("treats the first wave (no prior snapshot) as baseline progress", () => {
-    const a = assessProgressDeterministic(undefined, snap(1, 100), 0)
+    const a = assessProgressDeterministic(undefined, snap(1, "a"), 0)
     expect(a.stalled).toBe(false)
     expect(a.stallCount).toBe(0)
     expect(a.madeProgress).toBe(true)
   })
 
-  it("counts new completed tasks as progress and resets the stall counter", () => {
-    const a = assessProgressDeterministic(snap(1, 100), snap(2, 100), 3)
+  it("does not take a finished task for progress when it produced nothing new (D17)", () => {
+    const a = assessProgressDeterministic(snap(1, "a"), snap(2, "a"), 3)
+    expect(a.madeProgress).toBe(false)
+    expect(a.stallCount).toBe(4)
+  })
+
+  it("counts a result or change the run did not have as progress and resets the counter", () => {
+    const a = assessProgressDeterministic(snap(2, "a"), snap(2, "a", "b"), 1)
     expect(a.madeProgress).toBe(true)
-    expect(a.stalled).toBe(false)
     expect(a.stallCount).toBe(0)
   })
 
-  it("counts net new output as progress even with no new completed tasks", () => {
-    const a = assessProgressDeterministic(snap(2, 100), snap(2, 500), 1)
-    expect(a.madeProgress).toBe(true)
-    expect(a.stallCount).toBe(0)
-  })
-
-  it("flags a stall when neither completed count nor output grew", () => {
-    const a = assessProgressDeterministic(snap(2, 300), snap(2, 300), 0)
+  it("flags a stall when nothing new was produced", () => {
+    const a = assessProgressDeterministic(snap(2, "a"), snap(2, "a"), 0)
     expect(a.stalled).toBe(true)
     expect(a.madeProgress).toBe(false)
     expect(a.stallCount).toBe(1)
   })
 
   it("accumulates consecutive stalls", () => {
-    const first = assessProgressDeterministic(snap(2, 300), snap(2, 300), 0)
-    const second = assessProgressDeterministic(snap(2, 300), snap(2, 300), first.stallCount)
+    const first = assessProgressDeterministic(snap(2, "a"), snap(2, "a"), 0)
+    const second = assessProgressDeterministic(snap(2, "a"), snap(2, "a"), first.stallCount)
     expect(second.stallCount).toBe(2)
   })
 
-  it("treats a shrinking output (e.g. a retracted result) as a stall, not progress", () => {
-    const a = assessProgressDeterministic(snap(2, 500), snap(2, 400), 0)
+  it("treats a retracted result as a stall, not progress", () => {
+    const a = assessProgressDeterministic(snap(2, "a", "b"), snap(2, "a"), 0)
     expect(a.stalled).toBe(true)
     expect(a.stallCount).toBe(1)
+  })
+})
+
+describe("landmarks", () => {
+  it("reads the same words as the same answer and empty text as none", () => {
+    expect(resultLandmark("Not  done\n")).toBe(resultLandmark("not done"))
+    expect(resultLandmark("Done")).not.toBe(resultLandmark("not done"))
+    expect(resultLandmark("  \n")).toBeUndefined()
+  })
+
+  it("counts diffs and commits, never the records every dispatch leaves", () => {
+    expect(evidenceLandmark({ kind: "diff", title: "Workspace changes", contentHash: "h" })).toBe(
+      "diff:h"
+    )
+    expect(evidenceLandmark({ kind: "commit", title: "abc" })).toBe("commit:abc")
+    expect(evidenceLandmark({ kind: "diff", title: "Workspace changes" })).toBeUndefined()
+    expect(evidenceLandmark({ kind: "outcome", title: "x", contentHash: "h" })).toBeUndefined()
+    expect(evidenceLandmark({ kind: "activity", title: "x" })).toBeUndefined()
   })
 })
 

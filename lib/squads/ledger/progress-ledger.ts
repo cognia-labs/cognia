@@ -6,15 +6,17 @@
  * stall) an LLM judgment that can escalate beyond a plain re-plan.
  *
  * Layer 1 (deterministic, every wave, no LLM): {@link assessProgressDeterministic}
- * compares a per-wave snapshot (completed-task count + total result chars) to the
- * prior wave and accumulates a stall counter — the signal the pool does NOT
- * provide (the pool tracks availability/failure-class, not progress).
+ * asks whether the wave added work the run did not have: an answer nobody gave
+ * before, a diff or a commit. A finished task alone is not progress, because a
+ * re-plan gives the same attempt a new task id every wave. This is the signal
+ * the pool does NOT provide (it tracks availability/failure-class).
  *
  * Layer 2 (LLM, only once the stall counter crosses the threshold):
  * {@link judgeProgress} — see below.
  */
 import { z } from "zod"
 import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamEvidence } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import type { TeamRunContext } from "../team-run-context"
 import { readDependencyResultsForRun } from "../memory/shared-memory-orchestrator"
 import { dispatchStructured } from "../teammate/structured-dispatch"
@@ -26,14 +28,29 @@ import {
 } from "../team-prompts"
 
 export interface LedgerSnapshot {
-  /** Number of tasks completed so far this run. */
+  /** Number of tasks completed so far this run. Reported, never judged. */
   completedCount: number
-  /** Total characters of all completed-task results on the blackboard. */
-  outputChars: number
+  /** Every distinct piece of work the run has produced ({@link resultLandmark}). */
+  landmarks: ReadonlySet<string>
+}
+
+/** One answer as a landmark: the same words are the same answer. Empty text is none. */
+export function resultLandmark(text: string): string | undefined {
+  const normalized = text.trim().replace(/\s+/g, " ").toLowerCase()
+  return normalized ? `result:${normalized}` : undefined
+}
+
+/** A change to the workspace as a landmark, even when its task answered nothing. */
+export function evidenceLandmark(
+  evidence: Pick<AgentTeamEvidence, "kind" | "title" | "contentHash">
+): string | undefined {
+  if (evidence.kind === "commit") return `commit:${evidence.title}`
+  if (evidence.kind === "diff" && evidence.contentHash) return `diff:${evidence.contentHash}`
+  return undefined
 }
 
 export interface ProgressAssessment {
-  /** True when this wave neither completed a new task nor grew the output. */
+  /** True when this wave produced nothing the run did not already have. */
   stalled: boolean
   /** Consecutive stalled waves, including this one (0 when progress was made). */
   stallCount: number
@@ -44,9 +61,8 @@ export interface ProgressAssessment {
 }
 
 /**
- * Compare the current wave's snapshot against the previous one. Progress is "a
- * new completed task OR net-new output"; anything else is a stall and bumps the
- * counter. The first wave (no prior snapshot) is always treated as progress.
+ * Compare the current wave's snapshot against the previous one. Progress is a
+ * landmark no earlier wave had; anything else is a stall and bumps the counter. The first wave (no prior snapshot) is always treated as progress.
  */
 export function assessProgressDeterministic(
   prev: LedgerSnapshot | undefined,
@@ -57,21 +73,20 @@ export function assessProgressDeterministic(
     return { stalled: false, stallCount: 0, madeProgress: true, reason: "first wave (baseline)" }
   }
   const newCompleted = curr.completedCount - prev.completedCount
-  const newOutput = curr.outputChars - prev.outputChars
-  const madeProgress = newCompleted > 0 || newOutput > 0
-  if (madeProgress) {
+  const newLandmarks = [...curr.landmarks].filter((landmark) => !prev.landmarks.has(landmark))
+  if (newLandmarks.length > 0) {
     return {
       stalled: false,
       stallCount: 0,
       madeProgress: true,
-      reason: `progress: +${newCompleted} task(s), ${newOutput >= 0 ? "+" : ""}${newOutput} chars`,
+      reason: `progress: +${newCompleted} task(s), ${newLandmarks.length} new result(s) or change(s)`,
     }
   }
   return {
     stalled: true,
     stallCount: prevStallCount + 1,
     madeProgress: false,
-    reason: "stall: no new completed task or output this wave",
+    reason: `stall: +${newCompleted} task(s), nothing the run did not already have`,
   }
 }
 

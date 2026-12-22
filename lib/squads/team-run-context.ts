@@ -254,6 +254,8 @@ export interface TeamRunContext {
   readonly cancelledTaskIds?: Set<string>
   /** Task IDs blocked because a required upstream dependency was cancelled. */
   readonly blockedByCancelledTaskIds?: Set<string>
+  /** Set when `merge-all` left changes outside its target: the run parks on it. */
+  integrationGap?: import("./workspace/integrate-team-run").TeamIntegrationGap
 }
 
 const registry = new Map<string, TeamRunContext>()

@@ -1,11 +1,12 @@
 /**
  * Resolution of the blocking lead-review policy (ADR-0071).
  *
- * Two surfaces have to agree on the answers here — the synthesizer (does this
- * run get review nodes at all?) and the review executor (how many revisions do
- * I get?) — and they read the config at different times, in different files. A
- * disagreement is silent and severe: nodes emitted with no budget, or a budget
- * applied to nodes that were never emitted. So both read this.
+ * Four surfaces have to agree on the answers here: the synthesizer (does this
+ * run get review nodes at all?), the runtime (is a reviewer wired?), the
+ * dispatcher (who writes the task's terminal status?) and the review executor
+ * (how many revisions do I get?). They read the config at different times, in
+ * different files, and a disagreement is severe: review nodes in a run without
+ * a reviewer, or a card shown completed before its review. So all read this.
  */
 
 import type { AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
@@ -25,9 +26,14 @@ export const DEFAULT_TASK_REVIEW_MAX_REVISIONS = 2
  */
 export const MAX_TASK_REVIEW_REVISIONS = 5
 
-/** Review is opt-in: an unconfigured team behaves exactly as it did before. */
+/**
+ * Whether every task of the run passes a lead review. Opt-in, except that
+ * parallel isolated writers always have one: their changesets are integrated
+ * without anybody else reading them, so turning `taskReview` off does not
+ * apply there.
+ */
 export function isTaskReviewEnabled(config: AgentTeamConfig | undefined): boolean {
-  return config?.taskReview?.enabled === true
+  return config?.taskReview?.enabled === true || config?.writeMode === "isolated-parallel"
 }
 
 /**

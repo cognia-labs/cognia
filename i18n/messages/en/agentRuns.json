@@ -271,7 +271,9 @@
         "evidence_incomplete": "required completion evidence is missing",
         "ssh_host_unreachable": "the SSH host of the workspace stopped answering; the run resumes once it answers again",
         "ssh_host_unverified": "the SSH host presented a changed or unknown host key, or asks for a one-time code; verify it, then retry",
-        "ssh_workspace_untrusted": "the SSH workspace folder is restricted now; trust it again, then retry"
+        "ssh_workspace_untrusted": "the SSH workspace folder is restricted now; trust it again, then retry",
+        "integration_awaiting_approval": "the team's changes wait for your approval in Source Control; approve or abandon them, then retry to integrate",
+        "integration_blocked": "some of the team's changes were not integrated (a conflict, a failed check or a requested change); fix or abandon them in Source Control, then retry to integrate"
       }
     }
   },

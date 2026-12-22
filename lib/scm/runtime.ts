@@ -82,7 +82,11 @@ export interface ScmRuntimeInput {
 
 export interface ScmRuntime {
   host: ScmHost
-  review(changesetId: string, signal: AbortSignal): Promise<ChangesetReviewResult>
+  review(
+    changesetId: string,
+    signal: AbortSignal,
+    options?: { keepPersonVerdict?: boolean }
+  ): Promise<ChangesetReviewResult>
   integrate(input: IntegrateChangesetsInput): Promise<IntegrationOutcome>
 }
 
@@ -215,7 +219,7 @@ export function createScmRuntime(input: ScmRuntimeInput): ScmRuntime {
   const customInstructions = input.appSettings?.gitSettings?.reviewAI?.customInstructions
   return {
     host,
-    review: async (changesetId, signal) => {
+    review: async (changesetId, signal, options) => {
       const scope = operationScope(input, scm, host)
       const { host: boundHost, scm: boundScm, origin } = scope
       const changeset = await boundHost.getChangeset(changesetId)
@@ -292,6 +296,7 @@ export function createScmRuntime(input: ScmRuntimeInput): ScmRuntime {
           },
           acceptancePort: port,
           signal,
+          ...(options?.keepPersonVerdict ? { keepPersonVerdict: true } : {}),
         })
       } finally {
         if (verification.stopUnproven()) {

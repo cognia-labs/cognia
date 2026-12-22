@@ -10,6 +10,7 @@ import {
   integrateTeamRun,
   integrationBranchName,
   orderByDependencies,
+  teamIntegrationGap,
   type AgentTeamIntegrationDeps,
   type TeamIntegrationCandidate,
 } from "./integrate-team-run"
@@ -42,12 +43,23 @@ function scenario(
     /** Tasks whose capture fails with a host error. */
     failCapture?: string[]
     existingBranch?: boolean
+    /** What earlier legs of the run captured. */
+    earlier?: AgentChangeset[]
   } = {}
 ) {
   const captured: CaptureChangeset[] = []
   const changesets = new Map<string, AgentChangeset>()
+  for (const changeset of options.earlier ?? []) changesets.set(changeset.changesetId, changeset)
   const taskOf = (workspaceId: string) => workspaceId.split("-").slice(2).join("-")
   const host = {
+    listChangesets: jest.fn(async (filter?: { ownerRef?: string | null }) =>
+      [...changesets.values()].filter((changeset) => changeset.ownerRef === filter?.ownerRef)
+    ),
+    abandonChangeset: jest.fn(async (changesetId: string) => {
+      const changeset = { ...changesets.get(changesetId)!, state: "abandoned" as const }
+      changesets.set(changesetId, changeset)
+      return changeset
+    }),
     captureChangeset: jest.fn(async (input: CaptureChangeset) => {
       captured.push(input)
       const task = taskOf(input.workspaceId)
@@ -55,8 +67,13 @@ function scenario(
         throw { code: "nothing_to_capture", message: "nothing" }
       if (options.failCapture?.includes(task))
         throw { code: "overlay_conflict", message: `src/${task}.ts` }
+      // An unchanged tree keeps its record, as the host does.
+      if (input.changesetId) return changesets.get(input.changesetId)!
       const changeset = {
-        changesetId: `cs-${task}`,
+        changesetId: changesets.has(`cs-${task}`) ? `cs-${task}-again` : `cs-${task}`,
+        workspaceId: input.workspaceId,
+        ownerRef: "run-1",
+        state: "draft",
         headSha: `h-${task}`,
         dependsOn: input.dependsOn ?? [],
         requiredChecks: input.requiredChecks ?? [],
@@ -67,41 +84,48 @@ function scenario(
       return changeset
     }),
   }
-  const review = jest.fn(async (changesetId: string): Promise<ChangesetReviewResult> => {
-    const changeset = changesets.get(changesetId)!
-    const task = changesetId.replace(/^cs-/, "")
-    const verdict = options.verdicts?.[task] ?? "approve"
-    const reviewRecord: ChangesetReview = {
-      headSha: changeset.headSha,
-      verdict: verdict === "changes" ? "requestChanges" : "approve",
-      reviewer: "agent",
-      riskTier: verdict === "human" ? "high" : "low",
-      reasons: [],
-      findings: [],
-      requiresHumanApproval: verdict === "human",
-      recordedAt: 1,
+  const review = jest.fn(
+    async (
+      changesetId: string,
+      reviewOptions?: { keepPersonVerdict?: boolean }
+    ): Promise<ChangesetReviewResult> => {
+      const changeset = changesets.get(changesetId)!
+      if (reviewOptions?.keepPersonVerdict)
+        return { changeset, policy: null, risk: null, agent: null, checks: [] }
+      const task = changesetId.replace(/^cs-|-again$/g, "")
+      const verdict = options.verdicts?.[task] ?? "approve"
+      const reviewRecord: ChangesetReview = {
+        headSha: changeset.headSha,
+        verdict: verdict === "changes" ? "requestChanges" : "approve",
+        reviewer: "agent",
+        riskTier: verdict === "human" ? "high" : "low",
+        reasons: [],
+        findings: [],
+        requiresHumanApproval: verdict === "human",
+        recordedAt: 1,
+      }
+      const reviewed = {
+        ...changeset,
+        review: reviewRecord,
+        requiredChecks: verdict === "failingCheck" ? ["unit"] : changeset.requiredChecks,
+        checks:
+          verdict === "failingCheck"
+            ? [
+                {
+                  headSha: changeset.headSha,
+                  profileId: "unit",
+                  outcome: "failed" as const,
+                  tier: null,
+                  reportDigest: null,
+                  logTail: null,
+                  ranAt: 1,
+                },
+              ]
+            : [],
+      }
+      return { changeset: reviewed, policy: null, risk: null, agent: null, checks: [] }
     }
-    const reviewed = {
-      ...changeset,
-      review: reviewRecord,
-      requiredChecks: verdict === "failingCheck" ? ["unit"] : changeset.requiredChecks,
-      checks:
-        verdict === "failingCheck"
-          ? [
-              {
-                headSha: changeset.headSha,
-                profileId: "unit",
-                outcome: "failed" as const,
-                tier: null,
-                reportDigest: null,
-                logTail: null,
-                ranAt: 1,
-              },
-            ]
-          : [],
-    }
-    return { changeset: reviewed, policy: null, risk: null, agent: null, checks: [] }
-  })
+  )
   const integrate = jest.fn(
     async (input: IntegrateChangesetsInput): Promise<IntegrationOutcome> => ({
       kind: "published",
@@ -639,6 +663,148 @@ describe("integrateTeamRun", () => {
         s.deps
       )
       expect(result.roots[1]).toEqual(expect.objectContaining({ merged: ["cs-app"], holds: [] }))
+    })
+  })
+})
+
+/** A changeset an earlier leg of `run-1` captured for `taskId`. */
+function earlier(taskId: string, over: Partial<AgentChangeset>, root = "app"): AgentChangeset {
+  return {
+    changesetId: `cs-${taskId}`,
+    workspaceId: `ws-${root}-${taskId}`,
+    ownerRef: "run-1",
+    state: "approved",
+    headSha: `h-${taskId}`,
+    dependsOn: [],
+    requiredChecks: [],
+    checks: [],
+    review: null,
+    approval: null,
+    createdAt: 1,
+    ...over,
+  } as AgentChangeset
+}
+
+/** A person approved this head. */
+const approved = (taskId: string): Partial<AgentChangeset> => ({
+  review: {
+    headSha: `h-${taskId}`,
+    verdict: "approve",
+    reviewer: "user",
+    riskTier: "high",
+    reasons: [],
+    findings: [],
+    requiresHumanApproval: true,
+    recordedAt: 2,
+  },
+  approval: { headSha: `h-${taskId}`, approver: "user", approvedAt: 2 },
+})
+
+describe("integrateTeamRun: a later leg of the run (D08)", () => {
+  const run = (s: ReturnType<typeof scenario>, ...args: Parameters<typeof candidate>[]) =>
+    integrateTeamRun(
+      "run-1",
+      args.map((each) => candidate(...each)),
+      { b: ["a"] },
+      DEFAULT_AGENT_TEAM_INTEGRATION,
+      s.deps
+    )
+
+  it("integrates a change once a person approved its head, without reviewing over the approval", async () => {
+    const s = scenario({ verdicts: { a: "human" }, earlier: [earlier("a", approved("a"))] })
+    const result = await run(s, ["a"])
+    expect(s.captured[0]).toMatchObject({ changesetId: "cs-a" })
+    expect(s.review).toHaveBeenCalledWith("cs-a", { keepPersonVerdict: true })
+    expect(result.roots[0].merged).toEqual(["cs-a"])
+    expect(teamIntegrationGap(result)).toBeNull()
+  })
+
+  it("asks again when the approval was for another head", async () => {
+    const s = scenario({
+      verdicts: { a: "human" },
+      earlier: [earlier("a", { ...approved("a"), headSha: "h-new" })],
+    })
+    const result = await run(s, ["a"])
+    expect(result.roots[0].awaitingApproval).toEqual(["cs-a"])
+  })
+
+  it("keeps what already merged and lets its dependents in", async () => {
+    const s = scenario({ earlier: [earlier("a", { state: "merged" })] })
+    const result = await run(s, ["a"], ["b"])
+    expect(s.captured.map((input) => input.workspaceId)).toEqual(["ws-app-b"])
+    expect(s.captured[0].dependsOn).toEqual([])
+    expect(s.integrate).toHaveBeenCalledWith(expect.objectContaining({ changesetIds: ["cs-b"] }))
+    expect(result.changesets).toEqual({ "app:a": "cs-a", "app:b": "cs-b" })
+    expect(teamIntegrationGap(result)).toBeNull()
+  })
+
+  it.each(["abandoned", "rolledBack"] as const)(
+    "leaves out a change a person %s, and counts it settled",
+    async (state) => {
+      const s = scenario({ earlier: [earlier("a", { state })] })
+      const result = await run(s, ["a"])
+      expect(s.host.captureChangeset).not.toHaveBeenCalled()
+      expect(result.roots[0].abandoned).toEqual(["cs-a"])
+      expect(teamIntegrationGap(result)).toBeNull()
+    }
+  )
+
+  it("tries a change the queue gave back again as a new changeset", async () => {
+    const s = scenario({ earlier: [earlier("a", { state: "conflicted" })] })
+    const result = await run(s, ["a"])
+    expect(s.host.abandonChangeset).toHaveBeenCalledWith("cs-a")
+    expect(result.roots[0].merged).toEqual(["cs-a-again"])
+  })
+
+  it("takes a person's approval as the decision a cross-repository consumer waits for", async () => {
+    const s = scenario({
+      earlier: [earlier("a", { state: "merged" }, "sdk"), earlier("b", approved("b"), "app")],
+    })
+    const result = await run(s, ["a", "sdk"], ["b", "app"])
+    expect(result.roots.map((root) => [root.logicalRootId, root.merged])).toEqual([
+      ["sdk", []],
+      ["app", ["cs-b"]],
+    ])
+    expect(teamIntegrationGap(result)).toBeNull()
+  })
+})
+
+describe("teamIntegrationGap (D08)", () => {
+  const integrated = (options: Parameters<typeof scenario>[0], ...tasks: string[]) =>
+    integrateTeamRun(
+      "run-1",
+      tasks.map((taskId) => candidate(taskId)),
+      { b: ["a"] },
+      {
+        ...DEFAULT_AGENT_TEAM_INTEGRATION,
+        target: options?.currentBranch === null ? "base" : "branch",
+      },
+      scenario(options).deps
+    )
+
+  it("finds none when everything landed or changed nothing", async () => {
+    expect(teamIntegrationGap(await integrated({ unchanged: ["a"] }, "a", "b"))).toBeNull()
+  })
+
+  it("waits for approval when that is all that is missing, dependents included", async () => {
+    expect(
+      teamIntegrationGap(await integrated({ verdicts: { a: "human" } }, "a", "b", "c"))
+    ).toEqual({
+      reason: "integration_awaiting_approval",
+      outstanding: 2,
+      detail: "app: 2 awaiting approval",
+    })
+  })
+
+  it.each([
+    ["a change was sent back", { verdicts: { a: "changes" as const } }],
+    ["a capture failed", { failCapture: ["a"] }],
+    ["a change conflicted", { conflicting: ["cs-a"] }],
+    ["the target was refused", { currentBranch: null }],
+  ])("is blocked when %s", async (_name, options) => {
+    expect(teamIntegrationGap(await integrated(options, "a"))).toMatchObject({
+      reason: "integration_blocked",
+      outstanding: 1,
     })
   })
 })

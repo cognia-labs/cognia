@@ -271,7 +271,9 @@
         "evidence_incomplete": "缺少必需的完成证据",
         "ssh_host_unreachable": "工作区的 SSH 主机已无响应；主机恢复响应后运行将继续",
         "ssh_host_unverified": "SSH 主机出示了已变更或未知的主机密钥，或要求一次性验证码；验证后再重试",
-        "ssh_workspace_untrusted": "SSH 工作区文件夹现处于受限模式；重新信任后再重试"
+        "ssh_workspace_untrusted": "SSH 工作区文件夹现处于受限模式；重新信任后再重试",
+        "integration_awaiting_approval": "团队的改动正在“源代码管理”中等你批准；批准或放弃后，重试即可集成",
+        "integration_blocked": "团队的部分改动没有集成（有冲突、检查未通过或被要求修改）；请先在“源代码管理”中处理或放弃，再重试集成"
       }
     }
   },

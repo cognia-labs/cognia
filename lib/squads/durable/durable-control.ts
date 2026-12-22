@@ -309,32 +309,13 @@ async function defaultReenter(input: { teamId: string; runId: string }): Promise
     await import("../squad/squad-lifecycle-runner")
   const restored = await restoreSquadRunInput(input.teamId, input.runId)
   if (!restored) return undefined
-  const { remaining } = await prepareSquadResume(input.teamId)
-  if (remaining === 0) {
-    const now = Date.now()
-    const current = await getAgentTeamRun(input.runId)
-    if (!current || isTerminalTeamStatus(current.status)) return undefined
-    if (
-      !(await updateAgentTeamRunIfCurrent(input.runId, current, {
-        status: "completed",
-        completedAt: now,
-        updatedAt: now,
-      }))
-    )
-      return undefined
-    const { settleAgentTeamExecutionRun } = await import("@/lib/execution/agent-team-bridge")
-    const run = await getAgentTeamRun(input.runId)
-    if (run) await settleAgentTeamExecutionRun(run, "completed", now).catch(() => undefined)
-    await setMirroredTeamStatus(input.teamId, "completed")
-    const { emitTeamCompletedSchedulerEvent, notifySquadRunEnded } =
-      await import("../squad/squad-lifecycle-runner")
-    void emitTeamCompletedSchedulerEvent(input.teamId, "completed")
-    notifySquadRunEnded(input.runId)
-    return undefined
-  }
+  await prepareSquadResume(input.teamId, restored)
+  // Even with no task left: integration, delivery and completion belong to
+  // the lifecycle, so a run resumed at its very end still does all three.
   return runSquadLifecycle({
     ...restored,
     taskFilter: resumeTaskFilter,
+    resume: true,
   })
 }
 

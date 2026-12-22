@@ -19,7 +19,7 @@ import {
   engineChangeSignature,
   installIssueRunBridge,
 } from "./install"
-import { IssueRunRegistry, resetIssueRunRegistry } from "./registry"
+import { IssueRunRegistry, cancelIssueRun, resetIssueRunRegistry } from "./registry"
 import { AGENT_TASK_RUN_ADAPTER_ID } from "./agent-task-adapter"
 
 const dbFixture = createDbTestFixture()
@@ -227,6 +227,37 @@ describe("installIssueRunBridge", () => {
     expect((await getIssueRun(live.id))!.status).toBe("failed")
     expect((await getIssue(issue2.id))!.status).toBe("in_review")
     expect(errors).toEqual([])
+    dispose()
+  })
+
+  it("does not turn an unconfirmed stop into a retry loop through its own writes", async () => {
+    const registry = new IssueRunRegistry()
+    const issue = await seedIssue()
+    const dispose = installIssueRunBridge({ registry, subscribeTeamStore: false })
+    const cancel = jest.fn(async () => {
+      throw new Error("not confirmed")
+    })
+    registry.register({
+      ...registry.get(AGENT_TASK_RUN_ADAPTER_ID)!,
+      cancel,
+      poll: async () => null,
+    })
+    const run = await claimIssueRun({
+      status: "running",
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: AGENT_TASK_RUN_ADAPTER_ID,
+      kind: "agent-task",
+      targetId: "agent-task:stuck",
+      by: HUMAN,
+    })
+    await flush()
+    await expect(cancelIssueRun(run.id, registry)).rejects.toThrow("not confirmed")
+    await flush(1_500)
+    // The request itself, plus at most the pass the claim scheduled. Each
+    // failed retry rewrites the run row, which re-emits the live query.
+    expect(cancel.mock.calls.length).toBeLessThanOrEqual(2)
+    expect((await getIssueRun(run.id))!.stopUnconfirmed).toBeDefined()
     dispose()
   })
 

@@ -907,7 +907,6 @@ export class AgentTeamSshWorkspaceController implements AgentTeamWorkspaceContro
       options.deps,
       { unsuccessfulTasks: [...unsuccessfulTasks] }
     )
-    this.candidates.clear()
     const branches = integration.roots.map((root) => root.targetRef).filter((ref) => ref.length > 0)
     const merged = integration.roots.reduce((sum, root) => sum + root.merged.length, 0)
     const waiting = integration.roots.reduce(

@@ -40,6 +40,8 @@ import {
   syncSharedMemoryFromAdapter,
 } from "./shared-memory-orchestrator"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { putAgentTeamEvidenceContent } from "@/lib/db/agent-team-runtime"
 import {
   registerSharedMemoryAdapter,
   __resetSharedMemoryAdaptersForTesting,
@@ -49,6 +51,8 @@ import type {
   SharedMemoryAdapterChangeSet,
 } from "@cognia/plugin-contract/types/plugin/plugin-shared-memory-adapter"
 import type { SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
+
+const dbFixture = createDbTestFixture()
 
 const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -197,6 +201,80 @@ describe("shared-memory-orchestrator", () => {
     })
   })
 
+  describe("a later attempt that cannot be published", () => {
+    it("drops what an earlier attempt of the task put on the board", () => {
+      autoPublishTaskResult(team, task, "first draft", writer, "execution:team:r1")
+      expect(
+        autoPublishTaskResult(team, task, "mail jane.doe@example.com", writer, "execution:team:r1")
+      ).toBeUndefined()
+      expect(readDependencyResults(team.id, [task.id])).toEqual([])
+    })
+  })
+
+  describe("restoreTaskResults", () => {
+    beforeAll(dbFixture.initialize)
+    beforeEach(dbFixture.restore)
+    afterAll(dbFixture.dispose)
+
+    const reader = { runId: "r2", teamId: team.id } as import("../team-run-context").TeamRunContext
+
+    function seedFinishedTask(result: string) {
+      useAgentTeamStore.setState((state) => ({
+        tasks: {
+          ...state.tasks,
+          [task.id]: {
+            ...task,
+            teamId: team.id,
+            description: "",
+            status: "completed",
+            result,
+          } as never,
+        },
+      }))
+    }
+
+    it("puts a finished task back with the run whose recorded outcome it is (D11)", async () => {
+      seedFinishedTask("shipped v2")
+      await putAgentTeamEvidenceContent(
+        {
+          id: "ev-1",
+          runId: "r1",
+          childRunId: "c1",
+          taskId: task.id,
+          kind: "outcome",
+          title: "Agent result",
+          createdAt: 1,
+        } as never,
+        "shipped v2"
+      )
+      expect(await readDependencyResultsForRun(reader, [task.id])).toEqual([
+        expect.objectContaining({ taskId: task.id, value: "shipped v2" }),
+      ])
+      expect(preparePersonalDerivedHistory).toHaveBeenLastCalledWith(undefined, expect.any(Array), {
+        executionRunId: "execution:team:r2",
+        runIds: ["execution:team:r1"],
+      })
+    })
+
+    it("claims no source for a result no run recorded, or that differs from the record", async () => {
+      seedFinishedTask("edited by hand")
+      await putAgentTeamEvidenceContent(
+        {
+          id: "ev-1",
+          runId: "r1",
+          childRunId: "c1",
+          taskId: task.id,
+          kind: "outcome",
+          title: "Agent result",
+          createdAt: 1,
+        } as never,
+        "shipped v2"
+      )
+      expect(await readDependencyResultsForRun(reader, [task.id])).toEqual([])
+      expect(useAgentTeamStore.getState().sharedMemory[team.id]).toBeUndefined()
+    })
+  })
+
   describe("readDependencyResults", () => {
     it("rechecks Host publication provenance and removes private titles and writers with a withheld value", async () => {
       const ctx = {
@@ -218,7 +296,11 @@ describe("shared-memory-orchestrator", () => {
       )
       const result = await readDependencyResultsForRun(ctx, [task.id])
       expect(result).toEqual([
-        { taskId: task.id, value: "[Withheld: personal content of Host owner]" },
+        {
+          taskId: task.id,
+          value: "[Withheld: personal content of Host owner]",
+          withheld: true,
+        },
       ])
       expect(preparePersonalDerivedHistory).toHaveBeenLastCalledWith(undefined, expect.any(Array), {
         executionRunId: "execution:team:consumer",

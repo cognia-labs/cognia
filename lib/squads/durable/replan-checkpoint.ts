@@ -25,6 +25,7 @@ import {
   REPLAN_SCHEMA_HINT,
   type ReplanDecision,
 } from "../gates/replan-schema"
+import { addedByRunMetadata } from "../squad/task-scope"
 import { awaitReplanApproval, type ReplanGateOutcome } from "../gates/replan-gate"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { REPLAN_LEAD_PROMPT, teamPromptContext } from "../team-prompts"
@@ -242,6 +243,7 @@ export async function runReplanCheckpoint(
           ...(nt.expectedOutput ? { expectedOutput: nt.expectedOutput } : {}),
           ...(nt.assignedTo && rosterIds.has(nt.assignedTo) ? { assignedTo: nt.assignedTo } : {}),
           dependencies,
+          metadata: addedByRunMetadata(runId),
         })
         titleToNewId.set(nt.title, created.id)
         knownIds.add(created.id)

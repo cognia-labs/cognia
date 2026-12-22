@@ -50,6 +50,11 @@ export interface ReviewChangesetDeps {
   acceptancePort: AcceptancePort | null
   signal: AbortSignal
   now?: () => number
+  /**
+   * Keep a person's approval of the current head and only run the checks it
+   * owes. Without it a review always records its own verdict.
+   */
+  keepPersonVerdict?: boolean
 }
 
 export interface ChangesetReviewResult {
@@ -108,6 +113,13 @@ export async function reviewChangeset(
   }
   if (changeset.state === "draft") changeset = await deps.host.markChangesetReady(changesetId)
   const headSha = changeset.headSha
+  // A person approved this very head: the automatic pass has nothing to add to
+  // that verdict, and recording its own would take the approval back.
+  const keptVerdict =
+    deps.keepPersonVerdict &&
+    changeset.approval?.headSha === headSha &&
+    changeset.review?.headSha === headSha &&
+    changeset.review.verdict === "approve"
 
   const resolution = await readReviewPolicyAtRef(
     changeset.sourceRoot,
@@ -115,6 +127,7 @@ export async function reviewChangeset(
     deps.readBlob
   )
   if (!resolution.ok) {
+    if (keptVerdict) return { changeset, policy: null, risk: null, agent: null, checks: [] }
     // A policy nobody can parse is not "no policy": fail closed to a human.
     const review: ChangesetReview = {
       headSha,
@@ -136,7 +149,7 @@ export async function reviewChangeset(
 
   const risk = assessChangeRisk(changeset.files, policy)
   const agent =
-    policy.reviewAgent === "off"
+    policy.reviewAgent === "off" || keptVerdict
       ? null
       : await reviewChangesetWithAgent(
           {
@@ -147,22 +160,24 @@ export async function reviewChangeset(
           },
           deps.agent
         )
-  const { verdict, reviewer } = combineVerdict(policy, agent)
-  const reasons = risk.reasons.map(reasonKey)
-  if (agent?.unavailableReason) reasons.push(`reviewAgentUnavailable:${agent.unavailableReason}`)
-  if (agent?.redacted) reasons.push("reviewAgentRedacted")
+  if (!keptVerdict) {
+    const { verdict, reviewer } = combineVerdict(policy, agent)
+    const reasons = risk.reasons.map(reasonKey)
+    if (agent?.unavailableReason) reasons.push(`reviewAgentUnavailable:${agent.unavailableReason}`)
+    if (agent?.redacted) reasons.push("reviewAgentRedacted")
 
-  const review: ChangesetReview = {
-    headSha,
-    verdict,
-    reviewer,
-    riskTier: risk.tier,
-    reasons,
-    findings: agent?.findings ?? [],
-    requiresHumanApproval: risk.requiresHumanApproval || verdict === "unavailable",
-    recordedAt: now(),
+    const review: ChangesetReview = {
+      headSha,
+      verdict,
+      reviewer,
+      riskTier: risk.tier,
+      reasons,
+      findings: agent?.findings ?? [],
+      requiresHumanApproval: risk.requiresHumanApproval || verdict === "unavailable",
+      recordedAt: now(),
+    }
+    changeset = await deps.host.recordChangesetReview(changesetId, review)
   }
-  changeset = await deps.host.recordChangesetReview(changesetId, review)
 
   const profiles = requiredChecksFor(changeset, policy)
   let checks: ChangesetCheck[] = []

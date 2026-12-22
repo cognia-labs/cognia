@@ -51,9 +51,9 @@ jest.mock("../delivery/github-delivery-adapter", () => {
     STACK_PUBLISH_REFUSED_REASON: "delivery_refused",
   }
 })
-const autoPublishTaskResult = jest.fn()
+const restoreTaskResults = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("../memory/shared-memory-orchestrator", () => ({
-  autoPublishTaskResult: (...args: unknown[]) => autoPublishTaskResult(...args),
+  restoreTaskResults: (...args: unknown[]) => restoreTaskResults(...args),
 }))
 const buildAgentTeamRuntimeDeps = jest.fn((opts?: unknown) => ({
   runLeadPlanning: jest.fn(),
@@ -469,6 +469,29 @@ describe("runSquadLifecycle", () => {
     })
     await runSquadLifecycle({ teamId: "t1", runId: "run-1", colocateTeammates: true }, { run })
     expect(run.mock.calls[0]![1]).not.toHaveProperty("colocateTeammates")
+  })
+
+  it("re-enters a run with the task scope it froze at launch", async () => {
+    useAgentTeamStore.getState().upsertTeam(makeTeam())
+    getAgentTeamRun.mockResolvedValue({
+      id: "run-1",
+      teamId: "t1",
+      status: "running",
+      executionConstraints: {
+        version: 1,
+        teamConfig: {},
+        origin: "interactive",
+        triggeredFrom: { source: "ui" },
+        requirePlanApprovalFloor: false,
+        taskScope: ["t-issue"],
+      },
+    })
+    const run = jest.fn(async (_teamId: string, _lifecycleDeps: RunTeamLifecycleDeps) => ({
+      runId: "run-1",
+      status: "completed" as const,
+    }))
+    await runSquadLifecycle({ teamId: "t1", runId: "run-1" }, { run })
+    expect(run.mock.calls[0]![1]).toMatchObject({ taskScope: ["t-issue"] })
   })
 
   // ADR-0248: whose run it is rides the launch that named it, not the frozen
@@ -907,7 +930,7 @@ describe("guardSquadResume", () => {
 })
 
 describe("prepareSquadResume", () => {
-  it("unstrands mid-flight tasks and teammates, re-seeds the blackboard, and counts what is left", async () => {
+  it("unstrands mid-flight tasks and teammates, and re-seeds the blackboard", async () => {
     const store = useAgentTeamStore.getState()
     store.upsertTeam(makeTeam())
     store.upsertTeammate(makeTeammate("lead-1", { role: "lead" }))
@@ -923,7 +946,7 @@ describe("prepareSquadResume", () => {
     store.upsertTask(makeTask("t-review", { status: "review" }))
     store.upsertTask(makeTask("t-todo"))
 
-    const { remaining } = await prepareSquadResume("t1")
+    await prepareSquadResume("t1", { runId: "run-1" })
 
     const after = useAgentTeamStore.getState()
     expect(after.tasks["t-mid"]).toMatchObject({ status: "pending", claimedBy: undefined })
@@ -932,12 +955,29 @@ describe("prepareSquadResume", () => {
     expect(after.tasks["t-review"]?.status).toBe("review")
     expect(after.teammates.w1).toMatchObject({ status: "idle", currentTaskId: undefined })
     expect(after.teammates.w2?.status).toBe("idle")
-    expect(autoPublishTaskResult).toHaveBeenCalledTimes(1)
-    expect(autoPublishTaskResult.mock.calls[0]?.[2]).toBe("shipped")
-    // t-mid, t-claimed and t-todo remain. Done and review do not re-dispatch.
-    expect(remaining).toBe(3)
+    // Which results may go back, and with which source, is that function's call.
+    expect(restoreTaskResults).toHaveBeenCalledWith("t1", expect.arrayContaining(["t-done"]))
     expect(resumeTaskFilter(makeTask("x", { status: "review" }))).toBe(false)
     expect(resumeTaskFilter(makeTask("x", { status: "pending" }))).toBe(true)
+  })
+
+  it("resumes only the tasks the run is for, leaving another run's as they were", async () => {
+    const store = useAgentTeamStore.getState()
+    store.upsertTeam(makeTeam())
+    store.upsertTask(makeTask("t-other", { status: "failed" }))
+    store.upsertTask(makeTask("t-other-mid", { status: "in_progress" }))
+    store.upsertTask(makeTask("t-mine", { status: "in_progress" }))
+    store.upsertTask(makeTask("t-added", { metadata: { addedByRunId: "run-2" } }))
+
+    await prepareSquadResume("t1", {
+      runId: "run-2",
+      taskScope: ["t-mine"],
+    })
+
+    const { tasks } = useAgentTeamStore.getState()
+    expect(tasks["t-mine"]?.status).toBe("pending")
+    expect(tasks["t-other"]?.status).toBe("failed")
+    expect(tasks["t-other-mid"]?.status).toBe("in_progress")
   })
 })
 

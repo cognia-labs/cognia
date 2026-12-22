@@ -99,6 +99,7 @@
       "requireResultReviewHint": "自动运行成功的任务将进入「评审」列等待人工验收；运行本身不受阻塞。",
       "taskReview": "由 Lead 评审每个任务",
       "taskReviewHint": "在依赖任务开始之前，Lead 会评审每个任务的产出及其实际改动的 diff。被驳回的工作会退回给同一位成员修订。无法通过评审的任务会让整个运行失败。",
+      "taskReviewRequiredHint": "成员在各自的工作树中并行写入，因此始终启用此评审。",
       "taskReviewMaxRevisions": "修订次数"
     },
     "budget": {

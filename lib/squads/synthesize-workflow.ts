@@ -61,6 +61,8 @@ export interface SynthesizeInput {
    * to empty → the single-pass synthesis behaves exactly as before.
    */
   satisfiedDependencyIds?: ReadonlySet<string>
+  /** No task is left; only the `merge-all` integration still has to run. */
+  integrateOnly?: boolean
 }
 
 export interface SynthesizeResult {
@@ -147,11 +149,30 @@ export function validateTeamTaskGraph(
   }
 }
 
-/** The one integration node a `merge-all` team's workflow ends in. Not a task. */
-export const TEAM_RECONCILE_NODE_ID = "__team_reconcile__"
+/**
+ * The one integration node a `merge-all` team's workflow ends in. Not a task.
+ *
+ * Named after the tasks it integrates: every wave of an adaptive run shares
+ * one `runId`, and the step cache replays a completed step by node id, so a
+ * constant id would answer wave 2's integration with wave 1's result. The
+ * same tasks keep the same id, so a replay after a crash is still a replay.
+ */
+export function teamReconcileNodeId(taskIds: readonly string[]): string {
+  return `__team_reconcile__:${[...taskIds].sort().join(",")}`
+}
+
+/**
+ * The workflow of a resumed `merge-all` run whose tasks are all done but whose
+ * changes are not integrated yet: the integration node alone.
+ */
+export function synthesizeTeamIntegration(
+  input: Omit<SynthesizeInput, "tasks" | "satisfiedDependencyIds" | "integrateOnly">
+): VisualWorkflow {
+  return synthesizeTeamWorkflow({ ...input, tasks: [], integrateOnly: true }).workflow
+}
 
 export function synthesizeTeamWorkflow(input: SynthesizeInput): SynthesizeResult {
-  validateTeamTaskGraph(input.tasks, input.satisfiedDependencyIds)
+  if (!input.integrateOnly) validateTeamTaskGraph(input.tasks, input.satisfiedDependencyIds)
   const taskIdSet = new Set(input.tasks.map((task) => task.id))
   const isIntra = (dependency: string): boolean => taskIdSet.has(dependency)
 
@@ -204,8 +225,7 @@ export function synthesizeTeamWorkflow(input: SynthesizeInput): SynthesizeResult
   // dispatch. Emitted here rather than by the executor so the *scheduler*
   // enforces the gate — an unapproved task's dependents are simply not
   // runnable, instead of relying on downstream nodes to check a flag.
-  const integrationReviewRequired = input.team.config?.writeMode === "isolated-parallel"
-  const reviewEnabled = isTaskReviewEnabled(input.team.config) || integrationReviewRequired
+  const reviewEnabled = isTaskReviewEnabled(input.team.config)
   if (reviewEnabled) {
     const maxRevisions = resolveMaxRevisions(input.team.config)
     for (const t of input.tasks) {
@@ -270,10 +290,14 @@ export function synthesizeTeamWorkflow(input: SynthesizeInput): SynthesizeResult
   // terminal gate, so the scheduler runs it last; under `errorPolicy: "stop"` a
   // failed task stops the run before anything is integrated. With adaptive
   // waves each wave integrates its own candidates onto the same run branch.
-  if (input.team.config?.workspaceIsolation?.reconcile === "merge-all" && input.tasks.length > 0) {
+  if (
+    input.team.config?.workspaceIsolation?.reconcile === "merge-all" &&
+    (input.tasks.length > 0 || input.integrateOnly)
+  ) {
+    const reconcileId = teamReconcileNodeId(input.tasks.map((t) => t.id))
     const dependedOn = new Set(input.tasks.flatMap((t) => t.dependencies.filter(isIntra)))
     nodes.push({
-      id: TEAM_RECONCILE_NODE_ID,
+      id: reconcileId,
       type: "action.team.reconcile",
       typeVersion: 1,
       position: { x: 0, y: 0 },
@@ -282,9 +306,9 @@ export function synthesizeTeamWorkflow(input: SynthesizeInput): SynthesizeResult
     for (const t of input.tasks) {
       if (dependedOn.has(t.id)) continue
       edges.push({
-        id: `${gateOf(t.id)}->${TEAM_RECONCILE_NODE_ID}`,
+        id: `${gateOf(t.id)}->${reconcileId}`,
         source: gateOf(t.id),
-        target: TEAM_RECONCILE_NODE_ID,
+        target: reconcileId,
       } as WorkflowEdge)
     }
   }

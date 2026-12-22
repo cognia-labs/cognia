@@ -187,6 +187,21 @@ describe("GovernanceSection", () => {
       expect(screen.getByTestId("task-review-max-revisions")).toHaveValue(2)
     })
 
+    it("shows the review as on and fixed when parallel writers require it", () => {
+      render(
+        <GovernanceSection
+          team={makeTeam(undefined, {
+            writeMode: "isolated-parallel",
+            taskReview: { enabled: false },
+          })}
+        />
+      )
+      expect(screen.getByTestId("task-review-toggle")).toBeChecked()
+      expect(screen.getByTestId("task-review-toggle")).toBeDisabled()
+      expect(screen.getByTestId("task-review-required")).toBeInTheDocument()
+      expect(screen.getByTestId("task-review-max-revisions")).toHaveValue(2)
+    })
+
     it("persists an edited revision budget", () => {
       render(<GovernanceSection team={makeTeam(undefined, { taskReview: { enabled: true } })} />)
 

@@ -20,6 +20,15 @@ describe("isTaskReviewEnabled", () => {
     expect(isTaskReviewEnabled(config({ enabled: true }))).toBe(true)
     expect(isTaskReviewEnabled(config({ enabled: false }))).toBe(false)
   })
+
+  it("is always on for parallel isolated writers, whatever the switch says", () => {
+    const parallel = (enabled: boolean): AgentTeamConfig => ({
+      ...config({ enabled }),
+      writeMode: "isolated-parallel",
+    })
+    expect(isTaskReviewEnabled(parallel(false))).toBe(true)
+    expect(isTaskReviewEnabled(parallel(true))).toBe(true)
+  })
 })
 
 describe("resolveMaxRevisions", () => {

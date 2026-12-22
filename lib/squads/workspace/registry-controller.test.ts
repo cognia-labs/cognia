@@ -719,7 +719,7 @@ describe("AgentTeamRegistryWorkspaceController", () => {
         config: { target: "branch", strategy: "merge", onConflict: "skip", requiredChecks: [] },
         dependencies: {},
         deps: {
-          host: { captureChangeset } as never,
+          host: { captureChangeset, listChangesets: async () => [] } as never,
           review: review as never,
           integrate: integrate as never,
           currentBranch: async () => "main",
@@ -751,6 +751,57 @@ describe("AgentTeamRegistryWorkspaceController", () => {
     )
   })
 
+  it("takes back completed tasks after a restart, naming one whose environment is gone (D08)", async () => {
+    const restored = bundle("bundle-a", "app")
+    const controller = dispatchingController({
+      listBundles: async () => [
+        { ...restored, ownerRef: "another-run" },
+        {
+          ...restored,
+          bundleId: "bundle-a",
+          leases: [{ ...restored.leases[0], workspaceId: "ws-a" }],
+        },
+      ],
+    })
+    const child = { teammateId: "alice", repositoryId: "app", status: "completed" }
+    await controller.recover(
+      [
+        { ...child, id: "c-a", taskId: "a", workspacePath: "/managed/bundle-a/app" },
+        { ...child, id: "c-gone", taskId: "gone", workspacePath: "/managed/deleted/app" },
+        { ...child, id: "c-b", taskId: "b", status: "failed", workspacePath: "/managed/b/app" },
+      ],
+      () => "Alice"
+    )
+    const captureChangeset = jest.fn(async (input: { workspaceId: string }) => {
+      if (input.workspaceId !== "ws-a") throw { code: "invalid_workspace", message: "gone" }
+      throw { code: "nothing_to_capture", message: "nothing" }
+    })
+    const result = await controller.reconcile({
+      mode: "merge-all",
+      mergeAll: {
+        config: { target: "branch", strategy: "merge", onConflict: "skip", requiredChecks: [] },
+        dependencies: {},
+        deps: {
+          host: { captureChangeset, listChangesets: async () => [] } as never,
+          review: jest.fn() as never,
+          integrate: jest.fn() as never,
+          currentBranch: async () => "main",
+          branchExists: async () => true,
+          createBranch: jest.fn(async () => undefined),
+          signal: new AbortController().signal,
+        },
+      },
+    })
+    expect(captureChangeset).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "ws-a", title: "Alice: a" })
+    )
+    expect(result.integration?.roots[0]).toMatchObject({
+      unchanged: ["app:a:app"],
+      failed: [{ key: "app:gone:app", reason: "invalid_workspace" }],
+    })
+    expect(controller.getDispatchExecutionRoot("a")).toBe("/managed/bundle-a/app")
+  })
+
   it("holds a merge-all candidate whose prerequisite teammate failed", async () => {
     const controller = dispatchingController()
     const ok = await controller.openDispatch({
@@ -775,6 +826,7 @@ describe("AgentTeamRegistryWorkspaceController", () => {
         dependencies: { a: ["b"] },
         deps: {
           host: {
+            listChangesets: async () => [],
             captureChangeset: async (input: { workspaceId: string }) => ({
               changesetId: `cs-${input.workspaceId}`,
               headSha: "h",

@@ -647,6 +647,14 @@ describe("startSquadRun: a delivery's run (ADR-0264 §5)", () => {
     expect(h.runCalls[0]).not.toHaveProperty("colocateTeammates")
   })
 
+  it("freezes the tasks a run is for and takes the task graph over ultracode", async () => {
+    const h = harness()
+    await start(h, { taskScope: ["t9"], ultracode: true })
+    expect(h.seeds[0].executionConstraints).toMatchObject({ taskScope: ["t9"], ultracode: false })
+    expect(h.seeds[0].executionConstraints).not.toHaveProperty("colocateTeammates")
+    expect(h.runCalls[0]).toMatchObject({ taskScope: ["t9"], ultracode: false })
+  })
+
   it("adds nothing to a run outside a delivery", async () => {
     const h = harness()
     await start(h)

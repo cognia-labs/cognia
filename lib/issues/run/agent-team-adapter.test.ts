@@ -7,6 +7,8 @@ import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/age
 import type { Issue, IssueProject, IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
+import { agentTeamTaskToRow, agentTeamToRow } from "@/lib/db/agent-team-definitions"
 import {
   putAgentTeamDeliveryGraph,
   putAgentTeamDeliveryNodes,
@@ -62,7 +64,9 @@ jest.mock("@/lib/connectors/hitl/plan-approval", () => ({
 jest.mock("@/lib/squads/agent-team-runtime", () => ({
   abortTeam: (...args: unknown[]) => mockAbort(...args),
 }))
-const mockControlSquadRun = jest.fn(async (..._args: unknown[]) => ({ ok: true }))
+const mockControlSquadRun = jest.fn(
+  async (..._args: unknown[]): Promise<{ ok: boolean; reason?: string }> => ({ ok: true })
+)
 jest.mock("@/lib/squads/durable/durable-control", () => ({
   controlSquadRun: (...args: unknown[]) => mockControlSquadRun(...args),
 }))
@@ -72,6 +76,10 @@ const fakeStoreState = {
   createTask: jest.fn((input: { title: string }) => ({ id: "tt-created", ...input })),
   deleteTask: jest.fn((_taskId: string) => {}),
 }
+const mockAwaitSquadRuntimeReady = jest.fn(async () => true)
+jest.mock("@/lib/squads/bootstrap", () => ({
+  awaitSquadRuntimeReady: () => mockAwaitSquadRuntimeReady(),
+}))
 jest.mock("@/stores/squads/agent-team-store/store", () => ({
   useAgentTeamStore: { getState: () => fakeStoreState, subscribe: () => () => {} },
 }))
@@ -184,6 +192,7 @@ function makeDeps(over: Partial<AgentTeamRunAdapterDeps> = {}) {
   const deleted: string[] = []
   const starts: Array<[string, string, unknown]> = []
   const trees: unknown[] = []
+  const scopes: unknown[] = []
   const aborts: Array<[string, string, string]> = []
   const deps: AgentTeamRunAdapterDeps = {
     getTeam: (id) => (id === "team-1" ? team() : undefined),
@@ -195,8 +204,9 @@ function makeDeps(over: Partial<AgentTeamRunAdapterDeps> = {}) {
     deleteTask: (taskId) => {
       deleted.push(taskId)
     },
-    startTeam: async (id, origin, _goal, conversation, tree) => {
+    startTeam: async (id, origin, _goal, conversation, tree, taskIds) => {
       starts.push([id, origin, conversation])
+      scopes.push(taskIds)
       trees.push(tree)
       return { squadRunId: "run_team_1" }
     },
@@ -211,7 +221,7 @@ function makeDeps(over: Partial<AgentTeamRunAdapterDeps> = {}) {
     now: () => 42,
     ...over,
   }
-  return { deps, created, deleted, starts, trees, aborts }
+  return { deps, created, deleted, starts, trees, scopes, aborts }
 }
 
 function bundle(over: Partial<WorkspaceBundle> = {}): WorkspaceBundle {
@@ -293,6 +303,8 @@ describe("start", () => {
       status: "running",
     })
     expect(harness.starts).toEqual([["team-1", "im", undefined]])
+    // The Squad runs this issue's task, not the rest of its board.
+    expect(harness.scopes).toEqual([["tt-new"]])
   })
 
   it("appends a wakeup brief to the task", async () => {
@@ -573,8 +585,40 @@ describe("poll", () => {
       })
       expect(await poll({ status: "in_progress" }, "failed")).toMatchObject({
         status: "failed",
-        error: "team run ended (failed) before the task ran",
+        error: "squad run failed",
       })
+    })
+
+    it("waits for the Squad run even when the task is already finished or gone", async () => {
+      // Integration, a held delivery or a stop still in progress: the issue
+      // keeps its run lock until the Squad itself ends.
+      for (const task of ["completed", "failed", "cancelled", "review", undefined] as const) {
+        for (const status of ["running", "needs_input", "recovering"] as const) {
+          const adapter = createAgentTeamRunAdapter(
+            makeDeps({
+              getTask: () => (task ? teamTask({ status: task, result: "done" }) : undefined),
+              getSquadRun: async () => squadRun(status),
+            }).deps
+          )
+          expect(await adapter.poll(withSquad)).toBeNull()
+        }
+      }
+    })
+
+    it("does not report a finished task as delivered when its Squad run failed or was stopped", async () => {
+      const poll = (task: Partial<AgentTeamTask>, record: AgentTeamRunRecord) =>
+        createAgentTeamRunAdapter(
+          makeDeps({ getTask: () => teamTask(task), getSquadRun: async () => record }).deps
+        ).poll(withSquad)
+      for (const status of ["completed", "review"] as const) {
+        expect(
+          await poll({ status, result: "v1" }, { ...squadRun("failed"), recoveryReason: "blocked" })
+        ).toEqual({ status: "failed", error: "blocked", artifacts: [{ label: "art", href: "/a" }] })
+        expect(await poll({ status, result: "v1" }, squadRun("cancelled"))).toEqual({
+          status: "cancelled",
+          reason: "squad run cancelled",
+        })
+      }
     })
 
     it("fails a run whose Squad record vanished", async () => {
@@ -760,19 +804,66 @@ describe("collectDurableArtifacts", () => {
 describe("default deps", () => {
   afterEach(() => __setLoadedAgentTeamStoreForTesting(null))
 
-  it("read nothing until the store is loaded, then read the store", async () => {
+  it("reads the saved row of a task or team the store has not loaded yet", async () => {
+    const deps = createDefaultAgentTeamRunAdapterDeps()
+    expect(await deps.getTask("tt-saved")).toBeUndefined()
+    await getDb().agentTeamTasks.put(
+      agentTeamTaskToRow(teamTask({ id: "tt-saved", status: "in_progress" }))
+    )
+    expect(await deps.getTask("tt-saved")).toMatchObject({ id: "tt-saved", status: "in_progress" })
+
+    // A team is waited for, so a cold-start dispatch is not refused as unknown.
+    mockAwaitSquadRuntimeReady.mockClear()
+    expect(await deps.getTeam("team-saved")).toBeUndefined()
+    expect(mockAwaitSquadRuntimeReady).not.toHaveBeenCalled()
+    await getDb().agentTeams.put(
+      agentTeamToRow(team({ id: "team-saved", createdAt: new Date(1) } as Partial<AgentTeam>))
+    )
+    const teams = fakeStoreState.teams as Record<string, unknown>
+    mockAwaitSquadRuntimeReady.mockImplementationOnce(async () => {
+      teams["team-saved"] = { id: "team-saved", status: "idle" }
+      return true
+    })
+    expect(await deps.getTeam("team-saved")).toMatchObject({ id: "team-saved" })
+    delete teams["team-saved"]
+  })
+
+  it("keeps a cold-start run active while its task is only in the database (D15)", async () => {
+    await createAgentTeamRun({ ...squadRun("running"), id: "run_team_cold" })
+    await getDb().agentTeamTasks.put(
+      agentTeamTaskToRow(teamTask({ id: "tt-cold", status: "in_progress" }))
+    )
+    expect(
+      await createAgentTeamRunAdapter().poll(
+        run({ targetRef: { taskId: "tt-cold", squadRunId: "run_team_cold" } })
+      )
+    ).toBeNull()
+  })
+
+  it("refuses to report a stop the Squad could not confirm", async () => {
+    const deps = createDefaultAgentTeamRunAdapterDeps()
+    for (const reason of ["recovery_required", "not_resumable"]) {
+      mockControlSquadRun.mockResolvedValueOnce({ ok: false, reason })
+      await expect(deps.abortTeam("team-1", "why", "run_team_1")).rejects.toThrow(reason)
+    }
+    // Already ended, or never recorded: nothing is left to stop.
+    for (const reason of ["already_terminal", "run_not_found"]) {
+      mockControlSquadRun.mockResolvedValueOnce({ ok: false, reason })
+      await expect(deps.abortTeam("team-1", "why", "run_team_1")).resolves.toBeUndefined()
+    }
+  })
+
+  it("reads and drives the store once it is loaded", async () => {
     __setLoadedAgentTeamStoreForTesting(null)
     const deps = createDefaultAgentTeamRunAdapterDeps()
-    expect(deps.getTeam("team-1")).toBeUndefined()
-    expect(deps.getTask("tt-1")).toBeUndefined()
     expect(() => deps.createTask({ teamId: "team-1", title: "x", description: "" })).toThrow(
       /not loaded/
     )
 
     const store = await ensureAgentTeamStoreLoaded()
     expect(await ensureAgentTeamStoreLoaded()).toBe(store)
-    expect(deps.getTeam("team-1")).toMatchObject({ id: "team-1" })
-    expect(deps.getTask("tt-1")).toMatchObject({ id: "tt-1" })
+    expect(await deps.getTeam("team-1")).toMatchObject({ id: "team-1" })
+    expect(await deps.getTask("tt-1")).toMatchObject({ id: "tt-1" })
     expect(deps.createTask({ teamId: "team-1", title: "x", description: "" })).toMatchObject({
       id: "tt-created",
     })
@@ -899,6 +990,8 @@ describe("default deps", () => {
       authorityParentRunId: "execution:delegation:d1",
       delivery: { workingDir: "/managed/b1/app" },
     })
+    await deps.startTeam("team-1", "interactive", "KEY-1", undefined, {}, ["tt-9"])
+    expect(lastSquadStart()).toMatchObject({ taskScope: ["tt-9"] })
   })
 
   it("names why a Squad could not serve the delivery", async () => {
@@ -926,6 +1019,7 @@ describe("default deps", () => {
       goal: "KEY-1: Fix the thing",
       origin: "interactive",
       triggeredFrom: { source: "ui" },
+      executionOrigin: "person",
     })
     expect(sessionByKey).not.toHaveBeenCalled()
   })

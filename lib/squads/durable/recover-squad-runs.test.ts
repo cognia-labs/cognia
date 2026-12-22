@@ -5,7 +5,7 @@ const retryChild = jest.fn(async () => undefined)
 const runSquadLifecycle = jest.fn<Promise<{ runId: string; status: "failed" }>, [unknown]>(
   async () => ({ runId: "run-1", status: "failed" })
 )
-const prepareSquadResume = jest.fn(async () => ({ remaining: 1 }))
+const prepareSquadResume = jest.fn(async () => undefined)
 const restoredInput = {
   teamId: "team-1",
   runId: "run-1",
@@ -256,6 +256,7 @@ describe("recoverSquadRuns", () => {
       expect.objectContaining({
         ...restoredInput,
         taskFilter: expect.any(Function),
+        resume: true,
       })
     )
   })

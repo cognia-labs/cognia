@@ -47,7 +47,7 @@ import {
   type TeamStoreWriter,
 } from "./team-run-context"
 import { registerActiveSquadRunWorkspace } from "./squad/active-run-registry"
-import { synthesizeTeamWorkflow } from "./synthesize-workflow"
+import { synthesizeTeamIntegration, synthesizeTeamWorkflow } from "./synthesize-workflow"
 import { resolveEffectiveSquadBudget } from "./gates/budget-guard"
 import { applyGateBehavior, resolveGatePolicy, type TeamRunOrigin } from "./gates/gate-policy"
 import { buildTeamRiskInput } from "./risk-input"
@@ -65,6 +65,7 @@ import {
 import { isUltracodeActive, type UltracodeOverride } from "./ultracode/ultracode-trigger"
 import { teamPromptContext } from "./team-prompts"
 import { squadRunReportText } from "./squad/squad-run-report"
+import { isTaskInRunScope } from "./squad/task-scope"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import { isTerminalTeamStatus, teamRunOutcome } from "@cognia/agent-orchestration/rules"
@@ -85,6 +86,11 @@ export interface RunTeamLifecycleDeps {
   runId?: string
   /** Publish/park a successful Squad before its durable and execution terminal writes. */
   beforeCompletion?: () => Promise<void>
+  /**
+   * This lifecycle re-enters a run whose earlier leg stopped. Such a run may
+   * have no task left and still have to integrate, deliver and complete.
+   */
+  resume?: boolean
   storeReader: {
     getTeam(teamId: string): AgentTeam | undefined
     getTeammates(teamId: string): AgentTeammate[]
@@ -256,6 +262,11 @@ export interface RunTeamLifecycleDeps {
    * (unchanged behavior).
    */
   taskFilter?: (task: AgentTeamTask) => boolean
+  /**
+   * The Squad tasks this run was launched for (`isTaskInRunScope`), applied on
+   * top of `taskFilter`. Omitted: the whole board.
+   */
+  taskScope?: readonly string[]
 }
 
 export interface RunTeamLifecycleResult {
@@ -507,7 +518,10 @@ export async function runTeamLifecycle(
     // upstream dependencies; tasks depending on a `cancelled` task are blocked.
     const defaultTaskFilter = (t: AgentTeamTask): boolean =>
       t.status !== "cancelled" && t.status !== "completed" && t.status !== "review"
-    const candidateTasks = allTasks.filter((t) =>
+    const runTasks = allTasks.filter((t) =>
+      isTaskInRunScope(t, { runId, taskScope: deps.taskScope })
+    )
+    const candidateTasks = runTasks.filter((t) =>
       deps.taskFilter ? deps.taskFilter(t) && t.status !== "cancelled" : defaultTaskFilter(t)
     )
     const cancelledTaskIds = new Set(
@@ -542,7 +556,16 @@ export async function runTeamLifecycle(
     // planned pattern composition, not the flat task list — so they don't
     // require pre-seeded tasks. Flat runs still do.
     const ultracodeActive = isUltracodeActive(team, deps.ultracodeOverride)
-    if (!ultracodeActive && tasks.length === 0) {
+    // A resumed run whose tasks were all done when it stopped has nothing to
+    // dispatch, but still owes what a run does last: its integration, its
+    // delivery and its completion.
+    const workDone =
+      deps.resume === true &&
+      !ultracodeActive &&
+      tasks.length === 0 &&
+      blockedByCancelledTaskIds.size === 0 &&
+      runTasks.some((t) => t.status === "completed" || t.status === "review")
+    if (!ultracodeActive && tasks.length === 0 && !workDone) {
       if (blockedByCancelledTaskIds.size > 0) {
         return await finishEarlyExit(
           "failed",
@@ -550,19 +573,31 @@ export async function runTeamLifecycle(
         )
       }
       if (
-        allTasks.length > 0 &&
-        cancelledTaskIds.size > 0 &&
-        allTasks.every((t) => t.status === "cancelled" || t.status === "completed")
+        runTasks.some((t) => t.status === "cancelled") &&
+        runTasks.every((t) => t.status === "cancelled" || t.status === "completed")
       ) {
         return await finishEarlyExit("cancelled", "All tasks are cancelled")
       }
       return await finishEarlyExit("failed", "No tasks to dispatch")
+    }
+    // A run whose tasks must pass a lead review needs the reviewer before the
+    // first task writes anything: without one the review node fails after the
+    // work is done, and nothing downstream can start.
+    const lead = allMembers.find((m) => m.id === team.leadId)
+    const reviewsTasks = !ultracodeActive && isTaskReviewEnabled(team.config)
+    if (reviewsTasks && !workDone && !(lead && deps.runLeadReview)) {
+      return await finishEarlyExit(
+        "failed",
+        "Task review is required for this Squad, but it has no lead to review the work"
+      )
     }
 
     // ── Allocate runId early so the onTeamStart hook can carry it ──
     const origin: TeamRunOrigin =
       deps.origin ?? (deps.triggeredFrom?.source === "im" ? "im" : "interactive")
     const isoCfg = team.config.workspaceIsolation
+    // The same condition the synthesized workflow ends in an integration on.
+    const integratesAtEnd = isoCfg?.reconcile === "merge-all" && !ultracodeActive
     const configuredRoots =
       team.config.repositories && team.config.repositories.length > 0
         ? team.config.repositories
@@ -576,6 +611,8 @@ export async function runTeamLifecycle(
           : []
     let workspaceController:
       import("./workspace/registry-controller").AgentTeamWorkspaceController | undefined
+    let registryController:
+      import("./workspace/registry-controller").AgentTeamRegistryWorkspaceController | undefined
     let sshController:
       import("./workspace/ssh-workspace-controller").AgentTeamSshWorkspaceController | undefined
     if (deps.remoteWorkspace) {
@@ -614,7 +651,7 @@ export async function runTeamLifecycle(
           import("./workspace/registry-controller"),
           import("@/lib/task-workspace/client"),
         ])
-      workspaceController = new AgentTeamRegistryWorkspaceController({
+      registryController = new AgentTeamRegistryWorkspaceController({
         runId,
         roots: configuredRoots,
         // Stopping the run cancels a dispatch's checkout still in progress.
@@ -629,6 +666,7 @@ export async function runTeamLifecycle(
             ? { kind: "workingState" }
             : { kind: "remoteDefault" },
       })
+      workspaceController = registryController
     }
     // Every Squad runs on the durable coordinator (ADR-0169). The records
     // already exist (`startSquadRun` wrote them transactionally), so
@@ -740,6 +778,13 @@ export async function runTeamLifecycle(
               await listAgentTeamChildRuns(runId),
               (teammateId) => allMembers.find((member) => member.id === teammateId)?.name
             )
+          } else if (deps.resume && integratesAtEnd && registryController) {
+            // The tasks an earlier leg completed still owe their integration.
+            const { listAgentTeamChildRuns } = await import("@/lib/db/agent-team-runtime")
+            await registryController.recover(
+              await listAgentTeamChildRuns(runId),
+              (teammateId) => allMembers.find((member) => member.id === teammateId)?.name
+            )
           }
         }
       } catch (error) {
@@ -812,7 +857,7 @@ export async function runTeamLifecycle(
         ...validateInstanceCapabilitiesWith(known, team),
         ...workers.flatMap((w) => validateInstanceCapabilitiesWith(known, team, w)),
       ]
-      if (auditWarnings.length > 0) {
+      if (auditWarnings.length > 0 && !workDone) {
         // Populate the derived sidecar map so the consent UI + Settings red
         // dots can enumerate exactly which ids are stale.
         void refreshAllInstanceCapabilityWarnings()
@@ -888,7 +933,7 @@ export async function runTeamLifecycle(
       riskRaisedGate && !operatorPlanApproval && deps.requirePlanApprovalFloor !== true
 
     // ── Plan-approval gate (synthesizer-local; never enters workflow) ──
-    if (requirePlanApproval) {
+    if (requirePlanApproval && !workDone) {
       // Headless: fail fast BEFORE running lead planning — approval without a
       // human is meaningless and planning tokens would be wasted on a run
       // that cannot be approved. Whether the gate was an explicit operator
@@ -1385,14 +1430,7 @@ export async function runTeamLifecycle(
       // team without it carries no reviewer and the review node is never
       // emitted. `allMembers` (not `workers`) — the lead is excluded from
       // dispatch, which is exactly why it can review.
-      ...(isTaskReviewEnabled(team.config)
-        ? {
-            ...(allMembers.find((m) => m.id === team.leadId)
-              ? { lead: allMembers.find((m) => m.id === team.leadId)! }
-              : {}),
-            ...(deps.runLeadReview ? { runLeadReview: deps.runLeadReview } : {}),
-          }
-        : {}),
+      ...(reviewsTasks && lead ? { lead, runLeadReview: deps.runLeadReview } : {}),
       // IM/workflow trigger origin — lets run-scoped consumers (e.g. the
       // team_post_to_chat collaboration tool) resolve the bound conversation.
       ...(deps.triggeredFrom ? { triggeredFrom: deps.triggeredFrom } : {}),
@@ -1535,7 +1573,7 @@ export async function runTeamLifecycle(
           initialConcurrency: concurrency.get(),
           wallClockTimeoutMs: team.config.defaultTimeout,
         }))
-      } else if (!adaptiveFlat) {
+      } else if (!adaptiveFlat && !workDone) {
         try {
           ;({ workflow } = synthesizeTeamWorkflow({
             team,
@@ -1559,7 +1597,38 @@ export async function runTeamLifecycle(
       }
 
       let result: Awaited<ReturnType<typeof runWorkflow>>
-      if (adaptiveFlat) {
+      if (workDone) {
+        const { getDb } = await import("@/lib/db/schema")
+        // The answers of the tasks are on the run's row from the earlier leg.
+        const earlier = (await getDb().workflowRuns.get(runId))?.output
+        const integrated = integratesAtEnd
+          ? await runOneWorkflow(
+              synthesizeTeamIntegration({
+                team,
+                initialConcurrency: concurrency.get(),
+                wallClockTimeoutMs: team.config.defaultTimeout,
+              })
+            )
+          : undefined
+        result = {
+          runId,
+          status: "succeeded",
+          ...integrated,
+          ...(earlier !== undefined ? { output: earlier } : {}),
+        }
+        if (integrated && earlier !== undefined) {
+          await getDb()
+            .workflowRuns.update(runId, { output: earlier })
+            .catch(() => undefined)
+        }
+        finalStatus =
+          result.status === "succeeded"
+            ? "completed"
+            : result.status === "cancelled"
+              ? "cancelled"
+              : "failed"
+        finalReason = result.error?.message
+      } else if (adaptiveFlat) {
         const waveCtx = getTeamRunContext(runId)!
         // When the progress ledger is enabled, swap the lead-only re-plan
         // checkpoint for the ledger checkpoint (stall detection + autonomous
@@ -1712,6 +1781,13 @@ export async function runTeamLifecycle(
           desiredStatus = "failed"
           finalReason = error instanceof Error ? error.message : String(error)
         }
+      }
+      // Finished work that is not integrated waits for a person; the settle
+      // below keeps that status. A stop or a pause that won keeps its own.
+      const integrationGap = getTeamRunContext(runId)?.integrationGap
+      if (integrationGap && desiredStatus === "failed" && !ac.signal.aborted) {
+        const { parkSquadRecovery } = await import("./squad/squad-lifecycle-runner")
+        await parkSquadRecovery(runId, teamId, integrationGap.reason)
       }
       const teamRunStatus = await settleDurableRunStatus(runId, desiredStatus, finalReason).catch(
         (error) => {

@@ -58,6 +58,12 @@ export interface AgentTeamExecutionConstraints {
    * which exists there only (ADR-0264 §5).
    */
   colocateTeammates?: true
+  /**
+   * The Squad tasks this run was launched for (an issue dispatch). It works
+   * these and the tasks it adds itself, never what another run left on the
+   * board. Absent: the whole board.
+   */
+  taskScope?: string[]
   teamConfig?: Pick<
     import("./agent-team").AgentTeamConfig,
     (typeof AGENT_TEAM_SECURITY_CONFIG_KEYS)[number]
