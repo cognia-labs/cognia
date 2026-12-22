@@ -341,6 +341,7 @@ function FilesLibraryBody() {
               retrySearch={files.retrySearch}
               searchTruncated={files.searchTruncated}
               searchBounded={files.searchBounded}
+              team={section.kind === "team"}
               className="mx-4 mt-4 w-auto"
             />
             {files.restrictedFolder && teamFiles?.RestrictedFolderBanner ? (

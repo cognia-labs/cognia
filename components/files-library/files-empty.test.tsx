@@ -50,6 +50,21 @@ it("offers to clear a search that hid everything, and distinguishes a failed bod
   )
   await userEvent.setup().click(screen.getByTestId("files-empty-retry-search"))
   expect(onRetrySearch).toHaveBeenCalledTimes(1)
+
+  // The collaboration server searches team files; the desktop has no part in it.
+  rerender(
+    <FilesEmpty
+      section={{ kind: "team", workspaceId: "ws_1", path: "" }}
+      lens="suggested"
+      filtered
+      onClear={onClear}
+      searchError="team_files_unavailable"
+      onRetrySearch={onRetrySearch}
+    />
+  )
+  expect(screen.getByTestId("files-empty-teamSearchFailed")).toHaveTextContent(
+    "Couldn’t search team files"
+  )
 })
 
 it("says how to fill an empty folder by tap on the phone, and by drag elsewhere", () => {

@@ -132,6 +132,10 @@
       "description": "No file names matched here, and content search failed on the desktop.",
       "title": "Couldn’t search file contents"
     },
+    "teamSearchFailed": {
+      "description": "None of the files loaded here match, and the search of the whole workspace failed.",
+      "title": "Couldn’t search team files"
+    },
     "shared": {
       "description": "Items from collaboration conversations others shared with you show up here.",
       "title": "Nothing shared with you"
@@ -516,6 +520,7 @@
   "remote": {
     "createOnDesktopHint": "Canvas documents and templates are edited on the desktop app.",
     "loadFailed": "Couldn’t read the desktop’s library",
+    "teamLoadFailed": "Couldn’t load team files",
     "onDesktop": "On the desktop",
     "previewTruncated": "This document was truncated on transfer and can’t be shown in full here. Open it on the desktop.",
     "readOnly": "Read-only here. Edit it on the desktop.",
@@ -542,6 +547,8 @@
     "bodyFailedHint": "Only file names and paths are matched right now: {reason}",
     "boundedNotice": "Search matches file names, paths, and up to 20,000 characters of indexed text.",
     "placeholder": "Search files",
+    "teamFailed": "Couldn’t search team files",
+    "teamFailedHint": "Only the files already loaded here are matched right now: {reason}",
     "truncatedNotice": "Showing the first 200 content matches from the desktop. Refine your search to narrow further."
   },
   "selection": {

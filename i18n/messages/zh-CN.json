@@ -23919,6 +23919,10 @@
         "description": "当前版本由你上传的文件会显示在这里。",
         "title": "这里没有你的文件"
       },
+      "teamSearchFailed": {
+        "description": "此处已加载的文件没有匹配项，且整个工作区的搜索失败。",
+        "title": "无法搜索团队文件"
+      },
       "teamShared": {
         "description": "当前版本由其他人上传的文件会显示在这里。",
         "title": "这里没有他人的文件"
@@ -24292,6 +24296,7 @@
       "readOnly": "此处为只读。请在桌面端编辑。",
       "retry": "重试",
       "shareOnDesktopHint": "分享链接需在桌面端创建。",
+      "teamLoadFailed": "无法加载团队文件",
       "tooLarge": "文件过大，无法在此打开。请在桌面端打开。"
     },
     "renameDialog": {
@@ -24313,6 +24318,8 @@
       "bodyFailedHint": "当前仅匹配文件名和路径：{reason}",
       "boundedNotice": "搜索会匹配文件名、路径以及最多 20,000 个字符的已索引文本。",
       "placeholder": "搜索文件",
+      "teamFailed": "无法搜索团队文件",
+      "teamFailedHint": "当前仅匹配此处已加载的文件：{reason}",
       "truncatedNotice": "仅显示来自桌面端的前 200 条正文匹配项。请缩小搜索范围。"
     },
     "selection": {

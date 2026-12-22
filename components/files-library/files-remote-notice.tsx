@@ -22,6 +22,7 @@ export function FilesRemoteNotice({
   retrySearch,
   searchTruncated = false,
   searchBounded = false,
+  team = false,
   touch = false,
   className,
 }: {
@@ -35,6 +36,8 @@ export function FilesRemoteNotice({
   searchTruncated?: boolean
   /** True when the searched place includes path-only or bounded-excerpt items. */
   searchBounded?: boolean
+  /** The place is team files: the collaboration server answers, not the desktop. */
+  team?: boolean
   /** Touch-sized Retry. */
   touch?: boolean
   className?: string
@@ -55,7 +58,7 @@ export function FilesRemoteNotice({
       {hasLoadError ? (
         <Alert variant="destructive" className="items-center" data-testid="files-remote-notice">
           <CloudOffIcon aria-hidden />
-          <AlertTitle>{t("remote.loadFailed")}</AlertTitle>
+          <AlertTitle>{t(team ? "remote.teamLoadFailed" : "remote.loadFailed")}</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{errorReason(error!)}</span>
             <Button
@@ -82,9 +85,13 @@ export function FilesRemoteNotice({
           data-testid="files-search-error-notice"
         >
           <AlertCircleIcon aria-hidden />
-          <AlertTitle>{t("search.bodyFailed")}</AlertTitle>
+          <AlertTitle>{t(team ? "search.teamFailed" : "search.bodyFailed")}</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>{t("search.bodyFailedHint", { reason: errorReason(searchError!) })}</span>
+            <span>
+              {t(team ? "search.teamFailedHint" : "search.bodyFailedHint", {
+                reason: errorReason(searchError!),
+              })}
+            </span>
             {retrySearch ? (
               <Button
                 variant="outline"

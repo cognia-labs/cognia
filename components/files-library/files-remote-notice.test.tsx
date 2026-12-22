@@ -57,3 +57,20 @@ it("surfaces failed body search with Retry, and truncated or bounded search scop
     "first 200 content matches"
   )
 })
+
+it("names team files, never the desktop, when the collaboration server fails", () => {
+  render(
+    <FilesRemoteNotice
+      error="team_files_unavailable"
+      refresh={jest.fn(async () => {})}
+      searchError="team_files_unavailable"
+      retrySearch={jest.fn()}
+      team
+    />
+  )
+  expect(screen.getByTestId("files-remote-notice")).toHaveTextContent("Couldn’t load team files")
+  expect(screen.getByTestId("files-search-error-notice")).toHaveTextContent(
+    "Couldn’t search team files"
+  )
+  for (const alert of screen.getAllByRole("alert")) expect(alert).not.toHaveTextContent(/desktop/i)
+})

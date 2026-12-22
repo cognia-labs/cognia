@@ -23919,6 +23919,10 @@
         "description": "Files whose current version you uploaded show up here.",
         "title": "Nothing of yours here"
       },
+      "teamSearchFailed": {
+        "description": "None of the files loaded here match, and the search of the whole workspace failed.",
+        "title": "Couldn’t search team files"
+      },
       "teamShared": {
         "description": "Files whose current version someone else uploaded show up here.",
         "title": "Nothing from others here"
@@ -24292,6 +24296,7 @@
       "readOnly": "Read-only here. Edit it on the desktop.",
       "retry": "Retry",
       "shareOnDesktopHint": "Share links are made on the desktop app.",
+      "teamLoadFailed": "Couldn’t load team files",
       "tooLarge": "Too large to open here. Open it on the desktop."
     },
     "renameDialog": {
@@ -24313,6 +24318,8 @@
       "bodyFailedHint": "Only file names and paths are matched right now: {reason}",
       "boundedNotice": "Search matches file names, paths, and up to 20,000 characters of indexed text.",
       "placeholder": "Search files",
+      "teamFailed": "Couldn’t search team files",
+      "teamFailedHint": "Only the files already loaded here are matched right now: {reason}",
       "truncatedNotice": "Showing the first 200 content matches from the desktop. Refine your search to narrow further."
     },
     "selection": {

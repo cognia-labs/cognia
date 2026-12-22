@@ -242,6 +242,7 @@ export function FilesMobileLibrary() {
           retrySearch={files.retrySearch}
           searchTruncated={files.searchTruncated}
           searchBounded={files.searchBounded}
+          team={section.kind === "team"}
           touch
           className="mx-3 mt-3 w-auto"
         />

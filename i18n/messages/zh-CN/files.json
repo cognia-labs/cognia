@@ -132,6 +132,10 @@
       "description": "本地文件名无匹配项，且桌面端正文检索失败。",
       "title": "无法检索文件内容"
     },
+    "teamSearchFailed": {
+      "description": "此处已加载的文件没有匹配项，且整个工作区的搜索失败。",
+      "title": "无法搜索团队文件"
+    },
     "shared": {
       "description": "别人分享给你的协作对话中的内容会显示在这里。",
       "title": "还没有与你共享的内容"
@@ -516,6 +520,7 @@
   "remote": {
     "createOnDesktopHint": "画布文档和模板需在桌面端编辑。",
     "loadFailed": "无法读取桌面端的文件库",
+    "teamLoadFailed": "无法加载团队文件",
     "onDesktop": "需在桌面端",
     "previewTruncated": "该文档在传输中被截断，无法在此完整显示。请在桌面端打开。",
     "readOnly": "此处为只读。请在桌面端编辑。",
@@ -542,6 +547,8 @@
     "bodyFailedHint": "当前仅匹配文件名和路径：{reason}",
     "boundedNotice": "搜索会匹配文件名、路径以及最多 20,000 个字符的已索引文本。",
     "placeholder": "搜索文件",
+    "teamFailed": "无法搜索团队文件",
+    "teamFailedHint": "当前仅匹配此处已加载的文件：{reason}",
     "truncatedNotice": "仅显示来自桌面端的前 200 条正文匹配项。请缩小搜索范围。"
   },
   "selection": {

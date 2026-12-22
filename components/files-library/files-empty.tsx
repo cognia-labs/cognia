@@ -41,6 +41,7 @@ import type { FilesLens, FilesSection } from "@/types/files-library/places"
 export type FilesEmptyCopy =
   | "search"
   | "searchFailed"
+  | "teamSearchFailed"
   | "trash"
   | "favorites"
   | "mine"
@@ -62,6 +63,7 @@ export type FilesEmptyCopy =
 const ICONS: Record<FilesEmptyCopy, LucideIcon> = {
   search: SearchXIcon,
   searchFailed: AlertCircleIcon,
+  teamSearchFailed: AlertCircleIcon,
   trash: Trash2Icon,
   favorites: StarIcon,
   mine: UserIcon,
@@ -98,7 +100,7 @@ export function filesEmptyCopy(
   workspaceHeldBack = false,
   searchFailed = false
 ): FilesEmptyCopy {
-  if (filtered && searchFailed) return "searchFailed"
+  if (filtered && searchFailed) return section.kind === "team" ? "teamSearchFailed" : "searchFailed"
   if (filtered) return "search"
   if (section.kind === "trash") return "trash"
   if (section.kind === "team") {
