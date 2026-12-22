@@ -142,6 +142,8 @@ export function PluginMarketplaceSheet({
   )
 }
 
+const NO_ENTRIES: PluginMarketplaceEntry[] = []
+
 function MarketplaceListings({
   market,
   installedIds,
@@ -156,34 +158,34 @@ function MarketplaceListings({
   onInstall: (entry: PluginMarketplaceEntry) => Promise<void>
 }) {
   const t = useTranslations("discover")
+  const tMarketplace = useTranslations("plugins.marketplace")
 
-  // Surface the most useful entries first — search results when the user
-  // has typed, otherwise featured + popular. Recent is omitted from the
-  // discover panel because it overlaps with popular in practice; tap
-  // "Refresh" if you want the freshest set.
+  // Search results when the user has typed. Otherwise the ranked lists lead
+  // (featured, then popular) and the rest of the registry follows, page by
+  // page.
   const queryTrimmed = market.query.trim()
+  const { state, featured, popular } = market
+  const listed = state.kind === "ready" ? state.results : NO_ENTRIES
   const entries = useMemo(() => {
-    if (queryTrimmed.length > 0 && market.state.kind === "ready") {
-      return market.state.results
-    }
-    // De-duplicate by id; featured precedes popular.
+    if (queryTrimmed.length > 0 && state.kind === "ready") return listed
+    // De-duplicate by id; the first list to name an entry places it.
     const seen = new Set<string>()
     const out: PluginMarketplaceEntry[] = []
-    for (const e of [...market.featured, ...market.popular]) {
+    for (const e of [...featured, ...popular, ...listed]) {
       if (seen.has(e.id)) continue
       seen.add(e.id)
       out.push(e)
     }
     return out
-  }, [queryTrimmed, market.state, market.featured, market.popular])
+  }, [queryTrimmed, state.kind, listed, featured, popular])
 
-  if (market.state.kind === "loading") {
+  if (state.kind === "loading") {
     return (
       <p className="py-6 text-center text-sm text-muted-foreground">{t("marketplace.loading")}</p>
     )
   }
-  if (market.state.kind === "error") {
-    return <PluginErrorCard message={market.state.error} dataTestId="discover-marketplace-error" />
+  if (state.kind === "error") {
+    return <PluginErrorCard message={state.error} dataTestId="discover-marketplace-error" />
   }
   if (entries.length === 0) {
     return (
@@ -192,22 +194,47 @@ function MarketplaceListings({
   }
 
   return (
-    <ul className="flex flex-col gap-2" data-testid="discover-marketplace-list">
-      {entries.map((entry) => (
-        <li key={entry.id}>
-          <MarketplaceRow
-            entry={entry}
-            installed={installedIds.has(entry.id)}
-            installing={installingId === entry.id}
-            disabled={isMobile || installingId !== null}
-            desktopOnly={isMobile}
-            onInstall={() => {
-              void onInstall(entry)
-            }}
-          />
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="flex flex-col gap-2" data-testid="discover-marketplace-list">
+        {entries.map((entry) => (
+          <li key={entry.id}>
+            <MarketplaceRow
+              entry={entry}
+              installed={installedIds.has(entry.id)}
+              installing={installingId === entry.id}
+              disabled={isMobile || installingId !== null}
+              desktopOnly={isMobile}
+              onInstall={() => {
+                void onInstall(entry)
+              }}
+            />
+          </li>
+        ))}
+      </ul>
+      {market.hasMore ? (
+        <div className="flex flex-col items-center gap-2 pt-3">
+          {market.loadMoreError !== null ? (
+            <p role="alert" className="text-sm text-destructive">
+              {tMarketplace("error", { message: market.loadMoreError })}
+            </p>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void market.loadMore()}
+            disabled={market.loadingMore}
+            data-testid="discover-marketplace-load-more"
+          >
+            {tMarketplace("loadMore", {
+              shown: entries.length,
+              // Ranked entries are registry entries too, so its total covers them.
+              total: Math.max(market.total, entries.length),
+            })}
+          </Button>
+        </div>
+      ) : null}
+    </>
   )
 }
 
