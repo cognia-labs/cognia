@@ -174,14 +174,8 @@ function configValueToEnv(value: unknown): string | undefined {
 }
 
 async function defaultMarkerExists(pluginRoot: string, relative: string): Promise<boolean> {
-  // The path is already validated as plugin-relative (no `..`, no absolute, no
-  // control chars). Prefer native Tauri FS existence check to avoid spawning a
-  // shell subprocess on every package probe.
-  const target = isRootSelector(relative)
-    ? trimRoot(pluginRoot)
-    : resolvePluginPath(pluginRoot, relative)
-  const { exists } = await import("@/lib/file/file-operations")
-  return exists(target)
+  const { pathExistsUnder } = await import("@/lib/pi-packages/host")
+  return pathExistsUnder(pluginRoot, relative)
 }
 
 async function defaultGetPluginConfig(pluginId: string): Promise<Record<string, unknown>> {

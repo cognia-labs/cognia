@@ -776,18 +776,28 @@ describe("Host-managed provider session adapter", () => {
       ).rejects.toMatchObject({ name: "PersonalCredentialRefusedError" })
     })
     expect(proxyFetch).toHaveBeenCalledTimes(1)
-    await expect(
+    // A direct action by the person is theirs to make. The same authorization
+    // mixed with an unverified run or session is not.
+    const direct = { localAuthorization: LOCAL_PERSON_RUN } as const
+    const requestWith = (context: Parameters<typeof authenticatedIntegrationRequest>[4]) =>
       authenticatedIntegrationRequest(
         consumer,
         account.id,
         "https://issuer.test/items",
         undefined,
-        {
-          localAuthorization: LOCAL_PERSON_RUN,
-        }
+        context
       )
-    ).rejects.toMatchObject({ name: "PersonalSinkWithheldError" })
+    for (const ambiguous of [
+      { ...direct, executionRunId: "" },
+      { ...direct, sessionId: "unverified" },
+    ]) {
+      await expect(requestWith(ambiguous)).rejects.toMatchObject({
+        name: "PersonalSinkWithheldError",
+      })
+    }
     expect(proxyFetch).toHaveBeenCalledTimes(1)
+    await expect(requestWith(direct)).resolves.toMatchObject({ data: { items: ["one"] } })
+    expect(proxyFetch).toHaveBeenCalledTimes(2)
     const localRun = await startToolExecutionRun("consumer-session", {
       localAuthorization: LOCAL_PERSON_RUN,
     })
@@ -804,7 +814,7 @@ describe("Host-managed provider session adapter", () => {
         }
       )
     ).rejects.toMatchObject({ name: "PersonalEgressDeniedError" })
-    expect(proxyFetch).toHaveBeenCalledTimes(1)
+    expect(proxyFetch).toHaveBeenCalledTimes(2)
     // The live connection grant still authorizes the outside-run request.
     expect(
       await authenticatedIntegrationRequest(consumer, account.id, "https://issuer.test/items")

@@ -1,23 +1,26 @@
+import { WorkspaceFileConflictError } from "@/lib/files/workspace-fs"
+import { sha256String } from "@/lib/utils/hash"
 import {
   extractPiPackages,
   projectSettingsPath,
   readProjectPiPackages,
   readUserPiPackages,
-  writeProjectPiPackages,
-  writeUserPiPackages,
+  updateProjectPiPackages,
+  updateUserPiPackages,
   type PiSettingsIoDeps,
 } from "./settings-io"
+import type { PiPackageSource } from "./types"
 
 function deps(overrides: Partial<PiSettingsIoDeps> = {}): PiSettingsIoDeps {
   return {
     readAgentConfig: jest.fn(async () => ({
       exists: true,
       parsed: {} as unknown,
-      parseError: undefined,
+      raw: "{}",
     })),
     writeAgentConfig: jest.fn(async () => ({ path: "/s.json" })),
     readTextFile: jest.fn(async () => "{}"),
-    writeTextFile: jest.fn(async () => {}),
+    writeProjectSettings: jest.fn(async () => {}),
     exists: jest.fn(async () => true),
     ...overrides,
   }
@@ -85,6 +88,7 @@ describe("readUserPiPackages", () => {
         readAgentConfig: jest.fn(async () => ({
           exists: true,
           parsed: { packages: ["npm:a"], theme: "ocean" },
+          raw: "",
         })),
       })
     )
@@ -99,7 +103,7 @@ describe("readUserPiPackages", () => {
         readAgentConfig: jest.fn(async () => ({
           exists: false,
           parsed: null,
-          parseError: undefined,
+          raw: "",
         })),
       })
     )
@@ -113,6 +117,7 @@ describe("readUserPiPackages", () => {
         readAgentConfig: jest.fn(async () => ({
           exists: true,
           parsed: null,
+          raw: "{",
           parseError: "bad json",
         })),
       })
@@ -158,93 +163,139 @@ describe("readProjectPiPackages", () => {
   })
 })
 
-describe("writeUserPiPackages", () => {
-  it("preserves every other settings key", async () => {
+const add = (spec: string) => (packages: readonly PiPackageSource[]) => [...packages, spec]
+
+describe("updateUserPiPackages", () => {
+  it("changes only packages, over exactly the content it read", async () => {
     const writeAgentConfig = jest.fn(async () => ({ path: "/s.json" }))
-    await writeUserPiPackages(["npm:new"], {
-      ...deps({ writeAgentConfig }),
-      readAgentConfig: jest.fn(async () => ({
-        exists: true,
-        parsed: {
-          packages: ["npm:old"],
-          theme: "ocean",
-          compaction: { keepRecentTokens: 24000 },
-        } as unknown,
-        parseError: undefined,
-      })),
-    })
-    expect(writeAgentConfig).toHaveBeenCalledWith("pi", {
-      packages: ["npm:new"],
+    const parsed = {
+      packages: ["npm:old"],
       theme: "ocean",
       compaction: { keepRecentTokens: 24000 },
-    })
+    }
+    const raw = JSON.stringify(parsed)
+    const readAgentConfig = jest.fn(async () => ({ exists: true, parsed: parsed as unknown, raw }))
+    await updateUserPiPackages(add("npm:new"), deps({ writeAgentConfig, readAgentConfig }))
+    expect(readAgentConfig).toHaveBeenCalledTimes(1)
+    expect(writeAgentConfig).toHaveBeenCalledWith(
+      "pi",
+      { ...parsed, packages: ["npm:old", "npm:new"] },
+      raw
+    )
   })
 
-  /**
-   * The guard that matters: serializing `{}` over a settings file that merely
-   * failed to parse would wipe every preference the user has.
-   */
+  it("writes nothing when the read fails, even if a second read would succeed", async () => {
+    const writeAgentConfig = jest.fn(async () => ({ path: "/s.json" }))
+    const readAgentConfig = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("bridge busy"))
+      .mockResolvedValue({ exists: true, parsed: { packages: ["npm:keep"] }, raw: "x" })
+    await expect(
+      updateUserPiPackages(add("npm:new"), deps({ writeAgentConfig, readAgentConfig }))
+    ).rejects.toThrow("bridge busy")
+    expect(writeAgentConfig).not.toHaveBeenCalled()
+  })
+
+  /** Serializing over a file that merely failed to parse would wipe every preference. */
   it("refuses to write over an existing but unparseable file", async () => {
     const writeAgentConfig = jest.fn(async () => ({ path: "/s.json" }))
+    const readAgentConfig = jest.fn(async () => ({
+      exists: true,
+      parsed: null,
+      parseError: "bad",
+      raw: "{",
+    }))
     await expect(
-      writeUserPiPackages(["npm:new"], {
-        ...deps({ writeAgentConfig }),
-        readAgentConfig: jest.fn(async () => ({ exists: true, parsed: null, parseError: "bad" })),
-      })
+      updateUserPiPackages(add("npm:new"), deps({ writeAgentConfig, readAgentConfig }))
     ).rejects.toThrow(/refusing to overwrite/)
     expect(writeAgentConfig).not.toHaveBeenCalled()
   })
 
-  it("writes a fresh file when settings do not exist yet", async () => {
+  it("creates the file only while it is still absent", async () => {
     const writeAgentConfig = jest.fn(async () => ({ path: "/s.json" }))
-    await writeUserPiPackages(["npm:new"], {
-      ...deps({ writeAgentConfig }),
-      readAgentConfig: jest.fn(async () => ({
-        exists: false,
-        parsed: null,
-        parseError: undefined,
-      })),
-    })
+    const readAgentConfig = jest.fn(async () => ({ exists: false, parsed: null, raw: "" }))
+    await updateUserPiPackages(add("npm:new"), deps({ writeAgentConfig, readAgentConfig }))
     expect(writeAgentConfig).toHaveBeenCalledWith("pi", { packages: ["npm:new"] }, undefined, {
       expectAbsent: true,
     })
   })
+
+  it("writes nothing when the change refuses", async () => {
+    const writeAgentConfig = jest.fn(async () => ({ path: "/s.json" }))
+    await expect(
+      updateUserPiPackages(() => {
+        throw new Error("not declared")
+      }, deps({ writeAgentConfig }))
+    ).rejects.toThrow("not declared")
+    expect(writeAgentConfig).not.toHaveBeenCalled()
+  })
 })
 
-describe("writeProjectPiPackages", () => {
-  it("preserves other keys and writes pretty JSON", async () => {
-    const writeTextFile = jest.fn(async () => {})
-    await writeProjectPiPackages("/repo", ["npm:p"], {
-      ...deps({ writeTextFile }),
-      readTextFile: jest.fn(async () =>
-        JSON.stringify({ compaction: { keepRecentTokens: 24000 } })
-      ),
-    })
-    const [path, contents] = writeTextFile.mock.calls[0] as unknown as [string, string]
-    expect(path).toBe("/repo/.pi/settings.json")
+describe("updateProjectPiPackages", () => {
+  it("preserves other keys, writes pretty JSON, conditional on the text it read", async () => {
+    const writeProjectSettings = jest.fn(async () => {})
+    const text = JSON.stringify({ packages: ["npm:a"], compaction: { keepRecentTokens: 24000 } })
+    await updateProjectPiPackages(
+      "/repo",
+      add("npm:p"),
+      deps({ writeProjectSettings, readTextFile: jest.fn(async () => text) })
+    )
+    const [cwd, contents, precondition] = writeProjectSettings.mock.calls[0] as unknown as [
+      string,
+      string,
+      unknown,
+    ]
+    expect(cwd).toBe("/repo")
     expect(JSON.parse(contents)).toEqual({
       compaction: { keepRecentTokens: 24000 },
-      packages: ["npm:p"],
+      packages: ["npm:a", "npm:p"],
     })
     expect(contents.endsWith("\n")).toBe(true)
+    expect(precondition).toEqual({ expectedSha256: await sha256String(text) })
+  })
+
+  it("reports a file changed since the read instead of overwriting it", async () => {
+    const writeProjectSettings = jest.fn(async () => {
+      throw new WorkspaceFileConflictError("other")
+    })
+    await expect(
+      updateProjectPiPackages("/repo", add("npm:p"), deps({ writeProjectSettings }))
+    ).rejects.toBeInstanceOf(WorkspaceFileConflictError)
+  })
+
+  it("does not take a failed existence check for a missing file", async () => {
+    const writeProjectSettings = jest.fn(async () => {})
+    const exists = jest.fn(async () => {
+      throw new Error("denied")
+    })
+    await expect(
+      updateProjectPiPackages("/repo", add("npm:p"), deps({ writeProjectSettings, exists }))
+    ).rejects.toThrow("denied")
+    expect(writeProjectSettings).not.toHaveBeenCalled()
   })
 
   it("refuses to overwrite an unparseable project file", async () => {
     await expect(
-      writeProjectPiPackages("/repo", ["npm:p"], {
-        ...deps(),
-        readTextFile: jest.fn(async () => "{ broken"),
-      })
+      updateProjectPiPackages(
+        "/repo",
+        add("npm:p"),
+        deps({ readTextFile: jest.fn(async () => "{ broken") })
+      )
     ).rejects.toThrow(/refusing to overwrite/)
   })
 
-  it("creates the file when the project has no settings yet", async () => {
-    const writeTextFile = jest.fn(async () => {})
-    await writeProjectPiPackages("/repo", ["npm:p"], {
-      ...deps({ writeTextFile, exists: jest.fn(async () => false) }),
-    })
-    const [, contents] = writeTextFile.mock.calls[0] as unknown as [string, string]
-    expect(JSON.parse(contents)).toEqual({ packages: ["npm:p"] })
+  it("creates the file only while the project still has none", async () => {
+    const writeProjectSettings = jest.fn(async () => {})
+    await updateProjectPiPackages(
+      "/repo",
+      add("npm:p"),
+      deps({ writeProjectSettings, exists: jest.fn(async () => false) })
+    )
+    expect(writeProjectSettings).toHaveBeenCalledWith(
+      "/repo",
+      `${JSON.stringify({ packages: ["npm:p"] }, null, 2)}\n`,
+      { expectAbsent: true }
+    )
   })
 })
 
@@ -252,27 +303,5 @@ describe("projectSettingsPath", () => {
   it("is always <cwd>/.pi/settings.json", () => {
     expect(projectSettingsPath("/repo")).toBe("/repo/.pi/settings.json")
     expect(projectSettingsPath("/repo/")).toBe("/repo/.pi/settings.json")
-  })
-})
-
-describe("writeUserPiPackages external-edit guard", () => {
-  it("forwards expectedRaw when overwriting an existing Pi settings file", async () => {
-    const writeAgentConfig = jest.fn(async () => ({ path: "/s.json" }))
-    await writeUserPiPackages(["npm:a"], {
-      readAgentConfig: async () => ({
-        exists: true,
-        parsed: { theme: "dark" },
-        raw: '{"theme":"dark"}',
-      }),
-      writeAgentConfig,
-      readTextFile: async () => "",
-      writeTextFile: async () => {},
-      exists: async () => false,
-    })
-    expect(writeAgentConfig).toHaveBeenCalledWith(
-      "pi",
-      { theme: "dark", packages: ["npm:a"] },
-      '{"theme":"dark"}'
-    )
   })
 })

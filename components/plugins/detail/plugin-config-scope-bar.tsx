@@ -135,6 +135,8 @@ export interface PluginConfigScopeNoticeProps {
   workspace: PluginWorkspaceConfigScope | null
   /** For the global scope: the applied cogset a save is recorded on, by name. */
   writesThroughTo?: string | null
+  /** False on a device that mirrors a host, where the global settings are read-only. */
+  globalEditable?: boolean
 }
 
 /** One line on what the chosen scope is and what saving it does. */
@@ -142,11 +144,15 @@ export function PluginConfigScopeNotice({
   scope,
   workspace,
   writesThroughTo,
+  globalEditable = true,
 }: PluginConfigScopeNoticeProps) {
   const t = useTranslations("plugins.configForm.scope")
   let text: string
   let blocked = false
-  if (scope === "global") {
+  if (scope === "global" && !globalEditable) {
+    text = t("globalMirrored")
+    blocked = true
+  } else if (scope === "global") {
     text = writesThroughTo ? t("globalWritesThrough", { name: writesThroughTo }) : t("globalHint")
   } else if (workspace === null) {
     text = t("noWorkspace")

@@ -18,8 +18,8 @@ import {
   getPluginConfigScopes,
   resetPluginConfigField,
   savePluginConfig,
-  type PluginConfigScope,
   type PluginConfigScopes,
+  type PluginConfigTarget,
 } from "@/lib/plugin/cogset/config-scopes"
 import type { PluginConfigPath } from "@/lib/plugin/core/config-references"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -34,13 +34,13 @@ export interface UsePluginConfigScopes {
   /** A write is in flight. */
   saving: boolean
   refresh: () => Promise<void>
-  save: (scope: PluginConfigScope, config: Record<string, unknown>) => Promise<PluginConfigScopes>
+  save: (target: PluginConfigTarget, config: Record<string, unknown>) => Promise<PluginConfigScopes>
   resetField: (
-    scope: PluginConfigScope,
+    target: PluginConfigTarget,
     path: string | PluginConfigPath
   ) => Promise<PluginConfigScopes>
   approveEnvReference: (
-    scope: PluginConfigScope,
+    target: PluginConfigTarget,
     path: string | PluginConfigPath
   ) => Promise<PluginConfigScopes>
 }
@@ -126,18 +126,18 @@ export function usePluginConfigScopes(pluginId: string | null | undefined): UseP
   )
 
   const save = useCallback(
-    (scope: PluginConfigScope, config: Record<string, unknown>) =>
-      write((id) => savePluginConfig(id, scope, config)),
+    (target: PluginConfigTarget, config: Record<string, unknown>) =>
+      write((id) => savePluginConfig(id, target, config)),
     [write]
   )
   const resetField = useCallback(
-    (scope: PluginConfigScope, path: string | PluginConfigPath) =>
-      write((id) => resetPluginConfigField(id, scope, path)),
+    (target: PluginConfigTarget, path: string | PluginConfigPath) =>
+      write((id) => resetPluginConfigField(id, target, path)),
     [write]
   )
   const approveEnvReference = useCallback(
-    (scope: PluginConfigScope, path: string | PluginConfigPath) =>
-      write((id) => approvePluginConfigEnvReference(id, scope, path)),
+    (target: PluginConfigTarget, path: string | PluginConfigPath) =>
+      write((id) => approvePluginConfigEnvReference(id, target, path)),
     [write]
   )
 

@@ -1,13 +1,11 @@
 import type { PluginPiPackageDef } from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 
 const mockExecuteShell = jest.fn()
-const mockExists = jest.fn()
+let mockOsFamily = "macos"
 jest.mock("@/lib/shell/exec", () => ({
   executeShell: (...args: unknown[]) => mockExecuteShell(...args),
 }))
-jest.mock("@/lib/file/file-operations", () => ({
-  exists: (...args: unknown[]) => mockExists(...args),
-}))
+jest.mock("@/lib/platform/os", () => ({ detectOsFamily: () => mockOsFamily }))
 import type { ContributedPiPackage } from "./registry"
 import {
   isOnDiskPluginRoot,
@@ -305,31 +303,49 @@ describe("default marker probe", () => {
 
   beforeEach(() => {
     mockExecuteShell.mockReset()
-    mockExists.mockReset()
+    mockOsFamily = "macos"
   })
 
-  it("checks the resolved marker path with native FS exists without spawning a shell", async () => {
-    mockExists.mockResolvedValue(true)
+  it("runs a quoted `test -e` in the plugin root on POSIX", async () => {
+    mockExecuteShell.mockResolvedValue({ exitCode: 0, timedOut: false })
     const resolved = await resolveContributedPiPackage("latex-workbench/latex", {
       deps: { lookup: () => marked(), getPluginConfig: () => ({}) },
     })
-    expect(mockExists).toHaveBeenCalledWith(`${ROOT}/pi/node modules/.lock`)
-    expect(mockExecuteShell).not.toHaveBeenCalled()
+    expect(mockExecuteShell).toHaveBeenCalledWith("test -e 'pi/node modules/.lock'", ROOT, 15)
     expect(resolved.prepareState).toBe("prepared")
   })
 
-  it("reports missing when native FS exists returns false", async () => {
-    mockExists.mockResolvedValue(false)
+  it("uses `if exist` with backslashes on Windows", async () => {
+    mockOsFamily = "windows"
+    mockExecuteShell.mockResolvedValue({ exitCode: 1, timedOut: false })
     const resolved = await resolveContributedPiPackage("latex-workbench/latex", {
       deps: { lookup: () => marked(), getPluginConfig: () => ({}) },
     })
-    expect(mockExists).toHaveBeenCalledWith(`${ROOT}/pi/node modules/.lock`)
-    expect(mockExecuteShell).not.toHaveBeenCalled()
+    expect(mockExecuteShell).toHaveBeenCalledWith(
+      'if exist "pi\\node modules\\.lock" (exit 0) else (exit 1)',
+      ROOT,
+      15
+    )
     expect(resolved.prepareState).toBe("missing")
   })
 
-  it("reports unknown when the native probe throws", async () => {
-    mockExists.mockRejectedValue(new Error("permission denied"))
+  it("reports unknown when the probe cannot answer", async () => {
+    mockExecuteShell.mockResolvedValue({ exitCode: 127, timedOut: false })
+    const resolved = await resolveContributedPiPackage("latex-workbench/latex", {
+      deps: { lookup: () => marked(), getPluginConfig: () => ({}) },
+    })
+    expect(resolved.prepareState).toBe("unknown")
+    mockExecuteShell.mockResolvedValue({ exitCode: null, timedOut: true })
+    const timedOut = await resolveContributedPiPackage("latex-workbench/latex", {
+      deps: { lookup: () => marked(), getPluginConfig: () => ({}) },
+    })
+    expect(timedOut.prepareState).toBe("unknown")
+  })
+
+  it("reports unknown, never missing, where no shell can be run", async () => {
+    mockExecuteShell.mockRejectedValue(
+      new Error("Shell execution is only available in the desktop app.")
+    )
     const resolved = await resolveContributedPiPackage("latex-workbench/latex", {
       deps: { lookup: () => marked(), getPluginConfig: () => ({}) },
     })

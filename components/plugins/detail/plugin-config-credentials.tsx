@@ -129,7 +129,12 @@ export function PluginConfigCredentials({
           />
         ))}
         {testDeclared ? (
-          <ConnectionTest pluginId={pluginId} candidate={values} disabled={readOnly} />
+          <ConnectionTest
+            pluginId={pluginId}
+            candidate={values}
+            saved={saved}
+            disabled={readOnly}
+          />
         ) : null}
       </div>
     </PluginDetailGroup>
@@ -392,15 +397,17 @@ function UnsavedDot() {
 function ConnectionTest({
   pluginId,
   candidate,
+  saved,
   disabled,
 }: {
   pluginId: string
   candidate: Record<string, unknown>
+  saved: Record<string, unknown>
   disabled: boolean
 }) {
   const t = useTranslations("plugins.configForm.test")
   const errorText = usePluginSettingsErrorText()
-  const test = usePluginConfigTest(pluginId)
+  const test = usePluginConfigTest(pluginId, { candidate, saved })
 
   return (
     <div className="space-y-1.5 border-t pt-2" data-testid="plugin-config-test">
@@ -411,7 +418,7 @@ function ConnectionTest({
           variant="outline"
           className="h-7 gap-1.5 text-xs pointer-coarse:h-10"
           disabled={disabled || test.running}
-          onClick={() => void test.run(candidate)}
+          onClick={() => void test.run()}
           data-testid="plugin-config-test-run"
         >
           {test.running ? (

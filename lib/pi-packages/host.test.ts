@@ -1,7 +1,7 @@
 import type { ShellResult } from "@/lib/shell/exec"
 import { detectPiCli, loadPiPackages, runPiMutation, setPiPackageEnabled } from "./host"
 import type { PiHostDeps } from "./host"
-import type { PiPackagesRead } from "./settings-io"
+import type { PiPackagesChange, PiPackagesRead } from "./settings-io"
 import type { PiPackageSource } from "./types"
 
 function shell(partial: Partial<ShellResult> = {}): ShellResult {
@@ -26,10 +26,24 @@ function deps(overrides: Partial<PiHostDeps> = {}): Partial<PiHostDeps> {
     exec: jest.fn(async () => shell()),
     readUser: jest.fn(async () => read()),
     readProject: jest.fn(async () => read()),
-    writeUser: jest.fn(async () => ({ path: "/home/u/.pi/agent/settings.json" })),
-    writeProject: jest.fn(async () => ({ path: "/repo/.pi/settings.json" })),
+    updateUser: jest.fn(async () => ({ path: "/home/u/.pi/agent/settings.json" })),
+    updateProject: jest.fn(async () => ({ path: "/repo/.pi/settings.json" })),
     piAgentDir: jest.fn(async () => "/home/u/.pi/agent"),
     ...overrides,
+  }
+}
+
+/** A scope file holding `packages`; `written` records what each change stored. */
+function scopeFile(packages: PiPackageSource[]) {
+  const written: PiPackageSource[][] = []
+  const apply = async (change: PiPackagesChange) => {
+    written.push([...change(packages)])
+    return { path: "/p" }
+  }
+  return {
+    written,
+    updateUser: jest.fn(apply),
+    updateProject: jest.fn((_cwd: string, change: PiPackagesChange) => apply(change)),
   }
 }
 
@@ -156,59 +170,44 @@ describe("runPiMutation", () => {
   })
 
   it("edits settings.json when Pi is not on PATH", async () => {
-    const writeUser = jest.fn(async () => ({ path: "/p" }))
+    const file = scopeFile(["npm:a"])
     const outcome = await runPiMutation(
       { kind: "install", spec: "npm:b", scope: "user" },
       { cwd: null, cli: NO_CLI },
-      deps({ readUser: async () => read({ packages: ["npm:a"] }), writeUser })
+      deps({ updateUser: file.updateUser })
     )
     expect(outcome.ok).toBe(true)
     expect(outcome.plan.degradedReason).toBe("pi-unavailable")
-    expect(writeUser).toHaveBeenCalledWith(["npm:a", "npm:b"])
-  })
-
-  /**
-   * The bug this guard exists for: serializing over an unparseable file
-   * replaces every preference the user has with `{ packages: [...] }`.
-   */
-  it("refuses the fallback when the settings file is unparseable", async () => {
-    const writeUser = jest.fn(async () => ({ path: "/p" }))
-    const outcome = await runPiMutation(
-      { kind: "install", spec: "npm:b", scope: "user" },
-      { cwd: null, cli: NO_CLI },
-      deps({ readUser: async () => read({ unparseable: true }), writeUser })
-    )
-    expect(outcome.ok).toBe(false)
-    expect(outcome.error).toMatch(/could not be parsed/i)
-    expect(writeUser).not.toHaveBeenCalled()
+    expect(file.written).toEqual([["npm:a", "npm:b"]])
   })
 
   it("removes via the fallback by identity, ignoring the pin", async () => {
-    const writeUser = jest.fn(async () => ({ path: "/p" }))
+    const file = scopeFile(["npm:a@1.0.0", "npm:b"])
     await runPiMutation(
       { kind: "remove", spec: "npm:a@9.9.9", scope: "user" },
       { cwd: null, cli: NO_CLI },
-      deps({ readUser: async () => read({ packages: ["npm:a@1.0.0", "npm:b"] }), writeUser })
+      deps({ updateUser: file.updateUser })
     )
-    expect(writeUser).toHaveBeenCalledWith(["npm:b"])
+    expect(file.written).toEqual([["npm:b"]])
   })
 
   it("writes the project file on a project-scope fallback", async () => {
-    const writeProject = jest.fn(async () => ({ path: "/repo/.pi/settings.json" }))
+    const file = scopeFile([])
     await runPiMutation(
       { kind: "install", spec: "npm:a", scope: "project" },
       { cwd: "/repo", cli: NO_CLI },
-      deps({ writeProject })
+      deps({ updateProject: file.updateProject })
     )
-    expect(writeProject).toHaveBeenCalledWith("/repo", ["npm:a"])
+    expect(file.updateProject).toHaveBeenCalledWith("/repo", expect.any(Function))
+    expect(file.written).toEqual([["npm:a"]])
   })
 
-  it("returns the thrown write error rather than rejecting", async () => {
+  it("reports a refused read or write instead of success", async () => {
     const outcome = await runPiMutation(
       { kind: "install", spec: "npm:a", scope: "user" },
       { cwd: null, cli: NO_CLI },
       deps({
-        writeUser: async () => {
+        updateUser: async () => {
           throw new Error("agent directory missing")
         },
       })
@@ -216,60 +215,57 @@ describe("runPiMutation", () => {
     expect(outcome.ok).toBe(false)
     expect(outcome.error).toBe("agent directory missing")
   })
+
+  it("never bases a change on the display read, which reports a failure as empty", async () => {
+    const readUser = jest.fn(async () => read({ missing: true, warnings: ["read failed"] }))
+    const file = scopeFile(["npm:keep-a", "npm:keep-b"])
+    await runPiMutation(
+      { kind: "install", spec: "npm:new", scope: "user" },
+      { cwd: null, cli: NO_CLI },
+      deps({ readUser, updateUser: file.updateUser })
+    )
+    expect(readUser).not.toHaveBeenCalled()
+    expect(file.written).toEqual([["npm:keep-a", "npm:keep-b", "npm:new"]])
+  })
 })
 
 describe("setPiPackageEnabled", () => {
   it("writes autoload:false to disable, matching what pi config writes", async () => {
-    const writeUser = jest.fn(async () => ({ path: "/p" }))
+    const file = scopeFile(["npm:a", "npm:b"])
     const result = await setPiPackageEnabled(
       "npm:a",
       "user",
       false,
       { cwd: null },
-      deps({ readUser: async () => read({ packages: ["npm:a", "npm:b"] }), writeUser })
+      deps({ updateUser: file.updateUser })
     )
     expect(result.ok).toBe(true)
-    expect(writeUser).toHaveBeenCalledWith([{ source: "npm:a", autoload: false }, "npm:b"])
+    expect(file.written).toEqual([[{ source: "npm:a", autoload: false }, "npm:b"]])
   })
 
   it("removes the key to re-enable rather than writing autoload:true", async () => {
-    const writeUser = jest.fn(async () => ({ path: "/p" }))
+    const file = scopeFile([{ source: "npm:a", autoload: false }])
     await setPiPackageEnabled(
       "npm:a",
       "user",
       true,
       { cwd: null },
-      deps({
-        readUser: async () =>
-          read({ packages: [{ source: "npm:a", autoload: false }] as PiPackageSource[] }),
-        writeUser,
-      })
+      deps({ updateUser: file.updateUser })
     )
-    expect(writeUser).toHaveBeenCalledWith(["npm:a"])
+    expect(file.written).toEqual([["npm:a"]])
   })
 
   it("refuses to toggle a package this scope does not declare", async () => {
-    const writeUser = jest.fn(async () => ({ path: "/p" }))
+    const file = scopeFile(["npm:a"])
     const result = await setPiPackageEnabled(
       "npm:missing",
       "user",
       false,
       { cwd: null },
-      deps({ readUser: async () => read({ packages: ["npm:a"] }), writeUser })
+      deps({ updateUser: file.updateUser })
     )
-    expect(result.ok).toBe(false)
-    expect(writeUser).not.toHaveBeenCalled()
-  })
-
-  it("refuses on an unparseable file", async () => {
-    const result = await setPiPackageEnabled(
-      "npm:a",
-      "user",
-      false,
-      { cwd: null },
-      deps({ readUser: async () => read({ unparseable: true }) })
-    )
-    expect(result.ok).toBe(false)
+    expect(result).toEqual({ ok: false, error: "npm:missing is not declared in this scope." })
+    expect(file.written).toEqual([])
   })
 
   it("refuses project scope with no workspace open", async () => {
@@ -278,24 +274,24 @@ describe("setPiPackageEnabled", () => {
   })
 
   it("matches relative local specs against the scope baseDir in setPiPackageEnabled and fallback runPiMutation", async () => {
-    const writeProject = jest.fn(async () => ({ path: "/repo/.pi/settings.json" }))
+    const toggled = scopeFile(["./ext"])
     const toggle = await setPiPackageEnabled(
       "/repo/.pi/ext",
       "project",
       false,
       { cwd: "/repo" },
-      deps({ readProject: async () => read({ packages: ["./ext"] }), writeProject })
+      deps({ updateProject: toggled.updateProject })
     )
     expect(toggle.ok).toBe(true)
-    expect(writeProject).toHaveBeenCalledWith("/repo", [{ source: "./ext", autoload: false }])
+    expect(toggled.written).toEqual([[{ source: "./ext", autoload: false }]])
 
-    writeProject.mockClear()
+    const removed = scopeFile(["./ext", "npm:b"])
     const removal = await runPiMutation(
       { kind: "remove", spec: "/repo/.pi/ext", scope: "project" },
       { cwd: "/repo", cli: { available: false } },
-      deps({ readProject: async () => read({ packages: ["./ext", "npm:b"] }), writeProject })
+      deps({ updateProject: removed.updateProject })
     )
     expect(removal.ok).toBe(true)
-    expect(writeProject).toHaveBeenCalledWith("/repo", ["npm:b"])
+    expect(removed.written).toEqual([["npm:b"]])
   })
 })

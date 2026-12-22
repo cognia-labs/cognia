@@ -23,6 +23,7 @@ import {
   applyPiMutationToList,
   planPiMutation,
   setPiPackageAutoload,
+  shellQuote,
   type PiCliAvailability,
   type PiMutationPlan,
   type PiMutationRequest,
@@ -30,11 +31,12 @@ import {
 import {
   readProjectPiPackages,
   readUserPiPackages,
-  writeProjectPiPackages,
-  writeUserPiPackages,
+  updateProjectPiPackages,
+  updateUserPiPackages,
+  type PiPackagesChange,
   type PiPackagesRead,
 } from "./settings-io"
-import { piPackageSourceString, type PiPackageScope, type PiPackageSource } from "./types"
+import { piPackageSourceString, type PiPackageScope } from "./types"
 
 const log = loggers.ui
 
@@ -54,8 +56,8 @@ export interface PiHostDeps {
   exec: (cmd: string, cwd: string, timeoutSecs?: number) => Promise<ShellResult>
   readUser: () => Promise<PiPackagesRead>
   readProject: (cwd: string) => Promise<PiPackagesRead>
-  writeUser: (packages: readonly PiPackageSource[]) => Promise<{ path: string }>
-  writeProject: (cwd: string, packages: readonly PiPackageSource[]) => Promise<{ path: string }>
+  updateUser: (change: PiPackagesChange) => Promise<{ path: string }>
+  updateProject: (cwd: string, change: PiPackagesChange) => Promise<{ path: string }>
   /** Resolved `$PI_CODING_AGENT_DIR` / `~/.pi/agent`, or null when unknown. */
   piAgentDir: () => Promise<string | null>
   /** User home directory, used to distinguish default `~/.pi/agent` from relocated dirs. */
@@ -68,8 +70,8 @@ function defaultDeps(): PiHostDeps {
     exec: executeShell,
     readUser: () => readUserPiPackages(),
     readProject: (cwd) => readProjectPiPackages(cwd),
-    writeUser: (packages) => writeUserPiPackages(packages),
-    writeProject: (cwd, packages) => writeProjectPiPackages(cwd, packages),
+    updateUser: (change) => updateUserPiPackages(change),
+    updateProject: (cwd, change) => updateProjectPiPackages(cwd, change),
     piAgentDir: async () => {
       const { resolveVendorRoots } = await import("@/lib/agent-roots")
       return (await resolveVendorRoots()).piAgentDir || null
@@ -173,10 +175,9 @@ export interface PiMutationOutcome {
 /**
  * Carry out one mutation.
  *
- * Refuses up front when the target file exists but does not parse. That check
- * is skipped for the CLI path only because Pi does its own parse and would
- * refuse too — but we still read first, because a corrupted file means the
- * fallback cannot be used if the CLI then fails.
+ * The settings-edit fallback writes only over the content it read; a file that
+ * cannot be read or parsed, or that changed meanwhile, is left as it is and
+ * the outcome carries the reason.
  */
 export async function runPiMutation(
   request: PiMutationRequest,
@@ -222,32 +223,26 @@ export async function runPiMutation(
     }
   }
 
-  // Settings-edit fallback: read, apply purely, write back.
+  // Settings-edit fallback.
   try {
-    const current =
-      request.scope === "project"
-        ? await resolved.readProject(context.cwd!)
-        : await resolved.readUser()
-    if (current.unparseable) {
-      return {
-        ok: false,
-        plan,
-        error:
-          "Pi's settings file exists but could not be parsed. Writing would discard every " +
-          "preference in it — fix the file by hand, then retry.",
-      }
-    }
-    const baseDir =
-      request.scope === "project"
-        ? `${context.cwd!.replace(/[\\/]+$/, "")}/.pi`
-        : (context.agentDir ?? (await resolved.piAgentDir()) ?? undefined)
-    const next = applyPiMutationToList(current.packages, request, baseDir)
-    if (request.scope === "project") await resolved.writeProject(context.cwd!, next)
-    else await resolved.writeUser(next)
+    const baseDir = await piScopeBaseDir(request.scope, context, resolved)
+    const change: PiPackagesChange = (packages) => applyPiMutationToList(packages, request, baseDir)
+    if (request.scope === "project") await resolved.updateProject(context.cwd!, change)
+    else await resolved.updateUser(change)
     return { ok: true, plan }
   } catch (error) {
     return { ok: false, plan, error: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/** The directory a relative local spec in this scope's file resolves against. */
+async function piScopeBaseDir(
+  scope: PiPackageScope,
+  context: { cwd: string | null; agentDir?: string },
+  deps: PiHostDeps
+): Promise<string | undefined> {
+  if (scope === "project") return `${context.cwd!.replace(/[\\/]+$/, "")}/.pi`
+  return context.agentDir ?? (await deps.piAgentDir()) ?? undefined
 }
 
 /**
@@ -269,29 +264,38 @@ export async function setPiPackageEnabled(
     return { ok: false, error: "No workspace folder is open." }
   }
   try {
-    const current =
-      scope === "project" ? await resolved.readProject(context.cwd!) : await resolved.readUser()
-    if (current.unparseable) {
-      return {
-        ok: false,
-        error: "Pi's settings file exists but could not be parsed — refusing to overwrite it.",
-      }
-    }
-    const baseDir =
-      scope === "project"
-        ? `${context.cwd!.replace(/[\\/]+$/, "")}/.pi`
-        : ((await resolved.piAgentDir()) ?? undefined)
+    const baseDir = await piScopeBaseDir(scope, context, resolved)
     const identity = piPackageIdentity(spec, baseDir)
-    const present = current.packages.some(
-      (pkg) => piPackageIdentity(piPackageSourceString(pkg), baseDir) === identity
-    )
-    if (!present) return { ok: false, error: `${spec} is not declared in this scope.` }
-
-    const next = setPiPackageAutoload(current.packages, spec, enabled, baseDir)
-    if (scope === "project") await resolved.writeProject(context.cwd!, next)
-    else await resolved.writeUser(next)
+    const change: PiPackagesChange = (packages) => {
+      const present = packages.some(
+        (pkg) => piPackageIdentity(piPackageSourceString(pkg), baseDir) === identity
+      )
+      if (!present) throw new Error(`${spec} is not declared in this scope.`)
+      return setPiPackageAutoload(packages, spec, enabled, baseDir)
+    }
+    if (scope === "project") await resolved.updateProject(context.cwd!, change)
+    else await resolved.updateUser(change)
     return { ok: true }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/**
+ * Whether `relative` exists under `root`. `relative` must already be validated
+ * as staying inside it (no `..`, not absolute, no control characters).
+ *
+ * Not `plugin-fs`: its scope is deny-default and does not cover the plugin
+ * install directory, so `exists` there rejects for every installed package.
+ */
+export async function pathExistsUnder(root: string, relative: string): Promise<boolean> {
+  const command =
+    detectOsFamily() === "windows"
+      ? `if exist "${relative.replace(/\//g, "\\").replace(/"/g, "")}" (exit 0) else (exit 1)`
+      : `test -e ${shellQuote(relative)}`
+  const result = await executeShell(command, root, 15)
+  if (result.timedOut) throw new Error("marker probe timed out")
+  if (result.exitCode === 0) return true
+  if (result.exitCode === 1) return false
+  throw new Error(`marker probe exited ${result.exitCode ?? "?"}`)
 }

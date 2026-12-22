@@ -108,12 +108,15 @@ function verdictOf(result: PluginCommandResult): Pick<PluginConfigTestResult, "o
 
 /**
  * Check `candidateConfig` with the plugin's declared `configTest`. Pass
- * `signal` to stop waiting (the plugin's handler is aborted too).
+ * `signal` to stop waiting (the plugin's handler is aborted too). `saved` is
+ * the config the candidate was edited from: an `$ENV:` reference equal to it
+ * is not one the person typed now. It defaults to the plugin's own row, which
+ * is wrong for a workspace's config.
  */
 export async function testPluginConfig(
   pluginId: string,
   candidateConfig: Record<string, unknown>,
-  options: { signal?: AbortSignal } = {}
+  options: { signal?: AbortSignal; saved?: Record<string, unknown> } = {}
 ): Promise<PluginConfigTestResult> {
   const live = usePluginStore.getState().plugins[pluginId]
   const row = await getPlugin(pluginId)
@@ -145,7 +148,7 @@ export async function testPluginConfig(
     pluginId,
     manifest,
     candidateConfig,
-    row?.config ?? live?.config
+    options.saved ?? row?.config ?? live?.config
   )
   const finish = (result: Omit<PluginConfigTestResult, "checkedAt">): PluginConfigTestResult => ({
     ...result,

@@ -47,6 +47,12 @@ import {
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 
 jest.mock("@/lib/db/plugins", () => ({ getPlugin: jest.fn() }))
+// A confidential code exchange needs a desktop host.
+jest.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: "main" }) }))
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  detectPlatform: jest.fn(() => "tauri"),
+}))
 jest.mock("./connect", () => ({
   connectProvider: jest.fn((...args: Parameters<typeof connectProvider>) =>
     jest.requireActual("./connect").connectProvider(...args)
@@ -692,79 +698,94 @@ it("rejects operations owned by a different plugin or provider", async () => {
   }
 })
 
-it("approval authorizes a calendar action with resource selectors through 3a and the real action runner", async () => {
-  registerIntegrationDefinitions({
-    pluginId: "consumer",
-    definitions: [
-      {
-        id: "items",
-        label: "Calendar",
-        resourceKinds: ["calendar"],
-        eventTypes: [],
-        authStrategies: [{ id: "oauth", type: "oauth2", label: "OAuth", providerId: "vendor" }],
-        allowedOrigins: ["https://api.vendor.test"],
-        actions: [
-          {
-            id: "calendar",
-            operationId: "calendar.events.list",
-            label: "List calendar events",
-            handler: "calendar",
-            risk: "read",
-            idempotency: "supported",
-            scopeSelectors: [{ kind: "calendar", jsonPointer: "/calendarId" }],
-            inputSchema: {
-              type: "object",
-              properties: { calendarId: { type: "string" } },
-              required: ["calendarId"],
+it.each(["bot", "user"] as const)(
+  "approval authorizes a calendar action with resource selectors on a %s connection",
+  async (principalKind) => {
+    await getDb().authConnections.update(ref, { principalKind })
+    registerIntegrationDefinitions({
+      pluginId: "consumer",
+      definitions: [
+        {
+          id: "items",
+          label: "Calendar",
+          resourceKinds: ["calendar"],
+          eventTypes: [],
+          authStrategies: [{ id: "oauth", type: "oauth2", label: "OAuth", providerId: "vendor" }],
+          allowedOrigins: ["https://api.vendor.test"],
+          actions: [
+            {
+              id: "calendar",
+              operationId: "calendar.events.list",
+              label: "List calendar events",
+              handler: "calendar",
+              risk: "read",
+              idempotency: "supported",
+              scopeSelectors: [{ kind: "calendar", jsonPointer: "/calendarId" }],
+              inputSchema: {
+                type: "object",
+                properties: { calendarId: { type: "string" } },
+                required: ["calendarId"],
+              },
             },
-          },
-        ],
-      },
-    ],
-    handlers: { "items:calendar": async (_input, context) => context.authenticatedRequest(url) },
-  })
-  const account = await createIntegrationsAPI("consumer", () => true).createAccount({
-    integrationId: "items",
-    providerId: "vendor",
-    connectionId: ref,
-    authSessionId: "ignored",
-    remoteAccountId: "ignored",
-    label: "Ignored",
-  })
-  const input = {
-    integrationId: "items",
-    accountId: account.id,
-    actionId: "calendar",
-    input: { calendarId: "calendar-1" },
-  }
-  await expect(executeIntegrationAction("consumer", input)).rejects.toBeInstanceOf(
-    ConsumerGrantRequired
-  )
-  expect(proxyFetch).not.toHaveBeenCalled()
-  const dispose = prompt((request) => resolveConnectionPrompt(request.id, { kind: "approved" }))
-  try {
-    await expect(
-      api().requestGrant(ref, { operations: ["calendar.events.list"], scopes: ["read"] })
-    ).resolves.toMatchObject({ granted: true, connectionRevision: 1 })
-    const job = await executeIntegrationAction("consumer", input, {
-      kind: "person",
-      surface: "calendar-picker",
-      localAuthorization: LOCAL_PERSON_RUN,
+          ],
+        },
+      ],
+      handlers: { "items:calendar": async (_input, context) => context.authenticatedRequest(url) },
     })
-    await expect(runIntegrationActionJob(job.id)).resolves.toMatchObject({ status: "succeeded" })
-    expect(proxyFetch).toHaveBeenCalledTimes(1)
-    expect(
-      new Headers(jest.mocked(proxyFetch).mock.calls[0][1]?.headers).get("Authorization")
-    ).toBe("Bearer host-only-token")
-    await getDb().authConnections.update(ref, { revision: 2 })
+    const account = await createIntegrationsAPI("consumer", () => true).createAccount({
+      integrationId: "items",
+      providerId: "vendor",
+      connectionId: ref,
+      authSessionId: "ignored",
+      remoteAccountId: "ignored",
+      label: "Ignored",
+    })
+    const input = {
+      integrationId: "items",
+      accountId: account.id,
+      actionId: "calendar",
+      input: { calendarId: "calendar-1" },
+    }
     await expect(executeIntegrationAction("consumer", input)).rejects.toBeInstanceOf(
       ConsumerGrantRequired
     )
-    expect(proxyFetch).toHaveBeenCalledTimes(1)
-  } finally {
-    dispose()
+    expect(proxyFetch).not.toHaveBeenCalled()
+    const dispose = prompt((request) => resolveConnectionPrompt(request.id, { kind: "approved" }))
+    try {
+      await expect(
+        api().requestGrant(ref, { operations: ["calendar.events.list"], scopes: ["read"] })
+      ).resolves.toMatchObject({ granted: true, connectionRevision: 1 })
+      const job = await executeIntegrationAction("consumer", input, {
+        kind: "person",
+        surface: "calendar-picker",
+        localAuthorization: LOCAL_PERSON_RUN,
+      })
+      const settled = await runIntegrationActionJob(job.id)
+      if (principalKind === "user") {
+        // ADR-0243: reading with a person's own credential marks the run, and a
+        // marked run reaches no network. The approval itself was accepted.
+        expect(settled).toMatchObject({
+          status: "failed",
+          error: expect.stringContaining("holds a person's private content"),
+        })
+        expect(proxyFetch).not.toHaveBeenCalled()
+        return
+      }
+      expect(settled).toMatchObject({ status: "succeeded" })
+      expect(proxyFetch).toHaveBeenCalledTimes(1)
+      expect(
+        new Headers(jest.mocked(proxyFetch).mock.calls[0][1]?.headers).get("Authorization")
+      ).toBe("Bearer host-only-token")
+      await getDb().authConnections.update(ref, { revision: 2 })
+      await expect(executeIntegrationAction("consumer", input)).rejects.toBeInstanceOf(
+        ConsumerGrantRequired
+      )
+      expect(proxyFetch).toHaveBeenCalledTimes(1)
+    } finally {
+      dispose()
+    }
   }
-})
+)
 
 it("dismisses headless/CLI requests immediately", async () => {
   await expect(api().requestGrant(ref, { operations: ["items.list"] })).resolves.toEqual({

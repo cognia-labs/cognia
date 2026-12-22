@@ -213,6 +213,31 @@ describe("PluginMarketplace", () => {
       expect(calledUrl).toContain("category=productivity")
     })
 
+    it("asks once for a search several views want at the same time", async () => {
+      let answer!: (value: unknown) => void
+      mockFetch.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+      const both = Promise.all([
+        marketplace.searchPluginsStrict({ query: "chat" }),
+        marketplace.searchPluginsStrict({ query: "chat" }),
+      ])
+      answer({ ok: true, json: async () => ({ plugins: [{ id: "a" }], total: 1 }) })
+      const [first, second] = await both
+      expect(first).toBe(second)
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ["the registry's own answer", { total: 9, has_more: false }, undefined, false],
+      ["the total when the registry says nothing else", { total: 3 }, undefined, true],
+      ["the total past an offset", { total: 3 }, 2, false],
+    ])("reads hasMore from %s", async (_label, paging, offset, hasMore) => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ plugins: [{ id: "a" }], ...paging }),
+      })
+      expect((await marketplace.searchPluginsStrict({ offset })).hasMore).toBe(hasMore)
+    })
+
     it("should handle search errors gracefully", async () => {
       mockFetch.mockRejectedValueOnce(new Error("Network error"))
 
@@ -310,6 +335,21 @@ describe("PluginMarketplace", () => {
 
       expect(result).toHaveLength(2)
       expect(result[0].version).toBe("1.0.0")
+    })
+
+    it.each([
+      ["camelCase", { publicKey: "key" }],
+      ["snake_case", { public_key: "key" }],
+    ])("keeps the checksum, signature and key an install verifies (%s)", async (_style, key) => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve([
+            { version: "1.0.0", downloadUrl: "url", checksum: "sum", signature: "sig", ...key },
+          ]),
+      })
+      const [version] = await marketplace.getVersions("test-plugin")
+      expect(version).toMatchObject({ checksum: "sum", signature: "sig", publicKey: "key" })
     })
 
     it("should return empty array on error", async () => {
@@ -563,6 +603,28 @@ describe("PluginMarketplace", () => {
         )
       })
 
+      it("hands the caller's abort signal to the manager's transaction", async () => {
+        seedDesktopFetches()
+        const { signal } = new AbortController()
+        await marketplace.installPlugin("trusted-plugin", "1.0.0", {
+          installDependencies: false,
+          config: { token: "x" },
+          signal,
+        })
+        expect(mockRegisterRegistryInstall).toHaveBeenCalledWith(
+          expect.any(Function),
+          { token: "x" },
+          { signal }
+        )
+      })
+
+      it("reports an install aborted before its commit as failed", async () => {
+        seedDesktopFetches()
+        mockRegisterRegistryInstall.mockRejectedValueOnce(new Error("stopped by the user"))
+        const result = await marketplace.installPlugin("trusted-plugin", "1.0.0")
+        expect(result).toMatchObject({ success: false, error: "stopped by the user" })
+      })
+
       it("(b) invalid signature + toggle on → install rejects with signature_invalid", async () => {
         seedDesktopFetches()
         const verify = jest.fn().mockResolvedValue({
@@ -716,6 +778,24 @@ describe("PluginMarketplace", () => {
       marketplace.clearCache()
 
       await marketplace.getPlugin("cached-plugin")
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it("does not cache an answer requested before the cache was cleared", async () => {
+      let answer!: (value: unknown) => void
+      mockFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      const before = marketplace.searchPluginsStrict({ query: "" })
+      marketplace.clearCache()
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ plugins: [{ id: "new" }], total: 1 }),
+      })
+      // A search after the clear does not join the older one either.
+      const after = await marketplace.searchPluginsStrict({ query: "" })
+      answer({ ok: true, json: async () => ({ plugins: [{ id: "old" }], total: 1 }) })
+      await before
+      const cached = await marketplace.searchPluginsStrict({ query: "" })
+      expect([after, cached].map((result) => result.plugins[0].id)).toEqual(["new", "new"])
       expect(mockFetch).toHaveBeenCalledTimes(2)
     })
 

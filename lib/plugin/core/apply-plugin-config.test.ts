@@ -8,6 +8,7 @@ const storePlugins: Record<string, { manifest: unknown; config?: Record<string, 
 jest.mock("@/lib/db/plugins", () => ({
   setPluginConfig: (id: string, config: Record<string, unknown>) => setPluginConfig(id, config),
   getPlugin: (id: string) => getPlugin(id),
+  pluginSettingsTransaction: (work: () => Promise<unknown>) => work(),
 }))
 jest.mock("@/stores/plugin-runtime", () => ({
   usePluginStore: {
@@ -133,6 +134,44 @@ describe("applyPluginConfig", () => {
     expect(setPluginConfig).not.toHaveBeenCalled()
   })
 
+  it("puts the previous secret back when the row cannot be written", async () => {
+    isTauriMock.mockReturnValue(true)
+    const keychain = memoryKeychain()
+    keychain.entries.set("p/apiKey", "sk-old")
+    __setPluginConfigReferenceBackendsForTesting({ secrets: keychain })
+    storePlugins.p = { manifest }
+    setPluginConfig.mockRejectedValueOnce(new Error("quota"))
+    await expect(writePluginConfig("p", { apiKey: "sk-new" })).rejects.toThrow("quota")
+    expect(keychain.entries.get("p/apiKey")).toBe("sk-old")
+    expect(storeSetPluginConfig).not.toHaveBeenCalled()
+    expect(managerNotify).not.toHaveBeenCalled()
+  })
+
+  it("stores what belongs to the save with it, and publishes it before the plugin hears", async () => {
+    const order: string[] = []
+    managerNotify.mockImplementationOnce(async () => void order.push("notify"))
+    await writePluginConfig(
+      "p",
+      { a: 1 },
+      {
+        alongside: async () => void order.push("alongside"),
+        committed: async () => void order.push("committed"),
+      }
+    )
+    expect(order).toEqual(["alongside", "committed", "notify"])
+
+    const committed = jest.fn()
+    await expect(
+      writePluginConfig(
+        "p",
+        { a: 2 },
+        { alongside: () => Promise.reject(new Error("cogset")), committed }
+      )
+    ).rejects.toThrow("cogset")
+    expect(committed).not.toHaveBeenCalled()
+    expect(storeSetPluginConfig).toHaveBeenCalledTimes(1)
+  })
+
   it("serializes writes for one plugin", async () => {
     const order: string[] = []
     let release: () => void = () => undefined
@@ -175,6 +214,16 @@ describe("preparePluginConfig", () => {
     expect(storeSetPluginConfig).toHaveBeenCalledWith("p", stored)
     expect(keychain.entries.get("p/apiKey")).toBe("sk-old")
     expect(resolvePluginRuntimeConfig("p", manifest, stored).apiKey).toBe("sk-old")
+  })
+
+  it("returns a secret it took out of the keychain when the row cannot hold it", async () => {
+    const keychain = memoryKeychain()
+    keychain.entries.set("p/region", "eu")
+    __setPluginConfigReferenceBackendsForTesting({ secrets: keychain })
+    getPlugin.mockResolvedValue({ manifest, config: { region: "$KEYCHAIN" } })
+    setPluginConfig.mockRejectedValueOnce(new Error("quota"))
+    await expect(preparePluginConfig("p", manifest)).rejects.toThrow("quota")
+    expect(keychain.entries.get("p/region")).toBe("eu")
   })
 
   it("only primes the cache when nothing needs migrating", async () => {

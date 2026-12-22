@@ -76,6 +76,7 @@ jest.mock("dexie-react-hooks", () => ({
 jest.mock("@/lib/db/plugins", () => ({
   getPlugin: jest.fn(() => Promise.resolve(mockPlugin)),
   setPluginConfig: (id: string, cfg: Record<string, unknown>) => setPluginConfigMock(id, cfg),
+  pluginSettingsTransaction: (work: () => Promise<unknown>) => work(),
 }))
 
 import { renderHook, within } from "@testing-library/react"

@@ -11,18 +11,11 @@ jest.mock("@/lib/network/proxy-fetch", () => ({
     (global.fetch as jest.MockedFunction<typeof fetch>)(...(args as Parameters<typeof fetch>)),
 }))
 
-// ADR 0016 P0-3 — install path now invokes the signature verifier. This test
-// is about the descriptor shape after a successful install, not about
-// signature semantics, so stub the verifier to always accept.
-jest.mock("../security/signature", () => ({
-  getPluginSignatureVerifier: () => ({
-    verify: jest.fn().mockResolvedValue({
-      valid: true,
-      pluginId: "test-plugin",
-      version: "1.0.0",
-      warnings: [],
-    }),
-  }),
+// Staging, verification and the commit are the manager's; this test is about
+// the descriptor built from what it installed.
+const mockInstallFromRegistry = jest.fn()
+jest.mock("../core/manager", () => ({
+  getPluginManager: () => ({ installPluginFromRegistry: mockInstallFromRegistry }),
 }))
 
 import { invoke } from "@tauri-apps/api/core"
@@ -70,16 +63,25 @@ describe("PluginMarketplace install descriptor", () => {
         }),
     })
 
-    mockInvoke
-      .mockResolvedValueOnce([
-        {
-          version: "1.0.0",
-          publishedAt: new Date().toISOString(),
-          downloadUrl: "https://example.com/test-plugin.zip",
-        },
-      ])
-      .mockResolvedValueOnce("/plugins")
-      .mockResolvedValueOnce(undefined)
+    mockInvoke.mockResolvedValueOnce([
+      {
+        version: "1.0.0",
+        publishedAt: new Date().toISOString(),
+        downloadUrl: "https://example.com/test-plugin.zip",
+      },
+    ])
+    mockInstallFromRegistry.mockResolvedValueOnce({
+      manifest: {
+        id: "test-plugin",
+        name: "Test Plugin",
+        version: "1.0.0",
+        description: "A test plugin",
+        type: "frontend",
+        capabilities: ["tools"],
+        main: "dist/index.js",
+      },
+      path: "/plugins/test-plugin",
+    })
 
     const result = await marketplace.installPlugin("test-plugin")
 

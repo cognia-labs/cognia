@@ -19,16 +19,26 @@
  *      does not parse, writing would serialize `{}` over every preference the
  *      user has. The write refuses instead. This mirrors the guard in
  *      `lib/mcp/agent-config-sync.ts`, which exists because of exactly that bug class.
+ *
+ * A change is therefore one read, a pure function of what that read returned,
+ * and one write conditional on the file still being that content. The
+ * display reads (`read*PiPackages`) report a failed read as an empty list with
+ * a warning, so they must never be the base of a write.
  */
 
 import type { AgentReadResult } from "@/lib/native/agent-config"
+import type { WorkspaceFileWritePrecondition } from "@/lib/files/workspace-fs"
+import { sha256String } from "@/lib/utils/hash"
 import type { PiPackageSource } from "./types"
 
 /** The only key this module ever reads out of Pi's settings file. */
 const PACKAGES_KEY = "packages"
 
+/** Pi's project settings file, relative to the project directory. */
+const PROJECT_SETTINGS = ".pi/settings.json"
+
 /** Just enough of {@link AgentReadResult} to decide read/write safety. */
-type PiConfigRead = Pick<AgentReadResult, "parsed" | "exists" | "parseError"> & { raw?: string }
+type PiConfigRead = Pick<AgentReadResult, "parsed" | "exists" | "parseError" | "raw">
 
 export interface PiSettingsIoDeps {
   readAgentConfig: (agent: "pi") => Promise<PiConfigRead>
@@ -39,7 +49,12 @@ export interface PiSettingsIoDeps {
     options?: { expectAbsent?: boolean }
   ) => Promise<{ path: string; backupPath?: string }>
   readTextFile: (path: string) => Promise<string>
-  writeTextFile: (path: string, contents: string) => Promise<void>
+  /** Write `.pi/settings.json` under `cwd` only while `precondition` still holds. */
+  writeProjectSettings: (
+    cwd: string,
+    contents: string,
+    precondition: WorkspaceFileWritePrecondition
+  ) => Promise<unknown>
   exists: (path: string) => Promise<boolean>
 }
 
@@ -54,16 +69,18 @@ function isUnparseable(result: PiConfigRead): boolean {
 }
 
 async function defaultDeps(): Promise<PiSettingsIoDeps> {
-  const [agentConfig, files] = await Promise.all([
+  const [agentConfig, files, workspaceFs] = await Promise.all([
     import("@/lib/native/agent-config"),
     import("@/lib/file/file-operations"),
+    import("@/lib/files/workspace-fs"),
   ])
   return {
     readAgentConfig: (agent) => agentConfig.readAgentConfig(agent),
     writeAgentConfig: (agent, value, expectedRaw, options) =>
       agentConfig.writeAgentConfig(agent, value, expectedRaw, options),
     readTextFile: files.readTextFile,
-    writeTextFile: files.writeTextFile,
+    writeProjectSettings: (cwd, contents, precondition) =>
+      workspaceFs.writeWorkspaceFileChecked(cwd, PROJECT_SETTINGS, contents, precondition),
     exists: files.exists,
   }
 }
@@ -191,7 +208,7 @@ export async function readProjectPiPackages(
 
 /** `<cwd>/.pi/settings.json` — Pi's project scope is never relocated by env. */
 export function projectSettingsPath(cwd: string): string {
-  return `${cwd.replace(/[\\/]+$/, "")}/.pi/settings.json`
+  return `${cwd.replace(/[\\/]+$/, "")}/${PROJECT_SETTINGS}`
 }
 
 export interface WritePiPackagesResult {
@@ -199,66 +216,65 @@ export interface WritePiPackagesResult {
   backupPath?: string
 }
 
+/** The new `packages` list for the one just read. Throws to write nothing. */
+export type PiPackagesChange = (packages: readonly PiPackageSource[]) => readonly PiPackageSource[]
+
+function unparseableError(path: string): Error {
+  return new Error(
+    `${path} exists but could not be parsed — refusing to overwrite it. ` +
+      "Fix the file by hand, then retry."
+  )
+}
+
+function withPackages(parsed: unknown, change: PiPackagesChange): Record<string, unknown> {
+  const base =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  return { ...base, [PACKAGES_KEY]: [...change(extractPiPackages(base).packages)] }
+}
+
 /**
- * Replace the `packages` array in the user settings file, preserving every
- * other key.
- *
- * Refuses when the file exists but does not parse — writing then would
- * serialize `{}` over the user's whole configuration.
+ * Change the `packages` array in the user settings file, preserving every
+ * other key. Rejects, writing nothing, when the file cannot be read or parsed
+ * or changed since it was read.
  */
-export async function writeUserPiPackages(
-  packages: readonly PiPackageSource[],
+export async function updateUserPiPackages(
+  change: PiPackagesChange,
   deps?: PiSettingsIoDeps
 ): Promise<WritePiPackagesResult> {
   const resolved = deps ?? (await defaultDeps())
   const current = await resolved.readAgentConfig("pi")
-  if (isUnparseable(current)) {
-    throw new Error(
-      "Pi's settings.json exists but could not be parsed — refusing to overwrite it. " +
-        "Fix the file by hand, then retry."
-    )
-  }
-  const base =
-    current.parsed && typeof current.parsed === "object" && !Array.isArray(current.parsed)
-      ? (current.parsed as Record<string, unknown>)
-      : {}
-  if (!current.exists) {
-    return resolved.writeAgentConfig("pi", { ...base, [PACKAGES_KEY]: [...packages] }, undefined, {
-      expectAbsent: true,
-    })
-  }
-  return typeof current.raw === "string"
-    ? resolved.writeAgentConfig("pi", { ...base, [PACKAGES_KEY]: [...packages] }, current.raw)
-    : resolved.writeAgentConfig("pi", { ...base, [PACKAGES_KEY]: [...packages] })
+  if (isUnparseable(current)) throw unparseableError("Pi's settings.json")
+  const next = withPackages(current.parsed, change)
+  return current.exists
+    ? resolved.writeAgentConfig("pi", next, current.raw)
+    : resolved.writeAgentConfig("pi", next, undefined, { expectAbsent: true })
 }
 
 /**
- * Replace the `packages` array in a project settings file, preserving every
- * other key. Same unparseable guard as the user scope.
+ * Change the `packages` array in a project settings file, preserving every
+ * other key, under the same guards as {@link updateUserPiPackages}.
  */
-export async function writeProjectPiPackages(
+export async function updateProjectPiPackages(
   cwd: string,
-  packages: readonly PiPackageSource[],
+  change: PiPackagesChange,
   deps?: PiSettingsIoDeps
 ): Promise<WritePiPackagesResult> {
   const resolved = deps ?? (await defaultDeps())
   const path = projectSettingsPath(cwd)
-  let base: Record<string, unknown> = {}
-  if (await resolved.exists(path).catch(() => false)) {
+  let parsed: unknown = null
+  let precondition: WorkspaceFileWritePrecondition = { expectAbsent: true }
+  if (await resolved.exists(path)) {
     const text = await resolved.readTextFile(path)
     try {
-      const parsed: unknown = JSON.parse(text)
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        base = parsed as Record<string, unknown>
-      }
+      parsed = JSON.parse(text)
     } catch {
-      throw new Error(
-        `${path} exists but could not be parsed — refusing to overwrite it. ` +
-          "Fix the file by hand, then retry."
-      )
+      throw unparseableError(path)
     }
+    precondition = { expectedSha256: await sha256String(text) }
   }
-  const next = { ...base, [PACKAGES_KEY]: [...packages] }
-  await resolved.writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`)
+  const next = withPackages(parsed, change)
+  await resolved.writeProjectSettings(cwd, `${JSON.stringify(next, null, 2)}\n`, precondition)
   return { path }
 }

@@ -427,6 +427,13 @@ function normalizeVersionInfo(raw: unknown): PluginVersionInfo {
           : undefined,
     downloadUrl: String(value.downloadUrl || value.download_url || ""),
     checksum: typeof value.checksum === "string" ? value.checksum : undefined,
+    signature: typeof value.signature === "string" ? value.signature : undefined,
+    publicKey:
+      typeof value.publicKey === "string"
+        ? value.publicKey
+        : typeof value.public_key === "string"
+          ? value.public_key
+          : undefined,
   }
 }
 
@@ -503,6 +510,10 @@ export class PluginMarketplace {
   // re-log the same failure once per installed plugin, every check.
   private missCache = new Map<string, { expires: number; error?: Error }>()
   private installListeners: Map<string, (progress: InstallationProgress) => void> = new Map()
+  /** Searches on the wire, so views asking the same question share one request. */
+  private readonly inFlightSearches = new Map<string, Promise<PluginSearchResult>>()
+  /** Bumped by `clearCache`: an answer requested before it must not be cached after it. */
+  private cacheGeneration = 0
 
   constructor(config: Partial<MarketplaceConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config }
@@ -516,7 +527,21 @@ export class PluginMarketplace {
     const cacheKey = `search:${JSON.stringify(options)}`
     const cached = this.getFromCache<PluginSearchResult>(cacheKey)
     if (cached) return cached
+    const inFlight = this.inFlightSearches.get(cacheKey)
+    if (inFlight) return inFlight
 
+    const request = this.fetchSearch(options, cacheKey).finally(() => {
+      if (this.inFlightSearches.get(cacheKey) === request) this.inFlightSearches.delete(cacheKey)
+    })
+    this.inFlightSearches.set(cacheKey, request)
+    return request
+  }
+
+  private async fetchSearch(
+    options: PluginSearchOptions,
+    cacheKey: string
+  ): Promise<PluginSearchResult> {
+    const generation = this.cacheGeneration
     const params = new URLSearchParams()
     if (options.query) params.set("q", options.query)
     if (options.category) params.set("category", options.category)
@@ -545,12 +570,17 @@ export class PluginMarketplace {
 
     const payload = await response.json()
     const rawPlugins = Array.isArray(payload?.plugins) ? payload.plugins : []
+    const total = Number(payload?.total || 0)
+    const declaredMore = payload?.hasMore ?? payload?.has_more
     const result: PluginSearchResult = {
       plugins: rawPlugins.map(normalizeRegistryEntry),
-      total: Number(payload?.total || 0),
-      hasMore: Boolean(payload?.hasMore || payload?.has_more),
+      total,
+      hasMore:
+        declaredMore === undefined
+          ? (options.offset ?? 0) + rawPlugins.length < total
+          : Boolean(declaredMore),
     }
-    this.setCache(cacheKey, result)
+    this.setCache(cacheKey, result, generation)
     return result
   }
 
@@ -588,6 +618,7 @@ export class PluginMarketplace {
     }
     this.missCache.delete(cacheKey)
 
+    const generation = this.cacheGeneration
     let response: Response
     try {
       response = await proxyFetch(`${this.config.registryUrl}/plugins/${pluginId}`)
@@ -601,7 +632,7 @@ export class PluginMarketplace {
         error: error instanceof Error ? error.message : String(error),
       })
       const failure = error instanceof Error ? error : new Error(String(error))
-      this.rememberMiss(cacheKey, failure)
+      this.rememberMiss(cacheKey, generation, failure)
       if (options.strict) throw failure
       return null
     }
@@ -614,13 +645,13 @@ export class PluginMarketplace {
         response.status === 404
           ? undefined
           : new Error(`Failed to get plugin: HTTP ${response.status}`)
-      this.rememberMiss(cacheKey, failure)
+      this.rememberMiss(cacheKey, generation, failure)
       if (options.strict && failure) throw failure
       return null
     }
 
     const plugin = normalizeRegistryEntry(await response.json())
-    this.setCache(cacheKey, plugin)
+    this.setCache(cacheKey, plugin, generation)
     return plugin
   }
 
@@ -635,6 +666,7 @@ export class PluginMarketplace {
     const cacheKey = `versions:${pluginId}`
     const cached = this.getFromCache<PluginVersionInfo[]>(cacheKey)
     if (cached) return cached
+    const generation = this.cacheGeneration
 
     try {
       let payload: unknown
@@ -661,7 +693,7 @@ export class PluginMarketplace {
       const versions = payload
         .map(normalizeVersionInfo)
         .filter((entry) => entry.downloadUrl.length > 0)
-      this.setCache(cacheKey, versions)
+      this.setCache(cacheKey, versions, generation)
       return versions
     } catch (error) {
       if (options.strict) throw error
@@ -701,6 +733,7 @@ export class PluginMarketplace {
     const cacheKey = "categories"
     const cached = this.getFromCache<{ id: string; name: string; count: number }[]>(cacheKey)
     if (cached) return cached
+    const generation = this.cacheGeneration
 
     try {
       const response = await proxyFetch(`${this.config.registryUrl}/categories`)
@@ -714,7 +747,7 @@ export class PluginMarketplace {
             count: Number(item?.count || 0),
           }))
         : []
-      this.setCache(cacheKey, normalized)
+      this.setCache(cacheKey, normalized, generation)
       return normalized
     } catch (error) {
       loggers.marketplace.error("Get categories failed:", error as Error)
@@ -827,6 +860,8 @@ export class PluginMarketplace {
        */
       expectedChecksum?: string
       config?: Record<string, unknown>
+      /** Stops the install before its commit; a committed install is not undone. */
+      signal?: AbortSignal
     } = {}
   ): Promise<PluginInstallResult> {
     const operation = options.operation || "install"
@@ -856,6 +891,7 @@ export class PluginMarketplace {
           const depResult = await this.installPlugin(dep.id, dep.version, {
             installDependencies: false,
             operation: "install",
+            signal: options.signal,
           })
           if (!depResult.success) {
             return {
@@ -952,7 +988,8 @@ export class PluginMarketplace {
       // backup; a staged path has no installed plugin identity yet.
       const installed = await getPluginManager().installPluginFromRegistry(
         () => this.stagePluginUpdate(pluginId, targetVersion),
-        options.config
+        options.config,
+        { signal: options.signal }
       )
       const descriptor =
         installed.descriptor ||
@@ -1121,15 +1158,18 @@ export class PluginMarketplace {
    * Clear the cache
    */
   clearCache() {
+    this.cacheGeneration += 1
     this.cache.clear()
     this.missCache.clear()
+    this.inFlightSearches.clear()
   }
 
   /**
    * Record a failed/absent `getPlugin` lookup so repeated checks within the
    * negative-cache window short-circuit instead of re-hitting the registry.
    */
-  private rememberMiss(cacheKey: string, error?: Error): void {
+  private rememberMiss(cacheKey: string, generation: number, error?: Error): void {
+    if (generation !== this.cacheGeneration) return
     if (this.missCache.size >= MAX_CACHE_SIZE) {
       const oldestKey = this.missCache.keys().next().value
       if (oldestKey) this.missCache.delete(oldestKey)
@@ -1153,7 +1193,8 @@ export class PluginMarketplace {
     return cached.data as T
   }
 
-  private setCache(key: string, data: unknown) {
+  private setCache(key: string, data: unknown, generation: number) {
+    if (generation !== this.cacheGeneration) return
     // Evict oldest entries when cache exceeds max size
     if (this.cache.size >= MAX_CACHE_SIZE) {
       const oldestKey = this.cache.keys().next().value

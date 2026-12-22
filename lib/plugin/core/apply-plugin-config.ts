@@ -9,21 +9,23 @@
  * next load. Every writer goes through here instead.
  *
  * Secret fields never reach any of those homes in clear on the desktop: the
- * value moves to the OS keychain first (`externalizePluginConfigSecrets`) and
- * the row and store hold the `$KEYCHAIN` stand-in. The plugin still reads the
- * real value, resolved from memory (`config-references.ts`).
+ * value moves to the OS keychain first (`stagePluginConfigSecrets`) and the
+ * row and store hold the `$KEYCHAIN` stand-in. The plugin still reads the real
+ * value, resolved from memory (`config-references.ts`). A row write that fails
+ * puts the keychain back, so a save either lands everywhere or nowhere.
  *
  * Writes for one plugin run one at a time, so a settings save and the
  * first-read migration of an older row cannot interleave.
  */
 
-import { getPlugin, setPluginConfig } from "@/lib/db/plugins"
+import { getPlugin, pluginSettingsTransaction, setPluginConfig } from "@/lib/db/plugins"
 import { usePluginStore } from "@/stores/plugin-runtime"
 
 import {
-  externalizePluginConfigSecrets,
   migratePluginConfigSecrets,
   primePluginConfigReferences,
+  stagePluginConfigSecrets,
+  undoPluginConfigMigration,
 } from "./config-references"
 import { loggers } from "./logger"
 import { loadPluginUserOverrides } from "./plugin-user-overrides"
@@ -65,8 +67,7 @@ async function manifestOf(pluginId: string): Promise<unknown> {
 
 /**
  * Persist `config` and notify the running plugin. The persistence step throws
- * (the caller's save failed, nothing was written, including a keychain
- * refusal); the notification is best effort, because the persisted row is
+ * (the caller's save failed and nothing changed, the keychain included); the notification is best effort, because the persisted row is
  * already what the plugin will read on its next load.
  */
 export async function applyPluginConfig(
@@ -74,7 +75,18 @@ export async function applyPluginConfig(
   config: Record<string, unknown>,
   notifier?: PluginConfigNotifier
 ): Promise<void> {
-  await writePluginConfig(pluginId, config, notifier)
+  await writePluginConfig(pluginId, config, { notifier })
+}
+
+export interface WritePluginConfigOptions {
+  notifier?: PluginConfigNotifier
+  /**
+   * Database writes that belong to this save (`pluginSettingsTransaction`):
+   * they run after the config is on the row, in the transaction that stores it.
+   */
+  alongside?: () => Promise<void>
+  /** Runs once everything is stored, before the running plugin hears of it. */
+  committed?: () => Promise<void>
 }
 
 /**
@@ -84,15 +96,25 @@ export async function applyPluginConfig(
 export async function writePluginConfig(
   pluginId: string,
   config: Record<string, unknown>,
-  notifier?: PluginConfigNotifier
+  options: WritePluginConfigOptions = {}
 ): Promise<Record<string, unknown>> {
   const stored = await serialized(pluginId, async () => {
-    const next = await externalizePluginConfigSecrets(pluginId, await manifestOf(pluginId), config)
-    await setPluginConfig(pluginId, next)
-    usePluginStore.getState().setPluginConfig?.(pluginId, next)
-    return next
+    const staged = await stagePluginConfigSecrets(pluginId, await manifestOf(pluginId), config)
+    try {
+      await pluginSettingsTransaction(async () => {
+        await setPluginConfig(pluginId, staged.config)
+        await options.alongside?.()
+      })
+    } catch (error) {
+      await staged.rollback()
+      throw error
+    }
+    staged.commit()
+    await options.committed?.()
+    usePluginStore.getState().setPluginConfig?.(pluginId, staged.config)
+    return staged.config
   })
-  const target = notifier ?? (await defaultNotifier())
+  const target = options.notifier ?? (await defaultNotifier())
   if (!target) return stored
   try {
     await target.notifyPluginConfigChanged(pluginId, stored)
@@ -128,7 +150,12 @@ export async function preparePluginConfig(
       current
     )
     if (changed) {
-      if (row) await setPluginConfig(pluginId, config)
+      try {
+        if (row) await setPluginConfig(pluginId, config)
+      } catch (error) {
+        await undoPluginConfigMigration(pluginId, current, config)
+        throw error
+      }
       if (live) usePluginStore.getState().setPluginConfig?.(pluginId, config)
     }
     await primePluginConfigReferences(pluginId, resolvedManifest, config)

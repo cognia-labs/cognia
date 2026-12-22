@@ -1095,7 +1095,7 @@ it.each([
     f.provider.refresh = jest.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce(fresh)
     await expect(
       f.manager.getCredentials(ref, { credentialContext: { localAuthorization: LOCAL_PERSON_RUN } })
-    ).rejects.toEqual(failure)
+    ).rejects.toMatchObject(failure)
     expect(f.rows.get(ref)?.status).toBe("connected")
     await expect(
       f.manager.getCredentials(ref, { credentialContext: { localAuthorization: LOCAL_PERSON_RUN } })
@@ -1111,7 +1111,7 @@ it.each([{ code: "invalid_grant" }, { error: "invalid_grant" }])(
     f.provider.refresh = jest.fn().mockRejectedValue(failure)
     await expect(
       f.manager.getCredentials(ref, { credentialContext: { localAuthorization: LOCAL_PERSON_RUN } })
-    ).rejects.toEqual(failure)
+    ).rejects.toMatchObject(failure)
     expect(f.rows.get(ref)?.status).toBe("needs-reauth")
   }
 )

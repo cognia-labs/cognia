@@ -68,7 +68,7 @@ it("collects configuration only in the Host, selects deployment and bot method, 
       defaults: { issuer: "https://accounts.feishu.cn" },
     })
   })
-  await userEvent.type(screen.getByRole("textbox", { name: "App ID" }), "app-one")
+  await userEvent.type(await screen.findByRole("textbox", { name: "App ID" }), "app-one")
   const secret = screen.getByLabelText("App secret")
   expect(secret).toHaveAttribute("type", "password")
   await userEvent.type(secret, "host-secret")
@@ -113,7 +113,7 @@ it.each(["tenant-scope-required", "identity-conflict"] as const)(
         reason,
       })
     })
-    expect(screen.getByRole("dialog", { name: "Connection failed" })).toHaveTextContent(
+    expect(await screen.findByRole("dialog", { name: "Connection failed" })).toHaveTextContent(
       reason === "tenant-scope-required" ? "tenant:tenant:readonly" : "already have a connection"
     )
     await userEvent.keyboard("{Escape}")
@@ -146,7 +146,9 @@ it("keeps blocked methods visible and disabled with their reason", async () => {
       defaults: {},
     })
   })
-  expect(screen.getByRole("option", { name: /Device code.*Not available yet/ })).toBeDisabled()
+  expect(
+    await screen.findByRole("option", { name: /Device code.*Not available yet/ })
+  ).toBeDisabled()
   expect(screen.getByRole("option", { name: /Bot.*trusted Host/ })).toBeDisabled()
   expect(screen.getByRole("combobox", { name: "Principal" })).toHaveValue("api-key")
   expect(screen.getByLabelText(en.connections.apiKey)).toHaveAttribute("type", "password")
@@ -176,7 +178,7 @@ it("submits an API key only to the Host prompt and does not require OAuth fields
       defaults: {},
     })
   })
-  await userEvent.type(screen.getByLabelText(en.connections.apiKey), "write-only-key")
+  await userEvent.type(await screen.findByLabelText(en.connections.apiKey), "write-only-key")
   await userEvent.click(screen.getByRole("button", { name: "Sign in" }))
   await expect(pending).resolves.toEqual({
     kind: "configured",
@@ -185,7 +187,7 @@ it("submits an API key only to the Host prompt and does not require OAuth fields
   })
 })
 
-it("disables submission when every declared method is blocked", () => {
+it("disables submission when every declared method is blocked", async () => {
   jest
     .mocked(useExternalServiceRuntimeProfile)
     .mockReturnValue({ local: "headless", gateway: "headless" })
@@ -206,6 +208,6 @@ it("disables submission when every declared method is blocked", () => {
       defaults: {},
     })
   })
-  expect(screen.getByRole("option", { name: /Not available yet/ })).toBeDisabled()
+  expect(await screen.findByRole("option", { name: /Not available yet/ })).toBeDisabled()
   expect(screen.getByRole("button", { name: "Sign in" })).toBeDisabled()
 })

@@ -57,6 +57,7 @@ import {
   savePluginConfig,
   type PluginConfigScope,
   type PluginConfigScopes,
+  type PluginConfigTarget,
 } from "@/lib/plugin/cogset/config-scopes"
 import {
   PLUGIN_CONFIG_KEYCHAIN_REFERENCE,
@@ -65,6 +66,7 @@ import {
   parsePluginConfigEnvReference,
 } from "@/lib/plugin/core/config-references"
 import { validatePluginConfig } from "@/lib/plugin/core/basic-validation"
+import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import type { PluginConfigSchema, PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -495,6 +497,12 @@ interface DraftState {
   touched: ReadonlySet<string>
 }
 
+/** Where an unsaved draft waits while its form is off screen. */
+interface KeptConfigDraft {
+  read: () => DraftState | null
+  write: (draft: DraftState | null) => void
+}
+
 function withValue(
   values: Record<string, unknown>,
   key: string,
@@ -535,7 +543,8 @@ function rebaseDraft(
  */
 export function useConfigSchemaForm(
   rawSchema: unknown,
-  persisted: Record<string, unknown> | undefined
+  persisted: Record<string, unknown> | undefined,
+  keptDraft?: KeptConfigDraft
 ): ConfigSchemaFormState {
   const t = useTranslations("plugins.configForm")
   const schema = useMemo(() => parseSchema(rawSchema), [rawSchema])
@@ -544,12 +553,9 @@ export function useConfigSchemaForm(
     [schema.fields, persisted]
   )
   const baseKey = JSON.stringify(baseline)
-  const [state, setState] = useState<DraftState>(() => ({
-    baseKey,
-    base: baseline,
-    values: baseline,
-    touched: new Set(),
-  }))
+  const [state, setState] = useState<DraftState>(
+    () => keptDraft?.read() ?? { baseKey, base: baseline, values: baseline, touched: new Set() }
+  )
   let draft = state
   if (state.baseKey !== baseKey) {
     draft = rebaseDraft(state, baseline, baseKey)
@@ -565,6 +571,8 @@ export function useConfigSchemaForm(
       ),
     [values, base]
   )
+  const dirty = dirtyKeys.length > 0
+  useEffect(() => keptDraft?.write(dirty ? draft : null), [keptDraft, draft, dirty])
   const setField = useCallback(
     (key: string, value: unknown) =>
       setState((previous) => ({
@@ -617,7 +625,7 @@ export function useConfigSchemaForm(
     setField,
     errors,
     hasErrors: Object.keys(errors).length > 0,
-    dirty: dirtyKeys.length > 0,
+    dirty,
     dirtyKeys,
     reset,
     replaceValues,
@@ -760,7 +768,9 @@ export function PluginConfigFormBody(props: {
   // `CustomConfigBody`).
   const custom = (props.plugin.manifest as { configComponent?: { entry: string; export: string } })
     ?.configComponent
-  if (custom) {
+  // On a device that mirrors a host nothing can be saved, which only the
+  // schema form knows how to show.
+  if (custom && !isMirroredPluginClient()) {
     return <CustomConfigBody {...props} />
   }
   return <SchemaConfigBody {...props} />
@@ -851,11 +861,26 @@ interface ToolbarState {
   viewDisabled: boolean
 }
 
+/** The config a scope's form edits: the global one, or the shown cogset's. */
+function targetFor(scope: PluginConfigScope, scopes: PluginConfigScopes): PluginConfigTarget {
+  const workspace = scopes.workspace
+  return scope === "workspace" && isBoundWorkspaceScope(workspace)
+    ? { scope: "workspace", cogsetId: workspace.cogsetId }
+    : scope
+}
+
+/** Stable identity of a target: one unsaved draft belongs to each. */
+function targetKey(target: PluginConfigTarget): string {
+  return typeof target === "string" ? target : `workspace:${target.cogsetId}`
+}
+
 /**
- * The scope and view switches over one draft per scope. Loads both scopes,
- * says what the chosen one means, and mounts a fresh draft per scope; a
- * workspace scope that cannot be edited (no workspace, no cogset, not a
- * member) gets the explanation and no form.
+ * The scope and view switches over one draft per target. Loads both scopes,
+ * says what the chosen one means, and mounts a draft of its own for the global
+ * config and for each cogset: when the active workspace changes under an open
+ * form, the edit stays with the cogset it was made for and is back when that
+ * workspace is. A workspace scope that cannot be edited (no workspace, no
+ * cogset, not a member) gets the explanation and no form.
  */
 function ScopedConfigEditor({
   pluginId,
@@ -874,6 +899,21 @@ function ScopedConfigEditor({
   const { cogsets } = useCogsets()
   const [scope, setScope] = useState<PluginConfigScope>("global")
   const [view, setView] = useState<PluginConfigView>("form")
+  const [keptDrafts] = useState(() => {
+    const drafts = new Map<string, DraftState>()
+    const slots = new Map<string, KeptConfigDraft>()
+    return (key: string): KeptConfigDraft => {
+      const slot = slots.get(key) ?? {
+        read: () => drafts.get(key) ?? null,
+        write: (draft) => {
+          if (draft) drafts.set(key, draft)
+          else drafts.delete(key)
+        },
+      }
+      slots.set(key, slot)
+      return slot
+    }
+  })
 
   if (config.loading) {
     return (
@@ -930,6 +970,7 @@ function ScopedConfigEditor({
         scope={scope}
         workspace={workspace}
         writesThroughTo={writesThroughTo}
+        globalEditable={scopes.global.editable}
       />
     </>
   )
@@ -942,17 +983,21 @@ function ScopedConfigEditor({
     )
   }
 
+  const target = targetFor(scope, scopes)
+  const draftKey = targetKey(target)
   return (
     <ConfigDraftEditor
-      // A fresh draft per scope: an edit never leaks from one to the other.
-      key={scope}
+      // One draft per target: an edit never leaks from one to the other.
+      key={draftKey}
+      target={target}
+      keptDraft={keptDrafts(draftKey)}
       pluginId={pluginId}
       plugin={plugin}
       localizedSchema={localizedSchema}
       scope={scope}
       saved={saved}
       scopes={scopes}
-      readOnly={scope === "workspace" && bound?.editable === false}
+      readOnly={scope === "global" ? !scopes.global.editable : bound?.editable === false}
       writesThroughTo={writesThroughTo}
       view={view}
       config={config}
@@ -963,6 +1008,8 @@ function ScopedConfigEditor({
 }
 
 function ConfigDraftEditor({
+  target,
+  keptDraft,
   pluginId,
   plugin,
   localizedSchema,
@@ -976,6 +1023,9 @@ function ConfigDraftEditor({
   toolbar,
   onClose,
 }: {
+  /** What this draft edits; every write names it. */
+  target: PluginConfigTarget
+  keptDraft: KeptConfigDraft
   pluginId: string
   plugin: PluginRow
   localizedSchema: unknown
@@ -993,7 +1043,7 @@ function ConfigDraftEditor({
   const errorText = usePluginSettingsErrorText()
   const { name: displayName } = useLocalizedPluginText(plugin)
   const manifest = plugin.manifest as unknown as PluginManifest
-  const form = useConfigSchemaForm(localizedSchema, saved)
+  const form = useConfigSchemaForm(localizedSchema, saved, keptDraft)
   const { schema, values } = form
   const [jsonValid, setJsonValid] = useState(true)
   // Bumped by Discard so a JSON text that does not parse is dropped too.
@@ -1020,9 +1070,13 @@ function ConfigDraftEditor({
     if (hasErrors || !jsonValid || readOnly) return
     try {
       const submitted = values
-      const next = await config.save(scope, submitted)
-      const nextSaved = savedConfigFor(scope, next)
+      const next = await config.save(target, submitted)
+      // The workspace may have moved on while the save ran; what came back is
+      // then another cogset's config, and this draft is simply done.
+      const nextSaved =
+        targetKey(targetFor(scope, next)) === targetKey(target) ? savedConfigFor(scope, next) : null
       if (nextSaved) form.markSaved(submitted, nextSaved)
+      else keptDraft.write(null)
       const recordedOn = scope === "global" && next.global.writesThroughTo ? writesThroughTo : null
       toast.success(
         t("saved", { name: displayName }),
@@ -1042,7 +1096,7 @@ function ConfigDraftEditor({
   const handleReset = async (key: string) => {
     setResettingKey(key)
     try {
-      await config.resetField(scope, key)
+      await config.resetField(target, key)
       form.discardField(key)
       toast.success(t("fieldReset", { field: fieldTitle(key) }))
     } catch (error) {
@@ -1061,10 +1115,10 @@ function ConfigDraftEditor({
     canApprove: !readOnly && scopes.environmentReferences,
     approve: async (path) => {
       // A credential lives in the global config whichever scope is on screen.
-      const target = path.length === 1 && secretKeys.includes(path[0]) ? "global" : scope
+      const owner = path.length === 1 && secretKeys.includes(path[0]) ? "global" : target
       setApprovingPath(path.join("."))
       try {
-        await config.approveEnvReference(target, path)
+        await config.approveEnvReference(owner, path)
         toast.success(t("env.approved"))
       } catch (error) {
         toast.error(t("env.approveFailed"), { description: errorText(error) })

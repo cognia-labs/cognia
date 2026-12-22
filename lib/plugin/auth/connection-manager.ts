@@ -39,6 +39,10 @@ import {
   PersonalCredentialRefusedError,
   type PersonalCredentialContext,
 } from "@/lib/execution/personal-credential"
+import {
+  copyPersonalOperation,
+  mostSpecificPersonalOperation,
+} from "@/lib/execution/personal-operation"
 import type { IntegrationBotBindingRef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 function callProvider<T>(
@@ -337,6 +341,25 @@ function invalidGrant(error: unknown): boolean {
     value?.error === "invalid_grant" ||
     isClientSecretRequired(error)
   )
+}
+
+/**
+ * The plugin's own context, carrying the identity of the Host request it runs
+ * inside. Without that identity the request's credential admission would wait
+ * for the request itself to finish.
+ */
+function pinCredentialContext(
+  captured: PersonalCredentialContext | undefined,
+  initial: PersonalCredentialContext | undefined,
+  request: PersonalCredentialContext | undefined
+): PersonalCredentialContext | undefined {
+  const pinned = restrictPluginCredentialContext(
+    restrictPluginCredentialContext(captured, initial),
+    request
+  )
+  return pinned && request && mostSpecificPersonalOperation([pinned, request]) === request
+    ? copyPersonalOperation(request, pinned)
+    : pinned
 }
 
 /** Host authority. Each instance may be a different tab; only storage CAS decides commits. */
@@ -831,10 +854,7 @@ export class AuthConnectionManager {
     // invocation of the same plugin, even when that later run is local-person.
     const initial = access ? pluginExecutionContext(access.pluginId) : undefined
     const captured = access?.context ?? initial ?? options.credentialContext
-    const pinned = restrictPluginCredentialContext(
-      restrictPluginCredentialContext(captured, initial),
-      options.credentialContext
-    )
+    const pinned = pinCredentialContext(captured, initial, options.credentialContext)
     const credentialContext = () =>
       restrictPluginCredentialContext(
         pinned,
@@ -1060,10 +1080,7 @@ export class AuthConnectionManager {
     const access = options.pluginAccess && readPluginCredentialAccess(options.pluginAccess)
     const initial = access ? pluginExecutionContext(access.pluginId) : undefined
     const captured = access?.context ?? initial ?? options.credentialContext
-    const pinned = restrictPluginCredentialContext(
-      restrictPluginCredentialContext(captured, initial),
-      options.credentialContext
-    )
+    const pinned = pinCredentialContext(captured, initial, options.credentialContext)
     const credentialContext = () =>
       restrictPluginCredentialContext(
         pinned,
