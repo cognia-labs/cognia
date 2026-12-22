@@ -106,7 +106,7 @@ The effect list always names `HudWindow` beside Liquid Glass, so the macOS fallb
 ### 7. What the card holds
 
 - A compact variant of the main composer: `@` context, `/` commands, `$` skills, attachments, screenshot and dictation, without model, mode or effort pickers (the Character decides those).
-- The screenshot reuses `lib/ui/screenshot.ts`. The card and the figure hide before the frame is taken and come back after.
+- The screenshot leaves the card and the figure out of the frame. (Amended 2026-12-22 in WP9: it is a native capture with both windows marked capture-excluded, not `lib/ui/screenshot.ts` with the windows hidden: a hidden WebView stops drawing the frame it is waiting for.)
 - Streaming Markdown with links that open in the system browser, and history grouped by time.
 - While the card is collapsed, a new reply, push or delivery raises a one-line bubble over the figure that fades into an unread badge. Clicking either opens the card at that message. Nothing is read aloud by default; each message has a play control.
 

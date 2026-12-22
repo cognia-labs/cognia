@@ -168,6 +168,7 @@ commands.allow = [
   "browser_user_chrome_discover",
   "canvas_cancel_python",
   "canvas_run_python",
+  "capture_pet_card_screen",
   "ccswitch_list_mcp_servers",
   "ccswitch_list_prompts",
   "ccswitch_list_providers",

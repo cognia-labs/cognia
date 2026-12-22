@@ -7,7 +7,11 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { loadPort } from "@/lib/modules/ports"
-import type { SpeechDictationRequest, SpeechDictationSession } from "@/types/modules/ports/speech"
+import type {
+  SpeechDictationRequest,
+  SpeechDictationSession,
+  SpeechPort,
+} from "@/types/modules/ports/speech"
 
 interface Props extends Omit<SpeechDictationRequest, "signal" | "onError"> {
   label: string
@@ -18,6 +22,8 @@ interface Props extends Omit<SpeechDictationRequest, "signal" | "onError"> {
   onTranscription: (value: string) => void
   onDictationEnd?: () => void
   onError: (code: string) => void
+  /** Where recognition runs when it is not this window's speech port (the pet card). */
+  start?: SpeechPort["dictation"]["start"]
 }
 
 type Capture = {
@@ -55,6 +61,7 @@ export function DictationCapture({
   onDictationEnd,
   onError,
   onInterim,
+  start,
   ...options
 }: Props) {
   const t = useTranslations("chat.composer.voice")
@@ -128,14 +135,14 @@ export function DictationCapture({
       finish(run)
     }
     try {
-      const speech = await loadPort("speech")
+      const begin = start ?? (await loadPort("speech"))?.dictation.start
       if (run.controller.signal.aborted) return
-      if (!speech) {
+      if (!begin) {
         onError("unsupported")
         finish(run)
         return
       }
-      const session = await speech.dictation.start({
+      const session = await begin({
         ...options,
         signal: run.controller.signal,
         onError: fail,

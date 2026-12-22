@@ -79,6 +79,7 @@ const ready = (offerShortcut: boolean) =>
       approvals: [],
       liveTail: [],
       offerShortcut,
+      dictation: { source: "browser" as const, language: "en-US", ready: true, autoFormat: false },
     },
   })
 
@@ -133,6 +134,12 @@ describe("PetCardView", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        dictation: {
+          source: "browser" as const,
+          language: "en-US",
+          ready: true,
+          autoFormat: false,
+        },
       },
     })
     mockSession.current = value
@@ -151,6 +158,12 @@ describe("PetCardView", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        dictation: {
+          source: "browser" as const,
+          language: "en-US",
+          ready: true,
+          autoFormat: false,
+        },
       },
     })
     render(<PetCardView />)

@@ -259,6 +259,7 @@ describe("isPetCardSnapshot", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       })
     ).toBe(true)
     expect(
@@ -277,6 +278,7 @@ describe("isPetCardSnapshot", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       })
     ).toBe(true)
     expect(
@@ -288,13 +290,15 @@ describe("isPetCardSnapshot", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       })
     ).toBe(false)
     expect(isPetCardSnapshot(null)).toBe(false)
   })
 
-  it("requires the shortcut offer flag", () => {
+  it("requires the shortcut offer flag and the dictation settings", () => {
     const base = {
+      dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       pet: null,
       conversationId: null,
       dndUntil: null,
@@ -305,6 +309,7 @@ describe("isPetCardSnapshot", () => {
     expect(isPetCardSnapshot(base)).toBe(false)
     expect(isPetCardSnapshot({ ...base, offerShortcut: "yes" })).toBe(false)
     expect(isPetCardSnapshot({ ...base, offerShortcut: true })).toBe(true)
+    expect(isPetCardSnapshot({ ...base, offerShortcut: true, dictation: {} })).toBe(false)
   })
 })
 
@@ -395,6 +400,88 @@ describe("attachments on the wire", () => {
       { status: "rejected" },
     ]) {
       expect(event(bad)).toBeNull()
+    }
+  })
+})
+
+describe("dictation and the image notice on the wire", () => {
+  const audio = (overrides: object = {}) =>
+    decodePetCardRequest({
+      ...base,
+      kind: "dictationAudio",
+      dictationId: "d",
+      sampleRate: 16_000,
+      samples: new Float32Array(1_600),
+      ...overrides,
+    })
+  it("takes a stretch of a recording and refuses anything else", () => {
+    expect(audio()).toMatchObject({ kind: "dictationAudio", sampleRate: 16_000 })
+    for (const bad of [
+      { sampleRate: 1 },
+      { samples: [0] },
+      { samples: new Float32Array(0) },
+      { samples: new Float32Array(16_000 * 4 + 1) },
+      { dictationId: "" },
+    ]) {
+      expect(audio(bad)).toBeNull()
+    }
+    for (const kind of ["dictationStop", "dictationCancel"]) {
+      expect(decodePetCardRequest({ ...base, kind, dictationId: "d" })).toMatchObject({ kind })
+      expect(decodePetCardRequest({ ...base, kind })).toBeNull()
+    }
+    const start = { ...base, kind: "dictationStart", conversationId: "c", dictationId: "d" }
+    expect(decodePetCardRequest(start)).toEqual(start)
+    expect(decodePetCardRequest({ ...start, dictationId: undefined })).toBeNull()
+    const format = { ...base, kind: "dictationFormat", conversationId: "c", text: "hi" }
+    expect(decodePetCardRequest(format)).toEqual(format)
+    expect(decodePetCardRequest({ ...format, text: " " })).toBeNull()
+  })
+
+  it("decodes what a dictation says back", () => {
+    const event = (update: unknown) =>
+      decodePetCardReply({ v: 1, t: "event", event: "dictation", dictationId: "d", update })
+    const record = { kind: "record", sampleRate: 16_000, frameSamples: 320, deviceId: "mic" }
+    expect(event(record)).toMatchObject({ update: record })
+    expect(event({ kind: "interim", text: "" })).toMatchObject({ update: { text: "" } })
+    expect(event({ kind: "error", code: "generic" })).toMatchObject({ update: { code: "generic" } })
+    for (const bad of [
+      null,
+      { kind: "record", sampleRate: 16_000 },
+      { kind: "interim" },
+      { kind: "error" },
+      { kind: "done" },
+    ]) {
+      expect(event(bad)).toBeNull()
+    }
+  })
+
+  it("carries the image notice with the state, dropping one it cannot read", () => {
+    const state = (imageInput: unknown) =>
+      decodePetCardReply({
+        v: 1,
+        t: "event",
+        event: "state",
+        state: {
+          conversationId: "c",
+          status: "idle",
+          errorMessage: null,
+          queued: [],
+          unread: { count: 0, readThrough: 0 },
+          revision: 1,
+          imageInput,
+        },
+      }) as { state: { imageInput?: unknown } }
+    const blind = {
+      accepted: false,
+      reason: "model-no-vision",
+      modelName: "Blindfold",
+      agentName: null,
+    }
+    expect(state(blind).state.imageInput).toEqual(blind)
+    const outdated = { accepted: false, reason: "host-outdated", agentName: "Codex" }
+    expect(state(outdated).state.imageInput).toEqual(outdated)
+    for (const odd of [{ accepted: true }, { accepted: false, reason: "moon" }, "no"]) {
+      expect(state(odd).state).not.toHaveProperty("imageInput")
     }
   })
 })

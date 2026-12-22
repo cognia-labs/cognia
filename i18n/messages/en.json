@@ -38361,6 +38361,8 @@
       "composer": {
         "label": "Message to {name}",
         "placeholder": "Message {name}",
+        "screenshot": "Take a screenshot",
+        "screenshotFailed": "The screenshot didn't work. Try again.",
         "send": "Send",
         "sendFollowUp": "Send as a follow-up",
         "stop": "Stop"

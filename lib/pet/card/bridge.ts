@@ -122,7 +122,8 @@ export interface CardBridge {
   request<K extends PetCardRequestKind>(
     kind: K,
     body: PetCardRequestMap[K]["body"],
-    options?: { requestId?: string }
+    /** `timeoutMs` for an answer that waits on real work (a transcript). */
+    options?: { requestId?: string; timeoutMs?: number }
   ): Promise<PetCardRequestMap[K]["value"]>
   dispose(): void
 }
@@ -196,7 +197,7 @@ export function connectCardBridge(deps: CardBridgeDeps): CardBridge {
         const timer = setTimeout(() => {
           pending.delete(requestId)
           reject(new PetCardBridgeError("timeout"))
-        }, timeoutMs)
+        }, options?.timeoutMs ?? timeoutMs)
         pending.set(requestId, {
           resolve: resolve as (value: unknown) => void,
           reject,

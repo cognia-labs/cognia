@@ -10,6 +10,7 @@ import { runningTurnTail } from "./live-tail"
 import {
   petCardRunStatus,
   type PetCardConversationState,
+  type PetCardImageInput,
   type PetCardQueuedInput,
 } from "./protocol"
 
@@ -34,8 +35,9 @@ export function petCardStateOf(input: {
   slice: PetCardSliceView | undefined
   unread: PetCardUnreadView | undefined
   revision: number
+  imageInput?: PetCardImageInput | null
 }): PetCardConversationState {
-  const { conversationId, slice, unread, revision } = input
+  const { conversationId, slice, unread, revision, imageInput } = input
   const status = petCardRunStatus(slice?.status)
   const queued: PetCardQueuedInput[] = (slice?.steerQueue ?? []).map((entry) => ({
     id: entry.id,
@@ -53,6 +55,7 @@ export function petCardStateOf(input: {
       readThrough: unread?.updatedAt ?? unread?.lastReadAt ?? 0,
     },
     revision,
+    ...(imageInput ? { imageInput } : {}),
   }
 }
 
@@ -79,6 +82,7 @@ export function samePetCardState(
     a.status === b.status &&
     a.errorMessage === b.errorMessage &&
     a.revision === b.revision &&
+    JSON.stringify(a.imageInput) === JSON.stringify(b.imageInput) &&
     a.unread.count === b.unread.count &&
     a.unread.readThrough === b.unread.readThrough &&
     a.queued.length === b.queued.length &&

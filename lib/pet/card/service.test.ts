@@ -42,6 +42,7 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
       approvals: [],
       liveTail: [],
       offerShortcut: false,
+      dictation: { source: "browser" as const, language: "en-US", ready: true, autoFormat: false },
     })),
     readTimeline: jest.fn(async () => ({ items: [] }) as never),
     readTurnMessages: jest.fn(async () => ({ messages: [] }) as never),
@@ -49,6 +50,13 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
     send: jest.fn(async () => "accepted" as const),
     prepareAttachment: jest.fn(async ({ file }) => ({ ok: true as const, value: file.name })),
     attachmentChanged: jest.fn(),
+    dictations: {
+      start: jest.fn(),
+      audio: jest.fn(() => true),
+      stop: jest.fn(async () => "hello"),
+      cancel: jest.fn(),
+    },
+    formatDictation: jest.fn(async (_id: string, text: string) => `${text}.`),
     stop: jest.fn(async () => "stopped" as const),
     pendingApproval: jest.fn(() => approval()),
     answerApproval: jest.fn(async () => true),
@@ -233,6 +241,41 @@ describe("createPetCardService", () => {
     await expect(service.handle(chunk("r10", { uploadId: "u9", index: 1 }))).resolves.toEqual(
       missing
     )
+  })
+
+  it("runs a dictation, and says with the engine's code why one failed", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    const samples = new Float32Array(4)
+    const audio = { kind: "dictationAudio", dictationId: "d", sampleRate: 16_000, samples } as const
+    await expect(
+      service.handle(req({ kind: "dictationStart", conversationId: "c1", dictationId: "d" }, "r1"))
+    ).resolves.toEqual({ ok: true, value: { started: true } })
+    await expect(service.handle(req(audio, "r2"))).resolves.toMatchObject({ ok: true })
+    expect(deps.dictations.audio).toHaveBeenCalledWith("d", 16_000, samples)
+    await expect(
+      service.handle(req({ kind: "dictationStop", dictationId: "d" }, "r3"))
+    ).resolves.toEqual({ ok: true, value: { text: "hello" } })
+    await expect(
+      service.handle(req({ kind: "dictationFormat", conversationId: "c1", text: "hi" }, "r4"))
+    ).resolves.toEqual({ ok: true, value: { text: "hi." } })
+
+    jest.mocked(deps.dictations.audio).mockReturnValue(false)
+    await expect(service.handle(req(audio, "r5"))).resolves.toEqual({
+      ok: false,
+      error: "not-found",
+    })
+    jest
+      .mocked(deps.dictations.stop)
+      .mockRejectedValue(Object.assign(new Error(), { code: "dictation-provider-failed" }))
+    await expect(
+      service.handle(req({ kind: "dictationStop", dictationId: "d" }, "r6"))
+    ).resolves.toEqual({ ok: false, error: "dictation", code: "dictation-provider-failed" })
+    await service.handle(req({ kind: "dictationCancel", dictationId: "d" }, "r7"))
+    expect(deps.dictations.cancel).toHaveBeenLastCalledWith("d")
+    // The card gone: its microphone is not listened to any more.
+    service.dispose()
+    expect(deps.dictations.cancel).toHaveBeenLastCalledWith()
   })
 
   it("answers a retried request id from the record: a retried clear clears once", async () => {

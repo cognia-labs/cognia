@@ -99,6 +99,19 @@ beforeEach(() => {
 })
 
 describe("file dictation", () => {
+  it("records with the caller's microphone when it brings one", async () => {
+    const dispose = jest.fn(async () => {})
+    const openMicrophone = jest.fn((options: { onFrame: typeof capture.onFrame }) => ({
+      sampleRate: 16_000,
+      start: async () => options.onFrame({ samples: new Float32Array(1_600).fill(0.1), rms: 0.1 }),
+      dispose,
+    }))
+    const session = await startDictation({ ...request, openMicrophone })
+    expect(mockOpen).not.toHaveBeenCalled()
+    await expect(session.stop()).resolves.toBe("provider result")
+    expect(dispose).toHaveBeenCalled()
+  })
+
   it("pins the selected model, resamples the microphone and sends exactly one WAV on stop", async () => {
     rate = 48_000
     const session = await startDictation(request)

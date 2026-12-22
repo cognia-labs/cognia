@@ -775,6 +775,97 @@ pub async fn pet_card_window_state() -> PetCardWindowState {
     }
 }
 
+/// How long the compositor gets to drop the pet's windows from the screen
+/// contents after they are marked, before the frame is taken.
+const CAPTURE_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// One capture at a time: the second would find the windows already marked,
+/// and the first to finish would unmark them under it.
+static CAPTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The pet's own windows, kept out of a capture for as long as this lives.
+/// Marking them capture-excluded leaves them on screen, so nothing blinks and
+/// the card keeps its focus. Linux has no such mark: they are hidden instead.
+struct PetWindowsUnseen<R: Runtime>(Vec<tauri::WebviewWindow<R>>);
+
+impl<R: Runtime> PetWindowsUnseen<R> {
+    fn begin(app: &AppHandle<R>) -> Result<Self, String> {
+        let mut unseen = Self(Vec::new());
+        for label in [PET_CARD_LABEL, "pet"] {
+            let Some(window) = app.get_webview_window(label) else {
+                continue;
+            };
+            if !window.is_visible().unwrap_or(false) {
+                continue;
+            }
+            // Listed first, so a failure below still restores this window.
+            unseen.0.push(window.clone());
+            #[cfg(target_os = "linux")]
+            window.hide().map_err(|error| error.to_string())?;
+            #[cfg(not(target_os = "linux"))]
+            crate::recorder_window::capture_exclusion::set_capture_excluded(&window, true)?;
+        }
+        Ok(unseen)
+    }
+}
+
+impl<R: Runtime> Drop for PetWindowsUnseen<R> {
+    fn drop(&mut self) {
+        for window in &self.0 {
+            #[cfg(target_os = "linux")]
+            let restored = window.show().map_err(|error| error.to_string());
+            #[cfg(not(target_os = "linux"))]
+            let restored =
+                crate::recorder_window::capture_exclusion::set_capture_excluded(window, false);
+            if let Err(error) = restored {
+                log::warn!("pet card: a window stayed out of captures: {error}");
+            }
+        }
+    }
+}
+
+/// A PNG of the display the card is on, without the card or the figure in it.
+/// Rejects with `permission` when macOS has not granted Screen Recording
+/// (a capture without it is a picture of the bare desktop, not an error), and
+/// with `failed` for anything else.
+#[tauri::command]
+pub async fn capture_pet_card_screen(app: AppHandle) -> Result<tauri::ipc::Response, String> {
+    use crate::automation::platform::shared::{screen_capture, screenshot};
+    use crate::automation::types::ImageFormat;
+    use base64::Engine as _;
+
+    let failed = |error: String| {
+        log::warn!("pet card: screenshot failed: {error}");
+        "failed".to_string()
+    };
+    if !screen_capture::screen_capture_permitted() {
+        return Err("permission".to_string());
+    }
+    let window = app
+        .get_webview_window(PET_CARD_LABEL)
+        .ok_or_else(|| failed("the card is not open".into()))?;
+    let monitors = desktop_monitors(&app);
+    let area = desktop_space::monitor_for(window_frame(&window).map_err(failed)?, &monitors)
+        .ok_or_else(|| failed("no display holds the card".into()))?
+        .bounds;
+
+    let _one_at_a_time = CAPTURE_LOCK.lock().await;
+    let unseen = PetWindowsUnseen::begin(&app).map_err(failed)?;
+    tokio::time::sleep(CAPTURE_SETTLE).await;
+    let shot = tauri::async_runtime::spawn_blocking(move || {
+        screenshot::capture_global_region(area, ImageFormat::Png)
+    })
+    .await;
+    drop(unseen);
+    let shot = shot
+        .map_err(|error| failed(error.to_string()))?
+        .map_err(|error| failed(error.to_string()))?;
+    base64::engine::general_purpose::STANDARD
+        .decode(shot.bytes)
+        .map(tauri::ipc::Response::new)
+        .map_err(|error| failed(error.to_string()))
+}
+
 /// Destroy the card (the pet switched off, the account locked).
 #[tauri::command]
 pub async fn destroy_pet_card(app: AppHandle) -> Result<(), String> {

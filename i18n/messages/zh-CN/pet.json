@@ -148,7 +148,9 @@
       "label": "发给{name}的消息",
       "send": "发送",
       "sendFollowUp": "作为追加消息发送",
-      "stop": "停止"
+      "stop": "停止",
+      "screenshot": "截屏",
+      "screenshotFailed": "截屏没有成功，请重试。"
     },
     "picker": {
       "existing": "用你已有的 Agent",

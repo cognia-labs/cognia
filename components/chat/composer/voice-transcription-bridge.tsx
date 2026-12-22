@@ -4,6 +4,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { joinDictatedWords as joinWords } from "@/lib/chat/dictated-words"
 import type { DictationTargetKind } from "@/lib/shortcuts/ipc"
 import { normalizeDictationHotwords, speechSettingsView } from "@/lib/speech/settings"
 
@@ -34,14 +35,6 @@ interface Recording {
   expected: string
   raw: string
   autoFormat: boolean
-}
-
-// Engines differ on whether a final segment carries its leading space.
-// Chinese boundaries and punctuation must stay together.
-function joinWords(left: string, right: string) {
-  const separate =
-    /[\p{Script=Latin}\p{N}]/u.test(left.slice(-1)) && /^[\p{Script=Latin}\p{N}]/u.test(right)
-  return left + (separate ? " " : "") + right
 }
 
 function selection(text: string, el: HTMLTextAreaElement | null | undefined, whole = false) {

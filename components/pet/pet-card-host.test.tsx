@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react"
+import { act, render, waitFor } from "@testing-library/react"
 import type { Character, PendingApproval } from "@cognia/agent-config-types"
 import type { UIMessage } from "ai"
 import type { PetCardAnswer } from "@/lib/pet/card/bridge"
@@ -57,6 +57,30 @@ jest.mock("@/stores/chat/chat-store", () => {
 jest.mock("@/hooks/chat/chat-control-bridge", () => ({
   answerChatApproval: jest.fn(),
   stopChatTurn: jest.fn(),
+}))
+let imageVerdict: unknown = { accepted: true }
+jest.mock("@/components/chat/composer/hooks/use-composer-image-input", () => ({
+  useComposerImageInput: () => imageVerdict,
+}))
+jest.mock("@/lib/data-hooks/dexie-adapter", () => ({ dexieAdapter: {} }))
+let speechSettings: Record<string, unknown> | null = null
+const speechListeners = new Set<(next: unknown, previous: unknown) => void>()
+jest.mock("@/lib/speech/settings", () => ({
+  normalizeDictationHotwords: (words: unknown) => words ?? [],
+  speechSettingsView: {
+    get: () => speechSettings,
+    subscribe: (listener: (next: unknown, previous: unknown) => void) => {
+      speechListeners.add(listener)
+      return () => speechListeners.delete(listener)
+    },
+  },
+}))
+const startEngine = jest.fn()
+let speechPort: unknown = { dictation: { start: startEngine } }
+jest.mock("@/lib/modules/ports", () => ({ loadPort: async () => speechPort }))
+const formatDictation = jest.fn()
+jest.mock("@/lib/chat/completion/dictation", () => ({
+  formatDictation: (request: unknown) => formatDictation(request),
 }))
 jest.mock("@/hooks/chat/chat-send-bridge", () => ({ submitChatMessage: jest.fn() }))
 jest.mock("@/lib/chat/focus-session", () => ({ focusSessionInItsWorkspace: jest.fn() }))
@@ -176,7 +200,9 @@ const conversationState = jest.fn(async (conversationId: string) => ({
 }))
 
 const attachmentChanged = jest.fn()
-const deps = () => livePetCardServiceDeps(() => copy, conversationState, attachmentChanged)
+const dictationUpdated = jest.fn()
+const deps = () =>
+  livePetCardServiceDeps(() => copy, conversationState, attachmentChanged, dictationUpdated)
 
 function blob(text: string, type: string) {
   const bytes = new TextEncoder().encode(text)
@@ -205,6 +231,7 @@ describe("livePetCardServiceDeps", () => {
       approvals: [],
       liveTail: [],
       offerShortcut: false,
+      dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
     })
     expect(ensurePetConversation).not.toHaveBeenCalled()
   })
@@ -333,6 +360,50 @@ describe("livePetCardServiceDeps", () => {
       rejectReason: "parse-failed",
     }
     await expect(send([unusable])).resolves.toBe("attachment-rejected")
+  })
+
+  it("runs the speech engine the person chose, and says when there is none", async () => {
+    speechSettings = { sttLanguage: "zh-CN", dictation: { source: "local" } }
+    startEngine.mockReturnValue(new Promise(() => {}))
+    const live = deps()
+    live.dictations.start("d1")
+    await waitFor(() =>
+      expect(startEngine).toHaveBeenCalledWith(
+        expect.objectContaining({ source: "local", language: "zh-CN" })
+      )
+    )
+    speechPort = null
+    live.dictations.start("d2")
+    await waitFor(() =>
+      expect(dictationUpdated).toHaveBeenCalledWith("d2", { kind: "error", code: "unsupported" })
+    )
+    speechPort = { dictation: { start: startEngine } }
+    speechSettings = null
+  })
+
+  it("tidies a transcript with the person's style and vocabulary", async () => {
+    speechSettings = { dictation: { style: "list", hotwords: ["Cognia"] } }
+    jest.mocked(getSession).mockResolvedValue({ id: "c1" } as never)
+    formatDictation.mockResolvedValue("- one")
+    await expect(deps().formatDictation("c1", "one")).resolves.toBe("- one")
+    expect(formatDictation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "one",
+        style: "list",
+        hotwords: ["Cognia"],
+        session: { id: "c1" },
+      })
+    )
+    speechSettings = null
+  })
+
+  it("prepares a handed-over file with the main window's pipeline", async () => {
+    const refused = await deps().prepareAttachment(
+      { uploadId: "u1", file: new File(["x"], "memo.mp3", { type: "audio/mpeg" }) },
+      new AbortController().signal,
+      jest.fn()
+    )
+    expect(refused).toEqual({ ok: false, reason: "audio-unprocessed" })
   })
 
   it("stops only a running turn", async () => {
@@ -502,6 +573,35 @@ describe("PetCardHost", () => {
 
     unmount()
     expect(bridge.dispose).toHaveBeenCalled()
+  })
+
+  it("tells the card when the model would not see images, and when dictation changes", async () => {
+    publishTopic("pet.conversation", { conversationId: "c1" })
+    jest.mocked(getSession).mockResolvedValue({ id: "c1", transcriptRevision: 1 } as never)
+    imageVerdict = {
+      accepted: false,
+      reason: "model-no-vision",
+      modelName: "Blindfold",
+      agentName: null,
+    }
+    const { unmount } = render(<PetCardHost />)
+    await rerunLiveQueries()
+    await waitFor(() =>
+      expect(bridge.events).toContainEqual({
+        event: "state",
+        state: expect.objectContaining({ imageInput: imageVerdict }),
+      })
+    )
+    bridge.events.length = 0
+    const tell = (next: unknown, previous: unknown) =>
+      speechListeners.forEach((listener) => listener(next, previous))
+    tell({ ttsEnabled: true }, {})
+    expect(bridge.events).toEqual([])
+    tell({ dictation: { source: "local" } }, {})
+    expect(bridge.events).toEqual([{ event: "conversation-changed", conversationId: "c1" }])
+    unmount()
+    expect(speechListeners.size).toBe(0)
+    imageVerdict = { accepted: true }
   })
 
   it("follows the pet's conversation and refuses writes aimed at the old one", async () => {

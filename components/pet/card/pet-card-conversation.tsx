@@ -79,8 +79,16 @@ import type { MessageActionCommandId } from "@/lib/chat/message-action-commands"
 import type { MessageRenderContextValue } from "@/lib/chat/message-render-context"
 import { withLiveTurn } from "@/lib/chat/transcript/live-turn-view"
 import { PetCardBridgeError, petCardFailureOf, type PetCardFailure } from "@/lib/pet/card/bridge"
+import {
+  PET_CARD_TRANSCRIPT_TIMEOUT_MS,
+  startPetCardDictation,
+} from "@/lib/pet/card/dictation-client"
+import type { PetCardDictationPrefs } from "@/lib/pet/card/protocol"
 import { isPetDndActive } from "@/lib/pet/dnd"
+import { capturePetCardScreen } from "@/lib/tauri/pet-card-window"
 import type { TransportBinaryResource, TransportBinaryResponse } from "@/lib/tauri/transport-types"
+import { createMicCapture } from "@/lib/voice/live/capture"
+import type { SpeechDictationRequest } from "@/types/modules/ports/speech"
 import { PetCardComposer } from "./pet-card-composer"
 
 /** How the timeline draws the running turn. */
@@ -123,6 +131,7 @@ export interface PetCardConversationProps {
   notice?: ReactNode
   /** Changes each time the card comes on screen: the composer takes focus. */
   focusRequest?: number
+  dictation: PetCardDictationPrefs
 }
 
 export function PetCardConversation({
@@ -133,15 +142,17 @@ export function PetCardConversation({
   windowControls,
   notice,
   focusRequest,
+  dictation,
 }: PetCardConversationProps) {
   const t = useTranslations("pet.card")
   const tClear = useTranslations("pet.conversation.clear")
   const tComposer = useTranslations("chat.composer")
   const tAttach = useTranslations("chat.composer.attachments")
+  const tRegion = useTranslations("regionPicker")
   // Re-read often enough that do not disturb ending shows within half a minute.
   const now = useNow({ updateInterval: 30_000 }).getTime()
   const { request, state, approvals, tail, source, reconcileTail, refresh } = session
-  const { subscribeAttachments } = session
+  const { subscribeAttachments, subscribeDictation } = session
   const attachments = usePetCardAttachments({ conversationId, request, subscribeAttachments })
   const transcript = useTranscriptController(conversationId, source)
   const messageDisplay = useMessageDisplay()
@@ -274,6 +285,56 @@ export function PetCardConversation({
         toast.error(t("errors.failed"))
       }),
     [addFiles, t]
+  )
+
+  const onScreenshot = useCallback(async () => {
+    const shot = await capturePetCardScreen()
+    if (shot.ok) onAddFiles([shot.file])
+    else if (shot.reason === "permission") toast.error(tRegion("ended.screenRecording"))
+    else toast.error(t("composer.screenshotFailed"))
+  }, [onAddFiles, t, tRegion])
+
+  const startDictation = useCallback(
+    (dictationRequest: SpeechDictationRequest) =>
+      startPetCardDictation(
+        {
+          request,
+          subscribe: subscribeDictation,
+          conversationId,
+          newId: newClientRequestId,
+          openMicrophone: createMicCapture,
+        },
+        dictationRequest
+      ),
+    [conversationId, request, subscribeDictation]
+  )
+
+  const onFormatDictation = useCallback(
+    async (text: string) => {
+      try {
+        const formatted = await request(
+          "dictationFormat",
+          { conversationId, text },
+          { timeoutMs: PET_CARD_TRANSCRIPT_TIMEOUT_MS }
+        )
+        return formatted.text
+      } catch (error) {
+        const reason = error instanceof PetCardBridgeError ? error.detail : undefined
+        toast.error(
+          tComposer(
+            reason === "pii"
+              ? "voice.privacyBlocked"
+              : reason === "no-model"
+                ? "voice.noModel"
+                : reason === "timeout"
+                  ? "voice.timedOut"
+                  : "voice.formatFailed"
+          )
+        )
+        return null
+      }
+    },
+    [conversationId, request, tComposer]
   )
 
   const onDrop = useCallback(
@@ -700,6 +761,11 @@ export function PetCardConversation({
         onAddFiles={onAddFiles}
         onRemoveAttachment={attachments.remove}
         onRetryAttachment={attachments.retry}
+        onScreenshot={onScreenshot}
+        dictation={dictation}
+        startDictation={startDictation}
+        onFormatDictation={onFormatDictation}
+        {...(state?.imageInput ? { imageInput: state.imageInput } : {})}
         running={running}
         petName={pet.name}
         focusRequest={focusRequest}

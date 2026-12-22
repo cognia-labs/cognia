@@ -148,7 +148,9 @@
       "label": "Message to {name}",
       "send": "Send",
       "sendFollowUp": "Send as a follow-up",
-      "stop": "Stop"
+      "stop": "Stop",
+      "screenshot": "Take a screenshot",
+      "screenshotFailed": "The screenshot didn't work. Try again."
     },
     "picker": {
       "existing": "Use an agent you have",

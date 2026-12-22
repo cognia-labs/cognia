@@ -1760,6 +1760,7 @@ mod tests {
             "hide_pet_card",
             "set_pet_card_pinned",
             "pet_card_window_state",
+            "capture_pet_card_screen",
             "show_main_window",
         ] {
             assert!(permission.contains(&format!("\"{command}\"")), "{command} is missing");

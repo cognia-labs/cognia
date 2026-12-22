@@ -456,7 +456,7 @@ export async function startDictation(
     }
   }
 
-  const capture = createMicCapture({
+  const capture = (request.openMicrophone ?? createMicCapture)({
     sampleRate,
     frameSamples: sampleRate / 50,
     deviceId: request.deviceId,

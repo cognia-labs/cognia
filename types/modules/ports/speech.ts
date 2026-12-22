@@ -77,6 +77,23 @@ export interface SpeechLive {
   ): Ruleset
 }
 
+/** What an engine asks of the microphone it opens. */
+export interface SpeechMicrophoneOptions {
+  sampleRate: number
+  frameSamples: number
+  deviceId?: string
+  onFrame(frame: { samples: Float32Array; rms: number }): void
+  onError(error: Error): void
+  onTrackEnded(): void
+}
+
+export interface SpeechMicrophone {
+  /** The rate its frames really have. Settled by the first frame. */
+  readonly sampleRate: number
+  start(): Promise<void>
+  dispose(): Promise<void>
+}
+
 /** Only an explicitly authorized live provider receives audio during capture. File providers wait for stop. */
 export interface SpeechDictationRequest {
   source: "local" | "provider"
@@ -87,6 +104,8 @@ export interface SpeechDictationRequest {
   /** Personal dictionary entries stay local. The caller applies corrections to the transcript. */
   hotwords?: readonly string[]
   signal: AbortSignal
+  /** Record somewhere other than this window's own microphone (the pet card's). */
+  openMicrophone?(options: SpeechMicrophoneOptions): SpeechMicrophone
   /** Replaces the previous preview. File providers receive only the final recording. */
   onInterim(text: string): void
   /** Fatal errors during capture. Startup and finalization reject their respective promises. */

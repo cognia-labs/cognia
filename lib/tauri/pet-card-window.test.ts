@@ -19,6 +19,7 @@ jest.mock("@/lib/platform/detect", () => ({
 
 import {
   decodePetCardAppearance,
+  capturePetCardScreen,
   destroyPetCard,
   getPetCardWindowState,
   hidePetCard,
@@ -80,6 +81,18 @@ describe("pet card window commands", () => {
     mockInvoke.mockResolvedValue(undefined)
     await expect(call()).resolves.toBe(true)
     expect(mockInvoke).toHaveBeenCalledWith(command, args)
+  })
+
+  it("returns the card's screenshot as a PNG file, or why there is none", async () => {
+    mockInvoke.mockResolvedValueOnce(new Uint8Array([1, 2, 3]).buffer)
+    const shot = await capturePetCardScreen()
+    expect(mockInvoke).toHaveBeenCalledWith("capture_pet_card_screen")
+    expect(shot.ok && [shot.file.type, shot.file.size]).toEqual(["image/png", 3])
+    expect(shot.ok && shot.file.name).toMatch(/^screenshot-[\d_-]+\.png$/)
+    mockInvoke.mockRejectedValueOnce("permission")
+    await expect(capturePetCardScreen()).resolves.toEqual({ ok: false, reason: "permission" })
+    mockInvoke.mockRejectedValueOnce("failed")
+    await expect(capturePetCardScreen()).resolves.toEqual({ ok: false, reason: "failed" })
   })
 
   it("turns a failed command into false and a warning", async () => {

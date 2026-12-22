@@ -26,7 +26,10 @@ export default defineHostModule({
   // G4 checks this equals what it imports. The pet conversation is a chat
   // session (ADR-0273 §2): it starts, renames, pins, focuses and deletes it
   // through chat's writers, and picks an existing agent with chat's picker.
-  dependsOn: ["chat"],
+  // It dictates with the person's speech settings and microphone capture.
+  dependsOn: ["chat", "speech"],
+  // The engine behind the card's dictation; without it the card says so.
+  requires: ["speech?"],
   // Its appearance files (Live2D model files, Sprite atlases, Media Packs) in
   // a stream backup, for the kernel's backup writer and restorer.
   provides: [{ port: "pet-assets-backup", load: () => import("./backup/port") }],

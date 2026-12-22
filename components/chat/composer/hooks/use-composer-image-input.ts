@@ -27,7 +27,6 @@
 import { useMemo } from "react"
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { ExternalAgentCapabilityLevel } from "@cognia/agent-config-types/external-agent-capability"
 import { useExternalAgentActiveModel } from "@/hooks/agent/use-external-agent-active-model"
 import { useExternalAgentModels } from "@/hooks/agent/use-external-agent-models"
 import { buildDeclaredCapabilityProfile } from "@/lib/ai/agent/external/capability/capability-profile"
@@ -36,6 +35,10 @@ import { hostSupportsAttachmentTurns } from "@/lib/ai/agent/external/runtimes/re
 import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 import { useOptionalCharacter } from "@/lib/data-hooks/context"
 import { resolveModelMeta } from "@/lib/ai/model-options"
+import {
+  externalImageInputVerdict,
+  type ComposerImageInput,
+} from "@/lib/chat/attachments/image-input"
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
@@ -45,45 +48,9 @@ import {
 } from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
 
-export type ComposerImageInput =
-  | { accepted: true }
-  | { accepted: false; reason: "agent-no-images"; agentName: string | null }
-  | {
-      accepted: false
-      reason: "model-no-vision"
-      modelName: string
-      /** The external agent running the model; `null` on the built-in lane. */
-      agentName: string | null
-    }
-  | { accepted: false; reason: "host-outdated"; agentName: string | null }
+export type { ComposerImageInput } from "@/lib/chat/attachments/image-input"
 
 const ACCEPTED: ComposerImageInput = Object.freeze({ accepted: true })
-
-/** The external lane's verdict from what is known now. Pure, for the hook. */
-export function externalImageInputVerdict(input: {
-  agentName: string | null
-  /** The turn runs on a paired Host's agent. */
-  hostLane: boolean
-  /** That Host takes images on a turn. */
-  hostTakesImages: boolean
-  /** The agent's `images` capability level, when known. */
-  agentImages: ExternalAgentCapabilityLevel | undefined
-  /** The running model's vision, when reported. */
-  modelVision: boolean | undefined
-  modelName: string | undefined
-}): ComposerImageInput {
-  const { agentName } = input
-  if (input.hostLane && !input.hostTakesImages) {
-    return { accepted: false, reason: "host-outdated", agentName }
-  }
-  if (input.agentImages === "unsupported") {
-    return { accepted: false, reason: "agent-no-images", agentName }
-  }
-  if (input.modelVision === false && input.modelName) {
-    return { accepted: false, reason: "model-no-vision", modelName: input.modelName, agentName }
-  }
-  return ACCEPTED
-}
 
 /** A built-in or Cognia model's display name from the provider catalog. */
 function catalogModelName(providerId: string, modelId: string): string {

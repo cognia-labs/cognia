@@ -176,6 +176,17 @@ flowchart LR
 卡片不收录音：转录要计费，还要先选模型，只有主输入框提供。视频按默认设置采样，选帧和裁剪也只在主输入框里有。卡片窗口和主窗口一样关掉了 Tauri 自己的拖放处理，
 页面才能收到拖入的文件；选文件用的是网页自己的文件输入，所以不需要对话框权限。
 
+对话的模型看不了图片时，卡片会在发送前、在暂存的图片和视频旁边说明。判断用的是主输入框自己的检查（`useComposerImageInput`），由主窗口针对桌宠对话运行，随 `state` 发给卡片。
+
+**截屏与听写。** 相机按钮经 `capture_pet_card_screen` 截取卡片所在的显示器。命令先把卡片和立绘标为“不进入截图”，等合成器生效后取帧，再清除标记，
+所以两者都不会出现在图里，也不会闪烁，卡片保持焦点（Linux 没有这种标记，会短暂隐藏它们）。macOS 没有授予屏幕录制权限时直接拒绝，而不是返回一张空桌面的图。
+截到的图和选取的文件一样暂存。
+
+麦克风使用「设置 → 语音」里选的引擎。浏览器识别在卡片里运行。设备端和服务商引擎由卡片录音并串流（`lib/pet/card/dictation-client.ts`：`dictationStart`、
+`dictationAudio`、`dictationStop`、`dictationCancel`），主窗口识别（`lib/pet/card/dictation-host.ts`）：用的是语音端口自己的引擎，只是从卡片取音频
+（`openMicrophone`）。服务商密钥、上传授权和已下载的模型都不离开主窗口。文字写在光标处，听写结束前不能发送，自动整理在主窗口运行（`dictationFormat`）并可撤销。
+Cognia 的所有窗口同一时间只有一处听写，实时语音优先。
+
 ## 卡片窗口
 
 `src-tauri/src/pet_window/card.rs` 负责原生窗口，`lib/tauri/pet-card-window.ts` 封装它的命令与事件，卡片自己的状态在

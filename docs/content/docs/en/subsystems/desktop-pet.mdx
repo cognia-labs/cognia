@@ -268,6 +268,24 @@ offers. Video sampling uses the default settings there; choosing frames or trimm
 card's window turns Tauri's own drop handler off, as the main window does, so the page receives dropped files, and it
 needs no dialog permission because the picker is the page's file input.
 
+When the conversation's model does not see images, the card says so beside staged images and videos before the send.
+The verdict is the main composer's own (`useComposerImageInput`), which the main window runs for the pet conversation
+and sends with `state`.
+
+**Screenshot and dictation.** The camera button takes a picture of the display the card is on through
+`capture_pet_card_screen`. The command marks the card and the figure as excluded from capture, waits for the compositor,
+takes the frame and clears the mark, so neither is in the picture, neither blinks, and the card keeps its focus (Linux
+has no such mark, so they are hidden for a moment). Without macOS Screen Recording permission it refuses instead of
+returning a picture of an empty desktop. The picture is staged like any picked file.
+
+The microphone uses the engine chosen in Settings → Speech. The browser's recogniser runs in the card. For the on-device
+and provider engines the card records and streams (`lib/pet/card/dictation-client.ts`: `dictationStart`,
+`dictationAudio`, `dictationStop`, `dictationCancel`) and the main window recognises
+(`lib/pet/card/dictation-host.ts`) with the speech port's own engine, told to take its audio from the card
+(`openMicrophone`). Provider keys, consent and the downloaded model never leave the main window. Words go in at the
+caret, Send waits for the end of the dictation, and automatic formatting runs in the main window (`dictationFormat`)
+with an undo. One place dictates at a time across Cognia's windows, and live voice comes first.
+
 ## The card window
 
 `src-tauri/src/pet_window/card.rs` owns the native window, `lib/tauri/pet-card-window.ts` wraps its commands and

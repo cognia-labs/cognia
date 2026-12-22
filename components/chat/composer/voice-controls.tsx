@@ -53,6 +53,7 @@ import { ensureMicrophonePermission } from "@/lib/capacitor/microphone"
 import { speechSettingsView, useSpeechSettingsView } from "@/lib/speech/settings"
 import { DictationSettingsFields } from "@/components/settings/speech/dictation-settings"
 import { DictationCapture } from "./dictation-capture"
+import { dictationErrorMessageKey } from "./dictation-errors"
 import { SPEECH_LANGUAGES, resolveSttLanguage, type SpeechLanguageCode } from "@cognia/tts/speech"
 import { cn } from "@/lib/utils"
 import { LiveVoiceDialog } from "./live-voice-dialog"
@@ -328,31 +329,9 @@ export function VoiceControls({
   const onSpeechError = useCallback(
     (error: string) => {
       releaseFocus()
-      if (error === "not-allowed" || error === "service-not-allowed") {
-        toast.error(t("errors.permissionDenied"))
-      } else if (error === "no-speech") {
-        toast.info(t("errors.noSpeech"))
-      } else if (
-        error === "dictation-provider-required" ||
-        error === "dictation-consent-required"
-      ) {
-        toast.error(t("configureProvider"))
-      } else if (
-        error === "dictation-provider-failed" ||
-        error === "dictation-provider-unsupported"
-      ) {
-        toast.error(t("providerFailed"))
-      } else if (error === "dictation-model-failed") {
-        toast.error(t("modelFailed"))
-      } else if (error === "dictation-too-long") {
-        toast.error(t("tooLong"))
-      } else if (error === "unsupported") {
-        toast.error(t("errors.unsupported"))
-      } else if (error === "audio-capture" || error === "dictation-audio-ended") {
-        toast.error(t("errors.noMicrophone"))
-      } else {
-        toast.error(t("errors.generic"))
-      }
+      const message = t(dictationErrorMessageKey(error))
+      if (error === "no-speech") toast.info(message)
+      else toast.error(message)
     },
     [releaseFocus, t]
   )

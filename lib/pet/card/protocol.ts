@@ -13,7 +13,7 @@
 // Card → main: `request` (`requestId`, `source: "pet-card"`, a `kind`).
 // Main → card: `result` (the answer to one request) and `event` (`ready` when
 // the main side starts, `conversation-changed`, `state`, `approvals`,
-// `attachment`).
+// `attachment`, `dictation`).
 //
 // Every request that names the conversation carries the `conversationId` the
 // card is showing. The main window refuses a mismatch with
@@ -34,6 +34,7 @@ import {
   TRANSCRIPT_DETAIL_PAGE_MAX,
   TRANSCRIPT_TIMELINE_PAGE_MAX,
 } from "@cognia/agent-config-types"
+import type { ComposerImageInput } from "@/lib/chat/attachments/image-input"
 import type { OutboundAttachmentRefusal } from "@/lib/chat/attachments/prepare-outbound"
 import {
   COMPOSER_MAX_ATTACHMENTS,
@@ -112,7 +113,34 @@ export interface PetCardConversationState {
   unread: { count: number; readThrough: number }
   /** The transcript revision the timeline pages are read at. */
   revision: number
+  /** Set while the conversation's model would not see an image. */
+  imageInput?: PetCardImageInput
 }
+
+/** How the person dictates (Settings → Speech), as the card needs to know it. */
+export interface PetCardDictationPrefs {
+  /** `browser` recognises in the card itself; the others in the main window. */
+  source: "browser" | "local" | "provider"
+  language: string
+  /** False while a provider engine still misses its model or the consent to upload. */
+  ready: boolean
+  /** Tidy the transcript with the model once it is in. */
+  autoFormat: boolean
+}
+
+/** What a dictation the main window recognises tells the card. */
+export type PetCardDictationUpdate =
+  /** The engine is ready: record like this and stream it. */
+  | { kind: "record"; sampleRate: number; frameSamples: number; deviceId?: string }
+  | { kind: "interim"; text: string }
+  /** It ended by itself; `code` is the speech engine's. */
+  | { kind: "error"; code: string }
+
+/**
+ * The images staged for the conversation would not reach its model, and why
+ * (`useComposerImageInput`, the main composer's own check).
+ */
+export type PetCardImageInput = Exclude<ComposerImageInput, { accepted: true }>
 
 export interface PetCardSnapshot {
   /** The pet's Character, or null when there is no pet to talk to. */
@@ -133,6 +161,7 @@ export interface PetCardSnapshot {
    * person answers the offer or binds a chord to the card's toggle.
    */
   offerShortcut: boolean
+  dictation: PetCardDictationPrefs
 }
 
 export interface PetCardClearResult {
@@ -220,6 +249,24 @@ export interface PetCardRequestMap {
   }
   /** Drop an upload the person removed. */
   attachmentDiscard: { body: { uploadId: string }; value: { discarded: true } }
+  /**
+   * Recognise speech the card records. One runs at a time, a new one ends the
+   * last. `dictation` events carry on from the answer.
+   */
+  dictationStart: {
+    body: { conversationId: string; dictationId: string }
+    value: { started: true }
+  }
+  /** The next stretch of the recording. */
+  dictationAudio: {
+    body: { dictationId: string; sampleRate: number; samples: Float32Array }
+    value: { taken: true }
+  }
+  /** The recording ended: its transcript, or `dictation` with the engine's code. */
+  dictationStop: { body: { dictationId: string }; value: { text: string } }
+  dictationCancel: { body: { dictationId: string }; value: { cancelled: true } }
+  /** Punctuate and tidy a transcript; a refusal is `dictation` with its reason. */
+  dictationFormat: { body: { conversationId: string; text: string }; value: { text: string } }
   abort: { body: { conversationId: string }; value: { stopped: boolean } }
   approve: {
     body: {
@@ -284,6 +331,7 @@ export type PetCardRequestOf<K extends PetCardRequestKind> = Extract<PetCardRequ
  * - `attachments-large`: the attachments add more context than one message
  *   carries unasked; `code` is the estimated token count. Ask the person, then
  *   send again with `confirmedLarge`.
+ * - `dictation`: recognising or tidying speech failed; `code` says how.
  * - `unavailable`: the main window's chat runtime is not mounted yet.
  * - `failed`: anything else; the card offers a retry.
  */
@@ -299,6 +347,7 @@ export type PetCardError =
   | "attachment-pending"
   | "attachment-rejected"
   | "attachments-large"
+  | "dictation"
   | "unavailable"
   | "failed"
 
@@ -314,6 +363,7 @@ export const PET_CARD_ERRORS: readonly PetCardError[] = [
   "attachment-pending",
   "attachment-rejected",
   "attachments-large",
+  "dictation",
   "unavailable",
   "failed",
 ]
@@ -331,6 +381,7 @@ export type PetCardEvent =
   | { event: "approvals"; conversationId: string; approvals: PendingApproval[] }
   /** An upload moved on after its last chunk was answered. */
   | { event: "attachment"; uploadId: string; state: PetCardAttachmentState }
+  | { event: "dictation"; dictationId: string; update: PetCardDictationUpdate }
 
 export type PetCardMessage =
   | { v: 1; t: "request"; request: PetCardRequest }
@@ -386,6 +437,20 @@ function decodeAttachmentChunk(raw: Record<string, unknown>): PetCardAttachmentC
   )
   if (bytes.byteLength !== expected) return null
   return { uploadId, name, mediaType, size, index, bytes }
+}
+
+/** One message of a recording: at most a few seconds of it. */
+function isRecording(sampleRate: unknown, samples: unknown): samples is Float32Array {
+  return (
+    isSampleRate(sampleRate) &&
+    Object.prototype.toString.call(samples) === "[object Float32Array]" &&
+    (samples as Float32Array).length > 0 &&
+    (samples as Float32Array).length <= sampleRate * 4
+  )
+}
+
+function isSampleRate(value: unknown): value is number {
+  return typeof value === "number" && value >= 8_000 && value <= 192_000
 }
 
 function isDecision(value: unknown): value is ApprovalDecision {
@@ -492,6 +557,27 @@ export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
     case "attachmentDiscard":
       if (!isId(raw.uploadId)) return null
       return { ...base, kind: "attachmentDiscard", uploadId: raw.uploadId }
+    case "dictationStart":
+      if (!isId(conversationId) || !isId(raw.dictationId)) return null
+      return { ...base, kind: "dictationStart", conversationId, dictationId: raw.dictationId }
+    case "dictationAudio":
+      if (!isId(raw.dictationId) || !isRecording(raw.sampleRate, raw.samples)) return null
+      return {
+        ...base,
+        kind: "dictationAudio",
+        dictationId: raw.dictationId,
+        sampleRate: raw.sampleRate as number,
+        samples: raw.samples,
+      }
+    case "dictationStop":
+      if (!isId(raw.dictationId)) return null
+      return { ...base, kind: "dictationStop", dictationId: raw.dictationId }
+    case "dictationCancel":
+      if (!isId(raw.dictationId)) return null
+      return { ...base, kind: "dictationCancel", dictationId: raw.dictationId }
+    case "dictationFormat":
+      if (!isId(conversationId) || typeof raw.text !== "string" || !raw.text.trim()) return null
+      return { ...base, kind: "dictationFormat", conversationId, text: raw.text }
     case "abort":
       if (!isId(conversationId)) return null
       return { ...base, kind: "abort", conversationId }
@@ -566,6 +652,7 @@ function decodeState(value: unknown): PetCardConversationState | null {
   if (!isRecord(unread)) return null
   if (typeof unread.count !== "number" || typeof unread.readThrough !== "number") return null
   if (typeof value.revision !== "number") return null
+  const imageInput = decodeImageInput(value.imageInput)
   return {
     conversationId: value.conversationId,
     status: value.status,
@@ -573,7 +660,56 @@ function decodeState(value: unknown): PetCardConversationState | null {
     queued,
     unread: { count: unread.count, readThrough: unread.readThrough },
     revision: value.revision,
+    ...(imageInput ? { imageInput } : {}),
   }
+}
+
+/** The notice is advice: one this build cannot read is dropped, not fatal. */
+function decodeImageInput(value: unknown): PetCardImageInput | null {
+  if (!isRecord(value) || value.accepted !== false) return null
+  const agentName = typeof value.agentName === "string" ? value.agentName : null
+  switch (value.reason) {
+    case "agent-no-images":
+    case "host-outdated":
+      return { accepted: false, reason: value.reason, agentName }
+    case "model-no-vision":
+      if (typeof value.modelName !== "string") return null
+      return { accepted: false, reason: value.reason, modelName: value.modelName, agentName }
+    default:
+      return null
+  }
+}
+
+function decodeDictationUpdate(value: unknown): PetCardDictationUpdate | null {
+  if (!isRecord(value)) return null
+  switch (value.kind) {
+    case "record":
+      if (!isSampleRate(value.sampleRate) || !isCount(value.frameSamples, value.sampleRate)) {
+        return null
+      }
+      return {
+        kind: "record",
+        sampleRate: value.sampleRate,
+        frameSamples: value.frameSamples,
+        ...(isId(value.deviceId) ? { deviceId: value.deviceId } : {}),
+      }
+    case "interim":
+      return typeof value.text === "string" ? { kind: "interim", text: value.text } : null
+    case "error":
+      return isId(value.code, CODE_MAX) ? { kind: "error", code: value.code } : null
+    default:
+      return null
+  }
+}
+
+function isDictationPrefs(value: unknown): value is PetCardDictationPrefs {
+  return (
+    isRecord(value) &&
+    (value.source === "browser" || value.source === "local" || value.source === "provider") &&
+    typeof value.language === "string" &&
+    typeof value.ready === "boolean" &&
+    typeof value.autoFormat === "boolean"
+  )
 }
 
 /** Where an upload stands, or null when malformed. */
@@ -654,6 +790,11 @@ export function decodePetCardReply(raw: unknown): Exclude<PetCardMessage, { t: "
       if (!isId(raw.uploadId) || !state) return null
       return { v: 1, t: "event", event: "attachment", uploadId: raw.uploadId, state }
     }
+    case "dictation": {
+      const update = decodeDictationUpdate(raw.update)
+      if (!isId(raw.dictationId) || !update) return null
+      return { v: 1, t: "event", event: "dictation", dictationId: raw.dictationId, update }
+    }
     default:
       return null
   }
@@ -689,5 +830,6 @@ export function isPetCardSnapshot(value: unknown): value is PetCardSnapshot {
   if (value.dndUntil !== null && typeof value.dndUntil !== "number") return false
   if (value.state !== null && !decodeState(value.state)) return false
   if (typeof value.offerShortcut !== "boolean") return false
+  if (!isDictationPrefs(value.dictation)) return false
   return isApprovalList(value.approvals) && Array.isArray(value.liveTail)
 }

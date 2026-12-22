@@ -37,6 +37,7 @@ import {
   type PetCardRequest,
   type PetCardSnapshot,
 } from "./protocol"
+import { dictationFailureCode, type PetCardDictations } from "./dictation-host"
 import { createPetCardUploads, type PetCardPreparation, type PetCardUploadedFile } from "./uploads"
 
 const log = createLogger("pet")
@@ -81,6 +82,9 @@ export interface PetCardServiceDeps<P = unknown> {
     signal: AbortSignal,
     onProgress: (fraction: number) => void
   ): Promise<PetCardPreparation<P>>
+  dictations: PetCardDictations
+  /** Punctuate and tidy a transcript; rejects with a `reason` when it cannot. */
+  formatDictation(conversationId: string, text: string): Promise<string>
   /** Tell the card an upload moved on. */
   attachmentChanged(uploadId: string, state: PetCardAttachmentState): void
   /** Stop the running turn: `idle` when none runs, `unavailable` without a chat runtime. */
@@ -147,6 +151,8 @@ const MUTATING: ReadonlySet<PetCardRequest["kind"]> = new Set([
   "clear",
   "choosePet",
   "answerShortcutOffer",
+  "dictationStart",
+  "dictationStop",
 ])
 
 export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardService {
@@ -160,12 +166,18 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
   let expiry: unknown = null
   let disposed = false
 
+  /** What the card handed over is held no longer than the card is there for it. */
+  const letGo = () => {
+    uploads.clear()
+    deps.dictations.cancel()
+  }
+
   const release = () => {
     if (expiry !== null) deps.clearTimer(expiry)
     expiry = null
     if (held !== null) deps.releasePane(held)
     held = null
-    uploads.clear()
+    letGo()
   }
 
   const hold = (conversationId: string) => {
@@ -182,7 +194,7 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
         deps.releasePane(held)
         held = null
       }
-      uploads.clear()
+      letGo()
     }, PET_CARD_PRESENCE_TTL_MS)
   }
 
@@ -199,6 +211,14 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
     } catch (error) {
       const code = transcriptCode(error)
       return code ? { ok: false, error: "transcript", code } : fail("failed")
+    }
+  }
+
+  const dictated = async (work: () => Promise<string>): Promise<PetCardAnswer> => {
+    try {
+      return ok({ text: await work() })
+    } catch (error) {
+      return fail("dictation", dictationFailureCode(error))
     }
   }
 
@@ -296,6 +316,26 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
       case "attachmentDiscard":
         uploads.discard(request.uploadId)
         return ok({ discarded: true })
+      case "dictationStart": {
+        const refused = scope(request.conversationId)
+        if (refused) return refused
+        deps.dictations.start(request.dictationId)
+        return ok({ started: true })
+      }
+      case "dictationAudio":
+        return deps.dictations.audio(request.dictationId, request.sampleRate, request.samples)
+          ? ok({ taken: true })
+          : fail("not-found")
+      case "dictationStop":
+        return dictated(() => deps.dictations.stop(request.dictationId))
+      case "dictationCancel":
+        deps.dictations.cancel(request.dictationId)
+        return ok({ cancelled: true })
+      case "dictationFormat": {
+        const refused = scope(request.conversationId)
+        if (refused) return refused
+        return dictated(() => deps.formatDictation(request.conversationId, request.text))
+      }
       case "abort": {
         const refused = scope(request.conversationId)
         if (refused) return refused
@@ -374,7 +414,7 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
     },
     conversationChanged(conversationId) {
       // A file was picked for the conversation the card was showing.
-      uploads.clear()
+      letGo()
       if (held === null || held === conversationId) return
       if (conversationId === null) {
         release()

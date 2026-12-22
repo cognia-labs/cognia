@@ -34,6 +34,7 @@ import {
   PET_CARD_PRESENCE_RENEW_MS,
   PET_CARD_RETRY_DELAYS_MS,
   type PetCardConversationState,
+  type PetCardDictationUpdate,
   type PetCardEvent,
   type PetCardSnapshot,
 } from "@/lib/pet/card/protocol"
@@ -89,6 +90,8 @@ export interface PetCardSession {
    * `ready` when the main window restarted and holds none of them any more.
    */
   subscribeAttachments(listener: PetCardAttachmentListener): () => void
+  /** Follow the dictation this card records for the main window to recognise. */
+  subscribeDictation(listener: PetCardDictationListener): () => void
   /** Start over after `unreachable`. */
   retry(): void
   /** Take a fresh snapshot (after a write the card made). */
@@ -103,6 +106,8 @@ export interface PetCardSession {
 export type PetCardAttachmentListener = (
   event: Extract<PetCardEvent, { event: "attachment" | "ready" }>
 ) => void
+
+export type PetCardDictationListener = (dictationId: string, update: PetCardDictationUpdate) => void
 
 export interface PetCardSessionOptions {
   channel?: PetCardChannelLike
@@ -131,12 +136,15 @@ interface CardLink {
   publishRevision(conversationId: string, revision: number): void
   subscribeAttachments(listener: PetCardAttachmentListener): () => void
   publishAttachment(event: Parameters<PetCardAttachmentListener>[0]): void
+  subscribeDictation(listener: PetCardDictationListener): () => void
+  publishDictation: PetCardDictationListener
 }
 
 function createCardLink(): CardLink {
   let current: CardBridge | null = null
   const listeners = new Set<(conversationId: string, revision: number) => void>()
   const attachmentListeners = new Set<PetCardAttachmentListener>()
+  const dictationListeners = new Set<PetCardDictationListener>()
   return {
     request: (kind, body, requestOptions) => {
       if (!current) return Promise.reject(new Error("pet card bridge is not connected"))
@@ -161,6 +169,13 @@ function createCardLink(): CardLink {
     },
     publishAttachment(event) {
       for (const listener of attachmentListeners) listener(event)
+    },
+    subscribeDictation(listener) {
+      dictationListeners.add(listener)
+      return () => dictationListeners.delete(listener)
+    },
+    publishDictation(dictationId, update) {
+      for (const listener of [...dictationListeners]) listener(dictationId, update)
     },
   }
 }
@@ -243,6 +258,9 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
           return
         case "attachment":
           link.publishAttachment(event)
+          return
+        case "dictation":
+          link.publishDictation(event.dictationId, event.update)
           return
         case "state":
           if (event.state.conversationId !== conversationId) return
@@ -390,6 +408,7 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
     request,
     source,
     subscribeAttachments: link.subscribeAttachments,
+    subscribeDictation: link.subscribeDictation,
     retry,
     refresh,
     reconcileTail,

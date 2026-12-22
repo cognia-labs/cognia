@@ -8,20 +8,26 @@
 // renders nothing; `PetMainRuntime` mounts it in the main desktop window while
 // the pet is on.
 
-import { useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { liveQuery } from "dexie"
 import { useTranslations } from "next-intl"
-import type { PendingApproval } from "@cognia/agent-config-types"
+import type { ChatSession, PendingApproval } from "@cognia/agent-config-types"
+import { useComposerImageInput } from "@/components/chat/composer/hooks/use-composer-image-input"
 import { answerChatApproval, stopChatTurn } from "@/hooks/chat/chat-control-bridge"
 import { submitChatMessage } from "@/hooks/chat/chat-send-bridge"
+import { useTopic } from "@/hooks/use-topic"
 import type { PreparedOutboundAttachment } from "@/lib/chat/attachments/prepare-outbound"
 import { focusSessionInItsWorkspace } from "@/lib/chat/focus-session"
+import { DataAdapterProvider } from "@/lib/data-hooks/context"
+import { dexieAdapter } from "@/lib/data-hooks/dexie-adapter"
 import { listResolvedCharacters, resolveCharacterById } from "@/lib/db/characters"
 import { getMessageMedia } from "@/lib/db/message-media"
 import { isMessageMediaReferencedBySession } from "@/lib/db/message-media-refs"
 import { getPetState } from "@/lib/db/pet"
 import { getSessionState, markSessionRead } from "@/lib/db/session-state"
 import { getSession } from "@/lib/db/sessions"
+import { createPetCardDictations } from "@/lib/pet/card/dictation-host"
+import { petCardDictationEngine, petCardDictationPrefs } from "@/lib/pet/card/dictation-prefs"
 import { startMainCardBridge, type MainCardBridge } from "@/lib/pet/card/bridge"
 import {
   petCardApprovalsOf,
@@ -36,6 +42,8 @@ import {
   PET_CARD_PANE_ID,
   type PetCardAttachmentState,
   type PetCardConversationState,
+  type PetCardDictationUpdate,
+  type PetCardImageInput,
   type PetCardSnapshot,
 } from "@/lib/pet/card/protocol"
 import { createPetCardService, type PetCardServiceDeps } from "@/lib/pet/card/service"
@@ -49,6 +57,8 @@ import {
 import { requestPetConversation } from "@/lib/pet/open-conversation"
 import type { PetTemplateCopy } from "@/lib/pet/template"
 import { requestPetSettings } from "@/lib/pet/settings-panes"
+import { loadPort } from "@/lib/modules/ports"
+import { normalizeDictationHotwords, speechSettingsView } from "@/lib/speech/settings"
 import { readTopic, subscribeTopic } from "@/lib/runtime/topics"
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { useChatStore } from "@/stores/chat/chat-store"
@@ -67,7 +77,8 @@ async function readBytes(blob: Blob): Promise<Uint8Array> {
 export function livePetCardServiceDeps(
   templateCopy: () => PetTemplateCopy,
   conversationState: (conversationId: string) => Promise<PetCardConversationState>,
-  attachmentChanged: (uploadId: string, state: PetCardAttachmentState) => void
+  attachmentChanged: (uploadId: string, state: PetCardAttachmentState) => void,
+  dictationUpdated: (dictationId: string, update: PetCardDictationUpdate) => void
 ): PetCardServiceDeps<PreparedOutboundAttachment> {
   return {
     conversationId: () => readTopic("pet.conversation")?.conversationId ?? null,
@@ -81,6 +92,7 @@ export function livePetCardServiceDeps(
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        dictation: petCardDictationPrefs(speechSettingsView.get()),
       }
       // The pet's conversation, repaired or recreated when something else
       // removed it (plan §5). With the pet off the topic is null and the card
@@ -99,6 +111,7 @@ export function livePetCardServiceDeps(
         approvals: petCardApprovalsOf(slice),
         liveTail: petCardLiveTailOf(slice),
         offerShortcut: petCardShortcutOfferPending(),
+        dictation: petCardDictationPrefs(speechSettingsView.get()),
       }
     },
     async readTimeline(request) {
@@ -147,6 +160,27 @@ export function livePetCardServiceDeps(
       return prepareOutboundAttachment({ id: uploadId, file, signal, onProgress })
     },
     attachmentChanged,
+    dictations: createPetCardDictations({
+      engine: () => petCardDictationEngine(speechSettingsView.get()),
+      async startEngine(request) {
+        const speech = await loadPort("speech")
+        if (!speech) throw Object.assign(new Error("no speech port"), { code: "unsupported" })
+        return speech.dictation.start(request)
+      },
+      emit: dictationUpdated,
+    }),
+    async formatDictation(conversationId, text) {
+      const prefs = speechSettingsView.get()?.dictation
+      const { formatDictation } = await import("@/lib/chat/completion/dictation")
+      return formatDictation({
+        text,
+        style: prefs?.style ?? "auto",
+        hotwords: normalizeDictationHotwords(prefs?.hotwords),
+        session: (await getSession(conversationId)) ?? null,
+        // The formatter bounds itself; the card has no way to take it back.
+        signal: new AbortController().signal,
+      })
+    },
     async stop(conversationId) {
       const status = sliceOf(conversationId)?.status
       if (status !== "streaming" && status !== "awaiting_approval") return "idle"
@@ -238,7 +272,36 @@ async function readConversationRows(conversationId: string): Promise<{
   return { revision: session?.transcriptRevision ?? 0, unread }
 }
 
-export function PetCardHost(): null {
+/**
+ * Whether the pet conversation's model sees images, by the main composer's own
+ * check. A component because that check is a hook over the agent, the
+ * Character and the settings; it says the verdict and draws nothing.
+ */
+function PetCardImageInputWatch({
+  conversationId,
+  onChange,
+}: {
+  conversationId: string
+  onChange: (verdict: PetCardImageInput | null) => void
+}): null {
+  const [session, setSession] = useState<ChatSession | null>(null)
+  useEffect(() => {
+    const subscription = liveQuery(() => getSession(conversationId)).subscribe({
+      next: (row) => setSession(row ?? null),
+      error: () => setSession(null),
+    })
+    return () => subscription.unsubscribe()
+  }, [conversationId])
+  const verdict = useComposerImageInput(session)
+  useEffect(() => {
+    // Without its row the hook would answer for the welcome draft.
+    onChange(session && !verdict.accepted ? verdict : null)
+  }, [onChange, session, verdict])
+  useEffect(() => () => onChange(null), [onChange])
+  return null
+}
+
+export function PetCardHost() {
   const t = useTranslations("pet.picker")
   const copyRef = useRef<PetTemplateCopy>({
     defaultName: t("template.defaultName"),
@@ -250,6 +313,14 @@ export function PetCardHost(): null {
       description: t("template.agentDescription"),
     }
   }, [t])
+
+  const watched = useTopic("pet.conversation")?.conversationId ?? null
+  const imageInputRef = useRef<PetCardImageInput | null>(null)
+  const publishRef = useRef<() => void>(() => {})
+  const onImageInput = useCallback((verdict: PetCardImageInput | null) => {
+    imageInputRef.current = verdict
+    publishRef.current()
+  }, [])
 
   useEffect(() => {
     let disposed = false
@@ -266,6 +337,7 @@ export function PetCardHost(): null {
         slice: sliceOf(id),
         unread: current?.unread,
         revision: current?.revision ?? 0,
+        imageInput: id === conversationId ? imageInputRef.current : null,
       })
 
     const service = createPetCardService(
@@ -273,7 +345,8 @@ export function PetCardHost(): null {
         () => copyRef.current,
         async (id) =>
           stateOf(id, id === conversationId && rows ? rows : await readConversationRows(id)),
-        (uploadId, state) => bridge?.emit({ event: "attachment", uploadId, state })
+        (uploadId, state) => bridge?.emit({ event: "attachment", uploadId, state }),
+        (dictationId, update) => bridge?.emit({ event: "dictation", dictationId, update })
       )
     )
 
@@ -291,6 +364,8 @@ export function PetCardHost(): null {
         bridge.emit({ event: "approvals", conversationId: id, approvals })
       }
     }
+
+    publishRef.current = publish
 
     const watchRows = (id: string | null) => {
       stopRows?.()
@@ -348,6 +423,13 @@ export function PetCardHost(): null {
       error: (error: unknown) => console.warn("pet card could not watch the pet's agent", error),
     })
 
+    // A changed speech setting changes how the card dictates: a fresh snapshot.
+    const stopSpeech = speechSettingsView.subscribe((settings, previous) => {
+      const before = JSON.stringify(petCardDictationPrefs(previous))
+      if (JSON.stringify(petCardDictationPrefs(settings)) === before) return
+      bridge?.emit({ event: "conversation-changed", conversationId })
+    })
+
     const stopStore = useChatStore.subscribe((state, previous) => {
       if (conversationId === null) return
       if (state.sessions[conversationId] !== previous.sessions[conversationId]) publish()
@@ -355,7 +437,9 @@ export function PetCardHost(): null {
 
     return () => {
       disposed = true
+      publishRef.current = () => {}
       stopStore()
+      stopSpeech()
       character.unsubscribe()
       stopTopic()
       stopRows?.()
@@ -365,5 +449,11 @@ export function PetCardHost(): null {
     }
   }, [])
 
-  return null
+  return watched ? (
+    // The module effects mount outside the app's data adapter, which the check
+    // reads the Character's model through.
+    <DataAdapterProvider adapter={dexieAdapter}>
+      <PetCardImageInputWatch key={watched} conversationId={watched} onChange={onImageInput} />
+    </DataAdapterProvider>
+  ) : null
 }

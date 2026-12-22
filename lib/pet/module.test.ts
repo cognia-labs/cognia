@@ -2,8 +2,8 @@ import { PET_SHOW_TOOL_NAME, PET_TOOL_NAMES } from "./agent-tools"
 import petModule from "./module"
 
 describe("pet module manifest", () => {
-  it("needs no speech or bot port now that the pet neither talks nor emits lifecycle events", () => {
-    expect("requires" in petModule).toBe(false)
+  it("asks for the speech engine only where there is one: dictation is not what makes a pet", () => {
+    expect(petModule.requires).toEqual(["speech?"])
   })
 
   it("declares a stable module whose real-world smoke is still owed", () => {

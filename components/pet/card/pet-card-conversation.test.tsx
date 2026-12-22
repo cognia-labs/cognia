@@ -77,7 +77,26 @@ jest.mock("sonner", () => ({
   },
 }))
 
+const capturePetCardScreen = jest.fn()
+jest.mock("@/lib/tauri/pet-card-window", () => ({
+  capturePetCardScreen: () => capturePetCardScreen(),
+}))
+const startPetCardDictation = jest.fn()
+jest.mock("@/lib/pet/card/dictation-client", () => ({
+  PET_CARD_TRANSCRIPT_TIMEOUT_MS: 100_000,
+  startPetCardDictation: (...args: unknown[]) => startPetCardDictation(...args),
+}))
+let dictated: React.ComponentProps<typeof import("./pet-card-dictation").PetCardDictation>
+jest.mock("./pet-card-dictation", () => ({
+  PetCardDictation: (props: typeof dictated) => {
+    dictated = props
+    return null
+  },
+}))
+
 import { PetCardConversation } from "./pet-card-conversation"
+
+const dictation = { source: "local", language: "en-US", ready: true, autoFormat: true } as const
 
 const pet = { id: "pet", name: "Pebble", avatarColor: "red", avatarEmoji: "🐾" } as Character
 
@@ -109,13 +128,22 @@ function session(overrides: Partial<PetCardSession> = {}) {
     refresh: jest.fn(),
     reconcileTail: jest.fn(),
     subscribeAttachments: jest.fn(() => () => {}),
+    subscribeDictation: jest.fn(() => () => {}),
     ...overrides,
   } as unknown as PetCardSession
   return value
 }
 
 const renderCard = (value: PetCardSession) =>
-  render(<PetCardConversation session={value} pet={pet} conversationId="c1" dndUntil={null} />)
+  render(
+    <PetCardConversation
+      session={value}
+      pet={pet}
+      conversationId="c1"
+      dndUntil={null}
+      dictation={dictation}
+    />
+  )
 
 beforeEach(() => {
   renderContexts.length = 0
@@ -128,6 +156,7 @@ describe("PetCardConversation", () => {
   it("puts the window's buttons in its header and a notice under it", () => {
     render(
       <PetCardConversation
+        dictation={dictation}
         session={session()}
         pet={pet}
         conversationId="c1"
@@ -173,7 +202,15 @@ describe("PetCardConversation", () => {
     )
     expect(screen.getByTestId("pet-card-pending-send")).toHaveTextContent("hi")
     transcript.snapshot.revision = 2
-    rerender(<PetCardConversation session={value} pet={pet} conversationId="c1" dndUntil={null} />)
+    rerender(
+      <PetCardConversation
+        session={value}
+        pet={pet}
+        conversationId="c1"
+        dndUntil={null}
+        dictation={dictation}
+      />
+    )
     await waitFor(() => expect(screen.queryByTestId("pet-card-pending-send")).toBeNull())
   })
 
@@ -314,6 +351,57 @@ describe("PetCardConversation", () => {
       await waitFor(() => expect(screen.getAllByTestId("pet-card-attachment")).toHaveLength(1))
       expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("main window"))
     })
+  })
+
+  it("stages a screenshot, or says why there is none", async () => {
+    const shot = new File(["x"], "screenshot-1.png", { type: "image/png" })
+    capturePetCardScreen
+      .mockResolvedValueOnce({ ok: true, file: shot })
+      .mockResolvedValueOnce({ ok: false, reason: "permission" })
+      .mockResolvedValueOnce({ ok: false, reason: "failed" })
+    URL.createObjectURL = jest.fn(() => "blob:shot")
+    URL.revokeObjectURL = jest.fn()
+    renderCard(session())
+    const press = () =>
+      act(async () => {
+        fireEvent.click(screen.getByTestId("pet-card-screenshot"))
+      })
+    await press()
+    expect(await screen.findByTestId("pet-card-attachment")).toHaveTextContent("screenshot-1.png")
+    await press()
+    expect(toast.error).toHaveBeenLastCalledWith(expect.stringContaining("Screen Recording"))
+    await press()
+    expect(toast.error).toHaveBeenLastCalledWith("The screenshot didn't work. Try again.")
+  })
+
+  it("dictates and tidies through the main window", async () => {
+    const request = jest
+      .fn()
+      .mockResolvedValueOnce({ text: "Hello." })
+      .mockRejectedValueOnce(new PetCardBridgeError("dictation", "pii"))
+    renderCard(session({ request: request as never }))
+    const speech = { signal: new AbortController().signal } as never
+    void dictated.start(speech)
+    expect(startPetCardDictation).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: "c1" }),
+      speech
+    )
+    const input = screen.getByTestId("pet-card-composer-input") as HTMLTextAreaElement
+    const dictate = async () => {
+      act(() => dictated.onListeningChange(true))
+      act(() => dictated.onTranscription("hello"))
+      await act(async () => dictated.onEnd())
+    }
+    await dictate()
+    expect(request).toHaveBeenCalledWith(
+      "dictationFormat",
+      { conversationId: "c1", text: "hello" },
+      { timeoutMs: 100_000 }
+    )
+    expect(input.value).toBe("Hello.")
+    await dictate()
+    expect(toast.error).toHaveBeenCalled()
+    expect(input.value).toContain("hello")
   })
 
   it("answers and dismisses approvals through the main window", async () => {

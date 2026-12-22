@@ -34,6 +34,7 @@ function frameSource() {
 
 const snapshot = (overrides: Partial<PetCardSnapshot> = {}): PetCardSnapshot => ({
   offerShortcut: false,
+  dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
   pet: { id: "pet", name: "Pebble", avatarColor: "red" } as PetCardSnapshot["pet"],
   conversationId: "c1",
   dndUntil: null,
@@ -214,13 +215,21 @@ describe("usePetCardSession", () => {
     await waitFor(() => expect(result.current.phase).toBe("ready"))
     const listener = jest.fn()
     const stop = result.current.subscribeAttachments(listener)
+    const heard = jest.fn()
+    result.current.subscribeDictation(heard)
     await act(async () => {
       bridge.emit({ event: "attachment", uploadId: "u1", state: { status: "ready" } })
       bridge.emit({ event: "ready" })
+      bridge.emit({
+        event: "dictation",
+        dictationId: "d1",
+        update: { kind: "interim", text: "hel" },
+      })
     })
     await waitFor(() => expect(listener).toHaveBeenCalledTimes(2))
     expect(listener.mock.calls[0]![0]).toMatchObject({ event: "attachment", uploadId: "u1" })
     expect(listener.mock.calls[1]![0]).toMatchObject({ event: "ready" })
+    expect(heard).toHaveBeenCalledWith("d1", { kind: "interim", text: "hel" })
     stop()
     await act(async () => bridge.emit({ event: "ready" }))
     expect(listener).toHaveBeenCalledTimes(2)

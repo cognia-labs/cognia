@@ -873,6 +873,7 @@ pub fn run() {
             pet_window::card::set_pet_card_pinned,
             pet_window::card::is_pet_card_open,
             pet_window::card::pet_card_window_state,
+            pet_window::card::capture_pet_card_screen,
             pet_window::card::destroy_pet_card,
             // Per-conversation "keep the screen on while this runs" holds
             // (`lib/power/screen-wake-lock.ts`).

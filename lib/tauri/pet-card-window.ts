@@ -131,6 +131,30 @@ export async function isPetCardOpen(): Promise<boolean> {
   }
 }
 
+export type PetCardScreenshot =
+  { ok: true; file: File } | { ok: false; reason: "permission" | "failed" }
+
+/** A picture of the card's display without the card or the figure in it. */
+export async function capturePetCardScreen(): Promise<PetCardScreenshot> {
+  if (!isTauri()) return { ok: false, reason: "failed" }
+  try {
+    const bytes = await invoke<ArrayBuffer>("capture_pet_card_screen")
+    const now = new Date()
+    const stamp = now.toISOString().slice(0, 19).replace("T", "_").replaceAll(":", "-")
+    return {
+      ok: true,
+      file: new File([bytes], `screenshot-${stamp}.png`, {
+        type: "image/png",
+        lastModified: now.getTime(),
+      }),
+    }
+  } catch (error) {
+    if (error === "permission") return { ok: false, reason: "permission" }
+    tauriLog.warn("capture_pet_card_screen failed", { error })
+    return { ok: false, reason: "failed" }
+  }
+}
+
 /** The card's pin and material, or null off Tauri or on failure. */
 export async function getPetCardWindowState(): Promise<PetCardWindowState | null> {
   if (!isTauri()) return null
