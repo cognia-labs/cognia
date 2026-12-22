@@ -68,6 +68,7 @@ import { spawnDefaultTerminal } from "@/lib/terminal/spawn-default"
 import { TerminalShellPicker } from "@/components/terminal/terminal-shell-picker"
 import { selectSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
 import { useSshConnect } from "@/hooks/terminal/use-ssh-connect"
+import { rowShowsInProject } from "@/lib/terminal/session-visibility"
 import { sshHostSettingsHref, terminalSettingsHref } from "@/lib/terminal/terminal-settings-link"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
@@ -145,12 +146,14 @@ export function MobileTerminalScreen() {
   }, [])
 
   const projectKey = activeProjectId ?? ""
+  const projects = useProjectStore((s) => s.projects)
+  const knownProjectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects])
   const tabs = useMemo<TerminalSessionRow[]>(
     () =>
       Object.values(sessions)
-        .filter((row) => (row.projectId ?? "") === projectKey)
+        .filter((row) => rowShowsInProject(row, projectKey, knownProjectIds))
         .sort((a, b) => a.createdAt - b.createdAt),
-    [sessions, projectKey]
+    [sessions, projectKey, knownProjectIds]
   )
   const activeId = activeByProject[projectKey] ?? null
   const activeRow = activeId ? sessions[activeId] : undefined

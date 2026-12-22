@@ -1,24 +1,24 @@
 "use client"
 
 /**
- * Share a hosted terminal session with paired devices (ADR-0133, design A).
+ * Share a hosted terminal session with paired devices (ADR-0133, ADR-0274).
  *
- * Sharing is not a new transport and mints no links: a paired device that
- * holds the remote-terminal grant attaches to the durable host through the
+ * Sharing is not a new transport and mints no links: a paired device let into
+ * this session, or holding the remote-terminal grant, attaches to the durable host through the
  * existing LAN/WAN adapters and contends for the same controller lease the
  * desktop uses. This dialog is therefore two lists over facts the host and the
  * pairing store already own:
  *
  *   * **In this session** — the host's participant roster for the active
  *     session (`SessionInfo.participants`), live via the session registry;
- *   * **Paired devices** — every paired device with its remote-terminal grant
- *     as a switch. Flipping it drives the SAME flow as the paired-devices card
+ *   * **Paired devices** — for each, a share of this terminal alone (view or
+ *     control, always ending by itself), and its remote-terminal grant as a
+ *     switch. Flipping the switch drives the SAME flow as the paired-devices card
  *     (`useRemoteTerminalGrantToggle`): provision → mirror → host. Removing
  *     the grant is the "kick": the adapters recheck it every second and drop
  *     the attachment.
  *
- * The grant is device-wide (every hosted session), not per session — the
- * dialog says so rather than implying a session-scoped invite. When the
+ * The switch is device-wide (every hosted session) and says so. When the
  * host's remote access is off nothing can attach; the dialog links to the
  * setting instead of flipping it (that switch also re-provisions the host).
  */
@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/dialog"
 import { Switch } from "@/components/ui/switch"
 import { useRemoteTerminalGrantToggle } from "@/hooks/companion/use-remote-terminal-grant"
+import { useTerminalSessionShares } from "@/hooks/companion/use-terminal-session-share"
 import { useHostDeviceFacts } from "@/hooks/devices/use-host-device-facts"
 import { listPairedDevices } from "@/lib/db/paired-devices"
 import {
@@ -52,6 +53,7 @@ import { getLiveSession, subscribeLiveSessions } from "@/lib/terminal/session-re
 import { isTauri } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings"
+import { TerminalSessionShareControls } from "./terminal-session-share-controls"
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 const ROSTER_CACHE = new Map<string, { key: string; roster: SessionRoster }>()
@@ -110,6 +112,7 @@ export function TerminalShareDialog({
   const remoteAccessEnabled = useSettingsStore(
     (state) => state.settings?.terminal?.host?.allowRemoteAccess === true
   )
+  const { shares, share, stop } = useTerminalSessionShares(sessionId, isTauri())
   const [busyDeviceId, setBusyDeviceId] = React.useState<string | null>(null)
 
   const rows = React.useMemo(
@@ -124,18 +127,22 @@ export function TerminalShareDialog({
   // Until the Host has answered, a restricted device looks like any other.
   const canGrant = isTauri() && hostDevices !== undefined
 
+  const whileBusy = React.useCallback(async (deviceId: string, work: Promise<void>) => {
+    setBusyDeviceId(deviceId)
+    try {
+      await work
+    } finally {
+      setBusyDeviceId(null)
+    }
+  }, [])
+
   const onToggle = React.useCallback(
     async (row: (typeof rows)[number], next: boolean) => {
       const device = (devices ?? []).find((d) => d.deviceId === row.deviceId)
       if (!device) return
-      setBusyDeviceId(row.deviceId)
-      try {
-        await toggleGrant(device.deviceId, device.pubkey, device.label, next)
-      } finally {
-        setBusyDeviceId(null)
-      }
+      await whileBusy(row.deviceId, toggleGrant(device.deviceId, device.pubkey, device.label, next))
     },
-    [devices, toggleGrant]
+    [devices, toggleGrant, whileBusy]
   )
 
   return (
@@ -210,12 +217,9 @@ export function TerminalShareDialog({
         </section>
 
         <section className="space-y-2" aria-labelledby="terminal-share-devices">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3 id="terminal-share-devices" className="text-xs font-medium">
-              {t("devices.title")}
-            </h3>
-            <p className="text-[11px] text-muted-foreground">{t("devices.scope")}</p>
-          </div>
+          <h3 id="terminal-share-devices" className="text-xs font-medium">
+            {t("devices.title")}
+          </h3>
           {rows.length === 0 ? (
             <div className="flex items-center justify-between gap-3 rounded-md border border-dashed p-3 text-xs text-muted-foreground">
               <p>{t("devices.empty")}</p>
@@ -238,49 +242,72 @@ export function TerminalShareDialog({
                 <li
                   key={row.deviceId}
                   className={cn(
-                    "flex items-center justify-between gap-3 rounded border px-2 py-1.5 text-xs",
+                    "space-y-2 rounded border px-2 py-1.5 text-xs",
                     row.blocked && "opacity-60"
                   )}
                   data-testid={`terminal-share-device-${row.deviceId}`}
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-medium">{row.label}</span>
-                      {row.attached ? (
-                        <Badge
-                          variant={row.role === "controller" ? "default" : "secondary"}
-                          className="text-[10px]"
-                        >
-                          {row.role === "controller"
-                            ? t("participants.controller")
-                            : t("devices.attached")}
-                        </Badge>
-                      ) : null}
-                      {row.blocked ? (
-                        <Badge variant="outline" className="text-[10px]">
-                          {t("devices.blocked")}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">
-                      {row.reasonKey === "restrictedDevice"
-                        ? t("devices.restricted")
-                        : row.reasonKey === "ownerMismatch"
-                          ? t("devices.ownerMismatch")
-                          : row.terminalGranted
-                            ? t("devices.granted")
-                            : t("devices.notGranted")}
-                    </p>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate font-medium">{row.label}</span>
+                    {row.attached ? (
+                      <Badge
+                        variant={row.role === "controller" ? "default" : "secondary"}
+                        className="text-[10px]"
+                      >
+                        {row.role === "controller"
+                          ? t("participants.controller")
+                          : t("devices.attached")}
+                      </Badge>
+                    ) : null}
+                    {row.blocked ? (
+                      <Badge variant="outline" className="text-[10px]">
+                        {t("devices.blocked")}
+                      </Badge>
+                    ) : null}
                   </div>
-                  <Switch
-                    checked={row.terminalGranted}
-                    disabled={
-                      !canGrant || !row.grantable || row.blocked || busyDeviceId === row.deviceId
-                    }
-                    onCheckedChange={(next) => void onToggle(row, next)}
-                    aria-label={t("devices.toggleAria", { label: row.label })}
-                    data-testid={`terminal-share-grant-${row.deviceId}`}
-                  />
+                  {/* Moot under the device-wide grant, which opens this one too. A
+                      share left from before it is still shown, so it can be ended. */}
+                  {!row.terminalGranted || shares?.has(row.deviceId) ? (
+                    <TerminalSessionShareControls
+                      deviceId={row.deviceId}
+                      label={row.label}
+                      share={shares?.get(row.deviceId)}
+                      disabled={
+                        !canGrant ||
+                        !shares ||
+                        row.blocked ||
+                        row.reasonKey === "ownerMismatch" ||
+                        busyDeviceId === row.deviceId
+                      }
+                      onShare={(mode, duration) =>
+                        void whileBusy(row.deviceId, share(row, mode, duration))
+                      }
+                      onStop={() => void whileBusy(row.deviceId, stop(row))}
+                    />
+                  ) : null}
+                  <div className="flex items-center justify-between gap-3 border-t pt-1.5">
+                    <div className="min-w-0">
+                      <p>{t("devices.everyTerminal")}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {row.reasonKey === "restrictedDevice"
+                          ? t("devices.restricted")
+                          : row.reasonKey === "ownerMismatch"
+                            ? t("devices.ownerMismatch")
+                            : row.terminalGranted
+                              ? t("devices.granted")
+                              : t("devices.notGranted")}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={row.terminalGranted}
+                      disabled={
+                        !canGrant || !row.grantable || row.blocked || busyDeviceId === row.deviceId
+                      }
+                      onCheckedChange={(next) => void onToggle(row, next)}
+                      aria-label={t("devices.toggleAria", { label: row.label })}
+                      data-testid={`terminal-share-grant-${row.deviceId}`}
+                    />
+                  </div>
                 </li>
               ))}
             </ul>

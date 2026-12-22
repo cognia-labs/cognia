@@ -58,6 +58,7 @@ import {
 import { type TerminalProfile } from "@/lib/terminal/profiles"
 import { useSshConnect } from "@/hooks/terminal/use-ssh-connect"
 import { selectSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
+import { rowShowsInProject } from "@/lib/terminal/session-visibility"
 import { sshHostSettingsHref, terminalSettingsHref } from "@/lib/terminal/terminal-settings-link"
 import { deviceConsoleHref } from "@/lib/devices/device-console-href"
 import { sshHostRef } from "@/lib/devices/build-device-rows"
@@ -251,6 +252,8 @@ export function TerminalDock({
       }),
     [terminalExecutionContext, activeProject]
   )
+  const projects = useProjectStore((s) => s.projects)
+  const knownProjectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects])
   const tabs = useMemo<TerminalSessionRow[]>(() => {
     // Tab strip lists group anchors only — split-pane members are hidden
     // (they render inside their anchor's TerminalPaneGroup).
@@ -260,11 +263,11 @@ export function TerminalDock({
     // action that walks the tab list cannot disagree about the order.
     return orderTabRows(
       Object.values(sessions)
-        .filter((row) => (row.projectId ?? "") === projectKey)
+        .filter((row) => rowShowsInProject(row, projectKey, knownProjectIds))
         .filter((row) => !isGroupMember(row.id)),
       tabOrder[projectKey]
     )
-  }, [sessions, splitPanes, projectKey, tabOrder])
+  }, [sessions, splitPanes, projectKey, tabOrder, knownProjectIds])
 
   const throttledIds = useMemo(
     () => new Set(Object.keys(outputThrottled).filter((id) => outputThrottled[id])),

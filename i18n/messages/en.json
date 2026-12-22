@@ -71624,23 +71624,24 @@
       "sandboxed": "Sandboxed",
       "shared": "Shared with {count, plural, one {# device} other {# devices}}",
       "takeControl": "Take control",
+      "takeControlFailed": "Control was refused. This terminal may be shared with this device for viewing only.",
       "takeoverConfirm": "The current controller will become read-only.",
       "takeoverConfirmTitle": "Take control of this session?"
     },
     "share": {
-      "description": "Paired devices with the remote-terminal grant attach to this host session over the companion link and share the same control lease: one controller at a time, everyone else read-only. Nothing is copied and no link is created.",
+      "description": "Let a paired device into this terminal for a while, or into every terminal on this host. Everyone shares one control lease: one controller at a time, the others only watch. No link is created.",
       "devices": {
         "attached": "Attached",
         "blocked": "Revoked or paused",
         "empty": "No paired devices yet. Pair a phone or another Cognia to share with it.",
-        "granted": "Can attach to terminals on this host",
-        "notGranted": "Cannot attach — turn on to share",
+        "everyTerminal": "Every terminal on this host",
+        "granted": "On until you turn it off",
+        "notGranted": "Off",
         "ownerMismatch": "Belongs to a different person than the one signed in here, so this host does not honour its grants.",
         "pair": "Pair a device",
-        "restricted": "Paired with a restricted invitation, so it cannot be given a terminal. Change its access in Devices.",
-        "scope": "The grant applies to every terminal on this host, not just this session.",
+        "restricted": "Paired with a restricted invitation, so it can only be given single terminals.",
         "title": "Paired devices",
-        "toggleAria": "Allow {label} to attach to terminals"
+        "toggleAria": "Allow {label} to attach to every terminal"
       },
       "openTerminalSettings": "Open terminal settings",
       "participants": {
@@ -71652,6 +71653,33 @@
         "viewer": "Viewer"
       },
       "remoteAccessOff": "Remote terminal access is turned off on this host, so no device can attach until it is enabled in Settings → Terminal.",
+      "session": {
+        "blocked": "The terminal was not shared. {reason}",
+        "confirmControl": "The device can take control and run commands in this terminal, as you, until the share ends.",
+        "confirmReason": "Confirm sharing this terminal with {label}",
+        "confirmTitle": "Share this terminal",
+        "confirmView": "The device can watch this terminal until the share ends. It cannot type or reach another terminal.",
+        "durationAria": "How long {label} keeps this terminal",
+        "durations": {
+          "15m": "15 minutes",
+          "1d": "1 day",
+          "1h": "1 hour",
+          "7d": "7 days",
+          "8h": "8 hours"
+        },
+        "loadFailed": "Could not read who this terminal is shared with.",
+        "modeAria": "Share this terminal with {label}",
+        "modes": {
+          "control": "Can type",
+          "off": "Not shared",
+          "view": "View only"
+        },
+        "notShared": "Cannot see this terminal.",
+        "saveFailed": "The terminal could not be shared.",
+        "sharedControl": "Can type in this terminal until {when}.",
+        "sharedView": "Can watch this terminal until {when}.",
+        "stopFailed": "Sharing could not be stopped. The device still has access."
+      },
       "title": "Share terminal"
     },
     "shellPicker": {

@@ -31,7 +31,7 @@ Options considered during review: **A** — share to paired devices by granting 
 
 - Sharing rides the existing security boundary: paired device + single-use ticket + `terminal.open` + one-second recheck. No secret ever appears in a URL.
 - Every window attached to a session sees roster and lease changes within one frame; the "Take control" / "Release control" affordances finally show who they are taking from.
-- Per-session scoping is a non-goal of this ADR: a device with the grant may attach to any hosted terminal, exactly as before; if per-session grants are ever needed they belong in the ticket scope (`companion_api/api.rs`) and `ws_terminal.rs`, not in the renderer.
+- (Amended 2026-12-22: [ADR-0274](./0274-a-terminal-is-shared-one-session-at-a-time-and-the-share-ends) adds per-session shares that end.) Per-session scoping is a non-goal of this ADR: a device with the grant may attach to any hosted terminal, exactly as before; if per-session grants are ever needed they belong in the ticket scope (`companion_api/api.rs`) and `ws_terminal.rs`, not in the renderer.
 - PII gating does not apply — PTY bytes to a paired device are the existing trust boundary, unchanged.
 
 ## Verification

@@ -326,6 +326,7 @@
         "message": {},
         "owner_invitation": {},
         "restricted_invitation": {},
+        "terminal_share": {},
         "workspace_grant": {},
         "push": {
           "children": {

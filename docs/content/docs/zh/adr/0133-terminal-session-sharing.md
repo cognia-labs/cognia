@@ -31,7 +31,7 @@ Grill 中权衡的方案：**A**——授予已配对设备现有的远程终端
 
 - 分享搭乘现有安全边界：已配对设备 + 一次性 ticket + `terminal.open` + 每秒重检。任何秘密都不会出现在 URL 里。
 - 附着到同一会话的每个窗口在一帧内看到名单与租约变化；「接管控制」/「释放控制」终于能显示从谁手里接管。
-- 会话级作用域是本 ADR 的非目标：持有授权的设备可以附着到任意托管终端，与之前完全一致；如果将来需要会话级授权，它属于 ticket scope（`companion_api/api.rs`）与 `ws_terminal.rs`，不属于渲染端。
+- （2026-12-22 修订：[ADR-0274](./0274-a-terminal-is-shared-one-session-at-a-time-and-the-share-ends) 增加了会到期的会话级分享。）会话级作用域是本 ADR 的非目标：持有授权的设备可以附着到任意托管终端，与之前完全一致；如果将来需要会话级授权，它属于 ticket scope（`companion_api/api.rs`）与 `ws_terminal.rs`，不属于渲染端。
 - 不适用 PII 门禁——发给已配对设备的 PTY 字节就是现有信任边界，未变。
 
 ## 验证

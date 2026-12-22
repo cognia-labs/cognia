@@ -45,6 +45,9 @@ pub enum SecurityStoreError {
     /// [`MAX_WORKSPACE_GRANT_LIFETIME_SECS`].
     #[error("a workspace grant's expiry must be in the future and at most a year away")]
     InvalidGrantExpiry,
+    /// [`crate::terminal_session_grants::MAX_TERMINAL_SESSION_GRANT_LIFETIME_SECS`].
+    #[error("a terminal session grant's expiry must be in the future and at most a week away")]
+    InvalidTerminalGrantExpiry,
     /// Only a device enrolled through a restricted invitation changes class
     /// ([`SecurityStore::promote_restricted_device`]).
     #[error("this device is not a restricted device, so it has no class to change")]
@@ -454,7 +457,7 @@ fn record_lost_worker_authorizations(conn: &Connection, before: Vec<(String, Str
 }
 
 pub struct SecurityStore {
-    conn: Arc<Mutex<Connection>>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
 }
 
 static INSTALLED_STORE: once_cell::sync::Lazy<parking_lot::RwLock<Option<Arc<SecurityStore>>>> =
@@ -2327,6 +2330,10 @@ impl SecurityStore {
              WHERE tenant_id = ?2 AND device_id = ?3 AND revoked_at IS NULL",
             params![now, tenant_id, device_id],
         )?;
+        tx.execute(
+            "DELETE FROM terminal_session_grants WHERE tenant_id = ?1 AND device_id = ?2",
+            params![tenant_id, device_id],
+        )?;
         let details = serde_json::json!({
             "from": { "role": previous_role, "restricted": true },
             "to": { "role": PROMOTED_ROLE, "restricted": false },
@@ -4001,7 +4008,7 @@ fn bind_host_account_tx(
     }
 }
 
-fn insert_audit(
+pub(crate) fn insert_audit(
     tx: &rusqlite::Transaction<'_>,
     tenant_id: &str,
     actor_id: &str,
@@ -4267,7 +4274,7 @@ fn refuse_retired_device_id(
     Ok(())
 }
 
-fn is_browser_device(
+pub(crate) fn is_browser_device(
     conn: &Connection,
     tenant_id: &str,
     device_id: &str,
@@ -5160,6 +5167,16 @@ CREATE TABLE IF NOT EXISTS workspace_grants (
     revoked_at INTEGER,
     expires_at INTEGER,
     UNIQUE (tenant_id, device_id, workspace_id, capability),
+    FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS terminal_session_grants (
+    tenant_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode IN ('view', 'control')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (tenant_id, device_id, session_id),
     FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS worker_enrollments (

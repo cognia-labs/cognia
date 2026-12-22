@@ -269,6 +269,7 @@
     "0270-the-home-starts-a-new-task-and-every-entry-has-one-place",
     "0271-the-plugins-workspace-shows-recorded-facts-and-reaches-every-agent-host",
     "0272-multi-user-host-and-cloud-desktop-isolation",
-    "0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation"
+    "0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation",
+    "0274-a-terminal-is-shared-one-session-at-a-time-and-the-share-ends"
   ]
 }

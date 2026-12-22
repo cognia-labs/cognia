@@ -402,6 +402,17 @@ async fn maintain_security_store() {
             Ok(Err(error)) => log::warn!("companion idempotency retention failed: {error}"),
             Err(error) => log::warn!("companion idempotency retention worker failed: {error}"),
         }
+        // Lapsed terminal shares (ADR-0274). Live sockets recheck on their own.
+        let shares = store.clone();
+        match tokio::task::spawn_blocking(move || {
+            shares.expire_terminal_session_grants(super::security_store::unix_time_secs())
+        })
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => log::warn!("terminal share expiry sweep failed: {error}"),
+            Err(error) => log::warn!("terminal share expiry sweep worker failed: {error}"),
+        }
         // Lapsed workspace grants (ADR-0245 §6): revoked, and the streams of
         // each device that lost one closed, on whichever Host runs this.
         match tokio::task::spawn_blocking(move || {

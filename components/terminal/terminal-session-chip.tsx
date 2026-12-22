@@ -21,6 +21,7 @@
 
 import * as React from "react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import {
   keepOpenWhileNestedDialogFocused,
@@ -325,7 +326,10 @@ export function TerminalSessionChip({
                     confirmLabel: t("takeControl"),
                     testid: "terminal-chip-take-control-confirm",
                   },
-                  () => void getLiveSession(sessionId)?.takeControl()
+                  () =>
+                    void getLiveSession(sessionId)
+                      ?.takeControl()
+                      .catch(() => toast.error(t("takeControlFailed")))
                 )
               }
             >

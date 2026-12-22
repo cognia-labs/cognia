@@ -43,6 +43,7 @@ export default defineHostModule({
     "hooks/terminal/use-terminal-transport.ts",
     "lib/terminal/agent-session.ts",
     "lib/terminal/base-session.ts",
+    "lib/terminal/collaboration/session-shares.ts",
     "lib/terminal/completion/path-provider.ts",
     "lib/terminal/completion/shell-builtins.ts",
     "lib/terminal/completion/spec/index.ts",

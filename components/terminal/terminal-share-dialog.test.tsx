@@ -53,6 +53,18 @@ const toggleMock = jest.fn(async () => undefined)
 jest.mock("@/hooks/companion/use-remote-terminal-grant", () => ({
   useRemoteTerminalGrantToggle: () => toggleMock,
 }))
+const sharesState: {
+  shares: Map<string, { deviceId: string; mode: string; expiresAt: number }> | undefined
+} = { shares: new Map() }
+const shareMock = jest.fn(async () => undefined)
+const stopMock = jest.fn(async () => undefined)
+jest.mock("@/hooks/companion/use-terminal-session-share", () => ({
+  useTerminalSessionShares: () => ({
+    shares: sharesState.shares,
+    share: shareMock,
+    stop: stopMock,
+  }),
+}))
 jest.mock("@/hooks/devices/use-host-device-facts", () => ({
   useHostDeviceFacts: () => ({
     hostDevices: factsState.hostDevices,
@@ -135,6 +147,9 @@ beforeEach(() => {
     ],
   }
   registry.listeners.clear()
+  sharesState.shares = new Map()
+  shareMock.mockClear()
+  stopMock.mockClear()
   factsState.hostDevices = new Map([["dev-1", hostDevice({ capabilities: ["terminal.open"] })]])
   setTauri(true)
   mockPush.mockReset()
@@ -173,7 +188,7 @@ describe("<TerminalShareDialog />", () => {
     )
     const row = await screen.findByTestId("terminal-share-device-dev-1")
     expect(row).toHaveTextContent("Attached")
-    expect(row).toHaveTextContent("Can attach to terminals on this host")
+    expect(row).toHaveTextContent("On until you turn it off")
     const grantSwitch = screen.getByTestId("terminal-share-grant-dev-1")
     expect(grantSwitch).toHaveAttribute("aria-checked", "true")
     expect(screen.queryByTestId("terminal-share-remote-access-off")).toBeNull()
@@ -255,5 +270,51 @@ describe("<TerminalShareDialog />", () => {
     fireEvent.click(await screen.findByText("Pair a device"))
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(mockPush).toHaveBeenCalledWith("/settings?section=companion")
+  })
+
+  it("shares only this terminal, for viewing and for an hour unless told otherwise", async () => {
+    factsState.hostDevices = new Map([["dev-1", hostDevice()]])
+    renderDialog()
+    fireEvent.click(await screen.findByRole("radio", { name: "View only" }))
+    await waitFor(() =>
+      expect(shareMock).toHaveBeenCalledWith(
+        expect.objectContaining({ deviceId: "dev-1" }),
+        "view",
+        "1h"
+      )
+    )
+    expect(toggleMock).not.toHaveBeenCalled()
+  })
+
+  it("lets a restricted device into single terminals", async () => {
+    factsState.hostDevices = new Map([["dev-1", hostDevice({ restricted: true })]])
+    renderDialog()
+    expect(await screen.findByRole("radio", { name: "Can type" })).toBeEnabled()
+  })
+
+  it("hides the single share under the device-wide grant unless one is left to end", async () => {
+    const first = renderDialog()
+    await screen.findByTestId("terminal-share-grant-dev-1")
+    expect(screen.queryByTestId("terminal-share-session-dev-1")).toBeNull()
+    first.unmount()
+
+    sharesState.shares = new Map([
+      ["dev-1", { deviceId: "dev-1", mode: "control", expiresAt: 4_000_000_000 }],
+    ])
+    renderDialog()
+    fireEvent.click(await screen.findByRole("radio", { name: "Not shared" }))
+    await waitFor(() => expect(stopMock).toHaveBeenCalled())
+  })
+
+  it("keeps the single share inert for a paused device and until shares are read", async () => {
+    factsState.hostDevices = new Map([["dev-1", hostDevice({ status: "suspended" })]])
+    const first = renderDialog()
+    expect(await screen.findByRole("radio", { name: "View only" })).toBeDisabled()
+    first.unmount()
+
+    factsState.hostDevices = new Map([["dev-1", hostDevice()]])
+    sharesState.shares = undefined
+    renderDialog()
+    expect(await screen.findByRole("radio", { name: "View only" })).toBeDisabled()
   })
 })

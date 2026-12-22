@@ -26,6 +26,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 use webrtc::data_channel::{DataChannel, DataChannelEvent};
 
+use super::terminal_scope::{terminal_access, Inbound, Refresh, TerminalAccess, TerminalGate};
 use super::SharedState;
 
 const MAX_WS_FRAME_BYTES: usize = HEADER_LEN + MAX_FRAME_PAYLOAD;
@@ -74,7 +75,8 @@ pub async fn ws_terminal_handler(
         }
     };
     if !remote_access_enabled
-        || !device_allowed_for_terminal(&store, &binding.tenant_id, &binding.device_id)
+        || terminal_access(&store, &binding.tenant_id, &binding.device_id, unix_time_secs())
+            .is_none()
     {
         return super::api::public_error_response(
             StatusCode::FORBIDDEN,
@@ -94,17 +96,6 @@ fn unix_time_secs() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
-}
-
-fn device_allowed_for_terminal(
-    store: &super::security_store::SecurityStore,
-    tenant_id: &str,
-    device_id: &str,
-) -> bool {
-    !device_id.is_empty()
-        && store
-            .has_capability(tenant_id, device_id, "terminal.open")
-            .unwrap_or(false)
 }
 
 // The upstream DataChannel trait is sealed. Keep the terminal's small I/O
@@ -278,8 +269,18 @@ async fn proxy_terminal_socket(
         .await;
         return;
     }
-    let identity =
-        ClientIdentity::remote(format!("companion:{device_id}"), device_id.clone(), true);
+    let Some(access) = terminal_remote_client_access(&device_id).await else {
+        let _ = send_protocol_error(
+            &mut socket,
+            TerminalErrorCode::PermissionDenied,
+            "remote terminal permission was revoked",
+        )
+        .await;
+        return;
+    };
+    let client_id = format!("companion:{device_id}");
+    let mut gate = TerminalGate::new(access, client_id.clone());
+    let identity = ClientIdentity::remote(client_id, device_id.clone(), true);
     let resource_dir = state
         .renderer
         .as_ref()
@@ -348,7 +349,16 @@ async fn proxy_terminal_socket(
                     ).await;
                     break;
                 }
-                if !terminal_remote_client_authorized(&device_id).await {
+                let (to_host, ended) = match gate.refresh(terminal_remote_client_access(&device_id).await) {
+                    Refresh::Continue { to_host } => (to_host, false),
+                    Refresh::Close { to_host } => (to_host, true),
+                };
+                for frame in to_host {
+                    if write_frame(&mut host_writer, &frame).await.is_err() {
+                        break;
+                    }
+                }
+                if ended {
                     let _ = send_protocol_error(
                         &mut socket,
                         TerminalErrorCode::PermissionDenied,
@@ -360,6 +370,13 @@ async fn proxy_terminal_socket(
             host_frame = read_frame(&mut host_reader) => {
                 match host_frame {
                     Ok(Some(frame)) => {
+                        let outbound = gate.outbound(frame);
+                        for frame in outbound.to_host {
+                            if write_frame(&mut host_writer, &frame).await.is_err() {
+                                break;
+                            }
+                        }
+                        let Some(frame) = outbound.to_device else { continue };
                         let bytes = match frame.encode() {
                             Ok(bytes) => bytes,
                             Err(error) => {
@@ -401,8 +418,18 @@ async fn proxy_terminal_socket(
                                 break;
                             }
                         };
-                        if write_frame(&mut host_writer, &frame).await.is_err() {
-                            break;
+                        match gate.inbound(frame) {
+                            Inbound::ToHost(frame) => {
+                                if write_frame(&mut host_writer, &frame).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Inbound::ToDevice(refusal) => {
+                                let Ok(bytes) = refusal.encode() else { break };
+                                if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                                    break;
+                                }
+                            }
                         }
                     }
                     Some(Ok(Message::Ping(bytes))) => {
@@ -429,22 +456,20 @@ async fn proxy_terminal_socket(
     }
 }
 
-async fn terminal_remote_client_authorized(device_id: &str) -> bool {
+/// What the device may reach now: nothing while the host's remote access is
+/// off, everything with `terminal.open`, else the sessions shared with it.
+async fn terminal_remote_client_access(device_id: &str) -> Option<TerminalAccess> {
     if !cognia_terminal::terminal_host_service::terminal_remote_access_enabled().await {
-        return false;
+        return None;
     }
-    let Some(store) = super::security_store::security_store() else {
-        return false;
-    };
-    let Ok(Some(tenant_id)) = store.active_device_tenant(device_id) else {
-        return false;
-    };
-    device_allowed_for_terminal(&store, &tenant_id, device_id)
+    let store = super::security_store::security_store()?;
+    let tenant_id = store.active_device_tenant(device_id).ok()??;
+    terminal_access(&store, &tenant_id, device_id, unix_time_secs())
 }
 
 /// Authenticated WAN adapter for the durable terminal host. Signaling binds
-/// the peer to `device_id`; the independent terminal grant remains mandatory
-/// and is rechecked while the attachment is live for immediate revocation.
+/// the peer to `device_id`; a terminal grant, device-wide or for one session,
+/// remains mandatory and is rechecked while the attachment is live.
 pub(crate) async fn proxy_terminal_datachannel(
     channel: std::sync::Arc<dyn DataChannel>,
     tag: DataChannelTag,
@@ -636,7 +661,7 @@ async fn proxy_terminal_channel_impl<C: TerminalDataChannel + ?Sized + 'static>(
     device_id: String,
     state: SharedState,
 ) {
-    if !terminal_remote_client_authorized(&device_id).await {
+    let Some(access) = terminal_remote_client_access(&device_id).await else {
         refuse_terminal_data_channel(
             channel.as_ref(),
             &tag,
@@ -645,10 +670,11 @@ async fn proxy_terminal_channel_impl<C: TerminalDataChannel + ?Sized + 'static>(
         )
         .await;
         return;
-    }
+    };
 
-    let identity =
-        ClientIdentity::remote(format!("companion:{device_id}"), device_id.clone(), true);
+    let client_id = format!("companion:{device_id}");
+    let mut gate = TerminalGate::new(access, client_id.clone());
+    let identity = ClientIdentity::remote(client_id, device_id.clone(), true);
     let resource_dir = state
         .renderer
         .as_ref()
@@ -693,7 +719,16 @@ async fn proxy_terminal_channel_impl<C: TerminalDataChannel + ?Sized + 'static>(
     loop {
         tokio::select! {
             _ = authorization_check.tick() => {
-                if !terminal_remote_client_authorized(&device_id).await {
+                let (to_host, ended) = match gate.refresh(terminal_remote_client_access(&device_id).await) {
+                    Refresh::Continue { to_host } => (to_host, false),
+                    Refresh::Close { to_host } => (to_host, true),
+                };
+                for frame in to_host {
+                    if host_inbound_tx.try_send(frame).is_err() {
+                        break;
+                    }
+                }
+                if ended {
                     let _ = send_datachannel_protocol_error(
                         channel.as_ref(),
                         TerminalErrorCode::PermissionDenied,
@@ -704,24 +739,33 @@ async fn proxy_terminal_channel_impl<C: TerminalDataChannel + ?Sized + 'static>(
             }
             host_frame = read_frame(&mut host_reader) => {
                 match host_frame {
-                    Ok(Some(frame)) => match frame.encode() {
-                        Ok(bytes) => {
-                            if outbound_tx.try_send(bytes).is_err() {
-                                log::warn!(
-                                    "terminal data channel outbound queue overflowed; closing attachment"
-                                );
+                    Ok(Some(frame)) => {
+                        let outbound = gate.outbound(frame);
+                        for frame in outbound.to_host {
+                            if host_inbound_tx.try_send(frame).is_err() {
                                 break;
                             }
                         }
-                        Err(error) => {
-                            let _ = send_datachannel_protocol_error(
-                                channel.as_ref(),
-                                TerminalErrorCode::InvalidRequest,
-                                &error.to_string(),
-                            ).await;
-                            break;
+                        let Some(frame) = outbound.to_device else { continue };
+                        match frame.encode() {
+                            Ok(bytes) => {
+                                if outbound_tx.try_send(bytes).is_err() {
+                                    log::warn!(
+                                        "terminal data channel outbound queue overflowed; closing attachment"
+                                    );
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                let _ = send_datachannel_protocol_error(
+                                    channel.as_ref(),
+                                    TerminalErrorCode::InvalidRequest,
+                                    &error.to_string(),
+                                ).await;
+                                break;
+                            }
                         }
-                    },
+                    }
                     Ok(None) => break,
                     Err(error) => {
                         let _ = send_datachannel_protocol_error(
@@ -758,11 +802,23 @@ async fn proxy_terminal_channel_impl<C: TerminalDataChannel + ?Sized + 'static>(
                                 break;
                             }
                         };
-                        if host_inbound_tx.try_send(frame).is_err() {
-                            log::warn!(
-                                "terminal host inbound queue overflowed; closing attachment"
-                            );
-                            break;
+                        match gate.inbound(frame) {
+                            Inbound::ToHost(frame) => {
+                                if host_inbound_tx.try_send(frame).is_err() {
+                                    log::warn!(
+                                        "terminal host inbound queue overflowed; closing attachment"
+                                    );
+                                    break;
+                                }
+                            }
+                            Inbound::ToDevice(refusal) => {
+                                let sent = refusal.encode().is_ok_and(|bytes| {
+                                    outbound_tx.try_send(bytes).is_ok()
+                                });
+                                if !sent {
+                                    break;
+                                }
+                            }
                         }
                     }
                     Some(DataChannelEvent::OnMessage(_)) => {

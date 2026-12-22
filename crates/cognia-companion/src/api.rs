@@ -2561,11 +2561,26 @@ async fn socket_ticket_handler(
     } else {
         super::host_surface_gate::authorize_channel(required_capability, request.channel.execution(), &principal).await?;
     }
-    if !snapshot
+    let mut admitted = snapshot
         .capabilities
         .iter()
-        .any(|capability| capability == required_capability)
-    {
+        .any(|capability| capability == required_capability);
+    if !admitted && matches!(request.channel, SocketChannel::Terminal) {
+        // Without `terminal.open`, one shared session is enough for a ticket;
+        // `ws_terminal` holds the socket to it (ADR-0274).
+        let (tenant_id, sub) = (access.tenant_id.clone(), access.sub.clone());
+        admitted = blocking_security(move |security| {
+            Ok(crate::terminal_scope::terminal_access(
+                &security,
+                &tenant_id,
+                &sub,
+                unix_time_secs(),
+            )
+            .is_some())
+        })
+        .await?;
+    }
+    if !admitted {
         return Err(api_error(
             StatusCode::FORBIDDEN,
             "socket_capability_required",
@@ -2979,6 +2994,11 @@ fn store_error(error: SecurityStoreError) -> Problem {
             StatusCode::BAD_REQUEST,
             "invalid_grant_expiry",
             "a workspace grant's expiry must be in the future and at most a year away",
+        ),
+        SecurityStoreError::InvalidTerminalGrantExpiry => api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant_expiry",
+            "a terminal session grant's expiry must be in the future and at most a week away",
         ),
         SecurityStoreError::DeviceNotRestricted => api_error(
             StatusCode::CONFLICT,

@@ -130,6 +130,8 @@ pub mod session_media;
 pub use cognia_companion_contract::settings_sync_generated;
 pub mod signaling;
 pub use cognia_companion_bus::store;
+pub mod terminal_scope;
+pub use cognia_companion_security::terminal_session_grants;
 pub use cognia_companion_bus::sync_bridge;
 pub use cognia_companion_bus::sync_registry;
 pub use cognia_companion_connectivity::signaling_config;

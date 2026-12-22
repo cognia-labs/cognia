@@ -681,6 +681,66 @@ pub async fn companion_set_remote_terminal(device_id: String, allowed: bool) -> 
     )
 }
 
+/// Who one hosted terminal is shared with on its own (ADR-0274).
+#[tauri::command]
+pub async fn companion_terminal_share_list(
+    session_id: String,
+) -> Result<Vec<super::terminal_session_grants::TerminalSessionGrant>, String> {
+    let security = security_store::security_store()
+        .ok_or_else(|| "companion security store is unavailable".to_string())?;
+    security
+        .list_terminal_session_grants(&paired_tenant_id(), &session_id, unix_time_secs())
+        .map_err(|error| error.to_string())
+}
+
+/// Share one hosted terminal with one paired device until `expires_at` (unix
+/// seconds), to watch (`view`) or also to type (`control`). Sharing again
+/// replaces both.
+///
+/// Unlike [`companion_set_remote_terminal`] it reaches no other terminal, so
+/// it is not a Host-level capability and a restricted device qualifies.
+#[tauri::command]
+pub async fn companion_terminal_share_set(
+    device_id: String,
+    session_id: String,
+    mode: super::terminal_session_grants::TerminalSessionMode,
+    expires_at: i64,
+) -> Result<super::terminal_session_grants::TerminalSessionGrant, String> {
+    let security = security_store::security_store()
+        .ok_or_else(|| "companion security store is unavailable".to_string())?;
+    security
+        .grant_terminal_session(
+            &paired_tenant_id(),
+            &device_id,
+            &session_id,
+            mode,
+            expires_at,
+            LOCAL_GRANT_ACTOR,
+            unix_time_secs(),
+        )
+        .map_err(|error| error.to_string())
+}
+
+/// Stop sharing one terminal with one device. A live attachment drops within
+/// a second. Answers whether there was a share to end.
+#[tauri::command]
+pub async fn companion_terminal_share_revoke(
+    device_id: String,
+    session_id: String,
+) -> Result<bool, String> {
+    let security = security_store::security_store()
+        .ok_or_else(|| "companion security store is unavailable".to_string())?;
+    security
+        .revoke_terminal_session(
+            &paired_tenant_id(),
+            &device_id,
+            &session_id,
+            LOCAL_GRANT_ACTOR,
+            unix_time_secs(),
+        )
+        .map_err(|error| error.to_string())
+}
+
 /// Grant or revoke file transfer over the host's saved SSH profiles (ADR-0162).
 ///
 /// Deliberately not folded into the terminal switch. A device with a shell on
@@ -2097,6 +2157,49 @@ mod tests {
             .expect("register browser");
     }
 
+    /// A share reaches the one session it names, and the desktop's own grant
+    /// commands read back what they wrote (ADR-0274).
+    #[tokio::test]
+    async fn a_terminal_share_is_listed_until_it_is_revoked() {
+        use crate::companion_api::terminal_session_grants::TerminalSessionMode;
+        let _scope = store_scope();
+        let device = "share-device";
+        let store = install_store_with_device(device);
+        // An owner device starts with every terminal; a share must not restore it.
+        companion_set_remote_terminal(device.into(), false)
+            .await
+            .unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let expires_at = unix_time_secs() + 600;
+        companion_terminal_share_set(
+            device.into(),
+            session.clone(),
+            TerminalSessionMode::View,
+            expires_at,
+        )
+        .await
+        .expect("share");
+        let listed = companion_terminal_share_list(session.clone())
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].device_id, device);
+        assert_eq!(listed[0].expires_at, expires_at);
+        assert!(!holds(&store, device, "terminal.open"));
+
+        assert!(
+            companion_terminal_share_revoke(device.into(), session.clone())
+                .await
+                .unwrap()
+        );
+        assert!(companion_terminal_share_list(session)
+            .await
+            .unwrap()
+            .is_empty());
+
+        security_store::install_security_store(None);
+    }
+
     /// The desktop grant commands take a bare device id from the renderer. The
     /// console hides their switches on a browser row, but these are invokable
     /// directly, so each one must be refused by the store for a browser device.
@@ -2141,6 +2244,17 @@ mod tests {
                 "{grant}"
             );
         }
+        assert_eq!(
+            companion_terminal_share_set(
+                browser.into(),
+                uuid::Uuid::new_v4().to_string(),
+                crate::companion_api::terminal_session_grants::TerminalSessionMode::View,
+                unix_time_secs() + 60,
+            )
+            .await
+            .expect_err("terminal share"),
+            security_store::SecurityStoreError::CapabilityOutsideDeviceClass.to_string(),
+        );
         assert!(!holds(&store, browser, "terminal.open"));
         assert_eq!(class(), vec!["browser.read-own", "browser.submit"]);
 

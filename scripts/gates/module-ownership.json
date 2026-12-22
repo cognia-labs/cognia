@@ -261,7 +261,8 @@
       "class": "kernel",
       "api": [
         "hooks/companion/use-connection-state.ts",
-        "hooks/companion/use-remote-terminal-grant.ts"
+        "hooks/companion/use-remote-terminal-grant.ts",
+        "hooks/companion/use-terminal-session-share.ts"
       ]
     },
     "components-root": {

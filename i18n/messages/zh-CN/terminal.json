@@ -343,22 +343,23 @@
     "takeControl": "接管控制",
     "takeoverConfirm": "当前控制者将变为只读。",
     "takeoverConfirmTitle": "要接管此会话吗？",
-    "releaseConfirmTitle": "要释放此会话的控制权吗？"
+    "releaseConfirmTitle": "要释放此会话的控制权吗？",
+    "takeControlFailed": "未能取得控制权。此终端可能只允许本设备查看。"
   },
   "share": {
-    "description": "持有远程终端授权的已配对设备会通过伴侣链路接入这个宿主会话，并共用同一把控制权租约：同一时刻只有一个控制者，其余只读。不会复制任何内容，也不会生成链接。",
+    "description": "让某台已配对设备在一段时间内接入这个终端，或接入本机的所有终端。所有人共用同一把控制权租约：同一时刻只有一个控制者，其余只能查看。不会生成链接。",
     "devices": {
       "attached": "已接入",
       "blocked": "已撤销或已暂停",
       "empty": "还没有已配对设备。先配对手机或另一台 Cognia 才能分享。",
-      "granted": "可以接入本机的终端",
-      "notGranted": "无法接入 — 打开以分享",
+      "granted": "已开启，直到你手动关闭",
+      "notGranted": "未开启",
       "pair": "配对设备",
-      "scope": "该授权作用于本机的所有终端，而不仅是当前会话。",
       "title": "已配对设备",
-      "toggleAria": "允许 {label} 接入终端",
-      "restricted": "通过受限邀请配对，无法授予终端权限。可在「设备」中调整它的访问方式。",
-      "ownerMismatch": "此设备属于另一个人，而非当前登录者，因此本机不承认它的授权。"
+      "toggleAria": "允许 {label} 接入所有终端",
+      "restricted": "通过受限邀请配对，只能逐个分享终端。",
+      "ownerMismatch": "此设备属于另一个人，而非当前登录者，因此本机不承认它的授权。",
+      "everyTerminal": "本机的所有终端"
     },
     "openTerminalSettings": "打开终端设置",
     "participants": {
@@ -370,7 +371,34 @@
       "viewer": "查看者"
     },
     "remoteAccessOff": "本机的远程终端访问已关闭，在「设置 → 终端」中打开之前任何设备都无法接入。",
-    "title": "分享终端"
+    "title": "分享终端",
+    "session": {
+      "modeAria": "将此终端分享给 {label}",
+      "durationAria": "{label} 可使用此终端的时长",
+      "modes": {
+        "off": "不分享",
+        "view": "仅查看",
+        "control": "可输入"
+      },
+      "durations": {
+        "15m": "15 分钟",
+        "1h": "1 小时",
+        "8h": "8 小时",
+        "1d": "1 天",
+        "7d": "7 天"
+      },
+      "notShared": "看不到此终端。",
+      "sharedView": "可查看此终端，{when} 到期。",
+      "sharedControl": "可在此终端中输入，{when} 到期。",
+      "confirmReason": "确认将此终端分享给 {label}",
+      "confirmTitle": "分享此终端",
+      "confirmView": "到期之前，该设备可以查看此终端，但不能输入，也不能接入其他终端。",
+      "confirmControl": "到期之前，该设备可以取得控制权，并以你的身份在此终端中执行命令。",
+      "blocked": "终端未分享。{reason}",
+      "loadFailed": "无法读取此终端的分享情况。",
+      "saveFailed": "无法分享此终端。",
+      "stopFailed": "无法停止分享，该设备仍可访问。"
+    }
   },
   "shellPicker": {
     "auto": "默认 Shell",
