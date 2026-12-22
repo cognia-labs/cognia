@@ -300,6 +300,20 @@ describe("project environments persistence", () => {
     ).rejects.toThrow(/inside the execution root/)
   })
 
+  it("refuses to store a host-process opt-out beside required isolation", async () => {
+    const runtime = { source: { kind: "auto" as const }, hostProcess: true, updatedAt: 1 }
+    await expect(
+      putProjectEnvironment(environment({ runtime: { ...runtime, isolationMinimum: "gvisor" } }))
+    ).rejects.toThrow(/require isolation/)
+    await expect(
+      putProjectEnvironment(
+        environment({ runtime, policy: { requireSandbox: true, requiredRuntimeCapabilities: [] } })
+      )
+    ).rejects.toThrow(/require isolation/)
+    await putProjectEnvironment(environment({ runtime }))
+    expect((await getProjectEnvironment("env-1"))?.runtime?.hostProcess).toBe(true)
+  })
+
   it("refuses to store a malformed runtime selection", async () => {
     await expect(
       putProjectEnvironment(

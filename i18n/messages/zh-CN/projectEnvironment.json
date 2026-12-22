@@ -86,7 +86,8 @@
       "providerUnavailable": "此主机目前没有沙箱提供方能以 {tier} 隔离级别运行该项目，而该项目要求必须在沙箱中运行。",
       "taskShellRemoteUnsupported": "容器 shell 层只在此主机的本地沙箱驱动上运行，但{reason, select, remote_target {该项目指定在远程沙箱提供方“{providerId}”上运行。请改选本地驱动或自动目标。} local_tier {本地驱动无法以 {tier} 隔离层运行该项目。} other {该项目的运行环境会落在远程提供方上。}}",
       "orgHostProcessForbidden": "组织多租户主机禁止回退至未隔离宿主机进程执行（{reason}）。",
-      "workspaceRemoteRequired": "远程沙箱会从仓库的远端克隆代码，但当前检出没有可通过 HTTPS 克隆的远端（{reason, select, no_checkout {没有检出} no_remote {没有远端} remote_not_https {远端既不是 HTTPS 也不是 SSH} no_base_branch {远端上没有可作为起点的分支} other {{reason}}}）。"
+      "workspaceRemoteRequired": "远程沙箱会从仓库的远端克隆代码，但当前检出没有可通过 HTTPS 克隆的远端（{reason, select, no_checkout {没有检出} no_remote {没有远端} remote_not_https {远端既不是 HTTPS 也不是 SSH} no_base_branch {远端上没有可作为起点的分支} other {{reason}}}）。",
+      "hostProcessIsolationConflict": "该项目要求隔离，同时又设置为在常驻主机上以主机进程运行。请在它的运行环境中关闭其中一项。"
     }
   },
   "plainWarning": "请勿将密钥写入明文变量；下方只保存系统钥匙串引用。",
@@ -348,7 +349,8 @@
       "hintRemote": "远程沙箱从仓库的远端克隆代码，并把工作推送到远端的 cognia/ 分支。未提交和未推送的本地更改不会带过去。",
       "providerStatus": "{label}：运行中 {instances} 个，会话 {sessions} 个",
       "providerStatusUnreachable": "{label}：无法连接（{code}）"
-    }
+    },
+    "hostProcessConflict": "主机进程不带隔离，而该项目要求隔离。请先关闭此项，或把隔离级别改回部署默认并取消沙箱要求，然后再保存。"
   },
   "save": "保存环境",
   "saved": "环境已保存。",

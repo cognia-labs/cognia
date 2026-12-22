@@ -1,5 +1,8 @@
 import { assertBootstrapEnvironment } from "@/lib/project-environment/bootstrap-agent"
-import { assertRuntimeSelection } from "@/lib/project-environment/runtime-selection"
+import {
+  assertRuntimeSelection,
+  hostProcessConflictsWithIsolation,
+} from "@/lib/project-environment/runtime-selection"
 import { assertSetupReuse, canonicalJson } from "@/lib/project-environment/setup-reuse"
 import type {
   ProjectEnvironment,
@@ -75,6 +78,13 @@ function assertEnvironmentBoundary(environment: ProjectEnvironment): void {
 
 export async function putProjectEnvironment(environment: ProjectEnvironment): Promise<void> {
   assertEnvironmentBoundary(environment)
+  // Only the definition being saved, not the version snapshots runs take: a
+  // desktop ignores `hostProcess` and may still run a row stored before this.
+  if (hostProcessConflictsWithIsolation(environment)) {
+    throw new Error(
+      "Project environment cannot require isolation and run as host processes on an always-on host"
+    )
+  }
   await getDb().projectEnvironments.put(environment)
 }
 

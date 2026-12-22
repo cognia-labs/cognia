@@ -17,12 +17,15 @@
  *   with no project, which has no workspace a container could mount. Both
  *   clear any stale placement, so an agent left in a container is restarted
  *   on the host.
+ * - An opt-out on a project that also requires isolation is refused: neither
+ *   setting is silently dropped.
  * - A refusal stops the run before any process starts.
  * - An agent already running somewhere other than where this run belongs is
  *   restarted where it belongs.
  */
 
 import { isHeadlessHost } from "@/lib/platform/detect"
+import { hostProcessConflictsWithIsolation } from "@/lib/project-environment/runtime-selection"
 import type { ResolutionSurface } from "@/lib/project-environment/resolve-environment-spec"
 import { allRootPaths } from "@/lib/workspace/roots"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
@@ -127,6 +130,12 @@ export async function placeHostAgentRun(
           detail: { reason: "host_process_opt_out_forbidden" },
           notices: [],
         },
+      }
+    }
+    if (hostProcessConflictsWithIsolation(selected)) {
+      return {
+        kind: "resolved",
+        outcome: { kind: "refused", code: "host_process_isolation_conflict", notices: [] },
       }
     }
     await sources.runOnHost(input.agentId)

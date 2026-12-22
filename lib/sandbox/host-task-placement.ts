@@ -11,13 +11,17 @@
  *
  * A project can opt out with `ProjectRuntimeSelection.hostProcess`. Its turns
  * then follow the ordinary ladder, as on any other host. A selection that
- * cannot be read is not an opt-out: the turn stays in a container.
+ * cannot be read is not an opt-out, and neither is one on a project that
+ * requires isolation: the turn stays in a container.
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
-import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/project-environment"
+import {
+  hostProcessConflictsWithIsolation,
+  type IsolationInput,
+} from "@/lib/project-environment/runtime-selection"
 
 export type HostTaskPlacement =
   /** Not an always-on Host: nothing is overridden. */
@@ -29,10 +33,7 @@ export type HostTaskPlacement =
 
 export interface HostTaskPlacementSources {
   isHost(): boolean
-  selection(
-    projectId: string,
-    environmentId?: string
-  ): Promise<{ runtime?: ProjectRuntimeSelection | undefined }>
+  selection(projectId: string, environmentId?: string): Promise<IsolationInput>
 }
 
 export type HostTaskSession = Pick<ChatSession, "projectId" | "executionContext"> & { id?: string }
@@ -49,7 +50,10 @@ export async function resolveHostTaskPlacement(
     const selected = await sources
       .selection(projectId, session?.executionContext?.environmentId)
       .catch(() => undefined)
-    if (selected?.runtime?.hostProcess === true) return { kind: "host-process", projectId }
+    // An opt-out never outranks required isolation; the container honours it.
+    if (selected?.runtime?.hostProcess === true && !hostProcessConflictsWithIsolation(selected)) {
+      return { kind: "host-process", projectId }
+    }
   }
   return { kind: "container" }
 }

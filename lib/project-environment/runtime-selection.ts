@@ -13,7 +13,10 @@ import {
   ISOLATION_TIERS,
   type SandboxLifecycleKind,
 } from "@cognia/plugin-contract/types/sandbox/environment-spec"
-import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/project-environment"
+import type {
+  ProjectEnvironmentPolicy,
+  ProjectRuntimeSelection,
+} from "@cognia/plugin-contract/types/project-environment"
 
 import { isValidImageDigest } from "./image-reference"
 
@@ -185,6 +188,45 @@ export function assertRuntimeSelection(
         .join("; ")}`
     )
   }
+}
+
+/** The two places a project can say its work must be isolated. */
+export interface IsolationInput {
+  runtime?: ProjectRuntimeSelection | undefined
+  policy?: ProjectEnvironmentPolicy | undefined
+}
+
+/**
+ * Whether an infrastructure fault must refuse this run instead of falling
+ * back.
+ *
+ * Two independent ways to say it, and either is enough:
+ *
+ * - `runtime.isolationMinimum` — the project named a tier. Falling back to the
+ *   unsandboxed path would run at no tier at all.
+ * - `policy.requireSandbox` — the project's execution policy (ADR-0144) says
+ *   its work must be sandboxed, which predates runtime environments and still
+ *   means what it says.
+ *
+ * The Host adds its own half: a multi-tenant baseline refuses a fallback
+ * whatever the client asked for, because falling back there would run
+ * untrusted code in the server container beside another tenant's data.
+ */
+export function isolationMandatory(input: IsolationInput): boolean {
+  return input.runtime?.isolationMinimum != null || input.policy?.requireSandbox === true
+}
+
+/**
+ * Whether a project both opts its always-on Host work out to host processes
+ * and requires that work to be isolated. A host process runs at no isolation
+ * tier, so no placement satisfies both: saving refuses the pair, and an
+ * always-on Host never takes the host path for a row that already holds it.
+ *
+ * Not part of {@link runtimeSelectionProblems}: a desktop ignores
+ * `hostProcess`, so there the same row still resolves to a sandbox.
+ */
+export function hostProcessConflictsWithIsolation(input: IsolationInput): boolean {
+  return input.runtime?.hostProcess === true && isolationMandatory(input)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

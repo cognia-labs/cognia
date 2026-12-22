@@ -30,11 +30,14 @@ import type {
   ResolutionNotice,
   SandboxFallbackCode,
 } from "@/lib/project-environment/resolve-environment-spec"
+import { isolationMandatory } from "@/lib/project-environment/runtime-selection"
 import type {
   ProjectEnvironmentPolicy,
   ProjectRuntimeSelection,
 } from "@cognia/plugin-contract/types/project-environment"
 import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
+
+export { isolationMandatory }
 
 /** What the run should do about its environment. */
 export type SandboxPlacementOutcome =
@@ -90,26 +93,6 @@ export interface PlacementProjectInput {
    * the catalog; refusing here says the actual reason.
    */
   hostRunsLocalContainers?: boolean
-}
-
-/**
- * Whether an infrastructure fault must refuse this run instead of falling
- * back.
- *
- * Two independent ways to say it, and either is enough:
- *
- * - `runtime.isolationMinimum` — the project named a tier. Falling back to the
- *   unsandboxed path would run at no tier at all.
- * - `policy.requireSandbox` — the project's execution policy (ADR-0144) says
- *   its work must be sandboxed, which predates runtime environments and still
- *   means what it says.
- *
- * The Host adds its own half: a multi-tenant baseline refuses a fallback
- * whatever the client asked for, because falling back there would run
- * untrusted code in the server container beside another tenant's data.
- */
-export function isolationMandatory(input: PlacementProjectInput): boolean {
-  return input.runtime?.isolationMinimum != null || input.policy?.requireSandbox === true
 }
 
 /** The spawn's verdict for one resolution. */

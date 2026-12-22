@@ -485,6 +485,30 @@ describe("ProjectEnvironmentRuntime", () => {
       expect(setDraft).toHaveBeenLastCalledWith(expect.objectContaining({ hostProcess: true }))
     })
 
+    it("explains and refuses to save an opt-out beside required isolation", () => {
+      hookState = state({
+        draft: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
+      })
+      const { unmount } = renderPanel()
+      expect(screen.queryByTestId("runtime-isolation-conflict")).not.toBeInTheDocument()
+      expect(screen.getByTestId("runtime-save")).toBeEnabled()
+      unmount()
+
+      hookState = state({
+        draft: {
+          source: { kind: "auto" },
+          hostProcess: true,
+          isolationMinimum: "gvisor",
+          updatedAt: 1,
+        },
+      })
+      renderPanel()
+      expect(screen.getByTestId("runtime-isolation-conflict")).toHaveTextContent(
+        en.runtime.hostProcessConflict
+      )
+      expect(screen.getByTestId("runtime-save")).toBeDisabled()
+    })
+
     it("writes the local-container request so a run refuses instead of silently ignoring it", () => {
       renderPanel()
       fireEvent.click(screen.getByRole("switch", { name: en.runtime.localContainer }))

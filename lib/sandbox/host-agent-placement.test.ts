@@ -128,6 +128,29 @@ describe("placeHostAgentRun", () => {
     expect(optedOut.place).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ["a minimum tier", { isolationMinimum: "gvisor" as const }, undefined],
+    ["the sandbox policy", {}, { requireSandbox: true, requiredRuntimeCapabilities: [] }],
+  ])("refuses an opt-out on a project isolated by %s", async (_name, runtime, policy) => {
+    const { all, place, runOnHost } = sources({
+      selection: async () => ({
+        runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1, ...runtime },
+        policy,
+      }),
+    })
+    await expect(placeHostAgentRun({ agentId: "a", projectId: "repo" }, all)).resolves.toEqual({
+      kind: "resolved",
+      outcome: { kind: "refused", code: "host_process_isolation_conflict", notices: [] },
+    })
+    expect(runOnHost).not.toHaveBeenCalled()
+    expect(place).not.toHaveBeenCalled()
+
+    // A multi-tenant Host refuses the opt-out itself, whatever else is set.
+    await expect(
+      placeHostAgentRun({ agentId: "a", projectId: "repo", multiTenant: true }, all)
+    ).resolves.toMatchObject({ outcome: { code: "org_host_process_forbidden" } })
+  })
+
   it("does not read an unreadable selection as an opt-out", async () => {
     const { all, place } = sources({
       selection: async () => {

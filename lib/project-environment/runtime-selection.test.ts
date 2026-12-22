@@ -2,6 +2,7 @@ import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/proj
 
 import {
   assertRuntimeSelection,
+  hostProcessConflictsWithIsolation,
   isValidCatalogEntryId,
   isValidEnvironmentSlug,
   isValidSandboxProviderId,
@@ -122,5 +123,36 @@ describe("assertRuntimeSelection", () => {
       "runtime.sizeClassId must be a size class id; runtime.lifecycle must be persistent or ephemeral"
     )
     expect(() => assertRuntimeSelection("auto")).toThrow("runtime must be an object")
+  })
+})
+
+describe("hostProcessConflictsWithIsolation", () => {
+  const optedOut = { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 } as const
+
+  it("is true for an opt-out beside either way of requiring isolation", () => {
+    expect(
+      hostProcessConflictsWithIsolation({ runtime: { ...optedOut, isolationMinimum: "gvisor" } })
+    ).toBe(true)
+    expect(
+      hostProcessConflictsWithIsolation({
+        runtime: optedOut,
+        policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
+      })
+    ).toBe(true)
+  })
+
+  it("is false when only one side is set", () => {
+    expect(hostProcessConflictsWithIsolation({ runtime: optedOut })).toBe(false)
+    expect(
+      hostProcessConflictsWithIsolation({
+        runtime: { ...optedOut, hostProcess: false, isolationMinimum: "gvisor" },
+        policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
+      })
+    ).toBe(false)
+    expect(
+      hostProcessConflictsWithIsolation({
+        policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
+      })
+    ).toBe(false)
   })
 })

@@ -172,6 +172,12 @@ export type EnvironmentRefusalCode =
    * (ADR-0272 F09 / §4.2).
    */
   | "org_host_process_forbidden"
+  /**
+   * The project opts out to host processes on an always-on Host and also
+   * requires isolation, and nothing can honour both
+   * (`hostProcessConflictsWithIsolation`).
+   */
+  | "host_process_isolation_conflict"
 
 /** Something the person should see about how their environment was chosen. */
 export interface ResolutionNotice {

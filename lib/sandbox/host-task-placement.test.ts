@@ -70,6 +70,21 @@ describe("resolveHostTaskPlacement", () => {
     expect(selection).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ["a minimum tier", { isolationMinimum: "gvisor" as const }, undefined],
+    ["the sandbox policy", {}, { requireSandbox: true, requiredRuntimeCapabilities: [] }],
+  ])("keeps an opted-out turn isolated when %s requires it", async (_name, runtime, policy) => {
+    const { sources: s } = sources({
+      selection: async () => ({
+        runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1, ...runtime },
+        policy,
+      }),
+    })
+    await expect(resolveHostTaskPlacement({ projectId: "p1" }, s)).resolves.toEqual({
+      kind: "container",
+    })
+  })
+
   it("keeps a turn in a container when the selection cannot be read", async () => {
     const { sources: s } = sources({
       selection: jest.fn(async () => {

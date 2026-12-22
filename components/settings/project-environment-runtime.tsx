@@ -63,6 +63,7 @@ import {
 } from "@/hooks/sandbox/use-project-runtime-environment"
 import { putProjectEnvironment } from "@/lib/db/project-environments"
 import { detectHostProfile } from "@/lib/platform/capabilities"
+import { hostProcessConflictsWithIsolation } from "@/lib/project-environment/runtime-selection"
 import {
   currentEnvironmentHostScopeKey,
   subscribeEnvironmentHostChange,
@@ -213,6 +214,10 @@ export function ProjectEnvironmentRuntime({
   }
 
   const available = new Set(driver?.availableTiers ?? [])
+  const isolationConflict = hostProcessConflictsWithIsolation({
+    runtime: draft,
+    policy: environment.policy,
+  })
 
   // ADR-0221: the drivers a run can be placed on. A Host that lists none has
   // only its local driver (every Host before remote providers).
@@ -613,8 +618,22 @@ export function ProjectEnvironmentRuntime({
               id={`${environment.id}-runtime-host-process`}
               checked={draft.hostProcess === true}
               onCheckedChange={(checked) => update({ hostProcess: checked || undefined })}
+              aria-invalid={isolationConflict || undefined}
+              aria-describedby={
+                isolationConflict ? `${environment.id}-runtime-conflict` : undefined
+              }
             />
           </div>
+          {isolationConflict ? (
+            <p
+              id={`${environment.id}-runtime-conflict`}
+              role="alert"
+              className="text-[11px] text-destructive @xl/environment-card:col-span-2"
+              data-testid="runtime-isolation-conflict"
+            >
+              {t("hostProcessConflict")}
+            </p>
+          ) : null}
 
           <p
             className="text-[11px] text-muted-foreground @xl/environment-card:col-span-2"
@@ -694,7 +713,7 @@ export function ProjectEnvironmentRuntime({
         <Button
           size="sm"
           variant="outline"
-          disabled={state.busy || state.loading}
+          disabled={state.busy || state.loading || isolationConflict}
           onClick={() => void state.save()}
           data-testid="runtime-save"
         >
