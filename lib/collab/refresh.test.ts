@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listCollabIssues } from "@/lib/db/collab-issue-mirror"
 import { listWorkspaceRoster, resolvePersonStanding } from "@/lib/db/identity"
@@ -843,5 +843,73 @@ describe("refreshCollabPlane — refreshing only some legs (ADR-0206)", () => {
     const { options } = deps({})
     const result = await refreshCollabPlane(options)
     expect(result).toMatchObject({ legs: ["workspaces", "issues", "activity"] })
+  })
+})
+
+describe("a profile switched while a refresh is out (R01)", () => {
+  beforeEach(() => saveCollabConnection(ACCOUNT, { baseUrl: "https://collab.example" }))
+  afterEach(() => clearAccountDatabaseSelection())
+
+  async function heldRefresh(run: () => void, routes: Routes) {
+    const { options } = deps(routes)
+    const answer = options.fetchImpl
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let reached!: () => void
+    const waiting = new Promise<void>((resolve) => (reached = resolve))
+    options.fetchImpl = async (input: string) => {
+      if (input.includes("/memberships/me") || (routes.grantStatus && input.endsWith("/grants"))) {
+        reached()
+        await held
+      }
+      return answer(input)
+    }
+    const refresh = refreshCollabPlane(options)
+    await waiting
+    run()
+    release()
+    return refresh
+  }
+
+  const seated = {
+    memberships: {
+      userId: ADA,
+      orgId: ORG,
+      orgRole: "member",
+      workspaces: [{ workspaceId: "proj-1", role: "member" }],
+    },
+  }
+
+  it.each([
+    ["to another profile", () => activateAccountDatabase("acct_second")],
+    [
+      "away and back",
+      () => {
+        activateAccountDatabase("acct_second")
+        clearAccountDatabaseSelection()
+      },
+    ],
+  ])("writes nothing after a switch %s", async (_name, run) => {
+    await expect(heldRefresh(run, seated)).resolves.toEqual({
+      status: "skipped",
+      reason: "profile-changed",
+    })
+    expect(await getDb().workspaceMemberships.count()).toBe(0)
+  })
+
+  it("does not clear the new profile's mirror over the old one's refusal", async () => {
+    await getDb().collabOrgWorkspaces.put({
+      id: "w",
+      orgId: ORG,
+      name: "W",
+      createdAt: 1,
+      updatedAt: 1,
+      fetchedAt: 1,
+    })
+    activateAccountDatabase("acct_first")
+    await expect(
+      heldRefresh(() => clearAccountDatabaseSelection(), { grantStatus: 403 })
+    ).resolves.toMatchObject({ reason: "profile-changed" })
+    expect(await getDb().collabOrgWorkspaces.count()).toBe(1)
   })
 })

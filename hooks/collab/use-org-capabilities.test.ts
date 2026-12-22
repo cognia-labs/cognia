@@ -10,6 +10,7 @@ import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import {
   ORG_CAPABILITIES_FRESH_MS,
   __resetOrgCapabilitiesCacheForTesting,
+  isCapabilityRefusal,
   useOrgCapabilities,
   type UseOrgCapabilitiesDeps,
 } from "./use-org-capabilities"
@@ -327,4 +328,44 @@ it("coalesces forced reads during an older request and never publishes the old r
     })
   }
   expect(seen).not.toContain("member")
+})
+
+it("asks once for a focus that every reader hears, and again for a write (K05)", async () => {
+  const fetch = jest.fn(async () => ready("org_a", "ws_1"))
+  let clock = 1_000
+  const deps: UseOrgCapabilitiesDeps = {
+    resolveContext: async () => contextFor("org_a"),
+    fetch,
+    now: () => clock,
+  }
+  const readers = Array.from({ length: 4 }, () =>
+    renderHook(() => useOrgCapabilities("ws_1", deps))
+  )
+  await waitFor(() =>
+    expect(readers.every(({ result }) => result.current.status === "ready")).toBe(true)
+  )
+  expect(fetch).toHaveBeenCalledTimes(1)
+
+  clock += 5_000
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"))
+  })
+  await waitFor(() =>
+    expect(
+      readers.map(({ result }) => (result.current as { confirmedAt: number }).confirmedAt)
+    ).toEqual([6_000, 6_000, 6_000, 6_000])
+  )
+  expect(fetch).toHaveBeenCalledTimes(2)
+
+  // A write's own reread is never satisfied by an earlier answer.
+  await act(async () => readers[0]!.result.current.refresh())
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+})
+
+it("tells a refusal from a server that did not answer (R04)", () => {
+  expect(isCapabilityRefusal({ status: "hidden" })).toBe(true)
+  expect(isCapabilityRefusal({ status: "unavailable", reason: "not-signed-in" })).toBe(true)
+  expect(isCapabilityRefusal({ status: "error", message: "no", refused: true })).toBe(true)
+  expect(isCapabilityRefusal({ status: "error", message: "offline" })).toBe(false)
+  expect(isCapabilityRefusal({ status: "loading" })).toBe(false)
 })

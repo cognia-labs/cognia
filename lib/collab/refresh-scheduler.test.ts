@@ -8,6 +8,7 @@ import {
   installCollabRefreshScheduler,
   isCollabFeedLive,
   requestCollabRefresh,
+  requestFreshCollabRefresh,
   setCollabFeedLive,
 } from "./refresh-scheduler"
 
@@ -31,6 +32,50 @@ describe("collaboration refresh scheduling", () => {
     expect(collabRefreshDelay(0)).toBe(60_000)
     expect(collabRefreshDelay(2)).toBe(240_000)
     expect(collabRefreshDelay(20)).toBe(COLLAB_REFRESH_MAX_BACKOFF_MS)
+  })
+})
+
+describe("reads that must follow a write (K07)", () => {
+  function gated() {
+    const started: (() => void)[] = []
+    const refresh = jest.fn(
+      () =>
+        new Promise((done) =>
+          started.push(() => done({ status: "skipped", reason: "no-org" } as never))
+        )
+    )
+    return { refresh: refresh as never, calls: refresh, started }
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it("shares one read between every request that is still waiting for its turn", async () => {
+    const { refresh, calls, started } = gated()
+    const all = Array.from({ length: 20 }, () => requestFreshCollabRefresh("k07-a", refresh))
+    expect(calls).toHaveBeenCalledTimes(1)
+    started[0]!()
+    await settle()
+    expect(calls).toHaveBeenCalledTimes(2)
+    // Asked for after that read began, so it cannot answer this one.
+    const late = requestFreshCollabRefresh("k07-a", refresh)
+    started[1]!()
+    await settle()
+    expect(calls).toHaveBeenCalledTimes(3)
+    started[2]!()
+    await Promise.all([...all, late])
+  })
+
+  it("keeps reads of different coverage apart", async () => {
+    const { refresh, calls, started } = gated()
+    const all = ["one", "one", "two", "two", "three"].map((coverage) =>
+      requestFreshCollabRefresh("k07-b", refresh, coverage)
+    )
+    for (let i = 0; i < 4; i++) {
+      expect(calls).toHaveBeenCalledTimes(i + 1)
+      started[i]!()
+      await settle()
+    }
+    await Promise.all(all)
+    expect(calls).toHaveBeenCalledTimes(4)
   })
 })
 

@@ -62,6 +62,12 @@ export interface PullCollabIssuesResult {
 
 export interface PullCollabIssuesDeps {
   now?: () => number
+  /**
+   * Throws once the profile this pull was made for is no longer the open one.
+   * Called with no await between it and the write: each mirror function opens
+   * the active database in its first synchronous step.
+   */
+  assertCurrent?: () => void
 }
 
 /** Turn a server issue into a mirror row. No reshaping beyond the timestamp. */
@@ -112,7 +118,8 @@ export async function pullCollabIssues(
       merge: mergeCollabIssues,
       count: countCollabIssues,
     },
-    now
+    now,
+    deps.assertCurrent
   )
   return { count, fetchedAt }
 }
@@ -160,6 +167,7 @@ export async function pullCollabMemberships(
   }
   const userId = memberships.userId
 
+  deps.assertCurrent?.()
   await replaceUserMemberships(memberships, at)
 
   return {
@@ -234,7 +242,9 @@ export async function pullCollabWorkspaces(
       ...(workspace.purgeAfter !== undefined ? { purgeAfter: workspace.purgeAfter } : {}),
       fetchedAt,
     }))
+  deps.assertCurrent?.()
   await replaceCollabWorkspaces(scope.orgId, rows)
+  deps.assertCurrent?.()
   // The directory IS the set this person can see. Rosters of workspaces it no
   // longer lists describe access the person cannot observe any more.
   await pruneWorkspaceRosters({
@@ -249,8 +259,11 @@ export async function pullCollabWorkspaces(
     rows.map((row) => row.id),
     fetchedAt,
     false,
-    scope.priorityWorkspaceId,
-    workspaces[0]?.rosterBatch === true
+    {
+      priorityWorkspaceId: scope.priorityWorkspaceId,
+      supportsBatch: workspaces[0]?.rosterBatch === true,
+      assertCurrent: deps.assertCurrent,
+    }
   )
   return { workspaces: rows.length, ...result, fetchedAt }
 }
@@ -263,9 +276,13 @@ export async function pullCollabRosters(
   workspaceIds: readonly string[],
   fetchedAt: number,
   targeted: boolean,
-  priorityWorkspaceId?: string | null,
-  supportsBatch = false
+  options: {
+    priorityWorkspaceId?: string | null
+    supportsBatch?: boolean
+    assertCurrent?: () => void
+  } = {}
 ): Promise<{ members: number; rosters: RosterRefresh }> {
+  const { priorityWorkspaceId, supportsBatch = false, assertCurrent } = options
   const rosters: RosterRefresh = { targeted, updated: [], failed: [], removed: [] }
   let members = 0
   // One commit per page of answers. A commit per workspace woke every view of
@@ -277,13 +294,16 @@ export async function pullCollabRosters(
       if (people) readable.push({ workspaceId, members: people })
       else refused.push(workspaceId)
     }
+    assertCurrent?.()
     await replaceWorkspaceRosters({ orgId, rosters: readable, now: fetchedAt })
     for (const roster of readable) {
       rosters.updated.push(roster.workspaceId)
       members += roster.members.length
     }
     for (const workspaceId of refused) {
+      assertCurrent?.()
       await removeWorkspaceRoster(orgId, workspaceId)
+      assertCurrent?.()
       await removeCollabWorkspace(orgId, workspaceId)
       rosters.removed.push(workspaceId)
     }
@@ -337,12 +357,17 @@ export async function pullCollabRosters(
  * the revocation. Rebuildable caches only; a later successful refresh puts back
  * whatever the server shows again.
  */
-export async function forgetCollabOrg(orgId: string): Promise<void> {
-  await replaceCollabWorkspaces(orgId, [])
-  await removeOrgMembershipProjection(orgId)
-  await replaceCollabIssues({ orgId }, [])
-  await replaceCollabPlans({ orgId }, [])
-  await replaceCollabRuns({ orgId }, [])
+export async function forgetCollabOrg(orgId: string, assertCurrent?: () => void): Promise<void> {
+  for (const clear of [
+    () => replaceCollabWorkspaces(orgId, []),
+    () => removeOrgMembershipProjection(orgId),
+    () => replaceCollabIssues({ orgId }, []),
+    () => replaceCollabPlans({ orgId }, []),
+    () => replaceCollabRuns({ orgId }, []),
+  ]) {
+    assertCurrent?.()
+    await clear()
+  }
   forgetMirrorPullState(orgId)
 }
 
@@ -431,7 +456,8 @@ export async function pullCollabActivity(
       merge: mergeCollabPlans,
       count: countCollabPlans,
     },
-    now
+    now,
+    deps.assertCurrent
   )
   const runs = await pullMirror(
     client,
@@ -444,7 +470,8 @@ export async function pullCollabActivity(
       merge: mergeCollabRuns,
       count: countCollabRuns,
     },
-    now
+    now,
+    deps.assertCurrent
   )
   return { plans, runs, fetchedAt }
 }

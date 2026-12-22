@@ -804,3 +804,81 @@ describe("workspace roster", () => {
     expect(await listWorkspaceRoster(ORG, "proj_empty")).toEqual([])
   })
 })
+
+describe("what a roster read and write touch", () => {
+  const ORG = "org_touch"
+  const seat = (workspaceId: string, userId: string, extra: object = {}) =>
+    putWorkspaceMembership({ workspaceId, orgId: ORG, userId, role: "member", ...extra })
+
+  it("reads the org roles of the people in the workspace, not of the whole org (K01)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin" })
+    for (let i = 0; i < 20; i++) {
+      await putOrgMembership({ orgId: ORG, userId: `usr_other${i}`, role: "member" })
+    }
+    await seat("w", "usr_ada")
+    await seat("w", "usr_guest")
+    const read: string[] = []
+    // The hook also runs for a key nobody holds.
+    const onRead = (row: { userId: string } | undefined) => {
+      if (row) read.push(row.userId)
+      return row
+    }
+    getDb().orgMemberships.hook("reading", onRead)
+    try {
+      const roster = await listWorkspaceRoster(ORG, "w")
+      expect(roster.map((entry) => [entry.membership.userId, entry.guest])).toEqual([
+        ["usr_ada", false],
+        ["usr_guest", true],
+      ])
+    } finally {
+      getDb().orgMemberships.hook("reading").unsubscribe(onRead)
+    }
+    expect(read).toEqual(["usr_ada"])
+  })
+
+  it("applies overlapping rosters in order and leaves unchanged rows alone (K03)", async () => {
+    const member = (userId: string, displayName: string, orgMember = true) => ({
+      userId,
+      displayName,
+      role: "member" as const,
+      orgMember,
+      orgRole: orgMember ? ("member" as const) : undefined,
+    })
+    const rosters = [
+      { workspaceId: "a", members: [member("u1", "Old"), member("u2", "Two")] },
+      { workspaceId: "b", members: [member("u1", "New", false)] },
+    ]
+    await replaceWorkspaceRosters({ orgId: ORG, rosters, now: 10 })
+    // The last answer about a person in two rosters wins, for name and org role.
+    expect((await getDb().users.get("u1"))?.displayName).toBe("New")
+    expect(await getOrgMembership(ORG, "u1")).toBeUndefined()
+
+    await replaceWorkspaceRosters({ orgId: ORG, rosters: [rosters[1]!], now: 20 })
+    expect((await getWorkspaceMembership(ORG, "b", "u1"))?.updatedAt).toBe(10)
+    await replaceWorkspaceRosters({
+      orgId: ORG,
+      rosters: [{ workspaceId: "a", members: [member("u2", "Two")] }],
+      now: 30,
+    })
+    expect(await getWorkspaceMembership(ORG, "a", "u1")).toBeUndefined()
+    expect((await getWorkspaceMembership(ORG, "a", "u2"))?.updatedAt).toBe(10)
+  })
+
+  it("prunes only workspaces the directory dropped, keeping the caller's own seat", async () => {
+    await seat("kept", "u1")
+    await seat("gone", "u1")
+    await seat("gone", "me")
+    await pruneWorkspaceRosters({ orgId: ORG, listed: new Set(["kept"]), exceptUserId: "me" })
+    const left = await getDb().workspaceMemberships.toArray()
+    expect(left.map((row) => `${row.workspaceId}:${row.userId}`).sort()).toEqual([
+      "gone:me",
+      "kept:u1",
+    ])
+  })
+
+  it("does not call somebody a guest over a seat that ran out (R03)", async () => {
+    await seat("w", "usr_past", { expiresAt: 100 })
+    expect(await resolvePersonStanding("usr_past", 99)).toBe("guest")
+    expect(await resolvePersonStanding("usr_past", 100)).toBe("unaffiliated")
+  })
+})

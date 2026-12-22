@@ -1,5 +1,7 @@
 "use client"
 
+import { captureDatabaseScope } from "@/lib/db/schema"
+
 import {
   refreshCollabPlaneQuietly,
   type CollabRefreshLeg,
@@ -188,17 +190,37 @@ export async function requestCollabRefresh(
   return promise
 }
 
-/** A completed write or scope change requires a read that starts after it. */
-export async function requestFreshCollabRefresh(
+/** Reads that wait for the one in flight, by the profile and the scope they cover. */
+const queued = new Map<string, Promise<RefreshCollabPlaneResult | null>>()
+
+/**
+ * A completed write or scope change requires a read that starts after it.
+ *
+ * Requests for the same `coverage` that arrive while such a read is still
+ * waiting to start share it: it starts after all of them, so it answers every
+ * one. A read of another coverage says nothing about this one and stays its own.
+ */
+export function requestFreshCollabRefresh(
   localAccountId: string,
-  refresh?: (localAccountId: string) => Promise<RefreshCollabPlaneResult | null>
+  refresh?: (localAccountId: string) => Promise<RefreshCollabPlaneResult | null>,
+  coverage = "all"
 ): Promise<RefreshCollabPlaneResult | null> {
-  let active = inFlight.get(localAccountId)
-  while (active) {
-    await active
-    active = inFlight.get(localAccountId)
-  }
-  return requestCollabRefresh(localAccountId, refresh)
+  if (!inFlight.has(localAccountId)) return requestCollabRefresh(localAccountId, refresh)
+  const scope = captureDatabaseScope()
+  const key = JSON.stringify([localAccountId, scope.databaseName, scope.databaseEpoch, coverage])
+  const waiting = queued.get(key)
+  if (waiting) return waiting
+  const next = (async (): Promise<RefreshCollabPlaneResult | null> => {
+    for (let active = inFlight.get(localAccountId); active; active = inFlight.get(localAccountId)) {
+      await active
+    }
+    queued.delete(key)
+    // The profile this was asked for was switched away while it waited.
+    if (!scope.isActive()) return { status: "skipped", reason: "profile-changed" }
+    return requestCollabRefresh(localAccountId, refresh)
+  })()
+  queued.set(key, next)
+  return next
 }
 
 /**

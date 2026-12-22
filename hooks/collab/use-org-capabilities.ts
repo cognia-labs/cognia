@@ -53,7 +53,8 @@ export type OrgCapabilitiesView =
   | { status: "loading" }
   | { status: "unavailable"; reason: "not-configured" | "not-signed-in" }
   | { status: "hidden" }
-  | { status: "error"; message: string }
+  /** `refused`: the server answered, and the answer is no standing here. */
+  | { status: "error"; message: string; refused?: true }
   | {
       status: "ready"
       capabilities: OrgCapabilities
@@ -73,6 +74,8 @@ export interface UseOrgCapabilitiesDeps {
 interface CacheEntry {
   /** When the server last confirmed `result`. */
   at: number
+  /** When the request that `result` answers was sent. */
+  askedAt: number
   result: OrgCapabilitiesResult
   /** Set while the latest recheck failed transiently; cleared by the next success. */
   refreshError?: string
@@ -138,8 +141,36 @@ function failureView(cause: unknown): OrgCapabilitiesView {
   if (cause instanceof CollabError && cause.status === 401) {
     return { status: "unavailable", reason: "not-signed-in" }
   }
-  return { status: "error", message: messageOf(cause) }
+  return {
+    status: "error",
+    message: messageOf(cause),
+    ...(isAuthoritativeRefusal(cause) ? { refused: true as const } : {}),
+  }
 }
+
+/**
+ * Whether the server has said this person holds nothing here. A dropped
+ * connection, a 5xx or a request still out has said nothing at all.
+ */
+export function isCapabilityRefusal(view: OrgCapabilitiesView): boolean {
+  switch (view.status) {
+    case "hidden":
+      return true
+    case "unavailable":
+      return view.reason === "not-signed-in"
+    case "error":
+      return view.refused === true
+    default:
+      return false
+  }
+}
+
+/**
+ * Why a mounted reader asks again. A `write` made its own change, so an answer
+ * asked for before it settled is worthless. A `recheck` (focus, the interval)
+ * happens to every reader at once and any answer asked for since then will do.
+ */
+type AskAgain = { reason: "write" } | { reason: "recheck"; since: number }
 
 export function useOrgCapabilities(
   workspaceId: string | null | undefined,
@@ -153,14 +184,14 @@ export function useOrgCapabilities(
   const view: OrgCapabilitiesView =
     loaded?.workspace === workspace ? loaded.view : { status: "loading" }
   const [scopeVersion, setScopeVersion] = useState(0)
-  const [tick, setTick] = useState(0)
+  const [ask, setAsk] = useState<AskAgain | null>(null)
   const depsRef = useRef(deps)
   useEffect(() => {
     depsRef.current = deps
   })
-  const lastTick = useRef(0)
+  const lastAsk = useRef<AskAgain | null>(null)
 
-  const refresh = useCallback(() => setTick((value) => value + 1), [])
+  const refresh = useCallback(() => setAsk({ reason: "write" }), [])
 
   useEffect(
     () =>
@@ -173,21 +204,22 @@ export function useOrgCapabilities(
 
   useEffect(() => {
     const interval = depsRef.current.refreshIntervalMs ?? ORG_CAPABILITIES_REFRESH_MS
-    const timer = setInterval(refresh, interval)
-    const onFocus = () => refresh()
+    const recheck = () => setAsk({ reason: "recheck", since: (depsRef.current.now ?? Date.now)() })
+    const timer = setInterval(recheck, interval)
+    const onFocus = () => recheck()
     window.addEventListener("focus", onFocus)
     return () => {
       clearInterval(timer)
       window.removeEventListener("focus", onFocus)
     }
-  }, [refresh])
+  }, [])
 
   useEffect(() => {
     const epoch = cacheEpoch
     let disposed = false
     let unsubscribe: (() => void) | undefined
-    const forced = tick !== lastTick.current
-    lastTick.current = tick
+    const asked = ask !== lastAsk.current ? ask : null
+    lastAsk.current = ask
     const d = depsRef.current
     const now = d.now ?? Date.now
 
@@ -221,15 +253,17 @@ export function useOrgCapabilities(
         // Show what is known at once; only skip the request while it is fresh
         // and the last recheck did not fail.
         apply(viewOf(cached))
-        if (!forced && !cached.refreshError && now() - cached.at < ORG_CAPABILITIES_FRESH_MS) {
-          return
-        }
+        const goodEnough =
+          asked === null
+            ? now() - cached.at < ORG_CAPABILITIES_FRESH_MS
+            : asked.reason === "recheck" && cached.askedAt >= asked.since
+        if (goodEnough && !cached.refreshError) return
       }
       const current = inflight.get(key)
       if (current) {
         // A write can invalidate a request that started before it committed.
         // All readers share one trailing read and discard the earlier answer.
-        if (forced) current.repeat = true
+        if (asked?.reason === "write") current.repeat = true
         return
       }
       const request = { repeat: false }
@@ -237,6 +271,7 @@ export function useOrgCapabilities(
       try {
         do {
           request.repeat = false
+          const askedAt = now()
           try {
             const result = await (d.fetch ?? fetchOrgCapabilities)(context.client, {
               orgId: context.orgId,
@@ -244,7 +279,7 @@ export function useOrgCapabilities(
             })
             if (epoch !== cacheEpoch) return
             if (request.repeat) continue
-            const entry: CacheEntry = { at: now(), result }
+            const entry: CacheEntry = { at: now(), askedAt, result }
             cache.set(key, entry)
             publish(key, viewOf(entry))
           } catch (cause) {
@@ -270,7 +305,7 @@ export function useOrgCapabilities(
       disposed = true
       unsubscribe?.()
     }
-  }, [workspace, scopeVersion, tick])
+  }, [workspace, scopeVersion, ask])
 
   return { ...view, refresh }
 }

@@ -28,6 +28,7 @@
 import { loggers } from "@cognia/logging"
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { captureDatabaseScope, DatabaseScopeChangedError } from "@/lib/db/schema"
 import { reconcileUserId, type ReconcileUserIdDeps } from "@/lib/identity/reconcile-user-id"
 import { UserBindingRegistry } from "@/lib/identity/user-binding"
 import { readActiveAccessToken } from "@/lib/logto/app-session"
@@ -54,6 +55,8 @@ export type CollabSkipReason =
   | "not-signed-in"
   /** Signed in, but the binding names no org — a personal account. */
   | "no-org"
+  /** The profile was switched or locked while this refresh was out; it wrote nothing after that. */
+  | "profile-changed"
 
 /**
  * The independently refreshable parts of the plane (ADR-0206). Identity and
@@ -197,13 +200,14 @@ export async function resolveCollabClient(
 async function forgettingRefusedOrg<T>(
   client: CollabClient,
   orgId: string,
+  assertCurrent: () => void,
   step: () => Promise<T>
 ): Promise<T> {
   try {
     return await step()
   } catch (cause) {
     if (cause instanceof CollabError && cause.status === 403) {
-      await forgetCollabOrg(orgId)
+      await forgetCollabOrg(orgId, assertCurrent)
       if (cause.isOrgSuspended) {
         log.info("collab: the org is suspended; its mirror was cleared", { orgId })
         throw cause
@@ -212,7 +216,7 @@ async function forgettingRefusedOrg<T>(
       // room it can still list or ask about, and an org that refuses the grant
       // answers neither.
       const { purgeRevokedOrgSharedSessions } = await import("./shared-chat-sync")
-      await purgeRevokedOrgSharedSessions(orgId, client.baseUrl)
+      await purgeRevokedOrgSharedSessions(orgId, client.baseUrl, assertCurrent)
       log.info("collab: the org refused this person; its mirror was cleared", { orgId })
     }
     throw cause
@@ -236,7 +240,27 @@ async function runRefresh(
   deps: RefreshCollabPlaneDeps,
   quiet: boolean
 ): Promise<RefreshCollabPlaneResult> {
+  // Every answer below belongs to the profile that asked. The mirror functions
+  // open whichever database is active when they write, so a switch while a
+  // request is out would file one profile's organization under another (R01).
+  // Taken before the first await and asserted right before each write.
+  const scope = captureDatabaseScope()
+  try {
+    return await runScopedRefresh(deps, quiet, scope.assertActive)
+  } catch (error) {
+    if (scope.isActive()) throw error
+    log.info("collab: the profile changed during a refresh; its answer was dropped")
+    return { status: "skipped", reason: "profile-changed" }
+  }
+}
+
+async function runScopedRefresh(
+  deps: RefreshCollabPlaneDeps,
+  quiet: boolean,
+  assertCurrent: () => void
+): Promise<RefreshCollabPlaneResult> {
   const localAccountId = deps.localAccountId ?? getActiveAccountId()
+  const pullDeps = { assertCurrent, ...(deps.now ? { now: deps.now } : {}) }
 
   const resolved = await resolveCollabClient({ ...deps, localAccountId })
   if (resolved.status === "skipped") return resolved
@@ -246,12 +270,13 @@ async function runRefresh(
   // before the server existed carries a derived id, and every row the pulls
   // below write would otherwise land under a different person. Reconciling
   // FIRST is what makes those rows, and "assigned to me", line up.
-  const identity = await forgettingRefusedOrg(client, binding.orgId, () =>
+  const identity = await forgettingRefusedOrg(client, binding.orgId, assertCurrent, () =>
     client.identity(binding.orgId)
   )
   let reconciledFrom: string | undefined
   if (binding.userId && identity.userId !== binding.userId) {
     const token = await readToken(localAccountId)
+    assertCurrent()
     await (deps.reconcile ?? reconcileUserId)(
       {
         localAccountId,
@@ -261,7 +286,7 @@ async function runRefresh(
         ...(token ? { accessToken: token } : {}),
         ...(deps.now ? { now: deps.now() } : {}),
       },
-      { registry: deps.registry }
+      { registry: deps.registry, assertCurrent }
     )
     reconciledFrom = binding.userId
     log.info("collab: reconciled the profile to the server's user id", {
@@ -270,12 +295,8 @@ async function runRefresh(
     })
   }
 
-  const memberships = await forgettingRefusedOrg(client, binding.orgId, () =>
-    pullCollabMemberships(
-      client,
-      { orgId: binding.orgId },
-      ...(deps.now ? [{ now: deps.now }] : [])
-    )
+  const memberships = await forgettingRefusedOrg(client, binding.orgId, assertCurrent, () =>
+    pullCollabMemberships(client, { orgId: binding.orgId }, pullDeps)
   )
   // Workspaces second: their rosters write OTHER people into the projection,
   // and doing that before this caller's own memberships are settled would let
@@ -287,7 +308,7 @@ async function runRefresh(
     try {
       return await pull()
     } catch (error) {
-      if (!quiet) throw error
+      if (!quiet || error instanceof DatabaseScopeChangedError) throw error
       log.warn("collab: refresh leg failed", { leg, error: String(error) })
       failedLegs.push(leg)
       return empty
@@ -303,9 +324,11 @@ async function runRefresh(
           binding.orgId,
           deps.rosterWorkspaceIds,
           deps.now?.() ?? Date.now(),
-          true
+          true,
+          { assertCurrent }
         )
       const { loadActiveProjectId } = await import("@/lib/db/projects")
+      assertCurrent()
       return pullCollabWorkspaces(
         client,
         {
@@ -313,7 +336,7 @@ async function runRefresh(
           callerId: memberships.userId,
           priorityWorkspaceId: await loadActiveProjectId(),
         },
-        deps.now ? { now: deps.now } : {}
+        pullDeps
       )
     }
   )
@@ -324,12 +347,12 @@ async function runRefresh(
     ...(deps.rows?.workspaceIds ? { changedWorkspaceIds: deps.rows.workspaceIds } : {}),
   }
   const issues = await run<{ count: number }>("issues", { count: 0 }, () =>
-    pullCollabIssues(client, rowScope, ...(deps.now ? [{ now: deps.now }] : []))
+    pullCollabIssues(client, rowScope, pullDeps)
   )
   const activity = await run<{ plans: number; runs: number }>(
     "activity",
     { plans: 0, runs: 0 },
-    () => pullCollabActivity(client, rowScope, ...(deps.now ? [{ now: deps.now }] : []))
+    () => pullCollabActivity(client, rowScope, pullDeps)
   )
   return {
     status: failedLegs.length ? "partial" : "refreshed",

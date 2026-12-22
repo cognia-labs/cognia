@@ -105,7 +105,9 @@ export async function pullMirror<
   client: CollabClient,
   scope: MirrorPullScope,
   source: MirrorPullSource<R, Row>,
-  now: () => number
+  now: () => number,
+  /** Throws once the answer belongs to a profile that is no longer open. */
+  assertCurrent: () => void = () => {}
 ): Promise<number> {
   const { orgId, workspaceId } = scope
   const own = (wires: CollabRowOf[R][]) =>
@@ -115,6 +117,7 @@ export async function pullMirror<
   // nothing about the rest of the org, so nothing is remembered from it.
   if (workspaceId !== undefined) {
     const rows = own(await source.list({ workspaceId }))
+    assertCurrent()
     await source.replace({ orgId, workspaceId }, rows)
     return rows.length
   }
@@ -140,6 +143,7 @@ export async function pullMirror<
       )
       if (changed) {
         const rows = own(changed)
+        assertCurrent()
         await source.merge(rows)
         state.count = await source.count(orgId)
         state.watermark = newest(rows, state.watermark)
@@ -156,6 +160,7 @@ export async function pullMirror<
     ) {
       for (const id of named) {
         const rows = own(await source.list({ workspaceId: id }))
+        assertCurrent()
         await source.replace({ orgId, workspaceId: id }, rows)
       }
       // The watermark stays: these listings say nothing about the workspaces
@@ -166,6 +171,7 @@ export async function pullMirror<
   }
 
   const rows = own(await source.list({}))
+  assertCurrent()
   await source.replace({ orgId }, rows)
   states.set(key, {
     watermark: newest(rows, 0),

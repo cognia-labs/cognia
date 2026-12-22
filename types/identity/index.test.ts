@@ -21,6 +21,8 @@ import {
   type WorkspaceRole,
 } from "./index"
 
+const NOW = 1_000
+
 describe("id shapes", () => {
   it("accepts the ADR-0149 prefixes and rejects the ones it replaced", () => {
     expect(isUserId("usr_9f2c1a")).toBe(true)
@@ -86,28 +88,31 @@ describe("resolveWorkspaceAccess — the two-tier collapse", () => {
   const org = (role: OrgRole) => ({ role })
 
   it("grants nothing for Org membership alone — recruitment is independent", () => {
-    expect(resolveWorkspaceAccess({ orgMembership: org("member") })).toBeNull()
+    expect(resolveWorkspaceAccess({ now: NOW, orgMembership: org("member") })).toBeNull()
   })
 
   it("grants nothing at all to someone in neither layer", () => {
-    expect(resolveWorkspaceAccess({})).toBeNull()
-    expect(resolveWorkspaceAccess({ orgMembership: null, workspaceMembership: null })).toBeNull()
+    expect(resolveWorkspaceAccess({ now: NOW })).toBeNull()
+    expect(
+      resolveWorkspaceAccess({ now: NOW, orgMembership: null, workspaceMembership: null })
+    ).toBeNull()
   })
 
   it("lets an Org admin traverse in, as a maintainer, and records how", () => {
-    expect(resolveWorkspaceAccess({ orgMembership: org("admin") })).toEqual({
+    expect(resolveWorkspaceAccess({ now: NOW, orgMembership: org("admin") })).toEqual({
       role: "maintainer",
       capability: "manage",
       via: "org-admin",
       guest: false,
     })
-    expect(resolveWorkspaceAccess({ orgMembership: org("owner") })?.via).toBe("org-admin")
+    expect(resolveWorkspaceAccess({ now: NOW, orgMembership: org("owner") })?.via).toBe("org-admin")
   })
 
   it("keeps org-admin management as the workspace permission floor", () => {
     // Deliberately made a viewer here: the explicit role is what an audit log
     // must show, and an admin who was narrowed stays narrowed.
     const access = resolveWorkspaceAccess({
+      now: NOW,
       orgMembership: org("admin"),
       workspaceMembership: member("viewer"),
     })
@@ -115,12 +120,15 @@ describe("resolveWorkspaceAccess — the two-tier collapse", () => {
   })
 
   it("derives guest from the absence of Org membership, never from a flag", () => {
-    expect(resolveWorkspaceAccess({ workspaceMembership: member("member") })).toMatchObject({
+    expect(
+      resolveWorkspaceAccess({ now: NOW, workspaceMembership: member("member") })
+    ).toMatchObject({
       via: "membership",
       guest: true,
     })
     expect(
       resolveWorkspaceAccess({
+        now: NOW,
         orgMembership: org("member"),
         workspaceMembership: member("member"),
       })
@@ -129,7 +137,7 @@ describe("resolveWorkspaceAccess — the two-tier collapse", () => {
 
   it("never produces a guest who traversed in — that combination cannot exist", () => {
     for (const orgRole of ORG_ROLES) {
-      const access = resolveWorkspaceAccess({ orgMembership: org(orgRole) })
+      const access = resolveWorkspaceAccess({ now: NOW, orgMembership: org(orgRole) })
       if (access) expect(access.guest).toBe(false)
     }
   })
@@ -143,19 +151,22 @@ describe("allowsCapability", () => {
   })
 
   it("clears every bar at or below the granted one", () => {
-    const maintainer = resolveWorkspaceAccess({ workspaceMembership: { role: "maintainer" } })
+    const maintainer = resolveWorkspaceAccess({
+      now: NOW,
+      workspaceMembership: { role: "maintainer" },
+    })
     expect(allowsCapability(maintainer, "read")).toBe(true)
     expect(allowsCapability(maintainer, "write")).toBe(true)
     expect(allowsCapability(maintainer, "manage")).toBe(true)
 
-    const viewer = resolveWorkspaceAccess({ workspaceMembership: { role: "viewer" } })
+    const viewer = resolveWorkspaceAccess({ now: NOW, workspaceMembership: { role: "viewer" } })
     expect(allowsCapability(viewer, "read")).toBe(true)
     expect(allowsCapability(viewer, "write")).toBe(false)
     expect(allowsCapability(viewer, "manage")).toBe(false)
   })
 
   it("does not let a guest's role be quietly upgraded by their guest-ness", () => {
-    const guest = resolveWorkspaceAccess({ workspaceMembership: { role: "viewer" } })
+    const guest = resolveWorkspaceAccess({ now: NOW, workspaceMembership: { role: "viewer" } })
     expect(guest?.guest).toBe(true)
     expect(allowsCapability(guest, "write")).toBe(false)
   })
@@ -199,4 +210,25 @@ it("expires a workspace seat exactly at its absolute deadline", () => {
   expect(isWorkspaceSeatActive({}, 100)).toBe(true)
   expect(isWorkspaceSeatActive({ expiresAt: 101 }, 100)).toBe(true)
   expect(isWorkspaceSeatActive({ expiresAt: 100 }, 100)).toBe(false)
+})
+
+describe("a seat that ran out (R03)", () => {
+  const seat = { role: "maintainer" as const, expiresAt: NOW }
+
+  it("grants nothing, though the mirror still holds the row", () => {
+    expect(resolveWorkspaceAccess({ workspaceMembership: seat, now: NOW - 1 })?.role).toBe(
+      "maintainer"
+    )
+    expect(resolveWorkspaceAccess({ workspaceMembership: seat, now: NOW })).toBeNull()
+  })
+
+  it("does not take away what an organization role gives", () => {
+    expect(
+      resolveWorkspaceAccess({
+        orgMembership: { role: "admin" },
+        workspaceMembership: seat,
+        now: NOW + 1,
+      })
+    ).toMatchObject({ capability: "manage", via: "org-admin" })
+  })
 })

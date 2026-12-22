@@ -285,13 +285,16 @@ export function capabilityRank(capability: WorkspaceCapability): number {
  * The order is load-bearing. Org owner/admin is a management floor across the
  * organization, so a direct Workspace role cannot suppress audit or offboarding.
  *
- * `null` means no access. Org membership alone never grants Workspace access.
+ * `null` means no access. Org membership alone never grants Workspace access,
+ * and neither does a seat whose end has passed: the mirror keeps the row until
+ * the server's sweep reaches it.
  */
 export function resolveWorkspaceAccess(input: {
   orgMembership?: Pick<OrgMembership, "role"> | null
-  workspaceMembership?: Pick<WorkspaceMembership, "role" | "rosterOrgRole"> | null
+  workspaceMembership?: Pick<WorkspaceMembership, "role" | "rosterOrgRole" | "expiresAt"> | null
+  now: number
 }): EffectiveWorkspaceAccess | null {
-  const { orgMembership, workspaceMembership } = input
+  const { orgMembership, workspaceMembership, now } = input
 
   if (orgMembership && canTraverseWorkspaces(orgMembership.role)) {
     return {
@@ -302,7 +305,7 @@ export function resolveWorkspaceAccess(input: {
     }
   }
 
-  if (workspaceMembership) {
+  if (workspaceMembership && isWorkspaceSeatActive(workspaceMembership, now)) {
     return {
       role: workspaceMembership.role,
       capability: capabilityForRole(workspaceMembership.role),

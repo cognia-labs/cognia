@@ -9,6 +9,7 @@ import {
   legsForFrame,
   parseFeedFrame,
   publishCollabNotificationSignal,
+  subscribeCollabAccessSignals,
   subscribeCollabNotificationSignals,
   type CollabNotificationSignal,
 } from "./feed"
@@ -265,6 +266,44 @@ describe("installCollabFeed", () => {
     await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
     // Nothing is known to be lost yet, so the legs read as little as they can.
     expect(h.refreshLegs.mock.calls).toEqual([["acct-first", ["workspaces", "issues", "activity"]]])
+    stop()
+  })
+
+  it("tells access readers who or what changed, and refreshes no mirror for a request or an invitation", async () => {
+    const h = harness()
+    const heard = jest.fn()
+    const stop = await h.settle("acct-access")
+    const unsubscribe = subscribeCollabAccessSignals("acct-access", heard)
+    const send = (body: object) =>
+      h.handlers[0]!.onMessage!(JSON.stringify({ kind: "invalidate", id: "x", ...body }))
+
+    send({ entity: "access_request", workspaceId: "ws" })
+    send({ entity: "invitation" })
+    send({ entity: "issue", workspaceId: "ws" })
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    expect(heard.mock.calls).toEqual([
+      [{ reason: "changed", entity: "access_request", workspaceId: "ws" }],
+      [{ reason: "changed", entity: "invitation" }],
+    ])
+    expect(h.refreshLegs.mock.calls.map(([, legs]) => legs)).toEqual([["issues"]])
+
+    unsubscribe()
+    stop()
+  })
+
+  it("tells access readers of a gap after a resync or a reconnect, not on the first connect", async () => {
+    const h = harness()
+    const heard = jest.fn()
+    const unsubscribe = subscribeCollabAccessSignals("acct-gap", heard)
+    const stop = await h.settle("acct-gap")
+    expect(heard).not.toHaveBeenCalled()
+    h.handlers[0]!.onMessage!(JSON.stringify({ kind: "resync" }))
+    expect(heard.mock.calls).toEqual([[{ reason: "gap" }]])
+
+    h.handlers[0]!.onClose!({ code: 1006, reason: null })
+    await jest.advanceTimersByTimeAsync(feedReconnectDelay(0))
+    expect(heard).toHaveBeenCalledTimes(2)
+    unsubscribe()
     stop()
   })
 

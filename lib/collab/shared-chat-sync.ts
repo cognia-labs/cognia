@@ -598,8 +598,10 @@ export async function listAndCacheSharedSessions(
  */
 export async function purgeRevokedOrgSharedSessions(
   orgId: string,
-  endpoint?: string
+  endpoint?: string,
+  assertCurrent?: () => void
 ): Promise<void> {
+  assertCurrent?.()
   const db = getDb()
   const base = endpoint?.replace(/\/+$/, "")
   const sessionIds = new Set<string>()
@@ -623,7 +625,10 @@ export async function purgeRevokedOrgSharedSessions(
     addKey(key)
   for (const projection of await listOrgProjections(orgId, endpoint))
     sessionIds.add(projection.collaboration!.sessionId)
-  for (const sessionId of sessionIds) await purgeRevokedSharedSession(sessionId, orgId, endpoint)
+  for (const sessionId of sessionIds) {
+    assertCurrent?.()
+    await purgeRevokedSharedSession(sessionId, orgId, endpoint)
+  }
 }
 
 async function listOrgProjections(orgId: string, endpoint?: string): Promise<ChatSession[]> {

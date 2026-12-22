@@ -52,7 +52,17 @@ export const FEED_RECONNECT_BASE_MS = 1_000
 export const FEED_RECONNECT_MAX_MS = 60_000
 
 export type FeedEntity =
-  "issue" | "issue_event" | "plan" | "run" | "workspace" | "membership" | "file_sharing_policy"
+  /** A request to join a workspace was made, decided or withdrawn. */
+  | "access_request"
+  /** An invitation was minted or pulled back. */
+  | "invitation"
+  | "issue"
+  | "issue_event"
+  | "plan"
+  | "run"
+  | "workspace"
+  | "membership"
+  | "file_sharing_policy"
 
 export type FeedFrame =
   | {
@@ -86,6 +96,8 @@ export function legsForFrame(frame: FeedFrame): readonly CollabRefreshLeg[] | nu
       return ["workspaces"]
     case "membership":
       return ALL_COLLAB_REFRESH_LEGS
+    // An `access_request` or `invitation` is mirrored nowhere: its readers hear
+    // the access signal.
     default:
       return null
   }
@@ -172,46 +184,64 @@ export function feedReconnectDelay(attempt: number): number {
 export type CollabNotificationSignal =
   { reason: "frame"; recipientUserId: string; seq: number } | { reason: "connected" }
 
-type CollabNotificationListener = (signal: CollabNotificationSignal) => void
+/**
+ * What the feed tells a page that reads people, seats or access straight from
+ * the server and so is not woken by the mirror: who or what changed, or that
+ * frames may have been lost and anything may have.
+ */
+export type CollabAccessSignal =
+  | {
+      reason: "changed"
+      entity: "membership" | "workspace" | "access_request" | "invitation"
+      workspaceId?: string
+      userId?: string
+    }
+  | { reason: "gap" }
 
-const notificationListeners = new Map<string, Set<CollabNotificationListener>>()
+/** One signal, by profile. A throwing subscriber never stops the rest. */
+function createProfileSignal<T>() {
+  const byProfile = new Map<string, Set<(signal: T) => void>>()
+  return {
+    subscribe(localAccountId: string, listener: (signal: T) => void): () => void {
+      let listeners = byProfile.get(localAccountId)
+      if (!listeners) {
+        listeners = new Set()
+        byProfile.set(localAccountId, listeners)
+      }
+      listeners.add(listener)
+      return () => {
+        const current = byProfile.get(localAccountId)
+        if (!current) return
+        current.delete(listener)
+        if (current.size === 0) byProfile.delete(localAccountId)
+      }
+    },
+    publish(localAccountId: string, signal: T): void {
+      for (const listener of [...(byProfile.get(localAccountId) ?? [])]) {
+        try {
+          listener(signal)
+        } catch (error) {
+          log.warn("collab feed: a subscriber threw", { error: String(error) })
+        }
+      }
+    },
+  }
+}
+
+const notificationSignal = createProfileSignal<CollabNotificationSignal>()
+const accessSignal = createProfileSignal<CollabAccessSignal>()
 
 /**
  * Hear this profile's notification signals. The feed and the notification sync
  * are installed independently (each rebinds on its own), so they meet here
  * rather than through a reference one holds to the other.
  */
-export function subscribeCollabNotificationSignals(
-  localAccountId: string,
-  listener: CollabNotificationListener
-): () => void {
-  let listeners = notificationListeners.get(localAccountId)
-  if (!listeners) {
-    listeners = new Set()
-    notificationListeners.set(localAccountId, listeners)
-  }
-  listeners.add(listener)
-  return () => {
-    const current = notificationListeners.get(localAccountId)
-    if (!current) return
-    current.delete(listener)
-    if (current.size === 0) notificationListeners.delete(localAccountId)
-  }
-}
+export const subscribeCollabNotificationSignals = notificationSignal.subscribe
+export const publishCollabNotificationSignal = notificationSignal.publish
 
-/** Deliver one signal to this profile's subscribers. A throwing one never stops the rest. */
-export function publishCollabNotificationSignal(
-  localAccountId: string,
-  signal: CollabNotificationSignal
-): void {
-  for (const listener of [...(notificationListeners.get(localAccountId) ?? [])]) {
-    try {
-      listener(signal)
-    } catch (error) {
-      log.warn("collab feed: a notification subscriber threw", { error: String(error) })
-    }
-  }
-}
+/** Hear that somebody's access, or a workspace, changed in this profile's org. */
+export const subscribeCollabAccessSignals = accessSignal.subscribe
+export const publishCollabAccessSignal = accessSignal.publish
 
 interface FeedTarget {
   client: CollabClient
@@ -429,6 +459,20 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
             invalidateOrgFileSharingPolicy({ localAccountId, orgId: target.orgId }, frame.revision)
             return
           }
+          if (frame.kind === "resync") publishCollabAccessSignal(localAccountId, { reason: "gap" })
+          else if (
+            frame.entity === "membership" ||
+            frame.entity === "workspace" ||
+            frame.entity === "access_request" ||
+            frame.entity === "invitation"
+          ) {
+            publishCollabAccessSignal(localAccountId, {
+              reason: "changed",
+              entity: frame.entity,
+              ...(frame.workspaceId ? { workspaceId: frame.workspaceId } : {}),
+              ...(frame.userId ? { userId: frame.userId } : {}),
+            })
+          }
           if (
             frame.kind === "invalidate" &&
             frame.entity === "membership" &&
@@ -453,6 +497,7 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
       attempt = 0
       setCollabFeedLive(localAccountId, true)
       onNotification({ reason: "connected" })
+      if (connectedBefore) publishCollabAccessSignal(localAccountId, { reason: "gap" })
       // The server subscribes the socket before it answers the upgrade, so a
       // refresh that starts now leaves no gap: a change is either in what it
       // reads or in a frame. After a drop, frames are known to be lost.

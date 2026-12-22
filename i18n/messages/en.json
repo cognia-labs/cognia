@@ -32700,7 +32700,8 @@
         "skipped": {
           "no-org": "You are signed in, but this account belongs to no organisation, so there is nothing shared to pull.",
           "not-configured": "No collaboration server is set for this profile.",
-          "not-signed-in": "Sign in above before refreshing — the server identifies you by that session."
+          "not-signed-in": "Sign in above before refreshing — the server identifies you by that session.",
+          "profile-changed": "The profile was switched during the refresh, so nothing was written. Refresh again."
         },
         "test": "Refresh now",
         "title": "Collaboration server",
