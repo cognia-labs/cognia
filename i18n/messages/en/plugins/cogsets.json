@@ -51,6 +51,7 @@
     "dependency-disabled": "Needs {dependency}, which cannot run on this device",
     "dependency-version": "Needs {dependency}{constraint, select, any {} other { {constraint}}}, but {found} is installed",
     "dependency-cycle": "Its dependencies form a loop: {cycle}",
+    "dependency-config-failed": "Needs {dependency}, whose settings could not be applied",
     "blocked": "Cannot run on this device",
     "enable-failed": "Could not be turned on",
     "disable-failed": "Could not be turned off",

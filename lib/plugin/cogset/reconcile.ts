@@ -16,8 +16,10 @@
  * manager left it and marks the cogset `partial`; nothing that switched
  * successfully is rolled back, and Retry re-runs the reconciliation. A member
  * whose config did not apply is not started on its previous values, nor is
- * anything that requires it, and its config is not captured back into the
- * cogset when switching away, so the next activation tries it again.
+ * anything that requires it, directly or through a plugin that keeps running.
+ * A member that never got the cogset's config, for that reason or because it
+ * cannot run here, is recorded in `configNotApplied`: switching away keeps the
+ * config the cogset asks for, so the next activation tries it again.
  *
  * Activations are serialized: a second request waits for the first.
  */
@@ -138,22 +140,18 @@ async function defaultDeps(): Promise<CogsetReconcileDeps> {
 }
 
 /**
- * Members with their current non-secret config captured. A member whose
- * config the cogset's last activation could not apply keeps the config the
- * cogset asks for: what the plugin has now is the previous cogset's.
+ * Members with their current non-secret config captured. A member the last
+ * activation did not give its config keeps the config the cogset asks for:
+ * what the plugin has now is another cogset's.
  */
 function captureMemberConfig(
   cogset: CogsetRow,
   installed: ReadonlyMap<string, InstalledPluginView>
 ): CogsetMember[] {
-  const unapplied = new Set(
-    (cogset.lastApplied?.outcomes ?? [])
-      .filter((outcome) => outcome.action === "config" && !outcome.ok)
-      .map((outcome) => outcome.pluginId)
-  )
+  const notApplied = new Set(cogset.lastApplied?.configNotApplied)
   return cogset.members.map((member) => {
     const plugin = installed.get(member.pluginId)
-    if (!plugin || unapplied.has(member.pluginId)) return member
+    if (!plugin || (member.config && notApplied.has(member.pluginId))) return member
     const config = stripSecretConfig(plugin.config, plugin.manifest)
     const { config: _previous, ...rest } = member
     return Object.keys(config).length > 0 ? { ...rest, config } : rest
@@ -235,25 +233,32 @@ async function run(
 
   // 4. Enable in dependency order. A member whose config did not apply stays
   // off rather than start on another cogset's values, and so does whatever
-  // requires it; independent members carry on.
+  // requires it; independent members carry on. The walk covers the whole
+  // target: a plugin that already runs is left running, but what it lacks
+  // still reaches the plugins above it.
   const manifests = new Map(installed.map((plugin) => [plugin.id, plugin.manifest]))
-  const heldBack = new Set<string>()
-  for (const pluginId of plan.enable) {
-    if (configFailed.has(pluginId)) {
-      heldBack.add(pluginId)
-      outcomes.push({ pluginId, action: "enable", ok: false, reason: "config-failed" })
-      step(pluginId)
+  const toEnable = new Set(plan.enable)
+  /** Plugin id → the member whose config failure it stands on. */
+  const notReady = new Map<string, string>()
+  for (const pluginId of plan.target) {
+    const dependencyId = configFailed.has(pluginId)
+      ? pluginId
+      : requiredDependencyIds(manifests.get(pluginId))
+          .map((id) => notReady.get(id))
+          .find((id) => id !== undefined)
+    if (dependencyId) notReady.set(pluginId, dependencyId)
+    if (!toEnable.has(pluginId)) {
+      if (!configFailed.has(pluginId)) outcomes.push({ pluginId, action: "keep", ok: true })
       continue
     }
-    const waitsOn = requiredDependencyIds(manifests.get(pluginId)).find((id) => heldBack.has(id))
-    if (waitsOn) {
-      heldBack.add(pluginId)
+    if (dependencyId) {
       outcomes.push({
         pluginId,
         action: "enable",
         ok: false,
-        reason: "dependency-disabled",
-        dependencyId: waitsOn,
+        ...(dependencyId === pluginId
+          ? { reason: "config-failed" }
+          : { reason: "dependency-config-failed", dependencyId }),
       })
       step(pluginId)
       continue
@@ -266,17 +271,18 @@ async function run(
     )
     step(pluginId)
   }
-  for (const pluginId of plan.target) {
-    if (!plan.enable.includes(pluginId) && !configFailed.has(pluginId)) {
-      outcomes.push({ pluginId, action: "keep", ok: true })
-    }
-  }
+
+  const reached = new Set(plan.target)
+  const configNotApplied = cogset.members
+    .map((member) => member.pluginId)
+    .filter((id) => configFailed.has(id) || !reached.has(id))
 
   const at = deps.now()
   const applied: CogsetAppliedState = {
     status: outcomes.some((outcome) => !outcome.ok && !outcome.optional) ? "partial" : "applied",
     at,
     outcomes,
+    ...(configNotApplied.length > 0 ? { configNotApplied } : {}),
   }
   await deps.updateCogset(cogsetId, { lastApplied: applied })
   await deps.updateState({ appliedCogsetId: cogsetId, appliedAt: at, pending: undefined })

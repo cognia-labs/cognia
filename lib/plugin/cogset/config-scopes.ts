@@ -19,10 +19,14 @@
  * already there and never typed (a plugin's own write, an imported cogset)
  * stays literal until the person approves it explicitly
  * (`approvePluginConfigEnvReference`). Approvals nothing references any more
- * are dropped after every write.
+ * are dropped with every write.
+ *
+ * A save touches up to three places (the plugin's row, a cogset, the
+ * keychain). The first two change in one database transaction and the keychain
+ * is put back when that fails, so a rejected save changed nothing.
  */
 
-import { getPlugin } from "@/lib/db/plugins"
+import { getPlugin, pluginSettingsTransaction } from "@/lib/db/plugins"
 import { getCogset, getCogsetState, listCogsets, updateCogset } from "@/lib/db/plugin-cogsets"
 import { preparePluginConfig, writePluginConfig } from "@/lib/plugin/core/apply-plugin-config"
 import { validatePluginConfig } from "@/lib/plugin/core/basic-validation"
@@ -48,10 +52,7 @@ import {
 } from "@/lib/plugin/core/config-secrets"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { PluginSettingsError } from "@/lib/plugin/core/plugin-settings-error"
-import {
-  getCachedPluginUserOverrides,
-  writePluginUserOverrides,
-} from "@/lib/plugin/core/plugin-user-overrides"
+import { storePluginUserOverrides } from "@/lib/plugin/core/plugin-user-overrides"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { PluginConfigSchema, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
@@ -67,6 +68,8 @@ export interface PluginGlobalConfigScope {
   config: Record<string, unknown>
   /** The applied cogset this plugin is a member of; a save here is recorded on it too. */
   writesThroughTo?: string
+  /** False on a client that mirrors a host: the host's own settings are what runs. */
+  editable: boolean
 }
 
 export interface PluginWorkspaceBoundScope {
@@ -172,6 +175,7 @@ async function readScopes(
     global: {
       config: global,
       ...(applied && memberOf(applied, pluginId) ? { writesThroughTo: applied.id } : {}),
+      editable: !isMirroredPluginClient(),
     },
     workspace,
     secretFields: listSecretConfigFields(manifest),
@@ -217,30 +221,20 @@ function typedEnvReferences(
   )
 }
 
-/** Record `references` as the person's, and read their values now. */
-async function approveEnvReferences(
-  pluginId: string,
-  references: readonly PluginConfigEnvReference[]
-): Promise<void> {
-  if (references.length === 0) return
-  await writePluginUserOverrides(pluginId, (current) => ({
-    ...current,
-    envReferences: [...(current.envReferences ?? []), ...references],
-  }))
-  await refreshPluginConfigEnvironment(
-    references.map((reference) => reference.name),
-    { force: true }
-  )
-}
-
 /**
- * Drop approvals that no config of this plugin references any more: not the
- * global config, not any cogset's member config.
+ * Within the transaction of a save: record `typed` as the person's and drop
+ * approvals no config of this plugin references any more, neither the global
+ * one nor any cogset's member config. Resolves to what makes the change
+ * visible once the transaction committed.
  */
-async function pruneEnvApprovals(pluginId: string, manifest: PluginManifest): Promise<void> {
-  const approvals = getCachedPluginUserOverrides(pluginId).envReferences ?? []
-  if (approvals.length === 0) return
+async function storeEnvApprovals(
+  pluginId: string,
+  manifest: PluginManifest,
+  typed: readonly PluginConfigEnvReference[]
+): Promise<() => void> {
   const row = await getPlugin(pluginId)
+  const approved = row?.userOverrides?.envReferences ?? []
+  if (approved.length === 0 && typed.length === 0) return () => undefined
   const configs = [
     row?.config,
     ...(await listCogsets()).map((cogset) => memberOf(cogset, pluginId)?.config),
@@ -250,13 +244,15 @@ async function pruneEnvApprovals(pluginId: string, manifest: PluginManifest): Pr
       .flatMap((config) => collectPluginConfigEnvReferences(config, manifest))
       .map(referenceKey)
   )
-  if (approvals.every((reference) => referenced.has(referenceKey(reference)))) return
-  await writePluginUserOverrides(pluginId, (current) => ({
+  const next = [...approved, ...typed].filter((reference) =>
+    referenced.has(referenceKey(reference))
+  )
+  if (typed.length === 0 && next.length === approved.length) return () => undefined
+  const { publish } = await storePluginUserOverrides(pluginId, (current) => ({
     ...current,
-    envReferences: (current.envReferences ?? []).filter((reference) =>
-      referenced.has(referenceKey(reference))
-    ),
+    envReferences: next,
   }))
+  return publish
 }
 
 // =============================================================================
@@ -279,66 +275,119 @@ function assertValid(
   )
 }
 
+/**
+ * Refuse a client that mirrors a host. Its rows are pulled copies: a write
+ * here would never reach the plugin that runs, and the next sync undoes it.
+ */
 function requireHost(pluginId: string): void {
   if (isMirroredPluginClient()) {
     throw new PluginSettingsError(
       "mirrored-client",
       pluginId,
-      "Cogsets are edited on the host this client mirrors"
+      "Plugin settings are edited on the host this client mirrors"
     )
   }
 }
 
+/**
+ * Which config a write changes. `cogsetId` is the cogset the caller's form
+ * shows; without it the active workspace's cogset is meant.
+ */
+export type PluginConfigTarget = PluginConfigScope | { scope: "workspace"; cogsetId: string }
+
 interface BoundMember {
-  cogset: CogsetRow
+  cogsetId: string
   /** What the workspace form shows: the member's config, or the inherited global one. */
   shown: Record<string, unknown>
   applied: boolean
 }
 
+function notAMember(cogsetId: string, pluginId: string): PluginSettingsError {
+  return new PluginSettingsError(
+    "not-a-member",
+    pluginId,
+    `Cogset ${cogsetId} does not include ${pluginId}`
+  )
+}
+
 async function requireBoundMember(
   pluginId: string,
   manifest: PluginManifest,
-  global: Record<string, unknown>
+  global: Record<string, unknown>,
+  target: Exclude<PluginConfigTarget, "global">
 ): Promise<BoundMember> {
-  requireHost(pluginId)
-  const binding = await activeWorkspaceBinding()
-  if (!binding?.cogset) {
+  const cogset =
+    target === "workspace"
+      ? (await activeWorkspaceBinding())?.cogset
+      : await getCogset(target.cogsetId)
+  if (!cogset) {
     throw new PluginSettingsError(
       "workspace-unavailable",
       pluginId,
-      binding ? "The active workspace binds no cogset" : "No workspace is active"
+      target === "workspace"
+        ? "No workspace with a cogset is active"
+        : `Cogset ${target.cogsetId} no longer exists`
     )
   }
-  const member = memberOf(binding.cogset, pluginId)
-  if (!member) {
-    throw new PluginSettingsError(
-      "not-a-member",
-      pluginId,
-      `Cogset ${binding.cogset.id} does not include ${pluginId}`
-    )
-  }
+  const member = memberOf(cogset, pluginId)
+  if (!member) throw notAMember(cogset.id, pluginId)
   const state = await getCogsetState()
   return {
-    cogset: binding.cogset,
+    cogsetId: cogset.id,
     shown: stripSecretConfig(member.config ?? global, manifest),
-    applied: state.appliedCogsetId === binding.cogset.id,
+    applied: state.appliedCogsetId === cogset.id,
   }
 }
 
 /** Store `plain` as the member's config; empty means the cogset leaves config alone. */
 async function writeMemberConfig(
-  cogset: CogsetRow,
+  cogsetId: string,
   pluginId: string,
   plain: Record<string, unknown>
 ): Promise<void> {
-  await updateCogset(cogset.id, {
+  // Read again inside the save's transaction: other members may have changed.
+  const cogset = await getCogset(cogsetId)
+  if (!cogset || !memberOf(cogset, pluginId)) throw notAMember(cogsetId, pluginId)
+  await updateCogset(cogsetId, {
     members: cogset.members.map((member) => {
       if (member.pluginId !== pluginId) return member
       const { config: _previous, ...rest } = member
       return Object.keys(plain).length > 0 ? { ...rest, config: plain } : rest
     }),
   })
+}
+
+interface ConfigChange {
+  /** The plugin's new saved config; absent leaves it (and the running plugin) alone. */
+  config?: Record<string, unknown>
+  member?: { cogsetId: string; config: Record<string, unknown> }
+  /** `$ENV:` references the person typed or approved now. */
+  typed?: readonly PluginConfigEnvReference[]
+}
+
+/** Store a whole save, or nothing of it. Resolves to the saved global config. */
+async function commitConfigChange(
+  pluginId: string,
+  manifest: PluginManifest,
+  global: Record<string, unknown>,
+  { config, member, typed = [] }: ConfigChange
+): Promise<Record<string, unknown>> {
+  let publishApprovals: () => void = () => undefined
+  const alongside = async () => {
+    if (member) await writeMemberConfig(member.cogsetId, pluginId, member.config)
+    publishApprovals = await storeEnvApprovals(pluginId, manifest, typed)
+  }
+  const committed = async () => {
+    publishApprovals()
+    await refreshPluginConfigEnvironment(
+      typed.map((reference) => reference.name),
+      { force: true }
+    )
+  }
+  if (config) return writePluginConfig(pluginId, config, { alongside, committed })
+  await pluginSettingsTransaction(alongside)
+  await committed()
+  return global
 }
 
 function pickSecrets(
@@ -355,51 +404,57 @@ function sameValues(a: Record<string, unknown>, b: Record<string, unknown>): boo
 }
 
 /**
- * Save `config` as `pluginId`'s config in `scope`, and resolve to both scopes
- * as saved.
+ * Save `config` as `pluginId`'s config in `target`, and resolve to both scopes
+ * as saved. A rejected save changed nothing.
  *
  * Global: replaces the saved config, secrets included (`$KEYCHAIN` keeps the
  * stored secret, an empty string or an absent field clears it).
  *
- * Workspace: replaces the bound cogset member's non-secret config. Secret
- * fields present in `config` are saved to the global config (absent ones are
- * left as they are), since a secret has no workspace value. When that cogset
- * is applied, the plugin gets the new config now.
+ * Workspace: replaces the cogset member's non-secret config. Secret fields
+ * present in `config` are saved to the global config (absent ones are left as
+ * they are), since a secret has no workspace value. When that cogset is
+ * applied, the plugin gets the new config now.
  *
- * Throws `not-installed`, `invalid-config` (nothing saved),
- * `secret-store-unavailable` (nothing saved), and for the workspace scope
- * `mirrored-client`, `workspace-unavailable` or `not-a-member`.
+ * Throws `mirrored-client`, `not-installed`, `invalid-config`,
+ * `secret-store-unavailable`, and for a workspace `workspace-unavailable` or
+ * `not-a-member`.
  */
 export async function savePluginConfig(
   pluginId: string,
-  scope: PluginConfigScope,
+  target: PluginConfigTarget,
   config: Record<string, unknown>
 ): Promise<PluginConfigScopes> {
+  requireHost(pluginId)
   const manifest = await requireManifest(pluginId)
   const global = await preparePluginConfig(pluginId, manifest)
 
-  if (scope === "global") {
+  if (target === "global") {
     assertValid(pluginId, manifest, config)
-    await approveEnvReferences(pluginId, typedEnvReferences(pluginId, manifest, config, global))
-    const saved = await writePluginConfig(pluginId, config)
-    await pruneEnvApprovals(pluginId, manifest)
+    const saved = await commitConfigChange(pluginId, manifest, global, {
+      config,
+      typed: typedEnvReferences(pluginId, manifest, config, global),
+    })
     return readScopes(pluginId, manifest, saved)
   }
 
-  const bound = await requireBoundMember(pluginId, manifest, global)
+  const bound = await requireBoundMember(pluginId, manifest, global, target)
   const secretPatch = pickSecrets(config, listSecretConfigFields(manifest))
   const globalNext = { ...global, ...secretPatch }
   const plain = stripSecretConfig(config, manifest)
-  assertValid(pluginId, manifest, mergeKeepingSecrets(plain, globalNext, manifest))
-  await approveEnvReferences(pluginId, typedEnvReferences(pluginId, manifest, plain, bound.shown))
-  await writeMemberConfig(bound.cogset, pluginId, plain)
-  let saved = global
-  if (bound.applied && Object.keys(plain).length > 0) {
-    saved = await writePluginConfig(pluginId, mergeKeepingSecrets(plain, globalNext, manifest))
-  } else if (!sameValues(secretPatch, global)) {
-    saved = await writePluginConfig(pluginId, globalNext)
-  }
-  await pruneEnvApprovals(pluginId, manifest)
+  const applied = mergeKeepingSecrets(plain, globalNext, manifest)
+  assertValid(pluginId, manifest, applied)
+  let globalChange: Record<string, unknown> | undefined
+  if (bound.applied && Object.keys(plain).length > 0) globalChange = applied
+  else if (!sameValues(secretPatch, global)) globalChange = globalNext
+  const saved = await commitConfigChange(pluginId, manifest, global, {
+    config: globalChange,
+    member: { cogsetId: bound.cogsetId, config: plain },
+    // The form shows secrets from the global config, everything else from the member.
+    typed: [
+      ...typedEnvReferences(pluginId, manifest, plain, bound.shown),
+      ...typedEnvReferences(pluginId, manifest, secretPatch, global),
+    ],
+  })
   return readScopes(pluginId, manifest, saved)
 }
 
@@ -429,9 +484,10 @@ function requireField(
  */
 export async function resetPluginConfigField(
   pluginId: string,
-  scope: PluginConfigScope,
+  target: PluginConfigTarget,
   path: string | PluginConfigPath
 ): Promise<PluginConfigScopes> {
+  requireHost(pluginId)
   const manifest = await requireManifest(pluginId)
   const keys = requireField(pluginId, manifest, path)
   const global = await preparePluginConfig(pluginId, manifest)
@@ -439,18 +495,20 @@ export async function resetPluginConfigField(
   const value = fallback.found ? fallback.value : undefined
   const secret = keys.length === 1 && listSecretConfigFields(manifest).includes(keys[0])
 
-  let saved = global
-  if (scope === "global" || secret) {
-    saved = await writePluginConfig(pluginId, setPluginConfigValueAt(global, keys, value))
+  let change: ConfigChange
+  if (target === "global" || secret) {
+    change = { config: setPluginConfigValueAt(global, keys, value) }
   } else {
-    const bound = await requireBoundMember(pluginId, manifest, global)
+    const bound = await requireBoundMember(pluginId, manifest, global, target)
     const plain = setPluginConfigValueAt(bound.shown, keys, value)
-    await writeMemberConfig(bound.cogset, pluginId, plain)
-    if (bound.applied && Object.keys(plain).length > 0) {
-      saved = await writePluginConfig(pluginId, mergeKeepingSecrets(plain, global, manifest))
+    change = {
+      member: { cogsetId: bound.cogsetId, config: plain },
+      ...(bound.applied && Object.keys(plain).length > 0
+        ? { config: mergeKeepingSecrets(plain, global, manifest) }
+        : {}),
     }
   }
-  await pruneEnvApprovals(pluginId, manifest)
+  const saved = await commitConfigChange(pluginId, manifest, global, change)
   return readScopes(pluginId, manifest, saved)
 }
 
@@ -464,9 +522,10 @@ export async function resetPluginConfigField(
  */
 export async function approvePluginConfigEnvReference(
   pluginId: string,
-  scope: PluginConfigScope,
+  target: PluginConfigTarget,
   path: string | PluginConfigPath
 ): Promise<PluginConfigScopes> {
+  requireHost(pluginId)
   const manifest = await requireManifest(pluginId)
   const keys = requireField(pluginId, manifest, path)
   if (!canResolvePluginConfigEnvironment()) {
@@ -478,7 +537,9 @@ export async function approvePluginConfigEnvReference(
   }
   const global = await preparePluginConfig(pluginId, manifest)
   const source =
-    scope === "global" ? global : (await requireBoundMember(pluginId, manifest, global)).shown
+    target === "global"
+      ? global
+      : (await requireBoundMember(pluginId, manifest, global, target)).shown
   const value = getPluginConfigValueAt(source, keys)
   const name = parsePluginConfigEnvReference(value)
   const fallback = getManifestConfigDefaultAt(manifest, keys)
@@ -489,11 +550,10 @@ export async function approvePluginConfigEnvReference(
       `${JSON.stringify(path)} holds no environment reference the person can approve`
     )
   }
-  await approveEnvReferences(pluginId, [{ path: keys, name }])
-  // The running plugin reads the variable from now on when its config holds it.
-  const saved =
-    getPluginConfigValueAt(global, keys) === value
-      ? await writePluginConfig(pluginId, global)
-      : global
+  const saved = await commitConfigChange(pluginId, manifest, global, {
+    // The running plugin reads the variable from now on when its config holds it.
+    ...(getPluginConfigValueAt(global, keys) === value ? { config: global } : {}),
+    typed: [{ path: keys, name }],
+  })
   return readScopes(pluginId, manifest, saved)
 }

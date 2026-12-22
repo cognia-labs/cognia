@@ -7,8 +7,10 @@
  * at the version, the signed-bundle installer at the bundle hash, Open VSX at
  * the version (its download is checked against the registry's digest), git at
  * the commit, and embedded files through the directory installer. Resolving
- * fetches previews, so nothing is installed until `install` is called.
+ * fetches previews, so nothing is installed until the import runs `install`.
  */
+
+import { loggers } from "@cognia/logging"
 
 import { getPlugin } from "@/lib/db/plugins"
 import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
@@ -18,6 +20,8 @@ import type {
   CogpackMember,
   CogpackProvenance,
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
+
+import type { EmbeddedPluginInstall } from "./plugin-tree"
 
 /**
  * Why a member cannot be installed on this host. `pin-mismatch`: its source
@@ -53,8 +57,12 @@ export interface MemberResolution {
   /** The manifest the review shows. Absent for git, which cannot be previewed. */
   manifest?: PluginManifest
   unavailable?: { reason: CogpackUnavailableReason; detail?: string }
-  /** Install at the pinned revision. Absent when unavailable or nothing to install. */
-  install?: (context: CogpackInstallContext) => Promise<void>
+  /**
+   * Install at the pinned revision. Absent when unavailable or nothing to
+   * install. An embedded member is its files: the import installs all of them
+   * in one replacement (`installEmbeddedPlugins`).
+   */
+  install?: ((context: CogpackInstallContext) => Promise<void>) | EmbeddedPluginInstall
 }
 
 function failed(reason: CogpackUnavailableReason, error?: unknown): MemberResolution {
@@ -94,6 +102,13 @@ function parseEmbeddedManifest(files: ReadonlyMap<string, Uint8Array>): PluginMa
   }
 }
 
+/** Why `manifest` is not the plugin the signed member pins; null when it is. */
+function otherThanPinned(member: CogpackMember, manifest: PluginManifest): string | null {
+  return manifest.id === member.id && manifest.version === member.version
+    ? null
+    : `The source holds ${manifest.id}@${manifest.version}, not the pinned ${member.id}@${member.version}`
+}
+
 /** The production resolver. `embedded` is the member's files when it has any. */
 export async function resolveCogpackMember(
   member: CogpackMember,
@@ -110,25 +125,17 @@ export async function resolveCogpackMember(
   switch (source.kind) {
     case "embedded": {
       const manifest = embedded ? parseEmbeddedManifest(embedded) : null
-      // The signed member pins id and version; the plan and the cogset's
-      // expectedVersion both read the pin, so the files must match it.
-      if (
-        !embedded ||
-        !manifest ||
-        manifest.id !== member.id ||
-        manifest.version !== member.version
-      )
+      // The plan and the cogset's expectedVersion read the pin, so the files
+      // must match it.
+      if (!embedded || !manifest || otherThanPinned(member, manifest))
         return failed("invalid-embedded")
       return {
         manifest,
-        install: async ({ viaCogpack }) => {
-          const { installEmbeddedPlugin } = await import("./plugin-tree")
-          await installEmbeddedPlugin(embedded, {
-            pluginId: member.id,
-            pluginName: member.name,
-            version: member.version,
-            viaCogpack,
-          })
+        install: {
+          pluginId: member.id,
+          pluginName: member.name,
+          version: member.version,
+          files: embedded,
         },
       }
     }
@@ -141,6 +148,8 @@ export async function resolveCogpackMember(
           ref: source.commit,
           subdir: source.subdir,
         })
+        const other = otherThanPinned(member, preview.manifest)
+        if (other) return failed("pin-mismatch", other)
         return {
           manifest: preview.manifest,
           install: async ({ viaCogpack }) => {
@@ -163,9 +172,9 @@ export async function resolveCogpackMember(
       const marketplace = getPluginMarketplace()
       if (marketplace.getRegistryUrl() !== source.registryUrl) return failed("registry-mismatch")
       try {
-        const entry = await marketplace.getPlugin(member.id)
-        if (!entry) return failed("preview-failed")
-        const published = (await marketplace.getVersions(member.id)).find(
+        // The install reads the plugin's details too; without them it would fail.
+        if (!(await marketplace.getPlugin(member.id))) return failed("preview-failed")
+        const published = (await marketplace.getVersions(member.id, { strict: true })).find(
           (candidate) => candidate.version === source.version
         )
         if (!published)
@@ -176,15 +185,25 @@ export async function resolveCogpackMember(
             `${member.id}@${source.version} is published with checksum ` +
               `${published.checksum ?? "(none)"}, not the pinned ${source.checksum}`
           )
+        // Those details describe the latest version. What the pinned one asks
+        // for is only in its own package.
+        const staged = await marketplace.stagePluginUpdate(member.id, published)
+        await marketplace.discardStagedPluginUpdate(staged).catch((error: unknown) => {
+          loggers.plugin.warn(`[cogpack] could not discard ${member.id}'s review package`, {
+            error: error instanceof Error ? error.message : String(error),
+          })
+        })
+        // A cogpack that pins no checksum installs the one published at review.
+        const checksum = source.checksum ?? published.checksum
         return {
-          manifest: entry.manifest,
+          manifest: staged.manifest,
           install: async ({ viaCogpack }) => {
             const result = await marketplace.installPlugin(member.id, source.version, {
               // The review already listed what is missing; nothing is pulled in silently.
               installDependencies: false,
               viaCogpack,
               // Checked again at install: the registry may change in between.
-              ...(source.checksum ? { expectedChecksum: source.checksum } : {}),
+              ...(checksum ? { expectedChecksum: checksum } : {}),
             })
             if (!result.success) throw new Error(result.error ?? "Registry install failed")
           },
@@ -203,6 +222,8 @@ export async function resolveCogpackMember(
       try {
         const { previewBundleManifest } = await import("@/lib/plugin/package/http-installer")
         const preview = await previewBundleManifest(args)
+        const other = otherThanPinned(member, preview.manifest)
+        if (other) return failed("pin-mismatch", other)
         return {
           manifest: preview.manifest,
           install: async ({ viaCogpack, grantDecision }) => {
@@ -232,6 +253,8 @@ export async function resolveCogpackMember(
         })
         const entry = await client.getPlugin(member.id)
         if (!entry) return failed("preview-failed")
+        const other = otherThanPinned(member, entry.manifest)
+        if (other) return failed("pin-mismatch", other)
         return {
           manifest: entry.manifest,
           install: async (context) => {
@@ -256,12 +279,8 @@ export async function resolveCogpackMember(
           const installed = await getPluginManager().installWasmPluginFromGit(
             { repoUrl: source.url, commit: source.commit, viaCogpack },
             async (staged) => {
-              // The signed member pins id and version, as for embedded files.
-              if (staged.manifest.id !== member.id || staged.manifest.version !== member.version) {
-                throw new Error(
-                  `The repository holds ${staged.manifest.id}@${staged.manifest.version}, not the pinned ${member.id}@${member.version}`
-                )
-              }
+              const other = otherThanPinned(member, staged.manifest)
+              if (other) throw new Error(other)
               return reviewStagedWasm({
                 manifest: staged.manifest,
                 ...(staged.authorFingerprint

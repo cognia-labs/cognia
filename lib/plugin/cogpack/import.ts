@@ -6,8 +6,9 @@
  * the plugin policy, previews every member at its pinned revision, compares
  * with what is installed, gathers the permissions, missing binaries and
  * conflicts the review shows, lists required dependencies the cogpack does not
- * carry, lists what activating the result would turn off, and — when this
- * cogpack was imported before — diffs against that import.
+ * carry, and — when this cogpack was imported before — diffs against that
+ * import. What the review's choices add up to (installs, pins, what switching
+ * turns off) is `effective-plan.ts`, which the import below follows too.
  *
  * `applyCogpackImport` installs what the user approved through the existing
  * per-source installers, writes the secrets the user typed, and creates (or
@@ -29,6 +30,7 @@
 import { loggers } from "@cognia/logging"
 
 import { APP_VERSION } from "@/lib/app-version"
+import { withConfigNotApplied } from "@/lib/db/plugin-cogsets"
 import { newCogpackInstallId } from "@/lib/db/cogpack-installs"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import type { PiMutationOutcome, PiPackagesSnapshot } from "@/lib/pi-packages/host"
@@ -42,7 +44,7 @@ import {
 } from "@/lib/pi-packages/mutate"
 import { piPackageSourceString } from "@/lib/pi-packages/types"
 import { detectOsFamily } from "@/lib/platform/os"
-import { planCogsetActivation, type InstalledPluginView } from "@/lib/plugin/cogset/plan"
+import type { InstalledPluginView } from "@/lib/plugin/cogset/plan"
 import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
 import { listSecretConfigFields } from "@/lib/plugin/core/config-secrets"
 import type {
@@ -70,6 +72,11 @@ import {
   type CogpackMissingDependency,
 } from "./dependencies"
 import {
+  importedCogsetMembers,
+  leftOutCogpackMembers,
+  selectedCogpackInstalls,
+} from "./effective-plan"
+import {
   compareInstalledRevision,
   installedOriginOf,
   type CogpackRevisionDifference,
@@ -78,14 +85,10 @@ import {
 import { cogpackAgentPackages, isAgentOnlyCogpack } from "./manifest"
 
 import type { InspectedCogpack } from "./package"
+import type { EmbeddedPluginInstall, EmbeddedPluginOutcome } from "./plugin-tree"
 import type { CogpackUnavailableReason, MemberResolution, StagedWasmReview } from "./resolvers"
 import type { CogpackTrustResult } from "./trust"
-import {
-  cogsetMemberFromCogpack,
-  diffCogpackUpdate,
-  mergeCogpackUpdate,
-  type CogpackUpdateEntry,
-} from "./update-diff"
+import { diffCogpackUpdate, type CogpackUpdateEntry } from "./update-diff"
 
 /**
  * - `same`: the pinned revision is installed.
@@ -163,10 +166,15 @@ export interface CogpackImportPlan {
   /** Requirements left unmet by the pre-selected choices; the review recomputes as they change. */
   missingDependencies: CogpackMissingDependency[]
   /**
-   * Installed plugins that activating the imported cogset would turn off.
-   * Empty for an agent-only cogpack, which creates no cogset.
+   * @internal This host's side of the activation preview
+   * (`disabledByImportedCogset`). Absent for an agent-only cogpack, which
+   * creates no cogset.
    */
-  disabledOnActivation: string[]
+  activation?: {
+    installed: InstalledPluginView[]
+    alwaysOn: string[]
+    isBlocked: (plugin: InstalledPluginView) => boolean
+  }
   /**
    * Present when this cogpack was imported before and its cogset still exists.
    * Never for an agent-only cogpack: it has no members to update a cogset with.
@@ -447,23 +455,16 @@ export async function planCogpackImport(
     if (row)
       installedPlugins[id] = { version: row.version, dependencies: dependenciesOf(row.manifest) }
   }
-  const missingDependencies = unmetCogpackDependencies(
-    members,
-    installedPlugins,
-    new Set(members.filter((plan) => plan.installByDefault).map((plan) => plan.member.id))
-  )
-
   const agentOnly = isAgentOnlyCogpack(manifest)
-  let disabledOnActivation: string[] = []
+  let activation: CogpackImportPlan["activation"]
   let update: CogpackImportPlan["update"]
   if (!agentOnly) {
     const state = await d.getState()
-    disabledOnActivation = planCogsetActivation({
-      members: manifest.members.map(cogsetMemberFromCogpack),
-      alwaysOn: state.alwaysOn,
+    activation = {
       installed: installedRows.map(viewOf),
+      alwaysOn: state.alwaysOn,
       isBlocked: d.isBlocked,
-    }).disable
+    }
 
     // The newest earlier import whose cogset still exists. An agent-only
     // import of the same id has no cogset and is passed over.
@@ -479,6 +480,16 @@ export async function planCogpackImport(
       break
     }
   }
+
+  const missingDependencies = unmetCogpackDependencies(
+    members,
+    installedPlugins,
+    selectedCogpackInstalls(
+      { inspected, members, ...(update ? { update } : {}) },
+      { mode: update ? "update" : "new", useNext: new Set() },
+      new Map()
+    )
+  )
 
   const agentEntries = cogpackAgentPackages(manifest)
   let pi: PiPackagesSnapshot | null = null
@@ -507,7 +518,7 @@ export async function planCogpackImport(
     members,
     installedPlugins,
     missingDependencies,
-    disabledOnActivation,
+    ...(activation ? { activation } : {}),
     ...(update ? { update } : {}),
     agentPackages,
     piContext: pi ? { cwd: workspaceRoot, cli: pi.cli } : null,
@@ -584,6 +595,12 @@ export class CogpackRefusedError extends Error {
 }
 
 export interface CogpackImportApplyDeps {
+  /** Install the chosen embedded members together; each reports as its files land. */
+  installEmbedded: (
+    plugins: readonly EmbeddedPluginInstall[],
+    viaCogpack: CogpackProvenance,
+    onSettled: (pluginId: string) => void
+  ) => Promise<EmbeddedPluginOutcome[]>
   /** Re-run discovery so installs that land on disk get their rows. */
   rescan: () => Promise<void>
   getPlugin: (id: string) => Promise<PluginRow | undefined>
@@ -596,7 +613,7 @@ export interface CogpackImportApplyDeps {
   }) => Promise<CogsetRow>
   updateCogset: (
     id: string,
-    patch: { members?: CogsetMember[]; source?: CogsetRow["source"] }
+    patch: Partial<Pick<CogsetRow, "members" | "source" | "lastApplied">>
   ) => Promise<unknown>
   putInstall: (row: CogpackInstallRow) => Promise<void>
   trustSigner: (signature: NonNullable<InspectedCogpack["manifest"]["signature"]>) => Promise<void>
@@ -621,6 +638,8 @@ async function defaultApplyDeps(): Promise<CogpackImportApplyDeps> {
       import("@/lib/plugin/security/wasm-grant"),
     ])
   return {
+    installEmbedded: async (...args) =>
+      (await import("./plugin-tree")).installEmbeddedPlugins(...args),
     rescan: async () => {
       const { getPluginManager } = await import("@/lib/plugin/core/manager")
       await getPluginManager().scanPlugins()
@@ -648,11 +667,11 @@ export interface CogpackImportProgress {
 }
 
 /** The member's installed copy stays: already the pinned revision, or kept by the user. */
-function keepsInstalled(member: CogpackImportMemberPlan, choices: CogpackImportChoices): boolean {
+function keepsInstalled(member: CogpackImportMemberPlan, install: ReadonlySet<string>): boolean {
   return (
     member.status === "same" ||
     ((member.status === "different-version" || member.status === "different-source") &&
-      !choices.install.has(member.member.id))
+      !install.has(member.member.id))
   )
 }
 
@@ -679,9 +698,12 @@ export async function applyCogpackImport(
     fingerprint,
   }
 
+  const leftOut = leftOutCogpackMembers(plan, choices)
   const toInstall = plan.members.filter(
-    (member) => member.install && choices.install.has(member.member.id)
+    (member) =>
+      member.install && choices.install.has(member.member.id) && !leftOut.has(member.member.id)
   )
+  const install = new Set(toInstall.map((member) => member.member.id))
   const piInstalls = plan.piContext
     ? plan.agentPackages.filter(
         (item) => item.action === "install" && choices.installAgentPackages?.has(item.key)
@@ -692,9 +714,39 @@ export async function applyCogpackImport(
   options.onProgress?.({ done, total })
   const installed: string[] = []
   const failed: CogpackImportResult["failed"] = []
+  const embedded = toInstall.flatMap(({ install, manifest }) =>
+    install && typeof install !== "function"
+      ? [
+          manifest?.type === "wasm"
+            ? {
+                ...install,
+                wasmGrant: {
+                  decision: d.defaultGrant(manifest),
+                  offered: manifest.permissions ?? [],
+                },
+              }
+            : install,
+        ]
+      : []
+  )
+  if (embedded.length > 0) {
+    const outcomes = await d.installEmbedded(embedded, viaCogpack, (pluginId) => {
+      done += 1
+      options.onProgress?.({ done, total, pluginId })
+    })
+    for (const outcome of outcomes) {
+      if ("error" in outcome)
+        failed.push({ pluginId: outcome.pluginId, message: outcome.error.message })
+      else installed.push(outcome.pluginId)
+    }
+    // One that never got as far as writing its files is done as well.
+    done = embedded.length
+  }
+  let installedByOthers = false
   for (const member of toInstall) {
+    if (typeof member.install !== "function") continue
     try {
-      await member.install!({
+      await member.install({
         viaCogpack,
         ...(member.manifest?.type === "wasm"
           ? { grantDecision: d.defaultGrant(member.manifest) }
@@ -702,6 +754,7 @@ export async function applyCogpackImport(
         ...(options.reviewStagedWasm ? { reviewStagedWasm: options.reviewStagedWasm } : {}),
       })
       installed.push(member.member.id)
+      installedByOthers = true
     } catch (error) {
       failed.push({
         pluginId: member.member.id,
@@ -711,7 +764,8 @@ export async function applyCogpackImport(
     done += 1
     options.onProgress?.({ done, total, pluginId: member.member.id })
   }
-  if (installed.length > 0) await d.rescan()
+  // The embedded members' replacement ends in a discovery pass of its own.
+  if (installedByOthers) await d.rescan()
 
   const agentResults: CogpackImportResult["agentPackages"] = []
   const piChosen = new Set(piInstalls.map((item) => item.key))
@@ -758,8 +812,9 @@ export async function applyCogpackImport(
     const member = planById.get(pluginId)
     const inPlace =
       !!member &&
+      !leftOut.has(pluginId) &&
       !failedIds.has(pluginId) &&
-      (installedIds.has(pluginId) || keepsInstalled(member, choices))
+      (installedIds.has(pluginId) || keepsInstalled(member, install))
     const row = inPlace ? await d.getPlugin(pluginId) : undefined
     if (!row) {
       unappliedSecrets.push({
@@ -780,26 +835,18 @@ export async function applyCogpackImport(
   }
 
   const missing: CogpackImportResult["missing"] = []
-  const keptVersion = new Map<string, string>()
   for (const member of plan.members) {
     const id = member.member.id
+    if (leftOut.has(id)) continue
     if (member.status === "unavailable") {
       missing.push({ pluginId: id, reason: member.unavailable?.reason ?? "unavailable" })
     } else if (failedIds.has(id)) {
       missing.push({ pluginId: id, reason: "install-failed" })
-    } else if (member.status === "new" && !choices.install.has(id)) {
+    } else if (member.status === "new" && !install.has(id)) {
       missing.push({ pluginId: id, reason: "skipped" })
-    } else if (member.status === "different-version" && !choices.install.has(id)) {
-      // The user kept their version: the cogset pins that one instead.
-      keptVersion.set(id, member.installedVersion!)
     }
   }
-  const withKeptVersions = (members: CogsetMember[]) =>
-    members.map((member) =>
-      keptVersion.has(member.pluginId)
-        ? { ...member, expectedVersion: keptVersion.get(member.pluginId) }
-        : member
-    )
+  const members = importedCogsetMembers(plan, { ...choices, install }, installedIds)
 
   let cogsetId: string | null = null
   const source = {
@@ -812,16 +859,22 @@ export async function applyCogpackImport(
   // An agent-only cogpack gets no cogset: switching to an empty one would
   // turn every plugin off.
   if (choices.mode === "update" && plan.update) {
-    cogsetId = plan.update.cogset.id
+    const { cogset } = plan.update
+    cogsetId = cogset.id
     await d.updateCogset(cogsetId, {
-      members: withKeptVersions(mergeCogpackUpdate(plan.update.entries, choices.useNext)),
+      members,
       source,
+      // This cogset may be the one that runs. The plugins do not have the
+      // config it now asks for until it is activated again.
+      ...(cogset.lastApplied
+        ? { lastApplied: withConfigNotApplied(cogset, cogset.lastApplied, members) }
+        : {}),
     })
   } else if (!isAgentOnlyCogpack(manifest)) {
     const created = await d.createCogset({
       name: manifest.name,
       ...(manifest.description ? { description: manifest.description } : {}),
-      members: withKeptVersions(manifest.members.map(cogsetMemberFromCogpack)),
+      members,
       source,
     })
     cogsetId = created.id

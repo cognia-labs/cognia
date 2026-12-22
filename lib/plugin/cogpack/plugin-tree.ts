@@ -13,6 +13,8 @@ import { localTransport } from "@/lib/tauri/transport-instance"
 import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
 import { isTauri } from "@/lib/tauri"
+import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import type { EmbeddedPluginFile } from "./package"
@@ -30,62 +32,84 @@ export async function readInstalledPluginTree(pluginId: string): Promise<Embedde
   return tree.files.map((file) => ({ path: file.path, bytes: decodeBase64(file.base64) }))
 }
 
-export interface InstallEmbeddedPluginOptions {
+/** A plugin a cogpack embeds, as the review resolved it. */
+export interface EmbeddedPluginInstall {
   /** The member id the review showed; the host refuses a tree that is another plugin. */
   pluginId: string
-  pluginName?: string
+  pluginName: string
   version: string
-  viaCogpack: CogpackProvenance
+  files: ReadonlyMap<string, Uint8Array>
+  /** What the review granted a WASM plugin, saved before anything loads it. */
+  wasmGrant?: { decision: WasmCapabilityGrantDecision; offered: PluginPermission[] }
 }
 
+export type EmbeddedPluginOutcome =
+  { pluginId: string; warnings: string[] } | { pluginId: string; error: Error }
+
 /**
- * Install a plugin a cogpack embeds, replacing an installed copy the way
- * "Load unpacked" does (`replaceLocalPluginPackage`): a running or suspended
- * copy is stopped before the host writes the files, the manifest now on disk
- * is registered, and the plugin comes back in the state it was in. It never
- * reports success while discovery still holds the old package.
+ * Install the plugins a cogpack embeds, replacing installed copies the way
+ * "Load unpacked" does (`replaceLocalPluginPackages`): running and suspended
+ * copies are stopped before the host writes the files, the manifests now on
+ * disk are registered by one discovery pass, and each plugin comes back in the
+ * state it was in. Never reports success while discovery still holds the old
+ * package. Every plugin has its own outcome, in the order given.
  */
-export async function installEmbeddedPlugin(
-  files: ReadonlyMap<string, Uint8Array>,
-  options: InstallEmbeddedPluginOptions
-): Promise<{ pluginId: string; warnings: string[] }> {
+export async function installEmbeddedPlugins(
+  plugins: readonly EmbeddedPluginInstall[],
+  viaCogpack: CogpackProvenance,
+  onSettled?: (pluginId: string) => void
+): Promise<EmbeddedPluginOutcome[]> {
   if (!isTauri()) throw new Error("Installing an embedded plugin needs the desktop app")
-  const payload = [...files.entries()].map(([path, bytes]) => ({
-    path,
-    base64: encodeBase64(bytes),
-  }))
-  const { pluginId, version } = options
-  try {
-    const { replaceLocalPluginPackage } = await import("@/lib/plugin/local/install-from-directory")
-    const receipt = await replaceLocalPluginPackage({
+  const { replaceLocalPluginPackages } = await import("@/lib/plugin/local/install-from-directory")
+  const outcomes = await replaceLocalPluginPackages(
+    plugins.map(({ pluginId, version, files, wasmGrant }) => ({
       pluginId,
       version,
-      reason: "cogpack-embedded",
-      origin: { kind: "local", via: "cogpack-embedded" },
-      viaCogpack: options.viaCogpack,
+      origin: { kind: "local" as const, via: "cogpack-embedded" as const },
+      viaCogpack,
       commit: async () => {
-        const installed = await localTransport.call<{ pluginId: string; warnings?: string[] }>(
-          "plugin_install_from_files",
-          { pluginId, files: payload }
-        )
-        if (installed.pluginId !== pluginId)
-          throw new Error(
-            `The host installed "${installed.pluginId}", not the reviewed "${pluginId}"`
+        try {
+          const installed = await localTransport.call<{ pluginId: string; warnings?: string[] }>(
+            "plugin_install_from_files",
+            {
+              pluginId,
+              // Encoded one plugin at a time: a tree can be large.
+              files: [...files.entries()].map(([path, bytes]) => ({
+                path,
+                base64: encodeBase64(bytes),
+              })),
+            }
           )
-        return installed
+          if (installed.pluginId !== pluginId)
+            throw new Error(
+              `The host installed "${installed.pluginId}", not the reviewed "${pluginId}"`
+            )
+          if (wasmGrant) {
+            const { applyWasmCapabilityGrant } = await import("@/lib/plugin/security/wasm-grant")
+            await applyWasmCapabilityGrant(wasmGrant.decision, {
+              offeredPermissions: wasmGrant.offered,
+            })
+          }
+          return installed
+        } finally {
+          onSettled?.(pluginId)
+        }
       },
-    })
-    return { pluginId, warnings: receipt.warnings ?? [] }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    })),
+    "cogpack-embedded"
+  )
+  return outcomes.map((outcome, index) => {
+    const { pluginId } = outcome
+    if (!("error" in outcome)) return { pluginId, warnings: outcome.result.warnings ?? [] }
+    const error = outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error))
     dispatchPluginError({
-      pluginId: options.pluginName ?? "cogpack",
-      pluginName: options.pluginName,
+      pluginId,
+      pluginName: plugins[index].pluginName,
       stage: "local-install",
-      message,
+      message: error.message,
       severity: "error",
       recoverable: true,
     })
-    throw error instanceof Error ? error : new Error(message)
-  }
+    return { pluginId, error }
+  })
 }

@@ -85,6 +85,8 @@ Browser built-ins are recognized by their `builtin://` path. A missing record ne
 
 `activateCogset` (`reconcile.ts`) then saves the outgoing cogset's current config, disables, applies config, and enables. Toggles go through `togglePluginEnabled` with the reason `cogset`. Each plugin's outcome is stored as `lastApplied`; any non-optional failure makes the result `partial`, and Retry runs it again.
 
+A member whose config cannot be applied is not started on another cogset's values. Nothing new starts on top of it either, directly or through a plugin that keeps running (`dependency-config-failed`); independent members carry on. Members that did not get the cogset's config, because that step failed or because they cannot run here, are listed in `lastApplied.configNotApplied`. Switching away leaves their config in the cogset as it was, so the next activation tries it again.
+
 While a cogset is applied, `write-through.ts` keeps it current:
 
 - a manual enable adds a member;
@@ -115,18 +117,20 @@ It then previews each member at its pinned revision with the installer that alre
 - each member's permissions, missing binaries and conflicts;
 - the secret fields to fill in;
 - required plugins that would be missing or at another version once the ticked choices are applied, members needing another member at a version the cogpack does not carry included (`unmetCogpackDependencies`, recomputed as choices change);
-- which installed plugins activating it would turn off;
+- which installed plugins activating it would turn off, planned from the members, versions and manifests the ticked choices leave installed;
 - an update diff, if this cogpack was imported before.
+
+`effective-plan.ts` turns the choices into one result that the review shows and the import carries out: what installs, what the cogset pins and what switching turns off. In an update, a member the user edited keeps its installed version, its config and its pin until "Use the new version" is ticked. Ticking only its install takes the new version under the local config. A plugin the user removed from the cogset is neither installed nor listed unless it is asked back.
 
 "Installed" means the pinned revision, not only the pinned version (`lib/plugin/cogpack/installed-revision.ts`). A member installed at its version from another place, commit or platform build, with other files (an embedded member's files are hashed and compared), or from somewhere that was never recorded, is shown as installed from elsewhere, with both sources side by side. Replacing it with the cogpack's copy is offered but not pre-selected. A paired phone or browser cannot see the host's install origins, so it does not compare.
 
-The pins also hold at install time. A registry member pinned by checksum is unavailable (`pin-mismatch`) when the registry now publishes another checksum for that version, and the installer checks it again before staging. An Open VSX member is staged only as the pinned build: another platform's build or another VSIX hash is refused before anything is committed.
+The pins also hold at install time. A registry or Open VSX member whose source names another version than the member is refused with the file, and a source that turns out to hold another plugin or version than the pin is unavailable (`pin-mismatch`). A registry member is reviewed from the pinned version's own package, staged for the review and discarded, because the registry's plugin details only describe the latest version. A registry member pinned by checksum is unavailable (`pin-mismatch`) when the registry now publishes another checksum for that version, and the installer checks it again before staging. An Open VSX member is staged only as the pinned build: another platform's build or another VSIX hash is refused before anything is committed.
 
 `applyCogpackImport` installs what the user approved and writes the typed secrets to the plugin config. It then creates or updates the cogset and records the import in `cogpackInstalls`. Specific cases:
 
 - **WASM members** are installed with the grant the review showed.
 - **Git members** get their capability review right after they install, since they cannot be previewed.
-- **Embedded members** are installed by the host from the files (`plugin_install_from_files`), which takes the reviewed member id and refuses a tree whose manifest is another plugin, a case-only duplicate path (`PLUGIN.JSON` beside `plugin.json`), an NTFS stream, a Windows device name, or a name ending in a dot or space. An installed copy is replaced the way "Load unpacked" replaces one (`replaceLocalPluginPackage`): a running or suspended copy is stopped before the files are written and comes back in its state on the new package, and the install only counts once discovery has registered the new version; otherwise it asks for a restart.
+- **Embedded members** are installed by the host from the files (`plugin_install_from_files`), which takes the reviewed member id and refuses a tree whose manifest is another plugin, a case-only duplicate path (`PLUGIN.JSON` beside `plugin.json`), an NTFS stream, a Windows device name, or a name ending in a dot or space. An installed copy is replaced the way "Load unpacked" replaces one (`replaceLocalPluginPackages`): a running or suspended copy is stopped before the files are written and comes back in its state on the new package, and the install only counts once discovery has registered the new version; otherwise it asks for a restart. All embedded members are one replacement, so the plugin directory is read once however many there are; one the host refuses keeps its old copy and the others go on.
 
 A file that cannot be opened is explained by the code of its `PackageFormatError` (`lib/packaging/archive-path.ts`): bad signature, checksum mismatch, undeclared file, unsafe path, and so on, with the technical detail underneath.
 

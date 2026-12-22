@@ -51,6 +51,7 @@
     "dependency-disabled": "需要 {dependency}，但它无法在此设备上运行",
     "dependency-version": "需要 {dependency}{constraint, select, any {} other { {constraint}}}，但已安装的是 {found}",
     "dependency-cycle": "它的依赖形成了循环：{cycle}",
+    "dependency-config-failed": "需要 {dependency}，但它的设置未能应用",
     "blocked": "无法在此设备上运行",
     "enable-failed": "开启失败",
     "disable-failed": "关闭失败",

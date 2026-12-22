@@ -246,12 +246,17 @@ function parseMember(value: unknown, index: number): CogpackMember {
       }
     }
   }
+  const source = parseSource(value.source, id, `${field}.source`)
+  // The review and the cogset read the member's version, the installer the
+  // source's. Two versions would show one plugin and install another.
+  if ((source.kind === "registry" || source.kind === "openvsx") && source.version !== version)
+    fail(`${field}.source.version ${source.version} is not the member's version ${version}`)
   return {
     id,
     name,
     version,
     optional: value.optional,
-    source: parseSource(value.source, id, `${field}.source`),
+    source,
     ...(config ? { config } : {}),
     ...(secretFields && secretFields.length > 0 ? { secretFields } : {}),
   }

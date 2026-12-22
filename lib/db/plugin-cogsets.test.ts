@@ -1,3 +1,4 @@
+import type { CogsetAppliedState } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import {
   createCogset,
   deleteCogset,
@@ -7,6 +8,7 @@ import {
   normalizeCogsetMembers,
   updateCogset,
   updateCogsetState,
+  withConfigNotApplied,
 } from "./plugin-cogsets"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
@@ -116,5 +118,32 @@ describe("cogset state", () => {
       appliedCogsetId: "a",
       updatedAt: 2,
     })
+  })
+})
+
+const applied: CogsetAppliedState = { status: "applied", at: 1, outcomes: [] }
+
+describe("withConfigNotApplied", () => {
+  it("marks members whose config changes or is new, and keeps earlier marks", () => {
+    const before = {
+      members: [
+        { pluginId: "same", config: { a: 1, b: 2 } },
+        { pluginId: "changed", config: { a: 1 } },
+        { pluginId: "dropped", config: { a: 1 } },
+      ],
+    }
+    expect(
+      withConfigNotApplied(before, { ...applied, configNotApplied: ["earlier"] }, [
+        { pluginId: "same", config: { a: 1, b: 2 } },
+        { pluginId: "changed", config: { a: 2 } },
+        { pluginId: "dropped" },
+        { pluginId: "added", config: { a: 1 } },
+      ]).configNotApplied
+    ).toEqual(["earlier", "changed", "added"])
+  })
+
+  it("returns the record untouched when no config changes", () => {
+    const members = [{ pluginId: "p", config: { a: 1 } }]
+    expect(withConfigNotApplied({ members }, applied, members)).toBe(applied)
   })
 })

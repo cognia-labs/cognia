@@ -168,6 +168,29 @@ describe("applyCogsetBackup", () => {
     expect(stored?.lastApplied).toEqual(local.lastApplied)
   })
 
+  it("overwrite marks a member whose config the backup changed as not applied here", async () => {
+    const member = (config: Record<string, unknown>) => ({ pluginId: "p", config })
+    await getDb().pluginCogsets.put(
+      cogset({
+        members: [member({ tone: "old" })],
+        lastApplied: { status: "applied", at: 3, outcomes: [] },
+      })
+    )
+    await applyCogsetBackup({
+      db: getDb(),
+      cogsets: [portableCogset(cogset({ members: [member({ tone: "restored" })] }))],
+      cogpackInstalls: [],
+      cogsetState: [],
+      pluginIdMap: new Map(),
+      opts: { mergeStrategy: "overwrite" },
+      summary: summary(),
+      newId,
+    })
+    const stored = await getDb().pluginCogsets.get("cs1")
+    expect(stored?.members[0].config).toEqual({ tone: "restored" })
+    expect(stored?.lastApplied?.configNotApplied).toEqual(["p"])
+  })
+
   it("duplicate mints new ids and keeps an imported cogpack pointing at its copied cogset", async () => {
     await getDb().pluginCogsets.put(
       cogset({

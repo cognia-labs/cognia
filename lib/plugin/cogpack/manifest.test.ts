@@ -64,7 +64,7 @@ describe("validateCogpackManifest", () => {
               kind: "openvsx",
               namespace: "acme",
               name: "x.y",
-              version: "3.0.0",
+              version: "1.2.0",
               sha256: HASH,
             }),
             id: "acme-x-y",
@@ -126,6 +126,14 @@ describe("validateCogpackManifest", () => {
         files: [{ path: "plugins/elsewhere/plugin.json", sha256: HASH }],
       }),
       "must be inside plugins/tools/",
+    ],
+    [
+      member({ kind: "registry", registryUrl: "https://r.example/api", version: "2.0.0" }),
+      "source.version 2.0.0 is not the member's version 1.2.0",
+    ],
+    [
+      member({ kind: "openvsx", namespace: "acme", name: "x", version: "3.0.0", sha256: HASH }),
+      "source.version 3.0.0 is not the member's version 1.2.0",
     ],
     [member({ kind: "ftp" }), "is not supported"],
     [{ ...member({ kind: "builtin" }), id: "Bad Id" }, "not a valid plugin id"],

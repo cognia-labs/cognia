@@ -29,6 +29,12 @@ import { requestPythonPreparePrompt } from "@/lib/plugin/python/prepare-prompt-r
 import { shortFingerprint } from "@/lib/plugin/security/signature"
 import { unmetCogpackDependencies } from "@/lib/plugin/cogpack/dependencies"
 import {
+  canInstallCogpackMember,
+  disabledByImportedCogset,
+  leftOutCogpackMembers,
+  selectedCogpackInstalls,
+} from "@/lib/plugin/cogpack/effective-plan"
+import {
   applyCogpackImport,
   planCogpackImport,
   type CogpackImportPlan,
@@ -196,7 +202,8 @@ export function CogpackImportDialog({
   const grant = useWasmCapabilityGrant()
   const workspaceRoot = useWorkspaceRoot()
   const [stage, setStage] = useState<Stage>({ kind: "planning" })
-  const [install, setInstall] = useState<Set<string>>(new Set())
+  // The install ticks set by hand; the others follow the review's defaults.
+  const [picked, setPicked] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [installAgentPackages, setInstallAgentPackages] = useState<Set<string>>(new Set())
   const [secrets, setSecrets] = useState<Record<string, Record<string, string>>>({})
   const [trustSigner, setTrustSigner] = useState(false)
@@ -221,7 +228,7 @@ export function CogpackImportDialog({
     void planCogpackImport(file.inspected ?? file.bytes, undefined, { workspaceRoot: plannedRoot })
       .then((plan) => {
         if (cancelled) return
-        setInstall(new Set(plan.members.filter((m) => m.installByDefault).map((m) => m.member.id)))
+        setPicked(new Map())
         setInstallAgentPackages(new Set())
         setSecrets({})
         setTrustSigner(false)
@@ -249,11 +256,22 @@ export function CogpackImportDialog({
       ? stage.plan
       : null
   const manifest = plan?.inspected.manifest
-  // What is left unmet by the choices ticked now, not only by the defaults.
-  const missingDependencies = useMemo(
-    () => (plan ? unmetCogpackDependencies(plan.members, plan.installedPlugins, install) : []),
-    [plan, install]
-  )
+  // What the choices made now add up to, the same way the import works it out.
+  const effective = useMemo(() => {
+    if (!plan) return null
+    const leftOut = leftOutCogpackMembers(plan, { mode, useNext })
+    const install = selectedCogpackInstalls(plan, { mode, useNext }, picked)
+    return {
+      leftOut,
+      install,
+      missingDependencies: unmetCogpackDependencies(
+        plan.members.filter((item) => !leftOut.has(item.member.id)),
+        plan.installedPlugins,
+        install
+      ),
+      turnsOff: disabledByImportedCogset(plan, { mode, useNext, install }),
+    }
+  }, [plan, mode, useNext, picked])
   const importedCogsetId = stage.kind === "result" ? stage.result.cogsetId : null
   const names = useMemo(
     () => (ids: readonly string[]) => ids.map(pluginName).join(", "),
@@ -261,8 +279,11 @@ export function CogpackImportDialog({
   )
 
   const submit = async () => {
-    if (stage.kind !== "review") return
+    if (stage.kind !== "review" || !effective) return
     const current = stage.plan
+    const { install, leftOut } = effective
+    // A plugin the cogset leaves out has no fields on screen any more.
+    const entered = Object.fromEntries(Object.entries(secrets).filter(([id]) => !leftOut.has(id)))
     setStage({
       kind: "installing",
       plan: current,
@@ -271,7 +292,7 @@ export function CogpackImportDialog({
     try {
       const result = await applyCogpackImport(
         current,
-        { install, installAgentPackages, secrets, trustSigner, mode, useNext },
+        { install, installAgentPackages, secrets: entered, trustSigner, mode, useNext },
         {
           onProgress: (progress) => setStage({ kind: "installing", plan: current, progress }),
           // Git WASM members cannot be previewed: review each one once it is
@@ -313,13 +334,21 @@ export function CogpackImportDialog({
     }
   }
 
-  const toggle = (setter: typeof setInstall, id: string, on: boolean) =>
+  const toggle = (setter: typeof setUseNext, id: string, on: boolean) =>
     setter((current) => {
       const next = new Set(current)
       if (on) next.add(id)
       else next.delete(id)
       return next
     })
+
+  const pickInstall = (id: string, on: boolean) => setPicked((now) => new Map(now).set(id, on))
+  // Asking for the new version, or for one's own back, decides the install
+  // as well; an earlier tick no longer speaks for it.
+  const pickNext = (id: string, on: boolean) => {
+    toggle(setUseNext, id, on)
+    setPicked((now) => new Map([...now].filter(([picked]) => picked !== id)))
+  }
 
   return (
     <>
@@ -423,7 +452,7 @@ export function CogpackImportDialog({
               </div>
             )}
 
-            {stage.kind === "review" && plan && manifest && (
+            {stage.kind === "review" && plan && manifest && effective && (
               <>
                 <TrustBanner plan={plan} />
                 {plan.trust.trust === "signed-unknown" && !plan.trust.refusedBy && (
@@ -468,7 +497,12 @@ export function CogpackImportDialog({
                     {mode === "update" && (
                       <ul className="divide-y rounded-md border text-sm">
                         {plan.update.entries
-                          .filter((entry) => entry.change !== "unchanged")
+                          .filter(
+                            (entry) =>
+                              entry.change !== "unchanged" ||
+                              // Taken out by the user: only here can it come back.
+                              (entry.localEdited && !entry.current)
+                          )
                           .map((entry) => (
                             <li
                               key={entry.pluginId}
@@ -488,7 +522,7 @@ export function CogpackImportDialog({
                                   <Checkbox
                                     checked={useNext.has(entry.pluginId)}
                                     onCheckedChange={(checked) =>
-                                      toggle(setUseNext, entry.pluginId, checked === true)
+                                      pickNext(entry.pluginId, checked === true)
                                     }
                                   />
                                   {t("useNext")}
@@ -504,18 +538,15 @@ export function CogpackImportDialog({
                   </div>
                 )}
 
-                {plan.members.length > 0 && (
+                {plan.members.some((item) => !effective.leftOut.has(item.member.id)) && (
                   <div className="space-y-2">
                     <h3 className="text-sm font-medium">{t("members")}</h3>
                     <ul className="space-y-2">
                       {plan.members.map((item) => {
                         const id = item.member.id
+                        if (effective.leftOut.has(id)) return null
                         const installId = `cogpack-install-${id}`
-                        const canInstall =
-                          item.installByDefault ||
-                          ((item.status === "different-version" ||
-                            item.status === "different-source") &&
-                            !!item.install)
+                        const installs = effective.install.has(id)
                         return (
                           <li
                             key={id}
@@ -565,24 +596,22 @@ export function CogpackImportDialog({
                                 </div>
                               </div>
                             )}
-                            {canInstall && (
+                            {canInstallCogpackMember(item) && (
                               <label
                                 htmlFor={installId}
                                 className="flex items-center gap-1.5 text-xs"
                               >
                                 <Checkbox
                                   id={installId}
-                                  checked={install.has(id)}
-                                  onCheckedChange={(checked) =>
-                                    toggle(setInstall, id, checked === true)
-                                  }
+                                  checked={installs}
+                                  onCheckedChange={(checked) => pickInstall(id, checked === true)}
                                 />
                                 {item.status === "different-source"
                                   ? t("installPinnedRevision")
                                   : t("installPinned", { version: item.member.version })}
                               </label>
                             )}
-                            {install.has(id) &&
+                            {installs &&
                               (item.permissions.length > 0 ||
                                 item.optionalPermissions.length > 0) && (
                                 <PermissionListCard
@@ -590,19 +619,19 @@ export function CogpackImportDialog({
                                   perms={[...item.permissions, ...item.optionalPermissions]}
                                 />
                               )}
-                            {install.has(id) && item.reviewAfterInstall && (
+                            {installs && item.reviewAfterInstall && (
                               <p className="text-xs text-muted-foreground">
                                 {t("reviewAfterInstall")}
                               </p>
                             )}
-                            {install.has(id) && item.missingBinaries.length > 0 && (
+                            {installs && item.missingBinaries.length > 0 && (
                               <p className="text-xs text-destructive">
                                 {t("missingBinaries", {
                                   names: item.missingBinaries.map((b) => b.name).join(", "),
                                 })}
                               </p>
                             )}
-                            {install.has(id) && item.conflicts.length > 0 && (
+                            {installs && item.conflicts.length > 0 && (
                               <div className="text-xs">
                                 <p className="font-medium">{t("conflicts")}</p>
                                 <ul className="list-disc pl-4 text-muted-foreground">
@@ -651,11 +680,11 @@ export function CogpackImportDialog({
                   </div>
                 )}
 
-                {missingDependencies.length > 0 && (
+                {effective.missingDependencies.length > 0 && (
                   <div className="space-y-1 text-sm" data-testid="cogpack-import-dependencies">
                     <h3 className="font-medium">{t("missingDependencies")}</h3>
                     <ul className="list-disc pl-5 text-xs text-muted-foreground">
-                      {missingDependencies.map((dependency) => (
+                      {effective.missingDependencies.map((dependency) => (
                         <li key={`${dependency.pluginId}:${dependency.dependencyId}`}>
                           {dependency.pinnedVersion
                             ? t("dependencyPinned", {
@@ -681,9 +710,9 @@ export function CogpackImportDialog({
                     </ul>
                   </div>
                 )}
-                {plan.disabledOnActivation.length > 0 && (
+                {effective.turnsOff.length > 0 && (
                   <p className="text-xs text-muted-foreground">
-                    {t("disabledOnActivation", { names: names(plan.disabledOnActivation) })}
+                    {t("disabledOnActivation", { names: names(effective.turnsOff) })}
                   </p>
                 )}
               </>

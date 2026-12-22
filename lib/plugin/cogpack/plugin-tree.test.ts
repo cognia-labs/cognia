@@ -3,6 +3,10 @@
  */
 
 const mockTransportCall = jest.fn()
+const mockApplyWasmGrant = jest.fn()
+jest.mock("@/lib/plugin/security/wasm-grant", () => ({
+  applyWasmCapabilityGrant: (...args: unknown[]) => mockApplyWasmGrant(...args),
+}))
 jest.mock("@/lib/tauri/transport-instance", () => ({
   localTransport: { call: (...args: unknown[]) => mockTransportCall(...args) },
 }))
@@ -58,7 +62,7 @@ const mockManager = {
     world.calls.push(`load-${world.version}`)
     world.status = "loaded"
   }),
-  reservePluginRuntimeGraph: jest.fn(() => ({})),
+  reservePluginRuntimeGraph: jest.fn((pluginId: string) => ({ pluginId })),
   releasePluginRuntimeGraph: jest.fn(),
   withPluginPackageMutation: jest.fn((_id: string, run: () => Promise<unknown>) => run()),
   scanPlugins: jest.fn(async () => {
@@ -70,23 +74,30 @@ const mockManager = {
     return world.status ? [{ manifest: { id: "notes", version: world.version } }] : []
   }),
 }
-jest.mock("@/lib/plugin/core/manager", () => ({ getPluginManager: () => mockManager }))
+/** The manager in force; the batch tests bring one that holds many plugins. */
+let mockActiveManager: unknown = mockManager
+jest.mock("@/lib/plugin/core/manager", () => ({ getPluginManager: () => mockActiveManager }))
 
 import { contractViolations, scenariosFor } from "@/lib/plugin/lifecycle/contract"
 import { runtimeResumeStateOf, type RuntimeResumeState } from "@/lib/plugin/lifecycle/runtime-state"
 
-import { installEmbeddedPlugin, readInstalledPluginTree } from "./plugin-tree"
+import {
+  installEmbeddedPlugins,
+  readInstalledPluginTree,
+  type EmbeddedPluginInstall,
+} from "./plugin-tree"
 
 const text = (value: string) => new TextEncoder().encode(value)
 const provenance = { cogpackId: "writer", version: "1.0.0", fingerprint: "f" }
 const files = new Map([["plugin.json", text('{"id":"notes","version":"2.0.0"}')]])
-const install = () =>
-  installEmbeddedPlugin(files, {
-    pluginId: "notes",
-    pluginName: "Notes",
-    version: "2.0.0",
-    viaCogpack: provenance,
-  })
+const install = async () => {
+  const [outcome] = await installEmbeddedPlugins(
+    [{ pluginId: "notes", pluginName: "Notes", version: "2.0.0", files }],
+    provenance
+  )
+  if ("error" in outcome) throw outcome.error
+  return outcome
+}
 
 /** The host writes the files: the next discovery sees 2.0.0. */
 function hostWrites(receipt: { pluginId: string; warnings?: string[] } = { pluginId: "notes" }) {
@@ -122,7 +133,7 @@ describe("readInstalledPluginTree", () => {
   })
 })
 
-describe("installEmbeddedPlugin", () => {
+describe("installEmbeddedPlugins, one plugin", () => {
   it("installs a new plugin from the files, stopped, and records where it came from", async () => {
     hostWrites({ pluginId: "notes", warnings: ["w"] })
     await expect(install()).resolves.toEqual({ pluginId: "notes", warnings: ["w"] })
@@ -138,6 +149,33 @@ describe("installEmbeddedPlugin", () => {
     })
     expect(world.calls).toEqual(["commit", "scan"])
     expect(world).toMatchObject({ status: "installed", version: "2.0.0" })
+  })
+
+  it("saves what the review granted a WASM plugin before anything loads it", async () => {
+    world.status = "enabled"
+    hostWrites()
+    mockApplyWasmGrant.mockImplementationOnce(async () => void world.calls.push("grant"))
+    const decision = {
+      pluginId: "notes",
+      grantedPermissions: ["network:fetch" as const],
+      grantedPreopens: ["/data"],
+    }
+    await installEmbeddedPlugins(
+      [
+        {
+          pluginId: "notes",
+          pluginName: "Notes",
+          version: "2.0.0",
+          files,
+          wasmGrant: { decision, offered: ["network:fetch"] },
+        },
+      ],
+      provenance
+    )
+    expect(mockApplyWasmGrant).toHaveBeenCalledWith(decision, {
+      offeredPermissions: ["network:fetch"],
+    })
+    expect(world.calls).toEqual(["disable", "unload", "commit", "grant", "scan", "enable-2.0.0"])
   })
 
   it("stops a running copy before writing over it and starts the new package after", async () => {
@@ -207,6 +245,153 @@ describe("installEmbeddedPlugin", () => {
     await expect(readInstalledPluginTree("x")).rejects.toThrow("desktop app")
     await expect(install()).rejects.toThrow("desktop app")
     expect(mockTransportCall).not.toHaveBeenCalled()
+  })
+})
+
+describe("installEmbeddedPlugins, several plugins (P06)", () => {
+  interface Entry {
+    version: string
+    status: string
+    dependencies: Record<string, string>
+  }
+
+  /** A manager over many plugins, and the directory discovery reads. */
+  function host(options: {
+    installed?: Record<string, Partial<Entry>>
+    refuses?: string[]
+    /** Plugins something outside the import still uses. */
+    inUse?: string[]
+    undiscovered?: string[]
+  }) {
+    const plugins = new Map<string, Entry>(
+      Object.entries(options.installed ?? {}).map(([id, entry]) => [
+        id,
+        { version: "1.0.0", status: "enabled", dependencies: {}, ...entry },
+      ])
+    )
+    const disk = new Map([...plugins].map(([id, { version }]) => [id, version]))
+    const calls: string[] = []
+    const settled: string[] = []
+    const set = (id: string, status: string) => {
+      plugins.get(id)!.status = status
+    }
+    const scanPlugins = jest.fn(async () => {
+      calls.push("scan")
+      for (const [id, version] of disk) {
+        if (options.undiscovered?.includes(id)) continue
+        const now = plugins.get(id) ?? { version, status: "installed", dependencies: {} }
+        plugins.set(id, { ...now, version })
+      }
+      return [...plugins].map(([id, { version }]) => ({ manifest: { id, version } }))
+    })
+    mockActiveManager = {
+      ...mockManager,
+      scanPlugins,
+      getPlugin: (id: string) => {
+        const entry = plugins.get(id)
+        return entry && { manifest: { id, ...entry }, status: entry.status }
+      },
+      disablePlugin: async (id: string) => {
+        if (options.inUse?.includes(id)) throw new Error(`${id} is in use`)
+        calls.push(`disable:${id}`)
+        set(id, "disabled")
+      },
+      unloadPlugin: async (id: string) => set(id, "installed"),
+      enablePlugin: async (id: string) => {
+        for (const dependency of Object.keys(plugins.get(id)!.dependencies))
+          if (plugins.get(dependency)?.version !== disk.get(dependency))
+            throw new Error(`${dependency} is not the package on disk`)
+        calls.push(`enable:${id}@${plugins.get(id)!.version}`)
+        set(id, "enabled")
+      },
+    }
+    mockTransportCall.mockImplementation(async (_command, { pluginId }) => {
+      calls.push(`write:${pluginId}`)
+      if (options.refuses?.includes(pluginId)) throw new Error("disk full")
+      disk.set(pluginId, "2.0.0")
+      return { pluginId }
+    })
+    return { plugins, disk, calls, settled, scanPlugins }
+  }
+
+  const plugin = (pluginId: string): EmbeddedPluginInstall => ({
+    pluginId,
+    pluginName: pluginId,
+    version: "2.0.0",
+    files,
+  })
+  const ids = (count: number) => Array.from({ length: count }, (_, index) => `p${index}`)
+
+  afterEach(() => {
+    mockActiveManager = mockManager
+    mockTransportCall.mockReset()
+  })
+
+  it.each([1, 10, 50])("reads the plugin directory once for %i members", async (count) => {
+    for (const installed of [
+      {},
+      Object.fromEntries(ids(count).map((id) => [id, { status: "enabled" }])),
+    ]) {
+      const h = host({ installed })
+      const outcomes = await installEmbeddedPlugins(ids(count).map(plugin), provenance, (id) =>
+        h.settled.push(id)
+      )
+      expect(outcomes).toEqual(ids(count).map((pluginId) => ({ pluginId, warnings: [] })))
+      expect(h.scanPlugins).toHaveBeenCalledTimes(1)
+      expect(h.settled).toEqual(ids(count))
+      expect([...h.plugins.values()].every(({ version }) => version === "2.0.0")).toBe(true)
+    }
+  })
+
+  it("registers every new package before anything starts again", async () => {
+    const h = host({
+      installed: { addon: { dependencies: { base: "^1.0.0" } }, base: {} },
+    })
+    await installEmbeddedPlugins(["addon", "base"].map(plugin), provenance)
+    const scan = h.calls.indexOf("scan")
+    expect(h.calls.slice(0, scan).some((call) => call.startsWith("enable:"))).toBe(false)
+    expect(h.calls.slice(scan + 1).sort()).toEqual(["enable:addon@2.0.0", "enable:base@2.0.0"])
+  })
+
+  it("puts back the one whose files are refused, and installs the others", async () => {
+    const h = host({ installed: { a: {}, b: {}, c: { status: "installed" } }, refuses: ["b"] })
+    const outcomes = await installEmbeddedPlugins(["a", "b", "c", "d"].map(plugin), provenance)
+    expect(outcomes).toEqual([
+      { pluginId: "a", warnings: [] },
+      { pluginId: "b", error: expect.objectContaining({ message: "disk full" }) },
+      { pluginId: "c", warnings: [] },
+      { pluginId: "d", warnings: [] },
+    ])
+    expect(h.plugins.get("a")).toMatchObject({ status: "enabled", version: "2.0.0" })
+    expect(h.plugins.get("b")).toMatchObject({ status: "enabled", version: "1.0.0" })
+    expect(h.plugins.get("c")).toMatchObject({ status: "installed", version: "2.0.0" })
+    expect(
+      mockRecordInstallOrigin.mock.calls.map(
+        ([record]) => (record as { pluginId: string }).pluginId
+      )
+    ).toEqual(["a", "c", "d"])
+    expect(h.scanPlugins).toHaveBeenCalledTimes(1)
+    expect(mockDispatchPluginError).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks for a restart for the one discovery refuses, and only that one", async () => {
+    const h = host({ installed: { a: {}, b: {} }, undiscovered: ["b"] })
+    const [a, b] = await installEmbeddedPlugins(["a", "b"].map(plugin), provenance)
+    expect(a).toEqual({ pluginId: "a", warnings: [] })
+    expect((b as { error: Error }).error.message).toMatch(/^plugin_restart_required: installed b@2/)
+    expect(h.plugins.get("b")!.status).toBe("installed")
+  })
+
+  it("lets a plugin that will not stop fail alone", async () => {
+    const h = host({ installed: { a: {}, b: {}, c: {} }, inUse: ["b"] })
+    const outcomes = await installEmbeddedPlugins(["a", "b", "c"].map(plugin), provenance)
+    expect(outcomes).toEqual([
+      { pluginId: "a", warnings: [] },
+      { pluginId: "b", error: expect.objectContaining({ message: "b is in use" }) },
+      { pluginId: "c", warnings: [] },
+    ])
+    expect(h.calls).not.toContain("write:b")
+    expect(h.plugins.get("b")).toMatchObject({ status: "enabled", version: "1.0.0" })
   })
 })
 

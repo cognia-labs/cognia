@@ -117,6 +117,8 @@ export const COGSET_OUTCOME_REASONS = [
   "dependency-version",
   /** The plugin is part of a required-dependency cycle. */
   "dependency-cycle",
+  /** A required dependency could not get the config the cogset asks for. */
+  "dependency-config-failed",
   "blocked",
   "enable-failed",
   "disable-failed",
@@ -153,6 +155,12 @@ export interface CogsetAppliedState {
   status: "applied" | "partial"
   at: number
   outcomes: CogsetPluginOutcome[]
+  /**
+   * Members this host did not give the cogset's config: their config step
+   * failed, or they cannot run here. What the plugin holds is not this
+   * cogset's, so switching away must not save it over the member's config.
+   */
+  configNotApplied?: string[]
 }
 
 export type CogsetSource =

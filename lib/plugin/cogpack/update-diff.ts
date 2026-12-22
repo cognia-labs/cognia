@@ -29,7 +29,7 @@ export interface CogpackUpdateEntry {
   localEdited: boolean
 }
 
-function sameJson(a: unknown, b: unknown): boolean {
+export function sameJson(a: unknown, b: unknown): boolean {
   try {
     return canonicalizeJson(a ?? null) === canonicalizeJson(b ?? null)
   } catch {

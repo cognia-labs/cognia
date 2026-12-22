@@ -41,7 +41,7 @@ const { toast } = jest.requireMock("sonner") as {
 }
 
 function plan(overrides: Record<string, unknown> = {}) {
-  return {
+  const built = {
     inspected: {
       manifest: {
         id: "deep-writer",
@@ -86,8 +86,24 @@ function plan(overrides: Record<string, unknown> = {}) {
     piContext: null,
     installedPlugins: { gh: { version: "1.0.0", dependencies: {} } },
     missingDependencies: [{ pluginId: "gh", dependencyId: "docs", constraint: "^1.0.0" }],
-    disabledOnActivation: ["games"],
+    activation: {
+      installed: [
+        { id: "gh", version: "1.0.0", enabled: true, manifest: { id: "gh" } },
+        { id: "games", version: "1.0.0", enabled: true, manifest: { id: "games" } },
+      ],
+      alwaysOn: [],
+      isBlocked: () => false,
+    },
     ...overrides,
+  }
+  // The manifest names the members the plan resolved.
+  const { manifest } = built.inspected
+  return {
+    ...built,
+    inspected: {
+      ...built.inspected,
+      manifest: { ...manifest, members: built.members.map((item) => item.member) },
+    },
   }
 }
 
@@ -119,6 +135,7 @@ describe("CogpackImportDialog", () => {
       bytes: file.bytes,
       manifest: {
         ...plan().inspected.manifest,
+        members: [],
         kind: "cognia.cogpack" as const,
         schemaVersion: 2 as const,
         agentPackages: [agentPackage.entry],
@@ -158,7 +175,6 @@ describe("CogpackImportDialog", () => {
         inspected,
         members: [],
         missingDependencies: [],
-        disabledOnActivation: [],
         piContext: { cwd: mockWorkspaceRoot },
         agentPackages: [agentPackage, other, manual],
       })
@@ -370,7 +386,8 @@ describe("CogpackImportDialog", () => {
     expect(
       screen.getByText('dependency:{"plugin":"n:gh","dependency":"docs","constraint":"^1.0.0"}')
     ).toBeTruthy()
-    expect(screen.getByText('disabledOnActivation:{"names":"n:games"}')).toBeTruthy()
+    // `gh` 2.0.0 cannot run without `docs`, so switching turns it off as well.
+    expect(screen.getByText('disabledOnActivation:{"names":"n:games, n:gh"}')).toBeTruthy()
 
     fireEvent.change(screen.getByLabelText("token"), { target: { value: "s3cret" } })
     fireEvent.click(screen.getByText("trustSigner"))
@@ -456,7 +473,6 @@ describe("CogpackImportDialog", () => {
       plan({
         members: [differing({ kind: "local", via: "directory" })],
         missingDependencies: [],
-        disabledOnActivation: [],
       })
     )
     applyCogpackImport.mockResolvedValue({
@@ -494,7 +510,7 @@ describe("CogpackImportDialog", () => {
 
     // An installed copy whose origin was never recorded says so.
     planCogpackImport.mockResolvedValue(
-      plan({ members: [differing()], missingDependencies: [], disabledOnActivation: [] })
+      plan({ members: [differing()], missingDependencies: [] })
     )
     render(
       <CogpackImportDialog
@@ -532,7 +548,6 @@ describe("CogpackImportDialog", () => {
           app: { version: "0.9.0", dependencies: {} },
           lib: { version: "2.1.0", dependencies: {} },
         },
-        disabledOnActivation: [],
       })
     )
     render(
@@ -612,6 +627,130 @@ describe("CogpackImportDialog", () => {
     const choices = applyCogpackImport.mock.calls[0][1]
     expect(choices.mode).toBe("update")
     expect([...choices.useNext]).toEqual(["gh"])
+  })
+
+  describe("updating a cogset the user changed", () => {
+    const item = (id: string, dependencies: Record<string, string> = {}) => ({
+      member: { id, name: id, version: "2.0.0", optional: false },
+      manifest: { id, dependencies },
+      status: "different-version",
+      installedVersion: "1.0.0",
+      installByDefault: true,
+      install: jest.fn(),
+      permissions: [],
+      optionalPermissions: [],
+      missingBinaries: [],
+      conflicts: [],
+      secretFields: ["token"],
+      reviewAfterInstall: false,
+    })
+    const entry = (pluginId: string, change: string, current?: Record<string, unknown>) => ({
+      pluginId,
+      change,
+      previous: { id: pluginId, version: "1.0.0" },
+      next: { id: pluginId, version: "2.0.0" },
+      ...(current ? { current } : {}),
+      localEdited: true,
+    })
+    /** `edited` has its own config, `gone` was removed; `edited` 2.0.0 needs `base`. */
+    const open = async () => {
+      planCogpackImport.mockResolvedValue(
+        plan({
+          members: [item("edited", { base: "^1.0.0" }), item("gone")],
+          installedPlugins: { base: { version: "1.0.0", dependencies: {} } },
+          activation: {
+            installed: ["edited", "gone", "base"].map((id) => ({
+              id,
+              version: "1.0.0",
+              enabled: true,
+              manifest: { id },
+            })),
+            alwaysOn: [],
+            isBlocked: () => false,
+          },
+          update: {
+            cogset: { id: "c1", name: "My writer" },
+            install: {},
+            entries: [
+              entry("edited", "repinned", { pluginId: "edited", expectedVersion: "1.0.0" }),
+              entry("gone", "unchanged"),
+            ],
+          },
+        })
+      )
+      applyCogpackImport.mockResolvedValue({
+        installId: "i",
+        cogsetId: "c1",
+        installed: [],
+        failed: [],
+        agentPackages: [],
+        missing: [],
+        unappliedSecrets: [],
+      })
+      render(
+        <CogpackImportDialog
+          file={file}
+          onOpenChange={jest.fn()}
+          pluginName={(id) => id}
+          onSwitch={jest.fn()}
+        />
+      )
+      await screen.findByTestId("cogpack-import-update")
+    }
+    const installTick = () => screen.queryAllByLabelText('installPinned:{"version":"2.0.0"}')
+    const checked = (element: HTMLElement) => element.getAttribute("aria-checked") === "true"
+    const useNext = (index: number) => screen.getAllByRole("checkbox", { name: /useNext/ })[index]
+    const turnsOff = (names: string) =>
+      screen.queryByText(`disabledOnActivation:${JSON.stringify({ names })}`)
+    const submitted = async () => {
+      fireEvent.click(screen.getByTestId("cogpack-import-submit"))
+      await waitFor(() => expect(applyCogpackImport).toHaveBeenCalled())
+      const choices = applyCogpackImport.mock.calls[0][1]
+      return { ...choices, install: [...choices.install], useNext: [...choices.useNext] }
+    }
+
+    it("ties the install to the version the user keeps or takes (I03)", async () => {
+      await open()
+      // Kept local: `edited` stays at 1.0.0, `gone` stays out.
+      expect(installTick().map(checked)).toEqual([false])
+      expect(screen.queryByTestId("cogpack-import-member-gone")).toBeNull()
+
+      fireEvent.click(useNext(0))
+      expect(installTick().map(checked)).toEqual([true])
+      // Both moves stay possible by hand, and the later choice wins.
+      fireEvent.click(installTick()[0])
+      expect(installTick().map(checked)).toEqual([false])
+      fireEvent.click(useNext(0))
+      fireEvent.click(useNext(0))
+      expect(installTick().map(checked)).toEqual([true])
+
+      fireEvent.click(useNext(1))
+      expect(screen.getByTestId("cogpack-import-member-gone")).toBeVisible()
+      fireEvent.change(screen.getAllByLabelText("token")[1], { target: { value: "s3cret" } })
+      fireEvent.click(useNext(1))
+      const choices = await submitted()
+      expect(choices.install).toEqual(["edited"])
+      expect(choices.useNext).toEqual(["edited"])
+      expect(choices.secrets).toEqual({})
+    })
+
+    it("installs the cogpack's versions for a new cogset", async () => {
+      await open()
+      fireEvent.click(screen.getByText("importNew"))
+      expect(installTick().map(checked)).toEqual([true, true])
+      expect((await submitted()).install).toEqual(["edited", "gone"])
+    })
+
+    it("recomputes what switching turns off as the choices change (I04)", async () => {
+      await open()
+      // 1.0.0 needs nothing: `base` goes, and so does the plugin the user took out.
+      expect(turnsOff("base, gone")).toBeVisible()
+      // 2.0.0 needs `base`.
+      fireEvent.click(installTick()[0])
+      expect(turnsOff("gone")).toBeVisible()
+      fireEvent.click(screen.getByText("importNew"))
+      expect(screen.queryByText(/^disabledOnActivation/)).toBeNull()
+    })
   })
 
   it("shows why a file could not be read, and toasts a failed import", async () => {

@@ -7,6 +7,7 @@ import {
   isCogsetReconciling,
   type CogsetReconcileDeps,
 } from "./reconcile"
+import { startCogsetWriteThrough } from "./write-through"
 
 const secretSchema = {
   configSchema: { type: "object", properties: { token: { type: "string", secret: true } } },
@@ -18,6 +19,7 @@ function world(options: {
   state?: Partial<CogsetStateRow>
   failEnable?: string[]
   failConfig?: string[]
+  blocked?: Set<string>
 }) {
   const cogsets = new Map(options.cogsets.map((row) => [row.id, structuredClone(row)]))
   const installed = new Map(options.installed.map((plugin) => [plugin.id, structuredClone(plugin)]))
@@ -49,7 +51,7 @@ function world(options: {
       if (options.failConfig?.includes(pluginId)) throw new Error("disk full")
       installed.get(pluginId)!.config = config
     },
-    isBlocked: () => false,
+    isBlocked: (plugin) => options.blocked?.has(plugin.id) ?? false,
     now: () => 100,
   }
   return { deps, cogsets, installed, calls, state: () => state }
@@ -185,7 +187,7 @@ describe("activateCogset", () => {
           pluginId: "addon",
           action: "enable",
           ok: false,
-          reason: "dependency-disabled",
+          reason: "dependency-config-failed",
           dependencyId: "base",
         },
         { pluginId: "solo", action: "enable", ok: true },
@@ -216,6 +218,186 @@ describe("activateCogset", () => {
     w.calls.length = 0
     await activateCogset("b", { deps: w.deps })
     expect(w.calls).toContain("config:svc")
+  })
+
+  describe("a running dependency whose config failed (I01)", () => {
+    const needs = (...ids: string[]) => ({
+      dependencies: Object.fromEntries(ids.map((id) => [id, "^1.0.0"])),
+    })
+    // `base` and `mid` already run; `addon` and `solo` are new in this cogset.
+    const run = async (failConfig: string[]) => {
+      const w = world({
+        cogsets: [
+          cogset("s", [
+            { pluginId: "base", config: { endpoint: "NEW" } },
+            { pluginId: "mid" },
+            { pluginId: "addon" },
+            { pluginId: "direct" },
+            { pluginId: "solo" },
+          ]),
+        ],
+        installed: [
+          {
+            id: "base",
+            version: "1.0.0",
+            enabled: true,
+            manifest: {},
+            config: { endpoint: "OLD" },
+          },
+          { id: "mid", version: "1.0.0", enabled: true, manifest: needs("base") },
+          { id: "addon", version: "1.0.0", enabled: false, manifest: needs("mid") },
+          { id: "direct", version: "1.0.0", enabled: false, manifest: needs("base") },
+          { id: "solo", version: "1.0.0", enabled: false, manifest: {} },
+        ],
+        failConfig,
+      })
+      const progress: Array<[number, number]> = []
+      const result = await activateCogset("s", {
+        deps: w.deps,
+        onProgress: (p) => progress.push([p.done, p.total]),
+      })
+      return { w, result, progress }
+    }
+
+    it("starts nothing on top of it, through a plugin that keeps running included", async () => {
+      const { w, result, progress } = await run(["base"])
+      expect(w.calls).toEqual(["config:base", "enable:solo"])
+      const held = { action: "enable", ok: false, reason: "dependency-config-failed" }
+      expect(result.applied.outcomes).toEqual(
+        expect.arrayContaining([
+          { pluginId: "mid", action: "keep", ok: true },
+          { pluginId: "direct", ...held, dependencyId: "base" },
+          // `mid` runs, but on the values `base` was not given.
+          { pluginId: "addon", ...held, dependencyId: "base" },
+          { pluginId: "solo", action: "enable", ok: true },
+        ])
+      )
+      expect(w.installed.get("base")!.enabled).toBe(true)
+      expect(w.installed.get("mid")!.enabled).toBe(true)
+      expect(progress.at(-1)).toEqual([4, 4])
+    })
+
+    it("starts them once its config applies", async () => {
+      const { w, result } = await run([])
+      expect(result.applied.status).toBe("applied")
+      expect(w.calls.filter((call) => call.startsWith("enable:")).sort()).toEqual([
+        "enable:addon",
+        "enable:direct",
+        "enable:solo",
+      ])
+    })
+  })
+
+  describe("a member that never got the cogset's config (I02)", () => {
+    const OLD = { endpoint: "OLD" }
+    const NEW = { endpoint: "NEW" }
+    const target = (w: ReturnType<typeof world>, id = "base") =>
+      w.cogsets.get("b")!.members.find((member) => member.pluginId === id)
+
+    it("keeps its target config through a platform block, and applies it once supported", async () => {
+      const blocked = new Set(["base"])
+      const w = world({
+        cogsets: [
+          cogset("a", [{ pluginId: "base", config: OLD }]),
+          cogset("b", [{ pluginId: "base", config: NEW }]),
+        ],
+        installed: [{ id: "base", version: "1.0.0", enabled: false, manifest: {}, config: OLD }],
+        state: { appliedCogsetId: "a" },
+        blocked,
+      })
+      const result = await activateCogset("b", { deps: w.deps })
+      expect(result.applied.configNotApplied).toEqual(["base"])
+      await activateCogset("a", { deps: w.deps })
+      expect(target(w)?.config).toEqual(NEW)
+
+      blocked.clear()
+      const supported = await activateCogset("b", { deps: w.deps })
+      expect(w.installed.get("base")).toMatchObject({ enabled: true, config: NEW })
+      expect(supported.applied).not.toHaveProperty("configNotApplied")
+      // From here on it is this cogset's own config, and is captured as usual.
+      w.installed.get("base")!.config = { endpoint: "EDITED" }
+      await activateCogset("a", { deps: w.deps })
+      expect(target(w)?.config).toEqual({ endpoint: "EDITED" })
+    })
+
+    it.each([
+      ["missing", { dependencies: { gone: "^1.0.0" } }, []],
+      ["at another version", { dependencies: { lib: "^2.0.0" } }, ["lib"]],
+      ["part of a loop", { dependencies: { base: "^1.0.0" } }, []],
+    ])("keeps its target config when its dependency is %s", async (_case, manifest, extra) => {
+      const w = world({
+        cogsets: [cogset("a", []), cogset("b", [{ pluginId: "base", config: NEW }])],
+        installed: [
+          { id: "base", version: "1.0.0", enabled: false, manifest, config: OLD },
+          ...extra.map((id) => ({ id, version: "1.0.0", enabled: false, manifest: {} })),
+        ],
+      })
+      await activateCogset("b", { deps: w.deps })
+      await activateCogset("a", { deps: w.deps })
+      expect(target(w)?.config).toEqual(NEW)
+    })
+
+    it("still captures members that have it: held back at enable time, or added later", async () => {
+      const w = world({
+        cogsets: [
+          cogset("a", []),
+          cogset("b", [
+            { pluginId: "base", config: NEW },
+            { pluginId: "addon", config: { mode: "x" } },
+          ]),
+        ],
+        installed: [
+          { id: "base", version: "1.0.0", enabled: false, manifest: {}, config: OLD },
+          {
+            id: "addon",
+            version: "1.0.0",
+            enabled: false,
+            manifest: { dependencies: { base: "^1.0.0" } },
+            // Already what the cogset asks for, so there was no config step.
+            config: { mode: "x" },
+          },
+          { id: "late", version: "1.0.0", enabled: true, manifest: {}, config: { l: 1 } },
+        ],
+        failConfig: ["base"],
+      })
+      const result = await activateCogset("b", { deps: w.deps })
+      expect(result.applied.configNotApplied).toEqual(["base"])
+      w.installed.get("addon")!.config = { mode: "y" }
+      await w.deps.updateCogset("b", {
+        members: [...w.cogsets.get("b")!.members, { pluginId: "late" }],
+      })
+      await activateCogset("a", { deps: w.deps })
+      expect(target(w)?.config).toEqual(NEW)
+      expect(target(w, "addon")?.config).toEqual({ mode: "y" })
+      expect(target(w, "late")?.config).toEqual({ l: 1 })
+    })
+
+    it("keeps what the user saved for it while the cogset was applied", async () => {
+      const w = world({
+        cogsets: [cogset("a", []), cogset("b", [{ pluginId: "base", config: NEW }])],
+        installed: [{ id: "base", version: "1.0.0", enabled: true, manifest: {}, config: OLD }],
+        failConfig: ["base"],
+      })
+      let save: (id: string, config: Record<string, unknown>) => void = () => undefined
+      const writeThrough = startCogsetWriteThrough({
+        ...w.deps,
+        updateState: w.deps.updateState,
+        subscribeIntent: () => () => undefined,
+        subscribeConfig: (listener) => {
+          save = listener
+          return () => undefined
+        },
+        getPluginManifest: async (id) => w.installed.get(id)?.manifest,
+        isReconciling: isCogsetReconciling,
+      })
+      w.deps.settleWriteThrough = writeThrough.settled
+      await activateCogset("b", { deps: w.deps })
+      w.installed.get("base")!.config = { endpoint: "MINE" }
+      save("base", { endpoint: "MINE" })
+      await activateCogset("a", { deps: w.deps })
+      expect(target(w)?.config).toEqual({ endpoint: "MINE" })
+      writeThrough.stop()
+    })
   })
 
   it("stays applied when only optional members are missing", async () => {

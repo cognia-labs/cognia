@@ -9,6 +9,7 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
+import { disabledByImportedCogset } from "./effective-plan"
 import {
   applyCogpackImport,
   CogpackRefusedError,
@@ -243,7 +244,15 @@ describe("planCogpackImport", () => {
         installedVersion: "1.5.0",
       },
     ])
-    expect(plan.disabledOnActivation.sort()).toEqual(["games", "too-old"])
+    // `older` 2.0.0 needs a newer `too-old`, so installing it takes itself out.
+    const selection = { mode: "new" as const, useNext: new Set<string>() }
+    expect(
+      disabledByImportedCogset(plan, { ...selection, install: new Set(["older"]) }).sort()
+    ).toEqual(["games", "older"])
+    expect(disabledByImportedCogset(plan, { ...selection, install: new Set() }).sort()).toEqual([
+      "games",
+      "too-old",
+    ])
     expect(plan.compatibility).toEqual({
       minHostVersion: "0.1.0",
       hostVersion: "0.4.0",
@@ -306,11 +315,13 @@ function applyDeps() {
   const updated: Array<{ id: string; patch: unknown }> = []
   const installs: CogpackInstallRow[] = []
   const deps: CogpackImportApplyDeps & {
+    installEmbedded: jest.Mock
     rescan: jest.Mock
     applyConfig: jest.Mock
     getPlugin: jest.Mock
     trustSigner: jest.Mock
   } = {
+    installEmbedded: jest.fn(async () => []),
     rescan: jest.fn(async () => undefined),
     getPlugin: jest.fn(async (id: string) => rowsAfterImport[id]),
     applyConfig: jest.fn(async () => undefined),
@@ -558,6 +569,146 @@ describe("applyCogpackImport", () => {
   })
 })
 
+describe("updating a cogset the user changed (I03)", () => {
+  const cogset = (members: CogsetMember[], extra: Partial<CogsetRow> = {}): CogsetRow => ({
+    id: "c1",
+    name: "Deep writer",
+    members,
+    source: { kind: "manual" },
+    createdAt: 1,
+    updatedAt: 1,
+    ...extra,
+  })
+  /** The cogpack's 1.0.0 of `older`, then the 2.0.0 the file carries. */
+  async function updatePlan(current: CogsetRow) {
+    const bytes = await cogpackBytes()
+    const previous = structuredClone((await inspectCogpack(bytes)).manifest)
+    const older = previous.members.find((item) => item.id === "older")!
+    older.version = "1.0.0"
+    return planCogpackImport(
+      bytes,
+      planDeps({
+        listPreviousInstalls: async () => [
+          { id: "i1", cogsetId: "c1", manifest: previous } as CogpackInstallRow,
+        ],
+        getCogset: async () => current,
+      })
+    )
+  }
+  const apply = async (current: CogsetRow, install: string[], useNext: string[] = []) => {
+    const plan = await updatePlan(current)
+    const a = applyDeps()
+    const result = await applyCogpackImport(
+      plan,
+      {
+        install: new Set(install),
+        secrets: { older: { token: "s3cret" } },
+        trustSigner: false,
+        mode: "update",
+        useNext: new Set(useNext),
+      },
+      { deps: a.deps }
+    )
+    const patch = a.updated[0].patch as Pick<CogsetRow, "members" | "lastApplied">
+    return { a, result, patch, older: patch.members.find((m) => m.pluginId === "older") }
+  }
+  const edited = { pluginId: "older", expectedVersion: "1.0.0", config: { mode: "mine" } }
+
+  it("never installs one version and pins another", async () => {
+    const kept = await apply(cogset([edited]), [])
+    expect(installers.older).not.toHaveBeenCalled()
+    expect(kept.older).toEqual(edited)
+    const installed = await apply(cogset([edited]), ["older"])
+    expect(installers.older).toHaveBeenCalledTimes(1)
+    expect(installed.older).toEqual({ ...edited, expectedVersion: "2.0.0" })
+    const next = await apply(cogset([edited]), ["older"], ["older"])
+    expect(next.older).toEqual({ ...edited, expectedVersion: "2.0.0", config: { mode: "fast" } })
+  })
+
+  it("does not install, list or configure a plugin the user removed", async () => {
+    const { a, result, older } = await apply(cogset([]), ["older"])
+    expect(installers.older).not.toHaveBeenCalled()
+    expect(older).toBeUndefined()
+    expect(result.missing.map((entry) => entry.pluginId)).not.toContain("older")
+    expect(a.deps.applyConfig).not.toHaveBeenCalled()
+    expect(result.unappliedSecrets).toEqual([
+      { pluginId: "older", fields: ["token"], reason: "not-installed" },
+    ])
+  })
+
+  it("marks the config it changed as not applied, so switching away keeps it (I02)", async () => {
+    const lastApplied = { status: "applied" as const, at: 1, outcomes: [] }
+    const running = cogset([edited, { pluginId: "mine", config: { a: 1 } }], { lastApplied })
+    expect((await apply(running, ["older"], ["older"])).patch.lastApplied).toEqual({
+      ...lastApplied,
+      configNotApplied: ["older"],
+    })
+    // Nothing changed for the running plugins: they hold what the cogset asks for.
+    expect((await apply(running, ["older"])).patch.lastApplied).toEqual(lastApplied)
+    expect((await apply(cogset([edited]), [], ["older"])).patch).not.toHaveProperty("lastApplied")
+  })
+})
+
+describe("embedded members (P06)", () => {
+  it("install as one batch, and leave discovery to it", async () => {
+    const embedded = { pluginId: "fresh", pluginName: "Fresh", version: "1.0.0", files: new Map() }
+    const base = planDeps()
+    const plan = await planCogpackImport(await cogpackBytes(), {
+      ...base,
+      resolveMember: async (member, files) =>
+        member.id === "fresh"
+          ? { manifest: { id: "fresh" } as PluginManifest, install: embedded }
+          : member.id === "same"
+            ? {
+                manifest: { id: "same" } as PluginManifest,
+                install: { ...embedded, pluginId: "same" },
+              }
+            : base.resolveMember(member, files),
+      listInstalled: async () => [],
+    })
+    const choices = {
+      secrets: {},
+      trustSigner: false,
+      mode: "new" as const,
+      useNext: new Set<string>(),
+    }
+    const run = async (install: string[]) => {
+      const a = applyDeps()
+      a.deps.installEmbedded.mockImplementation(async (plugins, _via, onSettled) => {
+        onSettled("fresh")
+        // `same` never got as far as writing its files.
+        return plugins.map(({ pluginId }: { pluginId: string }) =>
+          pluginId === "same"
+            ? { pluginId, error: new Error("in use") }
+            : { pluginId, warnings: [] }
+        )
+      })
+      const progress: number[] = []
+      const result = await applyCogpackImport(
+        plan,
+        { ...choices, install: new Set(install) },
+        { deps: a.deps, onProgress: (p) => progress.push(p.done) }
+      )
+      return { a, result, progress }
+    }
+    const alone = await run(["fresh", "same"])
+    expect(alone.a.deps.installEmbedded).toHaveBeenCalledTimes(1)
+    expect(alone.a.deps.installEmbedded).toHaveBeenCalledWith(
+      [embedded, { ...embedded, pluginId: "same" }],
+      { cogpackId: "deep-writer", version: "2.0.0", fingerprint: plan.inspected.fingerprint },
+      expect.any(Function)
+    )
+    expect(alone.result.installed).toEqual(["fresh"])
+    expect(alone.result.failed).toEqual([{ pluginId: "same", message: "in use" }])
+    expect(alone.a.deps.rescan).not.toHaveBeenCalled()
+
+    const mixed = await run(["fresh", "same", "older"])
+    expect(mixed.result.installed).toEqual(["fresh", "older"])
+    expect(mixed.progress).toEqual([0, 1, 3])
+    expect(mixed.a.deps.rescan).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("cogpack agent packages", () => {
   it("plans Pi packages as install steps and other hosts as manual commands", async () => {
     const loadPi = jest.fn(async () => piSnapshot())
@@ -736,7 +887,7 @@ describe("agent-only cogpacks", () => {
     )
     expect(plan.members).toEqual([])
     // Activating an empty cogset would turn every installed plugin off; there is none to activate.
-    expect(plan.disabledOnActivation).toEqual([])
+    expect(plan.activation).toBeUndefined()
     expect(plan.update).toBeUndefined()
     expect(getState).not.toHaveBeenCalled()
     expect(listPreviousInstalls).not.toHaveBeenCalled()

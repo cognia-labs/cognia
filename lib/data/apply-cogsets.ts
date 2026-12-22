@@ -12,6 +12,7 @@
  */
 
 import type { CogniaDB } from "@/lib/db/schema"
+import { withConfigNotApplied } from "@/lib/db/plugin-cogsets"
 import {
   COGSET_STATE_ID,
   type CogpackInstallRow,
@@ -61,10 +62,13 @@ export async function applyCogsetBackup(args: ApplyCogsetBackupArgs): Promise<vo
         cogsetIdMap.set(raw.id, existing.id)
         break
       case "overwrite":
-        // Keep this host's record of the last activation; it is about this host.
+        // Keep this host's record of the last activation, minus the configs the
+        // backup replaces: the plugins still hold the old ones.
         await db.pluginCogsets.put({
           ...row,
-          ...(existing.lastApplied ? { lastApplied: existing.lastApplied } : {}),
+          ...(existing.lastApplied
+            ? { lastApplied: withConfigNotApplied(existing, existing.lastApplied, row.members) }
+            : {}),
         })
         count(summary.overwritten, "pluginCogsets")
         cogsetIdMap.set(raw.id, row.id)

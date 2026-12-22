@@ -21,6 +21,8 @@ const marketplace = {
   getPlugin: jest.fn(),
   getVersions: jest.fn(),
   installPlugin: jest.fn(),
+  stagePluginUpdate: jest.fn(),
+  discardStagedPluginUpdate: jest.fn(async (_staged: unknown) => undefined),
 }
 jest.mock("@/lib/plugin/package/marketplace", () => ({ getPluginMarketplace: () => marketplace }))
 const previewBundleManifest = jest.fn()
@@ -33,14 +35,10 @@ jest.mock("@/lib/plugin/vscode-shim/openvsx-install-flow", () => ({
   createOpenVsxInstallClient: (deps: { viaCogpack?: unknown }) => createOpenVsxInstallClient(deps),
   OpenVsxPinMismatchError: class OpenVsxPinMismatchError extends Error {},
 }))
-const installEmbeddedPlugin = jest.fn()
-jest.mock("./plugin-tree", () => ({
-  installEmbeddedPlugin: (...args: unknown[]) => installEmbeddedPlugin(...args),
-}))
 
 import type { CogpackMember } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
-import { resolveCogpackMember } from "./resolvers"
+import { resolveCogpackMember, type MemberResolution } from "./resolvers"
 
 const SHA = "0123456789abcdef0123456789abcdef01234567"
 const viaCogpack = { cogpackId: "p", version: "1.0.0", fingerprint: "f" }
@@ -51,6 +49,15 @@ const member = (source: CogpackMember["source"], id = "x"): CogpackMember => ({
   optional: false,
   source,
 })
+
+/** Run a member's own installer; an embedded one has none. */
+const installWith = (
+  resolution: MemberResolution,
+  context: Parameters<Extract<MemberResolution["install"], (...args: never[]) => unknown>>[0]
+) => {
+  if (typeof resolution.install !== "function") throw new Error("not a single install")
+  return resolution.install(context)
+}
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -79,7 +86,7 @@ describe("resolveCogpackMember", () => {
     ).resolves.toEqual({ unavailable: { reason: "desktop-only" } })
   })
 
-  it("installs embedded files through the directory installer", async () => {
+  it("hands over an embedded member's files, held to the pinned id and version", async () => {
     const files = new Map([
       ["plugin.json", new TextEncoder().encode('{"id":"x","version":"1.2.0"}')],
     ])
@@ -88,12 +95,11 @@ describe("resolveCogpackMember", () => {
       files
     )
     expect(resolution.manifest).toEqual({ id: "x", version: "1.2.0" })
-    await resolution.install!({ viaCogpack })
-    expect(installEmbeddedPlugin).toHaveBeenCalledWith(files, {
+    expect(resolution.install).toEqual({
       pluginId: "x",
       pluginName: "x",
       version: "1.2.0",
-      viaCogpack,
+      files,
     })
     await expect(
       resolveCogpackMember(member({ kind: "embedded", root: "plugins/x", files: [] }), new Map())
@@ -127,7 +133,7 @@ describe("resolveCogpackMember", () => {
 
   it("previews GitHub at the pinned commit and installs that commit", async () => {
     fetchGithubPluginPreview.mockResolvedValueOnce({
-      manifest: { id: "x" },
+      manifest: { id: "x", version: "1.2.0" },
       generatedFiles: { "plugin.json": "{}" },
       ref: { owner: "a", repo: "b", ref: SHA, subdir: "pkg" },
     })
@@ -141,7 +147,7 @@ describe("resolveCogpackMember", () => {
       ref: SHA,
       subdir: "pkg",
     })
-    await resolution.install!({ viaCogpack })
+    await installWith(resolution, { viaCogpack })
     expect(manager.installPluginFromGithub).toHaveBeenCalledWith(
       "a/b",
       SHA,
@@ -161,13 +167,14 @@ describe("resolveCogpackMember", () => {
   it("installs the registry version without pulling dependencies, and refuses another registry", async () => {
     marketplace.getRegistryUrl.mockReturnValue("https://r.example")
     marketplace.getVersions.mockResolvedValue([{ version: "1.2.0" }])
+    marketplace.stagePluginUpdate.mockResolvedValue({ manifest: { id: "x", version: "1.2.0" } })
     marketplace.getPlugin.mockResolvedValueOnce({ manifest: { id: "x" } })
     marketplace.installPlugin.mockResolvedValueOnce({ success: true })
     const resolution = await resolveCogpackMember(
       member({ kind: "registry", registryUrl: "https://r.example", version: "1.2.0" }),
       undefined
     )
-    await resolution.install!({ viaCogpack })
+    await installWith(resolution, { viaCogpack })
     expect(marketplace.installPlugin).toHaveBeenCalledWith("x", "1.2.0", {
       installDependencies: false,
       viaCogpack,
@@ -178,7 +185,7 @@ describe("resolveCogpackMember", () => {
       member({ kind: "registry", registryUrl: "https://r.example", version: "1.2.0" }),
       undefined
     )
-    await expect(failing.install!({ viaCogpack })).rejects.toThrow("gone")
+    await expect(installWith(failing, { viaCogpack })).rejects.toThrow("gone")
     await expect(
       resolveCogpackMember(
         member({ kind: "registry", registryUrl: "https://other", version: "1.2.0" }),
@@ -196,6 +203,9 @@ describe("resolveCogpackMember", () => {
     })
     beforeEach(() => {
       marketplace.getRegistryUrl.mockReturnValue("https://r.example")
+      marketplace.stagePluginUpdate.mockImplementation(async (id, { version }) => ({
+        manifest: { id, version },
+      }))
       marketplace.getPlugin.mockResolvedValue({ manifest: { id: "x" } })
     })
 
@@ -206,7 +216,7 @@ describe("resolveCogpackMember", () => {
       ])
       marketplace.installPlugin.mockResolvedValueOnce({ success: true })
       const resolution = await resolveCogpackMember(pinned, undefined)
-      await resolution.install!({ viaCogpack })
+      await installWith(resolution, { viaCogpack })
       expect(marketplace.installPlugin).toHaveBeenCalledWith("x", "1.2.0", {
         installDependencies: false,
         viaCogpack,
@@ -235,8 +245,100 @@ describe("resolveCogpackMember", () => {
     })
   })
 
+  describe("the version a registry member pins (I09)", () => {
+    const LATEST = {
+      id: "x",
+      version: "2.0.0",
+      permissions: ["shell:execute"],
+      dependencies: { core: "^2.0.0" },
+    }
+    const PINNED = { id: "x", version: "1.2.0", permissions: ["network:fetch"] }
+    const packages: Record<string, unknown> = { "1.2.0": PINNED, "2.0.0": LATEST }
+    const registry = () =>
+      resolveCogpackMember(
+        member({ kind: "registry", registryUrl: "https://r.example", version: "1.2.0" }),
+        undefined
+      )
+    beforeEach(() => {
+      marketplace.getRegistryUrl.mockReturnValue("https://r.example")
+      // The details endpoint only knows the latest version.
+      marketplace.getPlugin.mockResolvedValue({ version: "2.0.0", manifest: LATEST })
+      marketplace.getVersions.mockResolvedValue([
+        { version: "2.0.0", checksum: "b".repeat(64) },
+        { version: "1.2.0", checksum: "a".repeat(64) },
+      ])
+      marketplace.stagePluginUpdate.mockImplementation(async (_id, { version }) => ({
+        transactionId: `t-${version}`,
+        manifest: packages[version],
+      }))
+      marketplace.installPlugin.mockResolvedValue({ success: true })
+    })
+
+    it("reviews the pinned package, not the latest details, and installs the reviewed one", async () => {
+      const resolution = await registry()
+      expect(resolution.manifest).toEqual(PINNED)
+      expect(marketplace.stagePluginUpdate).toHaveBeenCalledWith("x", {
+        version: "1.2.0",
+        checksum: "a".repeat(64),
+      })
+      expect(marketplace.discardStagedPluginUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ transactionId: "t-1.2.0" })
+      )
+      await installWith(resolution, { viaCogpack })
+      expect(marketplace.installPlugin).toHaveBeenCalledWith("x", "1.2.0", {
+        installDependencies: false,
+        viaCogpack,
+        expectedChecksum: "a".repeat(64),
+      })
+    })
+
+    it("keeps the review when its package cannot be cleaned up", async () => {
+      marketplace.discardStagedPluginUpdate.mockRejectedValueOnce(new Error("EBUSY"))
+      await expect(registry()).resolves.toMatchObject({ manifest: PINNED })
+    })
+
+    it("is unavailable when the package cannot be read or the versions cannot be listed", async () => {
+      marketplace.stagePluginUpdate.mockRejectedValueOnce(new Error("checksum mismatch"))
+      await expect(registry()).resolves.toEqual({
+        unavailable: { reason: "preview-failed", detail: "checksum mismatch" },
+      })
+      marketplace.getVersions.mockRejectedValueOnce(new Error("offline"))
+      await expect(registry()).resolves.toEqual({
+        unavailable: { reason: "preview-failed", detail: "offline" },
+      })
+    })
+  })
+
+  it("refuses a source that holds another plugin or version than the pin (I09)", async () => {
+    const other = { id: "x", version: "9.9.9" }
+    const unavailable = {
+      reason: "pin-mismatch",
+      detail: "The source holds x@9.9.9, not the pinned x@1.2.0",
+    }
+    fetchGithubPluginPreview.mockResolvedValueOnce({ manifest: other, ref: {} })
+    previewBundleManifest.mockResolvedValueOnce({ manifest: other })
+    openVsx.getPlugin.mockResolvedValueOnce({ manifest: other })
+    for (const source of [
+      { kind: "github" as const, owner: "a", repo: "b", commit: SHA },
+      { kind: "url" as const, bundleUrl: "https://b/x.zip", sha256: "a".repeat(64) },
+      {
+        kind: "openvsx" as const,
+        namespace: "acme",
+        name: "x",
+        version: "1.2.0",
+        sha256: "a".repeat(64),
+      },
+    ]) {
+      await expect(resolveCogpackMember(member(source), undefined)).resolves.toEqual({
+        unavailable,
+      })
+    }
+  })
+
   it("previews and installs a signed bundle pinned by its hash, with the approved grant", async () => {
-    previewBundleManifest.mockResolvedValueOnce({ manifest: { id: "x", type: "wasm" } })
+    previewBundleManifest.mockResolvedValueOnce({
+      manifest: { id: "x", version: "1.2.0", type: "wasm" },
+    })
     const source = {
       kind: "url" as const,
       bundleUrl: "https://b/x.zip",
@@ -252,20 +354,20 @@ describe("resolveCogpackMember", () => {
     }
     expect(previewBundleManifest).toHaveBeenCalledWith(args)
     const grantDecision = { pluginId: "x", grantedPermissions: [], grantedPreopens: [] }
-    await resolution.install!({ viaCogpack, grantDecision })
+    await installWith(resolution, { viaCogpack, grantDecision })
     expect(manager.installWasmPluginFromUrl).toHaveBeenCalledWith(args, grantDecision, {
       viaCogpack,
     })
   })
 
   it("stages Open VSX at the pinned version and passes the provenance at install", async () => {
-    openVsx.getPlugin.mockResolvedValueOnce({ manifest: { id: "x" } })
+    openVsx.getPlugin.mockResolvedValueOnce({ manifest: { id: "x", version: "1.2.0" } })
     const resolution = await resolveCogpackMember(
       member({
         kind: "openvsx",
         namespace: "acme",
         name: "x",
-        version: "3.0.0",
+        version: "1.2.0",
         sha256: "a".repeat(64),
       }),
       undefined
@@ -275,12 +377,12 @@ describe("resolveCogpackMember", () => {
       pinnedRoot: unknown
       viaCogpack?: unknown
     }
-    expect(deps.requestedVersion).toBe("3.0.0")
+    expect(deps.requestedVersion).toBe("1.2.0")
     expect(deps.pinnedRoot).toEqual({ sha256: "a".repeat(64) })
     expect(deps.viaCogpack).toBeUndefined()
-    await resolution.install!({ viaCogpack })
+    await installWith(resolution, { viaCogpack })
     expect(deps.viaCogpack).toEqual(viaCogpack)
-    expect(openVsx.installPlugin).toHaveBeenCalledWith("x", "3.0.0")
+    expect(openVsx.installPlugin).toHaveBeenCalledWith("x", "1.2.0")
   })
 
   it("reports an Open VSX build other than the pinned one as a pin mismatch", async () => {
@@ -288,7 +390,7 @@ describe("resolveCogpackMember", () => {
       "@/lib/plugin/vscode-shim/openvsx-install-flow"
     )
     openVsx.getPlugin.mockRejectedValueOnce(
-      new OpenVsxPinMismatchError("x@3.0.0 resolves to its linux-x64 build here")
+      new OpenVsxPinMismatchError("x@1.2.0 resolves to its linux-x64 build here")
     )
     await expect(
       resolveCogpackMember(
@@ -296,7 +398,7 @@ describe("resolveCogpackMember", () => {
           kind: "openvsx",
           namespace: "acme",
           name: "x",
-          version: "3.0.0",
+          version: "1.2.0",
           sha256: "a".repeat(64),
           targetPlatform: "darwin-arm64",
         }),
@@ -305,7 +407,7 @@ describe("resolveCogpackMember", () => {
     ).resolves.toEqual({
       unavailable: {
         reason: "pin-mismatch",
-        detail: "x@3.0.0 resolves to its linux-x64 build here",
+        detail: "x@1.2.0 resolves to its linux-x64 build here",
       },
     })
     expect(createOpenVsxInstallClient.mock.calls[0][0]).toMatchObject({
@@ -335,7 +437,9 @@ describe("resolveCogpackMember", () => {
       const reviewStagedWasm = jest.fn(async () => decision)
       const resolution = await resolveGit()
       expect(resolution.manifest).toBeUndefined()
-      await expect(resolution.install!({ viaCogpack, reviewStagedWasm })).resolves.toBeUndefined()
+      await expect(
+        installWith(resolution, { viaCogpack, reviewStagedWasm })
+      ).resolves.toBeUndefined()
       expect(manager.installWasmPluginFromGit).toHaveBeenCalledWith(
         { repoUrl: "https://g/x.git", commit: SHA, viaCogpack },
         expect.any(Function)
@@ -350,7 +454,7 @@ describe("resolveCogpackMember", () => {
       stageAs({ id: "x", version: "1.2.0" })
       const resolution = await resolveGit()
       await expect(
-        resolution.install!({ viaCogpack, reviewStagedWasm: async () => null })
+        installWith(resolution, { viaCogpack, reviewStagedWasm: async () => null })
       ).rejects.toThrow("Capability review cancelled")
     })
 
@@ -362,7 +466,7 @@ describe("resolveCogpackMember", () => {
       ]) {
         stageAs(manifest)
         const resolution = await resolveGit()
-        await expect(resolution.install!({ viaCogpack, reviewStagedWasm })).rejects.toThrow(
+        await expect(installWith(resolution, { viaCogpack, reviewStagedWasm })).rejects.toThrow(
           "not the pinned x@1.2.0"
         )
       }
@@ -371,7 +475,7 @@ describe("resolveCogpackMember", () => {
 
     it("never installs without a reviewer", async () => {
       const resolution = await resolveGit()
-      await expect(resolution.install!({ viaCogpack })).rejects.toThrow("capability review")
+      await expect(installWith(resolution, { viaCogpack })).rejects.toThrow("capability review")
       expect(manager.installWasmPluginFromGit).not.toHaveBeenCalled()
     })
   })

@@ -36,6 +36,7 @@ jest.mock("@/lib/accounts/active-account-id", () => ({ getActiveAccountId: () =>
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createCogset, getCogset, updateCogsetState } from "@/lib/db/plugin-cogsets"
 import { getPlugin, upsertPlugin } from "@/lib/db/plugins"
+import { getDb } from "@/lib/db/schema"
 import {
   __resetPluginConfigReferencesForTesting,
   __setPluginConfigReferenceBackendsForTesting,
@@ -84,6 +85,8 @@ afterAll(async () => {
 let keychain: Map<string, string>
 let environment: Record<string, string>
 let envSupported: boolean
+/** A secret value the keychain refuses to store. */
+let refuseSecret: string | null
 
 beforeEach(async () => {
   await dbFixture.restore()
@@ -91,6 +94,7 @@ beforeEach(async () => {
   mirrored = false
   setTauri(true)
   envSupported = true
+  refuseSecret = null
   projectState.activeProjectId = null
   projectState.projects = []
   for (const id of Object.keys(storePlugins)) delete storePlugins[id]
@@ -100,7 +104,10 @@ beforeEach(async () => {
   environment = { API_HOST: "h.example", OTHER: "o.example" }
   const secrets: PluginConfigSecretBackend = {
     read: async (ref) => keychain.get(`${ref.pluginId}/${ref.field}`) ?? null,
-    write: async (ref, value) => void keychain.set(`${ref.pluginId}/${ref.field}`, value),
+    write: async (ref, value) => {
+      if (value === refuseSecret) throw new Error("locked")
+      keychain.set(`${ref.pluginId}/${ref.field}`, value)
+    },
     remove: async (ref) => void keychain.delete(`${ref.pluginId}/${ref.field}`),
   }
   const env: PluginConfigEnvReader = {
@@ -151,7 +158,7 @@ describe("getPluginConfigScopes", () => {
     await install({ model: "m" })
     const scopes = await getPluginConfigScopes("p")
     expect(scopes).toEqual({
-      global: { config: { model: "m" } },
+      global: { config: { model: "m" }, editable: true },
       workspace: null,
       secretFields: ["apiKey"],
       secretStorage: "keychain",
@@ -388,6 +395,114 @@ describe("savePluginConfig (workspace)", () => {
     expect(getCachedPluginUserOverrides("p").envReferences).toEqual([
       { path: ["model"], name: "API_HOST" },
     ])
+  })
+})
+
+describe("a save that fails changes nothing", () => {
+  const twoSecrets = {
+    ...manifest,
+    configSchema: {
+      ...manifest.configSchema,
+      properties: { ...manifest.configSchema.properties, token: { type: "string", secret: true } },
+    },
+  }
+
+  async function appliedWorkspace() {
+    await install({ model: "global", apiKey: "$KEYCHAIN", token: "$KEYCHAIN" })
+    storePlugins.p = { manifest: twoSecrets }
+    keychain.set("p/apiKey", "old-a")
+    keychain.set("p/token", "old-t")
+    const cogset = await bindWorkspace([{ pluginId: "p", config: { model: "old" } }])
+    await updateCogsetState({ appliedCogsetId: cogset.id })
+    return cogset
+  }
+
+  async function stored(cogsetId: string) {
+    const row = await getPlugin("p")
+    return {
+      config: row?.config,
+      approvals: row?.userOverrides?.envReferences,
+      members: (await getCogset(cogsetId))?.members,
+      keychain: Object.fromEntries(keychain),
+    }
+  }
+
+  const edit = {
+    model: "$ENV:API_HOST",
+    apiKey: "new-a",
+    token: "new-t",
+  }
+
+  it("when the keychain refuses the second secret", async () => {
+    const cogset = await appliedWorkspace()
+    const before = await stored(cogset.id)
+    refuseSecret = "new-t"
+    expect(await settingsError(savePluginConfig("p", "workspace", edit))).toBe(
+      "secret-store-unavailable"
+    )
+    expect(await stored(cogset.id)).toEqual(before)
+    expect(getCachedPluginUserOverrides("p").envReferences).toBeUndefined()
+    expect(notifyPluginConfigChanged).not.toHaveBeenCalled()
+  })
+
+  it("when the database refuses the cogset", async () => {
+    const cogset = await appliedWorkspace()
+    const before = await stored(cogset.id)
+    const refuse = () => {
+      throw new Error("quota")
+    }
+    getDb().pluginCogsets.hook("updating", refuse)
+    try {
+      await expect(savePluginConfig("p", "workspace", edit)).rejects.toThrow()
+    } finally {
+      getDb().pluginCogsets.hook("updating").unsubscribe(refuse)
+    }
+    expect(await stored(cogset.id)).toEqual(before)
+    expect(getCachedPluginUserOverrides("p").envReferences).toBeUndefined()
+    expect(notifyPluginConfigChanged).not.toHaveBeenCalled()
+  })
+})
+
+describe("the target of a save", () => {
+  it("approves a credential reference typed in the workspace form, never one already there", async () => {
+    await install({ apiKey: "$ENV:OTHER" })
+    await bindWorkspace([{ pluginId: "p" }])
+    await savePluginConfig("p", "workspace", { model: "work", apiKey: "$ENV:OTHER" })
+    expect(getCachedPluginUserOverrides("p").envReferences).toBeUndefined()
+
+    await savePluginConfig("p", "workspace", { model: "work", apiKey: "$ENV:API_HOST" })
+    const saved = (await getPlugin("p"))?.config
+    expect(resolvePluginRuntimeConfig("p", manifest, saved)).toMatchObject({ apiKey: "h.example" })
+  })
+
+  it("is the cogset the form showed, even after the workspace moved to another", async () => {
+    await install()
+    const a = await bindWorkspace([{ pluginId: "p", config: { model: "a" } }])
+    const b = await bindWorkspace([{ pluginId: "p", config: { model: "b" } }])
+    const scopes = await savePluginConfig(
+      "p",
+      { scope: "workspace", cogsetId: a.id },
+      { model: "a2" }
+    )
+    expect((await getCogset(a.id))?.members[0].config).toEqual({ model: "a2" })
+    expect((await getCogset(b.id))?.members[0].config).toEqual({ model: "b" })
+    expect(scopes.workspace).toMatchObject({ cogsetId: b.id, config: { model: "b" } })
+  })
+
+  it("is never a mirrored client's own copy, in either scope", async () => {
+    await install({ model: "host" })
+    mirrored = true
+    expect((await getPluginConfigScopes("p")).global.editable).toBe(false)
+    expect(await settingsError(savePluginConfig("p", "global", { model: "x" }))).toBe(
+      "mirrored-client"
+    )
+    expect(await settingsError(resetPluginConfigField("p", "global", "model"))).toBe(
+      "mirrored-client"
+    )
+    expect(await settingsError(approvePluginConfigEnvReference("p", "global", "model"))).toBe(
+      "mirrored-client"
+    )
+    expect((await getPlugin("p"))?.config).toEqual({ model: "host" })
   })
 })
 

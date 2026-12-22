@@ -7,12 +7,14 @@
 
 import {
   COGSET_STATE_ID,
+  type CogsetAppliedState,
   type CogsetMember,
   type CogsetRow,
   type CogsetSource,
   type CogsetStateRow,
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
+import { stableStringify } from "./plugins"
 import { recordTombstones } from "./tombstones"
 
 import { getDb } from "./schema"
@@ -35,6 +37,32 @@ export function normalizeCogsetMembers(members: readonly CogsetMember[]): Cogset
     })
   }
   return [...byId.values()].sort((a, b) => a.pluginId.localeCompare(b.pluginId))
+}
+
+/**
+ * `lastApplied`, with the members whose config is about to change marked as not
+ * applied. A write that replaces a cogset's members without activating it
+ * leaves the plugins on the old config, and switching away must not save that
+ * over the new one.
+ */
+export function withConfigNotApplied(
+  before: Pick<CogsetRow, "members">,
+  lastApplied: CogsetAppliedState,
+  members: readonly CogsetMember[]
+): CogsetAppliedState {
+  const configs = new Map(before.members.map((member) => [member.pluginId, member.config]))
+  const changed = members
+    .filter(
+      (member) =>
+        member.config &&
+        stableStringify(member.config) !== stableStringify(configs.get(member.pluginId))
+    )
+    .map((member) => member.pluginId)
+  if (changed.length === 0) return lastApplied
+  return {
+    ...lastApplied,
+    configNotApplied: [...new Set([...(lastApplied.configNotApplied ?? []), ...changed])],
+  }
 }
 
 export async function listCogsets(): Promise<CogsetRow[]> {
