@@ -13,7 +13,7 @@
 // Card → main: `request` (`requestId`, `source: "pet-card"`, a `kind`).
 // Main → card: `result` (the answer to one request) and `event` (`ready` when
 // the main side starts, `conversation-changed`, `state`, `approvals`,
-// `attachment`, `dictation`, `activity`).
+// `attachment`, `dictation`, `activity`, `call`).
 //
 // Every request that names the conversation carries the `conversationId` the
 // card is showing. The main window refuses a mismatch with
@@ -41,6 +41,21 @@ import {
   PET_ACTIVITY_SECTION_MAX,
   type PetActivity,
 } from "@/lib/pet/activity/tray"
+import {
+  isLiveVoiceCallAvailability,
+  isLiveVoiceCallFailure,
+  isLiveVoiceCallPhase,
+  type LiveVoiceCallAvailability,
+} from "@/lib/runtime/live-voice-call"
+import type {
+  LiveVoiceCallPlan,
+  LiveVoiceCallReport,
+  LiveVoiceCallSession,
+  LiveVoiceCallSessionRequest,
+  LiveVoiceCallToolRequest,
+  LiveVoiceCallTranscript,
+  LiveVoiceCallUpdate,
+} from "@/lib/voice/live/call"
 import type { PetTopicStanding } from "@/types/pet/push"
 import type { OutboundAttachmentRefusal } from "@/lib/chat/attachments/prepare-outbound"
 import {
@@ -171,6 +186,8 @@ export interface PetCardSnapshot {
   dictation: PetCardDictationPrefs
   /** What the activity tray lists (ADR-0273 §8). */
   activity: PetActivity
+  /** Whether the card can call the pet (ADR-0273 §11). */
+  call: LiveVoiceCallAvailability
 }
 
 export interface PetCardClearResult {
@@ -308,6 +325,35 @@ export interface PetCardRequestMap {
     body: { from: PetDeliverySource; action: "open" | "stop" }
     value: { done: true }
   }
+  /** Get a voice call ready. It takes the place of one already running here. */
+  callPrepare: { body: { conversationId: string; callId: string }; value: LiveVoiceCallPlan }
+  /** Mint a session for one of the plan's deployments, or restore the one in use. */
+  callSession: {
+    body: { callId: string; session: LiveVoiceCallSessionRequest }
+    value: LiveVoiceCallSession
+  }
+  /** Decide a tool call. Waits for the person when the policy asks them. */
+  callDecide: {
+    body: { callId: string; tool: LiveVoiceCallToolRequest }
+    value: { approved: boolean }
+  }
+  /** Run a tool call the main window approved, as it approved it. */
+  callTool: {
+    body: { callId: string; toolCallId: string }
+    value: { result?: unknown; error?: string }
+  }
+  callCancelTool: { body: { callId: string; toolCallId: string }; value: { cancelled: true } }
+  /** The call's turns so far, for the conversation. */
+  callSave: {
+    body: { callId: string; transcript: LiveVoiceCallTranscript }
+    value: { saved: true }
+  }
+  callReport: { body: { callId: string; report: LiveVoiceCallReport }; value: { taken: true } }
+  /** Hang up and save the whole call. Repeating it retries a save that failed. */
+  callEnd: {
+    body: { callId: string; transcript: LiveVoiceCallTranscript }
+    value: { ended: true }
+  }
   /** Open one of the activity tray's rows in the main window. */
   openActivity: { body: { rowId: string }; value: { opened: true } }
   /** Mark unread tray rows as seen. */
@@ -352,6 +398,8 @@ export type PetCardRequestOf<K extends PetCardRequestKind> = Extract<PetCardRequ
  *   carries unasked; `code` is the estimated token count. Ask the person, then
  *   send again with `confirmedLarge`.
  * - `dictation`: recognising or tidying speech failed; `code` says how.
+ * - `call`: a voice call did not start or could not go on; `code` says why
+ *   (`LiveVoiceCallFailure`).
  * - `unavailable`: the main window's chat runtime is not mounted yet.
  * - `failed`: anything else; the card offers a retry.
  */
@@ -368,6 +416,7 @@ export type PetCardError =
   | "attachment-rejected"
   | "attachments-large"
   | "dictation"
+  | "call"
   | "unavailable"
   | "failed"
 
@@ -384,6 +433,7 @@ export const PET_CARD_ERRORS: readonly PetCardError[] = [
   "attachment-rejected",
   "attachments-large",
   "dictation",
+  "call",
   "unavailable",
   "failed",
 ]
@@ -403,6 +453,7 @@ export type PetCardEvent =
   | { event: "attachment"; uploadId: string; state: PetCardAttachmentState }
   | { event: "dictation"; dictationId: string; update: PetCardDictationUpdate }
   | { event: "activity"; activity: PetActivity }
+  | { event: "call"; callId: string; update: LiveVoiceCallUpdate }
 
 export type PetCardMessage =
   | { v: 1; t: "request"; request: PetCardRequest }
@@ -510,6 +561,81 @@ function decodeDeliverySource(value: unknown): PetDeliverySource | null {
   const { kind } = value
   if (kind !== "plugin" && kind !== "workflow" && kind !== "agent") return null
   return { kind, id: value.id, name: value.name }
+}
+
+function decodeCallSession(value: unknown): LiveVoiceCallSessionRequest | null {
+  if (!isRecord(value) || !isId(value.deploymentId) || typeof value.reconnect !== "boolean") {
+    return null
+  }
+  const { resumptionHandle } = value
+  // The provider's own handle: opaque, and longer than an id.
+  if (resumptionHandle !== undefined && typeof resumptionHandle !== "string") return null
+  return {
+    deploymentId: value.deploymentId,
+    reconnect: value.reconnect,
+    ...(resumptionHandle ? { resumptionHandle } : {}),
+  }
+}
+
+const TOOL_STATUSES: readonly unknown[] = ["completed", "rejected", "failed", "cancelled"]
+
+/** What was said: one malformed turn refuses the whole, so none is lost silently. */
+function decodeCallTranscript(value: unknown): LiveVoiceCallTranscript | null {
+  if (!isRecord(value) || !Array.isArray(value.turns) || !Array.isArray(value.tools)) return null
+  const turns = value.turns.every(
+    (turn) =>
+      isRecord(turn) &&
+      isId(turn.id) &&
+      (turn.role === "user" || turn.role === "assistant") &&
+      typeof turn.text === "string"
+  )
+  const tools = value.tools.every(
+    (tool) =>
+      isRecord(tool) &&
+      isId(tool.callId) &&
+      isId(tool.name) &&
+      TOOL_STATUSES.includes(tool.status) &&
+      typeof tool.durationMs === "number"
+  )
+  return turns && tools ? (value as unknown as LiveVoiceCallTranscript) : null
+}
+
+function decodeCallReport(value: unknown): LiveVoiceCallReport | null {
+  if (!isRecord(value)) return null
+  switch (value.kind) {
+    case "phase":
+      return isLiveVoiceCallPhase(value.phase) ? { kind: "phase", phase: value.phase } : null
+    case "usage":
+      if (!isId(value.operationKey) || !isRecord(value.usage)) return null
+      return { kind: "usage", operationKey: value.operationKey, usage: value.usage }
+    case "event": {
+      const { name, attributes } = value
+      if (!isId(name) || !isRecord(attributes)) return null
+      const plain = Object.values(attributes).every((entry) =>
+        ["string", "number", "boolean", "undefined"].includes(typeof entry)
+      )
+      if (!plain) return null
+      const known = Object.entries(attributes).filter(([, entry]) => entry !== undefined)
+      return {
+        kind: "event",
+        name,
+        attributes: Object.fromEntries(known) as Record<string, string | number | boolean>,
+      }
+    }
+    default:
+      return null
+  }
+}
+
+function decodeCallUpdate(value: unknown): LiveVoiceCallUpdate | null {
+  if (!isRecord(value)) return null
+  if (value.kind === "prompt" && isId(value.toolCallId)) {
+    return { kind: "prompt", toolCallId: value.toolCallId }
+  }
+  if (value.kind === "ended" && isLiveVoiceCallFailure(value.code)) {
+    return { kind: "ended", code: value.code }
+  }
+  return null
 }
 
 function decodeChoice(value: unknown): PetCardPetChoice | null {
@@ -660,6 +786,40 @@ export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
       const from = decodeDeliverySource(raw.from)
       if (!from || (raw.action !== "open" && raw.action !== "stop")) return null
       return { ...base, kind: "deliverySource", from, action: raw.action }
+    }
+    case "callPrepare":
+      if (!isId(conversationId) || !isId(raw.callId)) return null
+      return { ...base, kind: "callPrepare", conversationId, callId: raw.callId }
+    case "callSession": {
+      const session = decodeCallSession(raw.session)
+      if (!isId(raw.callId) || !session) return null
+      return { ...base, kind: "callSession", callId: raw.callId, session }
+    }
+    case "callDecide": {
+      const { tool } = raw
+      if (!isId(raw.callId) || !isRecord(tool) || !isId(tool.toolCallId)) return null
+      if (!isId(tool.toolName) || !isRecord(tool.args)) return null
+      return {
+        ...base,
+        kind: "callDecide",
+        callId: raw.callId,
+        tool: { toolCallId: tool.toolCallId, toolName: tool.toolName, args: tool.args },
+      }
+    }
+    case "callTool":
+    case "callCancelTool":
+      if (!isId(raw.callId) || !isId(raw.toolCallId)) return null
+      return { ...base, kind: raw.kind, callId: raw.callId, toolCallId: raw.toolCallId }
+    case "callSave":
+    case "callEnd": {
+      const transcript = decodeCallTranscript(raw.transcript)
+      if (!isId(raw.callId) || !transcript) return null
+      return { ...base, kind: raw.kind, callId: raw.callId, transcript }
+    }
+    case "callReport": {
+      const report = decodeCallReport(raw.report)
+      if (!isId(raw.callId) || !report) return null
+      return { ...base, kind: "callReport", callId: raw.callId, report }
     }
     case "openActivity":
       if (!isId(raw.rowId)) return null
@@ -849,6 +1009,11 @@ export function decodePetCardReply(raw: unknown): Exclude<PetCardMessage, { t: "
       if (!isId(raw.dictationId) || !update) return null
       return { v: 1, t: "event", event: "dictation", dictationId: raw.dictationId, update }
     }
+    case "call": {
+      const update = decodeCallUpdate(raw.update)
+      if (!isId(raw.callId) || !update) return null
+      return { v: 1, t: "event", event: "call", callId: raw.callId, update }
+    }
     case "activity": {
       const activity = decodePetActivity(raw.activity)
       return activity ? { v: 1, t: "event", event: "activity", activity } : null
@@ -889,5 +1054,6 @@ export function isPetCardSnapshot(value: unknown): value is PetCardSnapshot {
   if (value.state !== null && !decodeState(value.state)) return false
   if (typeof value.offerShortcut !== "boolean") return false
   if (!isDictationPrefs(value.dictation) || !decodePetActivity(value.activity)) return false
+  if (!isLiveVoiceCallAvailability(value.call)) return false
   return isApprovalList(value.approvals) && Array.isArray(value.liveTail)
 }

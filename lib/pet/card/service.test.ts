@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import type { PendingApproval } from "@cognia/agent-config-types"
 import { isSessionOpen } from "@/lib/chat/steer-runtime"
+import { LiveVoiceCallError } from "@/lib/runtime/live-voice-call"
 import { useChatStore } from "@/stores/chat/chat-store"
 
 import {
@@ -42,6 +43,7 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
       approvals: [],
       liveTail: [],
       offerShortcut: false,
+      call: "ready" as const,
       activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
       dictation: { source: "browser" as const, language: "en-US", ready: true, autoFormat: false },
     })),
@@ -57,6 +59,18 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
       stop: jest.fn(async () => "hello"),
       cancel: jest.fn(),
     },
+    calls: {
+      prepare: jest.fn(async () => ({ candidates: [] }) as never),
+      openSession: jest.fn(async () => ({}) as never),
+      decideTool: jest.fn(async () => ({ approved: true })),
+      runTool: jest.fn(async () => ({ result: 1 })),
+      cancelTool: jest.fn(async () => undefined),
+      save: jest.fn(async () => undefined),
+      report: jest.fn(async () => undefined),
+      end: jest.fn(async () => undefined),
+      drop: jest.fn(),
+    },
+    persona: jest.fn(async () => "You are Pebble."),
     openActivity: jest.fn(async () => true),
     clearActivity: jest.fn(async () => undefined),
     formatDictation: jest.fn(async (_id: string, text: string) => `${text}.`),
@@ -590,5 +604,74 @@ describe("the activity tray", () => {
       service.handle(req({ kind: "clearActivity", rowIds: ["run:1"] } as never))
     ).resolves.toEqual({ ok: true, value: { cleared: true } })
     expect(deps.clearActivity).toHaveBeenCalledWith(["run:1"])
+  })
+})
+
+describe("a voice call", () => {
+  const ask = (body: object, id?: string) => req(body as never, id)
+
+  it("is prepared for the pet conversation, speaking as the pet", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    await expect(
+      service.handle(ask({ kind: "callPrepare", conversationId: "c1", callId: "k" }))
+    ).resolves.toEqual({ ok: true, value: { candidates: [] } })
+    expect(deps.calls.prepare).toHaveBeenCalledWith("k", {
+      sessionId: "c1",
+      persona: "You are Pebble.",
+    })
+    await expect(
+      service.handle(ask({ kind: "callPrepare", conversationId: "other", callId: "k" }, "r2"))
+    ).resolves.toEqual({ ok: false, error: "conversation-changed" })
+  })
+
+  it("carries the call's own refusals by their code", async () => {
+    const { deps } = makeDeps()
+    ;(deps.calls.openSession as jest.Mock).mockRejectedValue(new LiveVoiceCallError("rate-limit"))
+    ;(deps.calls.end as jest.Mock).mockRejectedValue(new Error("quota"))
+    const service = createPetCardService(deps)
+    const session = { deploymentId: "d1", reconnect: false }
+    await expect(
+      service.handle(ask({ kind: "callSession", callId: "k", session }))
+    ).resolves.toEqual({ ok: false, error: "call", code: "rate-limit" })
+    const transcript = { turns: [], tools: [] }
+    const end = ask({ kind: "callEnd", callId: "k", transcript }, "r2")
+    await expect(service.handle(end)).resolves.toEqual({ ok: false, error: "failed" })
+    // A repeat is a retry, not the remembered failure.
+    ;(deps.calls.end as jest.Mock).mockResolvedValue(undefined)
+    await expect(service.handle(end)).resolves.toEqual({ ok: true, value: { ended: true } })
+  })
+
+  it("decides, runs, cancels, saves and reports through the call host", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    const tool = { toolCallId: "t", toolName: "search", args: {} }
+    const transcript = { turns: [], tools: [] }
+    const report = { kind: "phase", phase: "listening" }
+    const answers = await Promise.all(
+      [
+        { kind: "callDecide", callId: "k", tool },
+        { kind: "callTool", callId: "k", toolCallId: "t" },
+        { kind: "callCancelTool", callId: "k", toolCallId: "t" },
+        { kind: "callSave", callId: "k", transcript },
+        { kind: "callReport", callId: "k", report },
+      ].map((body, index) => service.handle(ask(body, `q${index}`)))
+    )
+    expect(answers.map((answer) => (answer.ok ? answer.value : answer))).toEqual([
+      { approved: true },
+      { result: 1 },
+      { cancelled: true },
+      { saved: true },
+      { taken: true },
+    ])
+    expect(deps.calls.report).toHaveBeenCalledWith("k", report)
+  })
+
+  it("ends with the card's lease", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    await service.handle(ask({ kind: "presence" }))
+    await service.handle(ask({ kind: "presence", leaving: true }, "r2"))
+    expect(deps.calls.drop).toHaveBeenCalled()
   })
 })

@@ -98,6 +98,28 @@ describe("the activity tray behind a quiet conversation", () => {
   })
 })
 
+describe("a voice call", () => {
+  it("listens, thinks and speaks along with the call", () => {
+    const at = (phase: Parameters<typeof petFigureActivityOf>[2]) =>
+      petFigureActivityOf({ status: "idle", messages: [user] }, "unread", phase)
+    expect(at("listening")).toBe("listening")
+    expect(at("speaking")).toBe("listening")
+    expect(at("responding")).toBe("speaking")
+    expect(at("thinking")).toBe("thinking")
+    expect(at("connecting")).toBe("thinking")
+    expect(at("reconnecting")).toBe("thinking")
+    expect(at("error")).toBe("error")
+    expect(at("idle")).toBe("review")
+    expect(at(null)).toBe("review")
+  })
+
+  it("still shows an approval the call waits for", () => {
+    expect(
+      petFigureActivityOf({ status: "awaiting_approval", messages: [user] }, null, "thinking")
+    ).toBe("waiting")
+  })
+})
+
 describe("petFigureExpressionOf", () => {
   it("maps each activity to a resting state, moving the mouth only while speaking", () => {
     const expressions = Object.fromEntries(
@@ -112,6 +134,7 @@ describe("petFigureExpressionOf", () => {
       speaking: { state: "idle", speaking: true },
       waiting: { state: "waiting", speaking: false },
       error: { state: "error", speaking: false },
+      listening: { state: "review", speaking: false },
       "needs-you": { state: "waiting", speaking: false },
       review: { state: "review", speaking: false },
       working: { state: "thinking", speaking: false },
@@ -131,7 +154,7 @@ describe("petFigureExpressionOf", () => {
 describe("isPetFigureActivity", () => {
   it("accepts the known activities and nothing else", () => {
     for (const activity of PET_FIGURE_ACTIVITIES) expect(isPetFigureActivity(activity)).toBe(true)
-    for (const value of ["listening", "", null, 1, undefined] as unknown[]) {
+    for (const value of ["hearing", "", null, 1, undefined] as unknown[]) {
       expect(isPetFigureActivity(value)).toBe(false)
     }
   })

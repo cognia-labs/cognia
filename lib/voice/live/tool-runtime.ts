@@ -68,10 +68,39 @@ export interface RealtimeToolExecutionResult {
   error?: string
 }
 
+/**
+ * Who decides whether a call may run. By default this window does, from the
+ * session's policy and the conversation's approval cards; a call whose
+ * conversation lives in another window (the pet card's) asks there.
+ */
+export interface RealtimeToolApprovals {
+  decide(call: {
+    callId: string
+    toolName: string
+    args: Record<string, unknown>
+    signal: AbortSignal
+    /** Run once when the person is about to be asked: audio is held from then. */
+    onPrompt(): void
+  }): Promise<{ approved: boolean }>
+  cancel(callId: string): void
+}
+
+function policyApprovals(sessionId: string, policy: RealtimeToolPolicy): RealtimeToolApprovals {
+  return {
+    decide({ callId, toolName, args, signal, onPrompt }) {
+      if (realtimeToolWillPrompt(sessionId, toolName, policy, args)) onPrompt()
+      return requestRealtimeToolApproval({ sessionId, callId, toolName, args, policy, signal })
+    },
+    cancel: (callId) => cancelRealtimeToolApproval(sessionId, callId),
+  }
+}
+
 export interface RealtimeToolRuntimeOptions {
   sessionId: string
   /** Read from `AppSettings.agentPermissions` when the session starts. */
   policy: RealtimeToolPolicy
+  /** Decides instead of `policy` when given. */
+  approvals?: RealtimeToolApprovals
   /**
    * Exact set of tool names advertised to the provider for this connection.
    * When present, any model call targeting an unadvertised tool is rejected
@@ -119,7 +148,10 @@ export class RealtimeToolRuntime {
   private readonly lifecycleRecords: RealtimeToolRecord[] = []
   private allowedToolNames?: ReadonlySet<string>
 
+  private readonly approvals: RealtimeToolApprovals
+
   constructor(private readonly options: RealtimeToolRuntimeOptions) {
+    this.approvals = options.approvals ?? policyApprovals(options.sessionId, options.policy)
     this.allowedToolNames = options.allowedToolNames
   }
 
@@ -194,7 +226,7 @@ export class RealtimeToolRuntime {
     const now = (this.options.now ?? Date.now)()
     for (const [callId, pending] of this.pendingCalls) {
       pending.abortController.abort(new Error("live voice tool call was cancelled"))
-      cancelRealtimeToolApproval(this.options.sessionId, callId)
+      this.approvals.cancel(callId)
       this.record({
         callId,
         name: pending.name,
@@ -213,7 +245,7 @@ export class RealtimeToolRuntime {
     const pending = this.pendingCalls.get(callId)
     if (!pending) return
     pending.abortController.abort(new Error("provider cancelled the live voice tool call"))
-    cancelRealtimeToolApproval(this.options.sessionId, callId)
+    this.approvals.cancel(callId)
     this.pendingCalls.delete(callId)
     this.inFlight = Math.max(0, this.inFlight - 1)
     if (pending.responseId) {
@@ -263,7 +295,7 @@ export class RealtimeToolRuntime {
   }
 
   private async runCall(call: RealtimeToolCall): Promise<RealtimeToolExecutionResult> {
-    const { sessionId, policy, gate } = this.options
+    const { sessionId, gate } = this.options
     const allowedToolNames = this.allowedToolNames
 
     if (allowedToolNames && !allowedToolNames.has(call.name)) {
@@ -278,17 +310,15 @@ export class RealtimeToolRuntime {
     // Only hold the microphone when a dialog is actually going up. Muting
     // around a tool that auto-allows would cut the user off mid-sentence for
     // no reason they can see.
-    const willPrompt = realtimeToolWillPrompt(sessionId, call.name, policy, parsed.args)
-    const release = willPrompt ? gate.suspend() : undefined
+    let release: (() => void) | undefined
 
     try {
-      const approval = await requestRealtimeToolApproval({
-        sessionId,
+      const approval = await this.approvals.decide({
         callId: call.callId,
         toolName: call.name,
         args: parsed.args,
-        policy,
         signal,
+        onPrompt: () => (release ??= gate.suspend()),
       })
       if (signal.aborted) return { error: "tool call is no longer active" }
       if (!approval.approved) return { error: REALTIME_TOOL_DENIED_ERROR }

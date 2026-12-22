@@ -102,7 +102,8 @@
     },
     "labelNeedsYou": "桌宠（有别的事需要你）",
     "labelReview": "桌宠（有完成的工作还没看）",
-    "labelWorking": "桌宠（有别的工作在进行）"
+    "labelWorking": "桌宠（有别的工作在进行）",
+    "labelListening": "桌宠（正在听）"
   },
   "conversation": {
     "badge": "桌宠对话",
@@ -245,6 +246,12 @@
         "unread": "有新消息",
         "working": "进行中"
       }
+    },
+    "call": {
+      "label": "与{name}的语音通话",
+      "start": "呼叫{name}",
+      "hangUp": "挂断",
+      "you": "你"
     }
   }
 }

@@ -1762,9 +1762,14 @@ mod tests {
             "pet_card_window_state",
             "capture_pet_card_screen",
             "show_main_window",
+            "voice_live_ws_open",
+            "connectors_ws_send",
+            "connectors_ws_close",
         ] {
             assert!(permission.contains(&format!("\"{command}\"")), "{command} is missing");
         }
+        // A call's socket is opened through the host's voice policy only.
+        assert!(!permission.contains("\"connectors_ws_open\""));
         for command in ["open_pet_card", "destroy_pet_card", "open_pet_window", "destroy_pet_window"] {
             assert!(!permission.contains(&format!("\"{command}\"")), "{command} is granted");
         }

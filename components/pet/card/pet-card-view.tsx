@@ -122,6 +122,7 @@ export function PetCardView({ sessionOptions }: PetCardViewProps) {
           conversationId={snapshot.conversationId}
           dndUntil={snapshot.dndUntil}
           dictation={snapshot.dictation}
+          callAvailability={snapshot.call}
           windowControls={controls}
           notice={
             snapshot.offerShortcut && !offerAnswered ? (

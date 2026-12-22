@@ -22,7 +22,7 @@ description: A figure on the desktop backed by a Character, with one pet convers
   instead of closing, can be pinned above other windows, and its glass falls back by platform. Settings → Pet has four
   panes, and a paired phone or browser sees the desktop's figure, do not disturb and a way into the pet conversation
   through `pet_get` and `pet_dnd_set`. A bell in the card lists work elsewhere that needs the person, is unread or is
-  working. Live voice in the card is later ADR-0273 work and is not built yet.
+  working, and a phone button calls the pet: the call runs in the card and joins the conversation turn by turn.
 </TLDR>
 
 <StatGrid>
@@ -50,7 +50,7 @@ what the code does today.
 | Attention | The figure's expression, unread badge and bubble follow the pet conversation; the card's activity tray lists work elsewhere, and the figure shows its highest state | Done (§8) |
 | Proactive messages | Greetings, watch-list briefs, schedule reminders | Done (§9) |
 | Plugins, workflows, agents | `ctx.pet` with `deliver`; the agent tools `pet_show` and `pet_deliver`; `action.pet.deliver` | A plugin subscription to the pet's state (§10) |
-| Voice | None on the pet | Live voice in the card (§11) |
+| Voice | Live voice in the card, with approvals there and the figure listening and speaking | Done (§11) |
 | Paired devices | Remote page: the figure, do not disturb, and a button that opens the pet conversation in paired chat | Done (§12) |
 
 ## Two windows, fed by the main window
@@ -371,6 +371,34 @@ rows can be marked as seen, one or all.
 - **Figure hidden.** With no figure on the desktop, an unread pet conversation draws a dot on the tray icon
   (`useTrayStore.unreadDot`).
 
+## Voice calls
+
+The phone button in the card's header calls the pet. It shows while live voice is on (Settings → Speech), and says what
+is missing when no deployment can be used. The card then becomes a call view (`components/pet/card/pet-card-call.tsx`):
+the phase, the microphone's level as a waveform, the last lines, mute, hold to talk where that mode is chosen, and hang
+up. The composer stays mounted behind it, so its draft and files are there afterwards.
+
+- **Two windows, one call.** The microphone, the speaker, the socket and `LiveVoiceController` run in the card
+  (`lib/voice/live/call-client.ts`). The main window holds what the card cannot read (`lib/voice/live/call-host.ts`): the
+  live voice settings, provider keys, conversation context, tools, approvals and transcripts. `lib/voice/live/call.ts`
+  is what they say to each other; it travels as `call*` requests and `call` events of the card bridge. The card receives
+  a minted session, never a long-lived key.
+- **Deployments.** The main window plans the usable ones, best first. The card dials them in turn, because only it sees a
+  socket or a microphone fail.
+- **Who speaks.** The call's instructions are the pet Character's system prompt followed by the live voice instructions,
+  both through the redaction gate, with the recent conversation as context.
+- **Tool calls.** The main window decides each one by the same policy as a call from the composer. When the person has
+  to be asked, the approval waits in the pet conversation and shows in the call view, and the card holds the audio
+  meanwhile. A tool runs only with the arguments the main window approved, once.
+- **Transcript.** Every finished turn is saved as it is said, through the live voice persister. Hanging up sends the
+  whole call again, and a save that fails offers a retry. If the card disappears, the main window ends the call and
+  keeps what was said.
+- **One at a time.** A call takes live voice focus in both windows, so read-aloud and dictation keep quiet, and the card
+  cannot call while the composer holds a call. Putting the card away does not pause the call.
+
+Providers whose key belongs in the handshake use the host's socket: the card may open `voice_live_ws_open`, which pins
+the address and injects the key, and not the general socket command.
+
 ## The card window
 
 `src-tauri/src/pet_window/card.rs` owns the native window, `lib/tauri/pet-card-window.ts` wraps its commands and
@@ -492,7 +520,8 @@ while that Agent is the pet.
   plays the `wave` one-shot (never the messages already unread when the figure connects, and not during do not
   disturb), and the badge and bubble hold it, so a figure with something to read keeps following the pointer.
   While the conversation is quiet the figure shows the activity tray's highest state: `needs-you` draws `waiting`,
-  `review` its own state, `working` draws `thinking`. Listening in a voice call joins in WP13.
+  `review` its own state, `working` draws `thinking`. A voice call comes before both: `listening` draws the tilted
+  head of `review`, and the pet's own turns draw `speaking`.
 - **Taps.** A tap resolves a body zone (`lib/pet/interaction/hit-zones.ts`: head → `love`, belly → `happy`, tail →
   `surprised`, body → `petted`), plays that flourish locally, then asks the main window to toggle the pet card
   (`card` over the figure bridge). A drag never counts as a tap.

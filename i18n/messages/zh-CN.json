@@ -10105,6 +10105,7 @@
           "dockedLabel": "实时语音悬浮控制栏",
           "end": "结束实时语音",
           "errors": {
+            "busy": "另一个实时语音通话正在进行，请先结束它。",
             "codes": {
               "authentication": "服务商拒绝了当前凭据，请检查已配置的 API 密钥。",
               "connectionTimeout": "实时语音服务未能在规定时间内就绪。",
@@ -10115,6 +10116,7 @@
               "rateLimit": "实时语音服务繁忙或已限流，请稍后重试。",
               "sessionExpired": "实时语音会话已过期，且无法恢复。"
             },
+            "conversationChanged": "对话已变更，通话已结束。",
             "deviceSwitchFailed": "无法切换麦克风，已继续使用原来的设备。",
             "disabled": "实时语音已关闭。请在「设置 → 语音」中开启。",
             "mintFailed": "无法与任何实时语音服务商建立会话。请检查 API 密钥与网络后重试。",
@@ -38494,6 +38496,12 @@
         "tooLarge": "超过 {max} MB",
         "uploading": "正在传送 {filename}，{percent}%"
       },
+      "call": {
+        "hangUp": "挂断",
+        "label": "与{name}的语音通话",
+        "start": "呼叫{name}",
+        "you": "你"
+      },
       "composer": {
         "label": "发给{name}的消息",
         "placeholder": "给{name}发消息",
@@ -38589,6 +38597,7 @@
       },
       "label": "桌宠",
       "labelError": "桌宠（上一条回复失败）",
+      "labelListening": "桌宠（正在听）",
       "labelNeedsYou": "桌宠（有别的事需要你）",
       "labelResting": "桌宠（勿扰中）",
       "labelReview": "桌宠（有完成的工作还没看）",

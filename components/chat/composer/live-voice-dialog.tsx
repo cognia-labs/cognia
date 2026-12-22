@@ -69,7 +69,6 @@ import {
 import {
   classifyLiveVoiceError,
   screenLiveVoiceText,
-  type LiveVoiceErrorCode,
   type LiveVoiceErrorInfo,
   type LiveVoiceState,
   type LiveVoiceTurn,
@@ -99,6 +98,10 @@ import {
 } from "./live-voice/live-voice-controls-panel"
 import { LiveVoiceDelegationsPanel, shortRunId } from "./live-voice/live-voice-delegations-panel"
 import { LiveVoiceDockedBar } from "./live-voice/live-voice-docked-bar"
+import {
+  LIVE_VOICE_ERROR_MESSAGE_KEYS,
+  LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS,
+} from "./live-voice/messages"
 import { LiveVoiceMixedInput } from "./live-voice/live-voice-mixed-input"
 import {
   LiveVoiceTransparencyBar,
@@ -116,13 +119,6 @@ interface LiveVoiceDialogProps {
 
 type StartFailure = LiveVoiceUnavailableReason
 
-const UNAVAILABLE_MESSAGE_KEYS: Record<StartFailure, string> = {
-  disabled: "errors.disabled",
-  "no-deployments": "errors.noDeployments",
-  "missing-credential": "errors.missingCredential",
-  "none-eligible": "errors.noneEligible",
-}
-
 const PERSONA_STATE_BY_PHASE: Record<LiveVoiceState["phase"], PersonaState> = {
   idle: "asleep",
   connecting: "thinking",
@@ -132,17 +128,6 @@ const PERSONA_STATE_BY_PHASE: Record<LiveVoiceState["phase"], PersonaState> = {
   thinking: "thinking",
   responding: "speaking",
   error: "asleep",
-}
-
-const ERROR_MESSAGE_KEYS: Record<LiveVoiceErrorCode, string> = {
-  "device-permission": "errors.codes.devicePermission",
-  "device-unavailable": "errors.codes.deviceUnavailable",
-  authentication: "errors.codes.authentication",
-  "rate-limit": "errors.codes.rateLimit",
-  "connection-timeout": "errors.codes.connectionTimeout",
-  network: "errors.codes.network",
-  "session-expired": "errors.codes.sessionExpired",
-  "provider-error": "errors.codes.provider",
 }
 
 const LIVE_VOICE_START_CANCELLED = Symbol("live-voice-start-cancelled")
@@ -960,14 +945,14 @@ export function LiveVoiceDialog({
       callMetaRef.current = null
       if (error instanceof LiveVoiceUnavailableError) {
         setStartFailure(error.reason)
-        toast.error(t(UNAVAILABLE_MESSAGE_KEYS[error.reason]))
+        toast.error(t(LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS[error.reason]))
       } else {
         const errorInfo = classifyLiveVoiceError(
           error instanceof Error ? error : new Error(String(error)),
           { stage: failureStage }
         )
         setStartError(errorInfo)
-        toast.error(t(ERROR_MESSAGE_KEYS[errorInfo.code]))
+        toast.error(t(LIVE_VOICE_ERROR_MESSAGE_KEYS[errorInfo.code]))
       }
     } finally {
       if (generation === startGenerationRef.current) startingRef.current = false
@@ -1240,7 +1225,7 @@ export function LiveVoiceDialog({
   if (!liveVoiceSettings?.enabled) return null
 
   const triggerHint = unavailableReason
-    ? t(UNAVAILABLE_MESSAGE_KEYS[unavailableReason])
+    ? t(LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS[unavailableReason])
     : plannedTransparency
       ? t("preCallHint", {
           provider: plannedTransparency.provider,
@@ -1382,8 +1367,8 @@ export function LiveVoiceDialog({
               {(startFailure || startError || state.errorInfo) && (
                 <p role="alert" className="text-center text-xs text-destructive">
                   {startFailure
-                    ? t(UNAVAILABLE_MESSAGE_KEYS[startFailure])
-                    : t(ERROR_MESSAGE_KEYS[(startError ?? state.errorInfo)!.code])}
+                    ? t(LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS[startFailure])
+                    : t(LIVE_VOICE_ERROR_MESSAGE_KEYS[(startError ?? state.errorInfo)!.code])}
                 </p>
               )}
               {state.phase === "reconnecting" && state.reconnect && (

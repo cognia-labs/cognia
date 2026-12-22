@@ -10105,6 +10105,7 @@
           "dockedLabel": "Active live voice controls",
           "end": "End live voice",
           "errors": {
+            "busy": "Another live voice call is running. End it first.",
             "codes": {
               "authentication": "The provider rejected your credentials. Check the configured API key.",
               "connectionTimeout": "The live voice provider did not become ready in time.",
@@ -10115,6 +10116,7 @@
               "rateLimit": "The live voice provider is busy or rate limited. Try again shortly.",
               "sessionExpired": "The live voice session expired and could not be restored."
             },
+            "conversationChanged": "The conversation changed, so the call ended.",
             "deviceSwitchFailed": "Could not switch microphones. The previous microphone is still active.",
             "disabled": "Live voice is turned off. Enable it in Settings → Speech.",
             "mintFailed": "Could not start a session with any live voice provider. Check your API key and network, then try again.",
@@ -38494,6 +38496,12 @@
         "tooLarge": "Larger than {max} MB",
         "uploading": "Handing over {filename}, {percent}%"
       },
+      "call": {
+        "hangUp": "Hang up",
+        "label": "Voice call with {name}",
+        "start": "Call {name}",
+        "you": "You"
+      },
       "composer": {
         "label": "Message to {name}",
         "placeholder": "Message {name}",
@@ -38589,6 +38597,7 @@
       },
       "label": "Desktop pet",
       "labelError": "Desktop pet, its last reply failed",
+      "labelListening": "Desktop pet, listening",
       "labelNeedsYou": "Desktop pet, something else needs you",
       "labelResting": "Desktop pet, do not disturb",
       "labelReview": "Desktop pet, something finished that you haven't opened",

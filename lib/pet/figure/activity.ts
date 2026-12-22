@@ -15,6 +15,7 @@
 import type { UIMessage } from "ai"
 import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
 import type { PetActivitySection } from "@/lib/pet/activity/tray"
+import type { LiveVoiceCallPhase } from "@/lib/runtime/live-voice-call"
 import type { PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 /**
@@ -27,11 +28,21 @@ import type { PetVisualState } from "@cognia/plugin-contract/types/pet/index"
  * - `error`: the last turn failed, until the conversation leaves that state
  *   (the next send, or the failure being cleared), as every other run surface
  *   reports it (`lib/chat/aggregate-run-state.ts`).
+ * - `listening`: a voice call is open to the person. While a call runs, its
+ *   other phases show as `thinking`, `speaking` and `error`.
  * - `needs-you`, `review`, `working`: nothing of the above; work elsewhere
  *   needs the person, is unread, or runs.
  */
 export type PetFigureActivity =
-  "idle" | "thinking" | "speaking" | "waiting" | "error" | "needs-you" | "review" | "working"
+  | "idle"
+  | "thinking"
+  | "speaking"
+  | "waiting"
+  | "error"
+  | "listening"
+  | "needs-you"
+  | "review"
+  | "working"
 
 export const PET_FIGURE_ACTIVITIES: readonly PetFigureActivity[] = Object.freeze([
   "idle",
@@ -39,6 +50,7 @@ export const PET_FIGURE_ACTIVITIES: readonly PetFigureActivity[] = Object.freeze
   "speaking",
   "waiting",
   "error",
+  "listening",
   "needs-you",
   "review",
   "working",
@@ -75,14 +87,38 @@ function trayActivity(top: PetActivitySection | null): PetFigureActivity {
   }
 }
 
+/** A voice call's phase as the figure shows it; null when it shows nothing. */
+function callActivity(phase: LiveVoiceCallPhase | null): PetFigureActivity | null {
+  switch (phase) {
+    case "listening":
+    case "speaking":
+      return "listening"
+    case "responding":
+      return "speaking"
+    case "connecting":
+    case "reconnecting":
+    case "thinking":
+      return "thinking"
+    case "error":
+      return "error"
+    case "idle":
+    case null:
+      return null
+  }
+}
+
 /**
- * The figure's activity for the pet conversation's chat slice, or the activity
+ * The figure's activity: an approval the pet waits for, then a voice call, then
+ * the pet conversation's chat slice, or the activity
  * tray's highest state while that conversation is quiet.
  */
 export function petFigureActivityOf(
   slice: PetFigureConversationView | undefined,
-  trayTop: PetActivitySection | null = null
+  trayTop: PetActivitySection | null = null,
+  callPhase: LiveVoiceCallPhase | null = null
 ): PetFigureActivity {
+  const call = slice?.status === "awaiting_approval" ? null : callActivity(callPhase)
+  if (call) return call
   if (!slice) return trayActivity(trayTop)
   switch (slice.status) {
     case "streaming":
@@ -122,6 +158,8 @@ export function petFigureExpressionOf(input: {
     case "waiting":
     case "needs-you":
       return { state: "waiting", speaking: false }
+    // A tilted head: listening, and something worth a look.
+    case "listening":
     case "review":
       return { state: "review", speaking: false }
     case "error":

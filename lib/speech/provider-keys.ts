@@ -39,6 +39,11 @@ export function speechProviderKeys(): SpeechProviderKeys {
   return useProviderKeyStore.getState().keys
 }
 
+/** Hear every change to the keys this window knows. */
+export function subscribeSpeechProviderKeys(listener: () => void): () => void {
+  return useProviderKeyStore.subscribe(listener)
+}
+
 /** Load the keys once. A failed load is retried by the next call; missing keys show in the UI. */
 export async function ensureSpeechProviderKeys(): Promise<void> {
   if (useProviderKeyStore.getState().loaded) return

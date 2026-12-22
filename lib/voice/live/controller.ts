@@ -81,6 +81,7 @@ import {
   createRealtimeToolRuntime,
   serializeToolOutput,
   type RealtimeToolExecutionRequest,
+  type RealtimeToolApprovals,
   type RealtimeToolExecutionResult,
   type RealtimeToolRecord,
 } from "./tool-runtime"
@@ -101,6 +102,7 @@ import {
 } from "./turn-control"
 import type { PreparedRealtimeSession } from "./types"
 import { applyLiveVoiceUsage, createEmptyLiveVoiceMetrics } from "./usage"
+import type { TelemetryEventName } from "@/lib/telemetry/events/catalog"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 
 const RECONNECT_DELAYS_MS = [0, 1_000, 2_000] as const
@@ -134,6 +136,12 @@ function frameSamplesFor(sampleRate: number): number {
   return Math.round(sampleRate / 50)
 }
 
+/** A `voice.*` usage event and its attributes. */
+export type LiveVoiceTrack = <Name extends Extract<TelemetryEventName, `voice.${string}`>>(
+  name: Name,
+  attributes: Parameters<typeof trackEvent<Name>>[1]
+) => void
+
 export interface LiveVoiceControllerOptions {
   session: PreparedRealtimeSession
   adapter: RealtimeModel
@@ -165,6 +173,8 @@ export interface LiveVoiceControllerOptions {
     /** Chat session the approval cards belong to. */
     sessionId: string
     policy: RealtimeToolPolicy
+    /** Decides instead of `policy`, for a conversation held by another window. */
+    approvals?: RealtimeToolApprovals
     /** Exact tool names advertised to the provider for this connection (AV11). */
     allowedToolNames?: ReadonlySet<string>
     execute(request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult>
@@ -188,6 +198,9 @@ export interface LiveVoiceControllerOptions {
     usage: RealtimeUsage | { seconds?: number }
     mode: "increment" | "snapshot"
   }): void
+
+  /** Records usage events. A window without the account's data passes them on. */
+  track?: LiveVoiceTrack
 
   // ── Seams ─────────────────────────────────────────────────────────
   createCapture?(options: MicCaptureOptions): MicCapture
@@ -292,8 +305,10 @@ export class LiveVoiceController {
     isUserMuted: () => this.state.muted,
   })
   private toolRuntime: RealtimeToolRuntime | null = null
+  private readonly track: LiveVoiceTrack
 
   constructor(private readonly options: LiveVoiceControllerOptions) {
+    this.track = options.track ?? ((name, attributes) => void trackEvent(name, attributes))
     this.activeSession = options.session
     this.activeAdapter = options.adapter
     this.activeSessionConfig = options.sessionConfig
@@ -375,6 +390,7 @@ export class LiveVoiceController {
       ? createRealtimeToolRuntime({
           sessionId: toolExecution.sessionId,
           policy: toolExecution.policy,
+          ...(toolExecution.approvals ? { approvals: toolExecution.approvals } : {}),
           allowedToolNames: advertisedToolNames,
           gate: this.gate,
           send: (event) => {
@@ -385,7 +401,7 @@ export class LiveVoiceController {
           onError: (error) => this.options.onError?.(error),
           onRecord: (record) => {
             this.options.onToolRecord?.(record)
-            void trackEvent("voice.tool.completed", {
+            this.track("voice.tool.completed", {
               provider: this.activeSession.provider,
               status: record.status,
               durationMs: record.durationMs,
@@ -942,7 +958,7 @@ export class LiveVoiceController {
         (this.options.now ?? Date.now)() - this.connectionStartedAt
       )
       this.updateMetrics({ connectDurationMs })
-      void trackEvent("voice.connection.ready", {
+      this.track("voice.connection.ready", {
         provider: this.activeSession.provider,
         durationMs: connectDurationMs,
       })
@@ -1110,7 +1126,7 @@ export class LiveVoiceController {
           this.lastTransportFirstAudioMs = eouToAudioMs
           this.lastEndOfUtteranceAt = null
           this.updateMetrics({ lastFirstAudioMs: eouToAudioMs })
-          void trackEvent("voice.first-audio", {
+          this.track("voice.first-audio", {
             provider: this.activeSession.provider,
             eouToAudioMs,
           })
@@ -1330,7 +1346,7 @@ export class LiveVoiceController {
     this.updateMetrics({
       interruptionCount: (this.state.metrics?.interruptionCount ?? 0) + 1,
     })
-    void trackEvent("voice.interrupted", {
+    this.track("voice.interrupted", {
       provider: this.activeSession.provider,
       playedMs: audioEndMs,
     })
@@ -1438,7 +1454,7 @@ export class LiveVoiceController {
     if (!this.firstAudioFrameSent) this.rejectFirstAudioFrame(error)
     this.options.onError?.(error)
     const errorInfo = classifyLiveVoiceError(error, stage ? { stage } : undefined)
-    void trackEvent("voice.error", {
+    this.track("voice.error", {
       provider: this.activeSession.provider,
       code: errorInfo.code,
     })
@@ -1549,7 +1565,7 @@ export class LiveVoiceController {
         errorInfo: undefined,
         reconnect: { attempt, maxAttempts: RECONNECT_DELAYS_MS.length },
       })
-      void trackEvent("voice.reconnect", {
+      this.track("voice.reconnect", {
         provider: this.activeSession.provider,
         attempt,
         outcome: "started",
@@ -1585,7 +1601,7 @@ export class LiveVoiceController {
         this.updateMetrics({
           reconnectCount: (this.state.metrics?.reconnectCount ?? 0) + 1,
         })
-        void trackEvent("voice.reconnect", {
+        this.track("voice.reconnect", {
           provider: this.activeSession.provider,
           attempt,
           outcome: "succeeded",
@@ -1598,7 +1614,7 @@ export class LiveVoiceController {
         this.resetConnectionState()
         this.transport?.close(4001, "reconnect attempt failed")
         this.transport = null
-        void trackEvent("voice.reconnect", {
+        this.track("voice.reconnect", {
           provider: this.activeSession.provider,
           attempt,
           outcome: "failed",
@@ -1720,7 +1736,7 @@ export class LiveVoiceController {
     const audibleMs = Math.max(0, (this.options.now ?? Date.now)() - this.pendingAudibleEouAt)
     this.pendingAudibleEouAt = null
     this.updateMetrics({ lastAudibleFirstAudioMs: audibleMs })
-    void trackEvent("voice.first-audible-audio", {
+    this.track("voice.first-audible-audio", {
       provider: this.activeSession.provider,
       eouToAudioMs: this.lastTransportFirstAudioMs ?? audibleMs,
       eouToAudibleAudioMs: audibleMs,

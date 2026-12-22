@@ -1,11 +1,14 @@
 [[permission]]
 identifier = "allow-pet-card-app-commands"
-description = "Enables only the application commands the pet card window uses: its first-paint reveal, collapsing and pinning itself, a screenshot of its display for its composer, reading its pin and material, and bringing the main window forward."
+description = "Enables only the application commands the pet card window uses: its first-paint reveal, collapsing and pinning itself, a screenshot of its display for its composer, reading its pin and material, bringing the main window forward, and the socket of a voice call the card holds (the host pins it to the chosen provider and injects the key)."
 commands.allow = [
   "capture_pet_card_screen",
+  "connectors_ws_close",
+  "connectors_ws_send",
   "hide_pet_card",
   "pet_card_window_state",
   "reveal_pet_card",
   "set_pet_card_pinned",
   "show_main_window",
+  "voice_live_ws_open",
 ]

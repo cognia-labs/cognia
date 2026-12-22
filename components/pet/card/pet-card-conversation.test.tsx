@@ -96,6 +96,8 @@ jest.mock("./pet-card-dictation", () => ({
 
 import { PetCardConversation } from "./pet-card-conversation"
 import { NO_PET_ACTIVITY } from "@/lib/pet/activity/tray"
+import type { PetCardCall, PetCardCallOptions } from "@/hooks/pet/use-pet-card-call"
+import type { ReactNode } from "react"
 
 const dictation = { source: "local", language: "en-US", ready: true, autoFormat: true } as const
 
@@ -130,11 +132,29 @@ function session(overrides: Partial<PetCardSession> = {}) {
     refresh: jest.fn(),
     reconcileTail: jest.fn(),
     subscribeAttachments: jest.fn(() => () => {}),
+    subscribeCall: () => () => {},
     subscribeDictation: jest.fn(() => () => {}),
     ...overrides,
   } as unknown as PetCardSession
   return value
 }
+
+let call: PetCardCall
+let callOptions: PetCardCallOptions
+jest.mock("@/hooks/pet/use-pet-card-call", () => ({
+  usePetCardCall: (options: PetCardCallOptions) => {
+    callOptions = options
+    return call
+  },
+}))
+jest.mock("./pet-card-call", () => ({
+  PetCardCall: ({ approval }: { approval?: ReactNode }) => (
+    <div data-testid="pet-card-call">{approval}</div>
+  ),
+}))
+beforeEach(() => {
+  call = { active: false, start: jest.fn() } as unknown as PetCardCall
+})
 
 const renderCard = (value: PetCardSession) =>
   render(
@@ -144,6 +164,7 @@ const renderCard = (value: PetCardSession) =>
       conversationId="c1"
       dndUntil={null}
       dictation={dictation}
+      callAvailability="ready"
     />
   )
 
@@ -159,6 +180,7 @@ describe("PetCardConversation", () => {
     render(
       <PetCardConversation
         dictation={dictation}
+        callAvailability="ready"
         session={session()}
         pet={pet}
         conversationId="c1"
@@ -211,6 +233,7 @@ describe("PetCardConversation", () => {
         conversationId="c1"
         dndUntil={null}
         dictation={dictation}
+        callAvailability="ready"
       />
     )
     await waitFor(() => expect(screen.queryByTestId("pet-card-pending-send")).toBeNull())
@@ -468,6 +491,63 @@ describe("PetCardConversation", () => {
         readThrough: 40,
       })
     )
+  })
+
+  describe("calling the pet", () => {
+    it("starts a call, and says why one did not work", () => {
+      renderCard(session())
+      fireEvent.click(screen.getByRole("button", { name: "Call Pebble" }))
+      expect(call.start).toHaveBeenCalled()
+      callOptions.onFailed("busy")
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Another live voice call"))
+      const retry = jest.fn()
+      callOptions.onUnsaved(retry)
+      const [, options] = toast.error.mock.lastCall!
+      ;(options!.action as { onClick: () => void }).onClick()
+      expect(retry).toHaveBeenCalled()
+    })
+
+    it("turns into the call, keeping the draft and the approval", () => {
+      const approval = {
+        requestId: "realtime-tool:t",
+        sessionId: "c1",
+        toolUseID: "t",
+        toolName: "search",
+        input: {},
+      }
+      call = { ...call, active: true }
+      renderCard(session({ approvals: [approval] as never }))
+      const view = screen.getByTestId("pet-card-call")
+      expect(view).toContainElement(screen.getByTestId("pet-card-approval"))
+      expect(screen.queryByTestId("pet-card-call-start")).toBeNull()
+      // Still there, only out of sight.
+      expect(screen.getByRole("textbox", { hidden: true }).closest(".hidden")).not.toBeNull()
+    })
+
+    it.each([
+      ["off", null],
+      ["missing-credential", "Add an API key"],
+    ] as const)("with live voice %s", (callAvailability, reason) => {
+      render(
+        <PetCardConversation
+          session={session()}
+          pet={pet}
+          conversationId="c1"
+          dndUntil={null}
+          dictation={dictation}
+          callAvailability={callAvailability}
+        />
+      )
+      const button = screen.queryByTestId("pet-card-call-start")
+      if (reason === null) {
+        expect(button).toBeNull()
+        return
+      }
+      expect(button).toHaveAttribute("aria-disabled", "true")
+      fireEvent.click(button!)
+      expect(call.start).not.toHaveBeenCalled()
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining(reason))
+    })
   })
 
   it("stops the running turn", () => {

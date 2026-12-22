@@ -80,13 +80,19 @@ const showMainWindow = jest.fn().mockResolvedValue(true)
 jest.mock("@/lib/tauri/overlay-windows", () => ({ showMainWindow: () => showMainWindow() }))
 
 let tauri = true
+let reportCall: (phase: string | null) => void = () => {}
 jest.mock("@/lib/platform/detect", () => ({ isTauri: () => tauri }))
 const trayStore = {
   unreadDot: false,
   setUnreadDot: (on: boolean) => void (trayStore.unreadDot = on),
 }
 jest.mock("@/lib/tray/store", () => ({ useTrayStore: { getState: () => trayStore } }))
-jest.mock("./pet-card-host", () => ({ PetCardHost: () => <div data-testid="pet-card-host" /> }))
+jest.mock("./pet-card-host", () => ({
+  PetCardHost: ({ onCallPhase }: { onCallPhase: (phase: string | null) => void }) => {
+    reportCall = onCallPhase
+    return <div data-testid="pet-card-host" />
+  },
+}))
 
 jest.mock("@/stores/chat/chat-store", () => {
   const { create } = jest.requireActual<typeof import("zustand")>("zustand")
@@ -248,6 +254,18 @@ describe("PetMainRuntime", () => {
     tray = { rows: [], counts: { "needs-you": 0, unread: 2, working: 1 } }
     render(<PetMainRuntime settings={settings} />)
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "review" }))
+  })
+
+  it("lets the figure listen and speak along with a voice call", () => {
+    topic = { conversationId: "c1" }
+    lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
+    render(<PetMainRuntime settings={settings} />)
+    act(() => reportCall("listening"))
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "listening" }))
+    act(() => reportCall("responding"))
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "speaking" }))
+    act(() => reportCall(null))
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "idle" }))
   })
 
   it("puts the unread dot on the tray icon only while no figure can show it", async () => {

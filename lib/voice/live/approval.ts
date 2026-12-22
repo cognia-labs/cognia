@@ -47,6 +47,7 @@ import {
   type Ruleset,
 } from "@cognia/plugin-contract/lib/claude/permissions/ruleset"
 import { setToolRule } from "@/lib/ai/agent/execution/permissions/ruleset-edit"
+import { clearRealtimeApproval, openRealtimeApprovalSurface } from "./chat-approval-surface"
 import { findDeclaredModuleTool } from "@/lib/modules/tool-declarations"
 
 /**
@@ -328,19 +329,13 @@ export function cancelRealtimeToolApproval(sessionId: string, callId: string): v
     decision: "deny",
     message: "voice session ended",
   })
-  // If the approval has not registered yet (e.g. dynamic chat-store import is
+  // If the approval has not registered yet (e.g. the approval surface is
   // still resolving), record a tombstone so registration aborts before pushing
   // an orphan card or locking the microphone (AV09).
   if (!resolved) {
     markPreCancelled(sessionId, requestId)
   }
-  void import("@/stores/chat/chat-store").then(({ useChatStore }) => {
-    try {
-      useChatStore.getState().clearApproval(requestId, sessionId)
-    } catch {
-      // The chat session may already have been removed.
-    }
-  })
+  void clearRealtimeApproval(sessionId, requestId)
 }
 
 export type RealtimeApprovalReason =
@@ -390,38 +385,23 @@ export async function requestRealtimeToolApproval(
     return { approved: false, reason: "cancelled" }
   }
 
-  // Lazy store import so node-env callers and pure resolution paths never pay
-  // for zustand (precedent: desktop-hitl.ts).
-  const { useChatStore } = await import("@/stores/chat/chat-store")
+  const surface = await openRealtimeApprovalSurface()
   // Re-check after awaiting the dynamic import so a cancel/abort that raced
   // ahead of registration never pushes a zombie card or locks the mic (AV09).
   if (request.signal?.aborted || consumePreCancelled(request.sessionId, requestId)) {
     return { approved: false, reason: "cancelled" }
   }
 
-  const storeState = useChatStore.getState()
-  // Preserve the chat slice's real status (`idle` for a voice-only call) so
-  // clearing this approval does not flip an idle text chat to `streaming` (AV08).
-  const priorStatus =
-    storeState.sessions?.[request.sessionId]?.status ??
-    (storeState.activeSessionId === request.sessionId ? storeState.status : "idle")
-  const restoreStatus = priorStatus === "awaiting_approval" ? "idle" : (priorStatus ?? "idle")
-
-  storeState.pushApproval(
-    {
-      sessionId: request.sessionId,
-      requestId,
-      toolUseID: requestId,
-      toolName: request.toolName,
-      input: request.args,
-      displayName: request.toolName,
-      description: `Voice session requests permission to run ${request.toolName}.`,
-      ...(evaluation.perCall
-        ? { requiresPerCallApproval: true, suppressAlwaysAllowRule: true }
-        : {}),
-    },
-    { restoreStatus }
-  )
+  const card = surface.show({
+    sessionId: request.sessionId,
+    requestId,
+    toolUseID: requestId,
+    toolName: request.toolName,
+    input: request.args,
+    displayName: request.toolName,
+    description: `Voice session requests permission to run ${request.toolName}.`,
+    ...(evaluation.perCall ? { requiresPerCallApproval: true, suppressAlwaysAllowRule: true } : {}),
+  })
 
   let decision: Awaited<ReturnType<typeof awaitApproval>>
   try {
@@ -432,11 +412,7 @@ export async function requestRealtimeToolApproval(
   } finally {
     // Drop the card whatever happened — a timeout or abort would otherwise
     // leave a clickable dialog wired to a promise nobody is holding.
-    try {
-      useChatStore.getState().clearApproval(requestId, request.sessionId)
-    } catch {
-      // Session closed mid-flight; there is no card left to clear.
-    }
+    card.clear()
   }
 
   if (decision.decision === "allow") return { approved: true, reason: "user" }

@@ -30,6 +30,7 @@ import {
   MoonIcon,
   MoreHorizontalIcon,
   PaperclipIcon,
+  PhoneIcon,
   SettingsIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -43,6 +44,10 @@ import {
   OversizeAttachmentDialog,
   type OversizeConfirmRequest,
 } from "@/components/chat/composer/oversize-attachment-dialog"
+import {
+  LIVE_VOICE_CALL_MESSAGE_KEYS,
+  LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS,
+} from "@/components/chat/composer/live-voice/messages"
 import { PendingDecisionSurface } from "@/components/chat/decisions/pending-decision-surface"
 import { TranscriptTimelineSurface } from "@/components/chat/transcript-timeline-surface"
 import { AvatarBadge } from "@/components/shared/avatar-badge"
@@ -68,6 +73,7 @@ import { SessionMediaProvider } from "@/hooks/chat/session-media-provider"
 import { useMessageDisplay } from "@/hooks/chat/use-message-display"
 import { useTranscriptController } from "@/hooks/chat/use-transcript-controller"
 import { usePetCardAttachments, type PetCardAttachment } from "@/hooks/pet/use-pet-card-attachments"
+import { usePetCardCall } from "@/hooks/pet/use-pet-card-call"
 import type { PetCardSession } from "@/hooks/pet/use-pet-card-session"
 import {
   COMPOSER_MAX_ATTACHMENTS,
@@ -87,10 +93,13 @@ import type { PetCardDictationPrefs } from "@/lib/pet/card/protocol"
 import { isPetDndActive } from "@/lib/pet/dnd"
 import { capturePetCardScreen } from "@/lib/tauri/pet-card-window"
 import type { TransportBinaryResource, TransportBinaryResponse } from "@/lib/tauri/transport-types"
+import type { LiveVoiceCallAvailability } from "@/lib/runtime/live-voice-call"
+import { cn } from "@/lib/utils"
 import { createMicCapture } from "@/lib/voice/live/capture"
 import type { PetCompanionPort } from "@/types/modules/ports/pet-companion"
 import type { SpeechDictationRequest } from "@/types/modules/ports/speech"
 import { PetCardActivity } from "./pet-card-activity"
+import { PetCardCall } from "./pet-card-call"
 import { PetCardComposer } from "./pet-card-composer"
 
 /** How the timeline draws the running turn. */
@@ -131,6 +140,8 @@ export interface PetCardConversationProps {
   windowControls?: ReactNode
   /** A one-line notice under the header (the shortcut offer). */
   notice?: ReactNode
+  /** Whether the card can call the pet, or why not. */
+  callAvailability: LiveVoiceCallAvailability
   /** Changes each time the card comes on screen: the composer takes focus. */
   focusRequest?: number
   dictation: PetCardDictationPrefs
@@ -145,16 +156,18 @@ export function PetCardConversation({
   notice,
   focusRequest,
   dictation,
+  callAvailability,
 }: PetCardConversationProps) {
   const t = useTranslations("pet.card")
   const tClear = useTranslations("pet.conversation.clear")
   const tComposer = useTranslations("chat.composer")
+  const tLive = useTranslations("chat.composer.voice.live")
   const tAttach = useTranslations("chat.composer.attachments")
   const tRegion = useTranslations("regionPicker")
   // Re-read often enough that do not disturb ending shows within half a minute.
   const now = useNow({ updateInterval: 30_000 }).getTime()
   const { request, state, approvals, tail, source, reconcileTail, refresh } = session
-  const { subscribeAttachments, subscribeDictation } = session
+  const { subscribeAttachments, subscribeDictation, subscribeCall } = session
   const attachments = usePetCardAttachments({ conversationId, request, subscribeAttachments })
   const transcript = useTranscriptController(conversationId, source)
   const messageDisplay = useMessageDisplay()
@@ -198,6 +211,17 @@ export function PetCardConversation({
     },
     [failureMessage, refresh]
   )
+
+  const call = usePetCardCall({
+    request,
+    subscribeCall,
+    conversationId,
+    onFailed: (code) => toast.error(tLive(LIVE_VOICE_CALL_MESSAGE_KEYS[code])),
+    onUnsaved: (retry) =>
+      toast.error(tLive("errors.saveFailed"), {
+        action: { label: tLive("retrySave"), onClick: retry },
+      }),
+  })
 
   const openInMain = useCallback(() => {
     void request("openInMain", { target: "conversation" }).catch(report)
@@ -564,6 +588,32 @@ export function PetCardConversation({
           : "idle"
   const dndActive = isPetDndActive(dndUntil, now)
 
+  const approvalNotice = approval ? (
+    <div
+      className="mx-3 mb-2 rounded-lg border border-amber-500/40 p-2.5"
+      data-testid="pet-card-approval"
+    >
+      <p className="mb-1.5 text-xs font-medium">
+        {t("approval.heading", { tool: approval.displayName ?? approval.toolName })}
+      </p>
+      <PendingDecisionSurface
+        key={approval.requestId}
+        decision={{ kind: "tool-approval", approval }}
+        status={approval.status === "interrupted" ? "interrupted" : "pending"}
+        onApprovalRespond={respond}
+        onDismiss={dismiss}
+      />
+      {waitingBehind > 0 ? (
+        <p
+          className="mt-1.5 text-2xs text-muted-foreground"
+          data-testid="pet-card-approval-waiting"
+        >
+          {t("approval.waitingBehind", { count: waitingBehind })}
+        </p>
+      ) : null}
+    </div>
+  ) : null
+
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col"
@@ -617,6 +667,31 @@ export function PetCardConversation({
         {dndActive ? (
           <MoonIcon className="size-3.5 text-muted-foreground" aria-label={t("status.dnd")} />
         ) : null}
+        {callAvailability === "off" || call.active ? null : (
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-7"
+            // Not `disabled`: the reason must be reachable.
+            aria-disabled={callAvailability !== "ready"}
+            aria-label={t("call.start", { name: pet.name })}
+            title={
+              callAvailability === "ready"
+                ? t("call.start", { name: pet.name })
+                : tLive(LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS[callAvailability])
+            }
+            onClick={() => {
+              if (callAvailability === "ready") call.start()
+              else toast.error(tLive(LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS[callAvailability]))
+            }}
+            data-testid="pet-card-call-start"
+          >
+            <PhoneIcon
+              className={cn("size-4", callAvailability !== "ready" && "opacity-50")}
+              aria-hidden
+            />
+          </Button>
+        )}
         <PetCardActivity activity={session.activity} request={request} onError={report} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -655,9 +730,10 @@ export function PetCardConversation({
         </DropdownMenu>
         {windowControls}
       </header>
-      {notice}
+      {call.active ? null : notice}
 
-      <div className="flex min-h-0 flex-1 flex-col">
+      {call.active ? <PetCardCall call={call} pet={pet} approval={approvalNotice} /> : null}
+      <div className={cn("flex min-h-0 flex-1 flex-col", call.active && "hidden")}>
         {transcript.snapshot.mode !== "timeline" ? (
           <p className="flex-1 p-3 text-xs text-muted-foreground">{t("transcript.loading")}</p>
         ) : transcript.snapshot.items.length === 0 &&
@@ -749,48 +825,27 @@ export function PetCardConversation({
         </div>
       ) : null}
 
-      {approval ? (
-        <div
-          className="mx-3 mb-2 rounded-lg border border-amber-500/40 p-2.5"
-          data-testid="pet-card-approval"
-        >
-          <p className="mb-1.5 text-xs font-medium">
-            {t("approval.heading", { tool: approval.displayName ?? approval.toolName })}
-          </p>
-          <PendingDecisionSurface
-            key={approval.requestId}
-            decision={{ kind: "tool-approval", approval }}
-            status={approval.status === "interrupted" ? "interrupted" : "pending"}
-            onApprovalRespond={respond}
-            onDismiss={dismiss}
-          />
-          {waitingBehind > 0 ? (
-            <p
-              className="mt-1.5 text-2xs text-muted-foreground"
-              data-testid="pet-card-approval-waiting"
-            >
-              {t("approval.waitingBehind", { count: waitingBehind })}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
+      {call.active ? null : approvalNotice}
 
-      <PetCardComposer
-        onSend={send}
-        onStop={stop}
-        attachments={attachments.items}
-        onAddFiles={onAddFiles}
-        onRemoveAttachment={attachments.remove}
-        onRetryAttachment={attachments.retry}
-        onScreenshot={onScreenshot}
-        dictation={dictation}
-        startDictation={startDictation}
-        onFormatDictation={onFormatDictation}
-        {...(state?.imageInput ? { imageInput: state.imageInput } : {})}
-        running={running}
-        petName={pet.name}
-        focusRequest={focusRequest}
-      />
+      {/* Kept through a call, with its draft and files. */}
+      <div className={call.active ? "hidden" : undefined}>
+        <PetCardComposer
+          onSend={send}
+          onStop={stop}
+          attachments={attachments.items}
+          onAddFiles={onAddFiles}
+          onRemoveAttachment={attachments.remove}
+          onRetryAttachment={attachments.retry}
+          onScreenshot={onScreenshot}
+          dictation={dictation}
+          startDictation={startDictation}
+          onFormatDictation={onFormatDictation}
+          {...(state?.imageInput ? { imageInput: state.imageInput } : {})}
+          running={running}
+          petName={pet.name}
+          focusRequest={focusRequest}
+        />
+      </div>
 
       <OversizeAttachmentDialog request={largeConfirm} />
 

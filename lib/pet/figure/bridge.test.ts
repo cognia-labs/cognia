@@ -100,7 +100,7 @@ describe("decodePetFigureMessage", () => {
       expect(withActivity(activity)).toMatchObject({ snapshot: { activity } })
     }
     expect(withActivity(undefined)).toBeNull()
-    expect(withActivity("listening")).toBeNull()
+    expect(withActivity("hearing")).toBeNull()
     expect(withActivity(3)).toBeNull()
   })
 

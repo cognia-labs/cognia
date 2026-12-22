@@ -81,6 +81,7 @@ const ready = (offerShortcut: boolean) =>
       liveTail: [],
       offerShortcut,
       activity: NO_PET_ACTIVITY,
+      call: "off",
       dictation: { source: "browser" as const, language: "en-US", ready: true, autoFormat: false },
     },
   })
@@ -137,6 +138,7 @@ describe("PetCardView", () => {
         liveTail: [],
         offerShortcut: false,
         activity: NO_PET_ACTIVITY,
+        call: "off",
         dictation: {
           source: "browser" as const,
           language: "en-US",
@@ -162,6 +164,7 @@ describe("PetCardView", () => {
         liveTail: [],
         offerShortcut: false,
         activity: NO_PET_ACTIVITY,
+        call: "off",
         dictation: {
           source: "browser" as const,
           language: "en-US",

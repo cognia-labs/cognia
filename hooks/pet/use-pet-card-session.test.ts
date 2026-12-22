@@ -34,6 +34,7 @@ function frameSource() {
 
 const snapshot = (overrides: Partial<PetCardSnapshot> = {}): PetCardSnapshot => ({
   offerShortcut: false,
+  call: "ready" as const,
   activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
   dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
   pet: { id: "pet", name: "Pebble", avatarColor: "red" } as PetCardSnapshot["pet"],
@@ -128,6 +129,8 @@ describe("usePetCardSession", () => {
     )
     await waitFor(() => expect(result.current.phase).toBe("ready"))
     const revisions: number[] = []
+    const callUpdates: unknown[] = []
+    const stopCall = result.current.subscribeCall((id, update) => callUpdates.push([id, update]))
     result.current.source.subscribeRevision!("c1", (revision) => revisions.push(revision))
     const state = { ...snapshot().state!, status: "awaiting-approval" as const, revision: 4 }
     const approvals = [
@@ -144,6 +147,7 @@ describe("usePetCardSession", () => {
       server.emit({ event: "state", state })
       server.emit({ event: "approvals", conversationId: "c1", approvals })
       server.emit({ event: "activity", activity })
+      server.emit({ event: "call", callId: "k", update: { kind: "prompt", toolCallId: "t" } })
       server.emit({
         event: "state",
         state: { ...snapshot().state!, conversationId: "other", revision: 9 },
@@ -152,6 +156,8 @@ describe("usePetCardSession", () => {
     await waitFor(() => expect(result.current.state?.status).toBe("awaiting-approval"))
     expect(result.current.approvals.map((entry) => entry.requestId)).toEqual(["a1"])
     expect(result.current.activity).toEqual(activity)
+    expect(callUpdates).toEqual([["k", { kind: "prompt", toolCallId: "t" }]])
+    stopCall()
     expect(revisions).toEqual([4])
   })
 

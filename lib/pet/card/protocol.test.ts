@@ -259,6 +259,7 @@ describe("isPetCardSnapshot", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        call: "off",
         activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
         dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       })
@@ -279,6 +280,7 @@ describe("isPetCardSnapshot", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        call: "off",
         activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
         dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       })
@@ -292,6 +294,7 @@ describe("isPetCardSnapshot", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        call: "off",
         activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
         dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       })
@@ -301,6 +304,7 @@ describe("isPetCardSnapshot", () => {
 
   it("requires the shortcut offer flag and the dictation settings", () => {
     const base = {
+      call: "ready",
       activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
       dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       pet: null,
@@ -315,6 +319,7 @@ describe("isPetCardSnapshot", () => {
     expect(isPetCardSnapshot({ ...base, offerShortcut: true })).toBe(true)
     expect(isPetCardSnapshot({ ...base, offerShortcut: true, dictation: {} })).toBe(false)
     expect(isPetCardSnapshot({ ...base, offerShortcut: true, activity: {} })).toBe(false)
+    expect(isPetCardSnapshot({ ...base, offerShortcut: true, call: "maybe" })).toBe(false)
   })
 })
 
@@ -546,5 +551,66 @@ describe("the activity tray", () => {
     for (const rowIds of [undefined, [], [""], [1], Array.from({ length: 31 }, () => "x")]) {
       expect(ask({ kind: "clearActivity", rowIds })).toBeNull()
     }
+  })
+})
+
+describe("a voice call on the wire", () => {
+  const ask = (over: Record<string, unknown>) =>
+    decodePetCardRequest({ requestId: "r", source: PET_CARD_SOURCE, callId: "k", ...over })
+  const turn = { id: "t1", role: "user", text: "Hi" }
+  const tool = { callId: "c", name: "search", status: "completed", durationMs: 4 }
+
+  it("takes each request whole, and refuses a malformed one", () => {
+    expect(ask({ kind: "callPrepare", conversationId: "c1" })).toMatchObject({ callId: "k" })
+    expect(ask({ kind: "callPrepare" })).toBeNull()
+    const session = { deploymentId: "d", reconnect: true, resumptionHandle: "h".repeat(2_000) }
+    expect(ask({ kind: "callSession", session })).toMatchObject({ session })
+    expect(ask({ kind: "callSession", session: { deploymentId: "d" } })).toBeNull()
+    const decide = { toolCallId: "t", toolName: "search", args: { q: 1 } }
+    expect(ask({ kind: "callDecide", tool: decide })).toMatchObject({ tool: decide })
+    expect(ask({ kind: "callDecide", tool: { ...decide, args: "x" } })).toBeNull()
+    expect(ask({ kind: "callTool", toolCallId: "t" })).toMatchObject({ toolCallId: "t" })
+    expect(ask({ kind: "callCancelTool" })).toBeNull()
+  })
+
+  it("loses no turn silently", () => {
+    const transcript = { turns: [turn], tools: [tool] }
+    expect(ask({ kind: "callSave", transcript })).toMatchObject({ transcript })
+    expect(ask({ kind: "callEnd", transcript })).toMatchObject({ kind: "callEnd" })
+    for (const bad of [
+      undefined,
+      { turns: [turn] },
+      { turns: [turn, { ...turn, role: "system" }], tools: [] },
+      { turns: [], tools: [{ ...tool, status: "odd" }] },
+    ]) {
+      expect(ask({ kind: "callSave", transcript: bad })).toBeNull()
+    }
+  })
+
+  it("reads what a call reports", () => {
+    const read = (report: unknown) => ask({ kind: "callReport", report })
+    expect(read({ kind: "phase", phase: "responding" })).not.toBeNull()
+    expect(read({ kind: "usage", operationKey: "o", usage: { seconds: 1 } })).not.toBeNull()
+    expect(
+      read({ kind: "event", name: "voice.error", attributes: { code: "x", extra: undefined } })
+    ).toMatchObject({ report: { attributes: { code: "x" } } })
+    for (const bad of [
+      null,
+      { kind: "phase", phase: "humming" },
+      { kind: "usage", operationKey: "o" },
+      { kind: "event", name: "voice.error", attributes: { nested: {} } },
+      { kind: "other" },
+    ]) {
+      expect(read(bad)).toBeNull()
+    }
+  })
+
+  it("carries what the main window says about the call", () => {
+    const event = (update: unknown) =>
+      decodePetCardReply({ v: 1, t: "event", event: "call", callId: "k", update })
+    expect(event({ kind: "prompt", toolCallId: "t" })).toMatchObject({ callId: "k" })
+    expect(event({ kind: "ended", code: "conversation-changed" })).not.toBeNull()
+    expect(event({ kind: "ended", code: "because" })).toBeNull()
+    expect(event({ kind: "prompt" })).toBeNull()
   })
 })

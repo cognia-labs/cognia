@@ -39,6 +39,7 @@ import {
   type PetCardEvent,
   type PetCardSnapshot,
 } from "@/lib/pet/card/protocol"
+import type { LiveVoiceCallUpdate } from "@/lib/voice/live/call"
 import { createPetCardTranscriptSource } from "@/lib/pet/card/transcript-source"
 import { isTauri } from "@/lib/platform/detect"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
@@ -95,6 +96,8 @@ export interface PetCardSession {
   subscribeAttachments(listener: PetCardAttachmentListener): () => void
   /** Follow the dictation this card records for the main window to recognise. */
   subscribeDictation(listener: PetCardDictationListener): () => void
+  /** Follow the voice call this card holds. */
+  subscribeCall(listener: PetCardCallListener): () => void
   /** Start over after `unreachable`. */
   retry(): void
   /** Take a fresh snapshot (after a write the card made). */
@@ -111,6 +114,8 @@ export type PetCardAttachmentListener = (
 ) => void
 
 export type PetCardDictationListener = (dictationId: string, update: PetCardDictationUpdate) => void
+
+export type PetCardCallListener = (callId: string, update: LiveVoiceCallUpdate) => void
 
 export interface PetCardSessionOptions {
   channel?: PetCardChannelLike
@@ -141,6 +146,8 @@ interface CardLink {
   publishAttachment(event: Parameters<PetCardAttachmentListener>[0]): void
   subscribeDictation(listener: PetCardDictationListener): () => void
   publishDictation: PetCardDictationListener
+  subscribeCall(listener: PetCardCallListener): () => void
+  publishCall: PetCardCallListener
 }
 
 function createCardLink(): CardLink {
@@ -148,6 +155,7 @@ function createCardLink(): CardLink {
   const listeners = new Set<(conversationId: string, revision: number) => void>()
   const attachmentListeners = new Set<PetCardAttachmentListener>()
   const dictationListeners = new Set<PetCardDictationListener>()
+  const callListeners = new Set<PetCardCallListener>()
   return {
     request: (kind, body, requestOptions) => {
       if (!current) return Promise.reject(new Error("pet card bridge is not connected"))
@@ -179,6 +187,13 @@ function createCardLink(): CardLink {
     },
     publishDictation(dictationId, update) {
       for (const listener of [...dictationListeners]) listener(dictationId, update)
+    },
+    subscribeCall(listener) {
+      callListeners.add(listener)
+      return () => callListeners.delete(listener)
+    },
+    publishCall(callId, update) {
+      for (const listener of [...callListeners]) listener(callId, update)
     },
   }
 }
@@ -265,6 +280,9 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
           return
         case "dictation":
           link.publishDictation(event.dictationId, event.update)
+          return
+        case "call":
+          link.publishCall(event.callId, event.update)
           return
         case "activity":
           setActivity(event.activity)
@@ -418,6 +436,7 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
     source,
     subscribeAttachments: link.subscribeAttachments,
     subscribeDictation: link.subscribeDictation,
+    subscribeCall: link.subscribeCall,
     retry,
     refresh,
     reconcileTail,

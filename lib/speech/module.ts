@@ -40,8 +40,18 @@ export default defineHostModule({
     "components/settings/speech/test-tts-button.tsx",
     "lib/speech/provider-keys.ts",
     "lib/speech/settings.ts",
-    // The pet card records in its own window for the main window's engine.
+    // The pet card records in its own window for the main window's engine, and
+    // holds voice calls there: the microphone and the controller in the card,
+    // the settings, tools and transcripts in the main window.
+    "components/chat/composer/live-voice/messages.ts",
+    "hooks/voice/use-live-voice.ts",
+    "lib/voice/live/availability.ts",
+    "lib/voice/live/call-client.ts",
+    "lib/voice/live/call-host.ts",
+    "lib/voice/live/call.ts",
     "lib/voice/live/capture.ts",
+    "lib/voice/live/controller.ts",
+    "lib/voice/live/reducer.ts",
   ],
   provides: [{ port: "speech", load: () => import("./port") }],
   // Every read-aloud, voice input and live voice preference: the Speech

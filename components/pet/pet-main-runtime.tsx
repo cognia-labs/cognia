@@ -49,6 +49,7 @@ import { loadLive2dSkinAsset } from "@/lib/pet/skin-assets"
 import { isTauri } from "@/lib/platform/detect"
 import { useTrayStore } from "@/lib/tray/store"
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
+import type { LiveVoiceCallPhase } from "@/lib/runtime/live-voice-call"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { PetCardHost } from "./pet-card-host"
 
@@ -113,8 +114,13 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
   // The activity tray's highest state shows through while it rests.
   const tray = usePetActivity(conversationId)
   const trayTop = highestPetActivity(tray)
+  const [callPhase, setCallPhase] = useState<LiveVoiceCallPhase | null>(null)
   const activity = useChatStore((s) =>
-    petFigureActivityOf(conversationId === null ? undefined : s.sessions[conversationId], trayTop)
+    petFigureActivityOf(
+      conversationId === null ? undefined : s.sessions[conversationId],
+      trayTop,
+      callPhase
+    )
   )
   // With no figure on the desktop to carry the unread badge, the tray icon does.
   const figureHidden = usePetSettingsView((s) => s?.petSettings?.desktopPet?.enabled !== true)
@@ -207,7 +213,9 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
   }, [snapshot])
 
   // The card is a separate Tauri window; the browser has none to answer.
-  return isTauri() ? <PetCardHost activity={tray} navigate={router.push} /> : null
+  return isTauri() ? (
+    <PetCardHost activity={tray} navigate={router.push} onCallPhase={setCallPhase} />
+  ) : null
 }
 
 export default PetMainRuntime

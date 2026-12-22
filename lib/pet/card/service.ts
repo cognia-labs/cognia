@@ -39,6 +39,8 @@ import {
   type PetCardRequest,
   type PetCardSnapshot,
 } from "./protocol"
+import { LiveVoiceCallError } from "@/lib/runtime/live-voice-call"
+import type { PetCardCalls } from "./call-host"
 import { dictationFailureCode, type PetCardDictations } from "./dictation-host"
 import { createPetCardUploads, type PetCardPreparation, type PetCardUploadedFile } from "./uploads"
 
@@ -109,6 +111,9 @@ export interface PetCardServiceDeps<P = unknown> {
   pickerOptions(): Promise<PetCardPickerOptions>
   openSource(source: PetDeliverySource): Promise<void>
   stopSource(source: PetDeliverySource): Promise<void>
+  calls: PetCardCalls
+  /** The pet's own words for who it is, for the call's instructions. */
+  persona(): Promise<string | undefined>
   /** Open a tray row in the main window; false when it is gone. */
   openActivity(rowId: string): Promise<boolean>
   clearActivity(rowIds: readonly string[]): Promise<void>
@@ -162,6 +167,8 @@ const MUTATING: ReadonlySet<PetCardRequest["kind"]> = new Set([
   "answerShortcutOffer",
   "dictationStart",
   "dictationStop",
+  "callPrepare",
+  "callTool",
 ])
 
 export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardService {
@@ -179,6 +186,7 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
   const letGo = () => {
     uploads.clear()
     deps.dictations.cancel()
+    deps.calls.drop()
   }
 
   const release = () => {
@@ -228,6 +236,15 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
       return ok({ text: await work() })
     } catch (error) {
       return fail("dictation", dictationFailureCode(error))
+    }
+  }
+
+  const called = async (work: () => Promise<unknown>): Promise<PetCardAnswer> => {
+    try {
+      return ok(await work())
+    } catch (error) {
+      if (error instanceof LiveVoiceCallError) return fail("call", error.code)
+      throw error
     }
   }
 
@@ -394,6 +411,40 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
       case "deliverySource":
         await (request.action === "open" ? deps.openSource : deps.stopSource)(request.from)
         return ok({ done: true })
+      case "callPrepare": {
+        const { conversationId, callId } = request
+        const refused = scope(conversationId)
+        if (refused) return refused
+        return called(async () => {
+          const persona = await deps.persona()
+          return deps.calls.prepare(callId, {
+            sessionId: conversationId,
+            ...(persona ? { persona } : {}),
+          })
+        })
+      }
+      case "callSession":
+        return called(() => deps.calls.openSession(request.callId, request.session))
+      case "callDecide":
+        return called(() => deps.calls.decideTool(request.callId, request.tool))
+      case "callTool":
+        return called(() => deps.calls.runTool(request.callId, request.toolCallId))
+      case "callCancelTool":
+        await deps.calls.cancelTool(request.callId, request.toolCallId)
+        return ok({ cancelled: true })
+      case "callSave":
+        return called(async () => {
+          await deps.calls.save(request.callId, request.transcript)
+          return { saved: true }
+        })
+      case "callReport":
+        await deps.calls.report(request.callId, request.report)
+        return ok({ taken: true })
+      case "callEnd":
+        return called(async () => {
+          await deps.calls.end(request.callId, request.transcript)
+          return { ended: true }
+        })
       case "openActivity":
         return (await deps.openActivity(request.rowId)) ? ok({ opened: true }) : fail("not-found")
       case "clearActivity":

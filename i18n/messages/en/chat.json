@@ -1286,7 +1286,9 @@
           "noneEligible": "None of your live voice providers is available in this region on this device.",
           "saveFailed": "Part of this voice conversation could not be saved to the conversation.",
           "sessionFailed": "The live voice connection was interrupted. End the session and try again.",
-          "startFailed": "Could not start live voice. Check your provider key and microphone access."
+          "startFailed": "Could not start live voice. Check your provider key and microphone access.",
+          "busy": "Another live voice call is running. End it first.",
+          "conversationChanged": "The conversation changed, so the call ended."
         },
         "busyConcurrentHint": "Start live voice (current text conversation will keep running)",
         "busyHint": "Finish or approve the current text response before starting live voice.",

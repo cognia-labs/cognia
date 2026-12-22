@@ -75,6 +75,19 @@ jest.mock("@/lib/speech/settings", () => ({
     },
   },
 }))
+const keyListeners = new Set<() => void>()
+const ensureKeys = jest.fn(async () => undefined)
+jest.mock("@/lib/speech/provider-keys", () => ({
+  ensureSpeechProviderKeys: () => ensureKeys(),
+  subscribeSpeechProviderKeys: (listener: () => void) => {
+    keyListeners.add(listener)
+    return () => keyListeners.delete(listener)
+  },
+}))
+let callAvailability = "off"
+jest.mock("@/lib/voice/live/availability", () => ({
+  liveVoiceCallAvailability: () => callAvailability,
+}))
 const startEngine = jest.fn()
 let speechPort: unknown = { dictation: { start: startEngine } }
 jest.mock("@/lib/modules/ports", () => ({ loadPort: async () => speechPort }))
@@ -157,6 +170,7 @@ import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { livePetCardServiceDeps, PetCardHost } from "./pet-card-host"
 import { NO_PET_ACTIVITY } from "@/lib/pet/activity/tray"
+import type { PetCardCalls } from "@/lib/pet/card/call-host"
 
 const pet = { id: "pet", name: "Pebble", avatarColor: "red" } as Character
 const copy = { defaultName: "Buddy", description: "A pet" }
@@ -201,14 +215,23 @@ const conversationState = jest.fn(async (conversationId: string) => ({
 }))
 
 const navigate = jest.fn()
+const onCallPhase = jest.fn()
+const calls = { drop: jest.fn() } as unknown as PetCardCalls
 const activity = NO_PET_ACTIVITY
 const attachmentChanged = jest.fn()
 const dictationUpdated = jest.fn()
 const deps = () =>
-  livePetCardServiceDeps(() => copy, conversationState, attachmentChanged, dictationUpdated, {
-    current: () => activity,
-    navigate,
-  })
+  livePetCardServiceDeps(
+    () => copy,
+    conversationState,
+    attachmentChanged,
+    dictationUpdated,
+    {
+      current: () => activity,
+      navigate,
+    },
+    calls
+  )
 
 function blob(text: string, type: string) {
   const bytes = new TextEncoder().encode(text)
@@ -238,6 +261,7 @@ describe("livePetCardServiceDeps", () => {
       liveTail: [],
       offerShortcut: false,
       activity,
+      call: "off",
       dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
     })
     expect(ensurePetConversation).not.toHaveBeenCalled()
@@ -537,7 +561,9 @@ describe("PetCardHost", () => {
   it("tells the card the conversation's state, and again when it changes", async () => {
     publishTopic("pet.conversation", { conversationId: "c1" })
     store.setState({ sessions: { c1: slice() } })
-    const { unmount } = render(<PetCardHost activity={activity} navigate={navigate} />)
+    const { unmount } = render(
+      <PetCardHost activity={activity} navigate={navigate} onCallPhase={onCallPhase} />
+    )
     await act(async () => {})
     expect(bridge.handle).not.toBeNull()
     expect(bridge.events).toContainEqual({
@@ -591,7 +617,9 @@ describe("PetCardHost", () => {
       modelName: "Blindfold",
       agentName: null,
     }
-    const { unmount } = render(<PetCardHost activity={activity} navigate={navigate} />)
+    const { unmount } = render(
+      <PetCardHost activity={activity} navigate={navigate} onCallPhase={onCallPhase} />
+    )
     await rerunLiveQueries()
     await waitFor(() =>
       expect(bridge.events).toContainEqual({
@@ -604,17 +632,39 @@ describe("PetCardHost", () => {
       speechListeners.forEach((listener) => listener(next, previous))
     tell({ ttsEnabled: true }, {})
     expect(bridge.events).toEqual([])
-    tell({ dictation: { source: "local" } }, {})
+    speechSettings = { dictation: { source: "local" } }
+    tell(speechSettings, {})
     expect(bridge.events).toEqual([{ event: "conversation-changed", conversationId: "c1" }])
     unmount()
     expect(speechListeners.size).toBe(0)
     imageVerdict = { accepted: true }
   })
 
+  it("tells the card when it can call the pet, asking for keys only with live voice on", async () => {
+    publishTopic("pet.conversation", { conversationId: "c1" })
+    speechSettings = {}
+    const { unmount } = render(
+      <PetCardHost activity={activity} navigate={navigate} onCallPhase={onCallPhase} />
+    )
+    await act(async () => {})
+    expect(ensureKeys).not.toHaveBeenCalled()
+    bridge.events.length = 0
+    speechSettings = { liveVoice: { enabled: true } }
+    speechListeners.forEach((listener) => listener(speechSettings, {}))
+    expect(ensureKeys).toHaveBeenCalled()
+    expect(bridge.events).toEqual([])
+    callAvailability = "ready"
+    keyListeners.forEach((listener) => listener())
+    expect(bridge.events).toEqual([{ event: "conversation-changed", conversationId: "c1" }])
+    unmount()
+    expect(keyListeners.size).toBe(0)
+    callAvailability = "off"
+  })
+
   it("follows the pet's conversation and refuses writes aimed at the old one", async () => {
     publishTopic("pet.conversation", { conversationId: "c1" })
     jest.mocked(submitChatMessage).mockResolvedValue("accepted")
-    render(<PetCardHost activity={activity} navigate={navigate} />)
+    render(<PetCardHost activity={activity} navigate={navigate} onCallPhase={onCallPhase} />)
     await act(async () => {})
     await expect(
       request("send", { conversationId: "c1", clientRequestId: "x", text: "hi" })
@@ -636,7 +686,7 @@ describe("PetCardHost", () => {
 
   it("asks the card for a fresh snapshot when the pet's agent changes", async () => {
     publishTopic("pet.conversation", { conversationId: "c1" })
-    render(<PetCardHost activity={activity} navigate={navigate} />)
+    render(<PetCardHost activity={activity} navigate={navigate} onCallPhase={onCallPhase} />)
     await act(async () => {})
     expect(bridge.events.some((event) => event.event === "conversation-changed")).toBe(false)
 
@@ -647,7 +697,9 @@ describe("PetCardHost", () => {
 
   it("holds the conversation's pane while the card is present", async () => {
     publishTopic("pet.conversation", { conversationId: "c1" })
-    const { unmount } = render(<PetCardHost activity={activity} navigate={navigate} />)
+    const { unmount } = render(
+      <PetCardHost activity={activity} navigate={navigate} onCallPhase={onCallPhase} />
+    )
     await act(async () => {})
     await expect(request("presence")).resolves.toMatchObject({ ok: true, value: { held: true } })
     expect(store.getState().retainPane).toHaveBeenCalledWith("c1", "pet-card")

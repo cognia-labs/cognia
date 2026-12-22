@@ -68,6 +68,7 @@ const FIGURE_LABEL = {
   speaking: "labelSpeaking",
   waiting: "labelWaiting",
   error: "labelError",
+  listening: "labelListening",
   "needs-you": "labelNeedsYou",
   review: "labelReview",
   working: "labelWorking",

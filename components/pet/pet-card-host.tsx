@@ -28,6 +28,7 @@ import { getSessionState, markSessionRead } from "@/lib/db/session-state"
 import { getSession } from "@/lib/db/sessions"
 import { clearPetActivity, openPetActivity } from "@/lib/pet/activity/commands"
 import type { PetActivity } from "@/lib/pet/activity/tray"
+import { createPetCardCalls, type PetCardCalls } from "@/lib/pet/card/call-host"
 import { createPetCardDictations } from "@/lib/pet/card/dictation-host"
 import { petCardDictationEngine, petCardDictationPrefs } from "@/lib/pet/card/dictation-prefs"
 import { startMainCardBridge, type MainCardBridge } from "@/lib/pet/card/bridge"
@@ -63,9 +64,12 @@ import { openDeliverySource } from "@/lib/pet/delivery/open-source"
 import { answerTopicOffer, topicStanding } from "@/lib/pet/push/watch-list"
 import { requestPetSettings } from "@/lib/pet/settings-panes"
 import { loadPort } from "@/lib/modules/ports"
+import { ensureSpeechProviderKeys, subscribeSpeechProviderKeys } from "@/lib/speech/provider-keys"
 import { normalizeDictationHotwords, speechSettingsView } from "@/lib/speech/settings"
 import { readTopic, subscribeTopic } from "@/lib/runtime/topics"
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
+import { liveVoiceCallAvailability } from "@/lib/voice/live/availability"
+import type { LiveVoiceCallPhase } from "@/lib/runtime/live-voice-call"
 import { useChatStore } from "@/stores/chat/chat-store"
 
 const MEDIA_HASH = /^[a-f0-9]{64}$/
@@ -76,6 +80,12 @@ function sliceOf(conversationId: string): PetCardSliceView | undefined {
 
 async function readBytes(blob: Blob): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer())
+}
+
+/** What the pet says of itself, for a call that speaks as it. */
+async function petPersona(): Promise<string | undefined> {
+  const { characterId } = await getPetState()
+  return characterId ? (await resolveCharacterById(characterId))?.systemPrompt : undefined
 }
 
 /** The activity tray as the host was last given it, and what its rows do. */
@@ -90,7 +100,8 @@ export function livePetCardServiceDeps(
   conversationState: (conversationId: string) => Promise<PetCardConversationState>,
   attachmentChanged: (uploadId: string, state: PetCardAttachmentState) => void,
   dictationUpdated: (dictationId: string, update: PetCardDictationUpdate) => void,
-  activity: PetCardActivitySource
+  activity: PetCardActivitySource,
+  calls: PetCardCalls
 ): PetCardServiceDeps<PreparedOutboundAttachment> {
   return {
     conversationId: () => readTopic("pet.conversation")?.conversationId ?? null,
@@ -106,6 +117,7 @@ export function livePetCardServiceDeps(
         offerShortcut: false,
         dictation: petCardDictationPrefs(speechSettingsView.get()),
         activity: activity.current(),
+        call: liveVoiceCallAvailability(),
       }
       // The pet's conversation, repaired or recreated when something else
       // removed it (plan §5). With the pet off the topic is null and the card
@@ -126,6 +138,7 @@ export function livePetCardServiceDeps(
         offerShortcut: petCardShortcutOfferPending(),
         dictation: petCardDictationPrefs(speechSettingsView.get()),
         activity: activity.current(),
+        call: liveVoiceCallAvailability(),
       }
     },
     async readTimeline(request) {
@@ -251,6 +264,8 @@ export function livePetCardServiceDeps(
     },
     openSource: openDeliverySource,
     stopSource: stopDeliverySource,
+    calls,
+    persona: petPersona,
     openActivity: (rowId) => openPetActivity(activity.current(), rowId, activity.navigate),
     clearActivity: (rowIds) => clearPetActivity(activity.current(), rowIds),
     topicStanding,
@@ -326,11 +341,14 @@ function PetCardImageInputWatch({
 export function PetCardHost({
   activity,
   navigate,
+  onCallPhase,
 }: {
   /** What the activity tray lists now. */
   activity: PetActivity
   /** The main window's router. */
   navigate: (href: string) => void
+  /** The voice call's phase, or null while there is none. */
+  onCallPhase: (phase: LiveVoiceCallPhase | null) => void
 }) {
   const t = useTranslations("pet.picker")
   const copyRef = useRef<PetTemplateCopy>({
@@ -350,9 +368,11 @@ export function PetCardHost({
   const bridgeRef = useRef<MainCardBridge | null>(null)
   const activityRef = useRef(activity)
   const navigateRef = useRef(navigate)
+  const onCallPhaseRef = useRef(onCallPhase)
   useEffect(() => {
     navigateRef.current = navigate
-  }, [navigate])
+    onCallPhaseRef.current = onCallPhase
+  }, [navigate, onCallPhase])
   useEffect(() => {
     activityRef.current = activity
     bridgeRef.current?.emit({ event: "activity", activity })
@@ -390,7 +410,19 @@ export function PetCardHost({
         {
           current: () => activityRef.current,
           navigate: (href) => navigateRef.current(href),
-        }
+        },
+        createPetCardCalls(
+          {
+            emit: (callId, update) => bridge?.emit({ event: "call", callId, update }),
+            onPhase: (phase) => onCallPhaseRef.current(phase),
+            permissionMode: (sessionId) =>
+              useChatStore.getState().sessions[sessionId]?.permissionMode,
+            onSaved: (sessionId, messages) =>
+              useChatStore.getState().upsertSessionMessages(sessionId, messages),
+          },
+          async (hostDeps) =>
+            (await import("@/lib/voice/live/call-host")).createLiveVoiceCallHost(hostDeps)
+        )
       )
     )
 
@@ -468,12 +500,28 @@ export function PetCardHost({
       error: (error: unknown) => console.warn("pet card could not watch the pet's agent", error),
     })
 
-    // A changed speech setting changes how the card dictates: a fresh snapshot.
-    const stopSpeech = speechSettingsView.subscribe((settings, previous) => {
-      const before = JSON.stringify(petCardDictationPrefs(previous))
-      if (JSON.stringify(petCardDictationPrefs(settings)) === before) return
+    // A changed speech setting or key changes how the card dictates and
+    // whether it can call: a fresh snapshot.
+    const speechView = () =>
+      JSON.stringify([petCardDictationPrefs(speechSettingsView.get()), liveVoiceCallAvailability()])
+    let speech = speechView()
+    const speechChanged = () => {
+      const next = speechView()
+      if (next === speech) return
+      speech = next
       bridge?.emit({ event: "conversation-changed", conversationId })
+    }
+    // Whether it can call depends on the keys, which nothing else reads until
+    // someone speaks. Only a person who switched live voice on is asked for them.
+    const readKeys = () => {
+      if (speechSettingsView.get()?.liveVoice?.enabled) void ensureSpeechProviderKeys()
+    }
+    readKeys()
+    const stopSpeech = speechSettingsView.subscribe(() => {
+      readKeys()
+      speechChanged()
     })
+    const stopKeys = subscribeSpeechProviderKeys(speechChanged)
 
     const stopStore = useChatStore.subscribe((state, previous) => {
       if (conversationId === null) return
@@ -485,6 +533,7 @@ export function PetCardHost({
       publishRef.current = () => {}
       stopStore()
       stopSpeech()
+      stopKeys()
       character.unsubscribe()
       stopTopic()
       stopRows?.()
