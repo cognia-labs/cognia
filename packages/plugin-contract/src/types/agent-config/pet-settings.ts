@@ -57,6 +57,18 @@ export interface PetCardSettings {
   shortcutOffered: boolean
 }
 
+/** The sources of the pet's own messages, and when it keeps quiet. */
+export interface PetPushSettings {
+  /** Good morning and good evening, at the first activity of that part of the day. */
+  greeting: boolean
+  /** News on the topics of the watch list, and offers to watch a new one. */
+  brief: boolean
+  /** A scheduled task that has come due. */
+  reminder: boolean
+  /** Only reminders push between these times ("HH:mm", local, may wrap midnight). */
+  quietHours: { enabled: boolean; start: string; end: string }
+}
+
 export interface PetSettings {
   /**
    * Master switch — when false the pet runtime never mounts. Summoning the
@@ -84,6 +96,8 @@ export interface PetSettings {
   desktopPet?: PetDesktopOverlaySettings
   /** The pet card's window (Tauri only). */
   card?: PetCardSettings
+  /** What the pet may say on its own (ADR-0273 §9). */
+  push?: PetPushSettings
   /** Low-power mode: caps the Live2D ticker at 30 fps and disables canvas antialiasing. */
   lowPower?: boolean
   /** Follow the cursor with the pet's gaze. Defaults to true. */
@@ -102,6 +116,13 @@ export const DEFAULT_PET_CARD: PetCardSettings = {
   pinned: false,
   lastPosition: null,
   shortcutOffered: false,
+}
+
+export const DEFAULT_PET_PUSH: PetPushSettings = {
+  greeting: true,
+  brief: true,
+  reminder: true,
+  quietHours: { enabled: true, start: "23:00", end: "08:00" },
 }
 
 export const DEFAULT_PET_SETTINGS: PetSettings = {

@@ -17,6 +17,7 @@
 import type { SendContent } from "@cognia/agent-config-types"
 import type { AutomatedTurnProducer } from "@cognia/agent-config-types/automated-turn"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
+import type { AgentChatSendCallOptions } from "./agent-chat-turn-helpers"
 
 /**
  * What a send did with the input: it reached the transcript (`accepted`), the
@@ -38,8 +39,13 @@ export type ChatSendBridge = (
   sessionId: string,
   automatedTurn?: AutomatedTurnProducer,
   onInputAccepted?: () => void,
-  attachmentManifest?: readonly AttachmentManifestEntry[]
+  attachmentManifest?: readonly AttachmentManifestEntry[],
+  unattended?: UnattendedChatTurn
 ) => Promise<ChatSendOutcome>
+
+/** What a turn nobody waits for runs with. See the send's own `unattended`. */
+export type UnattendedChatTurn = NonNullable<AgentChatSendCallOptions["unattended"]> &
+  Pick<AgentChatSendCallOptions, "modelOverride">
 
 /** Whether a send's rejection is the turn lock's "busy" (`use-agent-chat-controller.ts`). */
 export function isChatTurnBusyError(error: unknown): boolean {
@@ -142,6 +148,32 @@ export function submitChatMessage(
         (outcome) => resolve(outcome),
         () => resolve("refused")
       )
+    } catch {
+      resolve("refused")
+    }
+  })
+}
+
+/**
+ * Start a turn in `sessionId` on an automation's own account (the desktop pet
+ * speaking first). Unlike {@link submitChatMessage} it never joins or queues
+ * behind a turn that runs: that answers `busy`, and the caller decides when to
+ * ask again.
+ */
+export function submitUnattendedChatTurn(
+  sessionId: string,
+  text: string,
+  producer: AutomatedTurnProducer,
+  turn: UnattendedChatTurn
+): Promise<ChatSendOutcome | "unavailable"> {
+  const send = bridge
+  if (!send) return Promise.resolve("unavailable")
+  if (!sessionId || !text.trim()) return Promise.resolve("refused")
+  return new Promise<ChatSendOutcome>((resolve) => {
+    try {
+      Promise.resolve(
+        send(text, sessionId, producer, () => resolve("accepted"), undefined, turn)
+      ).then(resolve, () => resolve("refused"))
     } catch {
       resolve("refused")
     }

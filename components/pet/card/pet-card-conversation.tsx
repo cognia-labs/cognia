@@ -88,6 +88,7 @@ import { isPetDndActive } from "@/lib/pet/dnd"
 import { capturePetCardScreen } from "@/lib/tauri/pet-card-window"
 import type { TransportBinaryResource, TransportBinaryResponse } from "@/lib/tauri/transport-types"
 import { createMicCapture } from "@/lib/voice/live/capture"
+import type { PetCompanionPort } from "@/types/modules/ports/pet-companion"
 import type { SpeechDictationRequest } from "@/types/modules/ports/speech"
 import { PetCardComposer } from "./pet-card-composer"
 
@@ -504,6 +505,17 @@ export function PetCardConversation({
     }
   }, [conversationId, pet.name, refresh, report, request, setConfirmClear, tClear])
 
+  // The rows of the pet's own messages ask the main window, which has the
+  // watch list and the settings.
+  const petCompanion = useMemo<PetCompanionPort>(
+    () => ({
+      openSettings: () => void request("openInMain", { target: "pet-pushes" }).catch(report),
+      topicStanding: async (topic) => (await request("watchTopic", { topic })).standing,
+      answerTopic: async (topic, watch) => (await request("watchTopic", { topic, watch })).standing,
+    }),
+    [report, request]
+  )
+
   const characterById = useMemo(() => new Map([[pet.id, pet]]), [pet])
   const onCopy = useCallback(() => toast.success(t("copied")), [t])
   const renderContext = useMemo<MessageRenderContextValue>(
@@ -515,8 +527,9 @@ export function PetCardConversation({
       allowedCommands: CARD_MESSAGE_COMMANDS,
       storeless: true,
       openInMain,
+      petCompanion,
     }),
-    [characterById, messageDisplay, onCopy, openInMain, pet]
+    [characterById, messageDisplay, onCopy, openInMain, pet, petCompanion]
   )
 
   // Media bytes come from the main window: the card has no local store.

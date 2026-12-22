@@ -126,7 +126,8 @@
     "subagent": "Sub-agent",
     "team": "Squad",
     "workflow": "Workflow",
-    "workflowStep": "Workflow step"
+    "workflowStep": "Workflow step",
+    "pet": "Desktop pet"
   },
   "live": "Live",
   "loadMore": "Load more",

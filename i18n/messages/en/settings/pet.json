@@ -297,6 +297,10 @@
         "label": "Windows",
         "description": "The figure on your desktop and its card"
       },
+      "pushes": {
+        "label": "Pushes",
+        "description": "What the pet says on its own"
+      },
       "dnd": {
         "label": "Do not disturb",
         "description": "Quiet the pet for a while"
@@ -432,6 +436,41 @@
       "unset": "Not set",
       "set": "Set in Shortcuts",
       "change": "Change in Shortcuts"
+    }
+  },
+  "pushes": {
+    "sources": {
+      "title": "Messages the pet starts",
+      "description": "They arrive in the pet's conversation and never as a system notification.",
+      "greeting": {
+        "label": "Greetings",
+        "description": "Good morning and good evening, once each, when you first show up. The pet may mention what your scheduled tasks have planned."
+      },
+      "brief": {
+        "label": "Interest briefs",
+        "description": "News on the topics below, at most twice a day and only when there is something new. Now and then the pet offers a topic it remembers you care about."
+      },
+      "reminder": {
+        "label": "Schedule reminders",
+        "description": "When a scheduled task comes due. A task can turn its own reminder off."
+      }
+    },
+    "quiet": {
+      "title": "Quiet hours",
+      "description": "Only schedule reminders come through between these times.",
+      "start": "From",
+      "end": "To"
+    },
+    "watch": {
+      "title": "Watched topics",
+      "description": "The pet searches the web for these once a day each. Up to {max}.",
+      "placeholder": "A product, a team, a field…",
+      "add": "Add topic",
+      "remove": "Stop watching {topic}",
+      "empty": "Nothing yet. Add a topic, or take the pet up on one it offers.",
+      "exists": "That topic is already on the list.",
+      "full": "The list holds {max} topics. Remove one first.",
+      "failed": "That didn't work. Try again."
     }
   }
 }

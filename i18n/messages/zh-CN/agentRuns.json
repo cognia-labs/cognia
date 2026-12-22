@@ -126,7 +126,8 @@
     "subagent": "子 Agent",
     "team": "小队",
     "workflow": "工作流",
-    "workflowStep": "工作流步骤"
+    "workflowStep": "工作流步骤",
+    "pet": "桌宠"
   },
   "live": "进行中",
   "loadMore": "加载更多",

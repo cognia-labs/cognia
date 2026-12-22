@@ -1047,6 +1047,26 @@
     "title": "内置桌宠人设",
     "description": "用内置模板新建桌宠 Agent 时写入的系统提示词。修改后只影响之后新建的桌宠。"
   },
+  "agents__pet__push-greeting": {
+    "title": "桌宠问候",
+    "description": "桌宠早晚问候时收到的要求，附当天的定时任务。"
+  },
+  "agents__pet__push-brief": {
+    "title": "桌宠兴趣简报",
+    "description": "关注的话题有新页面时，桌宠收到的要求。"
+  },
+  "agents__pet__push-offer": {
+    "title": "桌宠话题邀请",
+    "description": "桌宠想就它记得你关心的话题问你要不要关注时，收到的要求。"
+  },
+  "agents__pet__push-reminder": {
+    "title": "桌宠日程提醒",
+    "description": "你的定时任务到期时，桌宠收到的要求。"
+  },
+  "agents__pet__watch-topic": {
+    "title": "桌宠话题挑选",
+    "description": "怎样从桌宠记得的内容里挑出值得提议的话题。返回 JSON。"
+  },
   "ai-sdk__coding__base": {
     "title": "AI SDK 编程助手",
     "description": "AI SDK 运行时编程助手的基础指令：先读后改、保留无关改动，并说明哪些结果经过验证。"

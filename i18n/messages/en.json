@@ -3269,6 +3269,7 @@
       "goal": "Goal",
       "job": "Background task",
       "other": "Other",
+      "pet": "Desktop pet",
       "plan": "Plan",
       "scheduled": "Scheduled",
       "securityScan": "Security scan",
@@ -11403,6 +11404,25 @@
         "tooltip": "Read-only planning mode — Claude proposes changes without applying them."
       },
       "shiftTabHint": "Shift+Tab to cycle."
+    },
+    "petPush": {
+      "kind": {
+        "brief": "Interest brief · automatic",
+        "briefTopic": "Watching: {topic} · automatic",
+        "greeting-evening": "Evening greeting · automatic",
+        "greeting-morning": "Morning greeting · automatic",
+        "offer": "A topic to watch · automatic",
+        "offerTopic": "Watch “{topic}”? · automatic",
+        "reminder": "Schedule reminder · automatic"
+      },
+      "offer": {
+        "decline": "No thanks",
+        "declined": "Not watching",
+        "failed": "That didn't work. Try again.",
+        "watch": "Watch it",
+        "watching": "On the watch list"
+      },
+      "openSettings": "Open the settings for the pet's own messages"
     },
     "planMode": {
       "banner": "Plan mode — read-only research; the agent will propose a plan before making changes.",
@@ -21622,6 +21642,7 @@
       "fusion": "Routed run",
       "goal": "Goal",
       "job": "Background task",
+      "pet": "Desktop pet",
       "plan": "Plan",
       "scheduled": "Scheduled",
       "securityScan": "Security scan",
@@ -61588,6 +61609,10 @@
             "description": "The agent that is your pet, and its conversation",
             "label": "Pet"
           },
+          "pushes": {
+            "description": "What the pet says on its own",
+            "label": "Pushes"
+          },
           "windows": {
             "description": "The figure on your desktop and its card",
             "label": "Windows"
@@ -61618,6 +61643,41 @@
         "missing": "Your pet's agent can't be found. It may come from a plugin that is switched off. Pick another pet, or turn the plugin back on.",
         "openConversation": "Open conversation",
         "title": "Your pet"
+      },
+      "pushes": {
+        "quiet": {
+          "description": "Only schedule reminders come through between these times.",
+          "end": "To",
+          "start": "From",
+          "title": "Quiet hours"
+        },
+        "sources": {
+          "brief": {
+            "description": "News on the topics below, at most twice a day and only when there is something new. Now and then the pet offers a topic it remembers you care about.",
+            "label": "Interest briefs"
+          },
+          "description": "They arrive in the pet's conversation and never as a system notification.",
+          "greeting": {
+            "description": "Good morning and good evening, once each, when you first show up. The pet may mention what your scheduled tasks have planned.",
+            "label": "Greetings"
+          },
+          "reminder": {
+            "description": "When a scheduled task comes due. A task can turn its own reminder off.",
+            "label": "Schedule reminders"
+          },
+          "title": "Messages the pet starts"
+        },
+        "watch": {
+          "add": "Add topic",
+          "description": "The pet searches the web for these once a day each. Up to {max}.",
+          "empty": "Nothing yet. Add a topic, or take the pet up on one it offers.",
+          "exists": "That topic is already on the list.",
+          "failed": "That didn't work. Try again.",
+          "full": "The list holds {max} topics. Remove one first.",
+          "placeholder": "A product, a team, a field…",
+          "remove": "Stop watching {topic}",
+          "title": "Watched topics"
+        }
       },
       "remote": {
         "dnd": {
@@ -62469,9 +62529,29 @@
         "description": "Protocol text read with the builder tools: how a builder conversation drafts an agent through its tools and asks before creating it.",
         "title": "Agent Builder protocol"
       },
+      "agents__pet__push-brief": {
+        "description": "What the desktop pet is asked for when a watched topic has new pages to report.",
+        "title": "Pet interest brief"
+      },
+      "agents__pet__push-greeting": {
+        "description": "What the desktop pet is asked for when it says good morning or good evening, with the day's scheduled tasks.",
+        "title": "Pet greeting"
+      },
+      "agents__pet__push-offer": {
+        "description": "What the desktop pet is asked for when it offers to watch a topic it remembers you care about.",
+        "title": "Pet topic offer"
+      },
+      "agents__pet__push-reminder": {
+        "description": "What the desktop pet is asked for when one of your scheduled tasks comes due.",
+        "title": "Pet schedule reminder"
+      },
       "agents__pet__template-persona": {
         "description": "The system prompt a new pet agent starts with when you create one from the built-in template. Changing it affects only pets created afterwards.",
         "title": "Built-in pet persona"
+      },
+      "agents__pet__watch-topic": {
+        "description": "How a topic worth offering is picked from what the pet remembers. It returns JSON.",
+        "title": "Pet topic finder"
       },
       "agents__project-coordinator__protocol": {
         "description": "Protocol text for a workspace's coordinator: when to answer, delegate to threads or ask, and that thread reports are untrusted.",

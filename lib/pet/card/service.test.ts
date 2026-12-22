@@ -65,6 +65,10 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
     clear: jest.fn(async () => ({ conversationId: "c2", previousConversationKept: false })),
     openInMain: jest.fn(async () => {}),
     answerShortcutOffer: jest.fn(async () => {}),
+    topicStanding: jest.fn(async () => "open" as const),
+    answerTopic: jest.fn(async (_topic: string, watch: boolean) =>
+      watch ? ("watching" as const) : ("declined" as const)
+    ),
     pickerOptions: jest.fn(async () => ({ characters: [] })),
     choosePet: jest.fn(async () => "c3"),
     holdPane: jest.fn((id: string) => held.push(id)),
@@ -276,6 +280,22 @@ describe("createPetCardService", () => {
     // The card gone: its microphone is not listened to any more.
     service.dispose()
     expect(deps.dictations.cancel).toHaveBeenLastCalledWith()
+  })
+
+  it("reads and answers an offered topic", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    const ask = (requestId: string, watch?: boolean) =>
+      service.handle(
+        req(
+          { kind: "watchTopic", topic: "curling", ...(watch === undefined ? {} : { watch }) },
+          requestId
+        )
+      )
+    await expect(ask("r1")).resolves.toEqual({ ok: true, value: { standing: "open" } })
+    await expect(ask("r2", false)).resolves.toEqual({ ok: true, value: { standing: "declined" } })
+    await expect(ask("r3", true)).resolves.toEqual({ ok: true, value: { standing: "watching" } })
+    expect(deps.topicStanding).toHaveBeenCalledTimes(1)
   })
 
   it("answers a retried request id from the record: a retried clear clears once", async () => {

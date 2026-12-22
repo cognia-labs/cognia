@@ -7,7 +7,13 @@
  */
 
 import { useTranslations } from "next-intl"
-import { BrushIcon, MonitorIcon, MoonIcon, PawPrintIcon } from "lucide-react"
+import {
+  BrushIcon,
+  MessageCircleHeartIcon,
+  MonitorIcon,
+  MoonIcon,
+  PawPrintIcon,
+} from "lucide-react"
 
 import {
   SettingsPanelNav,
@@ -22,6 +28,7 @@ export const PET_SETTINGS_NAV_GROUPS: readonly SettingsNavGroup<PetSettingsPane,
       { id: "pet", icon: PawPrintIcon },
       { id: "appearance", icon: BrushIcon },
       { id: "windows", icon: MonitorIcon },
+      { id: "pushes", icon: MessageCircleHeartIcon },
       { id: "dnd", icon: MoonIcon },
     ],
   },

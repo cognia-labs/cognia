@@ -353,6 +353,22 @@ describe("PetCardConversation", () => {
     })
   })
 
+  it("answers for the pet's own messages through the main window", async () => {
+    const request = jest.fn(async (kind: string) =>
+      kind === "watchTopic" ? { standing: "watching" } : {}
+    )
+    transcript.snapshot.items = [{}]
+    renderCard(session({ request: request as never }))
+    const { petCompanion } = renderContexts.at(-1) as {
+      petCompanion: import("@/types/modules/ports/pet-companion").PetCompanionPort
+    }
+    petCompanion.openSettings("pushes")
+    expect(request).toHaveBeenCalledWith("openInMain", { target: "pet-pushes" })
+    await expect(petCompanion.topicStanding("x")).resolves.toBe("watching")
+    await petCompanion.answerTopic("x", true)
+    expect(request).toHaveBeenLastCalledWith("watchTopic", { topic: "x", watch: true })
+  })
+
   it("stages a screenshot, or says why there is none", async () => {
     const shot = new File(["x"], "screenshot-1.png", { type: "image/png" })
     capturePetCardScreen

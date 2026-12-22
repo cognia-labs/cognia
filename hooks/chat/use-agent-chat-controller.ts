@@ -977,13 +977,34 @@ export function useAgentChat() {
   useEffect(() => {
     ensureRendererProjectCoordinatorHostAdapter()
     return registerChatSendBridge(
-      (content, targetSessionId, automatedTurn, onInputAccepted, attachmentManifest) =>
+      (
+        content,
+        targetSessionId,
+        automatedTurn,
+        onInputAccepted,
+        attachmentManifest,
+        unattendedTurn
+      ) =>
         sendRef
           .current?.(content, undefined, {
             sessionId: targetSessionId,
             ...(automatedTurn ? { automatedTurn } : { localAuthorization: LOCAL_PERSON_RUN }),
             ...(onInputAccepted ? { onInputAccepted } : {}),
             ...(attachmentManifest ? { attachmentManifest } : {}),
+            ...(unattendedTurn
+              ? {
+                  unattended: {
+                    legKind: unattendedTurn.legKind,
+                    capabilityGrants: unattendedTurn.capabilityGrants,
+                    metadata: unattendedTurn.metadata,
+                  },
+                  ...(unattendedTurn.modelOverride
+                    ? { modelOverride: unattendedTurn.modelOverride }
+                    : {}),
+                  // So a busy conversation says so instead of reading as refused.
+                  throwOnError: true,
+                }
+              : {}),
           })
           .then(
             (reached) => (reached === true ? "accepted" : "refused"),

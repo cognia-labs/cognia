@@ -65,7 +65,16 @@ export function readPetStateRow(row: Partial<PetState> | undefined): PetState {
 }
 
 export function emptyPetState(updatedAt: number): PetState {
-  return { id: PET_STATE_ID, characterId: null, conversationId: null, dndUntil: null, updatedAt }
+  return {
+    id: PET_STATE_ID,
+    characterId: null,
+    conversationId: null,
+    dndUntil: null,
+    pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
+    watchList: [],
+    declinedTopics: [],
+    updatedAt,
+  }
 }
 
 /**

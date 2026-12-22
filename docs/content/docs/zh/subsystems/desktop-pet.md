@@ -187,6 +187,29 @@ flowchart LR
 （`openMicrophone`）。服务商密钥、上传授权和已下载的模型都不离开主窗口。文字写在光标处，听写结束前不能发送，自动整理在主窗口运行（`dictationFormat`）并可撤销。
 Cognia 的所有窗口同一时间只有一处听写，实时语音优先。
 
+## 桌宠主动说的话
+
+桌宠打开时，`usePetPushes`（`hooks/pet/use-pet-pushes.ts`）在主窗口运行一个引擎（`lib/pet/push/engine.ts`）。它得知用户的输入、定时任务到期和桌宠对话空闲，
+每分钟看一次，每次最多发一条。
+
+| 来源 | 时机 | 上限 |
+| --- | --- | --- |
+| 问候 | 05:00–11:00 与 17:00–23:00 内第一次活动。可能提到定时任务：早上说当天的，晚上说今天跑过的和明天的 | 每个时段一次 |
+| 兴趣简报 | 对关注话题的网页搜索返回了没告诉过用户的页面 | 每天两次；每个话题每天搜一次，每天最多五个话题 |
+| 话题邀请 | utility 模型从桌宠 Character 可回忆的内容里挑出一个公开话题 | 每三天看一次 |
+| 日程提醒 | 调度器的到期事件，且任务开着「到期提醒」 | 无 |
+
+`petPushGate` 逐条判断：来源开关、勿扰（全停）、安静时段（默认 23:00–08:00，除提醒外全停）、上表的上限，以及两条非提醒之间至少十分钟。计数在
+`petState.pushLedger`，话题在 `petState.watchList`（最多 20 个，每个记 50 个看过的链接）与 `declinedTopics`。日志只记来源、结果和原因，不记内容。
+
+一次推送就是桌宠对话里的普通一轮：`submitUnattendedChatTurn`（`hooks/chat/chat-send-bridge.ts`）走聊天自己的发送路径，所以照常流式、落库、计未读。不同之处有四点：
+能力授予里没有任何工具、MCP 服务器、技能和子代理，因此不会要求审批，读到的网页也无法让它做事；Character 设了 `utility` 模型就用它；在执行面板里显示为「桌宠」；
+从不加入或排在进行中的轮次后面，对话忙时延后，用户在它运行时发的话成为下一轮。提示词在提示词中心（`lib/pet/push/prompts.ts`），凡是由任务、话题、搜索结果或记忆拼成的文字，
+都要通过 `hasNoLeakingPii`，否则不发。
+
+存放提示词的那一行带 `metadata.petPush`（`lib/chat/pet-turns.ts`）和 `automatedTurn: pet`。转写把它画成一行灰色标签（`PetPushRow`），点它打开设置 → 桌宠 → 主动消息；
+话题邀请也在这一行回答。这一行向 `pet-companion` 端口询问，在卡片里则走桥（`watchTopic`）。
+
 ## 卡片窗口
 
 `src-tauri/src/pet_window/card.rs` 负责原生窗口，`lib/tauri/pet-card-window.ts` 封装它的命令与事件，卡片自己的状态在

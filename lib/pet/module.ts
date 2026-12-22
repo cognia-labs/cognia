@@ -27,12 +27,17 @@ export default defineHostModule({
   // session (ADR-0273 §2): it starts, renames, pins, focuses and deletes it
   // through chat's writers, and picks an existing agent with chat's picker.
   // It dictates with the person's speech settings and microphone capture.
-  dependsOn: ["chat", "speech"],
+  // Its offers to watch a topic come from what its Character may recall.
+  dependsOn: ["chat", "memory", "speech"],
   // The engine behind the card's dictation; without it the card says so.
   requires: ["speech?"],
   // Its appearance files (Live2D model files, Sprite atlases, Media Packs) in
   // a stream backup, for the kernel's backup writer and restorer.
-  provides: [{ port: "pet-assets-backup", load: () => import("./backup/port") }],
+  // And what a row of its own messages does in the transcript.
+  provides: [
+    { port: "pet-assets-backup", load: () => import("./backup/port") },
+    { port: "pet-companion", load: () => import("./companion-port") },
+  ],
   // What other modules use: whether the pet can run here (plugins, the tray),
   // its preferences, the links to its settings (glance, ⌘K, the title bar, the
   // phone's Me tab), its command ids (the shortcut sheet), do not disturb, and

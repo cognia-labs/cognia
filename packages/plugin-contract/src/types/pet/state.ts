@@ -4,6 +4,34 @@
 
 export const PET_STATE_ID = "pet" as const
 
+/** The pet's own messages of one local day; a new day starts it over. */
+export interface PetPushLedger {
+  /** Local calendar day, `YYYY-MM-DD`; empty before the first push. */
+  day: string
+  /** Interest briefs sent that day. */
+  briefs: number
+  /** Greeting slots used that day. */
+  greeted: PetGreetingSlot[]
+  /** Epoch ms of the last greeting, brief or topic offer, of any day. */
+  lastPushAt: number | null
+  /** Epoch ms the pet last offered a topic to watch, of any day. */
+  lastOfferAt: number | null
+}
+
+export type PetGreetingSlot = "morning" | "evening"
+
+/** One topic on the watch list. */
+export interface PetWatchTopic {
+  id: string
+  topic: string
+  /** Epoch ms. */
+  addedAt: number
+  /** Epoch ms the topic was last searched; null before the first search. */
+  lastResearchedAt: number | null
+  /** Result links already seen, newest last, at most 50. */
+  seenUrls: string[]
+}
+
 export interface PetState {
   /** Singleton key. */
   id: typeof PET_STATE_ID
@@ -16,6 +44,12 @@ export interface PetState {
   conversationId: string | null
   /** Epoch ms do not disturb ends; null when it is off. */
   dndUntil: number | null
+  /** What the pet already said on its own today (ADR-0273 §9). */
+  pushLedger: PetPushLedger
+  /** Topics the pet watches for the interest brief, oldest first. */
+  watchList: PetWatchTopic[]
+  /** Topics the pet offered to watch and the person turned down. */
+  declinedTopics: string[]
   /** Epoch ms of the last write. */
   updatedAt: number
 }

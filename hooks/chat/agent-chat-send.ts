@@ -314,7 +314,10 @@ import {
   type SendContent,
   type SendOptions,
 } from "@cognia/agent-config-types"
-import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
+import {
+  automatedTurnMetadata,
+  automatedTurnProducerOf,
+} from "@cognia/agent-config-types/automated-turn"
 import { HUMAN_MESSAGE_ORIGIN } from "@cognia/agent-contracts/message-origin"
 import {
   requestedRuntimeCapabilities,
@@ -1236,6 +1239,12 @@ export async function runChatSend(
       )
       return rejectSend("team_file_inputs_while_busy")
     }
+    if (
+      callOptions?.unattended &&
+      (st === "streaming" || st === "awaiting_approval" || turnQueued)
+    ) {
+      return rejectSend("session_turn_busy")
+    }
     if (!hostQueuesFollowUps && (st === "streaming" || st === "awaiting_approval" || turnQueued)) {
       if (turnRoute) {
         // A live follow-up can only reach the runtime already answering, and
@@ -1293,8 +1302,15 @@ export async function runChatSend(
       // `queue` waits as its own next turn and leaves the running one alone —
       // it supersedes no approval and tries no live lane. A send that names
       // neither (a programmatic one) takes the person's default.
-      const followUpIntent: FollowUpIntent =
-        callOptions?.followUpIntent ?? followUpDefaultOf(readSettings()?.composerBehavior)
+      // The pet speaking first runs with no tools: what the person says to it
+      // meanwhile is a turn of its own, with everything a turn has.
+      const joinsPetPush =
+        automatedTurnProducerOf(
+          lastUserMessage(store.getState().sessions[sessionId]?.messages ?? [])?.metadata
+        ) === "pet"
+      const followUpIntent: FollowUpIntent = joinsPetPush
+        ? "queue"
+        : (callOptions?.followUpIntent ?? followUpDefaultOf(readSettings()?.composerBehavior))
       const steering = !derivedProducer && followUpIntent === "steer"
       if (steering) {
         invalidateJudgeContext(sessionId)
@@ -1916,7 +1932,11 @@ export async function runChatSend(
             }
           : {}),
         localAuthorization: localChatRunAuthorization(callOptions),
+        ...(callOptions?.unattended
+          ? { capabilityGrants: callOptions.unattended.capabilityGrants }
+          : {}),
         interactive:
+          !callOptions?.unattended &&
           !callOptions?.sharedRequest &&
           (!callOptions?.skipUserAppend || Boolean(callOptions?.regenerateBranch)),
         ...(callOptions?.isolated ? { isolated: true } : {}),
@@ -2414,6 +2434,7 @@ export async function runChatSend(
   if (automatedProducer) {
     ;(userMsg as { metadata?: Record<string, unknown> }).metadata = {
       ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
+      ...(callOptions?.unattended?.metadata ?? {}),
       ...automatedTurnMetadata(automatedProducer),
     }
   }
@@ -2854,6 +2875,7 @@ export async function runChatSend(
   try {
     await acquireChatLease({
       sessionId,
+      ...(callOptions?.unattended ? { kind: callOptions.unattended.legKind } : {}),
       projectId: session?.projectId,
       label: session?.title || `#${sessionId.slice(0, 8)}`,
       // The working tree this turn will mutate. Two turns naming the same

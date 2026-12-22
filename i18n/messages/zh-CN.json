@@ -3269,6 +3269,7 @@
       "goal": "目标",
       "job": "后台任务",
       "other": "其他",
+      "pet": "桌宠",
       "plan": "计划",
       "scheduled": "定时任务",
       "securityScan": "安全扫描",
@@ -11403,6 +11404,25 @@
         "tooltip": "只读规划模式 — Claude 仅提出方案，不会实际改动。"
       },
       "shiftTabHint": "按 Shift+Tab 可循环切换。"
+    },
+    "petPush": {
+      "kind": {
+        "brief": "兴趣简报 · 自动",
+        "briefTopic": "关注：{topic} · 自动",
+        "greeting-evening": "晚间问候 · 自动",
+        "greeting-morning": "早间问候 · 自动",
+        "offer": "可关注的话题 · 自动",
+        "offerTopic": "要关注「{topic}」吗？· 自动",
+        "reminder": "日程提醒 · 自动"
+      },
+      "offer": {
+        "decline": "不用了",
+        "declined": "未关注",
+        "failed": "没有成功，请重试。",
+        "watch": "关注",
+        "watching": "已在关注列表"
+      },
+      "openSettings": "打开桌宠主动消息的设置"
     },
     "planMode": {
       "banner": "计划模式——只读调研；Agent 将在修改前先提出计划。",
@@ -21622,6 +21642,7 @@
       "fusion": "路由运行",
       "goal": "目标",
       "job": "后台任务",
+      "pet": "桌宠",
       "plan": "计划",
       "scheduled": "计划任务",
       "securityScan": "安全扫描",
@@ -61588,6 +61609,10 @@
             "description": "做桌宠的 Agent 和它的对话",
             "label": "桌宠"
           },
+          "pushes": {
+            "description": "桌宠自己发起的内容",
+            "label": "主动消息"
+          },
           "windows": {
             "description": "桌面上的立绘与对话卡片",
             "label": "窗口"
@@ -61618,6 +61643,41 @@
         "missing": "找不到桌宠的 Agent，它可能来自一个已停用的插件。请换一只桌宠，或重新启用该插件。",
         "openConversation": "打开对话",
         "title": "你的桌宠"
+      },
+      "pushes": {
+        "quiet": {
+          "description": "这段时间内只有日程提醒会发出。",
+          "end": "到",
+          "start": "从",
+          "title": "安静时段"
+        },
+        "sources": {
+          "brief": {
+            "description": "下方话题的新消息，每天最多两次，有新内容才发。桌宠偶尔会就它记得你关心的话题问你要不要关注。",
+            "label": "兴趣简报"
+          },
+          "description": "消息出现在桌宠对话里，不会发系统通知。",
+          "greeting": {
+            "description": "早晚各一次，在你第一次出现时。桌宠可能会提到定时任务里的安排。",
+            "label": "问候"
+          },
+          "reminder": {
+            "description": "定时任务到期时提醒。每个任务可以单独关闭提醒。",
+            "label": "日程提醒"
+          },
+          "title": "桌宠主动发的消息"
+        },
+        "watch": {
+          "add": "添加话题",
+          "description": "桌宠每天为每个话题搜索一次网络，最多 {max} 个。",
+          "empty": "还没有话题。可以自己添加，也可以答应桌宠提出的话题。",
+          "exists": "这个话题已在列表里。",
+          "failed": "没有成功，请重试。",
+          "full": "列表最多 {max} 个话题，请先移除一个。",
+          "placeholder": "产品、球队、某个领域……",
+          "remove": "不再关注「{topic}」",
+          "title": "关注的话题"
+        }
       },
       "remote": {
         "dnd": {
@@ -62469,9 +62529,29 @@
         "description": "随构建工具一起读取的协议文本：构建对话如何通过工具起草 Agent，以及创建前须征得同意。",
         "title": "Agent Builder 协议"
       },
+      "agents__pet__push-brief": {
+        "description": "关注的话题有新页面时，桌宠收到的要求。",
+        "title": "桌宠兴趣简报"
+      },
+      "agents__pet__push-greeting": {
+        "description": "桌宠早晚问候时收到的要求，附当天的定时任务。",
+        "title": "桌宠问候"
+      },
+      "agents__pet__push-offer": {
+        "description": "桌宠想就它记得你关心的话题问你要不要关注时，收到的要求。",
+        "title": "桌宠话题邀请"
+      },
+      "agents__pet__push-reminder": {
+        "description": "你的定时任务到期时，桌宠收到的要求。",
+        "title": "桌宠日程提醒"
+      },
       "agents__pet__template-persona": {
         "description": "用内置模板新建桌宠 Agent 时写入的系统提示词。修改后只影响之后新建的桌宠。",
         "title": "内置桌宠人设"
+      },
+      "agents__pet__watch-topic": {
+        "description": "怎样从桌宠记得的内容里挑出值得提议的话题。返回 JSON。",
+        "title": "桌宠话题挑选"
       },
       "agents__project-coordinator__protocol": {
         "description": "工作区协调者的协议文本：何时直接回答、委派给线程或询问用户，以及线程汇报属于不可信数据。",

@@ -15,6 +15,9 @@ function settings(patch: Partial<AppSettings["petSettings"]> = {}): AppSettings 
 
 const state = (dndUntil: number | null) => async () => ({
   id: "pet" as const,
+  pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
+  watchList: [],
+  declinedTopics: [],
   characterId: null,
   conversationId: null,
   dndUntil,

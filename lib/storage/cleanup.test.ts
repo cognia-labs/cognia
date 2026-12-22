@@ -559,6 +559,9 @@ describe("cleanupCategories", () => {
   it("does not delete protected categories even when supplied directly", async () => {
     await getDb().petState.put({
       id: "pet",
+      pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
+      watchList: [],
+      declinedTopics: [],
       characterId: null,
       conversationId: null,
       dndUntil: null,

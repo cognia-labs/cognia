@@ -734,6 +734,18 @@ export interface AgentChatSendCallOptions {
    */
   automatedTurn?: AutomatedTurnProducer
   /**
+   * A turn an automation starts on its own account, with nobody waiting for
+   * it: it carries exactly these capabilities, shows under its own kind in
+   * the execution panel, and is refused as busy rather than queued behind a
+   * turn that runs. `metadata` joins the user row, which is how the row says
+   * what it is. Goes with {@link automatedTurn}.
+   */
+  unattended?: {
+    legKind: Extract<import("@/lib/execution/types").ExecutionLegKind, "pet">
+    capabilityGrants: readonly import("@cognia/agent-config-types/agent-capability-grant").AgentCapabilityGrantV1[]
+    metadata: Readonly<Record<string, unknown>>
+  }
+  /**
    * Called once, the moment the input reaches the transcript (a user or a
    * steer row takes it): the point from which this send resolves true, and
    * which a refusal never reaches. Lets an automation that staged the text

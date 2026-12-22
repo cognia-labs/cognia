@@ -236,6 +236,7 @@ const KIND_LABEL_KEYS: Record<string, string> = {
   job: "job",
   plan: "plan",
   fusion: "fusion",
+  pet: "pet",
   scheduled: "scheduled",
   "security-scan": "securityScan",
   subagent: "subagent",

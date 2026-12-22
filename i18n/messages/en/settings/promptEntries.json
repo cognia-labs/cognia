@@ -1047,6 +1047,26 @@
     "title": "Built-in pet persona",
     "description": "The system prompt a new pet agent starts with when you create one from the built-in template. Changing it affects only pets created afterwards."
   },
+  "agents__pet__push-greeting": {
+    "title": "Pet greeting",
+    "description": "What the desktop pet is asked for when it says good morning or good evening, with the day's scheduled tasks."
+  },
+  "agents__pet__push-brief": {
+    "title": "Pet interest brief",
+    "description": "What the desktop pet is asked for when a watched topic has new pages to report."
+  },
+  "agents__pet__push-offer": {
+    "title": "Pet topic offer",
+    "description": "What the desktop pet is asked for when it offers to watch a topic it remembers you care about."
+  },
+  "agents__pet__push-reminder": {
+    "title": "Pet schedule reminder",
+    "description": "What the desktop pet is asked for when one of your scheduled tasks comes due."
+  },
+  "agents__pet__watch-topic": {
+    "title": "Pet topic finder",
+    "description": "How a topic worth offering is picked from what the pet remembers. It returns JSON."
+  },
   "ai-sdk__coding__base": {
     "title": "AI SDK coding assistant",
     "description": "The base instructions for the AI SDK runtime's coding assistant: read before editing, keep unrelated work, and say what was verified."

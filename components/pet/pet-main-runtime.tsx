@@ -15,6 +15,7 @@ import { useRouter } from "next/navigation"
 import { liveQuery } from "dexie"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { usePetLook } from "@/hooks/pet/use-pet-look"
+import { usePetPushes } from "@/hooks/pet/use-pet-pushes"
 import { useTopic } from "@/hooks/use-topic"
 import { getPetModel } from "@/lib/db/pet-models"
 import { getPetSpritePack } from "@/lib/db/pet-sprite-packs"
@@ -99,6 +100,7 @@ function usePetConversationUnread(conversationId: string | null): PetFigureUnrea
 export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }) {
   const router = useRouter()
   const { look, state } = usePetLook(settings)
+  usePetPushes()
   const dndUntil = state?.dndUntil ?? null
   const conversationId = useTopic("pet.conversation")?.conversationId ?? null
   const unread = usePetConversationUnread(conversationId)

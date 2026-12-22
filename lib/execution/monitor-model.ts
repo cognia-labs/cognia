@@ -440,7 +440,7 @@ export function countRunningRows(rows: UnifiedExecutionRow[]): number {
 
 /**
  * The stable set of kinds the monitor can filter/group by. Broker legs already
- * carry one of the seven {@link ExecutionLegKind} values; workflow-run rows and
+ * carry one of the eight {@link ExecutionLegKind} values; workflow-run rows and
  * scheduler rows are normalized to `"workflow"` / `"scheduled"` so the filter
  * stays stable regardless of a scheduler task's arbitrary `taskType`.
  */
@@ -477,6 +477,8 @@ export const EXECUTION_FILTER_KINDS = [
   // Reachable once the Router + Fusion Run API projects the runs it creates
   // (ADR-0188). Appended for the same KIND_RANK reason as everything above it.
   "fusion",
+  // The desktop pet speaking first (ADR-0273 §9). Appended like the others.
+  "pet",
 ] as const
 
 export type ExecutionFilterKind = (typeof EXECUTION_FILTER_KINDS)[number]

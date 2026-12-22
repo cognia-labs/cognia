@@ -3773,5 +3773,24 @@
       "suggestedThreads": "建议的线程",
       "videoJob": "视频生成"
     }
+  },
+  "petPush": {
+    "kind": {
+      "greeting-morning": "早间问候 · 自动",
+      "greeting-evening": "晚间问候 · 自动",
+      "brief": "兴趣简报 · 自动",
+      "briefTopic": "关注：{topic} · 自动",
+      "offer": "可关注的话题 · 自动",
+      "offerTopic": "要关注「{topic}」吗？· 自动",
+      "reminder": "日程提醒 · 自动"
+    },
+    "openSettings": "打开桌宠主动消息的设置",
+    "offer": {
+      "watch": "关注",
+      "decline": "不用了",
+      "watching": "已在关注列表",
+      "declined": "未关注",
+      "failed": "没有成功，请重试。"
+    }
   }
 }

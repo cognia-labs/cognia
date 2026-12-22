@@ -7,6 +7,9 @@ const HOUR = 3_600_000
 function state(patch: Partial<PetState> = {}): PetState {
   return {
     id: "pet",
+    pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
+    watchList: [],
+    declinedTopics: [],
     characterId: null,
     conversationId: null,
     dndUntil: null,

@@ -167,6 +167,9 @@ it("v282 drops the pet's nurture tables, keeps its skins and adds the state row"
     expect(await current.petModels.get("m1")).toMatchObject({ name: "Model" })
     const state = {
       id: "pet" as const,
+      pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
+      watchList: [],
+      declinedTopics: [],
       characterId: null,
       conversationId: null,
       dndUntil: null,

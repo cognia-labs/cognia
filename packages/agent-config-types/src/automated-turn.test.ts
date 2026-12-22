@@ -1,4 +1,5 @@
 import {
+  automatedTurnProducerOf,
   AUTOMATED_TURN_PRODUCERS,
   automatedTurnMetadata,
   isAutomatedTurnMetadata,
@@ -21,5 +22,13 @@ describe("automated turn marker", () => {
     for (const metadata of [undefined, null, {}, { automatedTurn: true }, { automatedTurn: "x" }]) {
       expect(isAutomatedTurnMetadata(metadata)).toBe(false)
     }
+  })
+})
+
+describe("automatedTurnProducerOf", () => {
+  it("names a producer this build knows, and nothing else", () => {
+    expect(automatedTurnProducerOf({ automatedTurn: { producer: "pet" } })).toBe("pet")
+    expect(automatedTurnProducerOf({ automatedTurn: { producer: "later" } })).toBeNull()
+    expect(automatedTurnProducerOf({})).toBeNull()
   })
 })

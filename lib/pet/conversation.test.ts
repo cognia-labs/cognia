@@ -46,6 +46,9 @@ interface Fake {
 function fake(initial: Partial<PetState> = {}, overlayIds: readonly string[] = []): Fake {
   let state: PetState = {
     id: PET_STATE_ID,
+    pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
+    watchList: [],
+    declinedTopics: [],
     characterId: null,
     conversationId: null,
     dndUntil: null,

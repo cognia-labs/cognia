@@ -13497,6 +13497,83 @@ describe("paused project (ADR-0204)", () => {
   })
 })
 
+describe("a turn nobody waits for (the pet speaking first)", () => {
+  const turn = {
+    legKind: "pet",
+    capabilityGrants: [
+      {
+        schemaVersion: 1,
+        source: { kind: "automation", id: "pet-push" },
+        tools: { restrictTo: [] },
+      },
+    ],
+    metadata: { petPush: { kind: "reminder" } },
+  } as const
+
+  it("marks its row and starts, with nothing it may use", async () => {
+    const { submitUnattendedChatTurn } = await import("./chat-send-bridge")
+    getSessionMock.mockResolvedValue({ id: "sess-1", title: "Pet" })
+    renderHook(useAgentChat)
+    await flush()
+    await act(async () => {
+      await expect(
+        submitUnattendedChatTurn("sess-1", "remind", "pet", turn as never)
+      ).resolves.toBe("accepted")
+    })
+    const appended = chatState.replaceSessionMessages.mock.calls.at(-1)?.[1] as Array<{
+      metadata?: Record<string, unknown>
+    }>
+    expect(appended.at(-1)?.metadata).toMatchObject({
+      petPush: { kind: "reminder" },
+      automatedTurn: { producer: "pet" },
+    })
+    await waitFor(() => expect(sendPromptMock).toHaveBeenCalled())
+    expect(resolveSendOptionsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        capabilityGrants: turn.capabilityGrants,
+        interactiveChat: false,
+      })
+    )
+    expect(acquireChatLeaseMock).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "pet" }))
+    await flush()
+  })
+
+  it("does not queue behind a running turn, and says it is busy", async () => {
+    const { submitUnattendedChatTurn } = await import("./chat-send-bridge")
+    getSessionMock.mockResolvedValue({ id: "sess-1", title: "Pet" })
+    chatState.status = "streaming"
+    renderHook(useAgentChat)
+    await flush()
+    chatState.replaceSessionMessages.mockClear()
+    await act(async () => {
+      await expect(
+        submitUnattendedChatTurn("sess-1", "remind", "pet", turn as never)
+      ).resolves.toBe("busy")
+    })
+    expect(chatState.replaceSessionMessages).not.toHaveBeenCalled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["the pet", { automatedTurn: { producer: "pet" } }, 0],
+    ["the person", {}, 1],
+  ])(
+    "a follow-up to a turn %s started joins it only when a person did",
+    async (_who, metadata, steered) => {
+      chatState.status = "streaming"
+      chatState.messages = [
+        { id: "u1", role: "user", parts: [{ type: "text", text: "x" }], metadata },
+      ] as never
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("and me?", undefined, { followUpIntent: "steer" })
+      })
+      expect(steerSessionMock).toHaveBeenCalledTimes(steered)
+    }
+  )
+})
+
 describe("durable background result admission", () => {
   let receiptRead: jest.SpyInstance
   let queueRead: jest.SpyInstance

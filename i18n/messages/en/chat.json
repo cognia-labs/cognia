@@ -3773,5 +3773,24 @@
       "suggestedThreads": "Suggested threads",
       "videoJob": "Video generation"
     }
+  },
+  "petPush": {
+    "kind": {
+      "greeting-morning": "Morning greeting · automatic",
+      "greeting-evening": "Evening greeting · automatic",
+      "brief": "Interest brief · automatic",
+      "briefTopic": "Watching: {topic} · automatic",
+      "offer": "A topic to watch · automatic",
+      "offerTopic": "Watch “{topic}”? · automatic",
+      "reminder": "Schedule reminder · automatic"
+    },
+    "openSettings": "Open the settings for the pet's own messages",
+    "offer": {
+      "watch": "Watch it",
+      "decline": "No thanks",
+      "watching": "On the watch list",
+      "declined": "Not watching",
+      "failed": "That didn't work. Try again."
+    }
   }
 }

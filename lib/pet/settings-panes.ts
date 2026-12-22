@@ -19,9 +19,9 @@ export const PET_PHONE_ROUTE = "/me/pet" as const
 /**
  * The section's panes, in display order: the pet itself (its agent and its
  * conversation, where a first pick happens), how it looks, its figure's
- * window, and do not disturb.
+ * window, what it says on its own, and do not disturb.
  */
-export const PET_SETTINGS_PANES = ["pet", "appearance", "windows", "dnd"] as const
+export const PET_SETTINGS_PANES = ["pet", "appearance", "windows", "pushes", "dnd"] as const
 
 export type PetSettingsPane = (typeof PET_SETTINGS_PANES)[number]
 

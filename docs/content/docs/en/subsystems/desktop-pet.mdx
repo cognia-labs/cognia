@@ -286,6 +286,36 @@ and provider engines the card records and streams (`lib/pet/card/dictation-clien
 caret, Send waits for the end of the dictation, and automatic formatting runs in the main window (`dictationFormat`)
 with an undo. One place dictates at a time across Cognia's windows, and live voice comes first.
 
+## What the pet says on its own
+
+`usePetPushes` (`hooks/pet/use-pet-pushes.ts`) runs one engine (`lib/pet/push/engine.ts`) in the main window while the
+pet is on. It hears the person's input, a scheduled task coming due and the pet conversation falling idle, looks once a
+minute, and sends at most one message per look.
+
+| Source | When | Limit |
+| --- | --- | --- |
+| Greeting | First activity between 05:00 and 11:00, and between 17:00 and 23:00. It may mention scheduled tasks: today's in the morning, what ran and tomorrow's in the evening | Once per part of the day |
+| Interest brief | A web search on a watched topic returns pages the person was not told about | Two a day; each topic is searched once a day, five topics a day |
+| Topic offer | A utility model picks a public topic from what the pet's Character may recall | One look every three days |
+| Schedule reminder | The scheduler's due event, for tasks whose "Remind when due" is on | None |
+
+`petPushGate` weighs each one: its switch, do not disturb (stops all), quiet hours (23:00 to 08:00 by default, stops all
+but reminders), the limits above and ten minutes between two that are not reminders. The counts are in
+`petState.pushLedger`, the topics in `petState.watchList` (20 at most, 50 seen links each) and `declinedTopics`. A
+decision is logged as source, outcome and reason, never its content.
+
+A push is an ordinary turn of the pet conversation: `submitUnattendedChatTurn` (`hooks/chat/chat-send-bridge.ts`) sends it
+through the chat's own path, so it streams, persists and counts as unread like any reply. It differs in four ways. It
+carries a grant with no tools, MCP servers, skills or subagents, so nothing asks for approval and a web page it reads
+cannot make it act. It runs on the Character's `utility` model when one is set. It shows as "Desktop pet" in the execution
+panel. And it never joins or queues behind a turn that runs: a busy conversation defers it, and what the person sends
+while it runs becomes the next turn. The prompts are in the Prompt Center (`lib/pet/push/prompts.ts`), and every text built
+from tasks, topics, results or memories passes `hasNoLeakingPii` or is not sent.
+
+The row the prompt is stored in carries `metadata.petPush` (`lib/chat/pet-turns.ts`) and `automatedTurn: pet`. The
+transcript draws it as a grey label (`PetPushRow`) that opens Settings → Pet → Pushes; an offered topic is answered there.
+The row asks the `pet-companion` port, and in the card the bridge (`watchTopic`).
+
 ## The card window
 
 `src-tauri/src/pet_window/card.rs` owns the native window, `lib/tauri/pet-card-window.ts` wraps its commands and

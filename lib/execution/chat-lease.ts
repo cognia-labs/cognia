@@ -86,8 +86,8 @@ export interface AcquireChatLeaseParams {
    */
   slotKey?: string
   /** Leg kind for the execution panel; foreground chat turns default to
-   *  "chat", team turns pass "team". */
-  kind?: Extract<ExecutionLegKind, "chat" | "team">
+   *  "chat", team turns pass "team", the pet speaking first passes "pet". */
+  kind?: Extract<ExecutionLegKind, "chat" | "team" | "pet">
   /**
    * Broker-side cancel bridge. Defaults to `interruptSession(sessionId)`,
    * which is right for direct chat; team turns pass their own — the live

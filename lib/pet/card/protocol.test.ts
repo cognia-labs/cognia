@@ -485,3 +485,15 @@ describe("dictation and the image notice on the wire", () => {
     }
   })
 })
+
+describe("an offered topic on the wire", () => {
+  it("asks where a topic stands, or answers it", () => {
+    const ask = { ...base, kind: "watchTopic", topic: "curling" }
+    expect(decodePetCardRequest(ask)).toEqual(ask)
+    expect(decodePetCardRequest({ ...ask, watch: false })).toEqual({ ...ask, watch: false })
+    expect(decodePetCardRequest({ ...ask, watch: "yes" })).toBeNull()
+    expect(decodePetCardRequest({ ...ask, topic: "" })).toBeNull()
+    const open = { ...base, kind: "openInMain", target: "pet-pushes" }
+    expect(decodePetCardRequest(open)).toEqual(open)
+  })
+})

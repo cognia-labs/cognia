@@ -19,6 +19,7 @@ import type { Character } from "@cognia/agent-config-types"
 
 import type { RewindFilesResult } from "@/lib/ai/agent/execution/sidecar-client"
 import type { MessageActionCommandId } from "@/lib/chat/message-action-commands"
+import type { PetCompanionPort } from "@/types/modules/ports/pet-companion"
 import type { ResolvedMessageDisplayOptions } from "@/lib/chat/message-display"
 import type { RegenerateOptions } from "@/hooks/chat/agent-chat-edit-regenerate"
 import type { MessageMotion } from "@cognia/plugin-contract/types/appearance/index"
@@ -94,6 +95,11 @@ export interface MessageRenderContextValue {
   storeless?: boolean
   /** Open the conversation in the main window: what a store-less compact row offers. */
   openInMain?: () => void
+  /**
+   * What the rows of the pet's own messages can do (ADR-0273 §9). The pet card
+   * supplies it over its bridge; elsewhere the rows ask the pet's port.
+   */
+  petCompanion?: PetCompanionPort
 }
 
 /**

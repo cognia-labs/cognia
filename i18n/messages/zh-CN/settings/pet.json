@@ -297,6 +297,10 @@
         "label": "窗口",
         "description": "桌面上的立绘与对话卡片"
       },
+      "pushes": {
+        "label": "主动消息",
+        "description": "桌宠自己发起的内容"
+      },
       "dnd": {
         "label": "勿扰",
         "description": "让桌宠安静一会儿"
@@ -432,6 +436,41 @@
       "unset": "未设置",
       "set": "前往快捷键设置",
       "change": "在快捷键设置中更改"
+    }
+  },
+  "pushes": {
+    "sources": {
+      "title": "桌宠主动发的消息",
+      "description": "消息出现在桌宠对话里，不会发系统通知。",
+      "greeting": {
+        "label": "问候",
+        "description": "早晚各一次，在你第一次出现时。桌宠可能会提到定时任务里的安排。"
+      },
+      "brief": {
+        "label": "兴趣简报",
+        "description": "下方话题的新消息，每天最多两次，有新内容才发。桌宠偶尔会就它记得你关心的话题问你要不要关注。"
+      },
+      "reminder": {
+        "label": "日程提醒",
+        "description": "定时任务到期时提醒。每个任务可以单独关闭提醒。"
+      }
+    },
+    "quiet": {
+      "title": "安静时段",
+      "description": "这段时间内只有日程提醒会发出。",
+      "start": "从",
+      "end": "到"
+    },
+    "watch": {
+      "title": "关注的话题",
+      "description": "桌宠每天为每个话题搜索一次网络，最多 {max} 个。",
+      "placeholder": "产品、球队、某个领域……",
+      "add": "添加话题",
+      "remove": "不再关注「{topic}」",
+      "empty": "还没有话题。可以自己添加，也可以答应桌宠提出的话题。",
+      "exists": "这个话题已在列表里。",
+      "full": "列表最多 {max} 个话题，请先移除一个。",
+      "failed": "没有成功，请重试。"
     }
   }
 }

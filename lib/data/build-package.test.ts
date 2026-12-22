@@ -918,6 +918,9 @@ describe("the desktop pet", () => {
     const db = getDb()
     await db.petState.put({
       id: "pet",
+      pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
+      watchList: [],
+      declinedTopics: [],
       characterId: "c1",
       conversationId: "sess-1",
       dndUntil: null,
@@ -961,6 +964,9 @@ describe("the desktop pet", () => {
   it("drops the pet with the rest of the core data when it is excluded", async () => {
     await getDb().petState.put({
       id: "pet",
+      pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
+      watchList: [],
+      declinedTopics: [],
       characterId: null,
       conversationId: null,
       dndUntil: null,

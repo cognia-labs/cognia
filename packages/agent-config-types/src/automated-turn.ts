@@ -38,6 +38,8 @@ export const AUTOMATED_TURN_PRODUCERS = [
   "history-import",
   /** An issue wakeup's brief for the run it joins (ADR-0252 §5). */
   "issue-wakeup",
+  /** The desktop pet speaking first: a greeting, a brief, a reminder (ADR-0273 §9). */
+  "pet",
 ] as const
 
 export type AutomatedTurnProducer = (typeof AUTOMATED_TURN_PRODUCERS)[number]
@@ -51,6 +53,13 @@ export function automatedTurnMetadata(producer: AutomatedTurnProducer): {
   automatedTurn: AutomatedTurnMarker
 } {
   return { automatedTurn: { producer } }
+}
+
+/** The automation that wrote a row, when this build knows it. */
+export function automatedTurnProducerOf(metadata: unknown): AutomatedTurnProducer | null {
+  if (!isAutomatedTurnMetadata(metadata)) return null
+  const { producer } = (metadata as { automatedTurn: { producer?: unknown } }).automatedTurn
+  return AUTOMATED_TURN_PRODUCERS.find((known) => known === producer) ?? null
 }
 
 /** True when a message's metadata carries an automation marker. */

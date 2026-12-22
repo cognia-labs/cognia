@@ -247,6 +247,8 @@ export async function buildSendOptions(
     interactive?: boolean
     /** Isolated immediate send: do not attach draft referenced paths or ephemeral skills (#03). */
     isolated?: boolean
+    /** What an unattended turn may use (`AgentChatSendCallOptions.unattended`). */
+    capabilityGrants?: readonly import("@cognia/agent-config-types/agent-capability-grant").AgentCapabilityGrantV1[]
     compositionOverride?: ChatSession["composition"]
   },
   /** An addressed turn's lane and persona. See {@link TurnSendOverrides}. */
@@ -676,6 +678,7 @@ export async function buildSendOptions(
           })()
         : undefined,
     routingSurface: "chat",
+    ...(dispatch?.capabilityGrants ? { capabilityGrants: dispatch.capabilityGrants } : {}),
     // The local chat run is answered over IPC on desktop and in-process by
     // standalone AI SDK chat. A paired browser does not own the Host's run.
     ...(dispatch?.routerFusionSurface === "chat" &&

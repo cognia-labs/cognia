@@ -8,6 +8,7 @@ import {
   sendChatMessage,
   submitAutomatedChatMessage,
   submitChatMessage,
+  submitUnattendedChatTurn,
   __resetChatSendBridgeForTesting,
   type ChatSendOutcome,
 } from "./chat-send-bridge"
@@ -203,5 +204,34 @@ describe("chat retry bridge", () => {
     unregister()
     expect(retryChatTurn("s-1")).toBe(false)
     expect(retry).not.toHaveBeenCalled()
+  })
+})
+
+describe("submitUnattendedChatTurn", () => {
+  beforeEach(() => __resetChatSendBridgeForTesting())
+  afterEach(() => __resetChatSendBridgeForTesting())
+  const turn = { legKind: "pet", capabilityGrants: [], metadata: { petPush: {} } } as const
+
+  it("starts the turn as the automation's own and settles once it is taken", async () => {
+    const send = jest.fn((_content, _id, _producer, onInputAccepted, _manifest, _turn) => {
+      onInputAccepted?.()
+      return new Promise<ChatSendOutcome>(() => {})
+    })
+    registerChatSendBridge(send)
+    await expect(submitUnattendedChatTurn("s-1", "hi", "pet", turn)).resolves.toBe("accepted")
+    expect(send).toHaveBeenCalledWith("hi", "s-1", "pet", expect.any(Function), undefined, turn)
+  })
+
+  it("says when the conversation is busy, refuses, or nothing can run it", async () => {
+    await expect(submitUnattendedChatTurn("s-1", "hi", "pet", turn)).resolves.toBe("unavailable")
+    registerChatSendBridge(jest.fn(async () => "busy" as const))
+    await expect(submitUnattendedChatTurn("s-1", "hi", "pet", turn)).resolves.toBe("busy")
+    await expect(submitUnattendedChatTurn("s-1", " ", "pet", turn)).resolves.toBe("refused")
+    registerChatSendBridge(
+      jest.fn(() => {
+        throw new Error("unmounted")
+      })
+    )
+    await expect(submitUnattendedChatTurn("s-1", "hi", "pet", turn)).resolves.toBe("refused")
   })
 })

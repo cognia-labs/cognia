@@ -204,6 +204,8 @@ import React, {
 } from "react"
 import { useTranslations } from "next-intl"
 import { buildMessagePermalink } from "@/lib/chat/message-permalink"
+import { PetPushRow } from "@/components/chat/message-parts/pet-push-row"
+import { readPetPush } from "@/lib/chat/pet-turns"
 import { cn } from "@/lib/utils"
 import { avatarColor, deterministicColor, type AvatarSubject } from "@/lib/ui/avatar"
 import { resolveMessageSpeaker, type SpeakerSource } from "@/lib/chat/speaker"
@@ -257,7 +259,7 @@ import {
   subscribeToolResultRenderers,
   getToolResultRenderersRevision,
 } from "@/lib/plugin/api/tool-result-renderers"
-import { useSyncExternalStore } from "react"
+import { type ComponentProps, useSyncExternalStore } from "react"
 import { PerfBoundary } from "@/lib/perf"
 import { useAgentFileAutoFollow } from "@/hooks/agent/use-agent-file-auto-follow"
 import { CheckpointAction } from "@/components/chat/checkpoint-action"
@@ -2155,8 +2157,17 @@ function MessageRendererWithAgentCatalog(suppliedProps: Props) {
   )
 }
 
+/** The pet speaking first writes its prompt as a user row; the row is a label. */
+function MessageRendererEntry(props: ComponentProps<typeof MessageRendererWithAgentCatalog>) {
+  const petPush =
+    props.message.role === "user"
+      ? readPetPush((props.message as { metadata?: unknown }).metadata)
+      : null
+  return petPush ? <PetPushRow push={petPush} /> : <MessageRendererWithAgentCatalog {...props} />
+}
+
 export const MessageRenderer = memo(
-  MessageRendererWithAgentCatalog,
+  MessageRendererEntry,
   (prev, next) =>
     prev.message === next.message &&
     prev.isStreaming === next.isStreaming &&
