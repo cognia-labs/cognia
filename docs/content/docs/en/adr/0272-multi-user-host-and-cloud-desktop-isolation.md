@@ -37,6 +37,8 @@ Baseline security and multi-user reviews (`F01–F14`, `S01–S02`, `T01`) ident
 5. **Four desktop command groups frozen by policy gate.** All 90 commands across `managed_desktop_*` (56), `remote_desktop_*` (11), `cua_sandbox_*` (20), and `environment_task_shell_*` (3) carry explicit multi-tenant dispositions checked in CI (`protocol/multi-user-desktop-command-policy.json`).
 6. **Staged rollout (`P0 -> P4`) across `W0–W8`.** Dangerous combinations are closed immediately (`P0`), followed by org data (`P1`), private execution (`P2`), dedicated member desktops (`P3`), and scoped assistance/sharing (`P4`).
 
+> Amended 2026-12-23 by [ADR-0276](./0276-a-member-desktop-runs-on-the-organizations-own-host-first): the first member desktop provider is the organization Host itself, and it settles with a usage receipt.
+
 ## Consequences
 
 - Single-user personal Hosts (`ADR-0224`) keep their existing local-only experience intact.

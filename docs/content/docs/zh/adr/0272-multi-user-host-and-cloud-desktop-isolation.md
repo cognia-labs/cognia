@@ -37,6 +37,8 @@ description: "同组织成员可共用常驻 Host 调度与策略，但每名成
 5. **桌面四组 90 条协议命令由 CI 策略门禁冻结。** `managed_desktop_*`（56）、`remote_desktop_*`（11）、`cua_sandbox_*`（20）与 `environment_task_shell_*`（3）均在 `protocol/multi-user-desktop-command-policy.json` 明确标注多租户处置。
 6. **按 `P0 -> P4` 五档与 `W0–W8` 工作包逐级放行。** 立即封堵危险组合（`P0`），依次验证并开放组织数据（`P1`）、私人任务（`P2`）、专属云桌面（`P3`）与按需共享协助（`P4`）。
 
+> 2026-12-23 由 [ADR-0276](./0276-a-member-desktop-runs-on-the-organizations-own-host-first) 修订：成员桌面的第一个提供方是组织 Host 自身，并以用量凭证结清。
+
 ## 影响
 
 - 个人单用户 Host（`ADR-0224`）保持既有本地体验不受破坏。
