@@ -10,7 +10,10 @@
  *
  * Coverage:
  *   • Emails        — RFC-5322 simplified
- *   • Phone numbers — Mainland China mobile (11 digits) + intl E.164 + US
+ *   • Phone numbers — Mainland China mobile (11 digits) + intl E.164 + US.
+ *                     `redactText` replaces every form, but only a number with
+ *                     a `+` country code fails `hasNoLeakingPii`: bare 10–11
+ *                     digit runs are also timestamps and ids.
  *   • CN national ID (18 digits, optional X check char)
  *   • US SSN       — dashed 9-digit form, excluding unassigned area/group/serial ranges
  *   • Bank cards    — 13–19 digits, contiguous OR single space/dash separated
@@ -44,7 +47,7 @@
  *   • Cred. paths   — `~/.ssh/…`, `.aws`, `.kube`, `.config/gcloud`, `.gnupg`:
  *                     the path from the credential directory onward. Redacted
  *                     by `redactText` but NOT a `hasNoLeakingPii` failure (like
- *                     PHONE / NAME): naming a path leaks no secret, and failing
+ *                     NAME and bare-digit PHONE): naming a path leaks no secret, and failing
  *                     the gate on it would block ordinary "how do I set up
  *                     ~/.ssh/config" prompts.
  *   • JWT           — three-segment `eyJ…`.`…`.`…` JSON Web Tokens
@@ -917,7 +920,9 @@ export function restoreOffsetsThroughRedaction<T extends RedactableOffsetEntry>(
 
 /**
  * Static helper for tests + the no-leak gate. Returns true when no
- * recognised PII shape survives in `text`.
+ * recognised PII shape survives in `text`, except the kinds `redactText`
+ * replaces without failing the gate: names, credential paths and phone
+ * numbers without a `+` country code.
  *
  * Used by the distill job runner as a post-flight check: every draft body
  * passes through this gate before being persisted, and a failure routes

@@ -18,23 +18,35 @@
  *   brain's Dexie.
  * - `desktop-message-source` — the five message/session RPCs plus the
  *   generic desktop-write command channel.
+ * - `gateway-telemetry` — persists the native gateway's usage and request logs
+ *   from the Host's event stream, on brains and person brains.
  * - `a2ui-dispatch` — feeds sidecar `a2ui://dispatch` envelopes into the
  *   A2UI store.
+ * - `behavior-telemetry` — loads the account's telemetry consent before the
+ *   runtimes below emit lifecycle events, and installs the remote sinks.
  * - `scheduler`, `workflow-runtime`,
- *   `workflow-exit-lease-release`,
+ *   `workflow-exit-lease-release`, `external-agent`,
  *   `automation-policy`, `audit-retention`, `storage-retention`,
  *   `desktop-network-runtime`, `provider-core-runtime`, `routing-runtime`,
  *   `template-trust-reconciliation`, `background-task`,
- *   `provider-cost-mirror` — the boot-initializer batch (T-A7..A9; see
+ *   `provider-cost-mirror`, `work-submission-outbox` — the boot-initializer batch (T-A7..A9; see
  *   ./initializers.ts for what is deliberately excluded and why).
  * - module runtimes (./modules.ts) — every module manifest's brain adapter
- *   (ADR-0250 §14, M2), right after the initializer batch: `agent-team-runtime`
- *   from `squads` and `ocr-runtime` from `ocr`.
+ *   (ADR-0250 §14, M2), right after the initializer batch. The manifests own
+ *   the list; `lib/modules/generated/brain.ts` is the generated result.
  * - `connector-runtime` — the shared connector bootstrap with the Tauri
  *   command/event seams mapped onto the R12 `connectors_*` RPC arms and
  *   `/ws/events`, including webhook, polling, reverse/forward WS, gateway,
  *   long-connection, and IMAP/SMTP transports.
  *
+ * - `managed-ide-broker` — answers plugin-host RPC from managed code-server
+ *   IDEs through the authenticated companion transport.
+ * - `memory-job-worker` — runs the queued memory lifecycle jobs.
+ * - `integration-runtime` — starts the integrations runtime.
+ * - `performance-host` (./performance-runtime.ts) — samples this process and
+ *   sends performance frames to the devices that asked for them.
+ * - `browser-companion-agent` — rebinds browser-started agent conversations to
+ *   their browser and hints it when a submission moves (ADR-0228).
  * - `bot-delivery-runner` — drains the Bot delivery queue. The brain is
  *   awake when nobody is at a desktop, and integration ingress only exists
  *   there and here.
@@ -113,7 +125,7 @@
  *   headless command dispositions refuse these local-only commands.
  * - `renderer-diagnostics` — opt-in Resource/Event/Navigation Timing and frame
  *   measurements owned by the renderer's live/capture/HUD sampling demand.
- *   Headless hosts have no document; their metrics use `performance-runtime`.
+ *   Headless hosts have no document; their metrics use `performance-host`.
  * - `operation-performance` — local renderer startup/storage/transport/network
  *   summaries. Instrumented shared helpers are inert without a browser window.
  * - renderer `GatewayProvider` — desktop-only settings/vault projection.

@@ -1,186 +1,94 @@
 # Testing Guide
 
-This document provides information about the testing setup and how to run tests in this project.
-
 ## Testing Stack
 
-- **Test Runner**: Jest 30.x
-- **Testing Library**: @testing-library/react 16.x
-- **Test Environment**: jsdom (simulates browser environment)
-- **Coverage Provider**: V8
-- **CI/CD**: GitHub Actions
+Run Jest from the repository root. Use React Testing Library for components.
+See [project routing](../../scripts/test/jest-projects.mjs) for suite selection
+and [workflow checks](WORKFLOW.md#gates-stage-8) for Playwright, Rust and sidecar tests.
 
 ## Running Tests
 
 ### Run all tests
 
-```bash
-pnpm test
-```
+`pnpm test` runs the Jest projects.
 
 ### Run tests in watch mode
 
-```bash
-pnpm test:watch
-```
+`pnpm test:watch`
 
 ### Run tests with coverage
 
-```bash
-pnpm test:coverage
-```
+Run `pnpm test:coverage` only on explicit request. See [Coverage Reports](#coverage-reports).
 
 ### Run specific test file
 
-```bash
-pnpm test path/to/test-file.test.tsx
-```
+`pnpm test -- lib/utils/index.test.ts`
 
 ### Run tests matching a pattern
 
-```bash
-pnpm test --testNamePattern="Button"
-```
+`pnpm test -- lib/utils/index.test.ts --testNamePattern="cn"`
 
 ## Test File Structure
 
 ### Test File Organization
 
-Tests are **collocated** with their source files:
-
-- `app/(app)/page.tsx` → `app/(app)/page.test.tsx`
-- `lib/utils.ts` → `lib/utils.test.ts`
-- `components/ui/button.tsx` → `components/ui/button.test.tsx`
-
-There is **no** `__tests__/` directory. Jest discovers `*.test.{ts,tsx}` anywhere under `app/`, `components/`, and `lib/` (see `testMatch` in `jest.config.ts`).
-
-Test files should be placed next to the files they test with the `.test.ts` or `.test.tsx` extension:
-
-```
-components/
-  ui/
-    button.tsx
-    button.test.tsx  ← Test file
-app/
-  page.tsx
-  page.test.tsx      ← Test file
-lib/
-  utils.ts
-  utils.test.ts      ← Test file
-```
+Put `*.test.ts` or `*.test.tsx` beside its source, outside `__tests__/` and `tests/`.
+Skip new tests in the vendored `components/ui/` and `components/ai-elements/` directories.
+Run `pnpm audit:colocated-tests` to check placement.
 
 ## Writing Tests
 
 ### Component Test Example
 
-```typescript
-import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { Button } from './button';
-
-describe('Button', () => {
-  it('renders a button with text', () => {
-    render(<Button>Click me</Button>);
-    expect(screen.getByRole('button', { name: /click me/i })).toBeInTheDocument();
-  });
-
-  it('handles click events', async () => {
-    const handleClick = jest.fn();
-    const user = userEvent.setup();
-
-    render(<Button onClick={handleClick}>Click me</Button>);
-    await user.click(screen.getByRole('button'));
-
-    expect(handleClick).toHaveBeenCalledTimes(1);
-  });
-});
-```
+In [ShareFilesField](../../components/share/share-files-field.test.tsx), the test
+starts with a selection, clicks “Choose files” by role and accessible name,
+then checks that the picker opens. Use `userEvent.setup()` and await the click.
 
 ### Utility Function Test Example
 
-```typescript
-import { cn } from "./utils"
-
-describe("cn utility function", () => {
-  it("merges class names correctly", () => {
-    const result = cn("class1", "class2")
-    expect(result).toBe("class1 class2")
-  })
-})
-```
+[The `cn` tests](../../lib/utils/index.test.ts) cover conflicting Tailwind classes
+and conditional values next to [the implementation](../../lib/utils/index.ts).
 
 ## Coverage Reports
 
-After running `pnpm test:coverage`, coverage reports are generated in the `coverage/` directory:
-
-- **HTML Report**: `coverage/index.html` - Open in browser for interactive coverage report
-- **LCOV Report**: `coverage/lcov.info` - For CI/CD integration
-- **JUnit XML**: `coverage/junit.xml` - For CI/CD test result reporting
-- **Clover XML**: `coverage/clover.xml` - Alternative coverage format
+The [coverage runner](../../scripts/test/run-coverage.mjs) merges V8 shards.
+The [merger](../../scripts/test/merge-coverage.mjs) writes `coverage/coverage-final.json`,
+`coverage/lcov.info` and the HTML report by default. Jest emits JUnit XML
+separately when `CI` or `JEST_JUNIT_OUTPUT_NAME` is set.
 
 ### Viewing Coverage Report
 
-Open the HTML coverage report in your browser:
-
-```bash
-# Windows
-start coverage/index.html
-
-# macOS
-open coverage/index.html
-
-# Linux
-xdg-open coverage/index.html
-```
+Open `coverage/lcov-report/index.html` in a browser. Use `open` on macOS,
+`xdg-open` on Linux or `start` in Windows Command Prompt.
 
 ## Jest Configuration
 
-The Jest configuration is in `jest.config.ts` and includes:
-
-- **Test Environment**: jsdom for React component testing
-- **Setup File**: `jest.setup.ts` - Configures testing-library/jest-dom and mocks
-- **Module Name Mapper**: Handles path aliases (@/components, @/lib, etc.)
-- **Coverage Collection**: Configured to collect from app/, components/, and lib/ directories
-- **Reporters**: Default console reporter + JUnit XML reporter for CI
+[jest.config.ts](../../jest.config.ts) owns aliases, environments, coverage and
+reporters. If a Node suite needs Dexie, localStorage or a window stub, put
+`/** @jest-environment jsdom */` at the top of the test file.
 
 ## Mocked Modules
 
-The following Next.js modules are automatically mocked in `jest.setup.ts`:
+[jest.setup.ts](../../jest.setup.ts) supplies the shared Next.js mocks.
 
 - `next/image` - Mocked to render as standard `<img>` tag
 - `next/navigation` - Mocked router hooks (useRouter, usePathname, useSearchParams)
 
 ## CI/CD Integration
 
-Tests run automatically on:
-
-- Push to `master` or `develop` branches via `.github/workflows/ci.yml`
-- Pull requests to `master` or `develop` branches via `.github/workflows/ci.yml`
-- Version tags via `.github/workflows/release.yml`
-
-The `test.yml` reusable workflow itself is invoked by `ci.yml`/`release.yml`, and can also be run manually with `workflow_dispatch` when you want to debug test/build steps in isolation.
-
-The CI pipeline:
-
-1. Installs dependencies
-2. Runs linting (`pnpm lint`)
-3. Runs tests with coverage (`pnpm test:coverage`)
-4. Uploads coverage to Codecov (if configured)
-5. Uploads test results and coverage as artifacts
-6. Builds the Next.js application (`pnpm build`)
+Routine pull requests run affected suites without full coverage. See
+[CI tiers](CI_CD.md#tiers) and the [coverage policy](CI_CD.md#coverage).
 
 ### GitHub Actions Workflow
 
-The workflow is defined in `.github/workflows/ci.yml`.
+[CI](../../.github/workflows/ci.yml) and [tagged releases](../../.github/workflows/release.yml)
+call [test.yml](../../.github/workflows/test.yml). Use its `workflow_dispatch`
+to debug the suite separately.
 
 ### Setting up Codecov (Optional)
 
-To enable Codecov integration:
-
-1. Sign up at [codecov.io](https://codecov.io)
-2. Add your repository
-3. Add `CODECOV_TOKEN` to your GitHub repository secrets
-4. Coverage will be automatically uploaded on each CI run
+The [Codecov step](CI_CD.md#codecov) is commented out. Setting `CODECOV_TOKEN`
+alone does not enable uploads.
 
 ## Best Practices
 
@@ -227,31 +135,20 @@ await user.click(button)
 
 ### 4. Clean Up After Tests
 
-Jest automatically cleans up after each test, but if you create side effects:
-
-```typescript
-afterEach(() => {
-  // Clean up
-  jest.clearAllMocks()
-})
-```
+Jest clears mock calls before each test (`clearMocks`). Restore spies, real
+timers and other global state you replace during a test.
 
 ### 5. Test Accessibility
 
-```typescript
-it('has accessible button', () => {
-  render(<Button>Click me</Button>);
-  const button = screen.getByRole('button', { name: /click me/i });
-  expect(button).toBeInTheDocument();
-});
-```
+Query by role and accessible name. Check the state exposed to assistive
+technology, such as `aria-expanded` on the picker in the [component example](#component-test-example).
 
 ## Troubleshooting
 
 ### Tests are slow
 
-- Use `test.only()` to run a single test during development
-- Use `pnpm test:watch` to run only changed tests
+- [Run a single file](#run-specific-test-file) and narrow it by [test name](#run-tests-matching-a-pattern).
+- Use `pnpm test:changed` for tests affected by the diff against `origin/dev`.
 
 ### Module not found errors
 

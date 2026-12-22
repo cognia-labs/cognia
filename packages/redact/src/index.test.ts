@@ -1096,6 +1096,14 @@ it.each(["+8613812345678", "+447911123456", "+14155550100"])(
     const result = redactText(value)
     expect(result.redacted).toBe("<PHONE_001>")
     expect(unredactText(result.redacted, result.map)).toBe(value)
+    expect(hasNoLeakingPii(value)).toBe(false)
+  }
+)
+it.each(["13812345678", "4155550100", "415-555-0100"])(
+  "redacts %s, a number without a country code, but lets it through the gate",
+  (value) => {
+    expect(redactText(value).redacted).toBe("<PHONE_001>")
+    expect(hasNoLeakingPii(value)).toBe(true)
   }
 )
 it.each([

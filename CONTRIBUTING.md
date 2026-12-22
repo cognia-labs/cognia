@@ -221,44 +221,20 @@ components/
 
 ### Running Tests
 
-```bash
-# Run all tests
-pnpm test
-
-# Run tests in watch mode
-pnpm test:watch
-
-# Run with coverage
-pnpm test:coverage
-```
+Start with `pnpm test -- <file>`. See [Running Tests](docs/development/TESTING.md#running-tests)
+for watch mode, filtering and opt-in coverage.
 
 ### Writing Tests
 
-- Place tests next to source files: `Component.test.tsx`
-- Use React Testing Library for component tests
-- Test behavior, not implementation details
-- Aim for meaningful coverage, not 100%
+Place `*.test.ts(x)` beside the source. Use React Testing Library to check
+observable behavior. Cover meaningful cases without requiring 100% coverage.
+See [Test File Organization](docs/development/TESTING.md#test-file-organization)
+for the vendored directories to skip.
 
 ### Test Structure
 
-```typescript
-import { render, screen } from '@testing-library/react'
-import { Button } from './button'
-
-describe('Button', () => {
-  it('renders children correctly', () => {
-    render(<Button>Click me</Button>)
-    expect(screen.getByRole('button')).toHaveTextContent('Click me')
-  })
-
-  it('handles click events', async () => {
-    const handleClick = jest.fn()
-    render(<Button onClick={handleClick}>Click</Button>)
-    await userEvent.click(screen.getByRole('button'))
-    expect(handleClick).toHaveBeenCalledTimes(1)
-  })
-})
-```
+The [component example](docs/development/TESTING.md#component-test-example)
+shows how to exercise a control by its accessible name and check the result.
 
 ## Documentation
 

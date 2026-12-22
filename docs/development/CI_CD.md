@@ -20,7 +20,7 @@ what to do when one goes red, and how to set up the optional integrations.
 
 | Tier         | Trigger                                                   | Runs                                                                      |
 | ------------ | --------------------------------------------------------- | ------------------------------------------------------------------------- |
-| **Hot path** | push to `dev`/`master`, any PR                            | `ci.yml` → `quality.yml` + incremental `test.yml` → stable `CI Gate`      |
+| **Hot path** | push to `dev`/`master`, PR targeting either               | `ci.yml` → `quality.yml` + incremental `test.yml` → stable `CI Gate`      |
 | **Nightly**  | `nightly.yml`, 03:00 UTC + manual                         | full test matrix + coverage, 4-platform Tauri bundles, Tauri E2E, iOS E2E |
 | **Release**  | `v*` tag                                                  | `release.yml` → quality + test + signed Tauri release                     |
 | **Report**   | `workflow_run` after the hot path                         | `report.yml` → PR comment + job summary                                   |
