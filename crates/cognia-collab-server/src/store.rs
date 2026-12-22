@@ -25,6 +25,7 @@ use async_trait::async_trait;
 use cognia_tenant_auth::rls::SET_TENANT_SQL;
 pub mod access;
 pub mod directory;
+pub mod execution;
 pub mod reviews;
 use cognia_tenant_auth::{OrgRole, WorkspaceRole};
 use deadpool_postgres::{ManagerConfig, Pool, RecyclingMethod};
@@ -1263,6 +1264,20 @@ pub fn ended_at_for(terminal: bool, previous: Option<i64>, now: i64) -> Option<i
 
 #[async_trait]
 pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory::DirectoryStore + access::AccessStore + reviews::ReviewStore {
+    async fn run_grant(&self, _org: &str, _actor: &str, _host: Option<&str>, _request: execution::RunGrant)
+        -> Result<serde_json::Value, StoreError> {
+        Err(StoreError::Forbidden)
+    }
+
+    async fn partition_current(&self, _org: &str, _host: &str, _check: execution::PartitionCheck)
+        -> Result<bool, StoreError> { Err(StoreError::Forbidden) }
+
+    /// A store without a persistent serialized ledger cannot admit a placement.
+    async fn execution(&self, _org: &str, _host: &str, _request: execution::Request,
+        _release: bool) -> Result<serde_json::Value, StoreError> {
+        Err(StoreError::Forbidden)
+    }
+
     /// A memory store has no external dependency to probe.
     async fn ready(&self) -> Result<(), StoreError> {
         Ok(())
@@ -2040,6 +2055,18 @@ async fn pg_withdraw_org_standing(
         .await
         .map_err(|error| StoreError::Database(error.to_string()))?;
     crate::standing::pg_record(transaction, org_id, Some(user_id), None, crate::standing::StandingChangeKind::Offboarded, context.now).await?;
+    // Serialize with grant issue and execution admission on the standing fence.
+    // An old device must not regain access when the member is reinstated.
+    transaction.execute("UPDATE resource_grants SET revoked_at=now(),revision=revision+1
+        WHERE org_id=$1 AND revoked_at IS NULL AND $2 IN (owner_id,recipient_id,issuer_id)",
+        &[&org_id, &user_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+    transaction.execute("UPDATE member_partitions SET state='quarantined',quarantined_at=now(),
+        retention_expires_at=now()+interval '30 days',updated_at=now(),revision=revision+1
+        WHERE org_id=$1 AND subject_id=$2 AND state='active'",
+        &[&org_id, &user_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+    transaction.execute("UPDATE team_service_principals SET state='paused_owner_departed',revision=revision+1
+        WHERE org_id=$1 AND responsible_user_id=$2 AND state='active'",
+        &[&org_id, &user_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
     let affected = crate::chat_store::pg_cleanup_standing(transaction, org_id, None, user_id, true, context).await?;
     transaction.execute("UPDATE chat_session_invites SET status='revoked' WHERE org_id=$1 AND status='pending' AND (target_user_id=$2 OR created_by_user_id=$2)", &[&org_id, &user_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
     Ok(affected)
@@ -4569,6 +4596,7 @@ impl PgStore {
                 "../migrations/0033_multi_user_isolation_ledger.sql"
             ))
             .await?;
+        transaction.batch_execute(include_str!("../migrations/0034_execution_workspace.sql")).await?;
         transaction
             .batch_execute(include_str!("../migrations/0036_change_listing_indexes.sql"))
             .await?;
@@ -5255,6 +5283,21 @@ pub(crate) async fn insert_authorization_audit(
 
 #[async_trait]
 impl Store for PgStore {
+    async fn partition_current(&self, org: &str, host: &str, check: execution::PartitionCheck)
+        -> Result<bool, StoreError> {
+        execution::partition_current(self, org, host, check).await
+    }
+
+    async fn run_grant(&self, org: &str, actor: &str, host: Option<&str>, request: execution::RunGrant)
+        -> Result<serde_json::Value, StoreError> {
+        execution::run_grant(self, org, actor, host, request).await
+    }
+
+    async fn execution(&self, org: &str, host: &str, request: execution::Request,
+        release: bool) -> Result<serde_json::Value, StoreError> {
+        execution::apply(self, org, host, request, release).await
+    }
+
     async fn ready(&self) -> Result<(), StoreError> {
         self.client()
             .await?

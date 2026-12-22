@@ -294,6 +294,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/orgs/{org_id}/capabilities", get(crate::capabilities_api::capabilities))
         .route("/v1/orgs/{org_id}/ownership-transfer", axum::routing::post(transfer_org_ownership))
         .route("/internal/shared-chat-metrics", get(shared_chat_metrics))
+        .route("/v1/orgs/{org_id}/run-grants", axum::routing::post(run_grant))
+        .route("/internal/v1/orgs/{org_id}/run-grants", axum::routing::post(check_run_grant))
+        .route("/internal/v1/orgs/{org_id}/execution/partition", axum::routing::post(check_partition))
+        .route("/internal/v1/orgs/{org_id}/execution/{operation}", axum::routing::post(internal_execution))
         .route(
             "/internal/v1/orgs/{org_id}/access/{user_id}",
             get(internal_org_access),
@@ -507,6 +511,66 @@ async fn shared_chat_metrics(
 /// resulting capability is returned as-is. Which capability is enough to
 /// approve an image is the Host's rule, and the Host has a case this service
 /// cannot see: its own owner principal on a single-tenant deployment.
+async fn run_grant(
+    State(state): State<AppState>, headers: HeaderMap, Path(org): Path<String>,
+    Json(request): Json<crate::store::execution::RunGrant>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let claims = verify_grant(&state.signer, authorization(&headers), &org).await?;
+    if caller_membership(state.store.as_ref(), &claims, None).await?.org_role.is_none() {
+        return Err(StoreError::Forbidden.into());
+    }
+    Ok(Json(state.store.run_grant(&org, claims.user_id.as_str(), None, request).await?))
+}
+
+async fn check_run_grant(
+    State(state): State<AppState>, headers: HeaderMap, Path(org): Path<String>,
+    Json(request): Json<crate::store::execution::RunGrant>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let host = headers.get("x-cognia-host-id").and_then(|v| v.to_str().ok()).ok_or(Failure::CredentialScope)?;
+    let hash = service_credential_hash(&state, &headers)?;
+    if crate::service_credentials::allows_host_credential(state.multi_tenant_host_credentials.as_deref(),
+        &hash, Some(&org), Some(host), "run_grants.check", (state.now)()) != Some(true) {
+        return Err(Failure::CredentialScope);
+    }
+    let actor = request.recipient().ok_or(Failure::CredentialScope)?.to_owned();
+    Ok(Json(state.store.run_grant(&org, &actor, Some(host), request).await?))
+}
+
+async fn check_partition(
+    State(state): State<AppState>, headers: HeaderMap, Path(org): Path<String>,
+    Json(check): Json<crate::store::execution::PartitionCheck>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let host = headers.get("x-cognia-host-id").and_then(|v| v.to_str().ok()).ok_or(Failure::CredentialScope)?;
+    let hash = service_credential_hash(&state, &headers)?;
+    if crate::service_credentials::allows_host_credential(state.multi_tenant_host_credentials.as_deref(),
+        &hash, Some(&org), Some(host), "partition.bind", (state.now)()) != Some(true) {
+        return Err(Failure::CredentialScope);
+    }
+    let current = state.store.partition_current(&org, host, check).await?;
+    Ok(Json(serde_json::json!({"current":current})))
+}
+
+/// A legacy platform token cannot commit on behalf of an arbitrary member.
+async fn internal_execution(
+    State(state): State<AppState>, headers: HeaderMap, Path((org, op)): Path<(String, String)>,
+    Json(request): Json<crate::store::execution::Request>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let verb = match op.as_str() {
+        "commit" => "execution.commit",
+        "release" => "execution.release",
+        _ => return Err(StoreError::NotFound.into()),
+    };
+    let hash = service_credential_hash(&state, &headers)?;
+    let host = headers.get("x-cognia-host-id").and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty()).ok_or(Failure::CredentialScope)?;
+    if crate::service_credentials::allows_host_credential(
+        state.multi_tenant_host_credentials.as_deref(), &hash, Some(&org), Some(host), verb, (state.now)()
+    ) != Some(true) {
+        return Err(Failure::CredentialScope);
+    }
+    Ok(Json(state.store.execution(&org, host, request, op == "release").await?))
+}
+
 async fn internal_workspace_access(
     State(state): State<AppState>,
     headers: HeaderMap,

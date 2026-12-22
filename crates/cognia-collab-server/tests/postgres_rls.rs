@@ -1400,6 +1400,144 @@ async fn a_targeted_invite_is_accepted_by_its_target_alone_in_postgres() {
     assert_eq!(by_token.id, "inv_open");
 }
 
+/// Run on an isolated cluster with org_runquota limited to one concurrent run.
+#[tokio::test]
+#[ignore = "requires COLLAB_RLS_ADMIN_DATABASE_URL and the org_runquota execution policy"]
+async fn execution_capacity_and_run_grants_survive_host_reconnect() {
+    use serde_json::{json, from_value};
+    let database = TestDatabase::create().await;
+    let store = PgStore::connect_admin(&database.url, 4).await.unwrap();
+    let scope = bootstrap("runquota");
+    let org = &scope.org_id;
+    let owner = &scope.user_id;
+    store.bootstrap_operator(&scope).await.unwrap();
+    let mut peer = bootstrap("recipient");
+    peer.org_id = org.clone();
+    peer.logto_organization_id = scope.logto_organization_id.clone();
+    peer.workspace_id = scope.workspace_id.clone();
+    store.bootstrap_operator(&peer).await.unwrap();
+    store.set_org_member(org, &peer.user_id, cognia_tenant_auth::OrgRole::Member, standing_context(owner)).await.unwrap();
+    use sha2::Digest;
+    let partition = format!("pb_{}", &hex::encode(sha2::Sha256::digest(format!("{org}\0{owner}")))[..24]);
+    let one = uuid::Uuid::new_v4().to_string();
+    let two = uuid::Uuid::new_v4().to_string();
+    let request = |op: &str| from_value(json!({
+        "ownerId":owner, "partitionId":partition, "workspaceId":scope.workspace_id,
+        "operationId":op,"requestDigest":"digest",
+        "charge":{"cpuMillis":10,"memoryMib":10,"storageMib":10,"pids":1,"inodes":1}
+    })).unwrap();
+    let (first, second) = tokio::join!(
+        store.execution(org, "a", request(&one), false),
+        store.execution(org, "b", request(&two), false),
+    );
+    assert_ne!(first.is_ok(), second.is_ok(), "{first:?} {second:?}");
+    let (host, run, other, next) = if first.is_ok() {
+        ("a", &one, "b", &two)
+    } else { ("b", &two, "a", &one) };
+    let issue = || from_value(json!({
+        "operation":"issue", "runId":run, "recipientId":peer.user_id, "deviceId":"member-device",
+        "purpose":"review", "ttlSeconds":120, "actions":["private.content.read"]
+    })).unwrap();
+    assert!(store.run_grant(org, &peer.user_id, None, issue()).await.is_err());
+    let grant = store.run_grant(org, owner, None, issue()).await.unwrap();
+    let check = |device: &str| from_value(json!({
+        "operation":"check","ownerId":owner,"recipientId":peer.user_id, "runId":run,
+        "deviceId":device,"action":"private.content.read"
+    })).unwrap();
+    assert!(store.run_grant(org, &peer.user_id, Some(host), check("member-device")).await.is_err());
+    store.run_grant(org, &peer.user_id, None, from_value(json!({
+        "operation":"confirm","grantId":grant["grantId"]
+    })).unwrap()).await.unwrap();
+    assert!(store.run_grant(org, &peer.user_id, Some(host), check("member-device")).await.is_ok());
+    assert!(store.run_grant(org, &peer.user_id, Some(host), check("wrong-device")).await.is_err());
+    store.run_grant(org, owner, None, from_value(json!({
+        "operation":"revoke","grantId":grant["grantId"]
+    })).unwrap()).await.unwrap();
+    assert!(store.run_grant(org, &peer.user_id, Some(host), check("member-device")).await.is_err());
+    let grant = store.run_grant(org, owner, None, issue()).await.unwrap();
+    store.run_grant(org, &peer.user_id, None, from_value(json!({
+        "operation":"confirm","grantId":grant["grantId"]
+    })).unwrap()).await.unwrap();
+    assert!(store.run_grant(org, &peer.user_id, Some(host), check("member-device")).await.is_ok());
+    for paused in [true, false] {
+        store.set_org_member_paused(org, &peer.user_id, paused, standing_context(owner)).await.unwrap();
+        assert!(store.run_grant(org, &peer.user_id, Some(host), check("member-device")).await.is_err());
+    }
+    drop(store);
+    let store = std::sync::Arc::new(PgStore::connect_admin(&database.url, 2).await.unwrap());
+    assert!(store.execution(org, other, request(run), true).await.is_err());
+    assert!(store.execution(org, other, request(next), false).await.is_err());
+    for _ in 0..2 {
+        store.execution(org, host, request(run), true).await.unwrap();
+    }
+    assert!(store.execution(org, host, request(run), false).await.is_err(), "permit replay");
+    store.execution(org, other, request(next), false).await.unwrap();
+    store.execution(org, other, request(next), true).await.unwrap();
+    let peer_key = format!("pb_{}", &hex::encode(sha2::Sha256::digest(format!("{org}\0{}",peer.user_id)))[..24]);
+    // Exercise the production HTTP parser, scoped Host credential and SQL
+    // together, including a real loopback listener after the store restart.
+    use cognia_collab_server::{router, AppState, service_credentials::MultiTenantHostCredential};
+    use cognia_tenant_auth::{grant::GrantSigner, oidc::TestAuthenticator};
+    let state = AppState::new(store.clone(), GrantSigner::new(&[9; 32]).unwrap(),
+        std::sync::Arc::new(TestAuthenticator)).with_multi_tenant_host_credentials(Some(vec![
+            MultiTenantHostCredential {
+                credential_sha256: hex::encode(sha2::Sha256::digest(b"test-placement")),
+                host_id: host.into(), org_id: org.clone(), expires_at_ms: i64::MAX, revoked: false,
+                allowed_verbs: vec!["execution.commit".into(),"execution.release".into(),"partition.bind".into()],
+            }
+        ]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(5)).build().unwrap();
+    let post = |route: &str, claimed_host: &str, body: &serde_json::Value| {
+        client.post(format!("http://{address}/internal/v1/orgs/{org}/execution/{route}"))
+            .bearer_auth("test-placement").header("x-cognia-host-id", claimed_host).json(body).send()
+    };
+    let personal = |epoch: u64| json!({
+        "ownerId":peer.user_id, "partitionId":peer_key, "version":[epoch,epoch],
+        "operationId":uuid::Uuid::new_v4().to_string(),"requestDigest":"digest",
+        "charge":{"cpuMillis":10,"memoryMib":10,"storageMib":10,"pids":1,"inodes":1}
+    });
+    let first = personal(1);
+    let generation = |n| json!({"ownerId":peer.user_id,"version":[n,n]});
+    let status = post("partition", host, &generation(1)).await.unwrap();
+    assert_eq!(status.json::<serde_json::Value>().await.unwrap()["current"], true);
+    assert_eq!(post("commit", other, &first).await.unwrap().status().as_u16(), 403);
+    let receipt = post("commit", host, &first).await.unwrap().error_for_status().unwrap()
+        .json::<serde_json::Value>().await.unwrap();
+    assert!(receipt["permitId"].is_string());
+    let list = store.run_grant(org, &peer.user_id, None, from_value(json!({"operation":"listOwn"})).unwrap()).await.unwrap();
+    assert_eq!(list["runIds"], json!([]), "a brain run cannot be offered to another device");
+    for paused in [true, false] {
+        store.set_org_member_paused(org, &peer.user_id, paused, standing_context(owner)).await.unwrap();
+    }
+    // A delayed stream event may arrive after reactivation. Current
+    // membership alone cannot renew a lease from the previous generation.
+    for version in [generation(1), json!({"ownerId":peer.user_id,"version":null})] {
+        let status = post("partition", host, &version).await.unwrap();
+        assert_eq!(status.json::<serde_json::Value>().await.unwrap()["current"], false);
+    }
+    assert_eq!(post("release", host, &first).await.unwrap().status().as_u16(), 200);
+    assert_eq!(post("commit", host, &personal(1)).await.unwrap().status().as_u16(), 403);
+    let status = post("partition", host, &generation(2)).await.unwrap();
+    assert_eq!(status.json::<serde_json::Value>().await.unwrap()["current"], true);
+    let delayed = personal(2);
+    for _ in 0..2 {
+        assert_eq!(post("release", host, &delayed).await.unwrap().status().as_u16(), 200);
+    }
+    assert_eq!(post("commit", host, &delayed).await.unwrap().status().as_u16(), 409);
+    let replacement = personal(2);
+    assert_eq!(post("commit", host, &replacement).await.unwrap().status().as_u16(), 200);
+    assert_eq!(post("release", host, &replacement).await.unwrap().status().as_u16(), 200);
+    server.abort();
+    let _ = server.await;
+    drop(client);
+    drop(store);
+    database.cleanup().await;
+}
+
 fn bootstrap(suffix: &str) -> OperatorBootstrap {
     OperatorBootstrap {
         org_id: format!("org_{suffix}"),
