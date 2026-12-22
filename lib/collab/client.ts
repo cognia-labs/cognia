@@ -599,6 +599,8 @@ export type CollabNotificationKind =
   | "workspace.seat_expiring"
   | "workspace.access_requested"
   | "workspace.access_decided"
+  /** Access the reader answers for has gone undecided for the review period. */
+  | "workspace.access_review_due"
 
 /**
  * One row addressed to the signed-in person. References only, never content:
@@ -612,7 +614,13 @@ export interface CollabNotification {
   workspaceId?: string
   /** The thing to open. */
   subject: {
-    entity: "issue" | "chat_session" | "chat_invite" | "workspace_seat" | "access_request"
+    entity:
+      | "issue"
+      | "chat_session"
+      | "chat_invite"
+      | "workspace_seat"
+      | "access_request"
+      | "access_review"
     id: string
   }
   /** Where the workspace stands now; only on a seat's expiry reminder. */
@@ -900,6 +908,39 @@ export interface CollabAccessRequest {
 export type ReviewCollabAccessRequestInput =
   | { decision: "approve"; role?: WorkspaceRole; expiresAt?: number; reason: string }
   | { decision: "deny"; reason: string }
+
+/** The review periods an organization can choose, in days. */
+export const ACCESS_REVIEW_PERIODS = [90, 180, 365] as const
+export type AccessReviewPeriod = (typeof ACCESS_REVIEW_PERIODS)[number]
+
+interface CollabReviewSubject {
+  userId: string
+  /** Empty once the person is gone from the directory. */
+  displayName: string
+  /** Holds a seat without belonging to the organization. */
+  guest: boolean
+  grantedAt: number
+  /** The last time a role or an end changed, or it was kept. */
+  decidedAt?: number
+  /** Who kept it, when that was the last decision. */
+  reviewedByUserId?: string
+  reviewedByName?: string
+}
+
+/** A seat without an end, or an organization role, waiting for its reviewer. */
+export type CollabReviewItem = CollabReviewSubject &
+  (
+    | { workspaceId: string; workspaceState: CollabWorkspaceState; role: WorkspaceRole }
+    | { workspaceId?: undefined; role: OrgRole }
+  )
+
+export interface CollabAccessReviews {
+  /** Null while the organization does not review. */
+  periodDays: AccessReviewPeriod | null
+  /** What waits for the caller's own decision, the longest undecided first. */
+  items: CollabReviewItem[]
+  truncated: boolean
+}
 
 /** Why an action is not allowed. */
 export type CollabAccessDenial =
@@ -1535,6 +1576,47 @@ export class CollabClient {
       `/v1/orgs/${encodeURIComponent(orgId)}/access-requests/${encodeURIComponent(requestId)}/withdraw`,
       { method: "POST" }
     )
+  }
+
+  /** Access without an end that the caller answers for and nobody decided about for a while. */
+  async listAccessReviews(
+    orgId: string,
+    query: { workspaceId?: string; signal?: AbortSignal } = {}
+  ): Promise<CollabAccessReviews> {
+    const params = new URLSearchParams()
+    if (query.workspaceId) params.set("workspaceId", query.workspaceId)
+    return this.json(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/access-reviews${params.size ? `?${params}` : ""}`,
+      query.signal ? { signal: query.signal } : {}
+    )
+  }
+
+  /**
+   * Keep one access as it stands. `role` is the one the person was looking at:
+   * the server answers 409 `review_subject_changed` when it is another by now,
+   * or the seat has an end.
+   */
+  async confirmAccessReview(
+    orgId: string,
+    input: { workspaceId?: string; userId: string; role: string; reason: string }
+  ): Promise<void> {
+    await this.json<unknown>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/access-reviews/confirm`,
+      { method: "POST", body: JSON.stringify(input) }
+    )
+  }
+
+  /** Choose how often access is reviewed; `null` switches the review off. */
+  async setAccessReviewPolicy(
+    orgId: string,
+    input: { periodDays: AccessReviewPeriod | null; reason: string }
+  ): Promise<void> {
+    await this.json<unknown>(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/access-review-policy`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    })
   }
 
   /**

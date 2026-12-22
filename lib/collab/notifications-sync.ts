@@ -73,6 +73,7 @@ import type {
   NotificationReadState,
   NotificationRecord,
 } from "@/types/notifications"
+import { settingsHref } from "@/lib/settings/deep-link"
 import { cascadeReadState } from "@/lib/notifications/read-state"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { sharedChatCacheKey } from "@/lib/db/collab-chat-mirror"
@@ -369,6 +370,16 @@ export async function describeCollabNotification(
             body: t("accessDeniedBody"),
             href: ownAccessRequestsHref(context.orgId),
           }
+    case "workspace.access_review_due":
+      // One notice for everything that waits; it names a workspace when that
+      // is where its reader decides.
+      return {
+        title: t("accessReviewDueTitle"),
+        body: t("accessReviewDueBody"),
+        href: row.workspaceId
+          ? `${sharedWorkspaceHref(context.orgId, row.workspaceId)}&review=access#access-reviews`
+          : `${settingsHref("organization-people")}#access-reviews`,
+      }
     case "issue.assigned":
       return {
         title: t("issueAssignedTitle", { actor }),

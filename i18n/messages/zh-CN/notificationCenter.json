@@ -67,7 +67,9 @@
     "accessApprovedTitle": "你的访问申请已获批准",
     "accessApprovedBody": "现在可以打开该空间。",
     "accessDeniedTitle": "你的访问申请被拒绝",
-    "accessDeniedBody": "打开你的申请查看理由。"
+    "accessDeniedBody": "打开你的申请查看理由。",
+    "accessReviewDueTitle": "有权限等待你复核",
+    "accessReviewDueBody": "一些没有期限的权限已有一段时间无人确认。在你决定之前，一切保持不变。"
   },
   "delivery": {
     "short": {

@@ -253,6 +253,7 @@ describe("WorkspaceMembers", () => {
       client: {
         listOwnerlessSessions: jest.fn(async () => []),
         listAccessRequests: jest.fn(async () => []),
+        listAccessReviews: jest.fn(async () => ({ periodDays: null, items: [], truncated: false })),
         seatReminderDays: jest.fn(async () => 7),
         ...client,
       } as unknown as CurrentCollabContext["client"],

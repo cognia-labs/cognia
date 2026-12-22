@@ -70,6 +70,7 @@ function deps(client: Record<string, jest.Mock>, refresh = jest.fn(async () => n
     userId: "usr_ada",
     client: {
       listAccessRequests: jest.fn(async () => []),
+      listAccessReviews: jest.fn(async () => ({ periodDays: null, items: [], truncated: false })),
       listOwnerlessSessions: jest.fn(async () => []),
       ...client,
     } as unknown as CurrentCollabContext["client"],
@@ -398,6 +399,7 @@ describe("OrganizationPeopleSection", () => {
           resolveContext: async () => ({
             client: {
               listAccessRequests: async () => [],
+              listAccessReviews: async () => ({ periodDays: null, items: [], truncated: false }),
               listOwnerlessSessions: async () => [],
               ...clientB,
             } as never,

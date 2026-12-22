@@ -610,6 +610,7 @@ describe("membershipFailureMessage", () => {
     for (const [reason, key] of [
       ["directory_paused", "errors.directoryPaused"],
       ["member_paused", "errors.memberPaused"],
+      ["review_subject_changed", "errors.reviewSubjectChanged"],
       ["workspace_archived", "errors.workspaceArchived"],
       ["workspace_retired", "errors.workspaceRetired"],
       ["workspace_exists", "errors.workspaceExists"],

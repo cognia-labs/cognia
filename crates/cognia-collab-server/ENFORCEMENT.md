@@ -114,6 +114,9 @@ each decided again inside the store's lock or transaction.
 | `GET /v1/orgs/{org_id}/access-requests` (`mine`, `workspaceId`, `status`)             | `list_requests → list_access_requests`                                               | the caller's own; others' for `workspace.members.manage` in the workspace     | 403                                                                                                                                                           |
 | `POST /v1/orgs/{org_id}/access-requests/{id}/review`                                  | `review_request → review_access_request` (the seat and the decision commit together) | `workspace.members.manage`; a maintainer seat only by an org owner or admin   | 400; 403 the requester; 404 anybody else; 409 `request_already_resolved`, `requester_ineligible`, `member_paused`, `workspace_archived` / `workspace_retired` |
 | `POST /v1/orgs/{org_id}/access-requests/{id}/withdraw`                                | `withdraw_request → withdraw_access_request`                                         | the requester                                                                 | 404 anybody else; 409 `request_already_resolved`                                                                                                              |
+| `GET /v1/orgs/{org_id}/access-reviews` (`?workspaceId=`)                              | `list_reviews → due_reviews`                                                         | anybody in the organization, about what they answer for                       | 403 outside the grant or the organization                                                                                                                     |
+| `POST /v1/orgs/{org_id}/access-reviews/confirm`                                       | `confirm_review → keep_standing`                                                     | whoever answers for that item, re-checked under the membership locks          | 400 blank reason; 403; 404 gone; 409 `review_subject_changed` (another role, or an end), `member_paused`                                                      |
+| `PUT /v1/orgs/{org_id}/access-review-policy`                                          | `set_policy → set_review_period`                                                     | org owner or admin with an org-wide grant                                     | 400 another period or blank reason; 403                                                                                                                       |
 | seat-expiry sweeper (every 60 s)                                                      | `seat_expiry::sweep_lapsed_seats → lapsed_seats, expire_workspace_seat`              | the server                                                                    | a seat renewed before its removal is kept (end re-checked under the lock)                                                                                     |
 | `POST /v1/invitations/accept`, `POST /v1/orgs/{org_id}/invitations/accept` (targeted) | `check_invitation_recipient → LogtoManagement::get_user_primary_email`               | the invitation's recipient only                                               | 409 `recipient_mismatch` before the token is spent                                                                                                            |
 | `POST /v1/orgs/{org_id}/workspaces`                                                   | `create_shared_workspace → create_workspace`                                         | org owner or admin with an org-wide grant (re-checked on the locked org row)  | 400 bad name or id; 403; 409 `workspace_exists`                                                                                                               |
@@ -159,6 +162,33 @@ does not name the workspace. `workspace.access_requested` notifies everyone
 who may decide, `workspace.access_decided` the requester, with the workspace
 only when the request was approved.
 
+### Reviewing standing without an end
+
+`access_review_policies` (migration 0038) holds the period of an organization
+that reviews: 90, 180 or 365 days. Without a row the review is off, which is
+the default. While it is on, a guest's seat, a maintainer's seat, and an
+organization owner or admin are due once their role or end last changed, or
+they were last kept, a period ago. Seats with an end, paused people, retired
+workspaces and seats a directory group grants are never due.
+
+Due items are computed on each read. Whoever answers for an item is computed
+too: a guest's seat goes to its workspace's maintainers, or to the
+organization's owners and admins where it has none; a maintainer's seat to
+those owners and admins; an owner or admin to the owners. Nobody answers for
+themselves, and an item nobody else can answer for is not listed.
+
+Keeping is the only write of its own, and it commits with
+`workspace.member.reviewed` or `org.member.reviewed`. An end, a removal and a
+role change use their ordinary routes. A trigger on both membership tables
+restarts the period whenever a role or an end changes, whichever writer did
+it. Nothing here ends anybody's access when no one answers.
+
+The seat reminders' clock also records `workspace.access_review_due`: one per
+person every 30 days at most, however many items wait. It names a workspace
+when what waits is a guest there, and none when it is for the organization's
+people page. The feed's `access_review` frame says an item was kept or the
+period changed.
+
 ### Rosters and expiry notices
 
 Directory rows with `rosterBatch: true` support `POST /v1/orgs/{org}/workspace-rosters`
@@ -189,12 +219,12 @@ and the notice unread. The inbox works without a gateway.
 
 ### Enterprise provisioning
 
-Use PostgreSQL 15 or newer and apply migrations through 0037 with the
+Use PostgreSQL 15 or newer and apply migrations through 0038 with the
 migration role before enabling the connector. Keep the existing tenant
 table grants for the application role on the new tables. Deploy the
 notification changes together to every server before sending reminders.
 The earlier 0026 migration on older binaries only accepts the old kinds, and
-so does 0031 on binaries older than 0037.
+so do 0031 on binaries older than 0037 and 0037 on binaries older than 0038.
 
 Previewing a reconciliation reads one snapshot and locks nothing. Applying it
 takes the locks and refuses with `directory_plan_changed` if the plan moved.

@@ -222,6 +222,7 @@ const MEMBERSHIP_REFUSALS: Record<string, string> = {
   seat_expiry_changed: "errors.seatExpiryChanged",
   session_has_owner: "ownerless.alreadyOwned",
   request_already_resolved: "errors.requestResolved",
+  review_subject_changed: "errors.reviewSubjectChanged",
   last_maintainer: "errors.lastMaintainer",
   successor_ineligible: "errors.successorIneligible",
   recipient_unverifiable: "errors.recipientUnverifiable",

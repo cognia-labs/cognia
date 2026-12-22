@@ -25,6 +25,7 @@ use async_trait::async_trait;
 use cognia_tenant_auth::rls::SET_TENANT_SQL;
 pub mod access;
 pub mod directory;
+pub mod reviews;
 use cognia_tenant_auth::{OrgRole, WorkspaceRole};
 use deadpool_postgres::{ManagerConfig, Pool, RecyclingMethod};
 use parking_lot::RwLock;
@@ -1261,7 +1262,7 @@ pub fn ended_at_for(terminal: bool, previous: Option<i64>, now: i64) -> Option<i
 }
 
 #[async_trait]
-pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory::DirectoryStore + access::AccessStore {
+pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory::DirectoryStore + access::AccessStore + reviews::ReviewStore {
     /// A memory store has no external dependency to probe.
     async fn ready(&self) -> Result<(), StoreError> {
         Ok(())
@@ -1788,6 +1789,8 @@ pub(crate) struct Tables {
     pub(crate) seat_expiry: HashMap<(String, String, String), i64>,
     /// `request id -> request` ([`access`]).
     access_requests: HashMap<String, access::AccessRequest>,
+    /// `org id -> days` while the organization reviews ([`reviews`]).
+    review_days: HashMap<String, i32>,
     invitations: HashMap<String, (String, Invitation)>,
     pub(crate) authorization_audit: Vec<AuthorizationAuditEvent>,
     /// ADR-0253 §2 and §4.
@@ -4545,7 +4548,7 @@ impl PgStore {
             .batch_execute(include_str!("../migrations/0030_member_pause.sql"))
             .await?;
         // 0031 narrows the same check again, which would reject rows of the
-        // kinds 0037 added.
+        // kinds added since; 0038 states them all.
         if !transaction
             .query_one(
                 "SELECT to_regclass('workspace_access_requests') IS NOT NULL",
@@ -4571,6 +4574,9 @@ impl PgStore {
             .await?;
         transaction
             .batch_execute(include_str!("../migrations/0037_workspace_access_requests.sql"))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0038_access_reviews.sql"))
             .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no

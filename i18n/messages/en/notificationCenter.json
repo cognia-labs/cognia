@@ -67,7 +67,9 @@
     "accessApprovedTitle": "Your access request was approved",
     "accessApprovedBody": "You can open the workspace now.",
     "accessDeniedTitle": "Your access request was denied",
-    "accessDeniedBody": "Open your requests to see the reason."
+    "accessDeniedBody": "Open your requests to see the reason.",
+    "accessReviewDueTitle": "Access is waiting for your review",
+    "accessReviewDueBody": "Some access without an end has not been looked at for a while. Nothing changes until you decide."
   },
   "delivery": {
     "short": {

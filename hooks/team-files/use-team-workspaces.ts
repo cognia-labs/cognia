@@ -116,7 +116,7 @@ export function useTeamWorkspaces(deps: TeamWorkspacesDeps = {}): {
     const mine = signals.some(
       (signal) =>
         signal.reason === "gap" ||
-        (signal.entity !== "access_request" &&
+        ((signal.entity === "membership" || signal.entity === "workspace") &&
           (!signal.userId || !userId.current || signal.userId === userId.current))
     )
     if (mine) refresh()

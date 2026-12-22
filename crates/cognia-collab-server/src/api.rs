@@ -395,6 +395,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/orgs/{org_id}/runs", get(list_runs).post(create_run))
         .route("/v1/orgs/{org_id}/runs/{run_id}", patch(patch_run))
         .merge(crate::access_api::routes())
+        .merge(crate::review_api::routes())
         .merge(crate::notifications::routes())
         .merge(crate::seat_reminders::routes())
         .merge(crate::scim::routes())

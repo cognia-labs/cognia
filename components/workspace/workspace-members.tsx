@@ -104,6 +104,7 @@ import {
 
 import { LeaveWorkspaceDialog } from "./leave-workspace-dialog"
 import { RenewSeatDialog, type RenewSeatTarget } from "./renew-seat-dialog"
+import { AccessReviews } from "./access-reviews"
 import { WorkspaceAccessRequests } from "./workspace-access-requests"
 import { WorkspaceInviteDialog } from "./workspace-invite-dialog"
 import { WorkspaceInvitations } from "./workspace-invitations"
@@ -855,6 +856,7 @@ export function WorkspaceMembers({
             </p>
           )}
         </div>
+        <AccessReviews admin={admin} onChanged={wrote} />
         <WorkspaceAccessRequests admin={admin} onReviewed={wrote} />
         <WorkspaceInvitations admin={admin} reloadKey={writes} />
         {admin.canManageOrg ? (

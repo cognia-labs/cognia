@@ -339,6 +339,27 @@ describe("presentation", () => {
     })
   })
 
+  it("opens a review where its reader decides (G03)", async () => {
+    const shown = (workspaceId?: string) =>
+      describeCollabNotification(
+        row(1, {
+          kind: "workspace.access_review_due",
+          subject: { entity: "access_review", id: ORG },
+          workspaceId,
+        }),
+        context,
+        describeDeps()
+      )
+    await expect(shown("w1")).resolves.toEqual({
+      title: "accessReviewDueTitle",
+      body: "accessReviewDueBody",
+      href: "/workspace/shared?org=org_acme&id=w1&review=access#access-reviews",
+    })
+    await expect(shown()).resolves.toMatchObject({
+      href: "/settings?section=organization-people#access-reviews",
+    })
+  })
+
   it("names the actor and the issue from the mirrors, linking to the shared issue", async () => {
     await expect(describeCollabNotification(row(1), context, describeDeps())).resolves.toEqual({
       title: 'issueAssignedTitle({"actor":"Bob"})',

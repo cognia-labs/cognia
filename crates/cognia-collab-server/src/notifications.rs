@@ -82,6 +82,10 @@ pub enum NotificationKind {
     /// The recipient's own request was approved or denied.
     #[serde(rename = "workspace.access_decided")]
     AccessDecided,
+    /// Standing the recipient answers for has gone undecided for the
+    /// organization's review period. At most one every 30 days.
+    #[serde(rename = "workspace.access_review_due")]
+    AccessReviewDue,
 }
 
 impl NotificationKind {
@@ -95,6 +99,7 @@ impl NotificationKind {
             Self::ChatBreakGlassRead => "chat.break_glass_read",
             Self::AccessRequested => "workspace.access_requested",
             Self::AccessDecided => "workspace.access_decided",
+            Self::AccessReviewDue => "workspace.access_review_due",
         }
     }
 
@@ -108,6 +113,7 @@ impl NotificationKind {
             "chat.break_glass_read" => Some(Self::ChatBreakGlassRead),
             "workspace.access_requested" => Some(Self::AccessRequested),
             "workspace.access_decided" => Some(Self::AccessDecided),
+            "workspace.access_review_due" => Some(Self::AccessReviewDue),
             _ => None,
         }
     }
@@ -117,7 +123,8 @@ impl NotificationKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationSubject {
-    /// `issue`, `chat_session`, `chat_invite`, `workspace_seat` or `access_request`.
+    /// `issue`, `chat_session`, `chat_invite`, `workspace_seat`,
+    /// `access_request` or `access_review`.
     pub entity: String,
     pub id: String,
 }

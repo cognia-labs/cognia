@@ -1120,6 +1120,7 @@
     "workspace": {
       "class": "kernel",
       "api": [
+        "components/workspace/access-reviews.tsx",
         "components/workspace/panel-root-chip.tsx",
         "components/workspace/port-lease-badge.tsx",
         "components/workspace/seat-term-select.tsx",

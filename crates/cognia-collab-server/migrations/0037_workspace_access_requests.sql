@@ -28,10 +28,3 @@ DROP POLICY IF EXISTS access_request_tenant ON workspace_access_requests;
 CREATE POLICY access_request_tenant ON workspace_access_requests
   USING (org_id = current_setting('app.tenant_id', true))
   WITH CHECK (org_id = current_setting('app.tenant_id', true));
-
--- 0031 is skipped at boot once this table exists, so the wider list stays.
-ALTER TABLE collab_notifications DROP CONSTRAINT IF EXISTS collab_notifications_kind_check;
-ALTER TABLE collab_notifications ADD CONSTRAINT collab_notifications_kind_check
-  CHECK (kind IN ('issue.assigned', 'issue.mentioned', 'chat.approval_requested',
-                  'chat.invited', 'chat.break_glass_read', 'workspace.seat_expiring',
-                  'workspace.access_requested', 'workspace.access_decided'));

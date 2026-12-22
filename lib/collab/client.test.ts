@@ -1571,6 +1571,9 @@ describe("membership administration (grant routes)", () => {
     await c.listAccessRequests(ORG)
     await c.reviewAccessRequest(ORG, "war_1", { decision: "deny", reason: "no" })
     await c.withdrawAccessRequest(ORG, "war_1")
+    await c.listAccessReviews(ORG, { workspaceId: "w/1" })
+    await c.confirmAccessReview(ORG, { userId: "usr_a", role: "admin", reason: "yes" })
+    await c.setAccessReviewPolicy(ORG, { periodDays: null, reason: "off" })
     expect(seen).toEqual([
       { path: "workspaces/w%2F1/members/batch", method: "POST", body: seats },
       { path: "workspace-seats?q=Cleo&role=viewer", method: undefined },
@@ -1589,6 +1592,18 @@ describe("membership administration (grant routes)", () => {
         body: { decision: "deny", reason: "no" },
       },
       { path: "access-requests/war_1/withdraw", method: "POST" },
+      { path: "access-reviews?workspaceId=w%2F1", method: undefined },
+      {
+        path: "access-reviews/confirm",
+        method: "POST",
+        body: { userId: "usr_a", role: "admin", reason: "yes" },
+      },
+      // Off is said outright: a period left out is refused.
+      {
+        path: "access-review-policy",
+        method: "PUT",
+        body: { periodDays: null, reason: "off" },
+      },
     ])
   })
 

@@ -58,6 +58,8 @@ pub enum FeedEntity {
     /// An invitation was minted or pulled back. Redeeming one is a membership
     /// change and is announced as that.
     Invitation,
+    /// Standing was reviewed and kept, or the org's review period changed.
+    AccessReview,
 }
 
 /// One frame on the feed.
@@ -134,6 +136,18 @@ impl FeedFrame {
         }
     }
 
+    /// Standing was reviewed and kept, or (naming no workspace) an org role
+    /// was, or the period changed: those concern who administers the org.
+    pub fn access_review(id: &str, workspace_id: Option<&str>) -> Self {
+        Self::Invalidate {
+            entity: FeedEntity::AccessReview,
+            id: id.to_owned(),
+            workspace_id: workspace_id.map(str::to_owned),
+            revision: None,
+            user_id: None,
+        }
+    }
+
     /// The org's file-sharing policy was saved.
     pub fn file_sharing_policy(org_id: &str, revision: i64) -> Self {
         Self::Invalidate {
@@ -200,7 +214,7 @@ pub fn frame_visible(frame: &FeedFrame, reader: &str, scope: &WorkspaceScope) ->
             ..
         } => requester == reader,
         FeedFrame::Invalidate {
-            entity: FeedEntity::Invitation,
+            entity: FeedEntity::Invitation | FeedEntity::AccessReview,
             workspace_id: None,
             ..
         } => matches!(scope, WorkspaceScope::All),
@@ -650,6 +664,15 @@ mod tests {
         assert!(
             !FeedFrame::invalidate(FeedEntity::Issue, "i", "w", 1).concerns_membership_of("usr_1")
         );
+    }
+
+    #[test]
+    fn a_review_reaches_the_workspace_or_only_those_who_run_the_org() {
+        let (org, seat) = (FeedFrame::access_review("usr_1", None), FeedFrame::access_review("usr_1", Some("w1")));
+        let reader = WorkspaceScope::Only(vec!["w1".into()]);
+        assert!(frame_visible(&org, "usr_2", &WorkspaceScope::All) && !frame_visible(&org, "usr_2", &reader));
+        assert!(frame_visible(&seat, "usr_2", &reader) && !frame_visible(&seat, "usr_2", &WorkspaceScope::Only(vec![])));
+        assert_eq!(serde_json::to_value(&org).unwrap(), serde_json::json!({"kind": "invalidate", "entity": "access_review", "id": "usr_1"}));
     }
 
     #[test]

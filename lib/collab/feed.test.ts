@@ -279,11 +279,13 @@ describe("installCollabFeed", () => {
 
     send({ entity: "access_request", workspaceId: "ws" })
     send({ entity: "invitation" })
+    send({ entity: "access_review", workspaceId: "ws" })
     send({ entity: "issue", workspaceId: "ws" })
     await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
     expect(heard.mock.calls).toEqual([
       [{ reason: "changed", entity: "access_request", workspaceId: "ws" }],
       [{ reason: "changed", entity: "invitation" }],
+      [{ reason: "changed", entity: "access_review", workspaceId: "ws" }],
     ])
     expect(h.refreshLegs.mock.calls.map(([, legs]) => legs)).toEqual([["issues"]])
 

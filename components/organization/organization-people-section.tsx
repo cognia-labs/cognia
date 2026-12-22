@@ -60,6 +60,7 @@ import {
 import { WorkspaceInvitations } from "@/components/workspace/workspace-invitations"
 import { WorkspaceMembershipAudit } from "@/components/workspace/workspace-membership-audit"
 import { WorkspaceInviteDialog } from "@/components/workspace/workspace-invite-dialog"
+import { AccessReviews } from "@/components/workspace/access-reviews"
 import { WorkspaceAccessRequests } from "@/components/workspace/workspace-access-requests"
 import { WorkspaceOwnerlessSessions } from "@/components/workspace/workspace-ownerless-sessions"
 import { useCollabAccessSignal } from "@/hooks/collab/use-collab-access-signal"
@@ -755,6 +756,13 @@ export function OrganizationPeopleSection({
         />
       ) : null}
       {offboardingQuarantine ? <OffboardingQuarantinePanel {...offboardingQuarantine} /> : null}
+      <AccessReviews
+        key={`reviews-${scopeKey}`}
+        admin={admin}
+        workspaceName={(id) => workspaceNames.get(id) ?? id}
+        onExplain={(person) => scopeKey && setExplained({ scope: scopeKey, person })}
+        onChanged={reread}
+      />
       <WorkspaceAccessRequests
         key={`requests-${scopeKey}`}
         admin={admin}

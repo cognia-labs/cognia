@@ -43,6 +43,7 @@ export default defineHostModule({
   // and the org hooks the workspace, issues and canvas surfaces render.
   api: [
     "hooks/collab/use-access-requests.ts",
+    "hooks/collab/use-access-reviews.ts",
     "hooks/collab/use-collab-access-signal.ts",
     "hooks/collab/use-collab-feature.ts",
     "hooks/collab/use-collab-mention-candidates.ts",

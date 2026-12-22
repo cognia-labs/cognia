@@ -397,6 +397,9 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
             if let Err(error) = sweep(&state).await {
                 tracing::warn!(%error,"seat reminder sweep failed");
             }
+            if let Err(error) = crate::review_api::sweep(&state).await {
+                tracing::warn!(%error,"access review sweep failed");
+            }
         }
     })
 }
