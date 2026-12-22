@@ -189,7 +189,6 @@ describe("Artifact API", () => {
     jest.clearAllMocks()
     mockGetArtifactVersions.mockReturnValue([])
 
-    // Clear renderers
     clearArtifactRenderers()
   })
 

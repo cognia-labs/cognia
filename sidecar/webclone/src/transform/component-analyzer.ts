@@ -149,7 +149,6 @@ class StreamingHtmlAnalyzer {
       isSelfClosing,
     }
 
-    // Check for component root candidates
     const candidate = this.checkComponentRoot(tag)
     if (candidate) {
       this.candidates.push(candidate)

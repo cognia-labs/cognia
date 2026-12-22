@@ -3040,7 +3040,6 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         processOrigin: options.context.custom.processOrigin,
       }
     }
-    // Update session status
     this.updateSession(sessionId, { status: "executing" })
 
     // Add message to session history
@@ -3096,7 +3095,6 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           })
         }
 
-        // Check for abort signal
         if (options?.signal?.aborted && !cancellationSent) {
           cancellationSent = true
           await this.cancel(sessionId)

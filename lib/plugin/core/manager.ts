@@ -2832,7 +2832,6 @@ export class PluginManager {
     try {
       const store = usePluginStore.getState()
 
-      // Initialize store with plugin directory
       await store.initialize(this.config.pluginDirectory)
 
       // A running plugin follows the person's override edits (allowlist,
@@ -2858,7 +2857,6 @@ export class PluginManager {
       // interpreter/uv probing does not serialize ahead of scanning JS built-ins.
       const pythonInitPromise = this.config.enablePython ? this.initializePythonRuntime() : null
 
-      // Scan for plugins
       await this.scanPlugins()
 
       if (pythonInitPromise) {
@@ -3496,7 +3494,6 @@ export class PluginManager {
         const { path } = entry
         if (await this.isBundledRuntimeCompanion(entry.manifest, path)) continue
         const manifest = this.hydrateDiscoveredManifest(entry.manifest, path)
-        // Validate manifest
         const validation = validatePluginManifest(manifest, {
           governanceMode: this.pluginPointGovernanceMode,
         })
@@ -4000,7 +3997,6 @@ export class PluginManager {
     txn.manifest = result.manifest
     txn.stepsCompleted.backendInstall = true
 
-    // Validate manifest
     const validation = validatePluginManifest(result.manifest, {
       governanceMode: this.pluginPointGovernanceMode,
     })
@@ -5579,12 +5575,10 @@ export class PluginManager {
       // multi-plugin lock.
       this.assertDependencyProvidersAccepting(plugin)
 
-      // Enable the plugin
       await store.enablePlugin(pluginId, { viaManager: false })
 
       // Phase 5/7 — contributions.
       advancePluginActivationProgress(pluginId, "contributions")
-      // Register plugin contributions
       await this.registerPluginContributions(pluginId)
       if (plugin.manifest.services?.length) {
         const { reconcilePluginExternalServiceConnections } =
@@ -5811,7 +5805,6 @@ export class PluginManager {
         // longer surfaces `plugin.<id>.*` keys after disable.
         unregisterPluginI18n(pluginId)
 
-        // Disable in store
         await store.disablePlugin(pluginId, { viaManager: false })
 
         this.unregisterPluginHooks(pluginId)
@@ -5942,10 +5935,8 @@ export class PluginManager {
         // the persisted WASM grant decision.
         getPluginConsentBroker().clearSessionGrantsForPlugin(pluginId)
 
-        // Unregister hooks
         this.unregisterPluginHooks(pluginId)
 
-        // Remove context
         this.contexts.delete(pluginId)
 
         // Unload from loader (awaited so a hung runtime teardown can't

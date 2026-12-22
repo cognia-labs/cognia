@@ -326,10 +326,8 @@ function stripHtmlTags(html: string): string {
  * Detect if message content contains a table
  */
 export function hasTable(content: string): boolean {
-  // Check for markdown table
   const hasMarkdownTable = /^\|.+\|$/m.test(content) && /^\|[\s\-:|]+\|$/m.test(content)
 
-  // Check for HTML table
   const hasHtmlTable = /<table[^>]*>/i.test(content)
 
   return hasMarkdownTable || hasHtmlTable

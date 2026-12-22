@@ -103,7 +103,6 @@ export function AppDetailDialog({
     [isSaving, onOpenChange]
   )
 
-  // Start editing
   const handleStartEdit = useCallback(() => {
     if (app) {
       setEditedData({
@@ -118,7 +117,6 @@ export function AppDetailDialog({
     }
   }, [app, template])
 
-  // Cancel editing
   const handleCancelEdit = useCallback(() => {
     if (isSaving) return
     setEditedData({})
@@ -203,7 +201,6 @@ export function AppDetailDialog({
     setEditedData((prev) => ({ ...prev, [field]: value }))
   }, [])
 
-  // Update author field
   const updateAuthorField = useCallback((field: string, value: string) => {
     setEditedData((prev) => ({
       ...prev,

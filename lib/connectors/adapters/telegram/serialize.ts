@@ -243,7 +243,7 @@ function serializeSegment(
       }
 
     default:
-      // Unsupported segment types silently dropped in Phase 1
+      // Unsupported segment types are dropped
       return null
   }
 }

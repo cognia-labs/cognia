@@ -117,8 +117,7 @@ pub fn current_backend() -> Arc<dyn SandboxedExec> {
     }
     #[cfg(target_os = "linux")]
     {
-        // No bundled bwrap yet — the resolver falls back to system PATH.
-        // Phase 8 (verification) wires the resource_dir lookup.
+        // No bwrap is bundled: the resolver uses the one on the system PATH.
         Arc::new(linux::LinuxSandboxBackend::new(None))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]

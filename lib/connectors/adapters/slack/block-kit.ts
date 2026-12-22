@@ -155,11 +155,10 @@ export function segmentToBlock(seg: MessageSegment): SlackBlock | null {
       return sectionBlock(`<@${seg.userId}>`)
 
     case "card":
-      // Phase 1: opaque card → inline placeholder text
+      // Opaque card → inline placeholder text
       return sectionBlock("[card]")
 
     case "file":
-      // Phase 1: link in text
       return sectionBlock(`<${seg.url}|${escapeSlackMrkdwn(seg.name)}>`)
 
     case "reply":
@@ -168,7 +167,7 @@ export function segmentToBlock(seg: MessageSegment): SlackBlock | null {
     case "voice":
     case "location":
     case "poll":
-      // Unsupported in Phase 1 — drop
+      // Unsupported: dropped
       return null
 
     case "a2ui":

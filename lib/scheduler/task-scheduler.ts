@@ -2378,7 +2378,6 @@ class TaskSchedulerImpl {
       updatedAt: now,
     }
 
-    // Calculate next run time
     task.nextRunAt = this.calculateNextRunTime(task, { fromDate: now })
 
     // Save, then arm. A create that reports failure must leave no runnable row
@@ -4992,7 +4991,6 @@ class TaskSchedulerImpl {
         )
       }
 
-      // Update task statistics
       await this.settleQuietly(execution, "update the task's statistics", () =>
         this.updateTaskStats(task, execution, context.scheduledSlotClaimed === true, db)
       )

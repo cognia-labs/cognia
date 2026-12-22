@@ -109,7 +109,6 @@ export function analyzeModeDescription(request: ModeGenerationRequest): Generate
     }
   }
 
-  // Extract name from description
   const name = extractModeName(description)
 
   // Build the mode configuration
@@ -398,7 +397,6 @@ export function getRecommendedMcpToolsForMode(
 ): Array<McpToolReference & { relevanceScore: number }> {
   const { name, description, systemPrompt, category } = modeConfig
 
-  // Score each tool
   const scoredTools = availableTools.map((tool) => ({
     ...tool,
     relevanceScore: scoreMcpToolForMode(tool, description, name, systemPrompt),

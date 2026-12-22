@@ -531,7 +531,6 @@ export function useExternalAgent(scope?: {
       ?.providerUndoWarningAcknowledged
   )
 
-  // Type for the external agent manager
   type ExternalAgentManagerType = Awaited<
     ReturnType<typeof import("@/lib/ai/agent/external/manager").getExternalAgentManager>
   >
@@ -595,7 +594,6 @@ export function useExternalAgent(scope?: {
     providerUndoAcknowledgedRef.current = providerUndoAcknowledged
   }, [providerUndoAcknowledged])
 
-  // Get the external agent manager
   const getManager = useCallback(async (): Promise<ExternalAgentManagerType> => {
     if (!managerRef.current) {
       const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
@@ -1345,7 +1343,6 @@ export function useExternalAgent(scope?: {
 
         await refresh()
 
-        // Dispatch external agent disconnect hook
         getPluginEventHooks().dispatchExternalAgentDisconnect(agentId)
       } catch (err) {
         const message = getExternalAgentErrorMessage(err)
@@ -1432,7 +1429,6 @@ export function useExternalAgent(scope?: {
     [getManager, activeAgentId, storeRecordFailure]
   )
 
-  // Close a session
   const closeSession = useCallback(
     async (sessionId: string): Promise<void> => {
       if (!activeAgentId) {
@@ -1966,7 +1962,6 @@ export function useExternalAgent(scope?: {
           }
         }
 
-        // Dispatch external agent execution complete hook
         getPluginEventHooks().dispatchExternalAgentExecutionComplete(
           activeAgentId,
           nextSessionId || sessionId,
@@ -1997,7 +1992,6 @@ export function useExternalAgent(scope?: {
     [getManager, activeAgentId, activeSession, applyAutonomousPresentation, storeRecordFailure]
   )
 
-  // Execute with streaming
   const executeStreaming = useCallback(
     async function* (
       prompt: string,

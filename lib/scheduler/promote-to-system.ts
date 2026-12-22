@@ -106,7 +106,6 @@ export function promoteToSystemTask(
     }
   }
 
-  // Check trigger type
   if (!PROMOTABLE_TRIGGER_TYPES.has(task.trigger.type)) {
     return {
       promotable: false,
@@ -127,7 +126,6 @@ export function promoteToSystemTask(
     }
   }
 
-  // Map trigger
   const trigger = mapTrigger(task)
   if (!trigger) {
     return {

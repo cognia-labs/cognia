@@ -78,7 +78,6 @@ export function A2UIPart({
     })
   }, [_messageId, part.content, part.surfaceId, processMessage])
 
-  // Get the surface
   const surface = getSurface(resolvedSurfaceId)
   const hasSurface = Boolean(surface)
 

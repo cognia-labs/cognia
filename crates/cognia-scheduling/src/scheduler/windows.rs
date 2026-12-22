@@ -172,7 +172,6 @@ impl WindowsScheduler {
             args.push(format!("\"{}\" {}", program, prog_args.join(" ")));
         }
 
-        // Run level
         if input.run_level == RunLevel::Administrator {
             args.push("/RL".to_string());
             args.push("HIGHEST".to_string());

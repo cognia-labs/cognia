@@ -322,7 +322,6 @@ export function tokenizeMultilingual(text: string): string[] {
   // Add CJK bigrams
   tokens.push(...tokenizeCJK(text))
 
-  // Filter stop words
   return tokens.filter((t) => !CJK_STOP_WORDS.has(t) && t.length > 0)
 }
 

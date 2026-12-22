@@ -40,7 +40,6 @@ export function A2UIToolOutput({
     }
   }, [output, processPayload, surfaceId, toolId])
 
-  // Get the surface
   const surface = surfaceId ? getSurface(surfaceId) : null
   // In a chat transcript, the surface's buttons answer back to that
   // conversation like any chat-rendered surface (ADR-0240).

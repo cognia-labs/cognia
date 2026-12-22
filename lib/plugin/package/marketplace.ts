@@ -744,7 +744,6 @@ export class PluginMarketplace {
       const conflicts: { pluginId: string; required: string; available: string }[] = []
       const missing: string[] = []
 
-      // Check manifest dependencies
       if (plugin.manifest.dependencies) {
         for (const [depId, depVersion] of Object.entries(plugin.manifest.dependencies)) {
           const depPlugin = await this.getPlugin(depId)

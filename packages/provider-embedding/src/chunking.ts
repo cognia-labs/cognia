@@ -550,7 +550,6 @@ export function mergeChunks(chunks: DocumentChunk[]): string {
   if (chunks.length === 0) return ""
   if (chunks.length === 1) return chunks[0].content
 
-  // Sort by index
   const sorted = [...chunks].sort((a, b) => a.index - b.index)
 
   // Simple concatenation with deduplication

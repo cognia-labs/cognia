@@ -546,7 +546,6 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
           }
           const data = validation.data
 
-          // Detect conflicts
           const conflicts = detectImportConflicts(data)
           setImportConflicts(conflicts)
           if (conflicts.length > 0) {

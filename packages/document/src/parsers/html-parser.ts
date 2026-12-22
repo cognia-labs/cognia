@@ -78,19 +78,15 @@ export async function parseHTML(
   // Remove script and style elements
   $("script, style, noscript").remove()
 
-  // Extract metadata
   const metadata = extractMetadata($)
 
   // Extract title
   const title = $("title").text().trim() || metadata.title
 
-  // Extract headings
   const headings = extractHeadings($)
 
-  // Extract links
   const links = opts.includeLinks ? extractLinks($, opts.baseUrl) : []
 
-  // Extract images
   const images = opts.includeImages ? extractImages($, opts.baseUrl) : []
 
   // Tables as typed grids, merged cells at their real columns.

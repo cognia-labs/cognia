@@ -995,7 +995,6 @@ export function TaskForm({
       ;(errors as Partial<TaskFormState>).payloadFieldErrors = {}
     }
 
-    // Build trigger
     const trigger: CreateScheduledTaskInput["trigger"] = {
       type: f.triggerType,
       timezone: f.timezone,

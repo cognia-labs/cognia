@@ -135,7 +135,6 @@ export class ConflictDetector {
     const warnings = conflicts.filter((c) => c.severity === "warning")
     const info = conflicts.filter((c) => c.severity === "info")
 
-    // Generate auto-resolutions
     const autoResolutions = this.generateAutoResolutions(conflicts)
 
     return {

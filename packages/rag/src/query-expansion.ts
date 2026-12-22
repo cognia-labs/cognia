@@ -274,7 +274,6 @@ export async function expandQuery(
       result.hypotheticalAnswer = await generateHypotheticalAnswer(query, model, seam)
     }
 
-    // Rewrite query
     result.rewrittenQuery = await rewriteQuery(query, model, seam)
   }
 

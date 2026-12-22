@@ -101,7 +101,6 @@ export async function generateThumbnail(
       offsetY = (targetHeight - drawHeight) / 2
     }
 
-    // Fill background
     ctx.fillStyle = opts.backgroundColor
     ctx.fillRect(0, 0, targetWidth, targetHeight)
 

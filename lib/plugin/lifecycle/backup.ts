@@ -332,7 +332,6 @@ export class PluginBackupManager {
         metadata: options.metadata,
       }
 
-      // Add to index
       this.addBackupToIndex(backup)
 
       // Cleanup old backups

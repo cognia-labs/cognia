@@ -196,7 +196,6 @@ export function AppGallery({
     }
   }, [appBuilder, isRenaming, newName, renameDialogId, t])
 
-  // Open rename dialog
   const openRenameDialog = useCallback((app: A2UIAppInstance) => {
     setRenameDialogId(app.id)
     setNewName(app.name)

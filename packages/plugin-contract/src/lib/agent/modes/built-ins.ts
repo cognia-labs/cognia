@@ -195,12 +195,10 @@ Cite each paper by title, authors, year and a stable source link. Distinguish ab
   },
 ]
 
-// Get agent mode by ID
 export function getAgentMode(id: string): AgentModeConfig | undefined {
   return BUILT_IN_AGENT_MODES.find((mode) => mode.id === id)
 }
 
-// Get agent mode by type
 export function getAgentModeByType(type: AgentModeType): AgentModeConfig | undefined {
   return BUILT_IN_AGENT_MODES.find((mode) => mode.type === type)
 }

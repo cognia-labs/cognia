@@ -16,7 +16,6 @@ import {
   isValidViewMode,
   resolveDiscoverLayout,
   resolveLandingCategory,
-  type DiscoverCategoryId,
 } from "./categories"
 
 describe("lib/discover/categories", () => {
@@ -45,16 +44,6 @@ describe("lib/discover/categories", () => {
     }
   })
 
-  it("every union id is now part of the implemented registry", () => {
-    // Phase 5 promoted twinIngest — there are no more reserved-but-unimplemented
-    // ids in the union. If a future phase adds a new id, list it here and gate
-    // it in DISCOVER_CATEGORIES.
-    const reserved: DiscoverCategoryId[] = []
-    for (const id of reserved) {
-      expect(isValidCategoryId(id)).toBe(false)
-    }
-  })
-
   it("isValidCategoryId rejects non-string and unknown values", () => {
     expect(isValidCategoryId(null)).toBe(false)
     expect(isValidCategoryId(undefined)).toBe(false)
@@ -70,7 +59,6 @@ describe("lib/discover/categories", () => {
     expect(getCategory("mcpTools")).toEqual(
       expect.objectContaining({ id: "mcpTools", group: "extensions" })
     )
-    // Phase 5 added twinIngest.
     expect(getCategory("twinIngest")).toEqual(
       expect.objectContaining({ id: "twinIngest", group: "twin" })
     )

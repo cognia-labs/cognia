@@ -399,7 +399,6 @@ export class PluginIPC {
     this.exposedMethods.delete(pluginId)
     this.exposedStreams.delete(pluginId)
 
-    // Remove permissions
     this.pluginPermissions.delete(pluginId)
 
     // Evict this plugin's endpoint breakers: a stale open breaker would

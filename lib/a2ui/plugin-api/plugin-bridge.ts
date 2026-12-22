@@ -277,7 +277,6 @@ export class PluginA2UIBridge {
 
     const a2uiStore = useA2UIStore.getState()
 
-    // Create surface
     a2uiStore.createSurface(surfaceId, template.surfaceType, {
       title: template.name,
     })

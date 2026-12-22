@@ -351,7 +351,6 @@ export function ExternalAgentSettings() {
   // per navigation means the same agent can be seeded twice in a row.
   const [delegationSeed, setDelegationSeed] = useState<{ agentId: string } | null>(null)
 
-  // Get agents
   const agents = getAllAgents()
 
   // Readiness projection for every agent. Cheap (a handful of records) and

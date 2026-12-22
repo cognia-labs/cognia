@@ -271,19 +271,16 @@ export class MessageBus {
   }
 
   offAll(sourceId: string): void {
-    // Remove from regular subscriptions
     for (const sub of this.subscriptions.values()) {
       if (sub.source.id === sourceId) {
         this.removeExactSubscription(sub)
       }
     }
 
-    // Remove from wildcard subscriptions
     this.wildcardSubscriptions = this.wildcardSubscriptions.filter(
       (sub) => sub.source.id !== sourceId
     )
 
-    // Remove from pattern subscriptions
     this.patternSubscriptions = this.patternSubscriptions.filter(
       ({ subscription }) => subscription.source.id !== sourceId
     )
@@ -323,21 +320,18 @@ export class MessageBus {
   }
 
   private removeSubscription(subscriptionId: string): void {
-    // Check regular subscriptions
     const direct = this.subscriptions.get(subscriptionId)
     if (direct) {
       this.removeExactSubscription(direct)
       return
     }
 
-    // Check wildcard subscriptions
     const wildcardIndex = this.wildcardSubscriptions.findIndex((s) => s.id === subscriptionId)
     if (wildcardIndex !== -1) {
       this.wildcardSubscriptions.splice(wildcardIndex, 1)
       return
     }
 
-    // Check pattern subscriptions
     const patternIndex = this.patternSubscriptions.findIndex(
       ({ subscription }) => subscription.id === subscriptionId
     )

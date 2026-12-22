@@ -48,14 +48,11 @@ export class PluginToolsBridge {
    * Register a plugin tool
    */
   registerTool(pluginId: string, tool: PluginTool): void {
-    // Validate tool definition
     this.validateToolDefinition(tool.definition)
 
-    // Register with registry
     this.config.registry.registerTool(pluginId, tool)
     if (this.config.registry.getTool(tool.name) !== tool) return
 
-    // Register with plugin store
     usePluginStore.getState().registerPluginTool(pluginId, tool)
   }
 
@@ -114,7 +111,6 @@ export class PluginToolsBridge {
   convertToAgentTool(pluginTool: PluginTool): AgentTool {
     const { name, definition, execute, pluginId } = pluginTool
 
-    // Convert JSON Schema to Zod schema
     const zodSchema = this.jsonSchemaToZod(definition.parametersSchema)
 
     return {

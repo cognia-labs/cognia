@@ -99,7 +99,6 @@ export function LocalProviderSetupWizard({
     }
   }, [])
 
-  // Verify connection
   const verifyConnection = useCallback(async () => {
     setIsVerifying(true)
     setVerificationResult(null)

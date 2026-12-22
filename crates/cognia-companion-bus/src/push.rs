@@ -55,12 +55,6 @@ pub struct PushTokenRecord {
 /// (`components/providers/companion-boot-provider.tsx`) already routes on
 /// `data.sessionId` to deep-link a tap, so existing client logic handles
 /// these payloads unchanged.
-///
-/// Foundation API — surface stays public so future delivery hooks
-/// (workflow run finished, twin job completed, connector draft created)
-/// can call `PushTokenRegistry::dispatch_to_device` without further
-/// plumbing.
-#[allow(dead_code)] // Wave 3.4 foundation — full delivery pipeline ships in a follow-up.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PushPayload {
     pub title: Option<String>,

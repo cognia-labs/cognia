@@ -58,7 +58,6 @@ export interface UseAgentModeResult {
 export function useAgentMode(options: UseAgentModeOptions = {}): UseAgentModeResult {
   const { includeBuiltIn = true, includeCustom = true, includePlugin = true } = options
 
-  // Custom modes from store
   const customModesMap = useCustomModeStore((state) => state.customModes)
   const createMode = useCustomModeStore((state) => state.createMode)
   const updateMode = useCustomModeStore((state) => state.updateMode)

@@ -1109,7 +1109,6 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
             }
           })
 
-          // Emit to global event emitter
           globalEventEmitter.emitDataChange(changeEvent)
         },
 
@@ -1281,7 +1280,6 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
             return { eventHistory: newHistory }
           })
 
-          // Emit to global event emitter
           globalEventEmitter.emitAction(actionEvent)
         },
 
@@ -1294,7 +1292,6 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
             return { eventHistory: newHistory }
           })
 
-          // Emit to global event emitter
           globalEventEmitter.emitDataChange(changeEvent)
         },
 

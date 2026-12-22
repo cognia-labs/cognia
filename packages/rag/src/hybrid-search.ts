@@ -428,7 +428,6 @@ export class HybridSearchEngine {
     // Get keyword search results
     const keywordResults = this.bm25Index.search(query, topK * 2)
 
-    // Normalize scores
     const normalizedVector = normalizeScores(vectorResults)
     const normalizedKeyword = normalizeScores(keywordResults)
     const normalizedSparse = sparseResults.length > 0 ? normalizeScores(sparseResults) : []

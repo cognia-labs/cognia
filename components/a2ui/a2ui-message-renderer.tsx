@@ -78,7 +78,6 @@ export function A2UIMessageRenderer({
   const { processMessage, getSurface } = useA2UIMessageIntegration({ onAction, onDataChange })
   const [processedSurfaceId, setProcessedSurfaceId] = useState<string | null>(null)
 
-  // Detect if content has A2UI
   const hasA2UI = useMemo(() => detectA2UIContent(content), [content])
 
   // Extract non-A2UI text content

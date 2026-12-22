@@ -437,7 +437,6 @@ export class IndexedDBTransport implements Transport {
               logs.push(entry)
             }
 
-            // Check limit
             if (filter?.limit && logs.length >= filter.limit) {
               resolve(logs)
               return

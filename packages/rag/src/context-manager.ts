@@ -158,7 +158,6 @@ export class DynamicContextManager {
       tokens: this.estimateTokens(r.content),
     }))
 
-    // Sort by score
     chunks.sort((a, b) => b.score - a.score)
 
     const selected: ChunkWithScore[] = []
@@ -191,7 +190,6 @@ export class DynamicContextManager {
     // Apply diversity optimization if we have room
     const diversified = this.applyDiversityOptimization(selected)
 
-    // Format context
     const formattedContext = this.formatContext(diversified)
 
     return {

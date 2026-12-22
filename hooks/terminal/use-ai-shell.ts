@@ -226,7 +226,6 @@ export function useAiShell(sessionId: string | null): UseAiShellReturn {
       setMessages((prev) => [...prev, userMsg])
       setAdvisory(null)
 
-      // Build context
       const context = buildContext()
       if (!context) {
         const errMsg: AiShellMessage = {

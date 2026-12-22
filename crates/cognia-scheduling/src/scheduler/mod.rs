@@ -452,7 +452,6 @@ impl SchedulerState {
             ));
         }
 
-        // Create the task
         let mut task = self.scheduler().create_task(input).await?;
         task.metadata_state = TaskMetadataState::Full;
         self.persist_task_metadata(&task);

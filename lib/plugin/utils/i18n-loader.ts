@@ -154,7 +154,6 @@ export class PluginI18nLoader {
       }
     }
 
-    // Return default value or key
     return options.defaultValue || key
   }
 

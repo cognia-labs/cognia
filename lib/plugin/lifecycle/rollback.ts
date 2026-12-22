@@ -117,7 +117,6 @@ export class PluginRollbackManager {
     const backupManager = getPluginBackupManager()
     const backups = backupManager.getBackups(pluginId)
 
-    // Get current version
     const currentVersion = this.getPluginVersion(pluginId) || "unknown"
 
     // Get available versions

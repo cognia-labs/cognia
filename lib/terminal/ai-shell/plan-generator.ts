@@ -207,7 +207,6 @@ export async function generatePlan(
     }
   }
 
-  // Build prompts
   const system = buildPlanSystemPrompt(maxSteps, { record: false })
   const prompt = buildPlanUserPrompt(intent, context)
 

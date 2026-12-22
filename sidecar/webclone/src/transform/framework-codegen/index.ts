@@ -111,13 +111,10 @@ export class FrameworkCodeGenerator {
 
     const result: { api?: string; utils?: string; constants?: string } = {}
 
-    // Extract API logic
     result.api = SharedLogicExtractor.extractApiLogic(specs)
 
-    // Extract utilities
     result.utils = SharedLogicExtractor.extractUtilities(specs)
 
-    // Extract constants
     result.constants = SharedLogicExtractor.extractConstants(specs)
 
     return Object.keys(result).length > 0 ? result : undefined

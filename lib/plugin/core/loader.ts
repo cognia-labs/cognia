@@ -711,7 +711,6 @@ export class PluginLoader {
         return result
       }
 
-      // Create script element
       const script = document.createElement("script")
       script.type = "text/javascript"
 
@@ -767,7 +766,6 @@ export class PluginLoader {
   private extractDefinition(moduleExports: unknown, manifest: PluginManifest): PluginDefinition {
     const exports = moduleExports as Record<string, unknown>
 
-    // Check for default export
     if (exports.default && this.isPluginDefinition(exports.default)) {
       return exports.default as PluginDefinition
     }
@@ -777,7 +775,6 @@ export class PluginLoader {
       return exports.plugin as PluginDefinition
     }
 
-    // Check for 'activate' function export
     if (typeof exports.activate === "function") {
       return {
         manifest,

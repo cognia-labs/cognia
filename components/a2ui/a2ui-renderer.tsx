@@ -238,7 +238,6 @@ export const A2UIRenderer = memo(function A2UIRenderer({
   const boundPaths = useMemo(() => collectComponentDataPaths(component), [component])
   const dataVersion = useBoundDataVersion(boundPaths, dataModel)
 
-  // Check visibility
   const isVisible = useA2UIVisibility(component.visible)
   const isDisabled = useA2UIDisabled(component.disabled)
 

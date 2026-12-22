@@ -453,7 +453,6 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
 
       this.logger.info(`Connected to OpenCode server at ${baseUrl}`)
 
-      // Discover capabilities
       await this.discoverCapabilities()
 
       // Build capabilities for the agent system

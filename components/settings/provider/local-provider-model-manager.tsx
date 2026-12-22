@@ -144,7 +144,6 @@ export function LocalProviderModelManager({
     [deleteModel]
   )
 
-  // Format pull progress
   const formatPullProgress = (
     progress: LocalModelPullProgress
   ): { percentage: number; text: string } => {

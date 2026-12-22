@@ -175,7 +175,6 @@ export function useA2UI(options: UseA2UIOptions = {}): UseA2UIReturn {
     [autoProcess, processMessagesStore]
   )
 
-  // Process JSON string
   const processJsonString = useCallback(
     (json: string): boolean => {
       const parsed = parseAndProcess(json)

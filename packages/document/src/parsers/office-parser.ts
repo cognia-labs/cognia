@@ -127,7 +127,6 @@ export async function parseWord(
     message: msg.message,
   }))
 
-  // Extract headings from HTML
   const headings = extractHeadingsFromHtml(result.value)
 
   // mammoth writes merged cells as colspan / rowspan, so the HTML keeps the
