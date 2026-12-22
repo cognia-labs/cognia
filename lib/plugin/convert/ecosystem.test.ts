@@ -1440,6 +1440,24 @@ User input: {{args}}
       {},
       "async must be boolean",
     ],
+    [
+      "non-string if",
+      { Stop: [{ hooks: [{ type: "command", command: "echo x", if: 1 }] }] },
+      {},
+      "if must be a string",
+    ],
+    [
+      "unknown onFailure",
+      { Stop: [{ hooks: [{ type: "command", command: "echo x", onFailure: "retry" }] }] },
+      {},
+      'onFailure must be "continue" or "block"',
+    ],
+    [
+      "invalid allowedEnvVars",
+      { Stop: [{ hooks: [{ type: "http", url: "https://x.test", allowedEnvVars: ["A-B"] }] }] },
+      {},
+      "allowedEnvVars must be an array of environment variable names",
+    ],
     ["missing HTTP endpoint", { Stop: [{ hooks: [{ type: "http" }] }] }, {}, "non-empty url"],
     ["missing prompt", { Stop: [{ hooks: [{ type: "prompt" }] }] }, {}, "non-empty prompt"],
   ] as const)("diagnoses malformed hook behavior: %s", (_label, hooks, resources, message) => {

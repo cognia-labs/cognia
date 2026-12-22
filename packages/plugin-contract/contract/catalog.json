@@ -1615,6 +1615,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-handle",
             "disposeMethod": "dispose"
@@ -1731,6 +1732,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           },
@@ -1860,6 +1862,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           }
@@ -1908,6 +1911,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           }
@@ -1956,6 +1960,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           }
@@ -2028,6 +2033,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -2342,6 +2348,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -2457,6 +2464,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -2482,6 +2490,7 @@
           "risk": "high",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -2587,6 +2596,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "none"
           }
@@ -2599,6 +2609,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -2635,6 +2646,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -2647,6 +2659,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -3027,6 +3040,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-handle",
             "disposeMethod": "unregister"
@@ -3565,6 +3579,7 @@
           "risk": "high",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "none"
           }
@@ -3710,6 +3725,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -3722,6 +3738,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -4000,6 +4017,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -4012,6 +4030,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -4146,6 +4165,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -4436,6 +4456,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -4827,6 +4848,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -4839,6 +4861,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -5290,6 +5313,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -5302,6 +5326,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -5357,6 +5382,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -5369,6 +5395,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -5381,6 +5408,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -5393,6 +5421,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -5532,6 +5561,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "none"
           }
@@ -5563,6 +5593,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-handle",
             "disposeMethod": "unregister"
@@ -5643,6 +5674,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-handle",
             "disposeMethod": "unregister"
@@ -5774,6 +5806,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -6020,6 +6053,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           },
@@ -6033,6 +6067,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           },
@@ -6121,6 +6156,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           },
@@ -6147,6 +6183,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "none"
           },
@@ -6160,6 +6197,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           },
@@ -6173,6 +6211,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           },
@@ -6316,6 +6355,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -6371,6 +6411,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -6420,6 +6461,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -6547,6 +6589,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -6902,6 +6945,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -7173,6 +7217,7 @@
           "risk": "high",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -7408,6 +7453,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -7818,6 +7864,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -7830,6 +7877,7 @@
           "risk": "high",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -8326,6 +8374,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -8405,6 +8454,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -8417,6 +8467,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -8429,6 +8480,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -8707,6 +8759,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           }
@@ -8901,6 +8954,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -8973,6 +9027,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -9290,6 +9345,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           }
@@ -9350,6 +9406,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           }
@@ -9398,6 +9455,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           }
@@ -9602,6 +9660,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           }
@@ -9736,6 +9795,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -9792,6 +9852,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-handle",
             "disposeMethod": "close"
@@ -9999,6 +10060,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -10121,6 +10183,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-handle",
             "disposeMethod": "unregister"
@@ -10201,6 +10264,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -10360,6 +10424,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -10559,6 +10624,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -10971,6 +11037,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -11103,6 +11170,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -11237,6 +11305,7 @@
           "risk": "high",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -11424,6 +11493,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -11460,6 +11530,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -11587,6 +11658,7 @@
           "risk": "high",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -11666,6 +11738,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "host-owned"
           },
@@ -11951,6 +12024,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -11963,6 +12037,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -12042,6 +12117,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -12270,6 +12346,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -12282,6 +12359,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -12627,6 +12705,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -12639,6 +12718,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -12886,6 +12966,7 @@
           "risk": "high",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -13133,6 +13214,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -13344,6 +13426,7 @@
           "risk": "high",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -13380,6 +13463,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -13579,6 +13663,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -13658,6 +13743,7 @@
           "risk": "medium",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -13689,6 +13775,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -13701,6 +13788,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -14023,6 +14111,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -14557,6 +14646,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -14569,6 +14659,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-disposer"
           }
@@ -14757,6 +14848,7 @@
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
+          "takesCallback": true,
           "resourceEffect": {
             "kind": "returned-handle",
             "disposeMethod": "unregister"

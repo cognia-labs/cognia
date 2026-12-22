@@ -105,6 +105,8 @@ export interface PluginApiMethodContract {
   risk: PluginApiRisk
   idempotent: boolean
   cancellable: boolean
+  /** The method requires a function argument; no runtime behind a JSON boundary can call it. */
+  takesCallback?: true
   resourceEffect: PluginApiResourceEffect
 }
 

@@ -154,21 +154,21 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `agent.context.listProviders` | None | low | Yes | frontend, hybrid, python |
 | `agent.context.queryTwinMemory` | `twin:read` | medium | Yes | frontend, hybrid, python |
 | `agent.context.readSharedMemory` | `agent:shared-memory:read` | medium | Yes | frontend, hybrid, python |
-| `agent.context.registerProvider` | None | low | No | frontend, hybrid, python |
+| `agent.context.registerProvider` | None | low | No | frontend, hybrid |
 | `agent.context.unregisterProvider` | None | low | No | frontend, hybrid, python |
 | `agent.dispatchSubagent` | `agent:dispatch` | medium | No | frontend, hybrid, python |
 | `agent.guardrails.list` | None | low | Yes | frontend, hybrid, python |
-| `agent.guardrails.register` | None | low | No | frontend, hybrid, python |
+| `agent.guardrails.register` | None | low | No | frontend, hybrid |
 | `agent.guardrails.unregister` | None | low | No | frontend, hybrid, python |
 | `agent.invokeTool` | `agent:control` | high | No | frontend, hybrid, python |
 | `agent.invokeDependencyTool` | `agent:control` | high | No | frontend, hybrid, python |
-| `agent.registerExternalAgentAdapter` | None | low | No | frontend, hybrid, python |
+| `agent.registerExternalAgentAdapter` | None | low | No | frontend, hybrid |
 | `agent.registerExternalAgentPreset` | None | low | No | frontend, hybrid, python |
 | `agent.registerMcpServerPreset` | None | low | No | frontend, hybrid, python |
-| `agent.registerMode` | None | low | No | frontend, hybrid, python |
+| `agent.registerMode` | None | low | No | frontend, hybrid |
 | `agent.registerNativeAnthropicTool` | None | low | No | frontend, hybrid, python |
 | `agent.registerSkill` | None | low | No | frontend, hybrid, python |
-| `agent.registerTool` | None | low | No | frontend, hybrid, python |
+| `agent.registerTool` | None | low | No | frontend, hybrid |
 | `agent.run` | `agent:control` | high | No | frontend, hybrid, python |
 | `agent.runCharacterTurn` | `agent:control` | high | No | frontend, hybrid, python |
 | `agent.runExternalAgent` | `agent:dispatch-external` | medium | No | frontend, hybrid, python |
@@ -201,7 +201,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `ai.getDefaultModel` | None | low | Yes | frontend, hybrid, python |
 | `ai.getDefaultProvider` | None | low | Yes | frontend, hybrid, python |
 | `ai.getProviderModels` | None | low | Yes | frontend, hybrid, python |
-| `ai.registerProvider` | None | low | No | frontend, hybrid, python |
+| `ai.registerProvider` | None | low | No | frontend, hybrid |
 
 ## `ctx.artifact`
 
@@ -367,8 +367,8 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `chat.appendMessagePart` | `session:write` | low | No | frontend, hybrid, python |
 | `chat.appendToComposer` | `session:write` | low | No | frontend, hybrid, python |
 | `chat.stageIntent` | `session:write` | medium | No | frontend, hybrid, python |
-| `chat.registerLinkMatcher` | `extension:ui` | medium | No | frontend, hybrid, python |
-| `chat.use` | `hooks:chat-intercept` | low | No | frontend, hybrid, python |
+| `chat.registerLinkMatcher` | `extension:ui` | medium | No | frontend, hybrid |
+| `chat.use` | `hooks:chat-intercept` | low | No | frontend, hybrid |
 
 ## `ctx.clipboard`
 
@@ -386,7 +386,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
-| `commands.registerSlashCommand` | `commands:write` | medium | No | frontend, hybrid, python |
+| `commands.registerSlashCommand` | `commands:write` | medium | No | frontend, hybrid |
 | `commands.unregisterSlashCommand` | `commands:write` | medium | Yes | frontend, hybrid, python |
 | `commands.listSlashCommands` | `commands:read` | low | Yes | frontend, hybrid, python |
 | `commands.listCustomCommands` | `commands:read` | low | Yes | frontend, hybrid, python |
@@ -504,10 +504,10 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | --- | --- | --- | --- | --- |
 | `contextPanels.getActiveContext` | `extension:ui` | medium | Yes | frontend, hybrid, python |
 | `contextPanels.getWorkbenchState` | `extension:ui` | medium | Yes | frontend, hybrid, python |
-| `contextPanels.onDidChangeActiveContext` | `extension:ui` | medium | No | frontend, hybrid, python |
-| `contextPanels.onDidChangeVisibility` | `extension:ui` | medium | No | frontend, hybrid, python |
-| `contextPanels.onDidChangeWorkbenchState` | `extension:ui` | medium | No | frontend, hybrid, python |
-| `contextPanels.register` | `extension:ui` | medium | No | frontend, hybrid, python |
+| `contextPanels.onDidChangeActiveContext` | `extension:ui` | medium | No | frontend, hybrid |
+| `contextPanels.onDidChangeVisibility` | `extension:ui` | medium | No | frontend, hybrid |
+| `contextPanels.onDidChangeWorkbenchState` | `extension:ui` | medium | No | frontend, hybrid |
+| `contextPanels.register` | `extension:ui` | medium | No | frontend, hybrid |
 | `contextPanels.reveal` | `extension:ui` | medium | No | frontend, hybrid, python |
 | `contextPanels.setBadge` | `extension:ui` | medium | No | frontend, hybrid, python |
 | `contextPanels.setMode` | `extension:ui` | medium | No | frontend, hybrid, python |
@@ -538,7 +538,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `decisions.getSelectedProviderId` | None | low | Yes | frontend, hybrid, python |
 | `decisions.listProviders` | None | low | Yes | frontend, hybrid, python |
 | `decisions.listRegistered` | None | low | Yes | frontend, hybrid, python |
-| `decisions.registerProvider` | `decisions:provide` | medium | No | frontend, hybrid, python |
+| `decisions.registerProvider` | `decisions:provide` | medium | No | frontend, hybrid |
 
 ## `ctx.prompts`
 
@@ -559,7 +559,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
 | `editor.notify` | `editor:write` | medium | No | frontend, hybrid, python |
-| `editor.onDidChangeActiveEditor` | `editor:read` | medium | No | frontend, hybrid, python |
+| `editor.onDidChangeActiveEditor` | `editor:read` | medium | No | frontend, hybrid |
 | `editor.openFile` | `editor:write` | high | No | frontend, hybrid, python |
 | `editor.readActive` | `editor:read` | medium | Yes | frontend, hybrid, python |
 | `editor.reflectEdit` | `editor:write` | high | No | frontend, hybrid, python |
@@ -639,7 +639,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `externalAgents.listRuntimes` | `agent:external:read` | medium | Yes | frontend, hybrid, python |
 | `externalAgents.getSettings` | `agent:external:read` | low | Yes | frontend, hybrid, python |
 | `externalAgents.listDelegationRules` | `agent:external:read` | medium | Yes | frontend, hybrid, python |
-| `externalAgents.onChange` | `agent:external:read` | medium | No | frontend, hybrid, python |
+| `externalAgents.onChange` | `agent:external:read` | medium | No | frontend, hybrid |
 | `externalAgents.create` | `agent:external:manage` | high | No | frontend, hybrid, python |
 | `externalAgents.createFromPreset` | `agent:external:manage` | high | No | frontend, hybrid, python |
 | `externalAgents.update` | `agent:external:manage` | high | Yes | frontend, hybrid, python |
@@ -672,7 +672,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `fs.readText` | `filesystem:read` | medium | Yes | frontend, hybrid, python |
 | `fs.remove` | `filesystem:write` | high | No | frontend, hybrid, python |
 | `fs.stat` | `filesystem:read` | medium | No | frontend, hybrid, python |
-| `fs.watch` | `filesystem:read` | medium | No | frontend, hybrid, python |
+| `fs.watch` | `filesystem:read` | medium | No | frontend, hybrid |
 | `fs.writeBinary` | `filesystem:write` | high | No | frontend, hybrid, python |
 | `fs.writeJson` | `filesystem:write` | high | No | frontend, hybrid, python |
 | `fs.writeText` | `filesystem:write` | high | No | frontend, hybrid, python |
@@ -698,7 +698,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `git.isRepo` | `git:read` | medium | Yes | frontend, hybrid, python |
 | `git.log` | `git:read` | medium | Yes | frontend, hybrid, python |
 | `git.mergeAbort` | `git:write` | high | No | frontend, hybrid, python |
-| `git.onStatusChange` | `git:read` | high | No | frontend, hybrid, python |
+| `git.onStatusChange` | `git:read` | high | No | frontend, hybrid |
 | `git.pull` | `git:write` | high | No | frontend, hybrid, python |
 | `git.push` | `git:write` | high | No | frontend, hybrid, python |
 | `git.remotes` | `git:read` | high | No | frontend, hybrid, python |
@@ -719,9 +719,9 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
-| `glance.register` | None | low | No | frontend, hybrid, python |
+| `glance.register` | None | low | No | frontend, hybrid |
 | `glance.update` | None | low | Yes | frontend, hybrid, python |
-| `glance.onVisibilityChange` | None | low | No | frontend, hybrid, python |
+| `glance.onVisibilityChange` | None | low | No | frontend, hybrid |
 
 ## `ctx.goals`
 
@@ -818,7 +818,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `i18n.getLocaleName` | None | low | Yes | frontend, hybrid, python |
 | `i18n.hasTranslation` | None | low | Yes | frontend, hybrid, python |
 | `i18n.hasKey` | None | low | Yes | frontend, hybrid, python |
-| `i18n.onLocaleChange` | None | low | No | frontend, hybrid, python |
+| `i18n.onLocaleChange` | None | low | No | frontend, hybrid |
 | `i18n.registerTranslations` | None | low | No | frontend, hybrid, python |
 | `i18n.t` | None | low | No | frontend, hybrid, python |
 
@@ -994,7 +994,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `notifications.dismiss` | None | low | No | frontend, hybrid, python |
 | `notifications.dismissAll` | None | low | No | frontend, hybrid, python |
 | `notifications.getAll` | None | low | Yes | frontend, hybrid, python |
-| `notifications.onAction` | None | low | No | frontend, hybrid, python |
+| `notifications.onAction` | None | low | No | frontend, hybrid |
 | `notifications.update` | None | low | No | frontend, hybrid, python |
 
 ## `ctx.ocr`
@@ -1170,7 +1170,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `secrets.get` | `secrets:read` | medium | Yes | frontend, hybrid, python |
 | `secrets.has` | `secrets:read` | medium | Yes | frontend, hybrid, python |
 | `secrets.keys` | `secrets:read` | medium | Yes | frontend, hybrid, python |
-| `secrets.onDidChange` | `secrets:write` | high | No | frontend, hybrid, python |
+| `secrets.onDidChange` | `secrets:write` | high | No | frontend, hybrid |
 | `secrets.store` | `secrets:write` | high | No | frontend, hybrid, python |
 
 ## `ctx.services`
@@ -1315,7 +1315,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `team.moveTask` | `team:write` | high | No | frontend, hybrid, python |
 | `team.removeTeammate` | `team:write` | high | No | frontend, hybrid, python |
 | `team.reorderTask` | `team:write` | high | No | frontend, hybrid, python |
-| `team.subscribe` | `team:write` | high | No | frontend, hybrid, python |
+| `team.subscribe` | `team:write` | high | No | frontend, hybrid |
 | `team.updateTask` | `team:write` | high | No | frontend, hybrid, python |
 | `team.updateTeamConfig` | `team:write` | high | No | frontend, hybrid, python |
 | `team.updateTeammate` | `team:write` | high | No | frontend, hybrid, python |
@@ -1333,13 +1333,13 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
-| `templates.register` | `templates:contribute` | medium | No | frontend, hybrid, python |
-| `templates.registerMany` | `templates:contribute` | medium | No | frontend, hybrid, python |
+| `templates.register` | `templates:contribute` | medium | No | frontend, hybrid |
+| `templates.registerMany` | `templates:contribute` | medium | No | frontend, hybrid |
 | `templates.query` | `templates:read` | medium | Yes | frontend, hybrid, python |
 | `templates.get` | `templates:read` | medium | Yes | frontend, hybrid, python |
 | `templates.list` | `templates:read` | medium | Yes | frontend, hybrid, python |
 | `templates.getRevision` | `templates:read` | medium | Yes | frontend, hybrid, python |
-| `templates.subscribe` | `templates:read` | medium | No | frontend, hybrid, python |
+| `templates.subscribe` | `templates:read` | medium | No | frontend, hybrid |
 | `templates.validate` | `templates:read` | medium | Yes | frontend, hybrid, python |
 | `templates.createDraft` | `templates:library:write` | high | No | frontend, hybrid, python |
 | `templates.preflight` | `templates:read` | medium | Yes | frontend, hybrid, python |
@@ -1515,7 +1515,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `workspace.listRegistered` | None | low | Yes | frontend, hybrid, python |
 | `workspace.publish` | `filesystem:write`, `git:write`, `integrations:execute` | high | Yes | frontend, hybrid, python |
 | `workspace.read` | `filesystem:read` | medium | Yes | frontend, hybrid, python |
-| `workspace.registerBackend` | None | low | No | frontend, hybrid, python |
+| `workspace.registerBackend` | None | low | No | frontend, hybrid |
 | `workspace.release` | `filesystem:write` | medium | Yes | frontend, hybrid, python |
 | `workspace.snapshot` | `filesystem:read`, `git:read` | medium | Yes | frontend, hybrid, python |
 | `workspace.walk` | `filesystem:read` | medium | Yes | frontend, hybrid, python |

@@ -24,6 +24,14 @@ describe("plugin contract generator", () => {
       assert.ok(docs.split("\n").some((line) => line.includes(method) && line.includes("python")))
     }
     assert.match(docs, /deliveryDecisions\.expire.*agent:control/)
+    const row = (id) => docs.split("\n").find((line) => line.startsWith(`| \`${id}\` |`))
+    // A function crosses no JSON boundary in either direction.
+    for (const id of ["agent.context.registerProvider", "decisions.registerProvider", "chat.use"]) {
+      assert.doesNotMatch(row(id), /python/)
+    }
+    for (const id of ["agent.registerMcpServerPreset", "i18n.registerTranslations"]) {
+      assert.match(row(id), /python/)
+    }
   })
 
   test("parseArgs supports check mode and rejects unknown options", () => {

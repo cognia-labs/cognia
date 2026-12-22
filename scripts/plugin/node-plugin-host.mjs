@@ -6,6 +6,8 @@ import { AsyncLocalStorage } from "node:async_hooks"
 export const RESULT_PREFIX = "COGNIA_PLUGIN_RESULT:"
 const FRAME_LIMIT = 2 * 1024 * 1024
 const BYTE_PART_SIZE = 1024 * 1024
+/** Mirrors `HOST_STATE_CALLBACK` in launchPluginJs.ts. */
+const HOST_STATE_CALLBACK = "$state"
 const UNSAFE_PATH_SEGMENTS = new Set(["__proto__", "prototype", "constructor"])
 const WIRE_KEYS = [
   "$callback",
@@ -204,12 +206,6 @@ export function createBridgeContext({ snapshot, send, requestTimeoutMs = 120_000
         releaseSignals()
         reject(error)
       }
-    }).then((result) => {
-      if (!target.handle && target.path === "configuration.update") {
-        const [key, value] = args
-        snapshotValue.config = { ...snapshotValue.config, [key]: value }
-      }
-      return result
     })
     // Even fire-and-forget calls are part of the enclosing lifecycle request.
     operation?.calls.add(promise)
@@ -321,6 +317,12 @@ export function createBridgeContext({ snapshot, send, requestTimeoutMs = 120_000
     abort(id) {
       controllers.get(id)?.abort()
     },
+    /** The host owns config and locale; it sends this ahead of whatever the change triggers. */
+    setHostState(state) {
+      const { config, locale } = revive(state)
+      snapshotValue.config = config
+      if (localI18n && locale !== undefined) localI18n.locale = locale
+    },
     deactivate() {
       for (const controller of controllers.values()) controller.abort()
     },
@@ -430,6 +432,10 @@ async function main() {
       if (typeof frame.callbackId === "string") {
         bridge?.callbacks.delete(frame.callbackId)
       }
+      return
+    }
+    if (frame.type === "invoke" && frame.callbackId === HOST_STATE_CALLBACK) {
+      bridge?.setHostState(frame.state)
       return
     }
     const id = frame.id

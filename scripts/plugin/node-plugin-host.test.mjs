@@ -459,7 +459,10 @@ test("Node plugin sees successful config writes and pulls chat chunks on demand"
     }
     return { read: () => [ctx.configuration.get("key"), ctx.configuration.getAll(), output] }
   } }`,
-    (frame) => {
+    (frame, write) => {
+      // The host sends the saved config before it answers the write.
+      if (frame.path === "configuration.update")
+        write({ type: "invoke", callbackId: "$state", args: [], state: { config: { key: 2 } } })
       if (frame.path === "ai.chat") return { $stream: frame.id }
       if (frame.path === "next") return { done: false, value: ++next }
       if (frame.path === "return") {
@@ -516,4 +519,40 @@ test("Node binary write and read fit the resident frame limit", async () => {
   bridge.reply({ id, value: call.args[1] })
   assert.deepEqual(await read, new Uint8Array(data))
   assert.ok(frames.every((f) => Buffer.byteLength(JSON.stringify(f)) < 2 * 1024 * 1024))
+})
+
+test("reads the host's current config and locale in change callbacks and after them (R04)", async (t) => {
+  const source = `export default { activate(ctx) {
+    const read = () => [ctx.config.flag, ctx.configuration.get("flag"), ctx.i18n.getCurrentLocale()]
+    return { onConfigChange: (config) => [config.flag, ...read()], tool: read }
+  } }`
+  const snapshot = (flag, locale) => ({
+    config: { flag },
+    local: { i18n: { locale, locales: ["en", "zh-CN"], messages: {} } },
+  })
+  const runtime = await host(t, source, undefined, snapshot("old", "en"))
+  const { onConfigChange, tool } = runtime.activation.hooks
+  const change = (flag, locale = "en") => {
+    runtime.write({
+      type: "invoke",
+      callbackId: "$state",
+      args: [],
+      state: { config: { flag }, locale },
+    })
+    return runtime.invoke(onConfigChange.$callback, [{ flag }])
+  }
+  // Two saves land before the first callback answers.
+  assert.deepEqual(await Promise.all([change("a"), change("b", "zh-CN")]), [
+    ["a", "a", "a", "en"],
+    ["b", "b", "b", "zh-CN"],
+  ])
+  assert.deepEqual(await runtime.invoke(tool.$callback), ["b", "b", "zh-CN"])
+
+  // A reload is a new process with its own snapshot.
+  const reloaded = await host(t, source, undefined, snapshot("b", "zh-CN"))
+  assert.deepEqual(await reloaded.invoke(reloaded.activation.hooks.tool.$callback), [
+    "b",
+    "b",
+    "zh-CN",
+  ])
 })

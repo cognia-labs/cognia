@@ -998,27 +998,34 @@ function convertHookDocuments(args: {
               })
               usable = false
             }
-            if (
-              (record.timeout !== undefined &&
+            const invalid = [
+              record.timeout !== undefined &&
                 (typeof record.timeout !== "number" ||
                   !Number.isFinite(record.timeout) ||
-                  record.timeout <= 0)) ||
-              (record.async !== undefined && typeof record.async !== "boolean") ||
-              (record.if !== undefined && typeof record.if !== "string") ||
-              (record.onFailure !== undefined &&
+                  record.timeout <= 0) &&
+                "Hook timeout must be a positive number",
+              record.async !== undefined &&
+                typeof record.async !== "boolean" &&
+                "Hook async must be boolean",
+              record.if !== undefined &&
+                typeof record.if !== "string" &&
+                "Hook if must be a string",
+              record.onFailure !== undefined &&
                 record.onFailure !== "continue" &&
-                record.onFailure !== "block") ||
-              (record.allowedEnvVars !== undefined &&
+                record.onFailure !== "block" &&
+                'Hook onFailure must be "continue" or "block"',
+              record.allowedEnvVars !== undefined &&
                 (!Array.isArray(record.allowedEnvVars) ||
                   !record.allowedEnvVars.every(
                     (v) => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)
-                  )))
-            ) {
+                  )) &&
+                "Hook allowedEnvVars must be an array of environment variable names",
+            ].filter((message): message is string => message !== false)
+            for (const message of invalid) {
               report.blocking.push({
                 capability: "commandHooks",
                 path: document.path,
-                message:
-                  "Hook fields must have valid types (positive timeout, boolean async, string if, continue|block onFailure, valid env var names in allowedEnvVars)",
+                message,
                 blocking: true,
               })
               usable = false

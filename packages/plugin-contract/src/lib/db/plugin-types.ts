@@ -39,6 +39,8 @@ export interface PluginRow {
       message: string
       labels?: string[]
     }
+    /** The replaced package could not start again in this Host process. */
+    restartRequired?: { at: number; message: string; hostEpoch: string }
     lastError?: string
     updatedAt: number
   }

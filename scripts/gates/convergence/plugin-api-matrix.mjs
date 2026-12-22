@@ -1265,6 +1265,7 @@ if ctx:
                 key = ns['id'] + '.' + method['name']
                 exposed.add(key)
                 if method.get('resourceEffect', {}).get('kind') == 'returned-disposer' and 'returned-disposer' in strings: refused.add(key)
+                if method.get('takesCallback') and 'takesCallback' in strings: refused.add(key)
     else:
         # Explicit class-based SDKs, including delegated sibling namespace modules.
         for path, tree in trees.items():
@@ -1776,10 +1777,13 @@ function pythonCoverage(root, catalog, tsSources) {
   const cases = new Set(descendants(router, ts.isCaseClause).map((n) => nameOf(n.expression)))
   const routed = dynamic ? ids : ids.filter((id) => cases.has(id))
   const refused = new Set(python.refused)
-  if (dynamic && strings.has("returned-disposer")) {
-    for (const ns of catalog.apiNamespaces)
-      for (const m of ns.methods)
-        if (m.resourceEffect?.kind === "returned-disposer") refused.add(m.id)
+  if (dynamic) {
+    for (const m of catalog.apiNamespaces.flatMap((ns) => ns.methods))
+      if (
+        (m.resourceEffect?.kind === "returned-disposer" && strings.has("returned-disposer")) ||
+        (m.takesCallback && identifiers.has("takesCallback"))
+      )
+        refused.add(m.id)
   }
   return {
     ...python,

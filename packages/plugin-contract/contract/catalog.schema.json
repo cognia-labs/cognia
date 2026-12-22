@@ -392,6 +392,10 @@
                 "cancellable": {
                   "type": "boolean"
                 },
+                "takesCallback": {
+                  "enum": [true],
+                  "description": "The method cannot be called without passing a function, so no runtime behind a JSON boundary can call it. The generator checks it against the PluginContext signatures; omission means false."
+                },
                 "resourceEffect": {
                   "type": "object",
                   "required": ["kind"],

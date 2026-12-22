@@ -554,11 +554,12 @@ test("Python catalog proxy uses its actual mirror, method runtime filters and ro
   const catalog = {
     contractVersion: "fixture",
     apiNamespaces: [
-      ns("storage", ["get", "absent", "blocked"], {
+      ns("storage", ["get", "absent", "blocked", "callback"], {
         methods: [
           method("storage", "get"),
           method("storage", "absent"),
           method("storage", "blocked", { resourceEffect: { kind: "returned-disposer" } }),
+          method("storage", "callback", { takesCallback: true }),
         ],
       }),
     ],
@@ -568,11 +569,11 @@ test("Python catalog proxy uses its actual mirror, method runtime filters and ro
   const root = fixture(t, {
     "packages/plugin-contract/contract/catalog.json": catalog,
     "lib/plugin/core/context.ts":
-      "function createFullPluginContext() { return { storage: { get() {}, absent() {}, blocked() {} } }; }",
+      "function createFullPluginContext() { return { storage: { get() {}, absent() {}, blocked() {}, callback() {} } }; }",
     "lib/plugin/python/host-request-router.ts": `const PLUGIN_API_NAMESPACE_CONTRACTS = [];
       function routePythonHostRequest(frame, getContext) {
         const namespace = PLUGIN_API_NAMESPACE_CONTRACTS.find(n => n.id === frame.method);
-        if (namespace.resourceEffect.kind === 'returned-disposer') throw Error('refused');
+        if (namespace.takesCallback || namespace.resourceEffect.kind === 'returned-disposer') throw Error('refused');
         const holder = getContext(); const fn = holder[frame.method]; return fn.apply(holder, []);
       }`,
     "plugin-sdk/python/src/cognia/ctx.py": `from ._generated_contract import API_NAMESPACE_CONTRACTS
@@ -587,12 +588,13 @@ class Ctx:
         return HostNamespace()
 ctx = Ctx()
 `,
-    "plugin-sdk/python/src/cognia/_generated_contract.py": `API_NAMESPACE_CONTRACTS = ${JSON.stringify(mirror)}`,
+    "plugin-sdk/python/src/cognia/_generated_contract.py": `API_NAMESPACE_CONTRACTS = ${JSON.stringify(mirror).replaceAll("true", "True")}`,
     "packages/plugin-sdk/wit/cognia-plugin.wit": "world p {}",
     "crates/cognia-plugin-runtime/frozen/v0_1/cognia-plugin.wit": "world p {}",
     "scripts/gates/convergence/plugin-api-layer-overrides.json": {},
   })
   const { rows } = generate(root)
+  assert.equal(rows.find((r) => r.method === "callback").providedPython, "no")
   assert.equal(rows.find((r) => r.method === "get").providedPython, "yes")
   assert.equal(rows.find((r) => r.method === "absent").providedPython, "declared-only")
   assert.equal(rows.find((r) => r.method === "blocked").providedPython, "no")

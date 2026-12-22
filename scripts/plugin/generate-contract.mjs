@@ -514,6 +514,18 @@ export function renderTypeScriptContract(catalog) {
   )
 }
 
+/**
+ * Runtimes an author can call a method from. A Python plugin sits behind a JSON
+ * boundary: neither a function argument nor a returned disposer crosses it, so
+ * the host router and the Python SDK refuse those methods.
+ */
+function callableRuntimes(namespace, method) {
+  const runtimes = method.runtimes ?? namespace.runtimes
+  return method.takesCallback || method.resourceEffect.kind === "returned-disposer"
+    ? runtimes.filter((runtime) => runtime !== "python")
+    : runtimes
+}
+
 export function renderApiReference(catalog) {
   const rows = catalog.apiNamespaces
     .map((namespace) => {
@@ -530,7 +542,7 @@ export function renderApiReference(catalog) {
         `## \`${namespace.authorPath}\`\n\n| Method | Permissions | Risk | Idempotent | Runtimes |\n| --- | --- | --- | --- | --- |\n${namespace.methods
           .map(
             (method) =>
-              `| \`${method.id}\` | ${method.requiredPermissions.map((permission) => `\`${permission}\``).join(", ") || "None"} | ${method.risk} | ${method.idempotent ? "Yes" : "No"} | ${method.id === "shell.spawn" ? "frontend, hybrid (requires `ctx.capabilities.shellSpawn`)" : (method.runtimes ?? namespace.runtimes).join(", ")} |`
+              `| \`${method.id}\` | ${method.requiredPermissions.map((permission) => `\`${permission}\``).join(", ") || "None"} | ${method.risk} | ${method.idempotent ? "Yes" : "No"} | ${method.id === "shell.spawn" ? "frontend, hybrid (requires `ctx.capabilities.shellSpawn`)" : callableRuntimes(namespace, method).join(", ")} |`
           )
           .join("\n")}`
     )

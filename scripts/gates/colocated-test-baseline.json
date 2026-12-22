@@ -15,7 +15,6 @@
     "components/interactions/test-pointer-polyfill.ts",
     "components/mobile/workflow/run-status-badge.tsx",
     "components/plugins/cli-bridge-events.tsx",
-    "components/plugins/marketplace/types.ts",
     "components/plugins/test-utils/register-mock-extension.ts",
     "components/providers/initializers/automation-policy-initializer.tsx",
     "components/providers/subscription-usage-provider.tsx",
