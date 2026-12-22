@@ -9,6 +9,7 @@ pub mod member_allocation;
 pub mod provider;
 pub mod operations;
 pub mod service;
+pub mod settlement;
 
 pub use contracts::*;
 // Provider implementors need the boundary/report types used by the public

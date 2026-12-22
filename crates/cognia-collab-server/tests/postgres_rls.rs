@@ -1538,6 +1538,69 @@ async fn execution_capacity_and_run_grants_survive_host_reconnect() {
     database.cleanup().await;
 }
 
+/// Migration 0040 (ADR-0276): the database itself refuses to settle a member
+/// desktop with the other kind's evidence, or with none.
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance"]
+async fn a_member_desktop_settles_only_with_its_own_kind_of_evidence() {
+    let database = TestDatabase::create().await;
+    let scope = bootstrap("desktop");
+    // Twice: every boot replays the migration over the constraints it made.
+    for _ in 0..2 {
+        let store = PgStore::connect_admin(&database.url, 2).await.unwrap();
+        store.bootstrap_operator(&scope).await.unwrap();
+    }
+    let (client, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+    let task = tokio::spawn(async move { connection.await.unwrap() });
+    client
+        .execute(
+            "INSERT INTO member_partitions (org_id, subject_id, partition_id, membership_epoch, \
+             data_generation, home_host_id, state) VALUES ($1, $2, 'p', 1, 1, 'h1', 'active')",
+            &[&scope.org_id, &scope.user_id],
+        )
+        .await
+        .unwrap();
+    let insert = async |kind: &str, account: &str, cents: i64, receipt: Option<&str>, usage: Option<&str>| {
+        client
+            .execute(
+                "INSERT INTO member_desktop_allocations (allocation_id, org_id, owner_id, host_id, \
+                 provider_account_ref, template_digest, state, quote_max_cents, hard_deadline_at, \
+                 settlement_kind, provider_destroy_receipt, usage_receipt) \
+                 VALUES (gen_random_uuid()::text, $1, $2, 'h1', $3, 'sha256:x', 'settled', $4, now(), \
+                 $5, $6, $7::text::jsonb)",
+                &[&scope.org_id, &scope.user_id, &account, &cents, &kind, &receipt, &usage],
+            )
+            .await
+            .map_err(|error| error.as_db_error().unwrap().constraint().unwrap().to_string())
+    };
+    let (kind, evidence) = (
+        "member_desktop_settlement_kind_check",
+        "member_desktop_settled_evidence_check",
+    );
+    assert_eq!(insert("usage", "host:h1", 0, Some("r"), Some("{}")).await, Ok(1));
+    assert_eq!(insert("vendor_bill", "e2b:t", 52, Some("r"), None).await, Ok(1));
+    for (settlement, account, cents, receipt, usage, violated) in [
+        ("usage", "e2b:t", 0, Some("r"), Some("{}"), kind),
+        ("usage", "host:h2", 0, Some("r"), Some("{}"), kind),
+        ("usage", "host:h1", 1, Some("r"), Some("{}"), kind),
+        ("vendor_bill", "host:h1", 0, Some("r"), None, kind),
+        ("vendor_bill", "e2b:t", 52, Some("r"), Some("{}"), kind),
+        ("free", "host:h1", 0, Some("r"), None, kind),
+        ("usage", "host:h1", 0, Some("r"), None, evidence),
+        ("usage", "host:h1", 0, None, Some("{}"), evidence),
+        ("vendor_bill", "e2b:t", 52, None, None, evidence),
+    ] {
+        assert_eq!(
+            insert(settlement, account, cents, receipt, usage).await,
+            Err(violated.to_string()),
+            "{settlement} {account} {cents} {receipt:?} {usage:?}"
+        );
+    }
+    drop(client);
+    task.await.unwrap();
+    database.cleanup().await;
+}
+
 fn bootstrap(suffix: &str) -> OperatorBootstrap {
     OperatorBootstrap {
         org_id: format!("org_{suffix}"),

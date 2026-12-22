@@ -4610,6 +4610,11 @@ impl PgStore {
         transaction
             .batch_execute(include_str!("../migrations/0039_run_grant_offers.sql"))
             .await?;
+        transaction
+            .batch_execute(include_str!(
+                "../migrations/0040_member_desktop_settlement.sql"
+            ))
+            .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
             // operator-supplied text is interpolated as SQL syntax.
