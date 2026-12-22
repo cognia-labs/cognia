@@ -11,6 +11,26 @@
   "emptySearch": "没有匹配“{query}”的插件。",
   "emptySection": "此分区暂无内容。",
   "error": "市场错误：{message}",
+  "favorites": {
+    "checking": "正在检查来源…",
+    "emptyHint": "点按插件上的星标，即可收藏到这里。",
+    "emptySource": "所选来源和排行中没有你收藏的插件。",
+    "emptyTitle": "还没有收藏",
+    "show": "收藏",
+    "showAll": "显示全部插件",
+    "source": {
+      "builtin": "内置",
+      "openvsx": "Open VSX",
+      "registry": "Cognia 注册表"
+    },
+    "toggle": "收藏 {name}",
+    "unavailable": "已不可用",
+    "unavailableHint": "来源中已没有这个插件。",
+    "unreachable": "无法检查",
+    "unreachableHint": "暂时无法连接其来源，请刷新后重试。",
+    "unsupported": "无法在此运行",
+    "unsupportedHint": "VS Code 扩展仅能在桌面应用中运行。"
+  },
   "installCancelled": {
     "config": "已在配置步骤取消安装。",
     "conflict": "已在冲突审查步骤取消安装。",

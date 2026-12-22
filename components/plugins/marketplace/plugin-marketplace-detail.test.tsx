@@ -400,3 +400,22 @@ describe("version notes", () => {
     expect(screen.queryByTestId("plugin-marketplace-version-notes")).toBeNull()
   })
 })
+
+it("favorites the open plugin from its header", () => {
+  const props = { installed: false, installing: false }
+  const noop = () => undefined
+  render(
+    <PluginMarketplaceDetail
+      open
+      entry={{ ...detail, id: "favorite-me" }}
+      {...props}
+      onClose={noop}
+      onInstall={noop}
+      onUninstall={noop}
+    />
+  )
+  const toggle = screen.getByRole("button", { name: "toggle" })
+  expect(toggle).toHaveAttribute("aria-pressed", "false")
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute("aria-pressed", "true")
+})

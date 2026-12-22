@@ -1,42 +1,35 @@
 "use client"
 
-// Reads the saved GitHub "marketplace repo" sources (Dexie) and fetches their
-// catalogs into browse-grid entries. Keeps the source list reactive via
-// `useLiveQuery`; refetches catalog entries whenever the set of sources
-// changes.
-//
-// Entries and errors are held **per source reference** rather than as one
-// merged pile. That is what makes single-source refresh exact (re-fetch one
-// catalog, replace one bucket) and what lets a source that stops failing clear
-// its own error — with a flat merged list, the only way to drop a stale error
-// is to refetch everything, which costs GitHub API budget we don't have.
-//
-// Every fetch outcome is also written back to the row (`recordSourceSync`), so
-// the sources UI can show plugin count / last-synced / last-error without
-// re-fetching, and so a failure survives the dialog being closed and reopened.
+// The saved GitHub "marketplace repo" sources (Dexie) and what their catalogs
+// list. The catalogs themselves live in `plugin-catalog-store`, so the Discover
+// grid, the sources dialog and the header refresh show one answer and mounting
+// a second view costs no request.
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
   listMarketplaceSources,
   addMarketplaceSource,
   removeMarketplaceSource,
-  recordSourceSync,
 } from "@/lib/db/plugin-marketplace-sources"
 import {
-  fetchAllSourceEntries,
   fetchMarketplaceCatalog,
-  fetchSourceResult,
   type CatalogCogpack,
   type GithubMarketplaceEntry,
   type MarketplaceCatalog,
   type MarketplaceCatalogErrorCode,
   type MarketplacePreset,
   type RejectedCatalogCogpack,
-  type SourceFetchResult,
 } from "@/lib/plugin/package/github-marketplace"
 import { parseGithubPluginRef } from "@/lib/plugin/package/github-source"
 import type { PluginMarketplaceSourceRow } from "@/lib/db/plugin-types"
+import {
+  isFetchableSource,
+  loadSourceCatalogs,
+  refreshSourceCatalog,
+  seedSourceCatalog,
+  usePluginCatalogStore,
+} from "@/stores/plugin-runtime/plugin-catalog-store"
 
 /** One source's failed fetch. `code` is set when the catalog itself was the problem. */
 export interface GithubMarketplaceSourceError {
@@ -72,7 +65,7 @@ export interface UseGithubMarketplaceSources {
    */
   subscribe: (repoRef: string) => Promise<void>
   remove: (id: string) => Promise<void>
-  /** Re-fetch all source catalogs. */
+  /** Re-fetch all source catalogs. Resolves once every one has answered. */
   refresh: () => Promise<void>
   /** Re-fetch one source's catalog. */
   refreshSource: (id: string) => Promise<void>
@@ -85,244 +78,89 @@ export function canonicalSourceId(repoRef: string): string {
 }
 
 export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
-  const sources = useLiveQuery(() => listMarketplaceSources(), [], [])
-  const [entriesByRef, setEntriesByRef] = useState<Record<string, GithubMarketplaceEntry[]>>({})
-  const [presetsByRef, setPresetsByRef] = useState<Record<string, MarketplacePreset[]>>({})
-  const [cogpacksByRef, setCogpacksByRef] = useState<Record<string, CatalogCogpack[]>>({})
-  const [rejectedByRef, setRejectedByRef] = useState<Record<string, RejectedCatalogCogpack[]>>(
-    {}
-  )
-  const [errorsByRef, setErrorsByRef] = useState<
-    Record<string, { message: string; code?: MarketplaceCatalogErrorCode }>
-  >({})
-  const [loading, setLoading] = useState(false)
-  const [syncingIds, setSyncingIds] = useState<ReadonlySet<string>>(new Set())
-  const [reloadKey, setReloadKey] = useState(0)
+  const liveSources = useLiveQuery(() => listMarketplaceSources(), [], [])
+  const sources = useMemo(() => liveSources ?? [], [liveSources])
+  const catalogs = usePluginCatalogStore((state) => state.sources)
+  const loadingRefs = usePluginCatalogStore((state) => state.loadingRefs)
 
-  // Only rows that actually carry a repo reference are fetchable. A row without
-  // one can never yield a catalog, so fetching it spends GitHub API budget to
-  // guarantee a failure and then writes that failure back as the row's health —
-  // turning bad data into a permanent, self-inflicted "last error". Filtering
-  // here also keeps `entries`/`errors` (both keyed off `repoRefs`) from carrying
-  // a bucket no fetch will ever fill.
-  const repoRefs = useMemo(
-    () =>
-      (sources ?? [])
-        .map((s) => s.repoRef)
-        .filter((ref): ref is string => typeof ref === "string" && ref.trim() !== ""),
-    [sources]
-  )
-  const repoRefsKey = repoRefs.join("|")
-  // Monotonic request id so a slow in-flight fetch can't overwrite the results
-  // of a newer one (the effect kicks off `loadEntries`, which keeps the actual
-  // setState out of the effect body).
-  const requestIdRef = useRef(0)
-  // `requestIdRef` invalidates a *superseded* request, but an unmounted hook has
-  // nothing newer to compare against — its in-flight load is still the current
-  // id, so every post-await step would run against a torn-down tree. Closing the
-  // sources dialog mid-refresh is the ordinary way to hit that.
-  const mountedRef = useRef(true)
+  // `entries` and the rest follow the saved order, not the order the reads
+  // finished in, so the grid does not reshuffle between refreshes.
+  const fetchable = useMemo(() => sources.filter(isFetchableSource), [sources])
+  const repoRefsKey = fetchable.map((row) => row.repoRef).join("|")
+
   useEffect(() => {
-    mountedRef.current = true
+    if (fetchable.length === 0) return
+    let cancelled = false
+    // A microtask keeps the store writes out of the effect body.
+    void Promise.resolve().then(() => {
+      if (!cancelled) void loadSourceCatalogs(fetchable)
+    })
     return () => {
-      mountedRef.current = false
+      cancelled = true
     }
-  }, [])
-  /** Still mounted **and** still the newest request — the gate for any setState. */
-  const isCurrent = (id: number) => mountedRef.current && id === requestIdRef.current
-  const rows = sources ?? []
-
-  /**
-   * Write one fetch outcome back to its row.
-   *
-   * `rows` is this render's snapshot, which can be stale by the time a fetch
-   * resolves — that's fine: `recordSourceSync` no-ops on a row that's gone, so
-   * a refresh racing a removal can't resurrect the source.
-   */
-  const persistResult = async (result: SourceFetchResult) => {
-    const row = rows.find((r) => r.repoRef === result.repoRef)
-    if (!row) return
-    try {
-      await recordSourceSync(
-        row.id,
-        result.ok
-          ? { ok: true, pluginCount: result.catalog.entries.length, name: result.catalog.name }
-          : { ok: false, message: result.message }
-      )
-    } catch (err) {
-      // Health is bookkeeping about the fetch, not the fetch itself. The
-      // catalog entries are already in state by now, so a failed write costs a
-      // stale "last synced" line — letting it reject would instead take down
-      // the whole load and blank the browse grid.
-      console.warn("marketplace source health write failed", row.id, err)
-    }
-  }
-
-  const applyResults = (results: SourceFetchResult[]) => {
-    setEntriesByRef((prev) => {
-      const next = { ...prev }
-      for (const r of results) next[r.repoRef] = r.ok ? r.catalog.entries : []
-      return next
-    })
-    setPresetsByRef((prev) => {
-      const next = { ...prev }
-      for (const r of results) next[r.repoRef] = r.ok ? r.catalog.presets : []
-      return next
-    })
-    setCogpacksByRef((prev) => {
-      const next = { ...prev }
-      for (const r of results) next[r.repoRef] = r.ok ? (r.catalog.cogpacks ?? []) : []
-      return next
-    })
-    setRejectedByRef((prev) => {
-      const next = { ...prev }
-      for (const r of results) next[r.repoRef] = r.ok ? (r.catalog.rejectedCogpacks ?? []) : []
-      return next
-    })
-    setErrorsByRef((prev) => {
-      const next = { ...prev }
-      for (const r of results) {
-        if (r.ok) delete next[r.repoRef]
-        else next[r.repoRef] = { message: r.message, ...(r.code ? { code: r.code } : {}) }
-      }
-      return next
-    })
-  }
-
-  const loadEntries = async (refs: string[]) => {
-    // Detach from the effect's synchronous tick so the rule against synchronous
-    // setState-in-effect is satisfied — nothing below runs in the same tick as
-    // the effect body that kicks this off.
-    await Promise.resolve()
-    if (!mountedRef.current) return
-    const id = ++requestIdRef.current
-    setLoading(true)
-    try {
-      const result = await fetchAllSourceEntries(refs)
-      if (!isCurrent(id)) return
-      applyResults(result.results)
-      await Promise.all(result.results.map(persistResult))
-    } finally {
-      if (isCurrent(id)) setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    // Schedule the fetch on a microtask (mirrors use-system-scheduler) so the
-    // effect body never synchronously traces into a setState call.
-    if (repoRefs.length > 0) void Promise.resolve().then(() => loadEntries(repoRefs))
+    // Rows also change when a read records its health; only a new set of
+    // references needs a read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repoRefsKey, reloadKey])
+  }, [repoRefsKey])
 
-  // With no sources there is nothing to fetch, so any previously-fetched
-  // entries/errors are stale — mask them to empty rather than clearing state
-  // synchronously inside the effect.
-  const hasSources = repoRefs.length > 0
+  const listed = useMemo(() => {
+    const held = fetchable.map((row) => ({ repoRef: row.repoRef, ...catalogs[row.repoRef] }))
+    return {
+      entries: held.flatMap(({ catalog }) => catalog?.entries ?? []),
+      presets: held.flatMap(({ catalog }) => catalog?.presets ?? []),
+      cogpacks: held.flatMap(({ catalog }) => catalog?.cogpacks ?? []),
+      rejectedCogpacks: held.flatMap(({ repoRef, catalog }) =>
+        catalog?.rejectedCogpacks?.length ? [{ repoRef, rejected: catalog.rejectedCogpacks }] : []
+      ),
+      errors: held.flatMap(({ repoRef, error }) => (error ? [{ repoRef, ...error }] : [])),
+    }
+  }, [fetchable, catalogs])
 
-  // Ordered by the source list rather than by whichever fetch won the race, so
-  // the browse grid doesn't reshuffle between refreshes.
-  const entries = useMemo(
-    () => (hasSources ? repoRefs.flatMap((ref) => entriesByRef[ref] ?? []) : []),
-    [hasSources, repoRefs, entriesByRef]
-  )
-  const presets = useMemo(
-    () => (hasSources ? repoRefs.flatMap((ref) => presetsByRef[ref] ?? []) : []),
-    [hasSources, repoRefs, presetsByRef]
-  )
-  const cogpacks = useMemo(
-    () => (hasSources ? repoRefs.flatMap((ref) => cogpacksByRef[ref] ?? []) : []),
-    [hasSources, repoRefs, cogpacksByRef]
-  )
-  const rejectedCogpacks = useMemo(
+  const syncingIds = useMemo(
     () =>
-      hasSources
-        ? repoRefs
-            .filter((ref) => (rejectedByRef[ref]?.length ?? 0) > 0)
-            .map((ref) => ({ repoRef: ref, rejected: rejectedByRef[ref] }))
-        : [],
-    [hasSources, repoRefs, rejectedByRef]
-  )
-  const errors = useMemo(
-    () =>
-      hasSources
-        ? repoRefs
-            .filter((ref) => errorsByRef[ref] !== undefined)
-            .map((ref) => ({ repoRef: ref, ...errorsByRef[ref] }))
-        : [],
-    [hasSources, repoRefs, errorsByRef]
+      new Set(fetchable.filter((row) => loadingRefs.has(row.repoRef)).map((row) => row.id)),
+    [fetchable, loadingRefs]
   )
 
-  return useMemo(
-    () => ({
-      sources: sources ?? [],
-      entries,
-      presets,
-      cogpacks,
-      rejectedCogpacks,
-      loading,
-      errors,
+  return useMemo(() => {
+    const save = async (repoRef: string, catalog: MarketplaceCatalog) => {
+      // Seeded first: the saved row re-runs the effect above, which must find
+      // the catalog instead of reading it again.
+      seedSourceCatalog(repoRef, catalog)
+      await addMarketplaceSource({
+        id: canonicalSourceId(repoRef),
+        repoRef,
+        name: catalog.name,
+        pluginCount: catalog.entries.length,
+        lastSyncedAt: Date.now(),
+      })
+    }
+    return {
+      sources,
+      ...listed,
+      loading: syncingIds.size > 0,
       syncingIds,
       preview: (repoRef: string) => fetchMarketplaceCatalog(repoRef),
-      commitPreview: async (repoRef: string, catalog: MarketplaceCatalog) => {
-        await addMarketplaceSource({
-          id: canonicalSourceId(repoRef),
-          repoRef,
-          name: catalog.name,
-          pluginCount: catalog.entries.length,
-          lastSyncedAt: Date.now(),
-        })
-      },
-      add: async (repoRef: string) => {
-        const id = canonicalSourceId(repoRef)
-        // Validate the repo actually hosts a catalog before persisting.
-        const catalog = await fetchMarketplaceCatalog(repoRef)
-        await addMarketplaceSource({
-          id,
-          repoRef,
-          name: catalog.name,
-          pluginCount: catalog.entries.length,
-          lastSyncedAt: Date.now(),
-        })
-      },
+      commitPreview: save,
+      // Validate the repo actually hosts a catalog before persisting.
+      add: async (repoRef: string) => save(repoRef, await fetchMarketplaceCatalog(repoRef)),
       subscribe: async (repoRef: string) => {
         const id = canonicalSourceId(repoRef)
         // No catalog read here: the effect above fetches every new source and
-        // writes the outcome — a catalog, or the reason there is none — back
+        // the outcome (a catalog, or the reason there is none) is written back
         // to this row.
         await addMarketplaceSource({ id, repoRef, name: id })
       },
       remove: async (id: string) => {
         await removeMarketplaceSource(id)
       },
-      refresh: async () => setReloadKey((k) => k + 1),
-      refreshSource: async (id: string) => {
-        const row = rows.find((r) => r.id === id)
-        if (!row) return
-        // Invalidate any in-flight full load: it started with older data for
-        // this source and would otherwise land on top of the fresh result.
-        // Dropping it leaves the other sources on their previous entries —
-        // stale-but-present rather than blank.
-        requestIdRef.current++
-        setSyncingIds((prev) => new Set(prev).add(id))
-        try {
-          const result = await fetchSourceResult(row.repoRef)
-          // Same unmount gate as the full load: a single-source refresh must not
-          // write its result back after the dialog that started it is closed.
-          if (!mountedRef.current) return
-          applyResults([result])
-          await persistResult(result)
-        } finally {
-          if (mountedRef.current) {
-            setSyncingIds((prev) => {
-              const next = new Set(prev)
-              next.delete(id)
-              return next
-            })
-          }
-        }
+      refresh: async () => {
+        await loadSourceCatalogs(fetchable, { force: true })
       },
-    }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sources, entries, presets, cogpacks, rejectedCogpacks, loading, errors, syncingIds]
-  )
+      refreshSource: async (id: string) => {
+        const row = sources.find((candidate) => candidate.id === id)
+        if (row) await refreshSourceCatalog(row)
+      },
+    }
+  }, [sources, fetchable, listed, syncingIds])
 }

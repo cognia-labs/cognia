@@ -63,6 +63,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Surface } from "@/components/surface/surface"
+import { PluginFavoriteButton } from "./plugin-favorite-button"
 
 interface DetailEntry extends PluginMarketplaceEntry {
   capabilities?: string[]
@@ -122,6 +123,8 @@ export function PluginMarketplaceDetail({
                   state={entry.signatureState ?? (entry.signed ? "verified" : "unverified")}
                   signer={entry.author}
                 />
+                {/* Clear of the sheet's own close button in the corner. */}
+                <PluginFavoriteButton entry={entry} className="mr-6 pointer-coarse:mr-8" />
               </div>
               {entry.description && <SheetDescription>{entry.description}</SheetDescription>}
             </SheetHeader>

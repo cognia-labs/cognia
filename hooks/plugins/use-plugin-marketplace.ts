@@ -10,6 +10,7 @@ import {
   usePluginMarketplaceStore,
   type MarketplaceErrorCategory,
 } from "@/stores/plugin-runtime/plugin-marketplace-store"
+import { usePluginCatalogStore } from "@/stores/plugin-runtime/plugin-catalog-store"
 
 export type PluginMarketplaceQueryState =
   | { kind: "idle" }
@@ -43,8 +44,21 @@ export interface PluginMarketplaceEntry {
 
 export interface UsePluginMarketplace {
   query: string
+  /** Sets the hook's own query. Without effect when `options.query` controls it. */
   setQuery: (q: string) => void
+  /** `ready.results` holds every page read so far for the query. */
   state: PluginMarketplaceQueryState
+  /** How many results match on the registry, never less than those read. */
+  total: number
+  /** Whether the registry holds results past those read. */
+  hasMore: boolean
+  /** How many of the results came with the first page; later pages follow them. */
+  firstPageCount: number
+  loadingMore: boolean
+  /** Why the last `loadMore` failed. The results read before it stay. */
+  loadMoreError: string | null
+  /** Read the registry's next page. Does nothing while one is on its way. */
+  loadMore: () => Promise<void>
   featured: PluginMarketplaceEntry[]
   popular: PluginMarketplaceEntry[]
   recent: PluginMarketplaceEntry[]
@@ -55,14 +69,23 @@ export interface UsePluginMarketplace {
   installingId: string | null
 }
 
+interface RegistryPaging {
+  total?: number
+  hasMore?: boolean
+}
+
 export interface MarketplaceClient {
   searchPlugins: (opts: {
     query: string
+    /** Registry entries to skip: how many the earlier pages returned. */
+    offset?: number
   }) => Promise<
-    | { entries: PluginMarketplaceEntry[] }
-    | { plugins: PluginMarketplaceEntry[] }
+    | ({ entries: PluginMarketplaceEntry[] } & RegistryPaging)
+    | ({ plugins: PluginMarketplaceEntry[] } & RegistryPaging)
     | PluginMarketplaceEntry[]
   >
+  /** Drop every cached answer, so the next read asks the registry. */
+  invalidate?: () => void
   getFeaturedPlugins?: () => Promise<PluginMarketplaceEntry[]>
   getPopularPlugins?: (limit?: number) => Promise<PluginMarketplaceEntry[]>
   getRecentPlugins?: (limit?: number) => Promise<PluginMarketplaceEntry[]>
@@ -136,10 +159,11 @@ function adaptRegistryClient(
     // an empty list, so `refresh()` never reached its error branch. The pane
     // then said "Nothing here yet" with no retry, and the degraded banner that
     // branch sets could not appear.
-    searchPlugins: async ({ query }) => {
-      const result = await market.searchPluginsStrict({ query })
-      return { plugins: result.plugins.map(toEntry) }
+    searchPlugins: async ({ query, offset }) => {
+      const result = await market.searchPluginsStrict({ query, ...(offset ? { offset } : {}) })
+      return { ...result, plugins: result.plugins.map(toEntry) }
     },
+    invalidate: () => market.clearCache(),
     getFeaturedPlugins: async () => (await market.getFeaturedPlugins()).map(toEntry),
     getPopularPlugins: async (limit) => (await market.getPopularPlugins(limit)).map(toEntry),
     getRecentPlugins: async (limit) => (await market.getRecentPlugins(limit)).map(toEntry),
@@ -212,7 +236,7 @@ export function describeSearchFailure(err: unknown): {
   return { message: String(err), category: "network", retryable: true }
 }
 
-function normalizeEntries(result: unknown): PluginMarketplaceEntry[] {
+export function normalizeEntries(result: unknown): PluginMarketplaceEntry[] {
   if (Array.isArray(result)) return result
   if (!result || typeof result !== "object") return []
 
@@ -222,29 +246,79 @@ function normalizeEntries(result: unknown): PluginMarketplaceEntry[] {
   return []
 }
 
+interface RegistryPage {
+  entries: PluginMarketplaceEntry[]
+  total: number
+  hasMore: boolean
+}
+
+function normalizePage(result: unknown): RegistryPage {
+  const entries = normalizeEntries(result)
+  const { total, hasMore } = (result ?? {}) as RegistryPaging
+  return {
+    entries,
+    total: typeof total === "number" ? total : 0,
+    // A page with nothing on it ends the list whatever the registry claims:
+    // the offset cannot advance past it.
+    hasMore: hasMore === true && entries.length > 0,
+  }
+}
+
+/** Drop repeats: an entry can move across a page boundary between two reads. */
+function uniqueById(entries: PluginMarketplaceEntry[]): PluginMarketplaceEntry[] {
+  const seen = new Set<string>()
+  return entries.filter((entry) => !seen.has(entry.id) && seen.add(entry.id))
+}
+
 export interface UsePluginMarketplaceOptions {
+  /**
+   * The query, when the surface already holds one. The hook then keeps no copy
+   * of its own, so a remount with a kept query searches for it from the start.
+   */
+  query?: string
   /**
    * Whether to fire an initial marketplace query (search + featured / popular /
    * recent) on mount. Defaults to `true` for the discover / marketplace
-   * surfaces that render this data immediately. Surfaces that only need the
-   * imperative `refresh()` (e.g. the Library panel's Sync Registry button)
-   * should pass `false` so merely opening the plugins page does not kick off a
-   * network search — that auto-search was the source of the
-   * `[plugin:marketplace] Search failed` log on every page entry.
+   * surfaces that render this data immediately. A surface that starts closed
+   * passes `false` and calls `refresh()` when it opens.
    */
   autoLoad?: boolean
 }
 
 const SEARCH_DEBOUNCE_MS = 250
 
+interface PagingState {
+  total: number
+  hasMore: boolean
+  firstPageCount: number
+  loadingMore: boolean
+  loadMoreError: string | null
+}
+
+const NO_PAGING: PagingState = {
+  total: 0,
+  hasMore: false,
+  firstPageCount: 0,
+  loadingMore: false,
+  loadMoreError: null,
+}
+
 export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): UsePluginMarketplace {
   const autoLoad = options?.autoLoad ?? true
-  const [query, setQuery] = useState("")
+  const [ownQuery, setQuery] = useState("")
+  const query = options?.query ?? ownQuery
   const [state, setState] = useState<PluginMarketplaceQueryState>({ kind: "idle" })
   const [featured, setFeatured] = useState<PluginMarketplaceEntry[]>([])
   const [popular, setPopular] = useState<PluginMarketplaceEntry[]>([])
   const [recent, setRecent] = useState<PluginMarketplaceEntry[]>([])
+  const [paging, setPaging] = useState<PagingState>(NO_PAGING)
   const [installingId, setInstallingId] = useState<string | null>(null)
+  /** Where the next page starts, for the query `lastFetchedQueryRef` names. */
+  const cursorRef = useRef<{ offset: number; hasMore: boolean; busy: boolean }>({
+    offset: 0,
+    hasMore: false,
+    busy: false,
+  })
   const requestSeqRef = useRef(0)
   const queryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastFetchedQueryRef = useRef<string | null>(null)
@@ -264,21 +338,74 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
   const setFallbackMode = usePluginMarketplaceStore((s) => s.setFallbackMode)
   const recordDiagnostic = usePluginMarketplaceStore((s) => s.recordDiagnostic)
 
-  const runQuerySearch = useCallback(
-    async (searchQuery: string) => {
+  /**
+   * Read the first page of `searchQuery`, and with `curated` the registry's
+   * ranked lists. `keepResults` is for a re-read the user did not ask of this
+   * list: what it shows stays until the new answer lands, and survives a
+   * failure (the degraded banner says the registry is down).
+   */
+  const load = useCallback(
+    async (searchQuery: string, opts: { curated: boolean; keepResults?: boolean }) => {
+      if (queryTimerRef.current) {
+        clearTimeout(queryTimerRef.current)
+        queryTimerRef.current = null
+      }
       const seq = ++requestSeqRef.current
+      // Only the results of this same query may stand in for its answer.
+      const keep = opts.keepResults === true && lastFetchedQueryRef.current === searchQuery
+      const previousCursor = cursorRef.current
       lastFetchedQueryRef.current = searchQuery
-      setState({ kind: "loading" })
+      cursorRef.current = { offset: 0, hasMore: false, busy: false }
+      setPaging((current) => ({
+        ...(keep ? current : NO_PAGING),
+        hasMore: false,
+        loadingMore: false,
+        loadMoreError: null,
+      }))
+      setState((current) =>
+        keep && current.kind === "ready" ? current : { kind: "loading" }
+      )
       try {
         const client = await loadClient()
-        const s = await client.searchPlugins({ query: searchQuery })
+        const [result, curated] = await Promise.all([
+          client.searchPlugins({ query: searchQuery }),
+          opts.curated
+            ? Promise.all([
+                client.getFeaturedPlugins?.() ?? [],
+                client.getPopularPlugins?.(10) ?? [],
+                client.getRecentPlugins?.(10) ?? [],
+              ])
+            : null,
+        ])
         if (seq !== requestSeqRef.current) return
-        setState({ kind: "ready", results: normalizeEntries(s) })
+        const page = normalizePage(result)
+        const results = uniqueById(page.entries)
+        cursorRef.current = { offset: page.entries.length, hasMore: page.hasMore, busy: false }
+        setState({ kind: "ready", results })
+        setPaging({
+          ...NO_PAGING,
+          total: page.total,
+          hasMore: page.hasMore,
+          firstPageCount: results.length,
+        })
+        if (curated) {
+          setFeatured(normalizeEntries(curated[0]))
+          setPopular(normalizeEntries(curated[1]))
+          setRecent(normalizeEntries(curated[2]))
+        }
         setRemoteMode()
       } catch (err) {
         if (seq !== requestSeqRef.current) return
         const { message, category, retryable } = describeSearchFailure(err)
-        setState({ kind: "error", error: message })
+        setState((current) =>
+          keep && current.kind === "ready" ? current : { kind: "error", error: message }
+        )
+        if (keep) {
+          cursorRef.current = { ...previousCursor, busy: false }
+          setPaging((current) => ({ ...current, hasMore: previousCursor.hasMore }))
+        }
+        // The store redacts the message before storing it, so a token that
+        // leaked into a fetch error never reaches the ring buffer.
         setFallbackMode(category, message)
         recordDiagnostic({ operation: "search", category, retryable, message })
       }
@@ -286,38 +413,46 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
     [setRemoteMode, setFallbackMode, recordDiagnostic]
   )
 
-  const refresh = useCallback(async () => {
-    if (queryTimerRef.current) {
-      clearTimeout(queryTimerRef.current)
-      queryTimerRef.current = null
-    }
-    const seq = ++requestSeqRef.current
-    lastFetchedQueryRef.current = query
-    setState({ kind: "loading" })
+  const refresh = useCallback(() => load(query, { curated: true }), [load, query])
+
+  const loadMore = useCallback(async () => {
+    const cursor = cursorRef.current
+    // A changed query is about to replace the list; a page of the old one
+    // would only be thrown away.
+    if (cursor.busy || !cursor.hasMore || lastFetchedQueryRef.current !== query) return
+    const seq = requestSeqRef.current
+    cursor.busy = true
+    setPaging((current) => ({ ...current, loadingMore: true, loadMoreError: null }))
     try {
       const client = await loadClient()
-      const [s, f, p, r] = await Promise.all([
-        client.searchPlugins({ query }),
-        client.getFeaturedPlugins?.() ?? Promise.resolve([]),
-        client.getPopularPlugins?.(10) ?? Promise.resolve([]),
-        client.getRecentPlugins?.(10) ?? Promise.resolve([]),
-      ])
+      const page = normalizePage(await client.searchPlugins({ query, offset: cursor.offset }))
       if (seq !== requestSeqRef.current) return
-      setState({ kind: "ready", results: normalizeEntries(s) })
-      setFeatured(normalizeEntries(f))
-      setPopular(normalizeEntries(p))
-      setRecent(normalizeEntries(r))
-      setRemoteMode()
+      cursorRef.current = {
+        offset: cursor.offset + page.entries.length,
+        hasMore: page.hasMore,
+        busy: false,
+      }
+      setState((current) =>
+        current.kind === "ready"
+          ? { kind: "ready", results: uniqueById([...current.results, ...page.entries]) }
+          : current
+      )
+      setPaging((current) => ({
+        ...current,
+        total: page.total || current.total,
+        hasMore: page.hasMore,
+        loadingMore: false,
+      }))
     } catch (err) {
       if (seq !== requestSeqRef.current) return
-      const { message, category, retryable } = describeSearchFailure(err)
-      setState({ kind: "error", error: message })
-      // The store redacts the message before storing it, so a token that
-      // leaked into a fetch error never reaches the ring buffer.
-      setFallbackMode(category, message)
-      recordDiagnostic({ operation: "search", category, retryable, message })
+      cursorRef.current = { ...cursor, busy: false }
+      setPaging((current) => ({
+        ...current,
+        loadingMore: false,
+        loadMoreError: describeSearchFailure(err).message,
+      }))
     }
-  }, [query, setRemoteMode, setFallbackMode, recordDiagnostic])
+  }, [query])
 
   const install = useCallback(async (id: string, version?: string) => {
     setInstallingId(id)
@@ -368,7 +503,7 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
     queryTimerRef.current = setTimeout(() => {
       queryTimerRef.current = null
       if (lastFetchedQueryRef.current === query) return
-      void runQuerySearch(query)
+      void load(query, { curated: false })
     }, SEARCH_DEBOUNCE_MS)
     return () => {
       if (queryTimerRef.current) {
@@ -376,13 +511,31 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
         queryTimerRef.current = null
       }
     }
-  }, [query, runQuerySearch])
+  }, [query, load])
+
+  // Someone dropped the registry client's cache (the header refresh): a list
+  // that has been read is out of date, one that never was has nothing to renew.
+  const registryRevision = usePluginCatalogStore((s) => s.registryRevision)
+  const seenRevisionRef = useRef(registryRevision)
+  useEffect(() => {
+    if (seenRevisionRef.current === registryRevision) return
+    seenRevisionRef.current = registryRevision
+    if (lastFetchedQueryRef.current === null) return
+    // A microtask keeps the state writes out of the effect body.
+    void Promise.resolve().then(() => load(query, { curated: true, keepResults: true }))
+  }, [registryRevision, load, query])
+
+  const total =
+    state.kind === "ready" ? Math.max(paging.total, state.results.length) : paging.total
 
   return useMemo(
     () => ({
       query,
       setQuery,
       state,
+      ...paging,
+      total,
+      loadMore,
       featured,
       popular,
       recent,
@@ -391,6 +544,19 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
       refresh,
       installingId,
     }),
-    [query, state, featured, popular, recent, install, uninstall, refresh, installingId]
+    [
+      query,
+      state,
+      paging,
+      total,
+      loadMore,
+      featured,
+      popular,
+      recent,
+      install,
+      uninstall,
+      refresh,
+      installingId,
+    ]
   )
 }

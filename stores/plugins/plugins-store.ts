@@ -237,8 +237,15 @@ interface PluginsStoreState {
    * them, because a pointer can reach a 16px box without costing a column.
    */
   selectionMode: boolean
-  /** When non-null, show the detail panel for this plugin. */
+  /** The plugin the detail shows. Survives leaving the page. */
   detailPluginId: string | null
+  /**
+   * Whether the overlay detail (tablet sheet, phone drawer) is up. Separate
+   * from the selection: a kept selection must not cover the list on return,
+   * and asking for the plugin already selected must still open it. The inline
+   * desktop pane follows the selection alone.
+   */
+  detailOpen: boolean
   /** When true, the right-hand filter sheet is open. */
   filterSheetOpen: boolean
   /** When non-null, show the import dialog with these draft entries staged. */
@@ -302,6 +309,7 @@ interface PluginsStoreState {
   setSelectionMode: (on: boolean) => void
   openDetail: (pluginId: string) => void
   closeDetail: () => void
+  setDetailOpen: (open: boolean) => void
   setFilterSheetOpen: (open: boolean) => void
   /** Open the detail pane on this plugin's Configure section. */
   openConfigure: (pluginId: string) => void
@@ -390,6 +398,7 @@ export const usePluginsStore = create<PluginsStoreState>()(
       selection: new Set<string>(),
       selectionMode: false,
       detailPluginId: null,
+      detailOpen: false,
       discoverCuration: "all",
       discoverOrigin: "all",
       filterSheetOpen: false,
@@ -449,17 +458,20 @@ export const usePluginsStore = create<PluginsStoreState>()(
           }
         }),
       openDetail: (pluginId) =>
-        set((s) =>
-          s.detailPluginId === pluginId
-            ? s
-            : { detailPluginId: pluginId, detailOverviewView: "info" }
-        ),
-      closeDetail: () => set({ detailPluginId: null }),
+        set((s) => {
+          if (s.detailPluginId !== pluginId) {
+            return { detailPluginId: pluginId, detailOpen: true, detailOverviewView: "info" }
+          }
+          return s.detailOpen ? s : { detailOpen: true }
+        }),
+      closeDetail: () => set({ detailPluginId: null, detailOpen: false }),
+      setDetailOpen: (open) => set({ detailOpen: open }),
       setFilterSheetOpen: (open) => set({ filterSheetOpen: open }),
       // Opening Configure drives the detail pane onto its Configure section.
       openConfigure: (pluginId) =>
         set({
           detailPluginId: pluginId,
+          detailOpen: true,
           detailSubTab: "configure",
           detailOverviewView: "info",
           activeSection: "library",

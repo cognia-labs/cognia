@@ -31,11 +31,16 @@ import type {
 } from "@/hooks/plugins/use-plugin-marketplace"
 import { loadPluginMarketplaceClient } from "@/hooks/plugins/use-plugin-marketplace"
 import { usePluginPreInstall } from "@/hooks/plugins/use-plugin-pre-install"
-import { GitBranchIcon } from "lucide-react"
+import { GitBranchIcon, StarIcon } from "lucide-react"
 import {
   useGithubMarketplaceSources,
   type UseGithubMarketplaceSources,
 } from "@/hooks/plugins/use-github-marketplace-sources"
+import {
+  matchesQuery,
+  pluginEntryKey,
+  pluginEntrySource,
+} from "@/lib/plugin/package/entry-identity"
 import { runPresetInstall } from "@/lib/plugin/marketplace/preset-install"
 import type {
   CatalogCogpack,
@@ -46,9 +51,11 @@ import { canUseTauriInvoke } from "@/lib/native/utils"
 import { PluginMarketplaceCard } from "./plugin-marketplace-card"
 import { PluginMarketplacePresetCard } from "./plugin-marketplace-preset-card"
 import { PluginMarketplaceDetail } from "./plugin-marketplace-detail"
+import { PluginMarketplaceFavorites } from "./plugin-marketplace-favorites"
 import { PluginMarketplaceSourcesDialog } from "./plugin-marketplace-sources-dialog"
 import { PluginInstallFromGithubDialog } from "../dialogs/plugin-install-from-github-dialog"
 import { PluginDiscovery } from "../plugin-discovery"
+import { PluginDiscoveryRecommendations } from "../plugin-discovery-recommendations"
 import { PluginPreInstallDialog } from "../dialogs/plugin-pre-install-dialog"
 import { PluginMarketplaceModeBanner } from "./plugin-marketplace-mode-banner"
 import { PluginComparisonSheet, PluginComparisonTrigger } from "../dialogs/plugin-comparison-sheet"
@@ -59,6 +66,7 @@ import { useOpenVsxMarketplace } from "@/hooks/plugins/use-openvsx-marketplace"
 import { pluginDetailHref } from "@/hooks/plugins/plugin-links"
 import { pluginUninstallBlockReason } from "@/hooks/plugins/use-plugin-uninstall"
 import { isVscodeHostAvailable } from "@/lib/plugin/core/vscode-loader"
+import { usePluginMarketplaceStore } from "@/stores/plugin-runtime/plugin-marketplace-store"
 import { effectiveDiscoverOrigin, usePluginsStore } from "@/stores/plugins"
 
 const PAGE_SIZE = 12
@@ -170,7 +178,14 @@ export function PluginMarketplace() {
     label: tLifecycle("viewDetails"),
     onClick: () => router.push(pluginDetailHref(pluginId)),
   })
-  const market = usePluginMarketplace()
+  /**
+   * The search box lives in the page header, so the plugins store holds the one
+   * query and every source below answers for it: the registries search with it,
+   * the lists already in hand are filtered by it.
+   */
+  const storeQuery = usePluginsStore((s) => s.filters.query)
+  const setQuery = usePluginsStore((s) => s.setQuery)
+  const market = usePluginMarketplace({ query: storeQuery })
   const builtinEntries = useBuiltinPluginEntries()
   const curation = usePluginsStore((s) => s.discoverCuration)
   // A remembered Open VSX choice shows everything where extensions cannot run.
@@ -180,40 +195,26 @@ export function PluginMarketplace() {
   )
   // Open VSX is a third-party registry: nothing is fetched until the user
   // actually selects it as the origin. `enabled` is the whole gate.
-  const openVsx = useOpenVsxMarketplace({ enabled: origin === "vscode", pageSize: PAGE_SIZE })
+  const openVsx = useOpenVsxMarketplace({
+    enabled: origin === "vscode",
+    pageSize: PAGE_SIZE,
+    query: storeQuery,
+  })
+  /** A third axis over the other two: only what the person marked. */
+  const [favoritesOpen, setFavoritesOpen] = useState(false)
+  const favorites = usePluginMarketplaceStore((s) => s.favorites)
+  const favoriteCount = Object.keys(favorites).length
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE)
   const [selectedEntry, setSelectedEntry] = useState<PluginMarketplaceEntry | null>(null)
   const sources = useGithubMarketplaceSources()
   const [sourcesDialogOpen, setSourcesDialogOpen] = useState(false)
   const [githubInstallRef, setGithubInstallRef] = useState<string | null>(null)
-  /**
-   * Preset bundles the fetched catalogs declare. `?? []` keeps the field
-   * optional for older hook consumers (test doubles included).
-   */
-  const presets = sources.presets ?? []
   /** Which preset is mid-run plus how far it got — `null` when idle. */
   const [presetRun, setPresetRun] = useState<{
     id: string
     completed: number
     total: number
   } | null>(null)
-
-  /**
-   * The search box moved to the page header, so `filters.query` in the plugins
-   * store is now the single source and this pane pushes it down to whichever
-   * registry hook is answering. Both hooks are updated, not just the active
-   * one, so switching origin keeps the term the user typed. Written with the
-   * documented prev-value compare rather than an effect, same as the paging
-   * reset above.
-   */
-  const storeQuery = usePluginsStore((s) => s.filters.query)
-  const setQuery = usePluginsStore((s) => s.setQuery)
-  const [seenQuery, setSeenQuery] = useState(storeQuery)
-  if (storeQuery !== seenQuery) {
-    setSeenQuery(storeQuery)
-    market.setQuery(storeQuery)
-    openVsx.setQuery(storeQuery)
-  }
 
   // Reset the visible window whenever either axis or the query changes so we
   // don't stay zoomed into page 5 of "popular" after the user switches.
@@ -275,18 +276,24 @@ export function PluginMarketplace() {
   }, [])
 
   /**
-   * The Open VSX install client, loaded only once the section is opened — it
+   * The Open VSX install client, loaded only once an extension can be
+   * installed from here (the section, or a favorite in the open view) — it
    * drags in JSZip and `@babel/parser` (the `.vsix` parser and the permission
    * inference walk), which has no business loading for a user who never browses
    * VS Code extensions.
    */
   const [vscodeClient, setVscodeClient] = useState<MarketplaceClient | null>(null)
+  const listsExtensions =
+    origin === "vscode" ||
+    (favoritesOpen &&
+      isVscodeHostAvailable() &&
+      Object.values(favorites).some(({ source }) => source === "openvsx"))
   useEffect(() => {
-    if (origin !== "vscode" || vscodeClient) return
+    if (!listsExtensions || vscodeClient) return
     void import("@/lib/plugin/vscode-shim/openvsx-install-flow").then((mod) =>
       setVscodeClient(mod.createOpenVsxInstallClient() as unknown as MarketplaceClient)
     )
-  }, [origin, vscodeClient])
+  }, [listsExtensions, vscodeClient])
 
   const preInstall = usePluginPreInstall(client)
   // A second instance rather than a shared one: the two consent chains are
@@ -310,7 +317,6 @@ export function PluginMarketplace() {
           toast.success(t("installSucceeded", { name: entry.name }), {
             action: viewInstalled(entry.id),
           })
-          void market.refresh()
         } else if (result.status === "cancelled") {
           toast.message(t(`installCancelled.${result.stage}` as never))
         } else if (result.status === "failed") {
@@ -403,8 +409,15 @@ export function PluginMarketplace() {
     ...market.recent,
   ]
 
+  const query = storeQuery.trim().toLowerCase()
+  const matching = <T extends PluginMarketplaceEntry>(entries: readonly T[]): T[] =>
+    entries.filter((entry) =>
+      matchesQuery(query, [entry.name, entry.id, entry.description, entry.author])
+    )
+
   /**
-   * The curation axis: which of the cognia registry's lists to read.
+   * The curation axis: which of the cognia registry's lists to read. The
+   * registry searched `allResults` itself; its ranked lists come whole.
    *
    * `curationAnswerableBy` keeps the control from offering a ranking a
    * non-registry origin cannot answer, so this only ever chooses among lists
@@ -412,21 +425,21 @@ export function PluginMarketplace() {
    */
   const registryEntries =
     curation === "featured"
-      ? market.featured
+      ? matching(market.featured)
       : curation === "popular"
-        ? market.popular
+        ? matching(market.popular)
         : curation === "recent"
-          ? market.recent
+          ? matching(market.recent)
           : allResults
 
   /** The origin axis: which registry or catalog answers at all. */
   const sectionEntries = (() => {
     switch (origin) {
       case "builtin":
-        return builtinEntries
+        return matching(builtinEntries)
       case "workspace":
         // Plugins from GitHub marketplace catalogs the user/org added.
-        return sources.entries
+        return matching(sources.entries)
       case "registry":
         // The remote (shared) Cognia plugin registry on its own.
         return registryEntries
@@ -436,20 +449,48 @@ export function PluginMarketplace() {
         // the origin is also the paging boundary (server-side, not client).
         return openVsx.entries
       default:
-        // "All sources" merges the GitHub marketplace-repo entries in, but
-        // only while no ranking is chosen. A git catalog publishes no
-        // featured / popular / recent list, so including its entries under a
-        // ranking would claim a standing they were never given.
-        return curation === "all" ? [...allResults, ...sources.entries] : registryEntries
+        // "All sources" is the registry, the GitHub catalogs and the built-in
+        // plugins, but only while no ranking is chosen: the last two publish no
+        // featured / popular / recent list, so showing them under a ranking
+        // would claim a standing they were never given.
+        // Later registry pages go last, so "Load more" only ever appends.
+        return curation === "all"
+          ? [
+              ...allResults.slice(0, market.firstPageCount),
+              ...matching(sources.entries),
+              ...matching(builtinEntries),
+              ...allResults.slice(market.firstPageCount),
+            ]
+          : registryEntries
     }
   })()
 
   const isVscodeSection = origin === "vscode"
-  // Open VSX pages on the server, so the grid renders everything fetched so far
-  // and "Load more" asks for the next window. The other sections page on the
-  // client over a fully-materialised list. One grid, two paging models.
+  // Open VSX pages are the size of the window, so the grid renders everything
+  // fetched so far. The Cognia registry picks its own page size: the window
+  // moves over what has been read, and asks for the next page once it would run
+  // past the end. The other sections only have the window.
   const visibleEntries = isVscodeSection ? sectionEntries : sectionEntries.slice(0, visibleCount)
-  const canLoadMore = isVscodeSection ? openVsx.hasMore : visibleCount < sectionEntries.length
+  const registryHasMore =
+    curation === "all" && (origin === "all" || origin === "registry") && market.hasMore
+  const canLoadMore = isVscodeSection
+    ? openVsx.hasMore
+    : visibleCount < sectionEntries.length || registryHasMore
+  const loadMore = () => {
+    if (isVscodeSection) {
+      openVsx.loadMore()
+      return
+    }
+    const next = visibleCount + PAGE_SIZE
+    if (registryHasMore && next > sectionEntries.length) {
+      void market.loadMore()
+      // Never past the entries in hand plus one window, or repeated retries of
+      // a failing page would open the window onto everything at once.
+      setVisibleCount(Math.min(next, sectionEntries.length + PAGE_SIZE))
+      return
+    }
+    setVisibleCount(next)
+  }
 
   /**
    * Loading/error state for the active registry, scoped strictly to the
@@ -491,7 +532,8 @@ export function PluginMarketplace() {
   // Discovery is shown as a hero strip whenever the user is in the default
   // "all" view with no active query — nudges first-time users toward
   // featured plugins without competing with their search results.
-  const showDiscovery = origin === "all" && curation === "all" && storeQuery.trim() === ""
+  const showDiscovery =
+    !favoritesOpen && origin === "all" && curation === "all" && storeQuery.trim() === ""
 
   /**
    * Preset bundles surface wherever the git-source entries do: the workspace
@@ -501,17 +543,26 @@ export function PluginMarketplace() {
    * workspace presets would render a blank pane.
    */
   const showCatalog = origin === "workspace" || (origin === "all" && curation === "all")
-  const showPresets = showCatalog && presets.length > 0
-  const query = storeQuery.trim().toLowerCase()
-  const cogpacks = (sources.cogpacks ?? []).filter(
-    (pack) =>
-      !query ||
-      [pack.name, pack.description, pack.catalogId].some((value) =>
-        value?.toLowerCase().includes(query)
-      )
+  const presets = sources.presets.filter((preset) =>
+    matchesQuery(query, [
+      preset.name,
+      preset.description,
+      ...preset.members.map((member) => member.name),
+    ])
   )
-  const rejectedCogpacks = query ? [] : (sources.rejectedCogpacks ?? [])
+  const showPresets = showCatalog && presets.length > 0
+  const cogpacks = sources.cogpacks.filter((pack) =>
+    matchesQuery(query, [pack.name, pack.description, pack.catalogId])
+  )
+  const rejectedCogpacks = query ? [] : sources.rejectedCogpacks
   const showCogpacks = showCatalog && (cogpacks.length > 0 || rejectedCogpacks.length > 0)
+
+  const isEmpty = sectionEntries.length === 0 && !showPresets && !showCogpacks
+  // Under "All sources" the registry is one source of several: its failure is
+  // said above what the others answered, not in place of it.
+  const showContent =
+    status.kind === "ready" ||
+    (status.kind === "error" && origin === "all" && curation === "all" && !isEmpty)
 
   return (
     <div className="@container/plugin-discover flex w-full min-w-0 max-w-full flex-col gap-4 overflow-x-clip">
@@ -519,19 +570,43 @@ export function PluginMarketplace() {
           banner would only repeat it one card higher. It earns its place on
           the origins that still answer (Built-in, GitHub sources), where it is
           the one thing saying the shared registry is down. */}
-      {status.kind !== "error" && <PluginMarketplaceModeBanner />}
+      {(favoritesOpen || status.kind !== "error") && <PluginMarketplaceModeBanner />}
       {showDiscovery && (
-        <PluginDiscovery
-          market={market}
-          installedIds={installedIds}
-          onInstall={installRegistryEntryById}
-          onUninstall={requestUninstall}
-        />
+        <>
+          <PluginDiscoveryRecommendations
+            entries={registryListEntries}
+            installed={installedRows}
+            installingId={market.installingId ?? installingEntryId}
+            onView={setSelectedEntry}
+            onInstall={(entry) => onInstallEntry(entry, entry.version)}
+          />
+          <PluginDiscovery
+            market={market}
+            installedIds={installedIds}
+            onInstall={installRegistryEntryById}
+            onUninstall={requestUninstall}
+          />
+        </>
       )}
       {/* Search, ranking and source now live in the page header's controls
           tier (`PluginDiscoverHeader`), the same tier every other section
-          uses. What is left here are the two actions that open something. */}
+          uses. What is left here are the actions that open something. */}
       <div className="flex min-w-0 items-center justify-end gap-1.5">
+        {/* Nothing to open until something is marked. */}
+        {(favoriteCount > 0 || favoritesOpen) && (
+          <Button
+            variant={favoritesOpen ? "secondary" : "outline"}
+            size="sm"
+            className="mr-auto"
+            onClick={() => setFavoritesOpen((open) => !open)}
+            aria-pressed={favoritesOpen}
+            data-testid="plugin-marketplace-favorites-toggle"
+          >
+            <StarIcon className="size-3.5" aria-hidden="true" />
+            {t("favorites.show")}
+            <span className="tabular-nums text-muted-foreground">{favoriteCount}</span>
+          </Button>
+        )}
         <Button
           variant="outline"
           size="sm"
@@ -545,6 +620,82 @@ export function PluginMarketplace() {
         <PluginComparisonTrigger />
       </div>
 
+      {favoritesOpen ? (
+        <PluginMarketplaceFavorites
+          held={[
+            ...registryListEntries,
+            ...sources.entries,
+            ...builtinEntries,
+            ...openVsx.entries,
+          ]}
+          sources={sources}
+          installed={installedRows}
+          query={storeQuery}
+          origin={origin}
+          rankedKeys={curation === "all" ? null : new Set(registryEntries.map(pluginEntryKey))}
+          renderEntry={renderCard}
+          onClearQuery={() => setQuery("")}
+          onClose={() => setFavoritesOpen(false)}
+        />
+      ) : (
+        renderBrowse()
+      )}
+
+      <PluginMarketplaceDetail
+        open={selectedEntry !== null}
+        entry={selectedEntry}
+        installed={selectedEntry ? installedIds.has(selectedEntry.id) : false}
+        installing={
+          selectedEntry !== null &&
+          (market.installingId === selectedEntry.id || installingEntryId === selectedEntry.id)
+        }
+        onClose={() => setSelectedEntry(null)}
+        onInstall={(_id, version) => selectedEntry && onInstallEntry(selectedEntry, version)}
+        onUninstall={(id) => requestUninstall(id, selectedEntry?.name ?? id)}
+      />
+
+      <PluginComparisonSheet
+        entries={registryListEntries}
+        installedIds={installedIds}
+        onInstall={installRegistryEntryById}
+      />
+
+      <PluginPreInstallDialog
+        target={preInstall.target}
+        onContinue={preInstall.resolveContinue}
+        onCancel={preInstall.resolveCancel}
+      />
+
+      {/* The Open VSX consent chain. Same dialog, same steps — the permissions
+          it shows are the ones inferred from the downloaded bundle, unioned
+          across the whole dependency graph. */}
+      <PluginPreInstallDialog
+        target={vscodePreInstall.target}
+        notice={tv("installNotice")}
+        onContinue={vscodePreInstall.resolveContinue}
+        onCancel={vscodePreInstall.resolveCancel}
+      />
+
+      <PluginMarketplaceSourcesDialog
+        open={sourcesDialogOpen}
+        onOpenChange={setSourcesDialogOpen}
+      />
+
+      {/* Installing a marketplace-repo (git) entry reuses the single-plugin
+          GitHub install dialog — same preview + pre-install chain. */}
+      <PluginInstallFromGithubDialog
+        open={githubInstallRef !== null}
+        initialRef={githubInstallRef ?? undefined}
+        onOpenChange={(open) => {
+          if (!open) setGithubInstallRef(null)
+        }}
+      />
+    </div>
+  )
+
+  function renderBrowse() {
+    return (
+      <>
       {isVscodeSection && (
         <p className="text-xs text-muted-foreground">{tv("vscodeSectionHint")}</p>
       )}
@@ -556,7 +707,8 @@ export function PluginMarketplace() {
         </div>
       ) : status.kind === "error" ? (
         <PluginErrorCard message={status.message} onRetry={status.retry} />
-      ) : sectionEntries.length === 0 && !showPresets && !showCogpacks ? (
+      ) : null}
+      {!showContent ? null : isEmpty ? (
         // Say which empty this is and offer the way out of it. A search that
         // matched nothing is cleared; a catalog with nothing in it is filled
         // by adding a source. "Nothing in this section yet" with no action
@@ -616,38 +768,23 @@ export function PluginMarketplace() {
               cards when the window is wide but the pane is narrow. */}
           <div className="@container/plugin-grid">
             <div className="grid gap-3 @lg/plugin-grid:grid-cols-2 @4xl/plugin-grid:grid-cols-3">
-              {visibleEntries.map((entry) => (
-                <PluginMarketplaceCard
-                  key={entryKey(entry)}
-                  entry={entry}
-                  installed={installedIds.has(entry.id)}
-                  installing={market.installingId === entry.id || installingEntryId === entry.id}
-                  // Absent for every non-Open-VSX entry, which keeps the
-                  // existing sections' render byte-identical.
-                  verifiedPublisher={(entry as { verifiedPublisher?: boolean }).verifiedPublisher}
-                  // Only ever true once installed: before that, nothing has
-                  // been checked, and the badge would be claiming work we
-                  // haven't done.
-                  integrityChecked={isVscodeSection && installedIds.has(entry.id)}
-                  openVsxSigned={isVscodeSection && openVsxSignedIds.has(entry.id)}
-                  unsupportedApis={unsupportedApisById.get(entry.id)}
-                  unsupportedActivationEvents={unsupportedActivationById.get(entry.id)}
-                  onView={() => setSelectedEntry(entry)}
-                  onInstall={(_id, version) => onInstallEntry(entry, version)}
-                  onUninstall={(id) => requestUninstall(id, entry.name)}
-                />
-              ))}
+              {visibleEntries.map(renderCard)}
             </div>
           </div>
           {canLoadMore && (
-            <div className="flex justify-center pt-2">
+            <div className="flex flex-col items-center gap-2 pt-2">
+              {registryHasMore && market.loadMoreError !== null && (
+                <p role="alert" className="text-sm text-destructive">
+                  {t("error", { message: market.loadMoreError })}
+                </p>
+              )}
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() =>
-                  isVscodeSection ? openVsx.loadMore() : setVisibleCount((c) => c + PAGE_SIZE)
+                onClick={loadMore}
+                disabled={
+                  isVscodeSection ? openVsx.state.kind === "loading" : market.loadingMore
                 }
-                disabled={isVscodeSection && openVsx.state.kind === "loading"}
                 data-testid="plugin-marketplace-load-more"
               >
                 {isVscodeSection
@@ -657,65 +794,43 @@ export function PluginMarketplace() {
                     })
                   : t("loadMore", {
                       shown: Math.min(sectionEntries.length, visibleCount),
-                      total: sectionEntries.length,
+                      total:
+                        sectionEntries.length +
+                        (registryHasMore ? market.total - allResults.length : 0),
                     })}
               </Button>
             </div>
           )}
         </>
       )}
+      </>
+    )
+  }
 
-      <PluginMarketplaceDetail
-        open={selectedEntry !== null}
-        entry={selectedEntry}
-        installed={selectedEntry ? installedIds.has(selectedEntry.id) : false}
-        installing={
-          selectedEntry !== null &&
-          (market.installingId === selectedEntry.id || installingEntryId === selectedEntry.id)
-        }
-        onClose={() => setSelectedEntry(null)}
-        onInstall={(_id, version) => selectedEntry && onInstallEntry(selectedEntry, version)}
-        onUninstall={(id) => requestUninstall(id, selectedEntry?.name ?? id)}
+  function renderCard(entry: PluginMarketplaceEntry) {
+    const isExtension = pluginEntrySource(entry) === "openvsx"
+    return (
+      <PluginMarketplaceCard
+        key={cardKey(entry)}
+        entry={entry}
+        installed={installedIds.has(entry.id)}
+        installing={market.installingId === entry.id || installingEntryId === entry.id}
+        // Absent for every non-Open-VSX entry, which keeps the
+        // existing sections' render byte-identical.
+        verifiedPublisher={(entry as { verifiedPublisher?: boolean }).verifiedPublisher}
+        // Only ever true once installed: before that, nothing has
+        // been checked, and the badge would be claiming work we
+        // haven't done.
+        integrityChecked={isExtension && installedIds.has(entry.id)}
+        openVsxSigned={isExtension && openVsxSignedIds.has(entry.id)}
+        unsupportedApis={unsupportedApisById.get(entry.id)}
+        unsupportedActivationEvents={unsupportedActivationById.get(entry.id)}
+        onView={() => setSelectedEntry(entry)}
+        onInstall={(_id, version) => onInstallEntry(entry, version)}
+        onUninstall={(id) => requestUninstall(id, entry.name)}
       />
-
-      <PluginComparisonSheet
-        entries={registryListEntries}
-        installedIds={installedIds}
-        onInstall={installRegistryEntryById}
-      />
-
-      <PluginPreInstallDialog
-        target={preInstall.target}
-        onContinue={preInstall.resolveContinue}
-        onCancel={preInstall.resolveCancel}
-      />
-
-      {/* The Open VSX consent chain. Same dialog, same steps — the permissions
-          it shows are the ones inferred from the downloaded bundle, unioned
-          across the whole dependency graph. */}
-      <PluginPreInstallDialog
-        target={vscodePreInstall.target}
-        notice={tv("installNotice")}
-        onContinue={vscodePreInstall.resolveContinue}
-        onCancel={vscodePreInstall.resolveCancel}
-      />
-
-      <PluginMarketplaceSourcesDialog
-        open={sourcesDialogOpen}
-        onOpenChange={setSourcesDialogOpen}
-      />
-
-      {/* Installing a marketplace-repo (git) entry reuses the single-plugin
-          GitHub install dialog — same preview + pre-install chain. */}
-      <PluginInstallFromGithubDialog
-        open={githubInstallRef !== null}
-        initialRef={githubInstallRef ?? undefined}
-        onOpenChange={(open) => {
-          if (!open) setGithubInstallRef(null)
-        }}
-      />
-    </div>
-  )
+    )
+  }
 
   /**
    * Discovery and the comparison sheet show registry entries only, so their
@@ -755,7 +870,7 @@ export function PluginMarketplace() {
     // identical; only the `{getPlugin, installPlugin}` implementation behind
     // it differs (it resolves the dependency graph, downloads, verifies, and
     // infers permissions from the real bundle).
-    if (openVsx.entries.some((candidate) => candidate === entry)) {
+    if (pluginEntrySource(entry) === "openvsx") {
       // Loaded on first visit to the Open VSX origin; until then an install
       // has nothing to run through.
       if (!vscodeClient) {
@@ -789,11 +904,8 @@ function isGithubEntry(entry: PluginMarketplaceEntry): entry is GithubMarketplac
   return "github" in entry && typeof (entry as GithubMarketplaceEntry).github === "object"
 }
 
-/** A React key that stays unique when two sources list the same plugin id. */
-function entryKey(entry: PluginMarketplaceEntry): string {
-  if (isGithubEntry(entry)) {
-    const g = entry.github
-    return `github:${g.owner}/${g.repo}${g.subdir ? `/${g.subdir}` : ""}:${entry.id}`
-  }
-  return entry.id
+/** A React key: a catalog may repeat an id at two paths of its repository. */
+function cardKey(entry: PluginMarketplaceEntry): string {
+  const key = pluginEntryKey(entry)
+  return isGithubEntry(entry) && entry.github.subdir ? `${key}|${entry.github.subdir}` : key
 }

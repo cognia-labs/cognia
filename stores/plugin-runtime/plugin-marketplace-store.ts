@@ -1,33 +1,28 @@
 /**
- * Plugin Marketplace Store
- * Persists favorites, recently viewed, discovery query state, and user preferences.
+ * Plugin marketplace state: what the person marked in Discover (favorites and
+ * recommendations they are not interested in), the comparison pair, and which
+ * mode the registry is being served in.
  *
- * Uses plain objects (Record/Array) instead of Map/Set for robust JSON serialization.
+ * Only the person's marks are persisted, one bucket per account, like the
+ * other account stores: a switch swaps them, a sign-out clears them from
+ * memory, and deleting the account deletes its bucket.
  */
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { redactText } from "@cognia/redact"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
-import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
-import type {
-  InstallProgressInfo,
-  InstallStage,
-  SortOption,
-  CategoryFilter,
-  QuickFilter,
-} from "@/components/plugins/marketplace/types"
+import type { PluginMarketplaceEntry } from "@/hooks/plugins/use-plugin-marketplace"
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
+import { pluginEntrySource, pluginIdentityKey } from "@/lib/plugin/package/entry-identity"
+import {
+  createAccountScopedPersistLifecycle,
+  persistCoalescedLocalStorage,
+  readPersistedStorageState,
+} from "@/stores/persist-storage"
 
 // =============================================================================
 // Types
 // =============================================================================
-
-interface UserReview {
-  pluginId: string
-  rating: number
-  content: string
-  date: string
-}
 
 export type MarketplaceSourceMode = "remote" | "degraded" | "demo"
 
@@ -40,37 +35,11 @@ export type MarketplaceErrorCategory =
   | "install_conflict"
   | "unknown"
 
-export type PluginOperationStage = "idle" | "installing" | "updating" | "installed" | "error"
-export type DiscoverySourceFilter = "all" | PluginSource | "marketplace"
-export type DiscoveryCompatibilityFilter = "all" | "compatible" | "warning" | "blocked"
-
-export interface MarketplaceDiscoveryState {
-  query: string
-  sortBy: SortOption
-  categoryFilter: CategoryFilter
-  quickFilter: QuickFilter
-  sourceFilter: DiscoverySourceFilter
-  compatibilityFilter: DiscoveryCompatibilityFilter
-  page: number
-  pageSize: number
-}
-
 interface MarketplaceSourceState {
   mode: MarketplaceSourceMode
   lastFailureCategory?: MarketplaceErrorCategory
   lastErrorMessage?: string
   updatedAt?: string
-}
-
-interface PluginOperationState {
-  stage: PluginOperationStage
-  operationKey?: string
-  targetVersion?: string
-  retryCount: number
-  lastErrorCategory?: MarketplaceErrorCategory
-  lastErrorMessage?: string
-  retryable?: boolean
-  updatedAt: string
 }
 
 interface MarketplaceDiagnostic {
@@ -84,29 +53,32 @@ interface MarketplaceDiagnostic {
   occurredAt: string
 }
 
-interface PluginMarketplaceState {
-  // Favorites (stored as Record for native JSON serialization)
-  favorites: Record<string, true>
-  toggleFavorite: (pluginId: string) => void
-  isFavorite: (pluginId: string) => boolean
-  getFavoriteIds: () => string[]
+/**
+ * A favorite, with enough of its card to show it once its source no longer
+ * lists it.
+ */
+export interface PluginFavorite {
+  /** `pluginEntrySource`. Two sources can publish the same `id`. */
+  source: string
+  id: string
+  name: string
+  description?: string
+  author?: string
+  addedAt: number
+}
 
-  // Recently viewed
-  recentlyViewed: string[]
-  addRecentlyViewed: (pluginId: string) => void
-  clearRecentlyViewed: () => void
+/** What the person marked, by `pluginIdentityKey(source, id)`. Persisted. */
+interface PersonalMarks {
+  favorites: Record<string, PluginFavorite>
+  /** Recommendations marked "Not interested". */
+  dismissedRecommendations: Record<string, true>
+}
 
-  // Canonical discovery state
-  discoveryState: MarketplaceDiscoveryState
-  setDiscoveryQuery: (query: string) => void
-  setDiscoverySort: (sortBy: SortOption) => void
-  setDiscoveryCategoryFilter: (categoryFilter: CategoryFilter) => void
-  setDiscoveryQuickFilter: (quickFilter: QuickFilter) => void
-  setDiscoverySourceFilter: (sourceFilter: DiscoverySourceFilter) => void
-  setDiscoveryCompatibilityFilter: (compatibilityFilter: DiscoveryCompatibilityFilter) => void
-  setDiscoveryPage: (page: number) => void
-  setDiscoveryState: (updates: Partial<MarketplaceDiscoveryState>) => void
-  resetDiscoveryState: () => void
+interface PluginMarketplaceState extends PersonalMarks {
+  toggleFavorite: (entry: PluginMarketplaceEntry) => void
+  removeFavorite: (key: string) => void
+  dismissRecommendation: (key: string) => void
+  restoreRecommendations: (keys: readonly string[]) => void
 
   // Marketplace source mode and diagnostics
   sourceState: MarketplaceSourceState
@@ -117,59 +89,6 @@ interface PluginMarketplaceState {
   latestDiagnostic?: MarketplaceDiagnostic
   recordDiagnostic: (diagnostic: Omit<MarketplaceDiagnostic, "occurredAt" | "sourceMode">) => void
   clearDiagnostics: () => void
-
-  // Operation state
-  operationState: Record<string, PluginOperationState>
-  startPluginOperation: (
-    pluginId: string,
-    operation: "install" | "update",
-    targetVersion?: string
-  ) => { operationKey: string; skipped: boolean }
-  completePluginOperation: (pluginId: string) => void
-  failPluginOperation: (
-    pluginId: string,
-    category: MarketplaceErrorCategory,
-    message: string,
-    retryable: boolean,
-    operation?: "install" | "update"
-  ) => void
-  retryPluginOperation: (
-    pluginId: string,
-    operation: "install" | "update",
-    targetVersion?: string
-  ) => { operationKey: string; skipped: boolean }
-  getPluginOperationState: (pluginId: string) => PluginOperationState | undefined
-  getActiveOperationKey: (pluginId: string) => string | undefined
-
-  // Install progress tracking (not persisted — transient state)
-  installProgress: Record<string, InstallProgressInfo>
-  setInstallProgress: (pluginId: string, progress: InstallProgressInfo) => void
-  clearInstallProgress: (pluginId: string) => void
-  getInstallProgress: (pluginId: string) => InstallProgressInfo | undefined
-  isInstalling: (pluginId: string) => boolean
-
-  // User reviews
-  userReviews: Record<string, UserReview>
-  submitReview: (pluginId: string, rating: number, content: string) => void
-  getUserReview: (pluginId: string) => UserReview | undefined
-
-  // Search history
-  searchHistory: string[]
-  addSearchHistory: (query: string) => void
-  clearSearchHistory: () => void
-
-  // View preferences
-  viewMode: "grid" | "list"
-  setViewMode: (mode: "grid" | "list") => void
-
-  // Browse view state (preserves state across tab switches)
-  browseViewState: {
-    selectedPluginId: string | null
-    scrollOffset: number
-    detailOpen: boolean
-    activeTab: string // 'browse' | 'installed' | 'favorites' | 'collections' | 'recent'
-  }
-  setBrowseViewState: (updates: Partial<PluginMarketplaceState["browseViewState"]>) => void
 
   // Comparison state
   comparisonIds: string[]
@@ -187,23 +106,21 @@ interface PluginMarketplaceState {
 // Constants
 // =============================================================================
 
-const MAX_RECENTLY_VIEWED = 20
-const MAX_SEARCH_HISTORY = 50
+const STORAGE_KEY = "cognia-plugin-marketplace"
 const MAX_DIAGNOSTICS = 100
-
-const DEFAULT_DISCOVERY_STATE: MarketplaceDiscoveryState = {
-  query: "",
-  sortBy: "popular",
-  categoryFilter: "all",
-  quickFilter: "all",
-  sourceFilter: "all",
-  compatibilityFilter: "all",
-  page: 1,
-  pageSize: 20,
-}
 
 const DEFAULT_SOURCE_STATE: MarketplaceSourceState = {
   mode: "remote",
+}
+
+/** What belongs to one account and must not outlive a switch. */
+function noAccountState() {
+  return {
+    favorites: {},
+    dismissedRecommendations: {},
+    comparisonIds: [],
+    comparisonOpen: false,
+  } satisfies Partial<PluginMarketplaceState>
 }
 
 // =============================================================================
@@ -226,131 +143,87 @@ function redactSensitiveError(input: string): string {
     .slice(0, 500)
 }
 
-function mapInstallStageToOperationStage(stage: InstallStage): PluginOperationStage {
-  if (stage === "complete" || stage === "done") return "installed"
-  if (stage === "error") return "error"
-  if (stage === "idle") return "idle"
-  return "installing"
-}
-
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** The well-formed marks of a stored bucket; anything else is dropped. */
+function readMarks(persisted: unknown): PersonalMarks {
+  const stored = isRecord(persisted) ? persisted : {}
+  const favorites: Record<string, PluginFavorite> = {}
+  for (const [key, value] of Object.entries(isRecord(stored.favorites) ? stored.favorites : {})) {
+    if (!isRecord(value)) continue
+    const { source, id, name, description, author, addedAt } = value
+    if (typeof source !== "string" || typeof id !== "string" || typeof name !== "string") continue
+    if (key !== pluginIdentityKey(source, id)) continue
+    favorites[key] = {
+      source,
+      id,
+      name,
+      ...(typeof description === "string" ? { description } : {}),
+      ...(typeof author === "string" ? { author } : {}),
+      addedAt: typeof addedAt === "number" ? addedAt : 0,
+    }
+  }
+  const dismissed = isRecord(stored.dismissedRecommendations)
+    ? Object.keys(stored.dismissedRecommendations)
+    : []
+  return {
+    favorites,
+    dismissedRecommendations: Object.fromEntries(dismissed.map((key) => [key, true as const])),
+  }
+}
+
+function without<T>(record: Record<string, T>, keys: readonly string[]): Record<string, T> {
+  const next = { ...record }
+  for (const key of keys) delete next[key]
+  return next
 }
 
 // =============================================================================
 // Store
 // =============================================================================
 
+const marketplacePersistStorage = persistCoalescedLocalStorage<PersonalMarks>({
+  skipShallowEqual: true,
+})
+
 export const usePluginMarketplaceStore = create<PluginMarketplaceState>()(
   persist(
     (set, get) => ({
-      // Favorites
-      favorites: {},
+      ...noAccountState(),
 
-      toggleFavorite: (pluginId) => {
+      toggleFavorite: (entry) =>
         set((state) => {
-          const next = { ...state.favorites }
-          if (next[pluginId]) {
-            delete next[pluginId]
-          } else {
-            next[pluginId] = true
+          const source = pluginEntrySource(entry)
+          const key = pluginIdentityKey(source, entry.id)
+          if (state.favorites[key]) return { favorites: without(state.favorites, [key]) }
+          const favorite: PluginFavorite = {
+            source,
+            id: entry.id,
+            name: entry.name,
+            ...(entry.description ? { description: entry.description } : {}),
+            ...(entry.author ? { author: entry.author } : {}),
+            addedAt: Date.now(),
           }
-          return { favorites: next }
-        })
-      },
+          return { favorites: { ...state.favorites, [key]: favorite } }
+        }),
 
-      isFavorite: (pluginId) => !!get().favorites[pluginId],
+      removeFavorite: (key) => set((state) => ({ favorites: without(state.favorites, [key]) })),
 
-      getFavoriteIds: () => Object.keys(get().favorites),
-
-      // Recently viewed
-      recentlyViewed: [],
-
-      addRecentlyViewed: (pluginId) => {
-        set((state) => {
-          const filtered = state.recentlyViewed.filter((id) => id !== pluginId)
-          return {
-            recentlyViewed: [pluginId, ...filtered].slice(0, MAX_RECENTLY_VIEWED),
-          }
-        })
-      },
-
-      clearRecentlyViewed: () => set({ recentlyViewed: [] }),
-
-      // Canonical discovery state
-      discoveryState: { ...DEFAULT_DISCOVERY_STATE },
-
-      setDiscoveryQuery: (query) =>
+      dismissRecommendation: (key) =>
         set((state) => ({
-          discoveryState: {
-            ...state.discoveryState,
-            query,
-            page: 1,
-          },
+          dismissedRecommendations: { ...state.dismissedRecommendations, [key]: true },
         })),
 
-      setDiscoverySort: (sortBy) =>
+      restoreRecommendations: (keys) =>
         set((state) => ({
-          discoveryState: {
-            ...state.discoveryState,
-            sortBy,
-            page: 1,
-          },
+          dismissedRecommendations: without(state.dismissedRecommendations, keys),
         })),
-
-      setDiscoveryCategoryFilter: (categoryFilter) =>
-        set((state) => ({
-          discoveryState: {
-            ...state.discoveryState,
-            categoryFilter,
-            page: 1,
-          },
-        })),
-
-      setDiscoveryQuickFilter: (quickFilter) =>
-        set((state) => ({
-          discoveryState: {
-            ...state.discoveryState,
-            quickFilter,
-            page: 1,
-          },
-        })),
-
-      setDiscoverySourceFilter: (sourceFilter) =>
-        set((state) => ({
-          discoveryState: {
-            ...state.discoveryState,
-            sourceFilter,
-            page: 1,
-          },
-        })),
-
-      setDiscoveryCompatibilityFilter: (compatibilityFilter) =>
-        set((state) => ({
-          discoveryState: {
-            ...state.discoveryState,
-            compatibilityFilter,
-            page: 1,
-          },
-        })),
-
-      setDiscoveryPage: (page) =>
-        set((state) => ({
-          discoveryState: {
-            ...state.discoveryState,
-            page: Math.max(1, page),
-          },
-        })),
-
-      setDiscoveryState: (updates) =>
-        set((state) => ({
-          discoveryState: {
-            ...state.discoveryState,
-            ...updates,
-          },
-        })),
-
-      resetDiscoveryState: () => set({ discoveryState: { ...DEFAULT_DISCOVERY_STATE } }),
 
       // Source mode and diagnostics
       sourceState: { ...DEFAULT_SOURCE_STATE },
@@ -401,212 +274,7 @@ export const usePluginMarketplaceStore = create<PluginMarketplaceState>()(
 
       clearDiagnostics: () => set({ diagnostics: [], latestDiagnostic: undefined }),
 
-      // Operation state
-      operationState: {},
-
-      startPluginOperation: (pluginId, operation, targetVersion) => {
-        const key = `${operation}:${pluginId}:${targetVersion || "latest"}`
-        let skipped = false
-
-        set((state) => {
-          const previous = state.operationState[pluginId]
-          if (previous?.operationKey === key && previous.stage !== "error") {
-            skipped = true
-            return state
-          }
-
-          const nextStage: PluginOperationStage = operation === "update" ? "updating" : "installing"
-
-          return {
-            operationState: {
-              ...state.operationState,
-              [pluginId]: {
-                stage: nextStage,
-                operationKey: key,
-                targetVersion,
-                retryCount: previous?.retryCount || 0,
-                updatedAt: nowIso(),
-              },
-            },
-          }
-        })
-
-        return { operationKey: key, skipped }
-      },
-
-      completePluginOperation: (pluginId) => {
-        set((state) => ({
-          operationState: {
-            ...state.operationState,
-            [pluginId]: {
-              ...(state.operationState[pluginId] || {
-                retryCount: 0,
-              }),
-              stage: "installed",
-              lastErrorCategory: undefined,
-              lastErrorMessage: undefined,
-              retryable: undefined,
-              updatedAt: nowIso(),
-            },
-          },
-        }))
-      },
-
-      failPluginOperation: (pluginId, category, message, retryable, operation = "install") => {
-        const previous = get().operationState[pluginId]
-        const key =
-          previous?.operationKey ||
-          `${operation}:${pluginId}:${previous?.targetVersion || "latest"}`
-
-        set((state) => ({
-          operationState: {
-            ...state.operationState,
-            [pluginId]: {
-              ...(state.operationState[pluginId] || {
-                retryCount: 0,
-              }),
-              stage: "error",
-              operationKey: key,
-              lastErrorCategory: category,
-              lastErrorMessage: redactSensitiveError(message),
-              retryable,
-              updatedAt: nowIso(),
-            },
-          },
-        }))
-      },
-
-      retryPluginOperation: (pluginId, operation, targetVersion) => {
-        const key = `${operation}:${pluginId}:${targetVersion || "latest"}`
-        let skipped = false
-
-        set((state) => {
-          const previous = state.operationState[pluginId]
-          if (previous?.operationKey === key && previous.stage !== "error") {
-            skipped = true
-            return state
-          }
-          const nextStage: PluginOperationStage = operation === "update" ? "updating" : "installing"
-          return {
-            operationState: {
-              ...state.operationState,
-              [pluginId]: {
-                ...(previous || { stage: nextStage }),
-                stage: nextStage,
-                operationKey: key,
-                targetVersion,
-                retryCount: (previous?.retryCount || 0) + 1,
-                lastErrorCategory: undefined,
-                lastErrorMessage: undefined,
-                retryable: undefined,
-                updatedAt: nowIso(),
-              },
-            },
-          }
-        })
-
-        return { operationKey: key, skipped }
-      },
-
-      getPluginOperationState: (pluginId) => get().operationState[pluginId],
-      getActiveOperationKey: (pluginId) => get().operationState[pluginId]?.operationKey,
-
-      // Install progress (transient, not persisted)
-      installProgress: {},
-
-      setInstallProgress: (pluginId, progress) => {
-        set((state) => ({
-          installProgress: { ...state.installProgress, [pluginId]: progress },
-          operationState: {
-            ...state.operationState,
-            [pluginId]: {
-              ...(state.operationState[pluginId] || {
-                retryCount: 0,
-              }),
-              stage: mapInstallStageToOperationStage(progress.stage),
-              lastErrorMessage:
-                progress.stage === "error"
-                  ? redactSensitiveError(progress.error || progress.message || "")
-                  : undefined,
-              updatedAt: nowIso(),
-            },
-          },
-        }))
-      },
-
-      clearInstallProgress: (pluginId) => {
-        set((state) => {
-          const next = { ...state.installProgress }
-          delete next[pluginId]
-          return { installProgress: next }
-        })
-      },
-
-      getInstallProgress: (pluginId) => get().installProgress[pluginId],
-
-      isInstalling: (pluginId) => {
-        const operation = get().operationState[pluginId]
-        if (operation?.stage === "installing" || operation?.stage === "updating") {
-          return true
-        }
-        const progress = get().installProgress[pluginId]
-        if (!progress) return false
-        return !["idle", "complete", "error"].includes(progress.stage)
-      },
-
-      // User reviews
-      userReviews: {},
-
-      submitReview: (pluginId, rating, content) => {
-        set((state) => ({
-          userReviews: {
-            ...state.userReviews,
-            [pluginId]: {
-              pluginId,
-              rating,
-              content,
-              date: new Date().toISOString().split("T")[0],
-            },
-          },
-        }))
-      },
-
-      getUserReview: (pluginId) => get().userReviews[pluginId],
-
-      // Search history
-      searchHistory: [],
-
-      addSearchHistory: (query) => {
-        if (!query.trim()) return
-        set((state) => {
-          const filtered = state.searchHistory.filter((q) => q !== query)
-          return {
-            searchHistory: [query, ...filtered].slice(0, MAX_SEARCH_HISTORY),
-          }
-        })
-      },
-
-      clearSearchHistory: () => set({ searchHistory: [] }),
-
-      // View preferences
-      viewMode: "grid",
-      setViewMode: (mode) => set({ viewMode: mode }),
-
-      // Browse view state
-      browseViewState: {
-        selectedPluginId: null,
-        scrollOffset: 0,
-        detailOpen: false,
-        activeTab: "browse",
-      },
-      setBrowseViewState: (updates) =>
-        set((state) => ({
-          browseViewState: { ...state.browseViewState, ...updates },
-        })),
-
       // Comparison
-      comparisonIds: [],
-      comparisonOpen: false,
       addToComparison: (id) =>
         set((state) => {
           if (state.comparisonIds.includes(id) || state.comparisonIds.length >= 2) return state
@@ -622,72 +290,40 @@ export const usePluginMarketplaceStore = create<PluginMarketplaceState>()(
       // Reset
       reset: () =>
         set({
-          favorites: {},
-          recentlyViewed: [],
-          discoveryState: { ...DEFAULT_DISCOVERY_STATE },
+          ...noAccountState(),
           sourceState: { ...DEFAULT_SOURCE_STATE },
           diagnostics: [],
           latestDiagnostic: undefined,
-          operationState: {},
-          installProgress: {},
-          userReviews: {},
-          searchHistory: [],
-          viewMode: "grid",
-          browseViewState: {
-            selectedPluginId: null,
-            scrollOffset: 0,
-            detailOpen: false,
-            activeTab: "browse",
-          },
-          comparisonIds: [],
-          comparisonOpen: false,
         }),
     }),
     {
-      name: "cognia-plugin-marketplace",
+      name: STORAGE_KEY,
       version: 3,
-      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
-      partialize: (state) => ({
-        favorites: state.favorites,
-        recentlyViewed: state.recentlyViewed,
-        discoveryState: state.discoveryState,
-        userReviews: state.userReviews,
-        searchHistory: state.searchHistory,
-        viewMode: state.viewMode,
-        browseViewState: state.browseViewState,
-        // installProgress, sourceState, diagnostics, operationState, comparisonIds are transient
+      storage: marketplacePersistStorage,
+      partialize: ({ favorites, dismissedRecommendations }) => ({
+        favorites,
+        dismissedRecommendations,
       }),
+      merge: (persisted, current) => ({ ...current, ...readMarks(persisted) }),
     }
   )
 )
 
 // =============================================================================
-// Selectors
+// Account lifecycle
 // =============================================================================
 
-export const selectFavoriteCount = (state: PluginMarketplaceState) =>
-  Object.keys(state.favorites).length
+const marketplaceAccountLifecycle = createAccountScopedPersistLifecycle<PluginMarketplaceState>({
+  baseKey: STORAGE_KEY,
+  // Under the prefix that deleting an account sweeps, loaded store or not.
+  keyForAccount: (accountId) => `cognia-account-${accountId}:plugin-marketplace`,
+  store: usePluginMarketplaceStore,
+  storage: marketplacePersistStorage,
+  readState: (storageKey) => ({
+    ...noAccountState(),
+    ...readMarks(readPersistedStorageState(storageKey)),
+  }),
+  resetState: noAccountState,
+})
 
-export const selectIsInstalling = (pluginId: string) => (state: PluginMarketplaceState) =>
-  state.isInstalling(pluginId)
-
-export const selectInstallStage =
-  (pluginId: string) =>
-  (state: PluginMarketplaceState): InstallStage => {
-    const progress = state.installProgress[pluginId]
-    return progress?.stage || "idle"
-  }
-
-export const selectOperationStage =
-  (pluginId: string) =>
-  (state: PluginMarketplaceState): PluginOperationStage =>
-    state.operationState[pluginId]?.stage || "idle"
-
-export const selectMarketplaceSourceMode = (state: PluginMarketplaceState) => state.sourceState.mode
-
-export const selectComparisonIds = (state: PluginMarketplaceState) => state.comparisonIds
-
-export const selectBrowseViewState = (state: PluginMarketplaceState) => state.browseViewState
-
-export const selectBrowseActiveTab = (state: PluginMarketplaceState) =>
-  state.browseViewState.activeTab
+registerAccountStorageLifecycle({ id: "plugin-marketplace-store", ...marketplaceAccountLifecycle })

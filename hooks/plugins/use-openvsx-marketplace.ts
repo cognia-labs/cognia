@@ -64,8 +64,6 @@ export type OpenVsxMarketplaceState =
   { kind: "idle" } | { kind: "loading" } | { kind: "ready" } | { kind: "error"; error: string }
 
 export interface UseOpenVsxMarketplace {
-  query: string
-  setQuery: (q: string) => void
   state: OpenVsxMarketplaceState
   /** Every page fetched so far, in registry order. */
   entries: OpenVsxMarketplaceEntry[]
@@ -83,6 +81,8 @@ export interface UseOpenVsxMarketplaceOptions {
    * module doc.
    */
   enabled: boolean
+  /** The surface's search text. The hook only debounces it. */
+  query: string
   /** Registry `size`. Mirrors the marketplace grid's PAGE_SIZE. */
   pageSize: number
 }
@@ -129,9 +129,8 @@ export function toMarketplaceEntry(entry: OpenVsxSearchEntry): OpenVsxMarketplac
 export function useOpenVsxMarketplace(
   options: UseOpenVsxMarketplaceOptions
 ): UseOpenVsxMarketplace {
-  const { enabled, pageSize } = options
-  const [query, setQuery] = useState("")
-  const [debouncedQuery, setDebouncedQuery] = useState("")
+  const { enabled, pageSize, query } = options
+  const [debouncedQuery, setDebouncedQuery] = useState(query)
   const [state, setState] = useState<OpenVsxMarketplaceState>({ kind: "idle" })
   const [entries, setEntries] = useState<OpenVsxMarketplaceEntry[]>([])
   const [total, setTotal] = useState(0)
@@ -214,7 +213,7 @@ export function useOpenVsxMarketplace(
   const hasMore = entries.length < total
 
   return useMemo(
-    () => ({ query, setQuery, state, entries, total, hasMore, loadMore, refresh }),
-    [query, state, entries, total, hasMore, loadMore, refresh]
+    () => ({ state, entries, total, hasMore, loadMore, refresh }),
+    [state, entries, total, hasMore, loadMore, refresh]
   )
 }

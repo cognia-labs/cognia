@@ -292,6 +292,21 @@ describe("usePluginsStore", () => {
       expect(result.current.detailPluginId).toBeNull()
     })
 
+    it("asks for the detail again without moving a selection that was kept", () => {
+      const { result } = renderHook(() => usePluginsStore())
+      act(() => result.current.openDetail("plugin_a"))
+      expect(result.current.detailOpen).toBe(true)
+      act(() => result.current.openDetailManifest())
+      act(() => result.current.setDetailOpen(false))
+      expect(result.current.detailPluginId).toBe("plugin_a")
+      act(() => result.current.openDetail("plugin_a"))
+      expect(result.current).toMatchObject({ detailOpen: true, detailOverviewView: "manifest" })
+      act(() => result.current.closeDetail())
+      expect(result.current).toMatchObject({ detailOpen: false, detailPluginId: null })
+      act(() => result.current.openConfigure("plugin_a"))
+      expect(result.current.detailOpen).toBe(true)
+    })
+
     it("openConfigure routes through the detail pane on the Configure sub-tab", () => {
       const { result } = renderHook(() => usePluginsStore())
       act(() => result.current.openConfigure("plugin_a"))

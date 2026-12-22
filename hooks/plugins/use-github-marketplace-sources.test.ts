@@ -3,6 +3,7 @@
  */
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { useGithubMarketplaceSources, canonicalSourceId } from "./use-github-marketplace-sources"
+import { __resetPluginCatalogStoreForTests } from "@/stores/plugin-runtime/plugin-catalog-store"
 import type {
   GithubMarketplaceEntry,
   MarketplaceCatalog,
@@ -105,6 +106,7 @@ describe("canonicalSourceId", () => {
 describe("useGithubMarketplaceSources", () => {
   beforeEach(() => {
     liveRows = []
+    __resetPluginCatalogStoreForTests()
     fetchAllSourceEntries.mockReset().mockResolvedValue({ entries: [], errors: [], results: [] })
     fetchMarketplaceCatalog.mockReset()
     addMarketplaceSource.mockReset()
@@ -218,13 +220,20 @@ describe("useGithubMarketplaceSources", () => {
   })
 
   it("commitPreview() persists from an already-fetched catalog, with no second fetch", async () => {
-    const { result } = renderHook(() => useGithubMarketplaceSources())
+    const { result, rerender } = renderHook(() => useGithubMarketplaceSources())
     await act(async () => {
       await result.current.commitPreview(
         "https://github.com/acme/store",
         catalogFor("acme/store", ["a", "b"], "Acme Plugins")
       )
     })
+    liveRows = [
+      { id: "acme/store", repoRef: "https://github.com/acme/store", name: "Acme", addedAt: 1 },
+    ]
+    rerender()
+    await act(async () => {})
+    expect(result.current.entries.map((e) => e.id)).toEqual(["a", "b"])
+    expect(fetchAllSourceEntries).not.toHaveBeenCalled()
     expect(fetchMarketplaceCatalog).not.toHaveBeenCalled()
     expect(addMarketplaceSource).toHaveBeenCalledWith({
       id: "acme/store",
@@ -454,10 +463,9 @@ describe("useGithubMarketplaceSources", () => {
     expect(fetchAllSourceEntries).toHaveBeenCalledWith(["acme/store"])
   })
 
-  // `requestIdRef` only invalidates a *superseded* request; an unmounted hook's
-  // in-flight load is still the current id, so without a mount gate every
-  // post-await step runs against a torn-down tree.
-  it("drops a load that settles after unmount instead of persisting it", async () => {
+  // The read belongs to the shared catalog, not to the view that asked: another
+  // view may be showing it, and the row must say what the catalog now holds.
+  it("keeps a load that settles after its view unmounted", async () => {
     liveRows = [{ id: "acme/store", repoRef: "acme/store", name: "Acme", addedAt: 1 }]
     let settle!: (value: unknown) => void
     fetchAllSourceEntries.mockReturnValue(
@@ -471,9 +479,10 @@ describe("useGithubMarketplaceSources", () => {
     unmount()
     await act(async () => {
       settle(allEntriesResult([{ repoRef: "acme/store", entryIds: ["acme/store:Alpha"] }]))
-      await Promise.resolve()
     })
-    expect(recordSourceSync).not.toHaveBeenCalled()
+    expect(recordSourceSync).toHaveBeenCalledTimes(1)
+    const { result } = renderHook(() => useGithubMarketplaceSources())
+    expect(result.current.entries).toHaveLength(1)
   })
 
   it("never starts a load when the hook unmounts before the scheduled fetch runs", async () => {
@@ -487,27 +496,41 @@ describe("useGithubMarketplaceSources", () => {
     expect(fetchAllSourceEntries).not.toHaveBeenCalled()
   })
 
-  it("refreshSource() drops a single-source refresh that settles after unmount", async () => {
-    liveRows = [{ id: "acme/bad", repoRef: "acme/bad", name: "Bad", addedAt: 1 }]
-    let settle!: (value: MarketplaceCatalog) => void
-    fetchMarketplaceCatalog.mockReturnValue(
-      new Promise<MarketplaceCatalog>((resolve) => {
-        settle = resolve
-      })
+  it("shares one read between views, and a mount soon after reuses it", async () => {
+    liveRows = [{ id: "acme/store", repoRef: "acme/store", name: "Acme", addedAt: 1 }]
+    fetchAllSourceEntries.mockResolvedValue(
+      allEntriesResult([{ repoRef: "acme/store", entryIds: ["acme/store:Alpha"] }])
     )
-    const { result, unmount } = renderHook(() => useGithubMarketplaceSources())
+    const grid = renderHook(() => useGithubMarketplaceSources())
+    const dialog = renderHook(() => useGithubMarketplaceSources())
+    await waitFor(() => expect(grid.result.current.entries).toHaveLength(1))
+    expect(dialog.result.current.entries).toHaveLength(1)
+    dialog.unmount()
+    renderHook(() => useGithubMarketplaceSources())
+    await act(async () => {})
+    expect(fetchAllSourceEntries).toHaveBeenCalledTimes(1)
+    expect(recordSourceSync).toHaveBeenCalledTimes(1)
+  })
+
+  it("a refresh in one view shows in the other, and resolves when it is done", async () => {
+    liveRows = [{ id: "acme/store", repoRef: "acme/store", name: "Acme", addedAt: 1 }]
+    const grid = renderHook(() => useGithubMarketplaceSources())
+    const dialog = renderHook(() => useGithubMarketplaceSources())
+    await act(async () => {})
+    let settle!: (value: MarketplaceCatalog) => void
+    fetchMarketplaceCatalog.mockReturnValue(new Promise((resolve) => (settle = resolve)))
     let pending!: Promise<void>
     act(() => {
-      pending = result.current.refreshSource("acme/bad")
+      pending = dialog.result.current.refreshSource("acme/store")
     })
-    await waitFor(() => expect(fetchMarketplaceCatalog).toHaveBeenCalled())
-
-    unmount()
+    expect(grid.result.current.loading).toBe(true)
+    expect([...dialog.result.current.syncingIds]).toEqual(["acme/store"])
     await act(async () => {
-      settle(catalogFor("acme/bad", ["bad:1"]))
+      settle(catalogFor("acme/store", ["new"]))
       await pending
     })
-    expect(recordSourceSync).not.toHaveBeenCalled()
+    expect(grid.result.current.entries.map((e) => e.id)).toEqual(["new"])
+    expect(grid.result.current.loading).toBe(false)
   })
 
   it("refreshSource() is a no-op for an id that is no longer saved", async () => {

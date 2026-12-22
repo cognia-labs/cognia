@@ -1,5 +1,13 @@
 {
+  "hiddenCount": "已隐藏 {count} 条推荐",
   "install": "安装",
   "installing": "安装中…",
-  "title": "精选插件"
+  "notInterested": "对 {name} 不感兴趣",
+  "notInterestedDone": "不再推荐 {name}。",
+  "recommendedPrivacy": "依据你使用的插件在本机计算，不会发送任何数据。",
+  "recommendedReason": "与 {plugin} 一样提供「{capability}」能力，后者最近 30 天运行了 {count} 次。",
+  "recommendedTitle": "根据你的使用推荐",
+  "showHidden": "重新显示",
+  "title": "精选插件",
+  "undo": "撤销"
 }

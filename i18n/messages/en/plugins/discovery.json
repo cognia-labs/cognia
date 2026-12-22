@@ -1,5 +1,13 @@
 {
+  "hiddenCount": "{count, plural, =1 {1 suggestion hidden} other {# suggestions hidden}}",
   "install": "Install",
   "installing": "Installing…",
-  "title": "Featured plugins"
+  "notInterested": "Not interested in {name}",
+  "notInterestedDone": "{name} won't be suggested again.",
+  "recommendedPrivacy": "Worked out on this device from the plugins you use. Nothing is sent.",
+  "recommendedReason": "Provides {capability}, like {plugin}, which ran {count} times in the last 30 days.",
+  "recommendedTitle": "Suggested from your usage",
+  "showHidden": "Show again",
+  "title": "Featured plugins",
+  "undo": "Undo"
 }

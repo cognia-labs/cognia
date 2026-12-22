@@ -96,7 +96,7 @@ describe("useOpenVsxMarketplace", () => {
     // Opening the Plugins page must not hit open-vsx.org.
     const searchExtensions = mockSearch(() => ({ offset: 0, totalSize: 0, extensions: [] }))
 
-    renderHook(() => useOpenVsxMarketplace({ enabled: false, pageSize: 12 }))
+    renderHook(() => useOpenVsxMarketplace({ enabled: false, pageSize: 12, query: "" }))
     await new Promise((r) => setTimeout(r, 20))
 
     expect(getOpenVsxClientMock).not.toHaveBeenCalled()
@@ -110,7 +110,7 @@ describe("useOpenVsxMarketplace", () => {
       extensions: [searchEntry()],
     }))
 
-    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12 }))
+    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12, query: "" }))
 
     await waitFor(() => expect(result.current.entries).toHaveLength(1))
     expect(result.current.entries[0].id).toBe("esbenp.prettier-vscode")
@@ -135,7 +135,7 @@ describe("useOpenVsxMarketplace", () => {
       }
     })
 
-    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12 }))
+    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12, query: "" }))
     await waitFor(() => expect(result.current.entries).toHaveLength(12))
 
     expect(searchExtensions).toHaveBeenCalledWith(expect.objectContaining({ size: 12, offset: 0 }))
@@ -170,7 +170,7 @@ describe("useOpenVsxMarketplace", () => {
       extensions: [searchEntry({ name: "same" }), searchEntry({ name: `p-${opts.offset}` })],
     }))
 
-    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 2 }))
+    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 2, query: "" }))
     await waitFor(() => expect(result.current.entries).toHaveLength(2))
 
     act(() => result.current.loadMore())
@@ -190,14 +190,14 @@ describe("useOpenVsxMarketplace", () => {
       extensions: [searchEntry()],
     }))
 
-    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12 }))
+    const { rerender } = renderHook(
+      ({ query }) => useOpenVsxMarketplace({ enabled: true, pageSize: 12, query }),
+      { initialProps: { query: "" } }
+    )
     await waitFor(() => expect(searchExtensions).toHaveBeenCalledTimes(1))
 
     // Type four characters well inside the debounce window.
-    act(() => result.current.setQuery("p"))
-    act(() => result.current.setQuery("pr"))
-    act(() => result.current.setQuery("pre"))
-    act(() => result.current.setQuery("pret"))
+    for (const query of ["p", "pr", "pre", "pret"]) rerender({ query })
 
     // Still one request — the keystrokes collapsed.
     expect(searchExtensions).toHaveBeenCalledTimes(1)
@@ -210,9 +210,17 @@ describe("useOpenVsxMarketplace", () => {
     )
   })
 
+  it("searches for a kept query from its first request", async () => {
+    const searchExtensions = mockSearch(() => ({ offset: 0, totalSize: 0, extensions: [] }))
+    renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12, query: "pret" }))
+    await waitFor(() => expect(searchExtensions).toHaveBeenCalled())
+    await new Promise((r) => setTimeout(r, OPEN_VSX_SEARCH_DEBOUNCE_MS + 50))
+    expect(searchExtensions.mock.calls.map(([opts]) => opts.query)).toEqual(["pret"])
+  })
+
   it("omits an empty query rather than sending query=''", async () => {
     const searchExtensions = mockSearch(() => ({ offset: 0, totalSize: 0, extensions: [] }))
-    renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12 }))
+    renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12, query: "" }))
     await waitFor(() => expect(searchExtensions).toHaveBeenCalled())
     expect(searchExtensions.mock.calls[0][0]).not.toHaveProperty("query")
   })
@@ -222,7 +230,7 @@ describe("useOpenVsxMarketplace", () => {
       throw new Error("HTTP 429")
     })
 
-    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12 }))
+    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12, query: "" }))
 
     await waitFor(() => expect(result.current.state.kind).toBe("error"))
     expect(result.current.state).toMatchObject({ error: "HTTP 429" })
@@ -233,7 +241,7 @@ describe("useOpenVsxMarketplace", () => {
       throw "registry exploded"
     })
 
-    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12 }))
+    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12, query: "" }))
 
     await waitFor(() => expect(result.current.state.kind).toBe("error"))
     expect(result.current.state).toMatchObject({ error: "registry exploded" })
@@ -256,7 +264,7 @@ describe("useOpenVsxMarketplace", () => {
     })
     getOpenVsxClientMock.mockReturnValue({ searchExtensions })
 
-    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 1 }))
+    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 1, query: "" }))
     await waitFor(() => expect(result.current.entries).toHaveLength(1))
 
     act(() => result.current.loadMore())
@@ -285,7 +293,7 @@ describe("useOpenVsxMarketplace", () => {
     getOpenVsxClientMock.mockReturnValue({ searchExtensions })
 
     const { result, rerender, unmount } = renderHook(
-      ({ enabled }) => useOpenVsxMarketplace({ enabled, pageSize: 12 }),
+      ({ enabled }) => useOpenVsxMarketplace({ enabled, pageSize: 12, query: "" }),
       { initialProps: { enabled: true } }
     )
     await waitFor(() => expect(searchExtensions).toHaveBeenCalled())
@@ -305,7 +313,7 @@ describe("useOpenVsxMarketplace", () => {
       extensions: [searchEntry()],
     }))
 
-    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12 }))
+    const { result } = renderHook(() => useOpenVsxMarketplace({ enabled: true, pageSize: 12, query: "" }))
     await waitFor(() => expect(searchExtensions).toHaveBeenCalledTimes(1))
 
     act(() => result.current.refresh())

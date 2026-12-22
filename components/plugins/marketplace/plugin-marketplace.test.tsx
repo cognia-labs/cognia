@@ -19,7 +19,11 @@ jest.mock("@/lib/native/utils", () => ({
 }))
 
 jest.mock("next-intl", () => ({
+  useLocale: () => "en",
   useTranslations: () => (key: string) => key,
+}))
+jest.mock("@/lib/plugin/telemetry/query", () => ({
+  listPluginUsageSummaries: async () => [],
 }))
 
 const installedRows: Array<{ id: string }> = []
@@ -428,9 +432,9 @@ describe("PluginMarketplace", () => {
   it("shows a featured plugin that is already installed as installed", async () => {
     installedRows.push({ id: "alpha", name: "Alpha", manifest: {} } as never)
     render(<PluginMarketplace />)
-    await waitFor(() => expect(screen.getAllByText("Alpha").length).toBeGreaterThan(0))
     // Hero strip: no Install for alpha anywhere, Uninstall instead.
-    const hero = screen.getByText("title").closest("div")!.parentElement!
+    // The grid lists Alpha before the registry answers, so wait for the strip.
+    const hero = (await screen.findByText("title")).closest("div")!.parentElement!
     expect(within(hero).queryByText("install")).not.toBeInTheDocument()
     expect(within(hero).getByRole("button", { name: "uninstall" })).toBeInTheDocument()
   })

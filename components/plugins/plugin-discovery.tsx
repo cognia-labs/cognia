@@ -6,11 +6,8 @@
 
 import { useTranslations } from "next-intl"
 import { SparklesIcon } from "lucide-react"
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import type { UsePluginMarketplace } from "@/hooks/plugins"
-import { InstallButton } from "./_shared/install-button"
-import { InstalledMarker } from "./_shared/installed-marker"
-import { PluginVersionBadge } from "./_shared/plugin-version-badge"
+import { PluginDiscoveryCard } from "./plugin-discovery-card"
 
 interface Props {
   /**
@@ -63,39 +60,18 @@ export function PluginDiscovery({ market, onInstall, installedIds, onUninstall }
           and the detail pane. */}
       <div className="@container">
         <div className="grid gap-3 @lg:grid-cols-2 @4xl:grid-cols-3">
-          {featured.map((entry) => {
-            const installed = installedIds.has(entry.id)
-            return (
-              <Card key={entry.id} className="flex flex-col gap-0 py-0">
-                <CardHeader className="gap-0.5 px-3 pt-3">
-                  <CardTitle className="truncate text-sm">{entry.name}</CardTitle>
-                  <div className="truncate text-xs text-muted-foreground">{entry.id}</div>
-                </CardHeader>
-                <CardContent className="flex-1 px-3 py-2">
-                  {entry.description && (
-                    <p className="line-clamp-3 text-xs text-muted-foreground">
-                      {entry.description}
-                    </p>
-                  )}
-                </CardContent>
-                <CardFooter className="mt-auto justify-between gap-2 px-3 pb-3">
-                  <PluginVersionBadge version={entry.version} variant="outline" />
-                  <div className="flex shrink-0 items-center gap-1">
-                    {installed && <InstalledMarker />}
-                    <InstallButton
-                      installed={installed}
-                      installing={market.installingId === entry.id}
-                      onInstall={() => onInstall(entry.id, entry.version)}
-                      onUninstall={() => onUninstall(entry.id, entry.name)}
-                      installLabel={t("install")}
-                      installingLabel={t("installing")}
-                      className="pointer-coarse:h-10"
-                    />
-                  </div>
-                </CardFooter>
-              </Card>
-            )
-          })}
+          {featured.map((entry) => (
+            <PluginDiscoveryCard
+              key={entry.id}
+              entry={entry}
+              installed={installedIds.has(entry.id)}
+              installing={market.installingId === entry.id}
+              installLabel={t("install")}
+              installingLabel={t("installing")}
+              onInstall={() => onInstall(entry.id, entry.version)}
+              onUninstall={() => onUninstall(entry.id, entry.name)}
+            />
+          ))}
         </div>
       </div>
     </div>

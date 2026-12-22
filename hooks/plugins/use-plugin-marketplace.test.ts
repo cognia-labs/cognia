@@ -21,6 +21,10 @@ import {
   __resetPluginMarketplaceClientForTests,
   type PluginMarketplaceEntry,
 } from "./use-plugin-marketplace"
+import {
+  __resetPluginCatalogStoreForTests,
+  markRegistryStale,
+} from "@/stores/plugin-runtime/plugin-catalog-store"
 import { uninstallPluginForHost } from "@/lib/plugin/lifecycle/uninstall-plugin"
 
 const SAMPLE: PluginMarketplaceEntry[] = [
@@ -49,6 +53,7 @@ function makeClient(
 
 beforeEach(() => {
   __resetPluginMarketplaceClientForTests(null)
+  __resetPluginCatalogStoreForTests()
 })
 
 describe("usePluginMarketplace", () => {
@@ -210,6 +215,119 @@ describe("usePluginMarketplace", () => {
   })
 })
 
+describe("query and paging", () => {
+  const entry = (id: string): PluginMarketplaceEntry => ({
+    id,
+    name: id,
+    version: "1.0.0",
+    type: "plugin",
+  })
+  const ids = (hook: { state: { kind: string; results?: PluginMarketplaceEntry[] } }) =>
+    hook.state.results?.map(({ id }) => id)
+  /** A registry whose pages hold two entries each, `b` moving from page 1 to page 2. */
+  const PAGES: Record<number, string[]> = { 0: ["a", "b"], 2: ["b", "c"], 4: ["d"] }
+  const pagedSearch = () =>
+    jest.fn(async ({ offset = 0 }: { query: string; offset?: number }) => ({
+      plugins: PAGES[offset].map(entry),
+      total: 5,
+      hasMore: offset < 4,
+    }))
+
+  it("searches for a controlled query from its first request", async () => {
+    const search = jest.fn(async (_opts: { query: string }) => ({ entries: SAMPLE }))
+    __resetPluginMarketplaceClientForTests(makeClient({ search }))
+    const { result } = renderHook(() => usePluginMarketplace({ query: "kept" }))
+    await waitFor(() => expect(result.current.state.kind).toBe("ready"))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)))
+    expect(search.mock.calls).toEqual([[{ query: "kept" }]])
+  })
+
+  it("reads three pages without a gap or a repeat", async () => {
+    const search = pagedSearch()
+    __resetPluginMarketplaceClientForTests(makeClient({ search }))
+    const { result } = renderHook(() => usePluginMarketplace())
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+    expect(result.current.total).toBe(5)
+
+    // Two clicks at once ask for one page.
+    await act(async () => {
+      await Promise.all([result.current.loadMore(), result.current.loadMore()])
+    })
+    expect(ids(result.current)).toEqual(["a", "b", "c"])
+    expect(result.current.firstPageCount).toBe(2)
+    await act(() => result.current.loadMore())
+    expect(ids(result.current)).toEqual(["a", "b", "c", "d"])
+    expect(result.current.hasMore).toBe(false)
+    await act(() => result.current.loadMore())
+    expect(search.mock.calls.map(([opts]) => opts.offset)).toEqual([undefined, 2, 4])
+  })
+
+  it("drops a page of the old query that lands after the query changed", async () => {
+    let answer!: (value: unknown) => void
+    const search = jest.fn(async ({ query, offset }: { query: string; offset?: number }) => {
+      if (offset) return new Promise((resolve) => (answer = resolve))
+      return query === "new"
+        ? { plugins: [entry("n")], total: 1, hasMore: false }
+        : { plugins: [entry("a")], total: 2, hasMore: true }
+    })
+    __resetPluginMarketplaceClientForTests(makeClient({ search }))
+    const { result, rerender } = renderHook(({ query }) => usePluginMarketplace({ query }), {
+      initialProps: { query: "old" },
+    })
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+    let paging!: Promise<void>
+    act(() => {
+      paging = result.current.loadMore()
+    })
+    await waitFor(() => expect(answer).toBeDefined())
+    rerender({ query: "new" })
+    await waitFor(() => expect(ids(result.current)).toEqual(["n"]))
+    await act(async () => {
+      answer({ plugins: [entry("late")], total: 2, hasMore: false })
+      await paging
+    })
+    expect(ids(result.current)).toEqual(["n"])
+    expect(result.current).toMatchObject({ loadingMore: false, hasMore: false, total: 1 })
+  })
+
+  it("keeps the results when a page fails, and reads that page again", async () => {
+    const search = pagedSearch()
+    __resetPluginMarketplaceClientForTests(makeClient({ search }))
+    const { result } = renderHook(() => usePluginMarketplace())
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+    search.mockRejectedValueOnce(new Error("HTTP 502"))
+    await act(() => result.current.loadMore())
+    expect(result.current).toMatchObject({ loadMoreError: "HTTP 502", loadingMore: false })
+    expect(ids(result.current)).toEqual(["a", "b"])
+    await act(() => result.current.loadMore())
+    expect(result.current.loadMoreError).toBeNull()
+    expect(ids(result.current)).toEqual(["a", "b", "c"])
+  })
+
+  it("re-reads when the registry's cache was dropped, keeping the list meanwhile", async () => {
+    const search = pagedSearch()
+    __resetPluginMarketplaceClientForTests(makeClient({ search }))
+    const { result } = renderHook(() => usePluginMarketplace())
+    const { result: closed } = renderHook(() => usePluginMarketplace({ autoLoad: false }))
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+
+    search.mockRejectedValueOnce(new Error("offline"))
+    act(() => markRegistryStale())
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    // The failure costs nothing already on screen, the next page included.
+    expect(ids(result.current)).toEqual(["a", "b"])
+    expect(result.current.hasMore).toBe(true)
+
+    search.mockResolvedValueOnce({ plugins: [entry("z")], total: 1, hasMore: false })
+    act(() => markRegistryStale())
+    await waitFor(() => expect(ids(result.current)).toEqual(["z"]))
+    // A list nobody has opened yet asks for nothing.
+    expect(closed.current.state.kind).toBe("idle")
+    expect(search).toHaveBeenCalledTimes(3)
+  })
+})
+
 /**
  * `plugin-marketplace-store` carried `setRemoteMode` / `setFallbackMode` /
  * `recordDiagnostic` with zero callers, so `PluginMarketplaceModeBanner`
@@ -325,6 +443,7 @@ describe("loadPluginMarketplaceClient", () => {
     getPlugin: jest.fn(async () => null),
     getVersions: jest.fn(async () => [{ version: "1.0.0", changelog: "first" }]),
     installPlugin: jest.fn(),
+    clearCache: jest.fn(),
   }
 
   beforeEach(() => {
@@ -337,8 +456,14 @@ describe("loadPluginMarketplaceClient", () => {
     const client = await loadPluginMarketplaceClient()
     expect(await client.searchPlugins({ query: "q" })).toEqual({
       plugins: [{ ...registryEntry, type: "plugin" }],
+      total: 1,
+      hasMore: false,
     })
     expect(market.searchPluginsStrict).toHaveBeenCalledWith({ query: "q" })
+    await client.searchPlugins({ query: "q", offset: 20 })
+    expect(market.searchPluginsStrict).toHaveBeenLastCalledWith({ query: "q", offset: 20 })
+    client.invalidate?.()
+    expect(market.clearCache).toHaveBeenCalledTimes(1)
     expect(await client.getFeaturedPlugins?.()).toEqual([{ ...registryEntry, type: "plugin" }])
     expect(await client.getVersions?.("r1")).toEqual([{ version: "1.0.0", changelog: "first" }])
   })

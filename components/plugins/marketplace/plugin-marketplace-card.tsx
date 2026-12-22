@@ -47,6 +47,7 @@ import { InstallButton } from "../_shared/install-button"
 import { InstalledMarker } from "../_shared/installed-marker"
 import { PluginHint } from "../_shared/plugin-hint"
 import { PluginVersionBadge } from "../_shared/plugin-version-badge"
+import { PluginFavoriteButton } from "./plugin-favorite-button"
 
 const DANGEROUS = new Set<string>(DANGEROUS_PERMISSIONS)
 
@@ -197,8 +198,9 @@ export function PluginMarketplaceCard({
             </span>
           </Button>
         </CardTitle>
-        <CardAction>
+        <CardAction className="flex items-center gap-1">
           <PluginSignatureBadge state={sigState} compact />
+          <PluginFavoriteButton entry={entry} />
         </CardAction>
       </CardHeader>
 

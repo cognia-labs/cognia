@@ -11,6 +11,26 @@
   "emptySearch": "No plugins match “{query}”.",
   "emptySection": "Nothing in this section yet.",
   "error": "Marketplace error: {message}",
+  "favorites": {
+    "checking": "Checking its source…",
+    "emptyHint": "Select the star on a plugin to keep it here.",
+    "emptySource": "None of your favorites match the source and ranking you chose.",
+    "emptyTitle": "No favorites yet",
+    "show": "Favorites",
+    "showAll": "Show all plugins",
+    "source": {
+      "builtin": "Built-in",
+      "openvsx": "Open VSX",
+      "registry": "Cognia registry"
+    },
+    "toggle": "Favorite {name}",
+    "unavailable": "Unavailable",
+    "unavailableHint": "Its source no longer lists this plugin.",
+    "unreachable": "Couldn't check",
+    "unreachableHint": "Its source can't be reached right now. Refresh to try again.",
+    "unsupported": "Can't run here",
+    "unsupportedHint": "VS Code extensions run in the desktop app only."
+  },
   "installCancelled": {
     "config": "Install cancelled at the configuration step.",
     "conflict": "Install cancelled at the conflict-review step.",

@@ -21,6 +21,9 @@
  * and no install path ever wrote that field, so the option was permanently
  * equivalent to no sort at all. The catalog carries both numbers, and this is
  * the one place the catalog and the installed rows meet.
+ *
+ * The result says what was not checked. A plugin whose lookup failed keeps its
+ * badge, so "synced" over it would vouch for an answer nobody gave.
  */
 
 import { useCallback, useRef, useState } from "react"
@@ -29,7 +32,8 @@ import { toast } from "sonner"
 
 import { listPlugins, patchPluginManifestProjection } from "@/lib/db/plugins"
 
-import { loadPluginMarketplaceClient } from "./use-plugin-marketplace"
+import { refreshPluginCatalogs, type CatalogRefreshReport } from "./refresh-plugin-catalogs"
+import { loadPluginMarketplaceClient, type PluginMarketplaceEntry } from "./use-plugin-marketplace"
 
 export interface PluginRegistrySync {
   syncing: boolean
@@ -43,39 +47,41 @@ interface PluginManifestMetrics {
   downloads?: number
 }
 
-/**
- * The catalog's rating / download numbers, keyed by plugin id.
- *
- * Best-effort: a registry that cannot answer leaves the installed manifests
- * exactly as they were, which keeps the sort honest rather than zeroing every
- * rating on a bad network.
- */
-async function readCatalogMetrics(): Promise<Map<string, { rating?: number; downloads?: number }>> {
-  try {
-    const client = await loadPluginMarketplaceClient()
-    const result = await client.searchPlugins({ query: "" })
-    const entries = Array.isArray(result)
-      ? result
-      : ((result as { entries?: unknown; plugins?: unknown }).entries ??
-        (result as { plugins?: unknown }).plugins ??
-        [])
-    if (!Array.isArray(entries)) return new Map()
-    return new Map(
-      entries
-        .filter((e): e is { id: string; rating?: number; downloads?: number } =>
-          Boolean(e && typeof (e as { id?: unknown }).id === "string")
-        )
-        .map((e) => [
-          e.id,
-          {
-            rating: typeof e.rating === "number" ? e.rating : undefined,
-            downloads: typeof e.downloads === "number" ? e.downloads : undefined,
-          },
-        ])
-    )
-  } catch {
-    return new Map()
+interface CatalogMetrics {
+  rating?: number
+  downloads?: number
+}
+
+function metricsOf(entry: object): CatalogMetrics {
+  const { rating, downloads } = entry as { rating?: unknown; downloads?: unknown }
+  return {
+    ...(typeof rating === "number" ? { rating } : {}),
+    ...(typeof downloads === "number" ? { downloads } : {}),
   }
+}
+
+/**
+ * The catalog's rating / download numbers for `ids`.
+ *
+ * The refresh read the registry's first page only. The update check has just
+ * looked up each remaining plugin by id, so those come from the client's cache.
+ * Best-effort: a plugin the registry has no answer for keeps its numbers.
+ */
+async function readCatalogMetrics(
+  ids: readonly string[],
+  firstPage: readonly PluginMarketplaceEntry[]
+): Promise<Map<string, CatalogMetrics>> {
+  const metrics = new Map(firstPage.map((entry) => [entry.id, metricsOf(entry)]))
+  const missing = ids.filter((id) => !metrics.has(id))
+  if (missing.length === 0) return metrics
+  const client = await loadPluginMarketplaceClient()
+  await Promise.all(
+    missing.map(async (id) => {
+      const entry = await client.getPlugin(id).catch(() => null)
+      if (entry) metrics.set(id, metricsOf(entry))
+    })
+  )
+  return metrics
 }
 
 interface CanonicalPluginUpdater {
@@ -87,12 +93,21 @@ interface CanonicalPluginUpdater {
       updates: { pluginId: string; latestVersion: string }[]
       checkedIds: ReadonlySet<string>
       failedIds: ReadonlySet<string>
+      uncheckableIds?: ReadonlySet<string>
     }>
   }
 }
 
-export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): PluginRegistrySync {
+/** Metrics belong to registry plugins only, never to another origin with the same id. */
+function isRegistryRow(row: { type: string; source?: string }): boolean {
+  return row.type !== "vscode-extension" && (!row.source || row.source === "marketplace")
+}
+
+export function usePluginRegistrySync(
+  refreshCatalogs: () => Promise<CatalogRefreshReport> = refreshPluginCatalogs
+): PluginRegistrySync {
   const t = useTranslations("plugins.toolbar")
+  const tOrigin = useTranslations("plugins.discover.origin")
   const [syncing, setSyncing] = useState(false)
   const inFlightRef = useRef(false)
 
@@ -101,7 +116,7 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
     inFlightRef.current = true
     setSyncing(true)
     try {
-      await refreshCatalog()
+      const { outcomes, registryEntries } = await refreshCatalogs()
       const rows = await listPlugins()
       // M03: Delegate update detection to the canonical PluginUpdater so badges
       // obey ADR-0209 install origin routing (excluding local/git/builtin rows),
@@ -114,18 +129,27 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
       let updates: { pluginId: string; latestVersion: string }[] = []
       let checkedIds: ReadonlySet<string> | null = null
       let failedIds: ReadonlySet<string> = new Set()
+      let uncheckableIds: ReadonlySet<string> = new Set()
       if (ids.length > 0) {
         if (typeof updater.checkForUpdatesDetailed === "function") {
           const report = await updater.checkForUpdatesDetailed(ids)
           updates = report.updates
           checkedIds = report.checkedIds
           failedIds = report.failedIds
+          uncheckableIds = report.uncheckableIds ?? uncheckableIds
         } else {
           updates = await updater.checkForUpdates(ids)
         }
       }
       const updateIds = new Set(updates.map((u) => u.pluginId))
-      const catalog = await readCatalogMetrics()
+      // Whether an upstream answered for this row, as opposed to the row having
+      // no upstream or its lookup having failed.
+      const wasAnswered = (id: string) =>
+        !failedIds.has(id) && !uncheckableIds.has(id) && (checkedIds?.has(id) ?? true)
+      const catalog = await readCatalogMetrics(
+        rows.filter((row) => isRegistryRow(row) && wasAnswered(row.id)).map((row) => row.id),
+        registryEntries
+      )
 
       await Promise.all(
         rows.map((row) => {
@@ -138,13 +162,7 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
             failedIds.has(row.id) || !rowChecked
               ? !!manifest.updateAvailable
               : updateIds.has(row.id)
-          // Only apply Cognia marketplace rating/download metrics to Cognia
-          // marketplace plugins — never stamp them onto VS Code extensions or
-          // local/git/builtin plugins on an ID collision.
-          const metrics =
-            row.type !== "vscode-extension" && (!row.source || row.source === "marketplace")
-              ? catalog.get(row.id)
-              : undefined
+          const metrics = isRegistryRow(row) ? catalog.get(row.id) : undefined
           const nextRating = metrics?.rating ?? manifest.rating
           const nextDownloads = metrics?.downloads ?? manifest.downloads
           if (
@@ -169,7 +187,31 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
           )
         })
       )
-      toast.success(t("syncDone", { count: updateIds.size }))
+      const failedCatalogs = outcomes.filter((outcome) => !outcome.ok)
+      const nothingAnswered =
+        failedCatalogs.length > 0 &&
+        failedCatalogs.length === outcomes.length &&
+        !rows.some((row) => wasAnswered(row.id))
+      if (nothingAnswered) {
+        toast.error(t("syncFailed", { message: failedCatalogs[0].message }))
+      } else if (failedCatalogs.length > 0 || failedIds.size > 0) {
+        toast.warning(t("syncPartial", { count: updateIds.size }), {
+          description: [
+            failedIds.size > 0 ? t("syncUncheckedPlugins", { count: failedIds.size }) : null,
+            failedCatalogs.length > 0
+              ? t("syncFailedCatalogs", {
+                  names: failedCatalogs
+                    .map((outcome) => outcome.repoRef ?? tOrigin("registry"))
+                    .join(", "),
+                })
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" "),
+        })
+      } else {
+        toast.success(t("syncDone", { count: updateIds.size }))
+      }
     } catch (err) {
       // Callers fire this with `void`, so a rejection here becomes an
       // unhandled rejection over a UI that just sits there.
@@ -178,7 +220,7 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
       inFlightRef.current = false
       setSyncing(false)
     }
-  }, [refreshCatalog, t])
+  }, [refreshCatalogs, t, tOrigin])
 
   return { syncing, sync }
 }
