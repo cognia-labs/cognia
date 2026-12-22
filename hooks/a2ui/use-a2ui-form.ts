@@ -45,7 +45,6 @@ export function useA2UIForm(options: UseA2UIFormOptions = {}) {
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [isSubmitting, setIsSubmitting] = useState(false)
 
-  // Validate a single field
   const validateField = useCallback(
     (name: string, value: unknown): string | undefined => {
       const rules = validationRules[name]
@@ -82,7 +81,6 @@ export function useA2UIForm(options: UseA2UIFormOptions = {}) {
     [validationRules]
   )
 
-  // Validate all fields
   const validateAll = useCallback((): Record<string, string> => {
     const newErrors: Record<string, string> = {}
     for (const name of Object.keys(validationRules)) {
@@ -94,7 +92,6 @@ export function useA2UIForm(options: UseA2UIFormOptions = {}) {
     return newErrors
   }, [validateField, validationRules, values])
 
-  // Set a single field value
   const setValue = useCallback(
     (name: string, value: unknown) => {
       setValues((prev) => ({ ...prev, [name]: value }))
@@ -114,7 +111,6 @@ export function useA2UIForm(options: UseA2UIFormOptions = {}) {
     [touched, validateField]
   )
 
-  // Mark field as touched
   const setFieldTouched = useCallback(
     (name: string) => {
       setTouched((prev) => ({ ...prev, [name]: true }))
@@ -132,7 +128,6 @@ export function useA2UIForm(options: UseA2UIFormOptions = {}) {
     [validateField, values]
   )
 
-  // Handle form submission
   const handleSubmit = useCallback(
     async (e?: React.FormEvent) => {
       if (e) {
@@ -146,7 +141,6 @@ export function useA2UIForm(options: UseA2UIFormOptions = {}) {
       )
       setTouched(allTouched)
 
-      // Validate all fields
       const newErrors = validateAll()
       setErrors(newErrors)
 
@@ -176,7 +170,6 @@ export function useA2UIForm(options: UseA2UIFormOptions = {}) {
     setIsSubmitting(false)
   }, [initialValues])
 
-  // Check if form is valid
   const isValid = useMemo(() => {
     const allErrors = validateAll()
     return Object.keys(allErrors).length === 0
@@ -187,7 +180,6 @@ export function useA2UIForm(options: UseA2UIFormOptions = {}) {
     return Object.keys(values).some((key) => values[key] !== initialValues[key])
   }, [values, initialValues])
 
-  // Get field props helper
   const getFieldProps = useCallback(
     (name: string) => ({
       value: values[name] ?? "",

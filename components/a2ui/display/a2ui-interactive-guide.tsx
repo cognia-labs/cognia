@@ -145,7 +145,6 @@ export const A2UIInteractiveGuide = memo(function A2UIInteractiveGuide({
     [steps, resolvedControlledStep, onStepChange, onAction]
   )
 
-  // Handle next
   const handleNext = useCallback(() => {
     // Mark current step as completed
     setCompletedSteps((prev) => new Set(prev).add(activeStep))
@@ -159,14 +158,12 @@ export const A2UIInteractiveGuide = memo(function A2UIInteractiveGuide({
     }
   }, [activeStep, isLastStep, completedSteps, onComplete, onAction, goToStep])
 
-  // Handle previous
   const handlePrevious = useCallback(() => {
     if (!isFirstStep) {
       goToStep(activeStep - 1)
     }
   }, [isFirstStep, activeStep, goToStep])
 
-  // Handle skip
   const handleSkip = useCallback(() => {
     if (onSkip) {
       onAction(onSkip, { skippedAt: activeStep })

@@ -110,7 +110,6 @@ export function AppGallery({
     [onAppOpen]
   )
 
-  // Handle delete
   const handleDelete = useCallback(
     async (appId: string) => {
       try {
@@ -155,14 +154,12 @@ export function AppGallery({
     [appBuilder, t]
   )
 
-  // Handle metadata save
   const handleMetadataSave = useCallback(
     (appId: string, metadata: Partial<A2UIAppInstance>): Promise<boolean> =>
       appBuilder.updateAppMetadata(appId, metadata),
     [appBuilder]
   )
 
-  // Handle view details
   const handleViewDetails = useCallback(
     (app: A2UIAppInstance) => {
       setDetailApp(app)
@@ -173,7 +170,6 @@ export function AppGallery({
     [appBuilder]
   )
 
-  // Handle duplicate
   const handleDuplicate = useCallback(
     (appId: string) => {
       const newAppId = appBuilder.duplicateApp(appId)
@@ -184,7 +180,6 @@ export function AppGallery({
     [appBuilder]
   )
 
-  // Handle rename
   const handleRename = useCallback(async () => {
     if (!renameDialogId || !newName.trim() || isRenaming) return
     setIsRenaming(true)
@@ -230,7 +225,6 @@ export function AppGallery({
     }
   }
 
-  // Render app card
   const renderAppCard = (app: A2UIAppInstance) => {
     const template = appBuilder.getTemplate(app.templateId)
     const isSelected = selectedAppId === app.id

@@ -260,21 +260,18 @@ export function CustomModeSettings() {
   const activeMode =
     filteredModes.find((mode) => mode.id === selectedId) ?? filteredModes[0] ?? null
 
-  // Handle create new
   const handleCreateNew = useCallback(() => {
     setEditingMode(undefined)
     setEditorSession((n) => n + 1)
     setShowEditor(true)
   }, [])
 
-  // Handle edit
   const handleEdit = useCallback((mode: CustomModeConfig) => {
     setEditingMode(mode)
     setEditorSession((n) => n + 1)
     setShowEditor(true)
   }, [])
 
-  // Handle duplicate
   const handleDuplicate = useCallback(
     (mode: DisplayMode) => {
       const id = mode.id
@@ -298,7 +295,6 @@ export function CustomModeSettings() {
     [createMode, duplicateMode, tCustomMode, tCommon]
   )
 
-  // Handle delete
   const handleDelete = useCallback(() => {
     if (deleteConfirmId) {
       deleteMode(deleteConfirmId)
@@ -316,7 +312,6 @@ export function CustomModeSettings() {
     }
   }, [deleteConfirmId, deleteMode, tCustomMode])
 
-  // Handle export single
   const handleExportSingle = useCallback(
     (id: string) => {
       const json = exportMode(id)
@@ -335,7 +330,6 @@ export function CustomModeSettings() {
     [exportMode, tCustomMode]
   )
 
-  // Handle export all
   const handleExportAll = useCallback(
     (recovery = false) => {
       const json = recovery
@@ -363,7 +357,6 @@ export function CustomModeSettings() {
     [exportAllModes, rejectedImports, rejectedCount, customCount, tCustomMode]
   )
 
-  // Handle import
   const handleImport = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0]
@@ -425,7 +418,6 @@ export function CustomModeSettings() {
     [importMode, importModes, t, tCustomMode]
   )
 
-  // Handle bulk delete
   const handleBulkDelete = useCallback(() => {
     const ids = Array.from(selectedModes)
     selectedModes.forEach((id) => deleteMode(id))
@@ -435,7 +427,6 @@ export function CustomModeSettings() {
     setSelectedId((prev) => (prev !== null && ids.includes(prev) ? null : prev))
   }, [selectedModes, deleteMode, tCustomMode])
 
-  // Toggle mode selection
   const toggleModeSelection = useCallback((id: string) => {
     setSelectedModes((prev) => {
       const next = new Set(prev)
@@ -453,7 +444,6 @@ export function CustomModeSettings() {
     setSelectedModes(new Set(filteredModes.filter((m) => !m.isBuiltIn).map((m) => m.id)))
   }, [filteredModes])
 
-  // Clear selection
   const clearSelection = useCallback(() => {
     setSelectedModes(new Set())
   }, [])

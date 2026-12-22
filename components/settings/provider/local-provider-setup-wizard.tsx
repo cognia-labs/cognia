@@ -137,7 +137,6 @@ export function LocalProviderSetupWizard({
     }
   }, [providerId, effectiveBaseUrl, apiKey, customHeaders, t])
 
-  // Render step indicator
   const renderStepIndicator = () => (
     <div className="mb-6">
       <Progress value={progress} className="h-1 mb-4" />
@@ -198,7 +197,6 @@ export function LocalProviderSetupWizard({
     </div>
   )
 
-  // Render step content
   const renderStepContent = () => {
     switch (currentStep) {
       case "download":

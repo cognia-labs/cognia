@@ -215,7 +215,6 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
     `\x1b[32m✓\x1b[0m ${agent} CLI found${detection.version ? ` (v${detection.version})` : ""}\n`
   )
 
-  // Load config
   const loadConfig = deps.loadConfig ?? defaultLoadConfig
   let config: ResolvedConfig
   try {

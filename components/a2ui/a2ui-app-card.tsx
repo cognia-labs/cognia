@@ -97,12 +97,10 @@ export function AppCard({
     }
   }, [app.id, isGeneratingThumbnail, onThumbnailGenerated])
 
-  // Handle card click
   const handleCardClick = useCallback(() => {
     onSelect?.(app.id)
   }, [app.id, onSelect])
 
-  // Render thumbnail
   const renderThumbnail = () => {
     if (!showThumbnail) return null
 
@@ -148,7 +146,6 @@ export function AppCard({
     )
   }
 
-  // Render stats
   const renderStats = () => {
     if (!showStats || !app.stats) return null
 
@@ -196,7 +193,6 @@ export function AppCard({
     )
   }
 
-  // Render tags
   const renderTags = () => {
     const tags = app.tags || template?.tags
     if (!tags || tags.length === 0) return null

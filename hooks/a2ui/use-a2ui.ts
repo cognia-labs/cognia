@@ -115,7 +115,6 @@ export function useA2UI(options: UseA2UIOptions = {}): UseA2UIReturn {
     }
   }, [hasAction, hasDataChange])
 
-  // Create surface
   const createSurface = useCallback(
     (
       surfaceId: string,
@@ -127,7 +126,6 @@ export function useA2UI(options: UseA2UIOptions = {}): UseA2UIReturn {
     [createSurfaceStore]
   )
 
-  // Delete surface
   const deleteSurface = useCallback(
     (surfaceId: string) => {
       deleteSurfaceStore(surfaceId)
@@ -135,7 +133,6 @@ export function useA2UI(options: UseA2UIOptions = {}): UseA2UIReturn {
     [deleteSurfaceStore]
   )
 
-  // Get surface
   const getSurface = useCallback(
     (surfaceId: string) => {
       return getSurfaceStore(surfaceId)
@@ -220,7 +217,6 @@ export function useA2UI(options: UseA2UIOptions = {}): UseA2UIReturn {
     [processMessagesStore]
   )
 
-  // Set data value
   const setDataValue = useCallback(
     (surfaceId: string, path: string, value: unknown) => {
       setDataValueStore(surfaceId, path, value)
@@ -228,7 +224,6 @@ export function useA2UI(options: UseA2UIOptions = {}): UseA2UIReturn {
     [setDataValueStore]
   )
 
-  // Get data value
   const getDataValue = useCallback(
     <T = unknown>(surfaceId: string, path: string): T | undefined => {
       return getDataValueStore<T>(surfaceId, path)
@@ -241,12 +236,10 @@ export function useA2UI(options: UseA2UIOptions = {}): UseA2UIReturn {
     return useA2UIStore.getState().eventHistory
   }, [])
 
-  // Clear event history
   const clearEventHistory = useCallback(() => {
     clearEventHistoryStore()
   }, [clearEventHistoryStore])
 
-  // Set active surface
   const setActiveSurface = useCallback(
     (surfaceId: string | null) => {
       setActiveSurfaceStore(surfaceId)

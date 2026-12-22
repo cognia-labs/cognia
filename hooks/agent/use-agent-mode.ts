@@ -70,10 +70,8 @@ export function useAgentMode(options: UseAgentModeOptions = {}): UseAgentModeRes
   // so modes that arrive during startup activation update mounted selectors.
   const plugins = usePluginStore((state) => state.plugins)
 
-  // Convert custom modes map to array
   const customModes = useMemo(() => Object.values(customModesMap), [customModesMap])
 
-  // Get plugin modes
   const pluginModes = useMemo(() => {
     if (!includePlugin) return []
     return Object.values(plugins)
@@ -104,7 +102,6 @@ export function useAgentMode(options: UseAgentModeOptions = {}): UseAgentModeRes
     return modes
   }, [includeBuiltIn, includeCustom, includePlugin, customModes, pluginModes])
 
-  // Get mode by ID
   const getModeById = useCallback(
     (id: string): UnifiedAgentMode | undefined => {
       // Check built-in first
@@ -124,7 +121,6 @@ export function useAgentMode(options: UseAgentModeOptions = {}): UseAgentModeRes
     [customModesMap, pluginModes]
   )
 
-  // Get modes by type
   const getModesByType = useCallback(
     (type: "built-in" | "custom" | "plugin"): UnifiedAgentMode[] => {
       switch (type) {
@@ -170,7 +166,6 @@ export function useAgentMode(options: UseAgentModeOptions = {}): UseAgentModeRes
     [customModesMap, recordModeUsage]
   )
 
-  // Get mode tools
   const getModeTools = useCallback(
     (id: string): string[] => {
       const mode = getModeById(id)
@@ -179,7 +174,6 @@ export function useAgentMode(options: UseAgentModeOptions = {}): UseAgentModeRes
     [getModeById]
   )
 
-  // Get mode output format
   const getModeOutputFormat = useCallback(
     (id: string): "text" | "code" | "html" | "react" | "markdown" => {
       const mode = getModeById(id)

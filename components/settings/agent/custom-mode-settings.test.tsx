@@ -128,19 +128,6 @@ jest.mock("@/components/ui/sonner", () => ({
   },
 }))
 
-// Quiet the agent logger spam during tests
-jest.mock("@cognia/logging", () => ({
-  loggers: {
-    agent: {
-      child: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }),
-      info: jest.fn(),
-      warn: jest.fn(),
-      error: jest.fn(),
-    },
-  },
-  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }),
-}))
-
 // ---- Tests -----------------------------------------------------------------
 
 describe("CustomModeSettings — built-in surfacing", () => {

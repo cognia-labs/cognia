@@ -227,7 +227,6 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
     setPreviewEnabled(template.previewEnabled || false)
   }, [])
 
-  // Handle save
   const handleSave = () => {
     const modeData: Partial<CustomModeConfig> = {
       name: name.trim() || t("unnamedMode"),

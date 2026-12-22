@@ -1148,7 +1148,6 @@ export function useExternalAgent(scope?: {
     }
   }, [activeAgentId, activeSession?.id, getManager])
 
-  // Add a new agent
   const addAgent = useCallback(
     async (input: CreateExternalAgentInput): Promise<ExternalAgentInstance> => {
       setIsLoading(true)
@@ -1242,7 +1241,6 @@ export function useExternalAgent(scope?: {
     ]
   )
 
-  // Remove an agent
   const removeAgent = useCallback(
     async (agentId: string): Promise<void> => {
       setIsLoading(true)
@@ -1399,7 +1397,6 @@ export function useExternalAgent(scope?: {
     [clearResumedInteractions]
   )
 
-  // Create a new session
   const createSession = useCallback(
     async (options?: SessionCreateOptions): Promise<ExternalAgentSession> => {
       if (!activeAgentId) {
@@ -2373,7 +2370,6 @@ export function useExternalAgent(scope?: {
     return managerRef.current.getDynamicMcpConnections(activeAgentId)
   }, [activeAgentId])
 
-  // Set config option
   const setConfigOption = useCallback(
     async (configId: string, value: string | boolean): Promise<AcpConfigOption[]> => {
       if (!activeAgentId || !activeSession) {
@@ -2392,7 +2388,6 @@ export function useExternalAgent(scope?: {
     [getManager, activeAgentId, activeSession]
   )
 
-  // Get config options
   const getConfigOptions = useCallback((): AcpConfigOption[] => {
     if (!activeAgentId || !activeSession || !managerRef.current) {
       return configOptions
@@ -2401,7 +2396,6 @@ export function useExternalAgent(scope?: {
     return result.status === "ok" ? result.data : configOptions
   }, [activeAgentId, activeSession, configOptions])
 
-  // Get agent tools
   const getAgentTools = useCallback(
     (agentId?: string, personalSource?: PersonalEgressContext): Record<string, AgentTool> => {
       const targetAgentId = agentId || activeAgentId
@@ -2414,7 +2408,6 @@ export function useExternalAgent(scope?: {
     [activeAgentId]
   )
 
-  // Check agent health
   const checkHealth = useCallback(
     async (agentId: string): Promise<boolean> => {
       try {
@@ -2427,7 +2420,6 @@ export function useExternalAgent(scope?: {
     [getManager]
   )
 
-  // Clear error
   const clearError = useCallback(() => {
     setError(null)
   }, [])
