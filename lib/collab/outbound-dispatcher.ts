@@ -1,6 +1,7 @@
 "use client"
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { captureDatabaseScope, DatabaseScopeChangedError } from "@/lib/db/schema"
 import { readActiveAccessToken } from "@/lib/logto/app-session"
 import { createPlatformFetch } from "@/lib/network/platform-fetch"
 
@@ -49,7 +50,14 @@ export async function dispatchCollabOutbound(
   payload: Record<string, unknown>,
   deps: CollabOutboundDispatcherDeps = {}
 ): Promise<unknown> {
-  const localAccountId = deps.localAccountId ?? getActiveAccountId()
+  const scope = captureDatabaseScope()
+  const openAccountId = getActiveAccountId()
+  const localAccountId = deps.localAccountId ?? openAccountId
+  // The row was claimed from another profile's queue: its connection and
+  // session may be gone, and nothing here may act for the profile now open.
+  if (localAccountId !== openAccountId) {
+    throw new DatabaseScopeChangedError(localAccountId, openAccountId)
+  }
   const orgId = requiredString(payload, "orgId")
   const connection = loadCollabConnection(localAccountId)
   if (!connection && !deps.client) throw new Error("collaboration plane is not configured")
@@ -121,6 +129,9 @@ export async function dispatchCollabOutbound(
   // fresh pull per mutation made a drain of N queued edits issue N full
   // four-leg refreshes back to back; `requestCollabRefresh` returns the
   // in-flight promise instead, so a burst collapses into one.
+  // A profile switched while the write was out has nothing here to refresh:
+  // the mirror now open belongs to somebody else.
+  if (!scope.isActive()) return result
   void (deps.refresh ?? ((id) => requestCollabRefresh(id)))(localAccountId)?.catch?.(() => {})
   return result
 }

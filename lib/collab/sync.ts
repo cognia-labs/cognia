@@ -23,7 +23,11 @@ import { countCollabPlans, mergeCollabPlans, replaceCollabPlans } from "@/lib/db
 import type { CollabPlanMirrorRow } from "@/lib/db/collab-plan-mirror-types"
 import { countCollabRuns, mergeCollabRuns, replaceCollabRuns } from "@/lib/db/collab-run-mirror"
 import type { CollabRunMirrorRow } from "@/lib/db/collab-run-mirror-types"
-import { removeCollabWorkspace, replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
+import {
+  pruneCollabWorkspaces,
+  removeCollabWorkspace,
+  replaceCollabWorkspaces,
+} from "@/lib/db/collab-workspace-mirror"
 import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
 import {
   pruneWorkspaceRosters,
@@ -169,6 +173,16 @@ export async function pullCollabMemberships(
 
   deps.assertCurrent?.()
   await replaceUserMemberships(memberships, at)
+  // Whoever does not administer the org sees exactly the workspaces they hold a
+  // seat in, so a withdrawn seat hides that workspace now. Waiting for the
+  // directory would keep its rows readable for as long as that read fails.
+  if (memberships.orgRole !== "owner" && memberships.orgRole !== "admin") {
+    const visible = new Set(memberships.workspaces.map((seat) => seat.workspaceId))
+    deps.assertCurrent?.()
+    await pruneCollabWorkspaces(scope.orgId, visible)
+    deps.assertCurrent?.()
+    await pruneWorkspaceRosters({ orgId: scope.orgId, listed: visible, exceptUserId: userId })
+  }
 
   return {
     userId,
@@ -245,8 +259,10 @@ export async function pullCollabWorkspaces(
   deps.assertCurrent?.()
   await replaceCollabWorkspaces(scope.orgId, rows)
   deps.assertCurrent?.()
-  // The directory IS the set this person can see. Rosters of workspaces it no
-  // longer lists describe access the person cannot observe any more.
+  // The directory IS the set this person can see. Rows and rosters of
+  // workspaces it no longer lists are access the person no longer has.
+  await pruneCollabWorkspaces(scope.orgId, new Set(rows.map((row) => row.id)))
+  deps.assertCurrent?.()
   await pruneWorkspaceRosters({
     orgId: scope.orgId,
     listed: new Set(rows.map((row) => row.id)),

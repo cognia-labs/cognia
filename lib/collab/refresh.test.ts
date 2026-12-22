@@ -8,6 +8,7 @@ import { listCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
 import { listCollabPlans } from "@/lib/db/collab-plan-mirror"
 import { listCollabRuns } from "@/lib/db/collab-run-mirror"
 import { saveCollabConnection, forgetCollabConnection } from "./connection"
+import { forgetMirrorPullState } from "./mirror-pull"
 import { refreshCollabPlane, refreshCollabPlaneQuietly } from "./refresh"
 import { readActiveAccessToken } from "@/lib/logto/app-session"
 
@@ -22,6 +23,16 @@ const dbFixture = createDbTestFixture()
 const ACCOUNT = "acct_a"
 const ORG = "org_acme"
 const ADA = "usr_ada"
+
+// The profile these cases refresh is the one this runtime serves.
+const servedAccount = process.env.COGNIA_LOCAL_ACCOUNT_ID
+beforeAll(() => {
+  process.env.COGNIA_LOCAL_ACCOUNT_ID = ACCOUNT
+})
+afterAll(() => {
+  if (servedAccount === undefined) delete process.env.COGNIA_LOCAL_ACCOUNT_ID
+  else process.env.COGNIA_LOCAL_ACCOUNT_ID = servedAccount
+})
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
@@ -846,6 +857,126 @@ describe("refreshCollabPlane — refreshing only some legs (ADR-0206)", () => {
   })
 })
 
+describe("access that changed while the directory could not be read", () => {
+  beforeEach(() => {
+    forgetMirrorPullState()
+    saveCollabConnection(ACCOUNT, { baseUrl: "https://collab.example" })
+  })
+
+  const workspace = (id: string) => ({ id, orgId: ORG, name: id, createdAt: 1, updatedAt: 1 })
+  const issue = (id: string, workspaceId: string) => ({
+    id,
+    orgId: ORG,
+    workspaceId,
+    issueProjectId: "cont-1",
+    title: id,
+    status: "todo",
+    priority: "medium",
+    boardOrder: 1,
+    createdBy: { kind: "human", id: ADA },
+    createdAt: 1,
+    updatedAt: 2,
+  })
+  const run = (id: string, workspaceId: string) => ({
+    id,
+    orgId: ORG,
+    workspaceId,
+    title: id,
+    kind: "agent",
+    status: "running",
+    startedBy: { kind: "human", id: ADA },
+    startedAt: 1,
+    updatedAt: 2,
+    artifacts: [],
+  })
+  const seats = (orgRole: string, ...ids: string[]) => ({
+    userId: ADA,
+    orgId: ORG,
+    orgRole,
+    workspaces: ids.map((workspaceId) => ({ workspaceId, role: "member" })),
+  })
+
+  /** `routes`, with the directory down and every delta empty. */
+  function flaky(routes: Routes, directory: "up" | "down") {
+    // The server lists only what the caller may read.
+    const { orgRole, workspaces } = routes.memberships as ReturnType<typeof seats>
+    const readable = (rows: unknown[] = []) =>
+      (rows as { workspaceId: string }[]).filter(
+        (row) => orgRole === "admin" || workspaces.some((s) => s.workspaceId === row.workspaceId)
+      )
+    const { options, calls } = deps({
+      ...routes,
+      issues: readable(routes.issues),
+      runs: readable(routes.runs),
+      rosters: { "proj-1": [], "proj-2": [] },
+    })
+    const answer = options.fetchImpl
+    options.fetchImpl = async (input: string) => {
+      if (directory === "down" && input.endsWith("/workspaces"))
+        return new Response("{}", { status: 503 })
+      if (input.includes("updatedSince=")) {
+        calls.push(input)
+        return jsonResponse({ items: [], delta: true })
+      }
+      return answer(input)
+    }
+    return { options, calls }
+  }
+
+  const both: Routes = {
+    memberships: seats("member", "proj-1", "proj-2"),
+    workspaces: [workspace("proj-1"), workspace("proj-2")],
+    issues: [issue("kept", "proj-1"), issue("gone", "proj-2")],
+    runs: [run("kept-run", "proj-1"), run("gone-run", "proj-2")],
+  }
+  const held = async () => (await listCollabIssues({ orgId: ORG })).map((row) => row.id).sort()
+
+  it("hides a workspace at once when the seat is withdrawn", async () => {
+    await refreshCollabPlane(flaky(both, "up").options)
+    expect(await held()).toEqual(["gone", "kept"])
+
+    const withdrawn = { ...both, memberships: seats("member", "proj-1") }
+    await refreshCollabPlaneQuietly({
+      ...flaky(withdrawn, "down").options,
+      legs: ["workspaces"],
+    })
+    expect(await held()).toEqual(["kept"])
+    expect((await listCollabRuns({ orgId: ORG })).map((row) => row.id)).toEqual(["kept-run"])
+    expect((await listCollabWorkspaces(ORG)).map((row) => row.id)).toEqual(["proj-1"])
+  })
+
+  it("keeps the offline copy of what is still held, and an admin's whole org", async () => {
+    await refreshCollabPlane(flaky(both, "up").options)
+    await refreshCollabPlaneQuietly(flaky(both, "down").options)
+    expect(await held()).toEqual(["gone", "kept"])
+    const admin = { ...both, memberships: seats("admin") }
+    await refreshCollabPlaneQuietly(flaky(admin, "down").options)
+    expect(await held()).toEqual(["gone", "kept"])
+  })
+
+  it("reads the rows again when a retry of the directory alone finds it changed", async () => {
+    const one = {
+      ...both,
+      memberships: seats("member", "proj-1"),
+      workspaces: [workspace("proj-1")],
+      issues: [issue("kept", "proj-1")],
+      runs: [],
+    }
+    await refreshCollabPlane(flaky(one, "up").options)
+    await refreshCollabPlaneQuietly(flaky(both, "down").options)
+    expect(await held()).toEqual(["kept"])
+    const retry = await refreshCollabPlane({ ...flaky(both, "up").options, legs: ["workspaces"] })
+    expect(retry).toMatchObject({ legs: ["workspaces", "issues", "activity"] })
+    expect(await held()).toEqual(["gone", "kept"])
+  })
+
+  it("leaves the row legs alone when the directory is as it was", async () => {
+    await refreshCollabPlane(flaky(both, "up").options)
+    const again = await refreshCollabPlane({ ...flaky(both, "up").options, legs: ["workspaces"] })
+    expect(again).toMatchObject({ legs: ["workspaces"] })
+  })
+})
+
 describe("a profile switched while a refresh is out (R01)", () => {
   beforeEach(() => saveCollabConnection(ACCOUNT, { baseUrl: "https://collab.example" }))
   afterEach(() => clearAccountDatabaseSelection())
@@ -897,6 +1028,23 @@ describe("a profile switched while a refresh is out (R01)", () => {
     expect(await getDb().workspaceMemberships.count()).toBe(0)
   })
 
+  it("does not start for a profile that is no longer the open one", async () => {
+    activateAccountDatabase("acct_second")
+    const { options, calls } = deps(seated)
+    await expect(refreshCollabPlane(options)).resolves.toEqual({
+      status: "skipped",
+      reason: "profile-changed",
+    })
+    expect(calls).toEqual([])
+  })
+
+  it("writes nothing once the profile points at another server", async () => {
+    await expect(
+      heldRefresh(() => saveCollabConnection(ACCOUNT, { baseUrl: "https://other.example" }), seated)
+    ).resolves.toEqual({ status: "skipped", reason: "profile-changed" })
+    expect(await getDb().workspaceMemberships.count()).toBe(0)
+  })
+
   it("does not clear the new profile's mirror over the old one's refusal", async () => {
     await getDb().collabOrgWorkspaces.put({
       id: "w",
@@ -906,7 +1054,7 @@ describe("a profile switched while a refresh is out (R01)", () => {
       updatedAt: 1,
       fetchedAt: 1,
     })
-    activateAccountDatabase("acct_first")
+    activateAccountDatabase(ACCOUNT)
     await expect(
       heldRefresh(() => clearAccountDatabaseSelection(), { grantStatus: 403 })
     ).resolves.toMatchObject({ reason: "profile-changed" })

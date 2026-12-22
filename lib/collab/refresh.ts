@@ -28,7 +28,7 @@
 import { loggers } from "@cognia/logging"
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import { captureDatabaseScope, DatabaseScopeChangedError } from "@/lib/db/schema"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { reconcileUserId, type ReconcileUserIdDeps } from "@/lib/identity/reconcile-user-id"
 import { UserBindingRegistry } from "@/lib/identity/user-binding"
 import { readActiveAccessToken } from "@/lib/logto/app-session"
@@ -36,6 +36,7 @@ import { createPlatformFetch } from "@/lib/network/platform-fetch"
 
 import { CollabClient, CollabError, type CollabFetch } from "./client"
 import { loadCollabConnection } from "./connection"
+import { isMirrorDirectoryStale } from "./mirror-pull"
 import {
   forgetCollabOrg,
   pullCollabActivity,
@@ -55,7 +56,10 @@ export type CollabSkipReason =
   | "not-signed-in"
   /** Signed in, but the binding names no org — a personal account. */
   | "no-org"
-  /** The profile was switched or locked while this refresh was out; it wrote nothing after that. */
+  /**
+   * The profile was switched, locked or pointed at another server while this
+   * refresh was out; it wrote nothing after that.
+   */
   | "profile-changed"
 
 /**
@@ -95,7 +99,8 @@ export type RefreshCollabPlaneResult =
       /** Runs mirrored for this org. */
       runs: number
       /**
-       * The legs this refresh ran. Counts for a leg that did not run are 0 and
+       * The legs this refresh ran: those asked for, and the row legs when the
+       * visible workspaces changed. Counts for a leg that did not run are 0 and
        * say nothing about the mirror.
        */
       legs: CollabRefreshLeg[]
@@ -236,6 +241,13 @@ export async function refreshCollabPlane(
   return runRefresh(deps, false)
 }
 
+class RefreshTargetChangedError extends Error {
+  constructor() {
+    super("the profile or its collaboration server changed during the refresh")
+    this.name = "RefreshTargetChangedError"
+  }
+}
+
 async function runRefresh(
   deps: RefreshCollabPlaneDeps,
   quiet: boolean
@@ -245,24 +257,37 @@ async function runRefresh(
   // request is out would file one profile's organization under another (R01).
   // Taken before the first await and asserted right before each write.
   const scope = captureDatabaseScope()
+  const localAccountId = deps.localAccountId ?? getActiveAccountId()
+  // Asked for by work that outlived its own profile.
+  if (localAccountId !== getActiveAccountId()) {
+    return { status: "skipped", reason: "profile-changed" }
+  }
+  // Rows are filed by organization, not by server, so an answer from a server
+  // this profile no longer uses must not land either.
+  const baseUrl = loadCollabConnection(localAccountId)?.baseUrl
+  const isCurrent = () =>
+    scope.isActive() && loadCollabConnection(localAccountId)?.baseUrl === baseUrl
+  const assertCurrent = () => {
+    if (!isCurrent()) throw new RefreshTargetChangedError()
+  }
   try {
-    return await runScopedRefresh(deps, quiet, scope.assertActive)
+    return await runScopedRefresh({ ...deps, localAccountId }, quiet, assertCurrent)
   } catch (error) {
-    if (scope.isActive()) throw error
+    if (isCurrent()) throw error
     log.info("collab: the profile changed during a refresh; its answer was dropped")
     return { status: "skipped", reason: "profile-changed" }
   }
 }
 
 async function runScopedRefresh(
-  deps: RefreshCollabPlaneDeps,
+  deps: RefreshCollabPlaneDeps & { localAccountId: string },
   quiet: boolean,
   assertCurrent: () => void
 ): Promise<RefreshCollabPlaneResult> {
-  const localAccountId = deps.localAccountId ?? getActiveAccountId()
+  const { localAccountId } = deps
   const pullDeps = { assertCurrent, ...(deps.now ? { now: deps.now } : {}) }
 
-  const resolved = await resolveCollabClient({ ...deps, localAccountId })
+  const resolved = await resolveCollabClient(deps)
   if (resolved.status === "skipped") return resolved
   const { client, binding, readToken } = resolved
 
@@ -308,7 +333,7 @@ async function runScopedRefresh(
     try {
       return await pull()
     } catch (error) {
-      if (!quiet || error instanceof DatabaseScopeChangedError) throw error
+      if (!quiet || error instanceof RefreshTargetChangedError) throw error
       log.warn("collab: refresh leg failed", { leg, error: String(error) })
       failedLegs.push(leg)
       return empty
@@ -341,6 +366,12 @@ async function runScopedRefresh(
     }
   )
   if (workspaces.rosters?.failed.length) failedLegs.push("workspaces")
+  // Access appears and disappears without any row being written, so a changed
+  // directory makes the rows held for the old one wrong whichever leg was asked
+  // for (a retry asks for the workspace leg alone).
+  if (legs.has("workspaces") && (await isMirrorDirectoryStale(binding.orgId))) {
+    legs.add("issues").add("activity")
+  }
   const rowScope = {
     orgId: binding.orgId,
     ...(deps.rows?.full ? { full: true } : {}),

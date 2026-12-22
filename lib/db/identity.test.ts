@@ -28,7 +28,7 @@ import {
   upsertOrg,
   upsertUser,
 } from "./identity"
-import { CogniaDB, getDb } from "./schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, CogniaDB, getDb } from "./schema"
 import { createRecreatedDbTestFixture } from "./test-fixture"
 
 const dbFixture = createRecreatedDbTestFixture()
@@ -705,6 +705,35 @@ describe("workspace roster", () => {
     expect(await listWorkspaceRoster(ORG, "proj_3")).toHaveLength(1)
     // Another org's same-id workspace is not in this directory's scope.
     expect(await listWorkspaceRoster("org_other", "proj_2")).toHaveLength(1)
+  })
+
+  it("removes from the database it read, though another profile opens in between", async () => {
+    const seat = {
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "member" as const, orgMember: true },
+      ],
+      now: 1,
+    }
+    activateAccountDatabase("acct_other")
+    await replaceWorkspaceRoster(seat)
+    activateAccountDatabase("acct_first")
+    await replaceWorkspaceRoster(seat)
+
+    const proto = Object.getPrototypeOf(getDb().workspaceMemberships.toCollection())
+    const read = proto.primaryKeys
+    const spy = jest.spyOn(proto, "primaryKeys").mockImplementationOnce(function (this: unknown) {
+      return read.call(this).then((keys: unknown) => {
+        activateAccountDatabase("acct_other")
+        return keys
+      })
+    })
+    await removeWorkspaceRoster(ORG, WORKSPACE).catch(() => undefined)
+    spy.mockRestore()
+    expect(await listWorkspaceRoster(ORG, WORKSPACE)).toHaveLength(1)
+    await getDb().delete()
+    clearAccountDatabaseSelection()
   })
 
   it("leaves the caller's own seats to memberships/me when pruning by the directory (F35)", async () => {

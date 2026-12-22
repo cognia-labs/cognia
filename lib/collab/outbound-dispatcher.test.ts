@@ -1,7 +1,8 @@
 const mockLoadConnection = jest.fn()
+let mockOpenAccount = "account-1"
 const mockReadActiveAccessToken = jest.fn()
 const mockPlatformFetch = jest.fn()
-jest.mock("@/lib/accounts/active-account-id", () => ({ getActiveAccountId: () => "account-1" }))
+jest.mock("@/lib/accounts/active-account-id", () => ({ getActiveAccountId: () => mockOpenAccount }))
 jest.mock("./connection", () => ({
   loadCollabConnection: (...args: unknown[]) => mockLoadConnection(...args),
 }))
@@ -15,6 +16,7 @@ jest.mock("@/lib/network/platform-fetch", () => ({
       mockPlatformFetch(...args),
 }))
 
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { dispatchCollabOutbound } from "./outbound-dispatcher"
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -70,6 +72,51 @@ describe("dispatchCollabOutbound", () => {
       )
     ).rejects.toThrow(/has no dispatch route/i)
     expect(refresh).not.toHaveBeenCalled()
+  })
+})
+
+describe("a profile switched around a queued write", () => {
+  const patch = { orgId: "org-1", issueId: "iss-1", operationId: "op-1", title: "T" }
+  afterEach(() => {
+    mockOpenAccount = "account-1"
+    clearAccountDatabaseSelection()
+  })
+
+  it.each([
+    ["another profile", () => activateAccountDatabase("account-2")],
+    [
+      "a lock and reopen",
+      () => {
+        activateAccountDatabase("account-2")
+        clearAccountDatabaseSelection()
+      },
+    ],
+  ])("leaves the mirror alone after %s: it is no longer the writer's", async (_name, change) => {
+    const refresh = jest.fn().mockResolvedValue(undefined)
+    const patchIssue = jest.fn(async () => {
+      change()
+      return { id: "iss-1", revision: 2 }
+    })
+    await expect(
+      dispatchCollabOutbound("collab_issue_patch", patch, {
+        localAccountId: "account-1",
+        client: { patchIssue } as never,
+        refresh,
+      })
+    ).resolves.toEqual({ id: "iss-1", revision: 2 })
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it("never sends one profile's row as the profile now open", async () => {
+    mockOpenAccount = "account-2"
+    const patchIssue = jest.fn()
+    await expect(
+      dispatchCollabOutbound("collab_issue_patch", patch, {
+        localAccountId: "account-1",
+        client: { patchIssue } as never,
+      })
+    ).rejects.toMatchObject({ code: "database_scope_changed" })
+    expect(patchIssue).not.toHaveBeenCalled()
   })
 })
 

@@ -133,7 +133,9 @@ export interface OutboundDispatcher {
   call(
     command: string,
     payload: Record<string, unknown>,
-    opts: { idempotencyKey: string; traceparent?: string }
+    opts: { idempotencyKey: string; traceparent?: string },
+    /** Whose queue the row came from; the open profile may have changed since. */
+    accountId: string
   ): Promise<unknown>
 }
 
@@ -417,10 +419,12 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
         idempotencyKey = await sha256Uuid(`cognia:outbound-queue:${idempotencyKey}`)
       }
       const result = await withDeadline(
-        dispatcher.call(row.command, row.payload, {
-          idempotencyKey,
-          traceparent: mintW3cTraceparent(),
-        }),
+        dispatcher.call(
+          row.command,
+          row.payload,
+          { idempotencyKey, traceparent: mintW3cTraceparent() },
+          scope.accountId
+        ),
         row.command,
         "dispatch",
         deadlineFor(row.command)

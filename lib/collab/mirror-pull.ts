@@ -9,8 +9,8 @@
  * - **Everything** on the first pull of this process, when a caller asks for a
  *   reconciliation (the change feed dropped frames), when the set of workspaces
  *   this person can see changed (access appears and disappears without the rows
- *   being written), when the mirror holds fewer rows than it should, and at
- *   least once an hour.
+ *   being written), when the mirror holds fewer rows than it should or another
+ *   server's, and at least once an hour.
  * - **What was written since** the newest row already held, on a server that
  *   answers `updatedSince`. Issues, plans and runs are never deleted one by one
  *   on the server, and every write moves `updatedAt`, so nothing is missed.
@@ -33,6 +33,8 @@ export const FULL_RECONCILE_MS = 60 * 60_000
 export const MAX_SCOPED_WORKSPACES = 5
 
 interface PullState {
+  /** The server the held rows came from. The mirror is keyed by org alone. */
+  source: string
   /** Newest `updatedAt` seen, on the server's clock. */
   watermark: number
   /** How far before `watermark` a write may have been missed. */
@@ -47,8 +49,8 @@ const states = new Map<string, PullState>()
 /** When a server last turned out not to know `updatedSince`, by base URL. */
 const deltaRefusedAt = new Map<string, number>()
 
-function stateKey(baseUrl: string, orgId: string, resource: CollabRowResource): string {
-  return JSON.stringify([getDb().name, baseUrl, orgId, resource])
+function stateKey(orgId: string, resource: CollabRowResource): string {
+  return JSON.stringify([getDb().name, orgId, resource])
 }
 
 /** The next pull of this org reads everything, whatever is remembered. */
@@ -59,7 +61,7 @@ export function forgetMirrorPullState(orgId?: string): void {
     return
   }
   for (const key of states.keys()) {
-    if ((JSON.parse(key) as string[])[2] === orgId) states.delete(key)
+    if ((JSON.parse(key) as string[])[1] === orgId) states.delete(key)
   }
 }
 
@@ -70,6 +72,17 @@ async function visibleDirectory(orgId: string): Promise<{ key: string; ids: Set<
     key: JSON.stringify(rows.map((row) => [row.id, row.state ?? null]).sort()),
     ids: new Set(rows.map((row) => row.id)),
   }
+}
+
+/** Whether rows are held for another set of workspaces than the directory now lists. */
+export async function isMirrorDirectoryStale(orgId: string): Promise<boolean> {
+  const held = (["issues", "plans", "runs"] as const).flatMap((resource) => {
+    const state = states.get(stateKey(orgId, resource))
+    return state ? [state.directory] : []
+  })
+  if (held.length === 0) return false
+  const { key } = await visibleDirectory(orgId)
+  return held.some((directory) => directory !== key)
 }
 
 export interface MirrorPullScope extends CollabMirrorScope {
@@ -115,20 +128,23 @@ export async function pullMirror<
 
   // A caller that names one workspace gets exactly that listing. It says
   // nothing about the rest of the org, so nothing is remembered from it.
+  const key = stateKey(orgId, source.resource)
   if (workspaceId !== undefined) {
     const rows = own(await source.list({ workspaceId }))
     assertCurrent()
+    // Two servers' rows are now mixed; only a whole listing sorts them out.
+    if (states.get(key)?.source !== client.baseUrl) states.delete(key)
     await source.replace({ orgId, workspaceId }, rows)
     return rows.length
   }
 
-  const key = stateKey(client.baseUrl, orgId, source.resource)
   const directory = await visibleDirectory(orgId)
   const state = states.get(key)
   const startedAt = now()
   const incremental =
     !scope.full &&
     state !== undefined &&
+    state.source === client.baseUrl &&
     state.directory === directory.key &&
     startedAt - state.fullAt < FULL_RECONCILE_MS &&
     (await source.count(orgId)) >= state.count
@@ -174,6 +190,7 @@ export async function pullMirror<
   assertCurrent()
   await source.replace({ orgId }, rows)
   states.set(key, {
+    source: client.baseUrl,
     watermark: newest(rows, 0),
     // A row written while the pages were being read can have moved past them,
     // with an older stamp than a row seen on the last page.

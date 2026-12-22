@@ -94,7 +94,8 @@ describe("createOutboundRunner", () => {
     expect(call).toHaveBeenCalledWith(
       "connector_send",
       { x: 1 },
-      expect.objectContaining({ idempotencyKey: expect.any(String) })
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+      scope.accountId
     )
     const sent = await listByStatus("sent")
     expect(sent).toHaveLength(1)
@@ -178,7 +179,8 @@ describe("createOutboundRunner", () => {
       {
         idempotencyKey: "mobile-step-result:rst-sensitive:0",
         traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/),
-      }
+      },
+      scope.accountId
     )
     expect(await getDb().mobileOutboundQueue.count()).toBe(0)
     const receipt = await getDb().mobileStepReceipts.get("rst-sensitive")
@@ -267,7 +269,8 @@ describe("createOutboundRunner", () => {
     expect(call).toHaveBeenCalledWith(
       "memory_update",
       { text: "legacy compatibility write" },
-      expect.any(Object)
+      expect.any(Object),
+      scope.accountId
     )
     expect(await listByStatus("pending")).toEqual([
       expect.objectContaining({ actionId: "frozen-action", attempts: 0 }),
@@ -1237,7 +1240,8 @@ describe("outbound runner liveness", () => {
     expect(call).toHaveBeenCalledWith(
       "workflow_trigger_manual",
       { workflowId: "w" },
-      expect.objectContaining({ idempotencyKey: "left-behind-key" })
+      expect.objectContaining({ idempotencyKey: "left-behind-key" }),
+      scope.accountId
     )
     expect((await getDb().mobileOutboundQueue.get("left-behind"))?.status).toBe("sent")
     await runner.stop()

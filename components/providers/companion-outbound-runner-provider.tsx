@@ -56,10 +56,10 @@ import {
 const POST_TRIGGER_RUN_SYNC_DELAY_MS = 2500
 
 const liveDispatcher: OutboundDispatcher = {
-  async call(command, payload, options) {
+  async call(command, payload, options, accountId) {
     if (command.startsWith("collab_")) {
       const { dispatchCollabOutbound } = await import("@/lib/collab/outbound-dispatcher")
-      return dispatchCollabOutbound(command as never, payload)
+      return dispatchCollabOutbound(command as never, payload, { localAccountId: accountId })
     }
     // Interactive commands need a device-bound lease. It is TAKEN by the
     // runner's pre-flight gate below, not here: minting inside the dispatch put

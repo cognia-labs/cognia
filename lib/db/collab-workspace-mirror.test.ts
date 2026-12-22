@@ -3,9 +3,11 @@ import { createDbTestFixture } from "./test-fixture"
 import {
   getCollabWorkspace,
   listCollabWorkspaces,
+  pruneCollabWorkspaces,
   removeCollabWorkspace,
   replaceCollabWorkspaces,
 } from "./collab-workspace-mirror"
+import type { CollabIssueMirrorRow } from "./collab-issue-mirror-types"
 import type { CollabWorkspaceMirrorRow } from "./collab-workspace-mirror-types"
 
 const dbFixture = createDbTestFixture()
@@ -76,5 +78,33 @@ describe("collab workspace mirror", () => {
     await removeCollabWorkspace("org_acme", "proj-1")
     expect((await listCollabWorkspaces("org_acme")).map((entry) => entry.id)).toEqual(["proj-2"])
     expect(await getCollabWorkspace("org_other", "proj-1")).toBeDefined()
+  })
+})
+
+describe("access that ended", () => {
+  const issue = (id: string, orgId: string, workspaceId: string) =>
+    ({ id, orgId, workspaceId, updatedAt: 1, boardOrder: 1 }) as CollabIssueMirrorRow
+
+  beforeEach(async () => {
+    await getDb().collabIssues.clear()
+    await replaceCollabWorkspaces("org_acme", [row(), row({ id: "proj-2" })])
+    await getDb().collabIssues.bulkPut([
+      issue("a", "org_acme", "proj-1"),
+      issue("b", "org_acme", "proj-2"),
+      // Filed under a workspace the directory never listed.
+      issue("c", "org_acme", "proj-3"),
+      issue("d", "org_other", "proj-2"),
+    ])
+  })
+
+  it("takes the rows of every workspace no longer visible, in that org only", async () => {
+    await pruneCollabWorkspaces("org_acme", new Set(["proj-1"]))
+    expect((await listCollabWorkspaces("org_acme")).map((entry) => entry.id)).toEqual(["proj-1"])
+    expect(await getDb().collabIssues.toCollection().primaryKeys()).toEqual(["a", "d"])
+  })
+
+  it("takes the rows of one refused workspace with it", async () => {
+    await removeCollabWorkspace("org_acme", "proj-2")
+    expect(await getDb().collabIssues.toCollection().primaryKeys()).toEqual(["a", "c", "d"])
   })
 })

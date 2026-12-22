@@ -259,11 +259,15 @@ export async function replaceUserMemberships(
  * dropped connection says nothing about who is in it.
  */
 export async function removeWorkspaceRoster(orgId: string, workspaceId: string): Promise<void> {
-  const ids = await getDb()
-    .workspaceMemberships.where("[orgId+workspaceId]")
+  // One handle throughout: the active database can change between two reads,
+  // and another profile may hold a seat under the same key. An empty delete
+  // still wakes every reader of the seats, hence the lookup.
+  const { workspaceMemberships } = getDb()
+  const ids = await workspaceMemberships
+    .where("[orgId+workspaceId]")
     .equals([orgId, workspaceId])
     .primaryKeys()
-  if (ids.length > 0) await getDb().workspaceMemberships.bulkDelete(ids)
+  if (ids.length > 0) await workspaceMemberships.bulkDelete(ids)
 }
 
 /**

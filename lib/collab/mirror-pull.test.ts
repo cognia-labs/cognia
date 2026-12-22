@@ -47,7 +47,7 @@ function issue(id: string, updatedAt: number, overrides: Partial<CollabIssue> = 
 }
 
 /** A server holding `rows`; `delta` is whether it knows `updatedSince`. */
-function server(rows: CollabIssue[], delta = true) {
+function server(rows: CollabIssue[], delta = true, baseUrl = "https://collab.test") {
   const state = { rows, now: 1_000_000 }
   const listIssues = jest.fn(async (_org: string, query: { workspaceId?: string } = {}) =>
     state.rows.filter((row) => !query.workspaceId || row.workspaceId === query.workspaceId)
@@ -56,7 +56,7 @@ function server(rows: CollabIssue[], delta = true) {
     delta ? state.rows.filter((row) => row.updatedAt >= since) : null
   )
   const client = {
-    baseUrl: "https://collab.test",
+    baseUrl,
     listIssues,
     listUpdatedSince,
   } as unknown as CollabClient
@@ -141,6 +141,23 @@ it.each([
   await s.pull(scope)
   expect(s.listIssues).toHaveBeenCalledTimes(2)
   expect(s.listUpdatedSince).not.toHaveBeenCalled()
+  expect(await titles()).toEqual({ a: "a" })
+})
+
+it("does not resume one server's reading over another server's rows", async () => {
+  const a = server([issue("a", 900_000)])
+  const b = server([issue("b", 900_000)], true, "https://other.test")
+  await a.pull()
+  await b.pull()
+  expect(await titles()).toEqual({ b: "b" })
+  await a.pull()
+  expect(a.listUpdatedSince).not.toHaveBeenCalled()
+  expect(await titles()).toEqual({ a: "a" })
+
+  // One workspace read from the other server mixes the two just the same.
+  await b.pull({ workspaceId: "ws_1" })
+  await a.pull()
+  expect(a.listUpdatedSince).not.toHaveBeenCalled()
   expect(await titles()).toEqual({ a: "a" })
 })
 

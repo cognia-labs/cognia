@@ -21,6 +21,8 @@
  * Mechanical module — no network, no gating.
  */
 
+import Dexie from "dexie"
+
 import type { CollabWorkspaceMirrorRow } from "./collab-workspace-mirror-types"
 import { getDb } from "./schema"
 
@@ -62,7 +64,41 @@ export async function replaceCollabWorkspaces(
   })
 }
 
-/** Forget one workspace the server refused to show this person. */
+/**
+ * Forget every mirrored workspace of an org outside `visible`, with the issues,
+ * plans and runs filed under it. A row is hidden the moment its workspace is,
+ * whether or not the listing that would have dropped it can be read.
+ */
+export async function pruneCollabWorkspaces(
+  orgId: string,
+  visible: ReadonlySet<string>
+): Promise<void> {
+  const db = getDb()
+  const rowTables = [db.collabIssues, db.collabPlans, db.collabRuns]
+  await db.transaction("rw", [db.collabOrgWorkspaces, ...rowTables], async () => {
+    const listed = await db.collabOrgWorkspaces.where("orgId").equals(orgId).primaryKeys()
+    const hidden = listed.filter(([, id]) => !visible.has(id))
+    if (hidden.length > 0) await db.collabOrgWorkspaces.bulkDelete(hidden)
+    for (const table of rowTables) {
+      // One index entry per workspace: unchanged access reads no row.
+      const held = (await table
+        .where("[orgId+workspaceId]")
+        .between([orgId, Dexie.minKey], [orgId, Dexie.maxKey])
+        .uniqueKeys()) as unknown as [string, string][]
+      const gone = held.filter(([, workspaceId]) => !visible.has(workspaceId))
+      if (gone.length > 0) await table.where("[orgId+workspaceId]").anyOf(gone).delete()
+    }
+  })
+}
+
+/** Forget one workspace the server refused to show this person, and what it held. */
 export async function removeCollabWorkspace(orgId: string, id: string): Promise<void> {
-  await getDb().collabOrgWorkspaces.delete([orgId, id])
+  const db = getDb()
+  const rowTables = [db.collabIssues, db.collabPlans, db.collabRuns]
+  await db.transaction("rw", [db.collabOrgWorkspaces, ...rowTables], async () => {
+    await db.collabOrgWorkspaces.delete([orgId, id])
+    for (const table of rowTables) {
+      await table.where("[orgId+workspaceId]").equals([orgId, id]).delete()
+    }
+  })
 }

@@ -203,6 +203,12 @@ export type CollabAccessSignal =
     }
   | { reason: "gap" }
 
+/**
+ * What the feed tells a reader of shared comments, which no mirror holds: one
+ * landed on this issue, or frames may have been missed and one may have on any.
+ */
+export type CollabIssueCommentSignal = { reason: "changed"; issueId: string } | { reason: "gap" }
+
 /** One signal, by profile. A throwing subscriber never stops the rest. */
 function createProfileSignal<T>() {
   const byProfile = new Map<string, Set<(signal: T) => void>>()
@@ -235,6 +241,7 @@ function createProfileSignal<T>() {
 
 const notificationSignal = createProfileSignal<CollabNotificationSignal>()
 const accessSignal = createProfileSignal<CollabAccessSignal>()
+const issueCommentSignal = createProfileSignal<CollabIssueCommentSignal>()
 
 /**
  * Hear this profile's notification signals. The feed and the notification sync
@@ -247,6 +254,10 @@ export const publishCollabNotificationSignal = notificationSignal.publish
 /** Hear that somebody's access, or a workspace, changed in this profile's org. */
 export const subscribeCollabAccessSignals = accessSignal.subscribe
 export const publishCollabAccessSignal = accessSignal.publish
+
+/** Hear which shared issue a comment landed on. */
+export const subscribeCollabIssueCommentSignals = issueCommentSignal.subscribe
+export const publishCollabIssueCommentSignal = issueCommentSignal.publish
 
 interface FeedTarget {
   client: CollabClient
@@ -464,8 +475,15 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
             invalidateOrgFileSharingPolicy({ localAccountId, orgId: target.orgId }, frame.revision)
             return
           }
-          if (frame.kind === "resync") publishCollabAccessSignal(localAccountId, { reason: "gap" })
-          else if (
+          if (frame.kind === "resync") {
+            publishCollabAccessSignal(localAccountId, { reason: "gap" })
+            publishCollabIssueCommentSignal(localAccountId, { reason: "gap" })
+          } else if (frame.entity === "issue_event") {
+            publishCollabIssueCommentSignal(localAccountId, {
+              reason: "changed",
+              issueId: frame.id,
+            })
+          } else if (
             frame.entity === "membership" ||
             frame.entity === "workspace" ||
             frame.entity === "access_request" ||
@@ -504,6 +522,9 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
       attempt = 0
       setCollabFeedLive(localAccountId, true)
       onNotification({ reason: "connected" })
+      // A comment posted between a reader's read and this subscription reached
+      // nobody, on the first connection as much as on a later one.
+      publishCollabIssueCommentSignal(localAccountId, { reason: "gap" })
       if (connectedBefore) publishCollabAccessSignal(localAccountId, { reason: "gap" })
       // The server subscribes the socket before it answers the upgrade, so a
       // refresh that starts now leaves no gap: a change is either in what it

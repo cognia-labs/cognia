@@ -10,6 +10,7 @@ import {
   parseFeedFrame,
   publishCollabNotificationSignal,
   subscribeCollabAccessSignals,
+  subscribeCollabIssueCommentSignals,
   subscribeCollabNotificationSignals,
   type CollabNotificationSignal,
 } from "./feed"
@@ -291,6 +292,23 @@ describe("installCollabFeed", () => {
     ])
     expect(h.refreshLegs.mock.calls.map(([, legs]) => legs)).toEqual([["issues"]])
 
+    unsubscribe()
+    stop()
+  })
+
+  it("names the issue a comment landed on, and says when one may have been missed", async () => {
+    const h = harness()
+    const heard = jest.fn()
+    const unsubscribe = subscribeCollabIssueCommentSignals("acct-comment", heard)
+    const stop = await h.settle("acct-comment")
+    expect(heard.mock.calls).toEqual([[{ reason: "gap" }]])
+    const send = (body: object) => h.handlers[0]!.onMessage!(JSON.stringify(body))
+    send({ kind: "invalidate", entity: "issue", id: "iss_1", workspaceId: "ws" })
+    expect(heard).toHaveBeenCalledTimes(1)
+    send({ kind: "invalidate", entity: "issue_event", id: "iss_1", workspaceId: "ws" })
+    expect(heard).toHaveBeenLastCalledWith({ reason: "changed", issueId: "iss_1" })
+    send({ kind: "resync" })
+    expect(heard).toHaveBeenLastCalledWith({ reason: "gap" })
     unsubscribe()
     stop()
   })
