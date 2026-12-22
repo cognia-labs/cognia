@@ -238,6 +238,7 @@
     "team_files_folder_clash": "已有同名的文件夹，且其中有文件。",
     "team_files_forbidden": "你在这个工作区的角色不允许此操作。",
     "team_files_restricted_folder": "此文件夹受限，请向工作区维护者申请访问权限。",
+    "team_files_existing_only": "目前只能更新这里已有的文件，因此没有添加这个新名称。",
     "team_files_held_back": "团队文件不支持此操作。",
     "team_files_inputs_full": "那条消息已带满团队文件。",
     "team_files_integrity": "下载的内容与文件不一致，请重试。",
@@ -357,6 +358,8 @@
     "team-files-maintainer": "需要维护者",
     "team-files-organize": "团队文件暂不支持",
     "team-files-phone": "需在桌面端",
+    "team-files-existing-only": "目前只能修改已有文件",
+    "team-files-archived": "该工作区已归档",
     "team-files-read-only": "团队文件当前只读",
     "team-files-share": "通过工作区共享",
     "team-files-viewer": "查看者只能读取"

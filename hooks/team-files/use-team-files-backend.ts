@@ -43,6 +43,7 @@ import {
   teamFilesErrorCode,
   teamFolderChain,
   teamFolderRow,
+  teamCreateHeldBack,
   teamWriteHeldBack,
 } from "@/lib/team-files/files-entries"
 import { createTeamFilesOps, type TeamPendingFolders } from "@/lib/team-files/files-ops"
@@ -272,6 +273,13 @@ export function teamPlaceCapabilities(
     phone,
     role: workspace?.role ?? null,
     featureState: workspace?.featureState ?? null,
+    archived: workspace?.archived ?? false,
+  })
+  const create = teamCreateHeldBack({
+    phone,
+    role: workspace?.role ?? null,
+    featureState: workspace?.featureState ?? null,
+    archived: workspace?.archived ?? false,
   })
   const maintainer =
     workspace?.role === null || workspace?.role === undefined || workspace.role === "maintainer"
@@ -285,6 +293,7 @@ export function teamPlaceCapabilities(
     maxPreviewBytes: TEAM_FILES_PREVIEW_MAX_BYTES,
     workspaceFiles: true,
     write: write ?? true,
+    createFiles: create ?? true,
     deleteForever: write ?? (maintainer ? true : TEAM_FILES_HELD_BACK.maintainer),
     organize: TEAM_FILES_HELD_BACK.organize,
     duplicate: TEAM_FILES_HELD_BACK.duplicate,
@@ -301,7 +310,7 @@ export function useTeamFilesBackend(
   const session = useTeamFilesSession(
     deps.resolveContext ? { resolveContext: deps.resolveContext } : {}
   )
-  const { view: workspacesView } = useTeamWorkspaces({
+  const { view: workspacesView, refresh: refreshWorkspaces } = useTeamWorkspaces({
     ...(deps.resolveContext ? { resolveContext: deps.resolveContext } : {}),
     ...(deps.fetchCapabilities ? { fetchCapabilities: deps.fetchCapabilities } : {}),
     ...(deps.now ? { now: deps.now } : {}),
@@ -1052,7 +1061,11 @@ export function useTeamFilesBackend(
     [pending, folders]
   )
 
-  const refresh = useCallback(() => read({ force: true }), [read])
+  // What this person may do here is part of what Refresh is asked to bring up to date.
+  const refresh = useCallback(() => {
+    refreshWorkspaces()
+    return read({ force: true })
+  }, [read, refreshWorkspaces])
   const currentError =
     session === null
       ? "team_files_signed_out"

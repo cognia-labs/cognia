@@ -81,6 +81,9 @@ export function FilesNewMenu({
   const hint = useFilesHeldBackHint()
   const createHeldBack = heldBackOf(capabilities.createDocuments)
   const writeHeldBack = heldBackOf(capabilities.write)
+  // Uploading stays offered where only existing files take changes: a file
+  // already there gets a version, and a new path is refused with that reason.
+  const addHeldBack = writeHeldBack ?? heldBackOf(capabilities.createFiles)
   const createHint = createHeldBack
     ? createHeldBack.remedy === "desktop"
       ? t("remote.createOnDesktopHint")
@@ -159,13 +162,13 @@ export function FilesNewMenu({
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => folderInputRef.current?.click()}
-            disabled={writeHeldBack !== null}
-            title={writeHeldBack ? hint(writeHeldBack) : undefined}
+            disabled={addHeldBack !== null}
+            title={addHeldBack ? hint(addHeldBack) : undefined}
             data-testid="files-new-upload-folder"
           >
             <FolderUpIcon aria-hidden />
             {t("new.uploadFolder")}
-            <HeldBackShortcut heldBack={writeHeldBack} />
+            <HeldBackShortcut heldBack={addHeldBack} />
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => actions.newCanvasDocument()}
@@ -207,13 +210,13 @@ export function FilesNewMenu({
           ) : null}
           <DropdownMenuItem
             onSelect={() => openFolderDialog({ mode: "create", parentId: folderId })}
-            disabled={writeHeldBack !== null}
-            title={writeHeldBack ? hint(writeHeldBack) : undefined}
+            disabled={addHeldBack !== null}
+            title={addHeldBack ? hint(addHeldBack) : undefined}
             data-testid="files-new-folder"
           >
             <FolderPlusIcon aria-hidden />
             {t("new.folder")}
-            <HeldBackShortcut heldBack={writeHeldBack} />
+            <HeldBackShortcut heldBack={addHeldBack} />
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

@@ -82,9 +82,15 @@ describe("loadTeamWorkspaces", () => {
   it("lists the workspaces with team files, sorted, minus off and hidden, keeping unknown ones", async () => {
     const { context, fetchCapabilities } = setup()
     await expect(loadTeamWorkspaces(context, { fetchCapabilities })).resolves.toEqual([
-      { id: "ws_design", name: "Design", role: "maintainer", featureState: "available" },
-      { id: "ws_ops", name: "Ops", role: "viewer", featureState: "read-only" },
-      { id: "ws_unknown", name: "Unknown", role: null, featureState: null },
+      {
+        id: "ws_design",
+        name: "Design",
+        role: "maintainer",
+        featureState: "available",
+        archived: false,
+      },
+      { id: "ws_ops", name: "Ops", role: "viewer", featureState: "read-only", archived: false },
+      { id: "ws_unknown", name: "Unknown", role: null, featureState: null, archived: false },
     ])
   })
 
@@ -156,8 +162,8 @@ describe("loadTeamWorkspaces", () => {
     const context = server.collabContext()
     const listed = await loadTeamWorkspaces(context)
     expect(listed).toEqual([
-      { id: "ws_a", name: "Alpha", role: "maintainer", featureState: "available" },
-      { id: "ws_b", name: "Beta", role: "viewer", featureState: "read-only" },
+      { id: "ws_a", name: "Alpha", role: "maintainer", featureState: "available", archived: false },
+      { id: "ws_b", name: "Beta", role: "viewer", featureState: "read-only", archived: false },
     ])
     expect(server.requests.filter((r) => r.includes("/capabilities"))).toHaveLength(0)
     expect(server.requests.filter((r) => r.endsWith("/workspaces"))).toHaveLength(1)

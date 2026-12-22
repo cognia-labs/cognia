@@ -14,12 +14,16 @@
  * - **In memory only**, shared by everything mounted (the sidebar group, the
  *   location, the save dialog) and keyed by the whole scope, so an org switch
  *   never paints the old org's list; a collaboration scope change re-reads it.
+ * - **Follows access changes**: the change feed says when this person's seat or a
+ *   workspace changed, and Refresh asks again. Neither blanks the list on screen.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
+import { CollabError } from "@/lib/collab/client"
 import { resolveCurrentCollabContext, type CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { subscribeCollabScopeChanged } from "@/lib/collab/scope-events"
+import { useCollabAccessSignal } from "@/hooks/collab/use-collab-access-signal"
 import {
   forgetTeamWorkspaces,
   loadTeamWorkspaces,
@@ -41,11 +45,15 @@ export type TeamWorkspacesView =
 
 export function useTeamWorkspaces(deps: TeamWorkspacesDeps = {}): {
   view: TeamWorkspacesView
+  /** Start over: shows loading. For a list that failed. */
   retry: () => void
+  /** Ask again behind what is on screen. */
+  refresh: () => void
 } {
   const [view, setView] = useState<TeamWorkspacesView>({ status: "loading" })
   const [generation, setGeneration] = useState(0)
   const { resolveContext, fetchCapabilities, now, enabled = true } = deps
+  const userId = useRef<string | null>(null)
 
   useEffect(() => {
     if (!enabled) return
@@ -55,21 +63,26 @@ export function useTeamWorkspaces(deps: TeamWorkspacesDeps = {}): {
         const context = await (resolveContext ?? resolveCurrentCollabContext)()
         if (cancelled) return
         if (!context) {
+          userId.current = null
           setView({ status: "signed-out" })
           return
         }
+        userId.current = context.userId
         const workspaces = await loadTeamWorkspaces(context, {
           ...(fetchCapabilities ? { fetchCapabilities } : {}),
           ...(now ? { now } : {}),
         })
         if (!cancelled) setView({ status: "ready", workspaces })
       } catch (error) {
-        if (!cancelled) {
-          setView({
-            status: "error",
-            message: error instanceof Error ? error.message : String(error),
-          })
-        }
+        if (cancelled) return
+        const refused =
+          error instanceof CollabError && (error.status === 401 || error.status === 403)
+        // A refresh that could not reach the server leaves the list as it was.
+        setView((shown) =>
+          shown.status === "ready" && !refused
+            ? shown
+            : { status: "error", message: error instanceof Error ? error.message : String(error) }
+        )
       }
     }
     void run()
@@ -94,5 +107,20 @@ export function useTeamWorkspaces(deps: TeamWorkspacesDeps = {}): {
     setGeneration((value) => value + 1)
   }, [])
 
-  return { view, retry }
+  const refresh = useCallback(() => {
+    forgetTeamWorkspaces()
+    setGeneration((value) => value + 1)
+  }, [])
+
+  useCollabAccessSignal((signals) => {
+    const mine = signals.some(
+      (signal) =>
+        signal.reason === "gap" ||
+        (signal.entity !== "access_request" &&
+          (!signal.userId || !userId.current || signal.userId === userId.current))
+    )
+    if (mine) refresh()
+  }, enabled)
+
+  return { view, retry, refresh }
 }

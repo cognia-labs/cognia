@@ -18,14 +18,14 @@ jest.mock("./team-access-requests-dialog", () => ({
 
 const retry = jest.fn()
 function showing(view: TeamWorkspacesView) {
-  jest.mocked(useTeamWorkspaces).mockReturnValue({ view, retry })
+  jest.mocked(useTeamWorkspaces).mockReturnValue({ view, retry, refresh: jest.fn() })
 }
 
 const WORKSPACES: TeamWorkspacesView = {
   status: "ready",
   workspaces: [
-    { id: "ws_design", name: "Design", role: "member", featureState: "available" },
-    { id: "ws_ops", name: "Ops", role: "viewer", featureState: "read-only" },
+    { id: "ws_design", name: "Design", role: "member", featureState: "available", archived: false },
+    { id: "ws_ops", name: "Ops", role: "viewer", featureState: "read-only", archived: false },
   ],
 }
 

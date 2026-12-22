@@ -39,7 +39,12 @@ import type { TeamWorkspace } from "@/lib/team-files/session"
 import { filesLocationHref } from "@/lib/files-library/deep-link"
 import { teamParentPath } from "@/lib/files-library/team-section"
 import { isCapacitor } from "@/lib/platform/detect"
-import { inFilesTerms, teamFilesErrorCode, teamWriteHeldBack } from "@/lib/team-files/files-entries"
+import {
+  inFilesTerms,
+  teamCreateHeldBack,
+  teamFilesErrorCode,
+  teamWriteHeldBack,
+} from "@/lib/team-files/files-entries"
 import {
   freeTeamPath,
   TEAM_FILES_SAVE_MAX_BYTES,
@@ -60,6 +65,7 @@ export function writableTeamWorkspaces(workspaces: readonly TeamWorkspace[]): Te
         phone: false,
         role: workspace.role,
         featureState: workspace.featureState,
+        archived: workspace.archived,
       }) === null
   )
 }
@@ -102,6 +108,15 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
     if (draft) setDraft({ ...draft, ...patch })
   }
   const workspace = writable.find((candidate) => candidate.id === draft?.workspaceId)
+  // A new path is refused here though a version of a file already there is not.
+  const existingOnly =
+    workspace !== undefined &&
+    teamCreateHeldBack({
+      phone: false,
+      role: workspace.role,
+      featureState: workspace.featureState,
+      archived: workspace.archived,
+    }) !== null
   const errorMessage = (code: string) =>
     tFiles.has(`errors.${code}`) ? tFiles(`errors.${code}`) : tFiles("errors.unknown")
   const tooLarge = (source?.byteSize ?? 0) > TEAM_FILES_SAVE_MAX_BYTES
@@ -144,6 +159,10 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
       const existing = await inFilesTerms(() => session.client.lookup(workspace.id, path))
       if (existing) {
         update({ conflict: { path, baseVersionId: existing.currentVersion.id } })
+        return
+      }
+      if (existingOnly) {
+        toast.error(errorMessage("team_files_existing_only"))
         return
       }
       await start("new-file", path)
@@ -227,14 +246,16 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
               <Button variant="outline" onClick={() => update({ conflict: null })} disabled={busy}>
                 {t("save.back")}
               </Button>
-              <Button
-                variant="outline"
-                onClick={() => void keepBoth(draft.conflict!.path)}
-                disabled={busy}
-                data-testid="team-files-save-keep-both"
-              >
-                {t("save.keepBoth")}
-              </Button>
+              {existingOnly ? null : (
+                <Button
+                  variant="outline"
+                  onClick={() => void keepBoth(draft.conflict!.path)}
+                  disabled={busy}
+                  data-testid="team-files-save-keep-both"
+                >
+                  {t("save.keepBoth")}
+                </Button>
+              )}
               <Button
                 onClick={() =>
                   void start("new-version", draft.conflict!.path, draft.conflict!.baseVersionId)
@@ -274,6 +295,14 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
                   ))}
                 </SelectContent>
               </Select>
+              {existingOnly ? (
+                <p
+                  className="text-sm text-muted-foreground"
+                  data-testid="team-files-save-existing-only"
+                >
+                  {t("save.existingOnly")}
+                </p>
+              ) : null}
             </div>
             {workspace ? (
               <div className="flex flex-col gap-2">
@@ -285,7 +314,11 @@ export function SaveToTeamFilesDialog({ open, onOpenChange, source }: SaveToTeam
                   path={draft.path}
                   onPathChange={(path) => update({ path })}
                   created={draft.created}
-                  onCreate={(path) => update({ created: [...draft.created, path], path })}
+                  onCreate={
+                    existingOnly
+                      ? undefined
+                      : (path) => update({ created: [...draft.created, path], path })
+                  }
                 />
               </div>
             ) : null}

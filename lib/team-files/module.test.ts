@@ -11,8 +11,8 @@ describe("the team-files manifest", () => {
     ])
   })
 
-  it("depends on the collaboration module for a person's grant, and on Files for its location", () => {
-    expect(teamFilesModule.dependsOn).toEqual(["collab", "files-library"])
+  it("depends on the collaboration module for a person's grant, on the data module, and on Files for its location", () => {
+    expect(teamFilesModule.dependsOn).toEqual(["collab", "data", "files-library"])
   })
 
   it("provides the team-files port the Files page, the save entries and the composer reach it through", async () => {

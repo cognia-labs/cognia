@@ -20,6 +20,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import {
+  heldBackOf,
   FilesBackendError,
   FilesBatchError,
   FilesUploadSkippedError,
@@ -139,6 +140,15 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
   const write = () => {
     if (capabilities.write !== undefined && capabilities.write !== true) {
       heldBackError(capabilities.write)
+    }
+  }
+
+  const createHeldBack = heldBackOf(capabilities.createFiles)
+  /** A path that is not there yet. Told apart so the refusal can say an update still works. */
+  const create = () => {
+    write()
+    if (createHeldBack) {
+      throw new FilesBackendError("team_files_existing_only", { cause: createHeldBack })
     }
   }
 
@@ -345,6 +355,14 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
             : { kind: "mustNotExist" }
         }
       }
+      // Asked before a byte is hashed: the server refuses the reservation of a
+      // new path here, and a teammate's existing file still takes a version.
+      if (createHeldBack && state.precondition.kind === "mustNotExist") {
+        const current = await inFilesTerms(() =>
+          client.lookup(workspaceId, state.path!, options.signal ? { signal: options.signal } : {})
+        )
+        if (!current) create()
+      }
       options.onProgress?.({ uploadedBytes: 0, totalBytes: file.size })
 
       for (let attempt = 0; attempt < 4; attempt++) {
@@ -393,6 +411,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
             const choice = await options.onConflict({
               name: teamPathName(currentPath),
               path: currentPath,
+              ...(createHeldBack ? { keepBothHeldBack: createHeldBack } : {}),
               ...(error.current
                 ? {
                     existingVersionId: error.current.currentVersion.id,
@@ -410,6 +429,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
                 : { kind: "force" }
               continue
             }
+            create()
             // "keep-both": pick the next free numbered sibling path (same helper as SaveToTeamFilesDialog).
             state.path = await inFilesTerms(() => freeTeamPath(client, workspaceId, currentPath))
             state.precondition = { kind: "mustNotExist" }
@@ -429,7 +449,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     artifactFor: async () => null,
 
     createFolder: async (name, parentId) => {
-      write()
+      create()
       const path = childPath(folderPath(workspaceId, parentId), name)
       const created = await inFilesTerms(() => api().createFolder(workspaceId, { path }))
       const id = teamFolderId(workspaceId, created.path)

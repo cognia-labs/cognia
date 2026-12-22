@@ -23,8 +23,15 @@ const DESIGN: TeamWorkspace = {
   name: "Design",
   role: "member",
   featureState: "available",
+  archived: false,
 }
-const OPS: TeamWorkspace = { id: "ws_ops", name: "Ops", role: "viewer", featureState: "read-only" }
+const OPS: TeamWorkspace = {
+  id: "ws_ops",
+  name: "Ops",
+  role: "viewer",
+  featureState: "read-only",
+  archived: false,
+}
 const ROOT = "/runs/r1"
 const CALL = { sessionId: "sess_1", executionRunId: "run_1" }
 const text = (value: string) => new TextEncoder().encode(value)

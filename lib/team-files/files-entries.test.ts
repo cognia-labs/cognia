@@ -233,28 +233,55 @@ describe("inFilesTerms", () => {
 
 describe("teamWriteHeldBack", () => {
   it("holds changes back on a phone, in a read-only rollout and for a Viewer", () => {
-    expect(teamWriteHeldBack({ phone: true, role: "maintainer", featureState: "available" })).toBe(
-      TEAM_FILES_HELD_BACK.phone
-    )
-    expect(teamWriteHeldBack({ phone: false, role: "member", featureState: "read-only" })).toBe(
-      TEAM_FILES_HELD_BACK.readOnly
-    )
-    expect(teamWriteHeldBack({ phone: false, role: "member", featureState: "off" })).toBe(
-      TEAM_FILES_HELD_BACK.readOnly
-    )
-    expect(teamWriteHeldBack({ phone: false, role: "viewer", featureState: "available" })).toBe(
-      TEAM_FILES_HELD_BACK.viewer
-    )
+    expect(
+      teamWriteHeldBack({
+        phone: true,
+        role: "maintainer",
+        featureState: "available",
+        archived: false,
+      })
+    ).toBe(TEAM_FILES_HELD_BACK.phone)
+    expect(
+      teamWriteHeldBack({
+        phone: false,
+        role: "member",
+        featureState: "read-only",
+        archived: false,
+      })
+    ).toBe(TEAM_FILES_HELD_BACK.readOnly)
+    expect(
+      teamWriteHeldBack({ phone: false, role: "member", featureState: "off", archived: false })
+    ).toBe(TEAM_FILES_HELD_BACK.readOnly)
+    expect(
+      teamWriteHeldBack({
+        phone: false,
+        role: "viewer",
+        featureState: "available",
+        archived: false,
+      })
+    ).toBe(TEAM_FILES_HELD_BACK.viewer)
   })
 
   it("lets members and maintainers change files, and an unknown role try (the server decides)", () => {
     expect(
-      teamWriteHeldBack({ phone: false, role: "member", featureState: "available" })
+      teamWriteHeldBack({
+        phone: false,
+        role: "member",
+        featureState: "available",
+        archived: false,
+      })
     ).toBeNull()
     expect(
-      teamWriteHeldBack({ phone: false, role: "maintainer", featureState: "existing-only" })
+      teamWriteHeldBack({
+        phone: false,
+        role: "maintainer",
+        featureState: "existing-only",
+        archived: false,
+      })
     ).toBeNull()
-    expect(teamWriteHeldBack({ phone: false, role: null, featureState: null })).toBeNull()
+    expect(
+      teamWriteHeldBack({ phone: false, role: null, featureState: null, archived: false })
+    ).toBeNull()
   })
 
   it("labels every held-back reason with a desktop remedy only for the phone (rule 7)", () => {

@@ -62,6 +62,7 @@ describe("teamPlaceCapabilities", () => {
     name: "Design",
     role,
     featureState,
+    archived: false,
   })
 
   it("previews in place under the page's ceilings and holds back what the first version lacks", () => {

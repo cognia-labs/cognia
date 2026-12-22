@@ -71,6 +71,8 @@ export interface TeamWorkspace {
   role: WorkspaceRole | null
   /** The `team-files` rollout there; null when unknown. Never `off` (those are left out). */
   featureState: Exclude<CollabFeatureState, "off"> | null
+  /** Archived or retired: its files stay readable and nothing in it changes. */
+  archived: boolean
 }
 
 export interface TeamWorkspacesDeps {
@@ -105,6 +107,11 @@ function scopeKey(context: CurrentCollabContext): string {
   return [context.client.baseUrl, context.localAccountId, context.orgId, context.userId].join("|")
 }
 
+/** A server without the lifecycle names no state, and refuses no write over it. */
+function isArchived(workspace: Pick<CollabWorkspace, "state">): boolean {
+  return workspace.state !== undefined && workspace.state !== "active"
+}
+
 interface DescribedWorkspace {
   workspace: TeamWorkspace | null
   /** True when capabilities failed to load and we returned a degraded placeholder. */
@@ -125,7 +132,13 @@ async function describe(
     })
   } catch {
     return {
-      workspace: { id: workspace.id, name: workspace.name, role: null, featureState: null },
+      workspace: {
+        id: workspace.id,
+        name: workspace.name,
+        role: null,
+        featureState: null,
+        archived: isArchived(workspace),
+      },
       degraded: true,
     }
   }
@@ -138,6 +151,7 @@ async function describe(
       name: workspace.name,
       role: result.capabilities.standing.workspaceRole,
       featureState: state,
+      archived: isArchived(workspace),
     },
     degraded: false,
   }
@@ -179,6 +193,7 @@ export async function loadTeamWorkspaces(
               name: workspace.name,
               role: workspace.workspaceRole ?? null,
               featureState: workspace.teamFilesFeatureState,
+              archived: isArchived(workspace),
             },
             degraded: false,
           }

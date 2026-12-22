@@ -195,6 +195,10 @@ export const TEAM_FILES_HELD_BACK = {
   viewer: { reason: "team-files-viewer", remedy: "none" },
   /** The rollout stopped changes (read-only state). */
   readOnly: { reason: "team-files-read-only", remedy: "none" },
+  /** The rollout takes changes to files that exist and no new ones. */
+  existingOnly: { reason: "team-files-existing-only", remedy: "none" },
+  /** The workspace is archived or retired. */
+  archived: { reason: "team-files-archived", remedy: "none" },
   /** Ending trashed files for good takes a Maintainer. */
   maintainer: { reason: "team-files-maintainer", remedy: "none" },
 } as const satisfies Record<string, FilesHeldBack>
@@ -204,11 +208,27 @@ export function teamWriteHeldBack(input: {
   phone: boolean
   role: WorkspaceRole | null
   featureState: "available" | "existing-only" | "read-only" | "off" | null
+  archived: boolean
 }): FilesHeldBack | null {
   if (input.phone) return TEAM_FILES_HELD_BACK.phone
+  if (input.archived) return TEAM_FILES_HELD_BACK.archived
   if (input.featureState === "read-only" || input.featureState === "off") {
     return TEAM_FILES_HELD_BACK.readOnly
   }
   if (input.role === "viewer") return TEAM_FILES_HELD_BACK.viewer
   return null
+}
+
+/**
+ * Why a new path is held back: whatever holds back changes, and the rollout
+ * state that admits versions of existing files only. The server draws the same
+ * line (`Requirement::New` against `Requirement::Write`).
+ */
+export function teamCreateHeldBack(
+  input: Parameters<typeof teamWriteHeldBack>[0]
+): FilesHeldBack | null {
+  return (
+    teamWriteHeldBack(input) ??
+    (input.featureState === "existing-only" ? TEAM_FILES_HELD_BACK.existingOnly : null)
+  )
 }

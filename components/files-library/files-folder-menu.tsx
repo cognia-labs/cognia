@@ -57,6 +57,7 @@ export function useFilesFolderMenu(
   const gate = (heldBack: FilesHeldBack | null) =>
     heldBack ? { disabled: true, hint: hint(heldBack) } : {}
   const write = gate(heldBackOf(capabilities.write))
+  const create = gate(heldBackOf(capabilities.createFiles) ?? heldBackOf(capabilities.write))
   const organize = gate(heldBackOf(capabilities.organize))
 
   return [
@@ -65,7 +66,7 @@ export function useFilesFolderMenu(
       id: "new-subfolder",
       label: t("folders.newSubfolder"),
       icon: FolderPlusIcon,
-      ...write,
+      ...create,
       onSelect: () => {
         setFolderExpanded(folder.id, true)
         openFolderDialog({ mode: "create", parentId: folder.id })

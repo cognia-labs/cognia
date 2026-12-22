@@ -25,6 +25,7 @@ const DESIGN: TeamWorkspace = {
   name: "Design",
   role: "member",
   featureState: "available",
+  archived: false,
 }
 // Reading is enough: a Viewer's workspace is offered too.
 const VIEWERS: TeamWorkspace = {
@@ -32,6 +33,7 @@ const VIEWERS: TeamWorkspace = {
   name: "Viewers",
   role: "viewer",
   featureState: "read-only",
+  archived: false,
 }
 
 function setup(
@@ -52,6 +54,7 @@ function setup(
   jest.mocked(useTeamWorkspaces).mockReturnValue({
     view: options.view ?? { status: "ready", workspaces: [DESIGN, VIEWERS] },
     retry: jest.fn(),
+    refresh: jest.fn(),
   })
   const onPick = jest.fn()
   const onOpenChange = jest.fn()

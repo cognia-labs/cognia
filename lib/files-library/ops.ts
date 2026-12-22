@@ -121,6 +121,8 @@ export interface FilesUploadConflict {
   existingVersionId?: string
   existingByteSize?: number
   existingUpdatedAt?: number
+  /** Why "keep both" is not offered: it adds a path. */
+  keepBothHeldBack?: FilesHeldBack
 }
 
 export type FilesUploadConflictResolution = "new-version" | "keep-both" | "skip"
@@ -189,6 +191,12 @@ export interface FilesCapabilities {
    * and for a Viewer of a team workspace (ADR-0262).
    */
   write?: true | FilesHeldBack
+  /**
+   * Adding a path that is not there yet: a new file, a second copy, a folder.
+   * Absent: whatever `write` says. Held back on its own where only existing
+   * files take changes; an upload over one of them is still offered.
+   */
+  createFiles?: true | FilesHeldBack
   /** Ending trashed items for good. Absent: the library can. A team workspace needs a Maintainer. */
   deleteForever?: true | FilesHeldBack
   /**

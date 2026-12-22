@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { useFilesUploadConflictStore } from "@/stores/files-library/files-upload-conflict-store"
+import { useFilesHeldBackHint } from "./files-held-back"
 
 export function FilesUploadConflictDialog() {
   const t = useTranslations("files")
@@ -29,6 +30,8 @@ export function FilesUploadConflictDialog() {
   const decide = useFilesUploadConflictStore((s) => s.decide)
   const cancel = useFilesUploadConflictStore((s) => s.cancel)
   const [applyToAll, setApplyToAll] = useState(false)
+  const hint = useFilesHeldBackHint()
+  const keepBothHeldBack = pending?.conflict.keepBothHeldBack
 
   const handleDecide = (action: "new-version" | "keep-both" | "skip") => {
     const apply = applyToAll
@@ -81,6 +84,8 @@ export function FilesUploadConflictDialog() {
           <Button
             variant="outline"
             onClick={() => handleDecide("keep-both")}
+            disabled={keepBothHeldBack !== undefined}
+            title={keepBothHeldBack ? hint(keepBothHeldBack) : undefined}
             data-testid="files-upload-conflict-keep-both"
           >
             {t("uploadConflict.keepBoth")}

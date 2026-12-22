@@ -32,18 +32,26 @@ jest.mock("./run-team-save", () => ({ runTeamSave: jest.fn(async () => true) }))
 const ORG = "org_acme00000000000000000"
 const WS = "ws_design"
 
-const DESIGN: TeamWorkspace = { id: WS, name: "Design", role: "member", featureState: "available" }
+const DESIGN: TeamWorkspace = {
+  id: WS,
+  name: "Design",
+  role: "member",
+  featureState: "available",
+  archived: false,
+}
 const VIEWER: TeamWorkspace = {
   id: "ws_v",
   name: "Viewers",
   role: "viewer",
   featureState: "available",
+  archived: false,
 }
 const FROZEN: TeamWorkspace = {
   id: "ws_r",
   name: "Frozen",
   role: "maintainer",
   featureState: "read-only",
+  archived: false,
 }
 
 const retry = jest.fn()
@@ -62,6 +70,7 @@ function setup(
   jest.mocked(useTeamWorkspaces).mockReturnValue({
     view: options.view ?? { status: "ready", workspaces: [FROZEN, DESIGN, VIEWER] },
     retry,
+    refresh: jest.fn(),
   })
   const source =
     "source" in options
