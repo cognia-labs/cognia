@@ -72,8 +72,25 @@ describe("usePluginAuditLog", () => {
     await waitFor(() => expect(result.current.entries.map((entry) => entry.id)).toEqual(["d"]))
     expect(result.current.total).toBe(3)
 
-    const csv = await result.current.exportAs("csv")
-    expect(csv.split("\r\n")).toHaveLength(4)
+    expect(result.current.pluginIds).toEqual(["p", "q"])
+    expect(result.current.permissions).toEqual(["clipboard:read"])
+
+    const { summary } = await result.current.exportAs("csv")
+    expect(summary).toMatchObject({ filter: { pluginId: "p" }, entries: 3, complete: true })
+  })
+
+  it("keeps the last result, marked loading, while another query runs", async () => {
+    await appendPluginAuditRows([row("a", 1), row("b", 2, { pluginId: "q" })])
+    const { result, rerender } = renderHook(
+      ({ pluginId }: { pluginId: string }) => usePluginAuditLog({ pluginId, limit: 10 }),
+      { initialProps: { pluginId: "p" } }
+    )
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    rerender({ pluginId: "q" })
+    expect(result.current.loading).toBe(true)
+    expect(result.current.entries.map((entry) => entry.id)).toEqual(["a"])
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.entries.map((entry) => entry.id)).toEqual(["b"])
   })
 
   it("falls back to the guard's ring and follows its entries while the database is unreadable", async () => {

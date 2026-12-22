@@ -1,10 +1,10 @@
 "use client"
 
-// Shared single-row renderer for `PermissionAuditEntry` records. Extracted
-// from `plugin-permission-review.tsx` so both the per-plugin modal review
-// (last 25 entries for one pluginId) and the Governance > Audit Log
-// surface (last 200 entries across all plugins, with filters) render the
-// exact same shape — same Badge variants, same timestamp format, same
+// Shared single-row renderer for permission audit records. Extracted from
+// `plugin-permission-review.tsx` so both the per-plugin modal review (last
+// 25 entries for one pluginId, from the guard's ring) and the Governance >
+// Audit Log surface (the stored log across all plugins, with filters) render
+// the exact same shape — same Badge variants, same timestamp format, same
 // font/spacing. Keeping a single source of truth here prevents the two
 // surfaces from drifting visually.
 
@@ -12,9 +12,12 @@ import { useFormatter } from "next-intl"
 import type { PermissionAuditEntry } from "@/lib/plugin/security/permission-guard"
 import { Badge } from "@/components/ui/badge"
 
+/** A guard entry, or a stored row (whose permission is any recorded string). */
+export type AuditLogRecord = Omit<PermissionAuditEntry, "permission"> & { permission: string }
+
 export interface AuditLogEntryProps {
   /** The audit record to render. */
-  entry: PermissionAuditEntry
+  entry: AuditLogRecord
   /**
    * When true, the entry includes the plugin id as a leading column so the
    * Governance view (which aggregates across plugins) shows context. The
@@ -29,11 +32,17 @@ export interface AuditLogEntryProps {
    * plugin that is no longer installed: the id is then the honest answer.
    */
   pluginName?: string
+  /**
+   * Show the date beside the time. The stored log spans days, so Governance
+   * needs it; the ring a modal reads is this session's, so the time of day
+   * is enough there.
+   */
+  withDate?: boolean
 }
 
-// The audit ring is session-scoped, so the row shows the local time of day to
-// the second; the full date rides along as the hover title.
+// The full date always rides along as the hover title.
 const TIME_OF_DAY = { timeStyle: "medium" } as const
+const DATE_AND_TIME = { dateStyle: "short", timeStyle: "medium" } as const
 const FULL_TIMESTAMP = { dateStyle: "medium", timeStyle: "medium" } as const
 
 function badgeVariantForAction(action: PermissionAuditEntry["action"]) {
@@ -42,7 +51,12 @@ function badgeVariantForAction(action: PermissionAuditEntry["action"]) {
   return "outline" as const
 }
 
-export function AuditLogEntry({ entry, showPlugin = false, pluginName }: AuditLogEntryProps) {
+export function AuditLogEntry({
+  entry,
+  showPlugin = false,
+  pluginName,
+  withDate = false,
+}: AuditLogEntryProps) {
   const format = useFormatter()
   const at = new Date(entry.timestamp)
   const hasTime = !Number.isNaN(at.getTime())
@@ -70,7 +84,7 @@ export function AuditLogEntry({ entry, showPlugin = false, pluginName }: AuditLo
           title={format.dateTime(at, FULL_TIMESTAMP)}
           className="text-muted-foreground shrink-0 tabular-nums"
         >
-          {format.dateTime(at, TIME_OF_DAY)}
+          {format.dateTime(at, withDate ? DATE_AND_TIME : TIME_OF_DAY)}
         </time>
       ) : null}
     </li>

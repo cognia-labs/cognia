@@ -51,6 +51,18 @@ describe("AuditLogEntry", () => {
     expect(screen.queryByText("14:30:45")).not.toBeInTheDocument()
   })
 
+  it("adds the date when the record may be from another day", () => {
+    render(
+      <ul>
+        <AuditLogEntry
+          entry={makeEntry({ timestamp: Date.UTC(2026, 4, 21, 14, 30, 45) })}
+          withDate
+        />
+      </ul>
+    )
+    expect(screen.getByText("fmt:2026-05-21T14:30:45.000Z:short/medium").tagName).toBe("TIME")
+  })
+
   it("omits the time instead of rendering an invalid date", () => {
     const { container } = renderRow(makeEntry({ timestamp: Number.NaN }))
     expect(container.querySelector("time")).toBeNull()

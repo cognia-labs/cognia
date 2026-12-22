@@ -2,12 +2,16 @@
 
 /**
  * One page of the persisted plugin permission audit log, newest first, with
- * the total count for the same filter — Governance's audit view.
+ * the total count for the same filter and the plugins and permissions the
+ * log can be filtered by — Governance's audit view.
  *
  * A live query over `pluginAuditLog`, so new entries appear as the writer
  * flushes them. When the database cannot be read the page comes from the
  * guard's in-memory ring (`source: "memory"`), and the hook then follows the
  * guard's audit notifications instead.
+ *
+ * While a new filter or page size loads, the previous result stays on screen
+ * with `loading: true`, so "Show more" never blanks the list it extends.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -17,7 +21,9 @@ import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import {
   countPluginAuditLog,
   exportPluginAuditLog,
+  queryPluginAuditFacets,
   queryPluginAuditLog,
+  type PluginAuditExport,
   type PluginAuditLogQuery,
   type PluginAuditLogRow,
 } from "@/lib/plugin/security/audit-log-store"
@@ -27,9 +33,14 @@ export interface UsePluginAuditLogResult {
   /** Matching entries across every page. */
   total: number
   source: "database" | "memory"
+  /** Every plugin the log has an entry for, whatever the filter. */
+  pluginIds: string[]
+  /** Every permission the log has an entry for, whatever the filter. */
+  permissions: string[]
+  /** The query has not settled; what is shown is the previous result. */
   loading: boolean
-  /** Every entry matching the filter (ignoring paging) as CSV or JSON text. */
-  exportAs: (format: "csv" | "json") => Promise<string>
+  /** Every entry matching the filter (ignoring paging) as a CSV or JSON file, and what it covers. */
+  exportAs: (format: "csv" | "json") => Promise<PluginAuditExport>
 }
 
 interface Loaded {
@@ -37,6 +48,8 @@ interface Loaded {
   entries: PluginAuditLogRow[]
   total: number
   source: "database" | "memory"
+  pluginIds: string[]
+  permissions: string[]
 }
 
 export function usePluginAuditLog(query: PluginAuditLogQuery): UsePluginAuditLogResult {
@@ -46,15 +59,20 @@ export function usePluginAuditLog(query: PluginAuditLogQuery): UsePluginAuditLog
 
   const loaded = useLiveQuery(async (): Promise<Loaded> => {
     const filter = { pluginId, permission, action, allowed, since, until }
-    const [page, count] = await Promise.all([
+    const [page, count, facets] = await Promise.all([
       queryPluginAuditLog({ ...filter, limit, offset }),
       countPluginAuditLog(filter),
+      queryPluginAuditFacets(),
     ])
     return {
       key,
       entries: page.entries,
       total: count.total,
-      source: page.source === "memory" || count.source === "memory" ? "memory" : "database",
+      source: [page, count, facets].some((part) => part.source === "memory")
+        ? "memory"
+        : "database",
+      pluginIds: facets.pluginIds,
+      permissions: facets.permissions,
     }
   }, [key, memoryRevision])
 
@@ -70,14 +88,17 @@ export function usePluginAuditLog(query: PluginAuditLogQuery): UsePluginAuditLog
     [pluginId, permission, action, allowed, since, until]
   )
 
-  return useMemo(() => {
-    const current = loaded && loaded.key === key ? loaded : null
-    return {
-      entries: current?.entries ?? [],
-      total: current?.total ?? 0,
-      source: current?.source ?? "database",
-      loading: current === null,
+  return useMemo(
+    () => ({
+      // `useLiveQuery` keeps its last result while the new query runs.
+      entries: loaded?.entries ?? [],
+      total: loaded?.total ?? 0,
+      source: loaded?.source ?? "database",
+      pluginIds: loaded?.pluginIds ?? [],
+      permissions: loaded?.permissions ?? [],
+      loading: loaded?.key !== key,
       exportAs,
-    }
-  }, [loaded, key, exportAs])
+    }),
+    [loaded, key, exportAs]
+  )
 }

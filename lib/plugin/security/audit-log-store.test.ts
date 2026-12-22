@@ -10,8 +10,6 @@ import {
   PluginAuditLogWriter,
   __resetPluginAuditLogStoreForTesting,
   auditRowFromEntry,
-  auditRowsToCsv,
-  auditRowsToJson,
   countPluginAuditLog,
   csvCell,
   deletePluginAuditLog,
@@ -29,6 +27,8 @@ import type { PermissionAuditEntry } from "./permission-guard"
 jest.mock("@/lib/db/plugin-audit-log", () => ({
   ...jest.requireActual("@/lib/db/plugin-audit-log"),
   appendPluginAuditRows: jest.fn(async () => undefined),
+  snapshotPluginAuditRows: jest.fn(async () => ({ ids: [], oldestStored: null })),
+  loadPluginAuditRows: jest.fn(async () => ({ rows: [], removed: 0 })),
   prunePluginAuditLog: jest.fn(async () => 0),
   queryPluginAuditRows: jest.fn(async () => []),
   countPluginAuditRows: jest.fn(async () => 0),
@@ -38,7 +38,9 @@ import {
   appendPluginAuditRows,
   countPluginAuditRows,
   deletePluginAuditRows,
+  loadPluginAuditRows,
   queryPluginAuditRows,
+  snapshotPluginAuditRows,
 } from "@/lib/db/plugin-audit-log"
 
 function entry(overrides: Partial<PermissionAuditEntry> = {}): PermissionAuditEntry {
@@ -134,15 +136,12 @@ describe("PluginAuditLogWriter", () => {
     writer.dispose()
   })
 
-  it("prunes by age and row cap at most hourly after a write", async () => {
+  it("prunes by age at most hourly after a write", async () => {
     const { deps, now } = makeDeps()
     const writer = new PluginAuditLogWriter(deps)
     writer.enqueue(entry())
     await writer.flush()
-    expect(deps.prune).toHaveBeenCalledWith({
-      before: now.value - 90 * 24 * 60 * 60 * 1000,
-      maxRows: 50_000,
-    })
+    expect(deps.prune).toHaveBeenCalledWith({ before: now.value - 90 * 24 * 60 * 60 * 1000 })
     writer.enqueue(entry())
     await writer.flush()
     expect(deps.prune).toHaveBeenCalledTimes(1)
@@ -226,6 +225,63 @@ describe("PluginAuditLogWriter", () => {
     // The newest rows survived the cap.
     expect(writes.flat().at(-1)?.timestamp).toBe(9_999)
   })
+
+  it("reports from flush what was written, what waits and why", async () => {
+    const { deps } = makeDeps()
+    const writer = new PluginAuditLogWriter(deps)
+    await expect(writer.flush()).resolves.toEqual({
+      written: 0,
+      pending: 0,
+      dropped: 0,
+      error: null,
+    })
+    writer.enqueue(entry())
+    writer.enqueue(entry())
+    ;(deps.append as jest.Mock).mockRejectedValueOnce(new Error("quota exceeded"))
+    await expect(writer.flush()).resolves.toEqual({
+      written: 0,
+      pending: 2,
+      dropped: 0,
+      error: "quota exceeded",
+    })
+    await expect(writer.flush()).resolves.toEqual({
+      written: 2,
+      pending: 0,
+      dropped: 0,
+      error: null,
+    })
+  })
+
+  it("tells which filters miss dropped, waiting and in-flight entries", async () => {
+    const { deps } = makeDeps()
+    let land!: () => void
+    ;(deps.append as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (land = resolve))
+    )
+    const writer = new PluginAuditLogWriter(deps)
+    writer.enqueue(entry({ pluginId: "in-flight", timestamp: 1 }))
+    const flushed = writer.flush()
+    writer.enqueue(entry({ pluginId: "a", timestamp: 10, allowed: false }))
+    writer.enqueue(entry({ pluginId: "a", timestamp: 20 }))
+    writer.enqueue(entry({ pluginId: "b", timestamp: 30 }))
+    for (let index = 0; index < MAX_PENDING_AUDIT_ROWS; index += 1) {
+      writer.enqueue(entry({ pluginId: "c", timestamp: 40 + index }))
+    }
+    expect(writer.droppedRows).toBe(3)
+    expect(writer.unstored({ pluginId: "a" })).toEqual({ rows: [], dropped: 2 })
+    expect(writer.unstored({ pluginId: "a", allowed: false }).dropped).toBe(1)
+    expect(writer.unstored({ pluginId: "a", since: 15 }).dropped).toBe(1)
+    expect(writer.unstored({ until: 30 }).dropped).toBe(2)
+    expect(writer.unstored({ permission: "network:fetch" })).toEqual({ rows: [], dropped: 0 })
+    expect(writer.unstored({ pluginId: "in-flight" }).rows).toHaveLength(1)
+    expect(writer.unstored({ pluginId: "c", until: 42 }).rows).toHaveLength(2)
+
+    // Uninstalling a plugin forgets its losses with its rows.
+    const discarded = writer.discardPlugin("a")
+    land()
+    await Promise.all([flushed, discarded])
+    expect(writer.unstored({})).toEqual({ rows: [], dropped: 1 })
+  })
 })
 
 describe("persistence through the guard", () => {
@@ -249,6 +305,20 @@ describe("persistence through the guard", () => {
     guard.check("p", "clipboard:read")
     expect(getPluginAuditLogWriter().pendingSize).toBe(0)
     expect(guard.getAuditLog()).toHaveLength(3)
+  })
+
+  it("never retries a stopped runtime's entries into the log of the next one", async () => {
+    const guard = createPermissionGuard()
+    startPluginAuditLogPersistence(guard)
+    guard.registerPlugin("p", ["clipboard:read"])
+    guard.check("p", "clipboard:read")
+    jest.mocked(appendPluginAuditRows).mockRejectedValueOnce(new Error("db closed"))
+    await stopPluginAuditLogPersistence()
+
+    startPluginAuditLogPersistence(guard)
+    await jest.advanceTimersByTimeAsync(AUDIT_FLUSH_DELAY_MS * 5)
+    expect(appendPluginAuditRows).toHaveBeenCalledTimes(1)
+    expect(getPluginAuditLogWriter().droppedRows).toBe(0)
   })
 })
 
@@ -328,51 +398,127 @@ describe("export", () => {
     expect(csvCell(value)).toBe(expected)
   })
 
-  it("writes the Governance CSV columns with escaped cells", () => {
-    expect(auditRowsToCsv(rows)).toBe(
+  const text = (file: Blob) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(file)
+    })
+
+  /** Let the export run while the timers are faked: FileReader and Blob need real ones. */
+  const storedLog = (stored: PluginAuditLogRow[]) => {
+    jest.useRealTimers()
+    jest.mocked(snapshotPluginAuditRows).mockResolvedValueOnce({
+      ids: stored.map((row) => row.id),
+      oldestStored: Math.min(...stored.map((row) => row.timestamp)),
+    })
+    jest.mocked(loadPluginAuditRows).mockImplementation(async (ids) => {
+      const found = stored.filter((row) => ids.includes(row.id))
+      return { rows: found, removed: ids.length - found.length }
+    })
+  }
+
+  it("writes the Governance CSV columns with escaped cells, after a row about the export", async () => {
+    storedLog(rows)
+    const { file, summary } = await exportPluginAuditLog({}, "csv")
+    expect(file.type).toBe("text/csv;charset=utf-8")
+    expect(await text(file)).toBe(
       [
         AUDIT_CSV_HEADER,
+        `${summary.exportedAt},,,export,,${csvCell(JSON.stringify(summary))}`,
         '2026-01-02T03:04:05.000Z,p,clipboard:read,check,true,"said ""hi"", then\nleft"',
         "2026-01-02T03:04:06.000Z,p,network:fetch,deny,false,",
       ].join("\r\n")
     )
   })
 
-  it("writes JSON with the same fields", () => {
-    expect(JSON.parse(auditRowsToJson(rows))).toEqual([
-      {
-        timestamp: "2026-01-02T03:04:05.000Z",
-        pluginId: "p",
-        permission: "clipboard:read",
-        action: "check",
-        allowed: true,
-        context: 'said "hi", then\nleft',
-      },
-      {
-        timestamp: "2026-01-02T03:04:06.000Z",
-        pluginId: "p",
-        permission: "network:fetch",
-        action: "deny",
-        allowed: false,
-        context: null,
-      },
-    ])
+  it("writes JSON with the same fields, beside the summary", async () => {
+    storedLog(rows)
+    const { file, summary } = await exportPluginAuditLog({}, "json")
+    expect(file.type).toBe("application/json")
+    expect(JSON.parse(await text(file))).toEqual({
+      export: summary,
+      entries: [
+        {
+          timestamp: "2026-01-02T03:04:05.000Z",
+          pluginId: "p",
+          permission: "clipboard:read",
+          action: "check",
+          allowed: true,
+          context: 'said "hi", then\nleft',
+        },
+        {
+          timestamp: "2026-01-02T03:04:06.000Z",
+          pluginId: "p",
+          permission: "network:fetch",
+          action: "deny",
+          allowed: false,
+          context: null,
+        },
+      ],
+    })
   })
 
-  it("flushes pending entries, then exports every match in one read", async () => {
+  it("flushes pending entries, then exports every match with its range", async () => {
     const guard = createPermissionGuard()
     startPluginAuditLogPersistence(guard)
     guard.registerPlugin("p", ["clipboard:read"])
     guard.check("p", "clipboard:read")
-    jest.mocked(queryPluginAuditRows).mockResolvedValueOnce(rows)
+    storedLog(rows)
 
-    const csv = await exportPluginAuditLog({ pluginId: "p" }, "csv")
+    const { summary } = await exportPluginAuditLog({ pluginId: "p" }, "csv")
 
     expect(appendPluginAuditRows).toHaveBeenCalledTimes(1)
-    expect(queryPluginAuditRows).toHaveBeenCalledWith({ pluginId: "p" }, { limit: Infinity })
-    expect(csv.split("\r\n")[0]).toBe(AUDIT_CSV_HEADER)
-    jest.mocked(queryPluginAuditRows).mockResolvedValueOnce(rows)
-    expect(JSON.parse(await exportPluginAuditLog({}, "json"))).toHaveLength(2)
+    const exportedAt = Date.parse(summary.exportedAt)
+    expect(snapshotPluginAuditRows).toHaveBeenCalledWith({ pluginId: "p", until: exportedAt + 1 })
+    expect(summary).toEqual({
+      exportedAt: summary.exportedAt,
+      source: "database",
+      filter: { pluginId: "p" },
+      range: { from: "2026-01-02T03:04:05.000Z", to: summary.exportedAt },
+      entries: 2,
+      complete: true,
+      missing: { dropped: 0, pending: 0, removed: 0 },
+      lossesKnownSince: new Date(getPluginAuditLogWriter().startedAt).toISOString(),
+    })
+  })
+
+  it("starts the range at the filter's start when the stored log reaches further back", async () => {
+    storedLog(rows)
+    const since = Date.UTC(2026, 0, 2, 3, 4, 6)
+    const { summary } = await exportPluginAuditLog({ since }, "json")
+    expect(summary.range.from).toBe("2026-01-02T03:04:06.000Z")
+  })
+
+  it("loads a long log in chunks and counts rows deleted meanwhile", async () => {
+    const many = Array.from({ length: 1_234 }, (_, index) => ({ ...rows[1], id: `r${index}` }))
+    storedLog(many)
+    jest
+      .mocked(loadPluginAuditRows)
+      .mockImplementationOnce(async (ids) => ({ rows: many.slice(0, ids.length - 3), removed: 3 }))
+    const { file, summary } = await exportPluginAuditLog({}, "json")
+    const sizes = jest.mocked(loadPluginAuditRows).mock.calls.map(([ids]) => ids.length)
+    expect(sizes).toEqual([500, 500, 234])
+    expect(summary).toMatchObject({
+      entries: 1_231,
+      complete: false,
+      missing: { dropped: 0, pending: 0, removed: 3 },
+    })
+    expect(JSON.parse(await text(file)).entries).toHaveLength(1_231)
+  })
+
+  it("exports the guard's ring, marked incomplete, when the stored log cannot be read", async () => {
+    const guard = getPermissionGuard()
+    guard.registerPlugin("p", ["clipboard:read"])
+    guard.check("p", "clipboard:read", "kept in memory")
+    jest.useRealTimers()
+    jest.mocked(snapshotPluginAuditRows).mockRejectedValueOnce(new Error("locked"))
+    const { file, summary } = await exportPluginAuditLog({}, "json")
+    expect(summary).toMatchObject({ source: "memory", entries: 1, complete: false, missing: null })
+    expect(JSON.parse(await text(file)).entries).toEqual([
+      expect.objectContaining({ context: "kept in memory" }),
+    ])
   })
 
   it("deletes a plugin's rows and its unwritten entries", async () => {
