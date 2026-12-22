@@ -242,7 +242,6 @@
     "cli/dist",
     "packages/*/dist",
     "packages/*/tsup.config.ts",
-    "plugins/pi-latex-workbench/vendor",
-    "plugins/pet-daily-quests"
+    "plugins/pi-latex-workbench/vendor"
   ]
 }

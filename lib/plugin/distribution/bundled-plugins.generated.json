@@ -11,8 +11,8 @@
         },
         {
           "path": "README.md",
-          "bytes": 11256,
-          "sha256": "8753391a2badf218c67ee2d2336b29b9dd3a7192edb928dc07371ee84fee640a"
+          "bytes": 11396,
+          "sha256": "a50076b9e0f304977f828b38451ac8957630b0da9de005d557d69f7a2b3a2d0c"
         },
         {
           "path": "assets/icon.png",
@@ -21,8 +21,8 @@
         },
         {
           "path": "main.py",
-          "bytes": 59406,
-          "sha256": "5d06e7cd464c29e996faba03d0e2ea026c9417cd52d28dfb1d4b5e20c77a02dc"
+          "bytes": 59635,
+          "sha256": "0220b540e69564dbb882a0e511dd9518305439deb7ead2ee8597e5beb73212e1"
         },
         {
           "path": "plugin.json",

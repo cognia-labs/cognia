@@ -45,7 +45,7 @@
       "privacyMode": {
         "type": "boolean",
         "default": false,
-        "description": "When true, new entries are not saved to storage — only the most recent capture is kept, in memory, until reload or disable. Entries saved before enabling it stay until cleared."
+        "description": "When true, new entries are not saved to storage — only the most recent capture is kept, in memory, until privacy mode is turned off, reload or disable. Entries saved before enabling it stay until cleared."
       },
       "pollIntervalMs": {
         "type": "number",

@@ -1,8 +1,33 @@
-import plugin, { join, leave, manifest } from "./index"
+import plugin, { join, leave, manifest, sendReaction, sendText } from "./index"
+import rawManifest from "../plugin.json"
 import { getActiveMeetingState } from "./active"
 import { createFakeMeetingHost } from "./meeting.test-helpers"
+import { MeetingRuntime } from "./runtime"
 
 describe("cognia-meetings plugin lifecycle, integration handlers, tools, and slash command", () => {
+  it.each(["onEnable", "onResume"] as const)(
+    "waits for Host integration registration before replaying pending events on %s",
+    async (hook) => {
+      const host = createFakeMeetingHost()
+      const runtime = new MeetingRuntime(host.ctx, { now: () => Date.now() - 120_000 })
+      const publish = jest.mocked(host.ctx.integrations.publishEvent)
+      publish.mockRejectedValueOnce(new Error("offline"))
+      await runtime.createBotSession({ target: "123456789", connectionRef: "conn_feishu_bot_1" })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(publish).toHaveBeenCalledTimes(1)
+      await runtime.dispose()
+      const hooks = await plugin.activate(host.ctx)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(publish).toHaveBeenCalledTimes(1)
+      if (!hooks || !hooks[hook]) throw new Error(`Missing ${hook} hook`)
+      await hooks[hook]()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(publish).toHaveBeenCalledTimes(2)
+      expect(publish.mock.calls[1]![0]).toEqual(publish.mock.calls[0]![0])
+      for (const dispose of host.disposers) await dispose()
+    }
+  )
+
   it("activates runtime, registers read-only agent tools, /meeting command, and maintenance scheduler", async () => {
     const host = createFakeMeetingHost()
     const hooks = await plugin.activate(host.ctx)
@@ -67,6 +92,30 @@ describe("cognia-meetings plugin lifecycle, integration handlers, tools, and sla
     // Run disposers cleanly.
     for (const dispose of host.disposers) await dispose()
     expect(getActiveMeetingState().runtime).toBeNull()
+  })
+
+  it("keeps messaging outside general write consent and rejects a legacy join-only connection", async () => {
+    const definition = rawManifest.integrations[0]!
+    expect(manifest.integrations?.[0]).toEqual(definition)
+    expect(definition.authStrategies[0]!.consumerOperations.write).toEqual([
+      "feishu-meetings.join",
+      "feishu-meetings.leave",
+      "feishu-meetings.request.POST",
+    ])
+    const host = createFakeMeetingHost()
+    const context = {
+      connection: host.connections[0],
+      authenticatedRequest: host.requestMock,
+    } as unknown as Parameters<typeof sendText>[1]
+    await expect(sendText({ meetingId: "1", text: "hello" }, context)).rejects.toMatchObject({
+      code: "needs-grant",
+    })
+    await expect(
+      sendReaction({ meetingId: "1", emojiType: "LOVE" }, context)
+    ).rejects.toMatchObject({
+      code: "needs-grant",
+    })
+    expect(host.requestMock).not.toHaveBeenCalled()
   })
 
   it("refuses integration action handlers when connection is a user principal instead of a bot", async () => {

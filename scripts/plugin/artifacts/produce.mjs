@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url"
 import {
   PLUGIN_ARTIFACT_MANIFEST,
   PLUGIN_ARTIFACT_SCHEMA,
+  PLUGIN_ARTIFACT_SECTIONS,
+  assertSetRelativePath,
 } from "../../build/plugin-artifact-format.mjs"
 import { writeIfChanged } from "../../build/esbuild-input-cache.mjs"
 import { buildBrowserBuiltinPlugins } from "./builtin-chunks.mjs"
@@ -44,6 +46,25 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
  */
 export function pluginSourceTreeSha256(pluginsRoot) {
   return sourceSnapshot(pluginsRoot)
+}
+
+/** Fingerprint the exact producer modules used by this checkout. */
+export function pluginProducerSha256() {
+  const producerFiles = [
+    "produce.mjs",
+    "builtin-chunks.mjs",
+    "desktop-plugins.mjs",
+    "../build-frontend-plugins.mjs",
+    "../plugin-styles.mjs",
+  ].map((file) => new URL(file, import.meta.url))
+  return valueSha256(
+    Object.fromEntries(
+      producerFiles.map((file) => [
+        path.relative(repoRoot, fileURLToPath(file)),
+        sha256(fs.readFileSync(file)),
+      ])
+    )
+  )
 }
 
 function sourceSnapshot(pluginsRoot) {
@@ -73,7 +94,7 @@ function sourceSnapshot(pluginsRoot) {
   return valueSha256(inputs)
 }
 
-/** Every regular file under `directory` as sorted `/`-separated relative paths. */
+/** Only inventory paths the Host can stage. Never delete unrelated files. */
 export function listSetFiles(directory) {
   const files = []
   const walk = (current, prefix) => {
@@ -82,8 +103,20 @@ export function listSetFiles(directory) {
       const absolute = path.join(current, entry.name)
       if (entry.isSymbolicLink()) throw new Error(`Symlink in plugin artifact set: ${relative}`)
       if (entry.isDirectory()) walk(absolute, relative)
-      else if (entry.isFile()) files.push(relative)
-      else throw new Error(`Unsupported entry in plugin artifact set: ${relative}`)
+      else {
+        if (!entry.isFile())
+          throw new Error(`Unsupported entry in plugin artifact set: ${relative}`)
+        if (
+          relative !== PLUGIN_ARTIFACT_MANIFEST &&
+          !Object.values(PLUGIN_ARTIFACT_SECTIONS).some((section) =>
+            section.kind === "file"
+              ? relative === section.set
+              : relative.startsWith(`${section.set}/`)
+          )
+        )
+          throw new Error(`Plugin artifact set lists ${relative}, which belongs to no section`)
+        files.push(assertSetRelativePath(relative))
+      }
     }
   }
   walk(directory, "")
@@ -113,6 +146,7 @@ export async function producePluginArtifacts({
   pluginsRoot = path.resolve(pluginsRoot ?? path.join(root, "plugins"))
   if (!fs.existsSync(pluginsRoot))
     throw new Error(`producePluginArtifacts: plugin source directory ${pluginsRoot} does not exist`)
+  const producerSha256 = pluginProducerSha256()
   const initialSources = source ? undefined : sourceSnapshot(pluginsRoot)
   const initialLockfile = source
     ? undefined
@@ -200,21 +234,10 @@ export async function producePluginArtifacts({
     throw new Error(
       "Plugin lockfile changed during artifact production; retry from a stable checkout"
     )
-  const producerFiles = [
-    "produce.mjs",
-    "builtin-chunks.mjs",
-    "desktop-plugins.mjs",
-    "../build-frontend-plugins.mjs",
-    "../plugin-styles.mjs",
-  ].map((file) => new URL(file, import.meta.url))
-  const producerSha256 = valueSha256(
-    Object.fromEntries(
-      producerFiles.map((file) => [
-        path.relative(repoRoot, fileURLToPath(file)),
-        sha256(fs.readFileSync(file)),
-      ])
+  if (pluginProducerSha256() !== producerSha256)
+    throw new Error(
+      "Plugin producer changed during artifact production; retry from a stable checkout"
     )
-  )
   const manifest = {
     schema: PLUGIN_ARTIFACT_SCHEMA,
     source,

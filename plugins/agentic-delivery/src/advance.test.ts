@@ -385,6 +385,74 @@ describe("acceptance", () => {
     })
   })
 
+  describe("when the Host asked again after a new opinion", () => {
+    async function merging() {
+      const host = createFakeHost({ config: { profile: "merged" } })
+      const waiting = await toAcceptance(host)
+      const key = keyOf(host, "acceptance")
+      host.answer(key, "approve")
+      const { delivery } = await pass(host, waiting, "r4")
+      const renew = (status: string, outcome?: { outcome: string; text?: string }) => {
+        const accepted = [...host.decisions.values()].find(
+          (entry) => entry.id === delivery.acceptance!.decisionId
+        )!
+        Object.assign(accepted, {
+          renewal: { decisionId: "dd-renewed", status, outcome },
+        })
+      }
+      return { host, delivery, renew }
+    }
+
+    it("keeps waiting for the merge while it is open, and once accepted again", async () => {
+      const { host, delivery, renew } = await merging()
+      for (const status of ["pending", "approved"]) {
+        renew(status)
+        const { delivery: after } = await pass(host, delivery, `r-${status}`)
+        expect(after.wait).toMatchObject({
+          kind: "merge",
+          changesetId: "cs-1",
+        })
+        expect(after.acceptance).toEqual(delivery.acceptance)
+      }
+    })
+
+    it("takes the changes asked for there back to execution", async () => {
+      const { host, delivery, renew } = await merging()
+      renew("denied", { outcome: "revise", text: "Offline first" })
+      const { delivery: after } = await pass(host, delivery, "r5")
+      expect(after.acceptance).toBeUndefined()
+      expect(after.notes.at(-1)).toMatchObject({
+        source: "acceptance",
+        text: "Offline first",
+      })
+      expect(["execute", "dispatch"]).toContain(after.stage)
+    })
+
+    it("ends when the person rejects it there", async () => {
+      const { host, delivery, renew } = await merging()
+      renew("denied", { outcome: "reject" })
+      const { delivery: ended } = await pass(host, delivery, "r5")
+      expect(ended).toMatchObject({
+        status: "rejected",
+        outcome: { reason: "acceptance-rejected" },
+      })
+    })
+
+    it("asks anew when that question was withdrawn", async () => {
+      const { host, delivery, renew } = await merging()
+      renew("expired")
+      const { delivery: after } = await pass(host, delivery, "r5")
+      expect(after).toMatchObject({
+        stage: "accept",
+        wait: { kind: "decision" },
+      })
+      expect(host.pending()[0]).toMatchObject({
+        kind: "acceptance",
+        subjectRevision: "head-1",
+      })
+    })
+  })
+
   it("voids an acceptance when the head moved and asks again at the new head", async () => {
     const host = createFakeHost({ config: { profile: "merged" } })
     const waiting = await toAcceptance(host)

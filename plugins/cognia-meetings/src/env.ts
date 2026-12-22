@@ -19,7 +19,10 @@ export const FEISHU_MEETING_WRITE_OPERATIONS = [
   `${INTEGRATION_ID}.request.POST`,
 ] as const
 
-export const FEISHU_MEETING_MESSAGE_OPERATIONS = [`${INTEGRATION_ID}.sendText`] as const
+export const FEISHU_MEETING_MESSAGE_OPERATIONS = [
+  `${INTEGRATION_ID}.sendText`,
+  `${INTEGRATION_ID}.sendReaction`,
+] as const
 
 export const ALLOWED_EXTERNAL_SCHEMES = ["feishu", "lark", "zoommtg", "wemeet", "msteams"] as const
 
@@ -70,6 +73,7 @@ export const DEXIE_TABLES = {
   sourceEvents: "sourceEvents",
   transcriptSegments: "transcriptSegments",
   artifacts: "artifacts",
+  eventOutbox: "eventOutbox",
   schedules: "schedules",
 } as const
 

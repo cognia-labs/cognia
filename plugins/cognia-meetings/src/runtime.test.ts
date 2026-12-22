@@ -1,5 +1,9 @@
 import { createFakeMeetingHost } from "./meeting.test-helpers"
 import { MeetingRuntime } from "./runtime"
+import { checkMeetingHealth } from "./integration"
+
+// Post-commit delivery runs independently of the join and leave promises.
+const settleDelivery = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, personal entry", () => {
   it("seals meeting PIN in ctx.secrets, joins once, wipes PIN, polls transcript, and confirms remote leave", async () => {
@@ -77,11 +81,32 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     expect(polled.pagesFetched).toBe(1)
     expect(polled.segmentsInserted).toBe(1)
 
+    const artifact = await runtime.generateSummary(joined.id)
+    await runtime.generateSummary(joined.id)
     const stopped = await runtime.stopSession(joined.id, "user-stop")
     expect(stopped.localStopped).toBe(true)
     expect(stopped.remoteOutcome).toBe("confirmed")
     expect(stopped.session.attendance).toBe("left")
     expect(runtime.hasActivePoller(joined.id)).toBe(false)
+    await settleDelivery()
+    const events = jest
+      .mocked(host.ctx.integrations.publishEvent)
+      .mock.calls.map(([event]) => event)
+    expect(events.map((event) => event.payload.attendance ?? event.eventType)).toEqual([
+      "prepared",
+      "joining",
+      "joined",
+      "meeting.artifact.ready",
+      "stopping",
+      "left",
+    ])
+    expect(events[3]).toMatchObject({
+      accountId: host.accounts[0]!.id,
+      resource: { kind: "meeting", id: joined.id },
+      payload: { artifactId: artifact.id, kind: "summary" },
+    })
+    expect(new Set(events.map((event) => event.deliveryId)).size).toBe(events.length)
+    expect(JSON.stringify(events)).not.toMatch(/4321|Standup|Alice|Decided to ship|verify Feishu/)
 
     await runtime.dispose()
   })
@@ -125,8 +150,9 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
       connectionRef: "conn_feishu_bot_1",
       readbackUserOpenId: "ou_user_1",
     })
-    const { session: unknownSession } = await runtime.joinSession(prepared.id)
+    const { session: unknownSession, operation } = await runtime.joinSession(prepared.id)
     expect(unknownSession.attendance).toBe("join_unknown")
+    expect(operation).toMatchObject({ status: "unknown", remoteOutcome: "unknown" })
 
     // Second session on same bot connection is blocked while quarantined.
     await expect(
@@ -225,6 +251,7 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     expect(leaveCalls).toHaveLength(1)
     expect(leaveCalls[0]).toContain("7453201511283036888")
     expect(finalRes.session.attendance).toBe("left")
+    expect(finalRes.operation).toMatchObject({ status: "succeeded", remoteOutcome: "confirmed" })
 
     await runtime.dispose()
   })
@@ -276,6 +303,7 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
 
     const stopRes = await runtime.stopSession(s.id, "user-stop")
     expect(stopRes.remoteOutcome).toBe("unconfirmed")
+    expect(stopRes.operation).toMatchObject({ status: "unknown", remoteOutcome: "unconfirmed" })
     expect(stopRes.session.attendance).toBe("leave_unconfirmed")
 
     // Explicit operator confirmation settles external removal cleanly.
@@ -388,6 +416,9 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     const extended = await runtime.extendDeadline(joined.id, 30)
     expect(extended.deadlineAt).toBe(joined.deadlineAt + 30 * 60 * 1000)
 
+    await settleDelivery()
+    expect(host.ctx.integrations.publishEvent).toHaveBeenCalledTimes(3)
+    await runtime.connectFeishuBot()
     const reaction = await runtime.sendInMeetingReaction(joined.id, "VC_SoundsClear")
     expect(reaction.messageId).toBe("msg_react_1")
 
@@ -784,5 +815,501 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     expect(deleted.actionItems).toHaveLength(0)
 
     await runtime.dispose()
+  })
+})
+
+describe("MeetingRuntime account bindings and side effects", () => {
+  async function prepareMeeting() {
+    const host = createFakeMeetingHost({ config: { allowSendText: true } })
+    host.requestMock.mockImplementation(async (_id, url) => ({
+      status: 200,
+      headers: {},
+      data: {
+        code: 0,
+        data: url.endsWith("/join")
+          ? { meeting: { id: "7453201511283036672", meeting_no: "123456789", topic: "Standup" } }
+          : { has_more: false, items: [], page_token: "tok2" },
+      },
+    }))
+    const runtime = new MeetingRuntime(host.ctx, {
+      setTimer: () => 1 as never,
+      clearTimer: () => {},
+    })
+    const session = await runtime.createBotSession({
+      target: "123456789",
+      connectionRef: "conn_feishu_bot_1",
+    })
+    return { host, runtime, id: session.id }
+  }
+
+  async function openMeeting() {
+    const meeting = await prepareMeeting()
+    const joined = await meeting.runtime.joinSession(meeting.id)
+    expect(joined.session.attendance).toBe("joined")
+    return { ...meeting, joined }
+  }
+
+  it.each(["disabled", "deleted", "replaced"])(
+    "does not poll an account that is %s",
+    async (change) => {
+      const { host, runtime, id } = await openMeeting()
+      if (change === "disabled") host.accounts[0]!.enabled = false
+      if (change === "deleted") host.accounts.pop()
+      if (change === "replaced") host.accounts[0]!.id = "another-account"
+      host.requestMock.mockClear()
+      await expect(runtime.pollSessionOnce(id)).rejects.toMatchObject({ code: "needs-grant" })
+      expect(host.ctx.integrations.updateAccount).not.toHaveBeenCalled()
+      expect(host.ctx.integrations.createAccount).not.toHaveBeenCalled()
+      expect(host.requestMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it("returns committed operation records even when event delivery fails", async () => {
+    const { host, runtime, id, joined } = await openMeeting()
+    jest.mocked(host.ctx.integrations.publishEvent).mockRejectedValue(new Error("unavailable"))
+    const stopped = await runtime.stopSession(id)
+    const ops = await runtime.store.listOperations(id)
+    for (const result of [joined, stopped]) {
+      expect(result.operation).toEqual(
+        ops.find((op) => op.operationId === result.operation.operationId)
+      )
+      expect(result.operation).toMatchObject({ status: "succeeded", remoteOutcome: "confirmed" })
+    }
+  })
+
+  it("replays a failed leave event after restart in order, without repeating the remote leave", async () => {
+    const { host, runtime, id } = await openMeeting()
+    await settleDelivery()
+    const publish = jest.mocked(host.ctx.integrations.publishEvent).mockClear()
+    publish.mockRejectedValueOnce(new Error("offline"))
+    host.requestMock.mockClear()
+    const stopped = await runtime.stopSession(id)
+    expect(stopped.remoteOutcome).toBe("confirmed")
+    await settleDelivery()
+    expect(publish).toHaveBeenCalledTimes(1)
+    const [first] = publish.mock.calls[0]!
+    expect(first.payload.attendance).toBe("stopping")
+    await runtime.dispose()
+
+    let now = Date.now() + 120_000
+    const restarted = new MeetingRuntime(host.ctx, { now: () => now })
+    publish.mockResolvedValueOnce({ inserted: false })
+    await restarted.recoverOnStart()
+    await settleDelivery()
+    expect(publish.mock.calls.map(([event]) => event.payload.attendance)).toEqual([
+      "stopping",
+      "stopping",
+      "left",
+    ])
+    expect(publish.mock.calls[1]![0]).toEqual(first)
+    now += 120_000
+    await restarted.runMaintenance()
+    expect(publish).toHaveBeenCalledTimes(3)
+    expect(host.requestMock).toHaveBeenCalledTimes(1)
+    await restarted.dispose()
+  })
+
+  it("persists retry backoff and skips a disabled account until it is re-enabled", async () => {
+    const host = createFakeMeetingHost()
+    let now = 1_700_000_000_000
+    const runtime = new MeetingRuntime(host.ctx, { now: () => now })
+    const publish = jest.mocked(host.ctx.integrations.publishEvent)
+    publish.mockRejectedValueOnce(new Error("unavailable"))
+    await runtime.createBotSession({
+      target: "123456789",
+      connectionRef: "conn_feishu_bot_1",
+      topic: "Confidential",
+    })
+    await settleDelivery()
+    await runtime.runMaintenance()
+    expect(publish).toHaveBeenCalledTimes(1)
+    host.accounts[0]!.enabled = false
+    now += 60_000
+    await runtime.runMaintenance()
+    expect(publish).toHaveBeenCalledTimes(1)
+    host.accounts[0]!.enabled = true
+    now += 60_000
+    await runtime.runMaintenance()
+    expect(publish).toHaveBeenCalledTimes(1)
+    now += 60_000
+    await runtime.runMaintenance()
+    expect(publish).toHaveBeenCalledTimes(2)
+    expect(publish.mock.calls[1]![0]).toEqual(publish.mock.calls[0]![0])
+    expect(JSON.stringify(publish.mock.calls)).not.toContain("Confidential")
+    await runtime.dispose()
+  })
+
+  it("never republishes pending metadata for a deleted session", async () => {
+    const host = createFakeMeetingHost()
+    const publish = jest
+      .mocked(host.ctx.integrations.publishEvent)
+      .mockRejectedValueOnce(new Error("offline"))
+    const runtime = new MeetingRuntime(host.ctx)
+    const session = await runtime.createBotSession({
+      target: "123456789",
+      connectionRef: "conn_feishu_bot_1",
+    })
+    await settleDelivery()
+    expect(publish).toHaveBeenCalledTimes(1)
+    await runtime.store.deleteSessionCascade(session.id, { force: true })
+    expect(await host.ctx.dexie!.table("eventOutbox").toArray()).toEqual([])
+    const reopened = new MeetingRuntime(host.ctx, { now: () => Date.now() + 120_000 })
+    await reopened.recoverOnStart()
+    await reopened.runMaintenance()
+    expect(publish).toHaveBeenCalledTimes(1)
+  })
+
+  async function failedArtifact() {
+    const { host, runtime, id } = await openMeeting()
+    await settleDelivery()
+    const publish = jest.mocked(host.ctx.integrations.publishEvent).mockClear()
+    publish.mockRejectedValueOnce(new Error("offline"))
+    await runtime.store.saveArtifact({
+      id: "artifact1",
+      sessionId: id,
+      kind: "summary",
+      coverageRevision: 1,
+      title: "Not for publication",
+      markdown: "Private transcript",
+      citations: [],
+      privateOnly: true,
+      coverageSummary: {
+        segmentCount: 1,
+        unknownSpeakerCount: 0,
+        gapCount: 0,
+        sharedDocMissingCount: 0,
+        partialReasons: [],
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+    await settleDelivery()
+    return { host, runtime, id, publish }
+  }
+
+  it("delivers a failed artifact notice once across concurrent maintenance runs", async () => {
+    const { host, runtime, publish } = await failedArtifact()
+    const next = () => Date.now() + 90_000
+    const a = new MeetingRuntime(host.ctx, { now: next })
+    const b = new MeetingRuntime(host.ctx, { now: next })
+    await Promise.all([a.runMaintenance(), b.runMaintenance()])
+    expect(publish).toHaveBeenCalledTimes(2)
+    expect(publish.mock.calls[1]![0]).toEqual(publish.mock.calls[0]![0])
+    expect(publish.mock.calls[1]![0].payload).toEqual({ artifactId: "artifact1", kind: "summary" })
+    expect(await host.ctx.dexie!.table("eventOutbox").toArray()).toEqual([])
+    await runtime.dispose()
+  })
+
+  it("announces a regenerated artifact again although it keeps its id", async () => {
+    const { host, runtime, id, publish } = await failedArtifact()
+    const [stored] = await host.ctx.dexie!.table("artifacts").toArray()
+    const artifact = stored as Parameters<typeof runtime.store.saveArtifact>[0]
+    await runtime.store.saveArtifact({ ...artifact, updatedAt: artifact.updatedAt + 1 })
+    const next = new MeetingRuntime(host.ctx, { now: () => Date.now() + 90_000 })
+    await next.runMaintenance()
+    const events = publish.mock.calls.map(([event]) => event)
+    expect(events.map((event) => event.payload)).toEqual(
+      Array(3).fill({ artifactId: artifact.id, kind: "summary" })
+    )
+    // The failed notice is retried under its own id; the second one is new.
+    expect(events[1]!.deliveryId).toBe(events[0]!.deliveryId)
+    expect(events[2]!.deliveryId).not.toBe(events[0]!.deliveryId)
+    expect(events[2]!.resource).toEqual({ kind: "meeting", id })
+    await runtime.dispose()
+    await next.dispose()
+  })
+
+  it("skips expired artifacts on restart while preserving subsequent attendance events", async () => {
+    const { host, runtime, publish, id } = await failedArtifact()
+    await runtime.stopSession(id)
+    await runtime.dispose()
+    host.ctx.config.summaryRetentionDays = 1
+    const next = new MeetingRuntime(host.ctx, { now: () => Date.now() + 2 * 86_400_000 })
+    await next.recoverOnStart()
+    await settleDelivery()
+    expect(publish.mock.calls.map(([e]) => e.payload.attendance ?? e.eventType)).toEqual([
+      "meeting.artifact.ready",
+      "stopping",
+      "left",
+    ])
+    expect(await host.ctx.dexie!.table("eventOutbox").toArray()).toEqual([])
+    await next.dispose()
+  })
+
+  it("bounds a hung publish, retries it later and ignores its late response", async () => {
+    const { host, runtime, publish, id } = await failedArtifact()
+    await runtime.stopSession(id)
+    await runtime.dispose()
+    jest.useFakeTimers()
+    try {
+      let unblock!: () => void
+      const blocked = new Promise<void>((resolve) => {
+        unblock = resolve
+      })
+      publish.mockImplementationOnce(async () => {
+        await blocked
+        return { inserted: true }
+      })
+      const next = new MeetingRuntime(host.ctx)
+      await jest.advanceTimersByTimeAsync(60_000)
+      const done = jest.fn()
+      const maintenance = next.runMaintenance().then(done)
+      await jest.advanceTimersByTimeAsync(15_000)
+      expect(done).toHaveBeenCalledTimes(1)
+      await maintenance
+      expect(publish).toHaveBeenCalledTimes(2)
+      await jest.advanceTimersByTimeAsync(120_000)
+      await next.runMaintenance()
+      unblock()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(publish).toHaveBeenCalledTimes(5)
+      expect(publish.mock.calls[2]![0]).toEqual(publish.mock.calls[1]![0])
+      expect(await host.ctx.dexie!.table("eventOutbox").toArray()).toEqual([])
+      await next.dispose()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("coalesces simultaneous leave requests and does not replay a persisted request", async () => {
+    const { runtime, id, host } = await openMeeting()
+    let unblock!: () => void, seen!: () => void
+    const promise = new Promise<void>((resolve) => {
+      unblock = resolve
+    })
+    const first = new Promise<void>((resolve) => {
+      seen = resolve
+    })
+    host.requestMock.mockClear().mockImplementation(async () => {
+      seen()
+      await promise
+      return { status: 200, headers: {}, data: { code: 0, data: {} } }
+    })
+    const req = () => runtime.stopSession(id, "user-requested", "stop-one")
+    const p = req()
+    await first
+    const q = req()
+    const persisted = await runtime.store.fenceSessionForStop({
+      sessionId: id,
+      requestId: "stop-one",
+      reason: "replayed",
+      operationId: "other-id",
+    })
+    unblock()
+    const results = await Promise.all([p, q])
+    expect(persisted.needsRemoteLeave).toBe(false)
+    expect(results[1]).toEqual(results[0])
+    expect(await req()).toEqual(results[0])
+    expect(host.requestMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("shares a pending leave across deadline, manual and other-window stops", async () => {
+    const { runtime, id, host } = await openMeeting()
+    let unblock!: () => void, seen!: () => void
+    const gate = new Promise<void>((resolve) => {
+      unblock = resolve
+    })
+    const entered = new Promise<void>((resolve) => {
+      seen = resolve
+    })
+    host.requestMock.mockClear().mockImplementation(async () => {
+      seen()
+      await gate
+      return { status: 200, headers: {}, data: { code: 0, data: {} } }
+    })
+    const deadline = runtime.stopSession(id, "deadline-reached")
+    await entered
+    const user = runtime.stopSession(id)
+    const otherWindow = new MeetingRuntime(host.ctx)
+    const other = otherWindow.stopSession(id)
+    await new Promise((resolve) => setImmediate(resolve))
+    unblock()
+    const results = await Promise.all([deadline, user, other])
+    expect(results[0]).toEqual(results[1])
+    expect(results[2].operation.operationId).toBe(results[0].operation.operationId)
+    expect(results[2].remoteOutcome).toBe("unknown")
+    expect(host.requestMock).toHaveBeenCalledTimes(1)
+    const leaves = (await runtime.store.listOperations(id)).filter((op) => op.kind === "leave")
+    expect(leaves).toEqual([results[0].operation])
+  })
+
+  it.each([200, 504])(
+    "honors stop while joining after the exact instance ID is saved (leave HTTP %i)",
+    async (status) => {
+      const { runtime, id, host } = await prepareMeeting()
+      let unblock!: () => void, seen!: () => void
+      const gate = new Promise<void>((resolve) => {
+        unblock = resolve
+      })
+      const persisted = new Promise<void>((resolve) => {
+        seen = resolve
+      })
+      const record = runtime.store.recordLateInstanceIdentity.bind(runtime.store)
+      jest
+        .spyOn(runtime.store, "recordLateInstanceIdentity")
+        .mockImplementation(async (...args) => {
+          const saved = await record(...args)
+          seen()
+          await gate
+          return saved
+        })
+      const joining = runtime.joinSession(id)
+      await persisted
+      host.requestMock
+        .mockClear()
+        .mockResolvedValue({ status, headers: {}, data: { code: 0, data: {} } })
+      const stopped = await runtime.stopSession(id).finally(unblock)
+      const joined = await joining
+      expect(stopped.session.attendance).toBe(status === 200 ? "left" : "leave_unconfirmed")
+      expect(joined.session.attendance).toBe(stopped.session.attendance)
+      expect(joined.operation.status).toBe("succeeded")
+      expect(host.requestMock).toHaveBeenCalledTimes(1)
+      expect(
+        (await runtime.store.listOperations(id)).filter((op) => op.kind === "leave")
+      ).toHaveLength(1)
+      expect(runtime.hasActivePoller(id)).toBe(false)
+    }
+  )
+
+  it("allows only an explicit stop to recover an interrupted leave after its request timeout", async () => {
+    const { runtime, id, host } = await openMeeting()
+    const first = await runtime.store.fenceSessionForStop({
+      sessionId: id,
+      requestId: "interrupted",
+      operationId: "abandoned",
+      reason: "deadline",
+    })
+    host.requestMock.mockClear()
+    const reopened = new MeetingRuntime(host.ctx, { now: () => first.operation.updatedAt + 60000 })
+    await reopened.stopSession(id, "deadline-reached")
+    expect(host.requestMock).not.toHaveBeenCalled()
+    const stopped = await reopened.stopSession(id, "user-stop")
+    expect(stopped.session.attendance).toBe("left")
+    expect(host.requestMock).toHaveBeenCalledTimes(1)
+    expect(
+      (await reopened.store.listOperations(id)).find((op) => op.operationId === "abandoned")
+    ).toMatchObject({ status: "unknown", remoteOutcome: "unconfirmed" })
+  })
+
+  it("sends neither text nor reactions under the join grant alone and respects revocation", async () => {
+    const { runtime, id, host } = await openMeeting()
+    const execute = jest.mocked(host.ctx.integrations.executeAction)
+    host.requestMock.mockClear()
+    await expect(runtime.sendInMeetingText(id, "hello")).rejects.toMatchObject({
+      code: "needs-grant",
+    })
+    await expect(runtime.sendInMeetingReaction(id, "LOVE")).rejects.toMatchObject({
+      code: "needs-grant",
+    })
+    expect(host.requestMock).not.toHaveBeenCalled()
+    await runtime.connectFeishuBot()
+    expect(host.requestGrantMock).toHaveBeenLastCalledWith("conn_feishu_bot_1", {
+      operations: ["feishu-meetings.sendText", "feishu-meetings.sendReaction"],
+      scopes: ["vc:meeting.message:write"],
+    })
+    host.requestMock.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      data: { code: 0, data: { message_id: "msg1" } },
+    })
+    await expect(runtime.sendInMeetingText(id, "hello", "msg-id")).resolves.toEqual({
+      messageId: "msg1",
+    })
+    expect(execute).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        accountId: host.accounts[0]!.id,
+        actionId: "sendText",
+        integrationId: "feishu-meetings",
+        input: { meetingId: "7453201511283036672", text: "hello", uuid: "msg-id" },
+      })
+    )
+    host.requestMock.mockClear()
+    execute.mockRejectedValue(new Error("ConsumerGrantRequired"))
+    await expect(runtime.sendInMeetingText(id, "revoked")).rejects.toThrow()
+    await expect(runtime.sendInMeetingReaction(id, "THUMBSUP")).rejects.toThrow()
+    expect(execute).toHaveBeenLastCalledWith(expect.objectContaining({ actionId: "sendReaction" }))
+    expect(host.requestMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["text", "stop", "revision-conflict"],
+    ["reaction", "stop", "revision-conflict"],
+    ["text", "dispose", "host-unavailable"],
+    ["reaction", "settings", "unsupported-capability"],
+    ["text", "instance", "revision-conflict"],
+    ["reaction", "generation", "revision-conflict"],
+    ["text", "account", "needs-grant"],
+  ])("blocks a granted %s after a concurrent %s change", async (kind, change, code) => {
+    const { runtime, id, host } = await openMeeting()
+    await runtime.connectFeishuBot()
+    const save = runtime.store.putOperation.bind(runtime.store)
+    jest.spyOn(runtime.store, "putOperation").mockImplementationOnce(async (op) => {
+      const saved = await save(op)
+      expect(saved.status).toBe("dispatched")
+      if (change === "stop") await runtime.stopSession(id)
+      if (change === "dispose") await runtime.dispose({ leaveActive: false })
+      if (change === "settings") Object.assign(host.ctx.config!, { allowSendText: false })
+      if (change === "instance")
+        await runtime.store.recordLateInstanceIdentity(id, "7453201511283036999")
+      if (change === "generation")
+        await runtime.store.transitionSession({
+          sessionId: id,
+          toAttendance: "joined",
+          bumpGeneration: true,
+        })
+      if (change === "account") host.accounts[0]!.enabled = false
+      return saved
+    })
+    const send =
+      kind === "text"
+        ? runtime.sendInMeetingText(id, "hi", "attempt")
+        : runtime.sendInMeetingReaction(id, "LOVE", "attempt")
+    await expect(send).rejects.toMatchObject({ code })
+    expect(host.ctx.integrations.executeAction).not.toHaveBeenCalled()
+    expect(
+      (await runtime.store.listOperations(id)).find((op) => op.requestId === "attempt")
+    ).toMatchObject({ status: "failed", remoteOutcome: "no-effect" })
+  })
+
+  it("cancels pending jobs and never reports an unconfirmed message as sent", async () => {
+    const { host, runtime, id } = await openMeeting()
+    jest.mocked(host.ctx.integrations.executeAction).mockResolvedValueOnce({
+      status: "awaiting_approval",
+      id: "held",
+    } as never)
+    await expect(runtime.sendInMeetingText(id, "hello")).rejects.toMatchObject({
+      code: "host-unavailable",
+    })
+    expect(host.ctx.integrations.cancelAction).toHaveBeenCalledWith("held")
+    expect(
+      (await runtime.store.listOperations(id)).find((op) => op.kind === "send-text")?.status
+    ).toBe("failed")
+  })
+
+  it("does not bind the account when the separate messaging grant is denied", async () => {
+    const host = createFakeMeetingHost({ config: { allowSendText: true } })
+    host.accounts[0]!.enabled = false
+    host.requestGrantMock
+      .mockResolvedValueOnce({ granted: true })
+      .mockResolvedValueOnce({ granted: true })
+      .mockResolvedValueOnce({ granted: false })
+    await expect(new MeetingRuntime(host.ctx).connectFeishuBot()).rejects.toMatchObject({
+      code: "needs-grant",
+    })
+    expect(host.accounts[0]!.enabled).toBe(false)
+  })
+
+  it("keeps display name probing optional but does not report a failed health request as healthy", async () => {
+    const host = createFakeMeetingHost()
+    host.requestMock.mockRejectedValue(new Error("offline"))
+    await expect(new MeetingRuntime(host.ctx).connectFeishuBot()).resolves.toMatchObject({
+      botDisplayName: undefined,
+    })
+    const result = await checkMeetingHealth({
+      connection: host.connections[0],
+      authenticatedRequest: host.requestMock,
+    } as never)
+    expect(result.health).toBe("degraded")
+    expect(result.lastHealthyAt).toBeUndefined()
   })
 })

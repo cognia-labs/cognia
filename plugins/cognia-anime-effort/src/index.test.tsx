@@ -201,12 +201,13 @@ describe("AnimeEffortControl — the tier it writes", () => {
       id: "s1",
       thinkingLevel: "low",
       providerOverride: "deepseek",
-      model: "deepseek-reasoner",
+      model: "deepseek-v4-pro",
     }
     render(<AnimeEffortControl {...SLOT_PROPS} />)
     await userEvent.click(screen.getByRole("button", TRIGGER))
 
     const offered = screen.getAllByRole("radio").map((node) => node.getAttribute("data-level"))
+    expect(offered).toEqual(["off", "low", "medium", "high"])
     expect(offered).not.toContain("max")
     expect(offered).not.toContain("ultracode")
   })
@@ -218,7 +219,7 @@ describe("AnimeEffortControl — the tier it writes", () => {
       id: "s1",
       thinkingLevel: "max",
       providerOverride: "deepseek",
-      model: "deepseek-reasoner",
+      model: "deepseek-v4-pro",
     }
     render(<AnimeEffortControl {...SLOT_PROPS} />)
 
@@ -256,11 +257,11 @@ describe("AnimeEffortControl — the tier it writes", () => {
    * host's capability gate the dial would list five tiers and write an effort
    * the model discards.
    */
-  it("offers nothing on a model that does not reason", async () => {
+  it.each(["deepseek-chat", "deepseek-reasoner"])("offers no depth on %s", (model) => {
     currentSession = {
       id: "s1",
       thinkingLevel: "medium",
-      model: "deepseek-chat",
+      model,
       providerOverride: "deepseek",
     }
     render(<AnimeEffortControl {...SLOT_PROPS} />)

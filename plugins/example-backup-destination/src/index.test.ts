@@ -10,6 +10,7 @@ import type {
   PluginManifest,
   NetworkRequestOptions,
 } from "@cognia/plugin-sdk"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { upsertPlugin } from "@/lib/db/plugins"
 import { createAuthAPI } from "@/lib/plugin/api/auth-api"
@@ -309,6 +310,8 @@ it("ships the complete manifest and uses no legacy session callbacks", () => {
   expect(authManifest.providesServices).toEqual({ "auth.example-tracker": "1.0.0" })
 })
 
+const credentialContext = { localAuthorization: LOCAL_PERSON_RUN } as const
+
 const destinationId = "plugin:cognia-example-backup-destination/archive"
 const meta: BackupDestinationMeta = {
   snapshotId: "snapshot",
@@ -350,17 +353,28 @@ it("round-trips Host-encrypted ciphertext through upload, list and download with
       ])
     return json({ ciphertext: stored!.ciphertext })
   }
-  const result = await dispatchBackupDestination(destinationId, ciphertext, {
-    filename: "snapshot",
-    exportedAt: meta.createdAt,
-    sizeBytes: ciphertext.length,
-  })
+  const result = await dispatchBackupDestination(
+    destinationId,
+    ciphertext,
+    {
+      filename: "snapshot",
+      exportedAt: meta.createdAt,
+      sizeBytes: ciphertext.length,
+    },
+    undefined,
+    undefined,
+    credentialContext
+  )
   expect(result).toMatchObject({ ok: true, result: { remoteId: "snapshot" } })
-  expect(await listBackupDestinationSnapshots(destinationId)).toMatchObject([
-    { remoteId: "snapshot" },
-  ])
-  const downloaded = await withBackupDestination(destinationId, undefined, async (entry, signal) =>
-    readBackupDestinationBody(await entry.download!("snapshot", signal), signal)
+  expect(
+    await listBackupDestinationSnapshots(destinationId, undefined, credentialContext)
+  ).toMatchObject([{ remoteId: "snapshot" }])
+  const downloaded = await withBackupDestination(
+    destinationId,
+    undefined,
+    async (entry, signal) =>
+      readBackupDestinationBody(await entry.download!("snapshot", signal), signal),
+    credentialContext
   )
   expect(new TextDecoder().decode(downloaded)).toBe(ciphertext)
   expect(
@@ -391,8 +405,11 @@ it("preserves arbitrary ciphertext bytes and accepts stream chunks", async () =>
     },
   })
   expect(
-    await withBackupDestination(destinationId, undefined, (entry, signal) =>
-      entry.upload({ body: stream, meta }, signal)
+    await withBackupDestination(
+      destinationId,
+      undefined,
+      (entry, signal) => entry.upload({ body: stream, meta }, signal),
+      credentialContext
     )
   ).toMatchObject({ bytes: 4 })
 })
@@ -415,12 +432,17 @@ it("blocks both backup reads and uploads after its consumer grant is revoked", a
   const [connection] = await ctx.auth.connections.list()
   await revokeConsumerAccess(connection.ref, manifest.id)
   const before = requests.length
-  await expect(listBackupDestinationSnapshots(destinationId)).rejects.toMatchObject({
+  await expect(
+    listBackupDestinationSnapshots(destinationId, undefined, credentialContext)
+  ).rejects.toMatchObject({
     name: "ConsumerGrantRequired",
   })
   await expect(
-    withBackupDestination(destinationId, undefined, (entry, signal) =>
-      entry.upload({ body: new Uint8Array([0, 128, 255, 42]), meta }, signal)
+    withBackupDestination(
+      destinationId,
+      undefined,
+      (entry, signal) => entry.upload({ body: new Uint8Array([0, 128, 255, 42]), meta }, signal),
+      credentialContext
     )
   ).rejects.toMatchObject({ name: "ConsumerGrantRequired" })
   expect(requests).toHaveLength(before)

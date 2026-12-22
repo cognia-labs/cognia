@@ -7,6 +7,7 @@ import type {
   PluginDexieAPI,
 } from "@cognia/plugin-sdk"
 import { DEXIE_TABLES, INTEGRATION_ID, PLUGIN_ID } from "./env"
+import { sendReaction, sendText } from "./integration"
 
 interface TableState {
   primaryKey: string
@@ -20,6 +21,7 @@ function makeMemoryDexie(): { dexie: PluginDexieAPI; tables: Map<string, TableSt
     [DEXIE_TABLES.sourceEvents, { primaryKey: "id", rows: new Map() }],
     [DEXIE_TABLES.transcriptSegments, { primaryKey: "id", rows: new Map() }],
     [DEXIE_TABLES.artifacts, { primaryKey: "id", rows: new Map() }],
+    [DEXIE_TABLES.eventOutbox, { primaryKey: "sessionId", rows: new Map() }],
     [DEXIE_TABLES.schedules, { primaryKey: "id", rows: new Map() }],
   ])
 
@@ -72,10 +74,18 @@ function makeMemoryDexie(): { dexie: PluginDexieAPI; tables: Map<string, TableSt
     }
   }
 
+  // Dexie serializes conflicting writes. In particular, an acknowledgement
+  // must not overwrite a newer event committed by another runtime.
+  let writes = Promise.resolve()
   const rawDb = {
     table: makeTable,
     async transaction<T>(_mode: string, _tables: unknown, fn: () => Promise<T>): Promise<T> {
-      return fn()
+      const result = writes.then(fn)
+      writes = result.then(
+        () => undefined,
+        () => undefined
+      )
+      return result
     },
   }
 
@@ -146,20 +156,30 @@ export function createFakeMeetingHost(
     },
   ]
 
-  const requestMock = jest.fn(async (accountId: string, url: string, _init?: unknown) => {
-    void accountId
-    if (url.includes("/open-apis/bot/v3/info")) {
-      return {
-        status: 200,
-        headers: {},
-        data: { code: 0, bot: { app_name: "Cognia Meeting Assistant", open_id: "ou_bot_1" } },
+  const requestMock = jest.fn(
+    async (integrationAccountId: string, url: string, _init?: unknown) => {
+      void integrationAccountId
+      if (url.includes("/open-apis/bot/v3/info")) {
+        return {
+          status: 200,
+          headers: {},
+          data: { code: 0, bot: { app_name: "Cognia Meeting Assistant", open_id: "ou_bot_1" } },
+        }
       }
+      return { status: 200, headers: {}, data: { code: 0, data: {} } }
     }
-    return { status: 200, headers: {}, data: { code: 0, data: {} } }
-  })
+  )
 
   const openExternalUrlMock = jest.fn(async (_url: string) => true)
-  const requestGrantMock = jest.fn(async () => ({ granted: true as const }))
+  const grantedOperations = new Set<string>()
+  const requestGrantMock = jest.fn(
+    async (ref: string, grant: { operations: string[]; scopes: string[] }) => {
+      const connection = connections.find((candidate) => candidate.ref === ref)
+      if (connection) connection.scopes = [...new Set([...connection.scopes, ...grant.scopes])]
+      for (const operation of grant.operations) grantedOperations.add(operation)
+      return { granted: true as const }
+    }
+  )
   const openViewContainerMock = jest.fn(async (_id: string) => undefined)
   const createArtifactMock = jest.fn(async () => "ws_art_1")
   const openArtifactMock = jest.fn()
@@ -245,6 +265,22 @@ export function createFakeMeetingHost(
         return accounts[idx]!
       }),
       authenticatedRequest: requestMock,
+      publishEvent: jest.fn(async () => ({ inserted: true })),
+      executeAction: jest.fn(
+        async (action: Parameters<PluginContext["integrations"]["executeAction"]>[0]) => {
+          if (!grantedOperations.has(`${action.integrationId}.${action.actionId}`)) {
+            throw Object.assign(new Error("Grant required"), { name: "ConsumerGrantRequired" })
+          }
+          const handler = action.actionId === "sendReaction" ? sendReaction : sendText
+          const output = await handler(action.input, {
+            connection: connections[0],
+            authenticatedRequest: (url: string, init?: unknown) =>
+              requestMock(action.accountId, url, init),
+          } as unknown as Parameters<typeof handler>[1])
+          return { status: "succeeded", output }
+        }
+      ),
+      cancelAction: jest.fn(async () => ({ status: "cancelled" })),
     },
     ai: {
       chat: aiChatMock,

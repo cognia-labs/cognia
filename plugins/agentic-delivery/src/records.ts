@@ -8,7 +8,7 @@
  * root, its obligation, the decisions, the changeset, the issue's hold) lives
  * in the host and is only referenced here by id.
  */
-import type { PluginDexieAPI, PluginDeliveryDecision } from "@cognia/plugin-sdk"
+import type { PluginContext, PluginDexieAPI, PluginDeliveryDecision } from "@cognia/plugin-sdk"
 import type { IssueStatus } from "@cognia/plugin-sdk/api/issues"
 
 import type { DeliveryProfile } from "./config"
@@ -272,4 +272,26 @@ export function answerOf(decision: PluginDeliveryDecision): DecisionAnswer | nul
     return { outcome: "revise", text: answer.text?.trim() ?? "", decision }
   }
   return { outcome: "reject", decision }
+}
+
+/**
+ * The question the Host asked again after a new opinion voided an acceptance
+ * whose head had not moved (ADR-0264 §4).
+ */
+export interface DecisionRenewal {
+  decisionId: string
+  status: PluginDeliveryDecision["status"]
+  outcome?: { outcome: "approve" | "revise" | "reject"; text?: string }
+}
+
+/** Absent while the acceptance stands, and on a Host that does not renew one. */
+export async function acceptanceRenewal(
+  ctx: Pick<PluginContext, "deliveryDecisions">,
+  delivery: Pick<Delivery, "rootId" | "acceptance">
+): Promise<DecisionRenewal | undefined> {
+  if (!delivery.acceptance) return undefined
+  const decisions = await ctx.deliveryDecisions.list(delivery.rootId)
+  const accepted = decisions.find((entry) => entry.id === delivery.acceptance!.decisionId)
+  // The kit this plugin builds with may be older than the Host that sets it.
+  return (accepted as { renewal?: DecisionRenewal } | undefined)?.renewal
 }

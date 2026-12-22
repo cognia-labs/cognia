@@ -84,11 +84,15 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
   const transactions = new Map<string, Transaction>()
   const commands: Array<{ command: string; pluginId?: string }> = []
   const secrets = new Map<string, string>()
+  const alarms = new Map<string, number>()
+  const permissions = new Map<string, Set<string>>()
   const lifecycle: Array<{ id: string; status: string; version: string }> = []
   let unsubscribe: (() => void) | undefined
   let transactionSequence = 0
 
   beforeAll(async () => {
+    // The shared transport selects its desktop implementation at import time.
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} })
     root = await mkdtemp(path.join(tmpdir(), "cognia-feishu-release-"))
     artifactRoot = path.join(root, "artifacts")
     // Isolate all builder caches and release outputs from the shared checkout.
@@ -232,6 +236,36 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
       return rm(path.join(pluginRoot, pluginId!), { recursive: true })
     if (command === "plugin_get_directory") return pluginRoot
     if (command === "plugin_list_preopens") return []
+    if (command === "plugin_read_entry") {
+      if (!pluginId || !packages.has(pluginId) || typeof args.entry !== "string")
+        throw new Error("Unexpected plugin entry")
+      const directory = path.join(pluginRoot, pluginId)
+      const file = path.resolve(directory, args.entry)
+      if (args.pluginPath !== directory || !file.startsWith(directory + path.sep))
+        throw new Error("Plugin entry outside the installed package")
+      return readFile(file, "utf8")
+    }
+    if (command === "scheduler_arm_task") {
+      const { taskId, fireAtMs } = args.input as { taskId: string; fireAtMs: number }
+      alarms.set(taskId, fireAtMs)
+      return
+    }
+    if (command === "scheduler_disarm_task") {
+      alarms.delete(args.taskId as string)
+      return
+    }
+    if (pluginId && command === "plugin_permission_list")
+      return [...(permissions.get(pluginId) ?? [])]
+    if (
+      pluginId &&
+      (command === "plugin_permission_grant" || command === "plugin_permission_revoke")
+    ) {
+      const held = permissions.get(pluginId) ?? new Set<string>()
+      if (command === "plugin_permission_grant") held.add(args.permission as string)
+      else held.delete(args.permission as string)
+      permissions.set(pluginId, held)
+      return
+    }
     if (command.startsWith("secret_store_")) {
       const input = args.input as {
         namespace: string
@@ -260,13 +294,9 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
       }
     }
     if (
-      [
-        "plugin_set_status",
-        "plugin_permission_grant",
-        "plugin_permission_revoke",
-        "plugin_set_shell_allowlist",
-        "plugin_set_network_allowlist",
-      ].includes(command)
+      ["plugin_set_status", "plugin_set_shell_allowlist", "plugin_set_network_allowlist"].includes(
+        command
+      )
     )
       return undefined
     throw new Error(`Unexpected native command: ${command}`)
@@ -299,6 +329,8 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
     commands.length = 0
     lifecycle.length = 0
     secrets.clear()
+    alarms.clear()
+    permissions.clear()
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} })
     store.setState({
       plugins: {},
@@ -486,10 +518,35 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
     await enable(AUTH)
     await enable(CALENDAR)
     await assertActive()
+    expect(permissions.get(CALENDAR)?.has("sync:run")).toBe(true)
+    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    const tasks = (await getTaskScheduler().getAllTasks()).filter(
+      (task) => task.createdBy?.kind === "plugin" && task.createdBy.pluginId === CALENDAR
+    )
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0].payload).toMatchObject({
+      pluginId: CALENDAR,
+      handler: "syncSubscribedCalendars",
+    })
+    expect(alarms.get(tasks[0].id)).toBeGreaterThan(Date.now())
+    await manager.setPluginIntent(CALENDAR, "disabled", "release-matrix")
+    expect(alarms.has(tasks[0].id)).toBe(false)
+    expect(permissions.get(CALENDAR)?.has("sync:run")).toBe(false)
+    expect(scheduler.hasPluginTaskHandler(HANDLER)).toBe(false)
   })
 
   it("2. installs standalone ZIPs through staging and activates their installed bytes with manifest parity", async () => {
     await installPair()
+    const stylesheet = document.querySelector(`style[data-plugin-styles="${CALENDAR}"]`)
+    expect(stylesheet?.textContent?.trim()).toBeTruthy()
+    expect(invokeMock).toHaveBeenCalledWith(
+      "plugin_read_entry",
+      expect.objectContaining({
+        pluginId: CALENDAR,
+        pluginPath: path.join(pluginRoot, CALENDAR),
+        entry: packages.get(CALENDAR)!.styles,
+      })
+    )
     for (const id of fixtureIds) {
       expect(JSON.parse(await readFile(path.join(pluginRoot, id, "plugin.json"), "utf8"))).toEqual(
         packages.get(id)

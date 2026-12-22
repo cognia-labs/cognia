@@ -665,25 +665,15 @@ export class FeishuMeetingClient {
     }
   }
 
-  /**
-   * GET /open-apis/bot/v3/info — best-effort probe for the bot's visible in-meeting name.
-   * Gracefully returns empty metadata if the app lacks bot-info permission.
-   */
+  /** Strict probe for health checks. Only display-name callers may ignore failures. */
   async getBotInfo(): Promise<FeishuBotInfo> {
-    try {
-      const { envelope } = await this.requestJson<Record<string, unknown>>(
-        "/open-apis/bot/v3/info",
-        {
-          method: "GET",
-        }
-      )
-      const bot = asRecord(envelope.bot) ?? asRecord(envelope.data) ?? {}
-      return {
-        appName: asString(bot.app_name),
-        openId: asString(bot.open_id),
-      }
-    } catch {
-      return {}
+    const { envelope } = await this.requestJson<Record<string, unknown>>("/open-apis/bot/v3/info", {
+      method: "GET",
+    })
+    const bot = asRecord(envelope.bot) ?? asRecord(envelope.data) ?? {}
+    return {
+      appName: asString(bot.app_name),
+      openId: asString(bot.open_id),
     }
   }
 }

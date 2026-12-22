@@ -36,7 +36,7 @@ import {
   gatherReadiness,
   resolveDeliveryTargetRoot,
 } from "./readiness"
-import type { Delivery, DeliveryTargetRoot } from "./records"
+import { acceptanceRenewal, type Delivery, type DeliveryTargetRoot } from "./records"
 import type { DeliveryStage } from "./template"
 
 type Stage = (env: DeliveryEnv, delivery: Delivery) => Promise<StageResult>
@@ -875,6 +875,33 @@ const publish: Stage = async (env, delivery) => {
 
 // ── P08 accept ──────────────────────────────────────────────────────────────
 
+/**
+ * What the person said when the Host asked them again after a new opinion.
+ * Null when the acceptance goes on: it stands, it was given again, or the
+ * new question still waits (the Host refuses the merge until it is answered).
+ */
+async function takeRenewal(env: DeliveryEnv, delivery: Delivery): Promise<StageResult | null> {
+  const renewal = await acceptanceRenewal(env.ctx, delivery)
+  if (!renewal || renewal.status === "pending" || renewal.status === "approved") return null
+  if (renewal.status === "expired") {
+    // Withdrawn before anyone answered: the voided acceptance is asked anew.
+    await record(env, delivery, "acceptance-void", renewal.decisionId)
+    return proceed(env, delivery, { acceptance: undefined })
+  }
+  const outcome = renewal.outcome?.outcome === "revise" ? "revise" : "reject"
+  await record(env, delivery, "decided", renewal.decisionId, {
+    kind: "acceptance",
+    outcome,
+  })
+  if (outcome === "reject") return endDelivery(env, delivery, "rejected", "acceptance-rejected")
+  return proceed(env, delivery, {
+    stage: "execute",
+    issueRun: undefined,
+    acceptance: undefined,
+    notes: withNote(env, delivery, "acceptance", renewal.outcome?.text?.trim() ?? ""),
+  })
+}
+
 const accept: Stage = async (env, delivery) => {
   const { ctx } = env
   const changesetId = delivery.changeset?.id
@@ -892,6 +919,9 @@ const accept: Stage = async (env, delivery) => {
       await record(env, delivery, "acceptance-void", delivery.acceptance.decisionId)
       return proceed(env, delivery, { acceptance: undefined })
     }
+    // Once merged, only the completion still asks whether the acceptance counts.
+    const renewed = changeset.state === "merged" ? null : await takeRenewal(env, delivery)
+    if (renewed) return renewed
     if (delivery.profile === "pr-reviewed") {
       if (ctx.changesets.verifyPullRequest) {
         const verified = await ctx.changesets.verifyPullRequest(changeset.id)

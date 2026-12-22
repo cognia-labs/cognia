@@ -11,6 +11,7 @@ import type {
   NetworkRequestOptions,
 } from "@cognia/plugin-sdk"
 import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { getDb } from "@/lib/db/schema"
 import { upsertPlugin } from "@/lib/db/plugins"
 import { createAuthAPI } from "@/lib/plugin/api/auth-api"
@@ -338,6 +339,12 @@ async function binding(version = 2): Promise<IssueSyncBinding> {
   })
   return resolvePluginSyncBindings([project])[0]
 }
+function pullIssues(target: IssueSyncBinding) {
+  return reconcileBinding(target, getIssueSyncRegistry().get(providerId)!, {
+    credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+  })
+}
+
 const remote = {
   items: [
     {
@@ -358,7 +365,7 @@ it("pulls a mapped issue through the registered provider into the Host issue dat
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer host-only-token")
     return json(remote)
   }
-  expect(await reconcileBinding(target, getIssueSyncRegistry().get(providerId)!)).toMatchObject({
+  expect(await pullIssues(target)).toMatchObject({
     created: 1,
   })
   expect(await getIssueByExternalKey(providerId, "DEMO:42")).toMatchObject({
@@ -377,7 +384,7 @@ it("stops a granted target on revocation, keeps imported issues, and resumes aft
   expect(await connectExample()).toBe(true)
   const target = await binding()
   serviceReply = () => json(remote)
-  await reconcileBinding(target, getIssueSyncRegistry().get(providerId)!)
+  await pullIssues(target)
   const key = issueSyncTarget(target).key
   await reconcileIssueSyncRegistrations({
     mirrorBindings: async () => [],
@@ -391,14 +398,12 @@ it("stops a granted target on revocation, keeps imported issues, and resumes aft
   expect(await getDb().externalSyncCursors.get(key)).toBeUndefined()
   expect(await resolveIssueResourceSource(stored)).toBe("source-disconnected")
   const before = requests.length
-  await expect(
-    reconcileBinding(target, getIssueSyncRegistry().get(providerId)!)
-  ).rejects.toMatchObject({ code: "source-disconnected" })
+  await expect(pullIssues(target)).rejects.toMatchObject({ code: "source-disconnected" })
   expect(requests).toHaveLength(before)
   expect(await getDb().issues.count()).toBe(1)
   expect(await connectExample()).toBe(true)
   expect(await resolveIssueResourceSource(stored)).toBe("available")
-  expect(await reconcileBinding(target, getIssueSyncRegistry().get(providerId)!)).toMatchObject({
+  expect(await pullIssues(target)).toMatchObject({
     status: "completed",
   })
   expect(await getDb().issues.count()).toBe(1)
@@ -419,9 +424,7 @@ it("refuses revoked consumer reads before sending or importing anything", async 
   const [connection] = await ctx.auth.connections.list()
   await revokeConsumerAccess(connection.ref, manifest.id)
   const before = requests.length
-  await expect(reconcileBinding(target, getIssueSyncRegistry().get(providerId)!)).rejects.toThrow(
-    /grant|source-disconnected/i
-  )
+  await expect(pullIssues(target)).rejects.toThrow(/grant|source-disconnected/i)
   expect(requests).toHaveLength(before)
   expect(await getDb().issues.count()).toBe(0)
 })
@@ -433,9 +436,7 @@ it("waits when the auth provider is disabled and keeps the saved resource", asyn
   services.removeProvider(authManifest.id)
   expect(services.evaluate(manifest.requiresServices).required).toMatchObject([{ kind: "missing" }])
   const before = requests.length
-  await expect(reconcileBinding(target, getIssueSyncRegistry().get(providerId)!)).rejects.toThrow(
-    /connection unavailable|source-disconnected/i
-  )
+  await expect(pullIssues(target)).rejects.toThrow(/connection unavailable|source-disconnected/i)
   expect(requests).toHaveLength(before)
   expect(await getDb().issueProjects.count()).toBe(1)
 })
@@ -445,10 +446,15 @@ it.each([{ items: [{ ...remote.items[0], state: "unknown" }] }, { ...remote, nex
   async (page) => {
     expect(await connectExample()).toBe(true)
     const target = await binding()
+    const before = requests.length
     serviceReply = () => json(page)
-    await expect(
-      reconcileBinding(target, getIssueSyncRegistry().get(providerId)!)
-    ).resolves.toMatchObject({ status: "failed", errorCode: "sync-failed", created: 0, pages: 0 })
+    await expect(pullIssues(target)).resolves.toMatchObject({
+      status: "failed",
+      errorCode: "sync-failed",
+      created: 0,
+      pages: 0,
+    })
+    expect(requests).toHaveLength(before + 1)
     expect(await getDb().issues.count()).toBe(0)
     expect(
       (await getDb().externalSyncCursors.get(issueSyncTarget(target).key))?.cursor

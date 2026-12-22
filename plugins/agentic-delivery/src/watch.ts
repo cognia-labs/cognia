@@ -21,7 +21,13 @@ import type { BotDeliveryStatus } from "@cognia/plugin-sdk"
 import { ADVANCE_EVENT_TYPE, TRIGGERS, type DeliveryEnv } from "./env"
 import { planInputDigest } from "./plan"
 import { resolveDeliveryTargetRoot } from "./readiness"
-import { answerOf, isTerminalDelivery, needsDeliveryCleanup, type Delivery } from "./records"
+import {
+  acceptanceRenewal,
+  answerOf,
+  isTerminalDelivery,
+  needsDeliveryCleanup,
+  type Delivery,
+} from "./records"
 import { ROOT_TERMINAL } from "./stages"
 
 /** An active delivery with no live run on it this long has lost its run. */
@@ -120,6 +126,11 @@ export async function wakeReason(env: DeliveryEnv, delivery: Delivery): Promise<
       if (changeset.state === "merged") return `merged:${wait.changesetId}`
       // A newer head than the accepted one voids the acceptance.
       if (changeset.headSha !== delivery.acceptance?.headSha) return `head:${changeset.headSha}`
+      // A new opinion voided it at the same head, and the person did not accept again.
+      const renewal = await acceptanceRenewal(ctx, delivery)
+      if (renewal?.status === "denied" || renewal?.status === "expired") {
+        return `renewed:${renewal.decisionId}:${renewal.status}`
+      }
       // If GitHub merged the PR but recording the local receipt failed, wake
       // advance so it can reconcile the remote merge into a local receipt.
       if (ctx.changesets.verifyPullRequest) {

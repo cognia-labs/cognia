@@ -123,6 +123,10 @@
         "schema": "&id, sessionId, kind, updatedAt, [sessionId+kind+coverageRevision]"
       },
       {
+        "name": "eventOutbox",
+        "schema": "&sessionId"
+      },
+      {
         "name": "schedules",
         "schema": "&id, status, startAt, provider"
       }
@@ -171,8 +175,7 @@
             "write": [
               "feishu-meetings.join",
               "feishu-meetings.leave",
-              "feishu-meetings.request.POST",
-              "feishu-meetings.sendText"
+              "feishu-meetings.request.POST"
             ]
           },
           "requestAuth": {
@@ -322,6 +325,42 @@
               }
             },
             "required": ["meetingId", "text"],
+            "additionalProperties": false
+          },
+          "risk": "write",
+          "idempotency": "none",
+          "timeoutMs": 10000
+        },
+        {
+          "id": "sendReaction",
+          "label": "Send in-meeting reaction",
+          "handler": "sendReaction",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "meetingId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "emojiType": {
+                "type": "string",
+                "enum": [
+                  "VC_SoundsClear",
+                  "VC_LooksGood",
+                  "VC_NoSound",
+                  "VC_CanNotSee",
+                  "THUMBSUP",
+                  "LOVE"
+                ]
+              },
+              "uuid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "required": ["meetingId", "emojiType"],
             "additionalProperties": false
           },
           "risk": "write",

@@ -9,6 +9,7 @@ import {
  * Exhaustive allowed transitions for attendance state.
  * Includes every reachable recovery/termination edge:
  * - `joining -> cancelled` only when no remote request was dispatched (`!joinDispatched`)
+ * - `joining -> stopping` only after the dispatched join returned an exact leave target
  * - `waiting -> failed | left` when host denies lobby admission or meeting ends while waiting
  * - `join_unknown -> left | failed` when reconciliation proves remote absence / non-admission
  * - `leave_unconfirmed | needs_operator -> stopping` when retrying remote leave after recovery
@@ -17,7 +18,7 @@ export const ALLOWED_ATTENDANCE_TRANSITIONS: Readonly<
   Record<AttendanceStatus, readonly AttendanceStatus[]>
 > = {
   prepared: ["joining", "cancelled", "failed"],
-  joining: ["waiting", "joined", "join_unknown", "cancelled", "failed"],
+  joining: ["waiting", "joined", "join_unknown", "cancelled", "failed", "stopping"],
   waiting: ["joined", "stopping", "needs_operator", "failed", "left"],
   joined: ["stopping", "needs_operator"],
   join_unknown: ["stopping", "needs_operator", "left", "failed"],
@@ -66,9 +67,12 @@ export function isActiveOrUnresolvedAttendance(status: AttendanceStatus): boolea
 export function canTransitionAttendance(
   from: AttendanceStatus,
   to: AttendanceStatus,
-  options: { joinDispatched?: boolean } = {}
+  options: { joinDispatched?: boolean; instanceId?: string } = {}
 ): boolean {
   if (from === to) return true
+  if (from === "joining" && to === "stopping") {
+    return Boolean(options.joinDispatched && options.instanceId)
+  }
   if (from === "joining" && to === "cancelled" && options.joinDispatched) {
     return false
   }
@@ -78,7 +82,7 @@ export function canTransitionAttendance(
 export function assertAttendanceTransition(
   from: AttendanceStatus,
   to: AttendanceStatus,
-  options: { joinDispatched?: boolean } = {}
+  options: { joinDispatched?: boolean; instanceId?: string } = {}
 ): void {
   if (!canTransitionAttendance(from, to, options)) {
     throw new MeetingError(

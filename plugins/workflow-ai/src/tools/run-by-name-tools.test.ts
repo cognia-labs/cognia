@@ -5,6 +5,8 @@ import {
   seedPlatformBoundSession,
   seedRunningInboundJob,
 } from "@/lib/plugin/api/testing"
+import { startToolExecutionRun } from "@/lib/execution/acting-authority"
+import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { getDb } from "@/lib/db/schema"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { createWorkflow, updateWorkflow } from "@/lib/db/workflows"
@@ -119,8 +121,18 @@ async function seedSession(opts: { sessionId: string; bindToIM?: boolean }): Pro
   }
 }
 
-configureWorkflowApi(createWorkflowAuthorAPI() as never)
-const tools = buildRunByNameTools()
+configureWorkflowApi(createWorkflowAuthorAPI(manifestJson.id) as never)
+const tools = buildRunByNameTools().map((tool) => ({
+  ...tool,
+  async execute(...[args, context]: Parameters<typeof tool.execute>) {
+    const { sessionId } = context
+    if (!sessionId) return tool.execute(args, context)
+    const run = await startToolExecutionRun(sessionId)
+    return withPluginExecutionContext(manifestJson.id, { sessionId, executionRunId: run.id }, () =>
+      tool.execute(args, { ...context, executionRunId: run.id })
+    )
+  },
+}))
 const listTool = tools.find((t) => t.name === "wf_list_workflows")!
 const runByNameTool = tools.find((t) => t.name === "wf_run_workflow_by_name")!
 const subscribeTool = tools.find((t) => t.name === "wf_subscribe_workflow_fanout")!

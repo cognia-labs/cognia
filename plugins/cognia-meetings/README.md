@@ -17,6 +17,17 @@ Standalone dynamically-loadable Cognia plugin for governed meeting participation
   - Save full Markdown meeting dossiers directly into Cognia Workspace Artifacts (`ctx.artifact`) or download as `.md`; track upcoming meetings with 5-minute reminders and 10-minute late-expiry protection.
   - 7 Agent tools + `/meeting` slash command + Command Palette / Tray quick action.
 
+## Meeting event delivery
+
+Bot attendance changes and private artifact notifications are queued with their
+local transaction. Each meeting publishes in order with a stable delivery ID.
+Only status or artifact metadata enters the queue. Failed deliveries retry on
+startup and during minute-by-minute maintenance when due, with exponential
+backoff from one minute to 30 minutes. A retry checks the original account and
+connection revision and never dispatches another join or leave. Deleting a
+meeting removes its pending notifications. Retention also removes pending
+notifications for expired artifacts.
+
 ## Dynamic Loading
 
 Build the standalone archive in `cognia-plugins`:

@@ -22,11 +22,28 @@ export type CalendarSyncHost = {
   >
 }
 
+type PendingDelivery = { previous?: string; target?: string; nonce?: string }
+
 interface SyncState {
   version: 2
   fingerprints: Record<string, string>
-  pending?: Record<string, { previous?: string }>
+  pending?: Record<string, PendingDelivery>
 }
+
+/** One event's move to a new fingerprint. `kind` is absent when nobody is told. */
+interface Transition {
+  eventId: string
+  event: Record<string, unknown>
+  kind?: "created" | "updated" | "deleted"
+  previous?: string
+  fingerprint: string
+}
+
+/**
+ * Events settled by one pair of checkpoint writes. A tombstone run can cover a
+ * whole calendar, and its write-ahead entries share the 5 MB plugin quota.
+ */
+const SETTLE_BATCH_SIZE = 500
 
 export interface CalendarSyncResult {
   accountId: string
@@ -94,15 +111,16 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
   )
 
   async function scan(
-    accountId: string,
+    integrationAccountId: string,
     calendarId: string,
     signal?: AbortSignal
   ): Promise<CalendarSyncResult> {
     checkAbort(signal)
-    if (!accountId || !calendarId) throw new Error("An account and calendar are required")
-    const storageKey = `calendar-sync:${JSON.stringify([accountId, calendarId])}`
-    const targetKey = `calendar:${await hash(JSON.stringify([accountId, calendarId]))}`
-    const connection = await calendarConnection(host, accountId)
+    if (!integrationAccountId || !calendarId)
+      throw new Error("An account and calendar are required")
+    const storageKey = `calendar-sync:${JSON.stringify([integrationAccountId, calendarId])}`
+    const targetKey = `calendar:${await hash(JSON.stringify([integrationAccountId, calendarId]))}`
+    const connection = await calendarConnection(host, integrationAccountId)
     checkAbort(signal)
     let published = 0
     let failure: unknown
@@ -127,31 +145,25 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       }
       abort.throwIfAborted()
     }
-    const publish = async (
-      current: SyncState,
-      eventId: string,
-      event: Record<string, unknown>,
-      kind: "created" | "updated" | "deleted",
-      previousFingerprint: string | undefined,
-      fingerprint: string,
-      abort: AbortSignal
+    const deliveryId = async (
+      { eventId, kind, previous, fingerprint }: Transition,
+      nonce: string | undefined
     ) => {
-      abort.throwIfAborted()
-      const identity = [accountId, calendarId, eventId, kind, previousFingerprint ?? ""]
+      const identity = [integrationAccountId, calendarId, eventId, kind!, previous ?? ""]
       if (kind !== "deleted") identity.push(fingerprint)
-      const id = `feishu-calendar:${await digest(identity)}`
-      const pending = { ...current.pending, [eventId]: { previous: previousFingerprint } }
-      // Write ahead without event content. Fingerprints stay at the last settled
-      // value until publication and its fingerprint can be settled in one write.
-      await save({ ...current, pending }, abort)
-      current.pending = pending
+      if (nonce) identity.push(nonce)
+      return `feishu-calendar:${await digest(identity)}`
+    }
+    const publish = async (transition: Transition, id: string, abort: AbortSignal) => {
+      abort.throwIfAborted()
+      const { eventId, event, kind } = transition
       const timestamp = new Date().toISOString()
-      await host.integrations.publishEvent({
+      const { inserted } = await host.integrations.publishEvent({
         schemaVersion: 1,
         id,
         pluginId: "feishu-calendar",
         integrationId: "feishu-calendar",
-        accountId,
+        accountId: integrationAccountId,
         deliveryId: id,
         eventType: `calendar.event.${kind}`,
         resource: { kind: "calendar", id: calendarId },
@@ -166,49 +178,133 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
         },
       })
       abort.throwIfAborted()
-      published += 1
+      if (inserted) published += 1
     }
-    const persistFingerprint = async (
+    /**
+     * Publish and settle one batch with two checkpoint writes, whatever its size:
+     * every delivery is written ahead, then all fingerprints settle together. A
+     * crash in between replays the batch under the stored nonces, which the Host
+     * deduplicates. Returns the settled checkpoint.
+     */
+    const settleBatch = async (
       current: SyncState,
-      eventId: string,
-      fingerprint: string,
+      transitions: Transition[],
       abort: AbortSignal
-    ) => {
-      const next = { ...current.fingerprints }
-      Object.defineProperty(next, eventId, {
-        value: fingerprint,
-        enumerable: true,
-        writable: true,
-        configurable: true,
+    ): Promise<SyncState> => {
+      const before = new Map(Object.entries(current.pending ?? {}))
+      const pending = new Map(before)
+      const fingerprints = new Map(Object.entries(current.fingerprints))
+      // `fromEntries` defines own properties, so an id such as "__proto__" is data.
+      const snapshot = (): SyncState => ({
+        version: 2,
+        fingerprints: Object.fromEntries(fingerprints),
+        ...(pending.size ? { pending: Object.fromEntries(pending) } : {}),
       })
-      const pending = { ...current.pending }
-      delete pending[eventId]
-      await save({ ...current, fingerprints: next, pending }, abort)
-      current.fingerprints = next
-      current.pending = pending
+      for (const { eventId, kind, previous, fingerprint } of transitions) {
+        if (!kind) continue
+        // A nonce belongs to one unsettled transition. A later A -> B or a
+        // changed target during recovery must not reuse an accepted delivery.
+        // Older v2 entries had neither target nor nonce. Keep their original
+        // delivery hash on replay, then persist the target for subsequent retries.
+        const target = kind === "deleted" ? "deleted" : fingerprint
+        const prior = before.get(eventId)
+        const nonce =
+          prior && (prior.target === undefined || prior.target === target)
+            ? prior.nonce
+            : crypto.randomUUID()
+        pending.set(eventId, { previous, target, nonce })
+      }
+      // Write ahead without event content. Fingerprints stay at the last settled
+      // value until the publications they describe were accepted.
+      if (transitions.some(({ kind }) => kind)) await save(snapshot(), abort)
+      const settle = ({ eventId, fingerprint }: Transition) => {
+        fingerprints.set(eventId, fingerprint)
+        pending.delete(eventId)
+      }
+      for (const [index, transition] of transitions.entries()) {
+        if (transition.kind) {
+          const nonce = pending.get(transition.eventId)!.nonce
+          try {
+            await publish(transition, await deliveryId(transition, nonce), abort)
+          } catch (error) {
+            // Keep what was accepted. Only this delivery is in doubt: the rest
+            // were never sent, so they return to the entries they had before.
+            if (!abort.aborted) {
+              for (const { eventId } of transitions.slice(index + 1)) {
+                const prior = before.get(eventId)
+                if (prior) pending.set(eventId, prior)
+                else pending.delete(eventId)
+              }
+              await save(snapshot(), abort)
+            }
+            throw error
+          }
+        }
+        settle(transition)
+      }
+      const settled = snapshot()
+      await save(settled, abort)
+      return settled
     }
-    const previousFingerprint = (current: SyncState, eventId: string) =>
+    const settleAll = async (
+      current: SyncState,
+      transitions: Transition[],
+      abort: AbortSignal
+    ): Promise<SyncState> => {
+      for (let start = 0; start < transitions.length; start += SETTLE_BATCH_SIZE)
+        current = await settleBatch(
+          current,
+          transitions.slice(start, start + SETTLE_BATCH_SIZE),
+          abort
+        )
+      return current
+    }
+    const isPending = (current: SyncState, eventId: string) =>
       Object.hasOwn(current.pending ?? {}, eventId)
+    const previousFingerprint = (current: SyncState, eventId: string) =>
+      isPending(current, eventId)
         ? current.pending![eventId].previous
         : Object.hasOwn(current.fingerprints, eventId)
           ? current.fingerprints[eventId]
           : undefined
-    const settleDeletion = async (
+    const changeOf = async (
+      current: SyncState,
+      eventId: string,
+      event: Record<string, unknown>
+    ): Promise<Transition | undefined> => {
+      const fingerprint = await digest(event)
+      const previous = previousFingerprint(current, eventId)
+      // Pending entries must republish even if the remote returned to the
+      // previous fingerprint: a different value may already have been accepted.
+      if (previous === fingerprint && !isPending(current, eventId)) return
+      const kind = previous && !previous.startsWith("deleted:") ? "updated" : "created"
+      return { eventId, event, kind, previous, fingerprint }
+    }
+    const deletionOf = async (
       current: SyncState,
       eventId: string,
       event: Record<string, unknown>,
-      abort: AbortSignal,
       incremental = false
-    ) => {
+    ): Promise<Transition | undefined> => {
       const previous = previousFingerprint(current, eventId)
-      const pending = Object.hasOwn(current.pending ?? {}, eventId)
+      const pending = isPending(current, eventId)
       if (previous?.startsWith("deleted:") && !pending) return
-      const next = previous?.startsWith("deleted:")
+      const fingerprint = previous?.startsWith("deleted:")
         ? previous
         : `deleted:${previous ?? (await digest(event))}`
-      if (previous || incremental || pending)
-        await publish(current, eventId, event, "deleted", previous, next, abort)
-      await persistFingerprint(current, eventId, next, abort)
+      const kind = previous || incremental || pending ? "deleted" : undefined
+      return { eventId, event, kind, previous, fingerprint }
+    }
+    const tombstones = async (current: SyncState, eventIds: Iterable<string>) => {
+      const transitions: Transition[] = []
+      for (const eventId of eventIds) {
+        const deletion = await deletionOf(current, eventId, {
+          event_id: eventId,
+          status: "cancelled",
+        })
+        if (deletion) transitions.push(deletion)
+      }
+      return transitions
     }
     const driver = defineSyncDriver<Record<string, unknown>>({
       itemId: (item) => {
@@ -223,7 +319,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
         if (mode === "incremental" && Object.keys(recovering.pending ?? {}).length)
           syncCursorInvalid()
         try {
-          const client = await connectedCalendarClient(host, accountId, abort)
+          const client = await connectedCalendarClient(host, integrationAccountId, abort)
           const result = await client.listEvents(calendarId, {
             anchorTime: "0",
             syncToken: mode === "incremental" ? cursor : undefined,
@@ -256,40 +352,20 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       },
       async applyPage({ items, deleted }, { mode, signal: abort }) {
         const current = await state()
+        const transitions: Transition[] = []
         for (const event of items) {
           const eventId = event.event_id as string
-          if (event.status === "cancelled") {
-            await settleDeletion(current, eventId, event, abort, mode === "incremental")
-            continue
-          }
-          const fingerprint = await digest(event)
-          const previous = previousFingerprint(current, eventId)
-          if (previous === fingerprint && !Object.hasOwn(current.pending ?? {}, eventId)) continue
-          // Pending entries must republish even if the remote returned to the
-          // previous fingerprint: a different value may already have been accepted.
-          await publish(
-            current,
-            eventId,
-            event,
-            previous && !previous.startsWith("deleted:") ? "updated" : "created",
-            previous,
-            fingerprint,
-            abort
-          )
-          await persistFingerprint(current, eventId, fingerprint, abort)
+          const transition =
+            event.status === "cancelled"
+              ? await deletionOf(current, eventId, event, mode === "incremental")
+              : await changeOf(current, eventId, event)
+          if (transition) transitions.push(transition)
         }
-        for (const eventId of deleted) {
-          if (
-            Object.hasOwn(current.fingerprints, eventId) ||
-            Object.hasOwn(current.pending ?? {}, eventId)
-          )
-            await settleDeletion(
-              current,
-              eventId,
-              { event_id: eventId, status: "cancelled" },
-              abort
-            )
-        }
+        const settled = await settleAll(current, transitions, abort)
+        const known = deleted.filter(
+          (eventId) => Object.hasOwn(settled.fingerprints, eventId) || isPending(settled, eventId)
+        )
+        await settleAll(settled, await tombstones(settled, known), abort)
       },
       async listKnownIds() {
         const current = await state()
@@ -300,13 +376,11 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       },
       async tombstone(ids, { signal: abort }) {
         const current = await state()
-        for (const eventId of ids) {
-          await settleDeletion(current, eventId, { event_id: eventId, status: "cancelled" }, abort)
-        }
+        await settleAll(current, await tombstones(current, ids), abort)
       },
       async complete({ signal: abort }) {
         try {
-          const health = await host.integrations.checkAccountHealth(accountId)
+          const health = await host.integrations.checkAccountHealth(integrationAccountId)
           if (health.health !== "healthy")
             throw Object.assign(new Error("Calendar read access is unavailable"), {
               name:
@@ -314,7 +388,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
                   ? "ConsumerGrantRequired"
                   : "CalendarConnectionUnavailable",
             })
-          const latest = await calendarConnection(host, accountId)
+          const latest = await calendarConnection(host, integrationAccountId)
           if (latest.ref !== connection.ref || latest.revision !== connection.revision)
             throw Object.assign(new Error("Calendar connection revision changed"), {
               name: "ConnectionRevisionChanged",
@@ -339,7 +413,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       if (outcome.status === "cancelled" && !failure) {
         // Not our caller: the Host ended the run (a revoked grant, a
         // disconnect or a purge). Report why, so the account shows it.
-        const health = await host.integrations.checkAccountHealth(accountId)
+        const health = await host.integrations.checkAccountHealth(integrationAccountId)
         if (health.health !== "healthy")
           failure = Object.assign(new Error("Calendar read access is unavailable"), {
             name:
@@ -363,9 +437,13 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
           : `Feishu calendar synchronization failed: ${outcome.errorCode ?? outcome.status}`
       )
     }
-    const latest = await state()
-    await host.storage.set<SyncState>(storageKey, { version: 2, fingerprints: latest.fingerprints })
-    return { accountId, calendarId, mode: outcome.mode, pages: outcome.pages, published }
+    return {
+      accountId: integrationAccountId,
+      calendarId,
+      mode: outcome.mode,
+      pages: outcome.pages,
+      published,
+    }
   }
 
   /** Wait for `promise` unless `signal` aborts first; never cancels `promise`. */
@@ -395,7 +473,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
   }
 
   function syncCalendar(
-    accountId: string,
+    integrationAccountId: string,
     calendarId: string,
     signal?: AbortSignal
   ): Promise<CalendarSyncResult> {
@@ -404,18 +482,18 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
     } catch (error) {
       return Promise.reject(error)
     }
-    const key = JSON.stringify([accountId, calendarId])
+    const key = JSON.stringify([integrationAccountId, calendarId])
     const existing = running.get(key)
     // Every caller of this transport left and it is winding down: wait for it
     // to settle, then start a fresh one rather than joining a cancelled run.
     if (existing?.controller.signal.aborted)
       return untilAborted(existing.settled, signal).then(() =>
-        syncCalendar(accountId, calendarId, signal)
+        syncCalendar(integrationAccountId, calendarId, signal)
       )
     let shared = existing
     if (!shared) {
       const controller = new AbortController()
-      const promise = scan(accountId, calendarId, withLifecycle(controller.signal))
+      const promise = scan(integrationAccountId, calendarId, withLifecycle(controller.signal))
       const entry = {
         promise,
         settled: promise.then(

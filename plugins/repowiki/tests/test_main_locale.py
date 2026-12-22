@@ -9,6 +9,9 @@ switches the app to Chinese.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 import main
@@ -17,25 +20,28 @@ from repowiki.host import HostBridge, forget_registered_prompts, prompt_label_ke
 from repowiki.llm.prompts import EDITABLE_PROMPTS
 from repowiki.panel import DEFAULT_LABELS
 
+LOCALES = json.loads(
+    (Path(main.__file__).parent / "plugin.json").read_text(encoding="utf-8")
+)["i18n"]["locales"]
+
 
 class FakeI18n:
-    """Stands in for ``ctx.i18n``. Only the two data methods are used."""
+    """Stands in for ``ctx.i18n`` and records every call that reaches the host."""
 
-    def __init__(self, locale="en", table=None, raises=None):
+    def __init__(self, locale="en", raises=None):
         self._locale = locale
-        self._table = table or {}
         self._raises = raises
-        self.asked: list[str] = []
+        self.calls: list[str] = []
 
     async def getCurrentLocale(self):  # noqa: N802 — mirrors the host method
+        self.calls.append("getCurrentLocale")
         if self._raises:
             raise self._raises
         return self._locale
 
     async def t(self, key):
-        self.asked.append(key)
-        # The host echoes the key back when nothing resolved it.
-        return self._table.get(key, key)
+        self.calls.append(f"t:{key}")
+        return key
 
 
 class FakeCtx:
@@ -73,6 +79,10 @@ def reset_module_state(monkeypatch):
     set_host(None)
 
 
+def _bundle(monkeypatch, **locales):
+    monkeypatch.setattr(main, "_bundled_strings", lambda: locales)
+
+
 def _install(i18n, monkeypatch):
     monkeypatch.setattr(main, "cognia", FakeCognia(i18n))
     return i18n
@@ -105,21 +115,52 @@ async def test_an_unmapped_locale_falls_back_to_english_rather_than_a_locale_cod
 
 
 async def test_panel_labels_come_back_translated(monkeypatch):
-    i18n = _install(FakeI18n(locale="zh-CN", table={"panel.rescan": "重新扫描"}), monkeypatch)
+    _install(FakeI18n(locale="zh-CN"), monkeypatch)
     await main._resolve_locale_and_labels()
 
-    assert main._LABELS["panel.rescan"] == "重新扫描"
-    # Every label is asked for, not just the ones that happen to be used today.
-    assert set(i18n.asked) == set(DEFAULT_LABELS)
+    assert main._LABELS == {key: LOCALES["zh-CN"][key] for key in DEFAULT_LABELS}
+    assert main._LABELS["panel.rescan"] != DEFAULT_LABELS["panel.rescan"]
+
+
+async def test_startup_asks_the_host_for_the_locale_and_nothing_per_string(monkeypatch):
+    # Each `ctx.i18n.t` is a round trip to the host; one per string was 28 of
+    # the 31 calls a start made.
+    fake = FakePromptHost()
+    set_host(fake)
+    i18n = _install(FakeI18n(locale="zh-CN"), monkeypatch)
+    await main._resolve_locale_and_labels()
+    await main._register_prompts()
+
+    assert i18n.calls == ["getCurrentLocale"]
+    assert len(fake.registrations) == 1
 
 
 async def test_an_unresolved_key_stays_english_instead_of_painting_the_key(monkeypatch):
-    # `t` echoes the key back on a miss. Painting "panel.rescan" into a button
-    # is the failure this guards.
-    _install(FakeI18n(locale="zh-CN", table={}), monkeypatch)
+    # The current locale, then the bundle's English, then the built-in English.
+    # Painting "panel.rescan" into a button is the failure this guards.
+    _bundle(
+        monkeypatch,
+        **{"en": {"panel.snapshot": "Saved copy"}, "zh-CN": {"panel.empty": "空"}},
+    )
+    _install(FakeI18n(locale="zh-CN"), monkeypatch)
     await main._resolve_locale_and_labels()
 
-    assert main._LABELS["panel.rescan"] == DEFAULT_LABELS["panel.rescan"]
+    assert main._LABELS == {
+        **DEFAULT_LABELS,
+        "panel.snapshot": "Saved copy",
+        "panel.empty": "空",
+    }
+
+
+async def test_a_manifest_without_a_bundle_leaves_an_english_panel(monkeypatch, tmp_path):
+    main._bundled_strings.cache_clear()
+    monkeypatch.setattr(main, "__file__", str(tmp_path / "main.py"))
+    _install(FakeI18n(locale="zh-CN"), monkeypatch)
+    try:
+        await main._resolve_locale_and_labels()
+        assert main._LABELS == DEFAULT_LABELS
+    finally:
+        main._bundled_strings.cache_clear()
 
 
 async def test_a_host_with_no_i18n_leaves_an_english_panel_rather_than_failing(monkeypatch):
@@ -138,7 +179,7 @@ async def test_the_panel_re_asks_the_locale_because_it_cannot_subscribe(monkeypa
     # opens is the poll that stands in for the subscription — without it, a
     # user who switches the app to Chinese keeps an English panel until the
     # plugin is reloaded.
-    i18n = _install(FakeI18n(locale="en", table={}), monkeypatch)
+    i18n = _install(FakeI18n(locale="en"), monkeypatch)
     monkeypatch.setattr(main, "get_config", lambda: {})
     monkeypatch.setattr(main, "_SCANS", {}, raising=False)
 
@@ -147,19 +188,18 @@ async def test_the_panel_re_asks_the_locale_because_it_cannot_subscribe(monkeypa
 
     monkeypatch.setattr(main, "_push_panel", _noop)
 
-    def panel_asks():
-        return [key for key in i18n.asked if key in DEFAULT_LABELS]
-
     await main.repowiki_build_panel("cognia-repowiki:session:s1")
-    first = len(panel_asks())
-    assert first == len(DEFAULT_LABELS)
+    assert main._LABELS == DEFAULT_LABELS
 
     i18n._locale = "zh-CN"
-    i18n._table = {"panel.rescan": "重新扫描"}
     await main.repowiki_build_panel("cognia-repowiki:session:s1")
+    assert main._LABELS["panel.rescan"] == LOCALES["zh-CN"]["panel.rescan"]
 
-    assert main._LABELS["panel.rescan"] == "重新扫描"
-    assert len(panel_asks()) == first * 2
+    # And back: nothing of the previous language is left behind.
+    i18n._locale = "en"
+    await main.repowiki_build_panel("cognia-repowiki:session:s1")
+    assert main._LABELS == DEFAULT_LABELS
+    assert i18n.calls == ["getCurrentLocale"] * 3
 
 
 # -- Prompt Center slots -----------------------------------------------------
@@ -168,9 +208,8 @@ async def test_the_panel_re_asks_the_locale_because_it_cannot_subscribe(monkeypa
 async def test_prompt_slots_are_titled_in_the_app_language(monkeypatch):
     fake = FakePromptHost()
     set_host(fake)
-    i18n = _install(
-        FakeI18n(locale="zh-CN", table={"prompt.chat.title": "向百科提问"}), monkeypatch
-    )
+    _bundle(monkeypatch, **{"zh-CN": {"prompt.chat.title": "向百科提问"}})
+    _install(FakeI18n(locale="zh-CN"), monkeypatch)
     await main._resolve_locale_and_labels()
     await main._register_prompts()
 
@@ -179,8 +218,12 @@ async def test_prompt_slots_are_titled_in_the_app_language(monkeypatch):
     assert titles["chat"] == "向百科提问"
     # An untranslated key keeps the English title, never the raw key.
     assert titles["overview"] == EDITABLE_PROMPTS["overview"].title
-    assert set(prompt_label_keys()) <= set(i18n.asked)
     assert main._PROMPTS_LOCALE == "zh-CN"
+
+
+async def test_every_prompt_slot_has_a_title_and_description_in_both_languages():
+    for locale in ("en", "zh-CN"):
+        assert set(prompt_label_keys()) <= set(LOCALES[locale])
 
 
 async def test_prompt_slots_are_registered_again_only_when_the_language_changes(monkeypatch):

@@ -11,6 +11,7 @@ import type {
   NetworkRequestOptions,
 } from "@cognia/plugin-sdk"
 import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { getDb } from "@/lib/db/schema"
 import { upsertPlugin } from "@/lib/db/plugins"
 import { getAuthConnection } from "@/lib/db/auth-connections"
@@ -298,6 +299,8 @@ afterEach(async () => {
   jest.restoreAllMocks()
 })
 
+const credentialContext = { localAuthorization: LOCAL_PERSON_RUN } as const
+
 async function signIn() {
   return connectProvider({ providerId: "example-tracker", scopes: SCOPES })
 }
@@ -322,7 +325,11 @@ it("signs in with Host-bound PKCE, stores a connection, and refuses callback rep
     principalKind: "user",
     principalId: "example-user",
   })
-  expect(await getConnectionManager().getCredentials(ref)).toMatchObject({
+  await expect(getConnectionManager().getCredentials(ref)).rejects.toMatchObject({
+    name: "PersonalCredentialRefusedError",
+    decision: { reason: "missing-identity" },
+  })
+  expect(await getConnectionManager().getCredentials(ref, { credentialContext })).toMatchObject({
     accessToken: "host-only-token",
   })
   expect(await getDb().authConnections.count()).toBe(1)
@@ -341,8 +348,8 @@ it("refreshes once through auth:exchange under the Host lock and stores rotated 
   const ref = await signIn()
   expiresIn = 3600
   const credentials = await Promise.all([
-    getConnectionManager().getCredentials(ref, { minValidityMs: 180_000 }),
-    getConnectionManager().getCredentials(ref, { minValidityMs: 180_000 }),
+    getConnectionManager().getCredentials(ref, { credentialContext, minValidityMs: 180_000 }),
+    getConnectionManager().getCredentials(ref, { credentialContext, minValidityMs: 180_000 }),
   ])
   expect(credentials.map((value) => value.accessToken)).toEqual([
     "rotated-host-token",
@@ -359,7 +366,7 @@ it("refreshes once through auth:exchange under the Host lock and stores rotated 
       { clientId: "cognia-example-public-client", issuer: "https://api.example-tracker.test" },
     ],
   })
-  expect(await getConnectionManager().getCredentials(ref)).toMatchObject({
+  expect(await getConnectionManager().getCredentials(ref, { credentialContext })).toMatchObject({
     refreshToken: "rotated-refresh-token",
   })
   expect(await getAuthConnection(ref)).toMatchObject({ revision: 1, credentialRevision: 2 })
@@ -370,7 +377,7 @@ it("marks a permanently rejected refresh as needs-reauth", async () => {
   const ref = await signIn()
   tokenError = "invalid_grant"
   await expect(
-    getConnectionManager().getCredentials(ref, { minValidityMs: 180_000 })
+    getConnectionManager().getCredentials(ref, { credentialContext, minValidityMs: 180_000 })
   ).rejects.toThrow()
   expect(await getAuthConnection(ref)).toMatchObject({ status: "needs-reauth" })
 })

@@ -19,8 +19,10 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Iterable
 from fnmatch import fnmatch
-from pathlib import PurePosixPath
+from functools import lru_cache
+from pathlib import Path, PurePosixPath
 
 from repowiki.config import Config
 from repowiki.core.rag import format_context, format_context_grouped
@@ -94,14 +96,36 @@ def _config() -> Config:
     return cfg
 
 
-async def _resolve_locale_and_labels() -> None:
-    """Read the app's language, and translate the panel chrome once.
+@lru_cache(maxsize=1)
+def _bundled_strings() -> dict[str, dict[str, str]]:
+    """This plugin's own ``i18n.locales``, read from the manifest beside it.
 
-    `ctx.i18n.t` resolves against this plugin's own manifest bundle, so these
-    are the plugin's strings — not the app's — and a key the host cannot
-    resolve comes back as the key itself. That is why the fallback is per key:
-    a partial bundle must leave the other six in English rather than painting
-    raw dotted keys into the panel.
+    ``ctx.i18n.t`` answers from the same bundle but takes one key per call, and
+    every call is a round trip to the host: resolving the panel labels and the
+    prompt titles that way was 28 of the 31 calls a start made. Installed files
+    do not change under a running plugin, so one read is enough.
+    """
+    manifest = Path(__file__).with_name("plugin.json")
+    try:
+        return json.loads(manifest.read_text(encoding="utf-8"))["i18n"]["locales"]
+    except (OSError, ValueError, KeyError) as exc:
+        logger.warning("no translations in %s (%s); staying English", manifest, exc)
+        return {}
+
+
+def _translations(keys: Iterable[str]) -> dict[str, str]:
+    """The app-language strings for ``keys``, by the host's own lookup rule.
+
+    The current locale, then English. A key neither has is left out, so the
+    caller's own English text stays instead of a raw dotted key.
+    """
+    bundle = _bundled_strings()
+    strings = {**bundle.get("en", {}), **bundle.get(_LOCALE, {})}
+    return {key: strings[key] for key in keys if strings.get(key)}
+
+
+async def _resolve_locale_and_labels() -> None:
+    """Read the app's language, and put the panel chrome in it.
 
     Failure is not fatal. A headless host with no i18n namespace gets an
     English panel, which is the same panel it had before this existed.
@@ -112,28 +136,20 @@ async def _resolve_locale_and_labels() -> None:
     (ADR-0145). Re-asking at the moment the panel is about to be painted is the
     poll that replaces the subscription we cannot have.
     """
-    global _LOCALE
+    global _LOCALE, _LABELS
     try:
         _LOCALE = str(await cognia.ctx.i18n.getCurrentLocale() or "")
     except Exception as exc:  # noqa: BLE001 — degrade to English, never abort
         logger.info("i18n.getCurrentLocale unavailable (%s); panel stays English", exc)
         return
-    for key, fallback in DEFAULT_LABELS.items():
-        try:
-            value = await cognia.ctx.i18n.t(key)
-        except Exception as exc:  # noqa: BLE001
-            logger.info("i18n.t(%s) failed: %s", key, exc)
-            continue
-        # `t` echoes the key back when nothing resolved it; that is not a label.
-        if isinstance(value, str) and value and value != key:
-            _LABELS[key] = value
+    _LABELS = {**DEFAULT_LABELS, **_translations(DEFAULT_LABELS)}
 
 
 async def _register_prompts() -> None:
     """Make the prompts' system wording editable in the Prompt Center.
 
-    Titled in the app's language through this plugin's own bundle, key by key
-    like the panel labels, and registered again only when that language
+    Titled in the app's language through this plugin's own bundle, like the
+    panel labels, and registered again only when that language
     changed (the host replaces slots with the same ids). A failed registration
     is not fatal: until one succeeds every call sends the shipped wording, and
     the next panel open tries again.
@@ -141,17 +157,8 @@ async def _register_prompts() -> None:
     global _PROMPTS_LOCALE
     if _PROMPTS_LOCALE == _LOCALE:
         return
-    labels: dict[str, str] = {}
-    for key in prompt_label_keys():
-        try:
-            value = await cognia.ctx.i18n.t(key)
-        except Exception as exc:  # noqa: BLE001 — an English title beats no slot
-            logger.info("i18n.t(%s) failed: %s", key, exc)
-            continue
-        if isinstance(value, str) and value and value != key:
-            labels[key] = value
     try:
-        await register_prompts(labels)
+        await register_prompts(_translations(prompt_label_keys()))
     except Exception as exc:  # noqa: BLE001 — the shipped wording still works
         logger.warning("prompt registration failed (%s); sending the shipped wording", exc)
         return

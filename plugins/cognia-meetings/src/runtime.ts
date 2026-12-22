@@ -12,7 +12,11 @@ import {
 import { askAboutMeeting, extractStructuredActionItems } from "./ask"
 import { formatMeetingMarkdown, saveMeetingToWorkspaceArtifact } from "./export"
 import { parseImportedTranscript, type TranscriptFormat } from "./transcript-import"
-import { FeishuMeetingClient, type FeishuActiveMeeting } from "./feishu-api"
+import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  FeishuMeetingClient,
+  type FeishuActiveMeeting,
+} from "./feishu-api"
 import {
   connectAndGrantFeishuBot,
   listFeishuBotConnections,
@@ -43,6 +47,8 @@ import {
 
 const BACKOFF_STEPS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const
 const DEGRADED_ERROR_WINDOW_MS = 5 * 60 * 1000
+const EVENT_DELIVERY_TIMEOUT_MS = 10_000
+const EVENT_RECOVERY_BUDGET_MS = 30_000
 
 function randomId(prefix: string): string {
   const uuid =
@@ -138,10 +144,17 @@ export interface MeetingRuntimeDeps {
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void
   clientFactory?: (
     ctx: PluginContext,
-    accountId: string,
+    integrationAccountId: string,
     issuer: string,
     signal?: AbortSignal
   ) => FeishuMeetingClient
+}
+
+interface StopResult {
+  session: MeetingSession
+  operation: MeetingOperation
+  localStopped: boolean
+  remoteOutcome: "confirmed" | "unknown" | "unconfirmed"
 }
 
 interface PollerHandle {
@@ -160,6 +173,7 @@ export class MeetingRuntime {
   private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   private readonly clearTimer: (handle: ReturnType<typeof setTimeout>) => void
   private readonly clientFactory: NonNullable<MeetingRuntimeDeps["clientFactory"]>
+  private readonly pendingStops = new Map<string, Promise<StopResult>>()
   private readonly pollers = new Map<string, PollerHandle>()
   private readonly summaryControllers = new Map<string, AbortController>()
   private disposed = false
@@ -178,16 +192,90 @@ export class MeetingRuntime {
     this.random = deps.random ?? Math.random
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
     this.clearTimer = deps.clearTimer ?? ((handle) => clearTimeout(handle))
-    this.store = new MeetingStore(ctx.dexie, this.now)
+    this.store = new MeetingStore(ctx.dexie, this.now, (sessionId) => {
+      void this.deliverMeetingEvents(sessionId)
+    })
     this.clientFactory =
       deps.clientFactory ??
-      ((pluginCtx, accountId, issuer, signal) =>
+      ((pluginCtx, integrationAccountId, issuer, signal) =>
         new FeishuMeetingClient(
-          (url, init) => pluginCtx.integrations.authenticatedRequest(accountId, url, init),
+          (url, init) =>
+            pluginCtx.integrations.authenticatedRequest(integrationAccountId, url, init),
           issuer,
           signal,
           this.now
         ))
+  }
+
+  /** Deliver committed metadata separately from non-idempotent remote operations. */
+  private async deliverMeetingEvents(
+    sessionId: string,
+    deadline = this.now() + EVENT_RECOVERY_BUDGET_MS
+  ): Promise<void> {
+    try {
+      while (!this.disposed && this.now() < deadline) {
+        const leaseId = randomId("delivery")
+        const claim = await this.store.claimEvent(sessionId, leaseId)
+        if (!claim) return
+        let expired = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const attempt = async () => {
+          // Startup recovery can run before the first retention sweep.
+          if (
+            claim.event.eventType === "meeting.artifact.ready" &&
+            Date.parse(claim.event.occurredAt) <
+              this.now() - this.getConfig().summaryRetentionDays * 86_400_000
+          ) {
+            const session = await this.store.getSession(sessionId)
+            if (!session || isTerminalAttendance(session.attendance)) return true
+          }
+          await verifyBoundBotConnection(this.ctx, {
+            connectionRef: claim.connectionRef,
+            expectedAccountId: claim.event.accountId,
+            expectedRevision: claim.expectedRevision,
+            expectedIssuer: claim.expectedIssuer,
+          })
+          if (!(await this.store.ownsEvent(sessionId, leaseId)) || this.disposed || expired)
+            return false
+          // An already inserted delivery ID also acknowledges a lost response.
+          await this.ctx.integrations.publishEvent(claim.event)
+          return true
+        }
+        // The SDK has no cancellation parameter. Ignore late results and fence a
+        // late account lookup so it cannot send after this attempt timed out.
+        const timeout = new Promise<boolean>((resolve) => {
+          timer = this.setTimer(
+            () => {
+              expired = true
+              resolve(false)
+            },
+            Math.max(0, Math.min(EVENT_DELIVERY_TIMEOUT_MS, deadline - this.now()))
+          )
+        })
+        const delivered = await Promise.race([attempt(), timeout])
+          .catch(() => false)
+          .finally(() => {
+            if (timer !== undefined) this.clearTimer(timer)
+          })
+        if (!delivered) {
+          this.ctx.logger?.warn(`Failed to publish ${claim.event.eventType}. Will retry.`)
+        }
+        if (!(await this.store.finishEvent(sessionId, leaseId, delivered))) return
+      }
+    } catch {
+      this.ctx.logger?.warn("Meeting event delivery interrupted. Pending events will be retried.")
+    }
+  }
+
+  private async retryMeetingEvents(): Promise<void> {
+    const deadline = this.now() + EVENT_RECOVERY_BUDGET_MS
+    const sessions = await this.store.dueEventSessions()
+    // Keep recovery bounded when a large backlog becomes due at once.
+    for (let i = 0; i < sessions.length && !this.disposed && this.now() < deadline; i += 4) {
+      await Promise.all(
+        sessions.slice(i, i + 4).map((id) => this.deliverMeetingEvents(id, deadline))
+      )
+    }
   }
 
   getConfig(): MeetingPluginConfig {
@@ -255,7 +343,9 @@ export class MeetingRuntime {
   async connectFeishuBot(
     options: { includeSendText?: boolean } = {}
   ): Promise<BotConnectionSummary | null> {
-    return connectAndGrantFeishuBot(this.ctx, options)
+    return connectAndGrantFeishuBot(this.ctx, {
+      includeSendText: options.includeSendText ?? this.getConfig().allowSendText,
+    })
   }
 
   /**
@@ -303,6 +393,10 @@ export class MeetingRuntime {
         }
       }
     }
+    // Activation should not wait for subscribers or their downstream projections.
+    void this.retryMeetingEvents().catch(() => {
+      this.ctx.logger?.warn("Unable to read pending meeting events during startup.")
+    })
   }
 
   /**
@@ -326,12 +420,10 @@ export class MeetingRuntime {
     }
     const meetingNumber = parsedInvite.link.meetingNumber
 
-    const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+    const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
       connectionRef: input.connectionRef,
     })
-    const botInfo = await probeBotDisplayName(this.ctx, accountId, connection.issuer).catch(
-      () => ({}) as { appName?: string }
-    )
+    const botInfo = await probeBotDisplayName(this.ctx, integrationAccountId, connection.issuer)
     const canonicalUrls = buildFeishuMeetingUrl(meetingNumber, connection.issuer)
     const officialUrl = canonicalUrls.officialUrl
 
@@ -362,7 +454,7 @@ export class MeetingRuntime {
       ref: {
         provider: "feishu",
         integrationId: INTEGRATION_ID,
-        accountId,
+        accountId: integrationAccountId,
         connectionRef: connection.ref,
         connectionRevision: connection.revision,
         principalKind: "bot",
@@ -450,6 +542,7 @@ export class MeetingRuntime {
     const expectedGeneration = initialSession.generation
     let password: string | undefined
     let remoteJoined = false
+    let providerRequestId: string | undefined
     try {
       if (!initialSession.ref.connectionRef || !initialSession.ref.number) {
         throw new MeetingError(
@@ -457,9 +550,10 @@ export class MeetingRuntime {
           "Session is missing bound bot connection or meeting number."
         )
       }
-      const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+      const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
         connectionRef: initialSession.ref.connectionRef,
         expectedRevision: initialSession.ref.connectionRevision,
+        expectedAccountId: initialSession.ref.accountId,
         expectedIssuer: initialSession.ref.issuer,
       })
 
@@ -477,12 +571,13 @@ export class MeetingRuntime {
         return { session: dispatch.session, operation: dispatch.operation }
       }
 
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
+      const client = this.clientFactory(this.ctx, integrationAccountId, connection.issuer)
       const joined = await client.joinBot({
         meetingNumber: initialSession.ref.number,
         password,
       })
       remoteJoined = true
+      providerRequestId = joined.providerRequestId
 
       // Immediately persist remote meeting instance identity BEFORE any post-network checks
       // so revision drift / stop race / exceptions can NEVER orphan the remote bot.
@@ -496,23 +591,38 @@ export class MeetingRuntime {
         throw new MeetingError("storage-unavailable", "Meeting session disappeared during join.")
       }
       if (latest.generation !== expectedGeneration || latest.attendance !== "joining") {
-        if (joined.meetingId) {
-          // Automatically attempt remote leave for the newly discovered late instance.
+        const operation = await this.store.putOperation({
+          ...intent.operation,
+          status: "succeeded",
+          remoteOutcome: "confirmed",
+          providerRequestId: joined.providerRequestId,
+          updatedAt: this.now(),
+        })
+        // A stop before identity persistence has no leave target. Wait for its
+        // local cleanup to finish, then leave only if no leave has been attempted.
+        const stopping = this.pendingStops.get(sessionId)
+        if (stopping) await stopping
+        const current = stopping ? ((await this.store.getSession(sessionId)) ?? latest) : latest
+        if (
+          joined.meetingId &&
+          (current.attendance === "join_unknown" || current.attendance === "needs_operator")
+        ) {
           const stopped = await this.stopSession(sessionId, "late-join-instance-cleanup")
-          return { session: stopped.session, operation: intent.operation }
+          return { session: stopped.session, operation }
         }
-        return { session: latest, operation: intent.operation }
+        return { session: current, operation }
       }
 
       // Re-verify connection revision before accepting admitted content reads.
       await verifyBoundBotConnection(this.ctx, {
         connectionRef: initialSession.ref.connectionRef,
         expectedRevision: initialSession.ref.connectionRevision,
+        expectedAccountId: initialSession.ref.accountId,
         expectedIssuer: initialSession.ref.issuer,
       })
 
       const targetAttendance = joined.status === "waiting" ? "waiting" : "joined"
-      const updated = await this.store.transitionSession({
+      const updated = await this.store.transitionWithOperation({
         sessionId,
         toAttendance: targetAttendance,
         expectedGeneration,
@@ -538,13 +648,32 @@ export class MeetingRuntime {
       })
 
       if (targetAttendance === "joined" || targetAttendance === "waiting") {
-        this.startPoller(sessionId, updated.generation)
+        this.startPoller(sessionId, updated.session.generation)
       }
-      return { session: updated, operation: intent.operation }
+      return updated
     } catch (error) {
       const errInfo = toErrorInfo(error, this.now())
       const current = await this.store.getSession(sessionId)
       const dispatched = current?.joinDispatched === true
+
+      // Stop can also win during the final account check, after the exact
+      // instance was saved. Never restart capture or repeat its leave.
+      if (
+        remoteJoined &&
+        current &&
+        current.generation !== expectedGeneration &&
+        error instanceof MeetingError &&
+        error.code === "revision-conflict"
+      ) {
+        const operation = await this.store.putOperation({
+          ...intent.operation,
+          status: "succeeded",
+          remoteOutcome: "confirmed",
+          providerRequestId,
+          updatedAt: this.now(),
+        })
+        return { session: (await this.pendingStops.get(sessionId))?.session ?? current, operation }
+      }
 
       // Only errors that prove NO remote side effect occurred may settle to `failed`.
       // Once remote joinBot() resolved (remoteJoined=true), NEVER classify post-join
@@ -562,7 +691,7 @@ export class MeetingRuntime {
 
       if (current && current.attendance === "joining") {
         const nextStatus = provedNoRemoteEffect ? "failed" : "join_unknown"
-        const updated = await this.store.transitionSession({
+        const updated = await this.store.transitionWithOperation({
           sessionId,
           toAttendance: nextStatus,
           patch: {
@@ -577,7 +706,7 @@ export class MeetingRuntime {
             error: errInfo,
           },
         })
-        return { session: updated, operation: intent.operation }
+        return updated
       }
       throw error
     } finally {
@@ -593,26 +722,38 @@ export class MeetingRuntime {
    * and executes exact remote `leaveBot(instanceId)` when an instance is known.
    * Never reports `left` without remote leave confirmation.
    */
-  async stopSession(
+  stopSession(
     sessionId: string,
     reason = "user-requested",
-    requestId?: string
-  ): Promise<{
-    session: MeetingSession
-    operation: MeetingOperation
-    localStopped: boolean
-    remoteOutcome: "confirmed" | "unknown" | "unconfirmed"
-  }> {
+    requestId = randomId("req")
+  ): Promise<StopResult> {
+    const existing = this.pendingStops.get(sessionId)
+    if (existing) return existing
+    const stop = this.performStop(sessionId, reason, requestId).finally(() => {
+      this.pendingStops.delete(sessionId)
+    })
+    this.pendingStops.set(sessionId, stop)
+    return stop
+  }
+
+  private async performStop(
+    sessionId: string,
+    reason: string,
+    requestId: string
+  ): Promise<StopResult> {
     this.stopPoller(sessionId)
     this.abortSummary(sessionId)
 
     const opId = randomId("op")
-    const reqId = requestId ?? randomId("req")
     const fenced = await this.store.fenceSessionForStop({
       sessionId,
-      requestId: reqId,
+      requestId,
       operationId: opId,
       reason,
+      retryBefore:
+        reason === "user-stop" || reason === "user-requested" || reason.startsWith("reconcile-")
+          ? this.now() - DEFAULT_REQUEST_TIMEOUT_MS
+          : undefined,
     })
 
     if (fenced.session.pinSecretKey) {
@@ -633,14 +774,16 @@ export class MeetingRuntime {
       if (!fenced.session.ref.connectionRef) {
         throw new MeetingError("needs-grant", "Connection reference is missing for remote leave.")
       }
-      const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+      const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
         connectionRef: fenced.session.ref.connectionRef,
+        expectedAccountId: fenced.session.ref.accountId,
         expectedIssuer: fenced.session.ref.issuer,
       })
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
+      const client = this.clientFactory(this.ctx, integrationAccountId, connection.issuer)
+      await this.store.markLeaveDispatched(sessionId, fenced.operation.operationId)
       const leaveRes = await client.leaveBot(instanceId)
 
-      const updated = await this.store.transitionSession({
+      const updated = await this.store.transitionWithOperation({
         sessionId,
         toAttendance: "left",
         expectedGeneration: fenced.session.generation,
@@ -657,14 +800,13 @@ export class MeetingRuntime {
         },
       })
       return {
-        session: updated,
-        operation: fenced.operation,
+        ...updated,
         localStopped: true,
         remoteOutcome: "confirmed",
       }
     } catch (error) {
       const errInfo = toErrorInfo(error, this.now())
-      const updated = await this.store.transitionSession({
+      const updated = await this.store.transitionWithOperation({
         sessionId,
         toAttendance: "leave_unconfirmed",
         expectedGeneration: fenced.session.generation,
@@ -681,8 +823,7 @@ export class MeetingRuntime {
         },
       })
       return {
-        session: updated,
-        operation: fenced.operation,
+        ...updated,
         localStopped: true,
         remoteOutcome: "unconfirmed",
       }
@@ -775,11 +916,12 @@ export class MeetingRuntime {
     // 4. Read-only active lookup via `/bots/user_active` when a target user open_id is known.
     const userOpenId = input.readbackUserOpenId?.trim() || session.readbackUserOpenId
     if (userOpenId && session.ref.connectionRef) {
-      const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+      const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
         connectionRef: session.ref.connectionRef,
+        expectedAccountId: session.ref.accountId,
         expectedIssuer: session.ref.issuer,
       })
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
+      const client = this.clientFactory(this.ctx, integrationAccountId, connection.issuer)
       const active = await client.listUserActive(userOpenId)
       const matches = active.filter((item) => {
         if (session.ref.instanceId && item.meetingId === session.ref.instanceId) return true
@@ -875,15 +1017,16 @@ export class MeetingRuntime {
 
       const config = this.getConfig()
       const generation = session.generation
-      const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+      const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
         connectionRef: session.ref.connectionRef,
         expectedRevision: session.ref.connectionRevision,
+        expectedAccountId: session.ref.accountId,
         expectedIssuer: session.ref.issuer,
       })
       const poller = this.pollers.get(sessionId)
       const client = this.clientFactory(
         this.ctx,
-        accountId,
+        integrationAccountId,
         connection.issuer,
         poller?.controller.signal
       )
@@ -898,6 +1041,7 @@ export class MeetingRuntime {
           await verifyBoundBotConnection(this.ctx, {
             connectionRef: session.ref.connectionRef,
             expectedRevision: session.ref.connectionRevision,
+            expectedAccountId: session.ref.accountId,
             expectedIssuer: session.ref.issuer,
           })
           await this.store.transitionSession({
@@ -954,6 +1098,7 @@ export class MeetingRuntime {
           await verifyBoundBotConnection(this.ctx, {
             connectionRef: session.ref.connectionRef,
             expectedRevision: session.ref.connectionRevision,
+            expectedAccountId: session.ref.accountId,
             expectedIssuer: session.ref.issuer,
           })
           await this.store.transitionSession({
@@ -984,16 +1129,17 @@ export class MeetingRuntime {
 
     const config = this.getConfig()
     const generation = session.generation
-    const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+    const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
       connectionRef: session.ref.connectionRef,
       expectedRevision: session.ref.connectionRevision,
+      expectedAccountId: session.ref.accountId,
       expectedIssuer: session.ref.issuer,
     })
 
     const poller = this.pollers.get(sessionId)
     const client = this.clientFactory(
       this.ctx,
-      accountId,
+      integrationAccountId,
       connection.issuer,
       poller?.controller.signal
     )
@@ -1017,6 +1163,7 @@ export class MeetingRuntime {
       await verifyBoundBotConnection(this.ctx, {
         connectionRef: session.ref.connectionRef,
         expectedRevision: session.ref.connectionRevision,
+        expectedAccountId: session.ref.accountId,
         expectedIssuer: session.ref.issuer,
       })
 
@@ -1068,6 +1215,14 @@ export class MeetingRuntime {
     if (!trimmed) {
       throw new MeetingError("invalid-target", "Message text cannot be empty.")
     }
+    return this.sendMeetingMessage(sessionId, { text: trimmed }, requestId)
+  }
+
+  private async sendMeetingMessage(
+    sessionId: string,
+    message: { text: string } | { emojiType: FeishuVcReactionKey },
+    requestId = randomId("req")
+  ): Promise<{ messageId?: string }> {
     const session = await this.store.getSession(sessionId)
     if (
       !session ||
@@ -1077,61 +1232,94 @@ export class MeetingRuntime {
     ) {
       throw new MeetingError(
         "revision-conflict",
-        "In-meeting text sending requires an active joined Feishu bot session."
+        "Messaging requires an active joined Feishu bot session."
       )
     }
 
-    const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
-      connectionRef: session.ref.connectionRef,
-      expectedRevision: session.ref.connectionRevision,
-      expectedIssuer: session.ref.issuer,
-    })
-
-    const opId = randomId("op")
-    const reqId = requestId ?? randomId("req")
     const at = this.now()
-    await this.store.putOperation({
-      operationId: opId,
+    const operation = await this.store.putOperation({
+      operationId: randomId("op"),
       sessionId,
-      requestId: reqId,
-      kind: "send-text",
+      requestId,
+      kind: "text" in message ? "send-text" : "send-reaction",
+      ...("emojiType" in message ? { detail: `Reaction ${message.emojiType}` } : {}),
       generation: session.generation,
       status: "dispatched",
       createdAt: at,
       updatedAt: at,
     })
 
+    let unknownOutcome = false
+    let submitted = false
     try {
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
-      const res = await client.sendText({
-        meetingId: session.ref.instanceId,
-        text: trimmed,
-        uuid: reqId,
+      // Storage and account lookups can yield to a stop, a new session generation
+      // or revocation. Read the final session after those awaits, then dispatch
+      // without yielding between these checks and the Host action.
+      this.assertNotDisposed()
+      const { integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
+        connectionRef: session.ref.connectionRef,
+        expectedRevision: session.ref.connectionRevision,
+        expectedAccountId: session.ref.accountId,
+        expectedIssuer: session.ref.issuer,
       })
+
+      const current = await this.store.getSession(sessionId)
+      this.assertNotDisposed()
+      if (!this.getConfig().allowSendText) {
+        throw new MeetingError("unsupported-capability", "In-meeting messaging is disabled.")
+      }
+      if (
+        this.pendingStops.has(sessionId) ||
+        current?.attendance !== "joined" ||
+        current.generation !== session.generation ||
+        current.ref.instanceId !== session.ref.instanceId ||
+        current.ref.accountId !== integrationAccountId ||
+        current.ref.connectionRef !== session.ref.connectionRef ||
+        current.ref.connectionRevision !== session.ref.connectionRevision ||
+        current.ref.issuer !== session.ref.issuer
+      ) {
+        throw new MeetingError("revision-conflict", "Meeting changed before message dispatch.")
+      }
+      // A raw POST would use the broader join/leave grant. The Host checks the
+      // named action grant both when creating the job and at authenticated send.
+      submitted = true
+      let job = await this.ctx.integrations.executeAction({
+        integrationId: INTEGRATION_ID,
+        accountId: integrationAccountId,
+        actionId: "text" in message ? "sendText" : "sendReaction",
+        input: { meetingId: session.ref.instanceId, ...message, uuid: requestId },
+      })
+      if (["queued", "awaiting_approval", "running", "retry_wait"].includes(job.status)) {
+        // Do not leave a live in-meeting message queued beyond the current session.
+        unknownOutcome = true
+        job = await this.ctx.integrations.cancelAction(job.id)
+      }
+      if (job.status !== "succeeded") {
+        unknownOutcome = job.remoteOutcome === "unknown"
+        throw new MeetingError(
+          "host-unavailable",
+          `Meeting message was not confirmed (${job.status}).`
+        )
+      }
+      const output = job.output as { messageId?: string; providerRequestId?: string } | undefined
       await this.store.putOperation({
-        operationId: opId,
-        sessionId,
-        requestId: reqId,
-        kind: "send-text",
-        generation: session.generation,
+        ...operation,
         status: "succeeded",
         remoteOutcome: "confirmed",
-        providerRequestId: res.providerRequestId,
-        createdAt: at,
+        providerRequestId: output?.providerRequestId,
         updatedAt: this.now(),
       })
-      return { messageId: res.messageId }
-    } catch (error) {
-      const errInfo = toErrorInfo(error, this.now())
+      return { messageId: output?.messageId }
+    } catch (cause) {
+      const error =
+        cause instanceof Error && cause.name === "ConsumerGrantRequired"
+          ? new MeetingError("needs-grant", "A separate Feishu meeting message grant is required.")
+          : cause
       await this.store.putOperation({
-        operationId: opId,
-        sessionId,
-        requestId: reqId,
-        kind: "send-text",
-        generation: session.generation,
-        status: "failed",
-        error: errInfo,
-        createdAt: at,
+        ...operation,
+        status: unknownOutcome ? "unknown" : "failed",
+        remoteOutcome: !submitted ? "no-effect" : unknownOutcome ? "unknown" : undefined,
+        error: toErrorInfo(error, this.now()),
         updatedAt: this.now(),
       })
       throw error
@@ -1391,6 +1579,7 @@ export class MeetingRuntime {
       summaryRetentionDays: config.summaryRetentionDays,
     })
 
+    await this.retryMeetingEvents()
     return { stoppedDeadlines, notifiedSchedules, expiredSchedules, pruned }
   }
 
@@ -1436,72 +1625,7 @@ export class MeetingRuntime {
     if (!FEISHU_VC_REACTIONS.some((item) => item.key === emojiType)) {
       throw new MeetingError("invalid-target", `Unsupported Feishu VC reaction: ${emojiType}`)
     }
-    const session = await this.store.getSession(sessionId)
-    if (
-      !session ||
-      session.attendance !== "joined" ||
-      !session.ref.instanceId ||
-      !session.ref.connectionRef
-    ) {
-      throw new MeetingError(
-        "revision-conflict",
-        "In-meeting reactions require an active joined Feishu bot session."
-      )
-    }
-    const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
-      connectionRef: session.ref.connectionRef,
-      expectedRevision: session.ref.connectionRevision,
-      expectedIssuer: session.ref.issuer,
-    })
-    const opId = randomId("op")
-    const reqId = requestId ?? randomId("req")
-    const at = this.now()
-    await this.store.putOperation({
-      operationId: opId,
-      sessionId,
-      requestId: reqId,
-      kind: "send-reaction",
-      generation: session.generation,
-      status: "dispatched",
-      detail: `Reaction ${emojiType}`,
-      createdAt: at,
-      updatedAt: at,
-    })
-    try {
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
-      const res = await client.sendReaction({
-        meetingId: session.ref.instanceId,
-        emojiType,
-        uuid: reqId,
-      })
-      await this.store.putOperation({
-        operationId: opId,
-        sessionId,
-        requestId: reqId,
-        kind: "send-reaction",
-        generation: session.generation,
-        status: "succeeded",
-        remoteOutcome: "confirmed",
-        providerRequestId: res.providerRequestId,
-        detail: `Reaction ${emojiType}`,
-        createdAt: at,
-        updatedAt: this.now(),
-      })
-      return { messageId: res.messageId }
-    } catch (error) {
-      await this.store.putOperation({
-        operationId: opId,
-        sessionId,
-        requestId: reqId,
-        kind: "send-reaction",
-        generation: session.generation,
-        status: "failed",
-        error: toErrorInfo(error, this.now()),
-        createdAt: at,
-        updatedAt: this.now(),
-      })
-      throw error
-    }
+    return this.sendMeetingMessage(sessionId, { emojiType }, requestId)
   }
 
   /** Save user-authored private agenda / meeting notes into encrypted storage. */

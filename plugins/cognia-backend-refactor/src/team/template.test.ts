@@ -3,18 +3,18 @@ import { REVIEW_BOARD_TEMPLATE } from "./template"
 import { validateTemplateRequires } from "@cognia/plugin-sdk/api/agent-team-template"
 import { registerSkill, unregisterSkillsByPlugin } from "@cognia/plugin-sdk/api/skill"
 import { registerSubagent, unregisterSubagentsByPlugin } from "@cognia/plugin-sdk/api/subagent"
-import { createCharacterPacksAPI } from "@/lib/plugin/api/character-packs-api"
+import { OVERLAY_REGISTRY_CAPABILITIES } from "@/lib/plugin/contracts/capability-bridge-map"
 import { REFACTOR_ROLE_PACK } from "../characters/pack"
 import { REFACTOR_SKILLS } from "../skills/definitions"
 import { REFACTOR_SUBAGENTS } from "../subagents/definitions"
 import { PLUGIN_ID } from "../ids"
 
-let unregisterPack: (() => void) | undefined
+const characterPacks = OVERLAY_REGISTRY_CAPABILITIES["character-pack"]
 
 function registerOwnContributions() {
   for (const s of REFACTOR_SKILLS) registerSkill(s.id, s, { pluginId: PLUGIN_ID })
   for (const sub of REFACTOR_SUBAGENTS) registerSubagent(sub.id, sub, { pluginId: PLUGIN_ID })
-  unregisterPack = createCharacterPacksAPI(PLUGIN_ID).register(REFACTOR_ROLE_PACK).unregister
+  characterPacks.registerEntry({ ...REFACTOR_ROLE_PACK }, { pluginId: PLUGIN_ID })
 }
 
 /**
@@ -25,8 +25,7 @@ function registerOwnContributions() {
 function resetAll() {
   unregisterSkillsByPlugin(PLUGIN_ID)
   unregisterSubagentsByPlugin(PLUGIN_ID)
-  unregisterPack?.()
-  unregisterPack = undefined
+  characterPacks.unregisterAllByPlugin(PLUGIN_ID)
 }
 
 beforeEach(resetAll)

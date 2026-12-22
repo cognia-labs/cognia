@@ -414,14 +414,14 @@ export const ANIME_EFFORT_CSS = String.raw`
    than over the theme surface, so they must stay legible in both themes. */
 :where(.aef-trigger, .aef-panel) {
   --aef-accent: var(--effort-ultra);
-  --aef-plate: oklch(.22 .021 249);
-  --aef-ink: oklch(.97 .004 249);
+  --aef-plate: oklch(0.22 0.021 249);
+  --aef-ink: oklch(0.97 0.004 249);
 }
 .aef-trigger[data-compact] {
   /* Folded toolbar: the host dropped the declared width box, so the trigger
      sizes to its glyph like the host's own folded chip. */
   width: auto;
-  padding: 0 .375rem;
+  padding: 0 0.375rem;
 }
 .aef-trigger {
   height: 1.75rem;
@@ -430,9 +430,9 @@ export const ANIME_EFFORT_CSS = String.raw`
      edge over the next toolbar control. */
   width: 100%;
   min-width: 0;
-  gap: .45rem;
+  gap: 0.45rem;
   border-radius: var(--radius-control);
-  padding: 0 .5rem;
+  padding: 0 0.5rem;
   color: var(--muted-foreground);
   font-size: 11px;
   font-weight: 400;
@@ -440,7 +440,9 @@ export const ANIME_EFFORT_CSS = String.raw`
 /* Hover styling only where a pointer can hover: on touch the hover state
    sticks to the last tapped element and reads as a second, phantom selection. */
 @media (hover: hover) {
-  .aef-trigger:hover { color: var(--foreground); }
+  .aef-trigger:hover {
+    color: var(--foreground);
+  }
   .aef-level:not([aria-disabled="true"]):hover {
     background: color-mix(in oklab, var(--foreground) 6%, transparent);
     color: var(--foreground);
@@ -449,8 +451,8 @@ export const ANIME_EFFORT_CSS = String.raw`
 .aef-trigger-mark {
   position: relative;
   display: grid;
-  width: .65rem;
-  height: .65rem;
+  width: 0.65rem;
+  height: 0.65rem;
   flex: none;
   place-items: center;
   transform: rotate(45deg);
@@ -465,9 +467,17 @@ export const ANIME_EFFORT_CSS = String.raw`
   width: 1.5px;
   background: var(--primary);
 }
-.aef-trigger-mark::before { height: 26%; }
-.aef-trigger-mark span { height: 48%; transform: translateX(-2px); }
-.aef-trigger-mark::after { height: 76%; transform: translateX(2px); }
+.aef-trigger-mark::before {
+  height: 26%;
+}
+.aef-trigger-mark span {
+  height: 48%;
+  transform: translateX(-2px);
+}
+.aef-trigger-mark::after {
+  height: 76%;
+  transform: translateX(2px);
+}
 .aef-trigger[data-level="ultracode"] .aef-trigger-mark {
   border-color: var(--aef-accent);
   box-shadow: 0 0 12px color-mix(in oklab, var(--aef-accent) 45%, transparent);
@@ -495,7 +505,7 @@ export const ANIME_EFFORT_CSS = String.raw`
   border-radius: var(--radius-panel);
   padding: 0;
   background: color-mix(in oklab, var(--popover) 96%, var(--aef-plate));
-  box-shadow: 0 22px 60px rgb(0 0 0 / .32);
+  box-shadow: 0 22px 60px rgb(0 0 0 / 0.32);
 }
 .aef-hero {
   position: relative;
@@ -517,20 +527,31 @@ export const ANIME_EFFORT_CSS = String.raw`
   border-radius: 0;
   object-fit: cover;
   object-position: 66% 24%;
-  filter: saturate(.78) contrast(1.05);
+  filter: saturate(0.78) contrast(1.05);
 }
 .aef-hero::after {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: linear-gradient(90deg, var(--aef-plate) 0 37%, color-mix(in oklab, var(--aef-plate) 86%, transparent) 52%, transparent 78%);
+  background: linear-gradient(
+    90deg,
+    var(--aef-plate) 0 37%,
+    color-mix(in oklab, var(--aef-plate) 86%, transparent) 52%,
+    transparent 78%
+  );
 }
 .aef-grid {
   position: absolute;
   inset: 0;
-  opacity: .18;
-  background-image: linear-gradient(color-mix(in oklab, var(--aef-accent) 45%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in oklab, var(--aef-accent) 45%, transparent) 1px, transparent 1px);
+  opacity: 0.18;
+  background-image:
+    linear-gradient(color-mix(in oklab, var(--aef-accent) 45%, transparent) 1px, transparent 1px),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--aef-accent) 45%, transparent) 1px,
+      transparent 1px
+    );
   background-size: 16px 16px;
   mask-image: linear-gradient(90deg, #000, transparent 70%);
 }
@@ -542,13 +563,20 @@ export const ANIME_EFFORT_CSS = String.raw`
 }
 .aef-hero-copy > span {
   color: var(--aef-accent);
-  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
-  letter-spacing: .14em;
+  font:
+    600 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  letter-spacing: 0.14em;
 }
 .aef-hero-copy h3 {
-  margin: .55rem 0 .4rem;
-  font: 800 1.22rem/.96 ui-sans-serif, system-ui, sans-serif;
-  letter-spacing: -.04em;
+  margin: 0.55rem 0 0.4rem;
+  font:
+    800 1.22rem/0.96 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.04em;
   text-transform: uppercase;
 }
 .aef-hero-copy p {
@@ -559,7 +587,7 @@ export const ANIME_EFFORT_CSS = String.raw`
 }
 .aef-signal {
   position: absolute;
-  bottom: .8rem;
+  bottom: 0.8rem;
   left: 1rem;
   display: flex;
   align-items: end;
@@ -569,13 +597,27 @@ export const ANIME_EFFORT_CSS = String.raw`
   width: 4px;
   background: color-mix(in oklab, var(--aef-ink) 18%, transparent);
 }
-.aef-signal span:nth-child(1) { height: 4px; }
-.aef-signal span:nth-child(2) { height: 6px; }
-.aef-signal span:nth-child(3) { height: 8px; }
-.aef-signal span:nth-child(4) { height: 10px; }
-.aef-signal span:nth-child(5) { height: 12px; }
-.aef-signal span:nth-child(6) { height: 14px; }
-.aef-signal span:nth-child(7) { height: 16px; }
+.aef-signal span:nth-child(1) {
+  height: 4px;
+}
+.aef-signal span:nth-child(2) {
+  height: 6px;
+}
+.aef-signal span:nth-child(3) {
+  height: 8px;
+}
+.aef-signal span:nth-child(4) {
+  height: 10px;
+}
+.aef-signal span:nth-child(5) {
+  height: 12px;
+}
+.aef-signal span:nth-child(6) {
+  height: 14px;
+}
+.aef-signal span:nth-child(7) {
+  height: 16px;
+}
 .aef-signal span[data-active="true"] {
   background: var(--aef-accent);
   box-shadow: 0 0 7px color-mix(in oklab, var(--aef-accent) 55%, transparent);
@@ -585,42 +627,75 @@ export const ANIME_EFFORT_CSS = String.raw`
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: .45rem;
+  padding: 0.45rem;
 }
 .aef-level {
   display: grid;
   width: 100%;
   grid-template-columns: 1.75rem minmax(0, 1fr) auto;
-  gap: .5rem;
+  gap: 0.5rem;
   align-items: center;
   border: 0;
   border-left: 2px solid transparent;
   border-radius: var(--radius-sm);
-  padding: .5rem .45rem;
+  padding: 0.5rem 0.45rem;
   background: transparent;
   color: var(--muted-foreground);
   text-align: left;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
 }
-.aef-level:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.aef-level[aria-disabled="true"] { cursor: progress; }
+.aef-level:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.aef-level[aria-disabled="true"] {
+  cursor: progress;
+}
 .aef-level--active {
   border-left-color: var(--aef-accent);
-  background: linear-gradient(90deg, color-mix(in oklab, var(--aef-accent) 12%, transparent), transparent 72%);
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--aef-accent) 12%, transparent),
+    transparent 72%
+  );
   color: var(--foreground);
 }
 .aef-index {
   color: color-mix(in oklab, var(--aef-accent) 76%, var(--muted-foreground));
-  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font:
+    600 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
 }
-.aef-level-copy { display: flex; min-width: 0; flex-direction: column; gap: .18rem; }
-.aef-level-heading { display: flex; min-width: 0; align-items: baseline; gap: .45rem; }
-.aef-level-heading strong { color: inherit; font-size: 12px; line-height: 1.1; }
+.aef-level-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.18rem;
+}
+.aef-level-heading {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.45rem;
+}
+.aef-level-heading strong {
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.1;
+}
 .aef-level-heading small {
   overflow: hidden;
   color: color-mix(in oklab, var(--muted-foreground) 72%, transparent);
-  font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
-  letter-spacing: .04em;
+  font:
+    500 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  letter-spacing: 0.04em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -633,33 +708,51 @@ export const ANIME_EFFORT_CSS = String.raw`
 }
 .aef-state {
   color: var(--aef-accent);
-  font: 700 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
-  letter-spacing: .04em;
+  font:
+    700 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 /* Touch: every tier row clears the 36px minimum target (the trigger gets the
-   host's own \`touch-hit\` expansion, like every other composer chip). */
+   host's own 'touch-hit' expansion, like every other composer chip). */
 @media (pointer: coarse) {
-  .aef-level { min-height: 2.75rem; }
+  .aef-level {
+    min-height: 2.75rem;
+  }
 }
 /* Short windows (landscape phones, a docked desktop window): shrink the art
    first, then drop it, so the tiers — the actual control — keep the room. */
 @media (max-height: 600px) {
-  .aef-hero { height: 7rem; }
-  .aef-hero-copy p { display: none; }
+  .aef-hero {
+    height: 7rem;
+  }
+  .aef-hero-copy p {
+    display: none;
+  }
 }
 @media (max-height: 420px) {
-  .aef-hero { display: none; }
+  .aef-hero {
+    display: none;
+  }
 }
 /* Top level on purpose. The stylesheet is wrapped in @scope before injection,
    and only TOP-LEVEL keyframes are hoisted back out of it. Left inside the
    media query this name would be dropped and the animation below would
    reference nothing. */
-@keyframes aef-pulse { 50% { opacity: .45; } }
+@keyframes aef-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
 /* A progress cue, not decoration: it runs only while the tier write is in
    flight, and not at all for a user who asked for reduced motion. */
 @media (prefers-reduced-motion: no-preference) {
-  .aef-state[data-syncing="true"] { animation: aef-pulse 1.2s ease-in-out infinite; }
+  .aef-state[data-syncing="true"] {
+    animation: aef-pulse 1.2s ease-in-out infinite;
+  }
 }
 `
 

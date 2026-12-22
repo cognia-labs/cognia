@@ -11,7 +11,8 @@ import {
 
 test("curates every builtin as an independent asset", async () => {
   const BROWSER_BUILTIN_PLUGIN_IDS = await readBrowserBuiltinIds()
-  assert.equal(BROWSER_BUILTIN_PLUGIN_IDS.length, 60)
+  assert.equal(BROWSER_BUILTIN_PLUGIN_IDS.length, 59)
+  assert.ok(!BROWSER_BUILTIN_PLUGIN_IDS.includes("pet-daily-quests"))
   assert.equal(new Set(BROWSER_BUILTIN_PLUGIN_IDS).size, BROWSER_BUILTIN_PLUGIN_IDS.length)
   assert.ok(BROWSER_BUILTIN_PLUGIN_IDS.includes("github-comment-bot"))
   assert.ok(BROWSER_BUILTIN_PLUGIN_IDS.includes("clipboard-tools"))
@@ -121,6 +122,16 @@ async function fixture(t) {
     'import { value } from "./value"; export const worker = typeof __COGNIA_PDF_WORKER_URL__ === "undefined" ? "metadata" : __COGNIA_PDF_WORKER_URL__; export { value }; export default { manifest: { id: "cognia-pdf", version: "1", main: "src/index.ts" }, activate() {} }'
   )
   await writeFile(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'")
+  // The cache deliberately rejects inputs newer than the build start. Keep
+  // fixture creation outside that interval even on coarse or skewed clocks.
+  for (const input of [
+    "pnpm-lock.yaml",
+    "plugins/cognia-pdf/plugin.json",
+    "plugins/cognia-pdf/src/index.ts",
+    "plugins/cognia-pdf/src/value.ts",
+    "node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs",
+  ])
+    await utimes(path.join(root, input), 1000, 1000)
   let calls = 0
   const options = {
     root,

@@ -10,6 +10,7 @@ import type {
   PluginManifest,
   NetworkRequestOptions,
 } from "@cognia/plugin-sdk"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { upsertPlugin } from "@/lib/db/plugins"
 import { getAuthConnection } from "@/lib/db/auth-connections"
@@ -327,11 +328,13 @@ const providerId = "plugin:cognia-example-docs-provider/docs"
 const documentUrl = "https://docs.example-tracker.test/documents/welcome"
 async function readDocument() {
   const provider = getDocsProvider(providerId)!
-  const [account] = await provider.listAccounts()
+  const credentialContext = { localAuthorization: LOCAL_PERSON_RUN } as const
+  const [account] = await provider.listAccounts({ credentialContext })
   if (!account) throw new Error("Waiting for Example Tracker provider")
   return provider.fetch(
     { ...provider.matchRef(documentUrl)!, providerId, title: "welcome" },
     {
+      credentialContext,
       accountId: account.id,
       expectedAuthorizationEpoch: account.authorizationEpoch,
     }

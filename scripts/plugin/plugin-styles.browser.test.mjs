@@ -8,7 +8,17 @@ import { chromium, webkit } from "@playwright/test"
 import { buildFrontendPlugin } from "./build-frontend-plugins.mjs"
 
 const stylesBundle = await build({
-  entryPoints: ["lib/plugin/styles/plugin-stylesheet.ts"],
+  // Exercise the browser injector directly. The separate file loader imports
+  // desktop bridges that a standalone browser bundle cannot resolve.
+  stdin: {
+    contents: 'export { injectPluginStyles } from "./lib/plugin/styles/plugin-stylesheet.ts"',
+    resolveDir: process.cwd(),
+  },
+  external: [
+    "@/lib/plugin/bridge/plugin-file-path",
+    "@/lib/platform/detect",
+    "@tauri-apps/api/core",
+  ],
   bundle: true,
   write: false,
   format: "iife",

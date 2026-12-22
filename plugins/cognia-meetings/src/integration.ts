@@ -6,9 +6,10 @@ import type {
 import {
   FEISHU_AUTH_SERVICE,
   FEISHU_BOT_JOIN_SCOPES,
-  FEISHU_MEETING_MESSAGE_OPERATIONS,
+  FEISHU_BOT_MESSAGE_SCOPES,
   FEISHU_MEETING_READ_OPERATIONS,
   FEISHU_MEETING_WRITE_OPERATIONS,
+  FEISHU_VC_REACTIONS,
   INTEGRATION_ID,
 } from "./env"
 import { FeishuMeetingClient } from "./feishu-api"
@@ -38,7 +39,8 @@ export const feishuMeetingsIntegration: PluginIntegrationDef = {
       writeScopes: [...FEISHU_BOT_JOIN_SCOPES],
       consumerOperations: {
         read: [...FEISHU_MEETING_READ_OPERATIONS],
-        write: [...FEISHU_MEETING_WRITE_OPERATIONS, ...FEISHU_MEETING_MESSAGE_OPERATIONS],
+        // The Host offers this entire list as one grant. Messaging requires a separate opt-in.
+        write: [...FEISHU_MEETING_WRITE_OPERATIONS],
       },
       requestAuth: { type: "bearer" },
     },
@@ -126,6 +128,22 @@ export const feishuMeetingsIntegration: PluginIntegrationDef = {
       idempotency: "none",
       timeoutMs: 10_000,
     },
+    {
+      id: "sendReaction",
+      label: "Send in-meeting reaction",
+      handler: "sendReaction",
+      inputSchema: obj(
+        {
+          meetingId: nonEmptyStr,
+          emojiType: { type: "string", enum: FEISHU_VC_REACTIONS.map(({ key }) => key) },
+          uuid: nonEmptyStr,
+        },
+        ["meetingId", "emojiType"]
+      ),
+      risk: "write",
+      idempotency: "none",
+      timeoutMs: 10_000,
+    },
   ],
 }
 
@@ -169,12 +187,30 @@ export const fetchPage: IntegrationActionHandler = async (input, context) =>
 export const inspectActive: IntegrationActionHandler = async (input, context) =>
   clientFromContext(context).listUserActive(String(input.userOpenId))
 
+function messagingClient(context: Parameters<IntegrationActionHandler>[1]) {
+  const client = clientFromContext(context)
+  if (!FEISHU_BOT_MESSAGE_SCOPES.every((scope) => context.connection?.scopes.includes(scope))) {
+    throw new MeetingError("needs-grant", "Feishu messaging scope is unavailable.")
+  }
+  return client
+}
+
 export const sendText: IntegrationActionHandler = async (input, context) =>
-  clientFromContext(context).sendText({
+  messagingClient(context).sendText({
     meetingId: String(input.meetingId),
     text: String(input.text),
     ...(typeof input.uuid === "string" ? { uuid: input.uuid } : {}),
   })
+
+export const sendReaction: IntegrationActionHandler = async (input, context) => {
+  const reaction = FEISHU_VC_REACTIONS.find(({ key }) => key === input.emojiType)
+  if (!reaction) throw new MeetingError("invalid-target", "Unsupported Feishu VC reaction.")
+  return messagingClient(context).sendReaction({
+    meetingId: String(input.meetingId),
+    emojiType: reaction.key,
+    ...(typeof input.uuid === "string" ? { uuid: input.uuid } : {}),
+  })
+}
 
 export const checkMeetingHealth: IntegrationAccountStatusProvider = async (context) => {
   const checkedAt = new Date().toISOString()

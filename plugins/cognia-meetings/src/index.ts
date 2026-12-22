@@ -13,6 +13,7 @@ import {
   inspectActive,
   join,
   leave,
+  sendReaction,
   sendText,
 } from "./integration"
 import { MeetingRuntime } from "./runtime"
@@ -25,6 +26,7 @@ export {
   inspectActive,
   join,
   leave,
+  sendReaction,
   sendText,
 }
 export { MeetingsView } from "./ui/meetings-view"
@@ -66,8 +68,11 @@ export default definePlugin({
       await runtime.dispose()
     }, "cognia-meetings:runtime")
 
-    await runtime.recoverOnStart()
+    // The Host registers the integration after activate, before enable/resume.
+    const recover = () => runtime.recoverOnStart()
     return {
+      onEnable: recover,
+      onResume: recover,
       onCommand: (command, args) => handleMeetingCommand(context, command, args),
     }
   },

@@ -58,10 +58,10 @@ export async function requestCalendarAccess(host: Pick<PluginContext, "auth">, w
 
 export async function calendarConnection(
   host: CalendarConnectionHost,
-  accountId: string
+  integrationAccountId: string
 ): Promise<AuthConnectionMetadata> {
   const account = (await host.integrations.listAccounts("feishu-calendar")).find(
-    (row) => row.id === accountId
+    (row) => row.id === integrationAccountId
   )
   const selected = await host.auth.connections.get({
     service: CALENDAR_SERVICE,
@@ -86,13 +86,13 @@ export async function calendarConnection(
 
 export async function connectedCalendarClient(
   host: CalendarConnectionHost,
-  accountId: string,
+  integrationAccountId: string,
   signal?: AbortSignal
 ) {
-  const connection = await calendarConnection(host, accountId)
+  const connection = await calendarConnection(host, integrationAccountId)
   return new FeishuCalendarClient(
     (url, init) =>
-      host.integrations.authenticatedRequest(accountId, url, {
+      host.integrations.authenticatedRequest(integrationAccountId, url, {
         ...init,
         connectionRef: connection.ref,
       }),

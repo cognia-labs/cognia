@@ -1,5 +1,5 @@
-import type { PluginDexieAPI } from "@cognia/plugin-sdk"
-import { DEXIE_TABLES } from "./env"
+import type { PluginContext, PluginDexieAPI } from "@cognia/plugin-sdk"
+import { DEXIE_TABLES, INTEGRATION_ID, PLUGIN_ID } from "./env"
 import {
   assertAttendanceTransition,
   canCommitPageForGeneration,
@@ -70,10 +70,60 @@ export interface RetentionPruneResult {
   prunedArtifacts: number
 }
 
+interface SessionTransition {
+  sessionId: string
+  toAttendance: AttendanceStatus
+  expectedGeneration?: number
+  patch?: Partial<
+    Pick<
+      MeetingSession,
+      | "capture"
+      | "artifact"
+      | "personalEvidence"
+      | "remoteOutcome"
+      | "lastError"
+      | "cursor"
+      | "pinSecretKey"
+      | "deadlineAt"
+      | "lobbyDeadlineAt"
+    >
+  >
+  refPatch?: Partial<MeetingSession["ref"]>
+  coveragePatch?: Partial<MeetingSession["coverage"]>
+  appendGap?: ContentGap
+  bumpGeneration?: boolean
+  operationUpdate?: {
+    operationId: string
+    status: MeetingOperation["status"]
+    remoteOutcome?: MeetingOperation["remoteOutcome"]
+    providerRequestId?: string
+    detail?: string
+    error?: MeetingErrorInfo
+  }
+}
+
+type MeetingEvent = Parameters<PluginContext["integrations"]["publishEvent"]>[0]
+
+// A single ordered queue per meeting. Only its first event can be in flight.
+interface MeetingOutbox {
+  sessionId: string
+  connectionRef: string
+  expectedRevision?: number
+  expectedIssuer?: string
+  events: MeetingEvent[]
+  nextAttemptAt: number
+  failures: number
+  leaseId?: string
+}
+
+const RETRY_INTERVAL_MS = 60_000
+const MAX_RETRY_DELAY_MS = 30 * RETRY_INTERVAL_MS
+
 export class MeetingStore {
   constructor(
     private readonly dexie: PluginDexieAPI,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    private readonly onEventQueued?: (sessionId: string) => void
   ) {}
 
   private sessionsTable() {
@@ -94,6 +144,99 @@ export class MeetingStore {
 
   private artifactsTable() {
     return this.dexie.table<MeetingArtifact, string>(DEXIE_TABLES.artifacts)
+  }
+
+  private outboxTable() {
+    return this.dexie.table<MeetingOutbox, string>(DEXIE_TABLES.eventOutbox)
+  }
+
+  /** Called inside the state change transaction. Never persist meeting content in the queue. */
+  private async enqueueEvent(session: MeetingSession, artifact?: MeetingArtifact): Promise<void> {
+    const { accountId, connectionRef, connectionRevision, issuer } = session.ref
+    if (session.mode !== "participant-bot" || !accountId || !connectionRef) return
+    const eventType = artifact ? "meeting.artifact.ready" : "meeting.session.status"
+    // Regenerating an artifact keeps its id, and the Host drops a delivery id it
+    // has already accepted, so each generation needs its own.
+    const id = artifact
+      ? `${eventType}:${artifact.id}:${artifact.updatedAt}`
+      : `${eventType}:${session.id}:${session.controlRevision}`
+    const queue: MeetingOutbox = (await this.outboxTable().get(session.id)) ?? {
+      sessionId: session.id,
+      connectionRef,
+      expectedRevision: connectionRevision,
+      expectedIssuer: issuer,
+      events: [],
+      nextAttemptAt: 0,
+      failures: 0,
+    }
+    if (queue.events.some((event) => event.id === id)) return
+    queue.events.push({
+      schemaVersion: 1,
+      id,
+      deliveryId: id,
+      pluginId: PLUGIN_ID,
+      integrationId: INTEGRATION_ID,
+      accountId,
+      eventType,
+      resource: { kind: "meeting", id: session.id },
+      occurredAt: new Date(artifact?.updatedAt ?? session.updatedAt).toISOString(),
+      receivedAt: new Date(this.now()).toISOString(),
+      payload: artifact
+        ? { artifactId: artifact.id, kind: artifact.kind }
+        : { attendance: session.attendance, controlRevision: session.controlRevision },
+    })
+    await this.outboxTable().put(queue)
+  }
+
+  async dueEventSessions(): Promise<string[]> {
+    const now = this.now()
+    return (await this.outboxTable().toArray())
+      .filter((row) => row.nextAttemptAt <= now)
+      .sort((a, b) => a.nextAttemptAt - b.nextAttemptAt)
+      .map((row) => row.sessionId)
+  }
+
+  async claimEvent(sessionId: string, leaseId: string) {
+    const table = this.outboxTable()
+    return this.dexie.rawDb().transaction("rw", [table], async () => {
+      const row = await table.get(sessionId)
+      const now = this.now()
+      if (!row || row.nextAttemptAt > now) return
+      // A crashed publisher can be replaced on the next maintenance tick.
+      await table.put({ ...row, leaseId, nextAttemptAt: now + RETRY_INTERVAL_MS })
+      return {
+        event: row.events[0]!,
+        connectionRef: row.connectionRef,
+        expectedRevision: row.expectedRevision,
+        expectedIssuer: row.expectedIssuer,
+      }
+    })
+  }
+
+  async ownsEvent(sessionId: string, leaseId: string): Promise<boolean> {
+    const row = await this.outboxTable().get(sessionId)
+    return row?.leaseId === leaseId && row.nextAttemptAt > this.now()
+  }
+
+  async finishEvent(sessionId: string, leaseId: string, delivered: boolean): Promise<boolean> {
+    const table = this.outboxTable()
+    return this.dexie.rawDb().transaction("rw", [table], async () => {
+      const row = await table.get(sessionId)
+      if (!row || row.leaseId !== leaseId) return false
+      if (delivered) row.events.shift()
+      if (!row.events.length) {
+        await table.delete(sessionId)
+        return false
+      }
+      const delay = Math.min(MAX_RETRY_DELAY_MS, RETRY_INTERVAL_MS * 2 ** row.failures)
+      await table.put({
+        ...row,
+        leaseId: undefined,
+        failures: delivered ? 0 : row.failures + 1,
+        nextAttemptAt: delivered ? 0 : this.now() + delay,
+      })
+      return delivered
+    })
   }
 
   private schedulesTable() {
@@ -170,7 +313,8 @@ export class MeetingStore {
     initialOp: MeetingOperation
   ): Promise<MeetingSession> {
     const db = this.dexie.rawDb()
-    return db.transaction("rw", [this.sessionsTable(), this.operationsTable()], async () => {
+    const tables = [this.sessionsTable(), this.operationsTable(), this.outboxTable()]
+    const result = await db.transaction("rw", tables, async () => {
       const existing = await this.sessionsTable()
         .where("requestId")
         .equals(session.requestId)
@@ -195,8 +339,11 @@ export class MeetingStore {
 
       await this.sessionsTable().put(session)
       await this.operationsTable().put(initialOp)
+      await this.enqueueEvent(session)
       return session
     })
+    if (result === session) this.onEventQueued?.(session.id)
+    return result
   }
 
   async putOperation(op: MeetingOperation): Promise<MeetingOperation> {
@@ -217,7 +364,8 @@ export class MeetingStore {
     lobbyDeadlineAt?: number
   }): Promise<{ session: MeetingSession; operation: MeetingOperation; duplicate: boolean }> {
     const db = this.dexie.rawDb()
-    return db.transaction("rw", [this.sessionsTable(), this.operationsTable()], async () => {
+    const tables = [this.sessionsTable(), this.operationsTable(), this.outboxTable()]
+    const result = await db.transaction("rw", tables, async () => {
       const session = await this.sessionsTable().get(args.sessionId)
       if (!session) {
         throw new MeetingError("invalid-target", `Meeting session "${args.sessionId}" not found.`)
@@ -285,8 +433,11 @@ export class MeetingStore {
       }
       await this.sessionsTable().put(nextSession)
       await this.operationsTable().put(op)
+      await this.enqueueEvent(nextSession)
       return { session: nextSession, operation: op, duplicate: false }
     })
+    if (!result.duplicate) this.onEventQueued?.(result.session.id)
+    return result
   }
 
   /** Mark that outbound POST /bots/join is about to be sent (crosses point-of-no-return). */
@@ -333,39 +484,21 @@ export class MeetingStore {
    * Apply a controlled attendance transition (e.g. join outcome, reconcile, leave outcome).
    * Always validates state-machine legality and optional generation fence.
    */
-  async transitionSession(args: {
-    sessionId: string
-    toAttendance: AttendanceStatus
-    expectedGeneration?: number
-    patch?: Partial<
-      Pick<
-        MeetingSession,
-        | "capture"
-        | "artifact"
-        | "personalEvidence"
-        | "remoteOutcome"
-        | "lastError"
-        | "cursor"
-        | "pinSecretKey"
-        | "deadlineAt"
-        | "lobbyDeadlineAt"
-      >
-    >
-    refPatch?: Partial<MeetingSession["ref"]>
-    coveragePatch?: Partial<MeetingSession["coverage"]>
-    appendGap?: ContentGap
-    bumpGeneration?: boolean
-    operationUpdate?: {
-      operationId: string
-      status: MeetingOperation["status"]
-      remoteOutcome?: MeetingOperation["remoteOutcome"]
-      providerRequestId?: string
-      detail?: string
-      error?: MeetingErrorInfo
-    }
-  }): Promise<MeetingSession> {
+  async transitionSession(args: SessionTransition): Promise<MeetingSession> {
+    return (await this.applyTransition(args)).session
+  }
+
+  async transitionWithOperation(
+    args: SessionTransition & { operationUpdate: NonNullable<SessionTransition["operationUpdate"]> }
+  ): Promise<{ session: MeetingSession; operation: MeetingOperation }> {
+    const { session, operation } = await this.applyTransition(args)
+    return { session, operation: operation! }
+  }
+
+  private async applyTransition(args: SessionTransition) {
     const db = this.dexie.rawDb()
-    return db.transaction("rw", [this.sessionsTable(), this.operationsTable()], async () => {
+    const tables = [this.sessionsTable(), this.operationsTable(), this.outboxTable()]
+    const result = await db.transaction("rw", tables, async () => {
       const session = await this.sessionsTable().get(args.sessionId)
       if (!session) {
         throw new MeetingError("invalid-target", `Meeting session "${args.sessionId}" not found.`)
@@ -379,6 +512,7 @@ export class MeetingStore {
 
       assertAttendanceTransition(session.attendance, args.toAttendance, {
         joinDispatched: session.joinDispatched,
+        instanceId: session.ref.instanceId,
       })
       const at = this.now()
       const nextCapture =
@@ -410,28 +544,21 @@ export class MeetingStore {
       }
       await this.sessionsTable().put(nextSession)
 
+      let operation: MeetingOperation | undefined
       if (args.operationUpdate) {
-        const existingOp = await this.operationsTable().get(args.operationUpdate.operationId)
-        if (existingOp) {
-          await this.operationsTable().put({
-            ...existingOp,
-            status: args.operationUpdate.status,
-            ...(args.operationUpdate.remoteOutcome
-              ? { remoteOutcome: args.operationUpdate.remoteOutcome }
-              : {}),
-            ...(args.operationUpdate.providerRequestId
-              ? { providerRequestId: args.operationUpdate.providerRequestId }
-              : {}),
-            ...(args.operationUpdate.detail !== undefined
-              ? { detail: args.operationUpdate.detail }
-              : {}),
-            ...(args.operationUpdate.error ? { error: args.operationUpdate.error } : {}),
-            updatedAt: at,
-          })
+        const existing = await this.operationsTable().get(args.operationUpdate.operationId)
+        if (!existing || existing.sessionId !== args.sessionId) {
+          throw new MeetingError("revision-conflict", "Meeting operation no longer matches.")
         }
+        operation = { ...existing, ...args.operationUpdate, updatedAt: at }
+        await this.operationsTable().put(operation)
       }
-      return nextSession
+      const statusChanged = session.attendance !== nextSession.attendance
+      if (statusChanged) await this.enqueueEvent(nextSession)
+      return { session: nextSession, operation, statusChanged }
     })
+    if (result.statusChanged) this.onEventQueued?.(result.session.id)
+    return result
   }
 
   /**
@@ -443,13 +570,15 @@ export class MeetingStore {
     requestId: string
     operationId: string
     reason: string
+    retryBefore?: number
   }): Promise<{
     session: MeetingSession
     operation: MeetingOperation
     needsRemoteLeave: boolean
   }> {
     const db = this.dexie.rawDb()
-    return db.transaction("rw", [this.sessionsTable(), this.operationsTable()], async () => {
+    const tables = [this.sessionsTable(), this.operationsTable(), this.outboxTable()]
+    const result = await db.transaction("rw", tables, async () => {
       const session = await this.sessionsTable().get(args.sessionId)
       if (!session) {
         throw new MeetingError("invalid-target", `Meeting session "${args.sessionId}" not found.`)
@@ -461,7 +590,30 @@ export class MeetingStore {
         return {
           session,
           operation: existingOp,
-          needsRemoteLeave: session.attendance === "stopping" && Boolean(session.ref.instanceId),
+          needsRemoteLeave: false,
+          statusChanged: false,
+        }
+      }
+
+      // A second window cannot share the in-memory promise. Keep the original
+      // generation and operation until an operator explicitly retries a stale leave.
+      if (session.attendance === "stopping") {
+        const active = ops.find(
+          (op) =>
+            op.kind === "leave" &&
+            op.generation === session.generation &&
+            (op.status === "pending" || op.status === "dispatched")
+        )
+        if (active) {
+          if (args.retryBefore === undefined || active.updatedAt >= args.retryBefore) {
+            return { session, operation: active, needsRemoteLeave: false, statusChanged: false }
+          }
+          await this.operationsTable().put({
+            ...active,
+            status: "unknown",
+            remoteOutcome: "unconfirmed",
+            updatedAt: at,
+          })
         }
       }
 
@@ -479,7 +631,7 @@ export class MeetingStore {
           updatedAt: at,
         }
         await this.operationsTable().put(op)
-        return { session, operation: op, needsRemoteLeave: false }
+        return { session, operation: op, needsRemoteLeave: false, statusChanged: false }
       }
 
       let nextAttendance: AttendanceStatus
@@ -519,11 +671,13 @@ export class MeetingStore {
         remoteOutcome = "unknown"
       } else {
         nextAttendance = "stopping"
+        remoteOutcome = "unknown"
         needsRemoteLeave = true
       }
 
       assertAttendanceTransition(session.attendance, nextAttendance, {
         joinDispatched: session.joinDispatched,
+        instanceId: session.ref.instanceId,
       })
 
       const nextGeneration = session.generation + 1
@@ -561,7 +715,39 @@ export class MeetingStore {
       }
       await this.sessionsTable().put(nextSession)
       await this.operationsTable().put(op)
-      return { session: nextSession, operation: op, needsRemoteLeave }
+      const statusChanged = session.attendance !== nextAttendance
+      if (statusChanged) await this.enqueueEvent(nextSession)
+      return {
+        session: nextSession,
+        operation: op,
+        needsRemoteLeave,
+        statusChanged,
+      }
+    })
+    const { statusChanged, ...fenced } = result
+    if (statusChanged) this.onEventQueued?.(result.session.id)
+    return fenced
+  }
+
+  /** Recheck the fence after async account verification and start the leave timeout at dispatch. */
+  async markLeaveDispatched(sessionId: string, operationId: string): Promise<void> {
+    const db = this.dexie.rawDb()
+    await db.transaction("rw", [this.sessionsTable(), this.operationsTable()], async () => {
+      const session = await this.sessionsTable().get(sessionId)
+      const op = await this.operationsTable().get(operationId)
+      if (
+        session?.attendance !== "stopping" ||
+        op?.sessionId !== sessionId ||
+        op.kind !== "leave" ||
+        op.status !== "pending" ||
+        op.generation !== session.generation
+      ) {
+        throw new MeetingError(
+          "revision-conflict",
+          "The reserved leave operation no longer matches."
+        )
+      }
+      await this.operationsTable().put({ ...op, status: "dispatched", updatedAt: this.now() })
     })
   }
 
@@ -889,19 +1075,23 @@ export class MeetingStore {
 
   async saveArtifact(artifact: MeetingArtifact): Promise<MeetingArtifact> {
     const db = this.dexie.rawDb()
-    return db.transaction("rw", [this.sessionsTable(), this.artifactsTable()], async () => {
-      await this.artifactsTable().put(artifact)
+    const tables = [this.sessionsTable(), this.artifactsTable(), this.outboxTable()]
+    await db.transaction("rw", tables, async () => {
       const session = await this.sessionsTable().get(artifact.sessionId)
-      if (session) {
-        const isPartial = artifact.coverageSummary.partialReasons.length > 0
-        await this.sessionsTable().put({
-          ...session,
-          artifact: isPartial ? "partial" : "ready",
-          updatedAt: this.now(),
-        })
+      if (!session) {
+        throw new MeetingError("invalid-target", "Meeting was removed before saving its artifact.")
       }
-      return artifact
+      await this.artifactsTable().put(artifact)
+      const isPartial = artifact.coverageSummary.partialReasons.length > 0
+      await this.sessionsTable().put({
+        ...session,
+        artifact: isPartial ? "partial" : "ready",
+        updatedAt: this.now(),
+      })
+      await this.enqueueEvent(session, artifact)
     })
+    this.onEventQueued?.(artifact.sessionId)
+    return artifact
   }
 
   async findArtifact(
@@ -926,6 +1116,7 @@ export class MeetingStore {
         this.sourceEventsTable(),
         this.segmentsTable(),
         this.artifactsTable(),
+        this.outboxTable(),
       ],
       async () => {
         const session = await this.sessionsTable().get(sessionId)
@@ -940,6 +1131,7 @@ export class MeetingStore {
         await this.segmentsTable().where("sessionId").equals(sessionId).delete()
         await this.artifactsTable().where("sessionId").equals(sessionId).delete()
         await this.operationsTable().where("sessionId").equals(sessionId).delete()
+        await this.outboxTable().delete(sessionId)
         await this.sessionsTable().delete(sessionId)
         return {
           deleted: true,
@@ -973,7 +1165,7 @@ export class MeetingStore {
     const db = this.dexie.rawDb()
     await db.transaction(
       "rw",
-      [this.sourceEventsTable(), this.segmentsTable(), this.artifactsTable()],
+      [this.sourceEventsTable(), this.segmentsTable(), this.artifactsTable(), this.outboxTable()],
       async () => {
         const rawRows = await this.sourceEventsTable().toArray()
         const rawToDelete = rawRows
@@ -999,6 +1191,24 @@ export class MeetingStore {
           .map((r) => r.id)
         if (artToDelete.length) {
           await this.artifactsTable().bulkDelete(artToDelete)
+          const expired = new Set<unknown>(artToDelete)
+          for (const row of await this.outboxTable().toArray()) {
+            const events = row.events.filter((event) => !expired.has(event.payload.artifactId))
+            if (events.length === row.events.length) continue
+            if (!events.length) {
+              await this.outboxTable().delete(row.sessionId)
+            } else if (events[0] !== row.events[0]) {
+              await this.outboxTable().put({
+                ...row,
+                events,
+                leaseId: undefined,
+                failures: 0,
+                nextAttemptAt: 0,
+              })
+            } else {
+              await this.outboxTable().put({ ...row, events })
+            }
+          }
           prunedArtifacts = artToDelete.length
         }
       }

@@ -17,6 +17,14 @@ describe("state-machine: complete transitions and race guards", () => {
     expect(canTransitionAttendance("joining", "join_unknown", { joinDispatched: true })).toBe(true)
   })
 
+  it("only allows a direct joining to stopping transition with dispatched join and known instance", () => {
+    expect(canTransitionAttendance("joining", "stopping", { joinDispatched: true })).toBe(false)
+    expect(canTransitionAttendance("joining", "stopping", { instanceId: "1" })).toBe(false)
+    expect(
+      canTransitionAttendance("joining", "stopping", { joinDispatched: true, instanceId: "1" })
+    ).toBe(true)
+  })
+
   it("supports all recovered operational edges (lobby reject/end, leave retry, join_unknown absence)", () => {
     expect(canTransitionAttendance("waiting", "failed")).toBe(true)
     expect(canTransitionAttendance("waiting", "left")).toBe(true)

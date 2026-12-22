@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "sha256": "c5f71d39a951f3b7fc7b5fca7bf2f314e36f409c004f073c53f285c94181e6a4",
+  "sha256": "a02fea7b594fc7f688e6546fdfc3aa39fb5d3631e36bc2df16532fad6655975a",
   "authoring": {
     "sdkVersion": "0.3.0",
     "uiVersion": "0.2.0",
     "contractVersion": "1.7.0",
-    "catalogSha256": "8241cdbafa242c4b52b4f2a6a27525a93484acfa784c0a4eb3f9aba4d720b927",
+    "catalogSha256": "61e66bfdb7a9c2cf1c595083508b557ab9a887bae7b5e58765efc1cbfdb2e195",
     "sharedModulesSha256": "f04bc8725449c9d85f778d78831c2ecd121ded70ff3794de4a3cea176ee3af6f",
-    "styleContractSha256": "357ff4128c9797ebd727f64d55433f23539ff221364e3838546a79aa87b546b1",
+    "styleContractSha256": "9a1675625008e88f3003895c319ac056dce6b9678ae54ed27f228eaaac9143f6",
     "compilerContractSha256": "daaee8f417e049fc6a8cdb5b65914bf5c1662bf07017cee148efc3c1f214aaa0",
     "witSha256": "ccd3b60e5c3d6b6163698aa66f460be848e47e452d95124f77ccde92802d77b5",
-    "sdkSourceSha256": "41b237f0a110a1f5c70ddbd91aeee2c27898e3e251eb1a7fb834351c120b4919",
+    "sdkSourceSha256": "e9d0d1bb0d571503cf8e64aeaecd965aca44be03069a297eeb13a6b99c9f051a",
     "uiSourceSha256": "f4d206e4e5369e12766797a930e91997c044822472445c8032f3732dbf7d8616",
     "dependencies": {
       "@agentclientprotocol/sdk": "2.15.0",
@@ -38,7 +38,7 @@
       "valibot": "1.5.0",
       "zod": "4.6.7"
     },
-    "githubKitSourceSha256": "0a9afcc08ef26a169392fb944225c8d54de4df8983bfd6c65744bf761512715b",
+    "githubKitSourceSha256": "3f273145bbcad6c435f8484c0aa70c138f20152f96d36348ae56dfc554c082f5",
     "sharedModules": [
       "react",
       "react/jsx-runtime",

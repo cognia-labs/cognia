@@ -83,6 +83,20 @@ it("wakes on a settled engine run, a resumed root or project, a merge, and a ret
     acceptance: { decisionId: "x", headSha: "head-1", at: 0 },
   }
   expect(await wakeReason(env, merging)).toBeNull()
+  const accepted = (await host.context.deliveryDecisions.list(delivery.rootId))[0]!
+  const renewed = {
+    ...merging,
+    acceptance: { ...merging.acceptance, decisionId: accepted.id },
+  }
+  for (const [status, reason] of [
+    ["pending", null],
+    ["approved", null],
+    ["denied", "renewed:dd-r:denied"],
+    ["expired", "renewed:dd-r:expired"],
+  ] as const) {
+    Object.assign(accepted, { renewal: { decisionId: "dd-r", status } })
+    expect(await wakeReason(env, renewed)).toBe(reason)
+  }
   await host.context.changesets.publish({ changesetId: "cs-1" })
   await host.context.changesets.merge({ changesetId: "cs-1", rootId: delivery.rootId })
   expect(await wakeReason(env, merging)).toBe("merged:cs-1")

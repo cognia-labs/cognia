@@ -38,10 +38,14 @@ two deployments, without auth/token endpoints.
 ## Synchronization
 
 The five-minute task uses full scans followed by incremental `sync_token`
-reads. Only a completed scan commits its terminal cursor. Pending generations
-make deliveries stable after a retry; checkpoints contain ids/fingerprints, not
-event content or credentials. Expired tokens (190008) cause one full rescan;
-missing entries and cancellation records produce tombstones.
+reads. Only a completed scan commits its terminal cursor. Each pending
+transition stores a nonce alongside its fingerprints so a retry keeps the
+same delivery ID and a later identical change gets a fresh ID. Checkpoints
+exclude event content and credentials. Only new Host insertions count as
+published. A page is settled with two checkpoint writes: all its deliveries are
+written ahead, then all accepted fingerprints settle together, so a replay after
+a crash reuses the stored IDs. An unchanged page writes nothing. Expired tokens (190008) cause one full rescan. Missing entries and
+cancellation records produce tombstones.
 
 Revoked grants, changed connection revisions and disconnected connections stop
 sync without advancing its completed cursor. Background work never prompts for

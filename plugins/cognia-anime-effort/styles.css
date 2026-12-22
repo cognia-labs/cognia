@@ -309,7 +309,7 @@
   text-transform: uppercase;
 }
 /* Touch: every tier row clears the 36px minimum target (the trigger gets the
-   host's own \`touch-hit\` expansion, like every other composer chip). */
+   host's own 'touch-hit' expansion, like every other composer chip). */
 @media (pointer: coarse) {
   .aef-level {
     min-height: 2.75rem;

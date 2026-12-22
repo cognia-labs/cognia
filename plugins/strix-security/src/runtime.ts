@@ -1,7 +1,6 @@
 // Module-level bridge from the plugin `ctx` (available only in activate()) to
 // the React panel (which receives only `ContextPanelRenderProps`). `activate`
 // stashes the APIs here; the panel + runner read them via `getStrixRuntime()`.
-// Mirrors pet-daily-quests' `configureQuestStore` decoupling.
 //
 // The two slots below the runtime are process state, not React state, on
 // purpose: the panel can unmount (resource switch, workbench collapse) while a

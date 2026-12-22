@@ -28,6 +28,10 @@ function makeCtx(config: Record<string, unknown> = {}) {
   const secureStore = new Map<string, unknown>()
   const disposers: Array<() => void | Promise<void>> = []
   const readText = jest.fn(async () => "")
+  const setSecure = jest.fn(async (k: string, v: unknown) => {
+    secureStore.set(k, v)
+  })
+  const getSecure = jest.fn(async (k: string) => secureStore.get(k))
   const registerToolResultRenderer = jest.fn((_tool: string, _render: unknown) => () => {})
   const warn = jest.fn()
   const ctx = {
@@ -49,12 +53,7 @@ function makeCtx(config: Record<string, unknown> = {}) {
         ),
       formatRelativeTime: () => "just now",
     },
-    storage: {
-      setSecure: async (k: string, v: unknown) => {
-        secureStore.set(k, v)
-      },
-      getSecure: async <T>(k: string) => secureStore.get(k) as T | undefined,
-    },
+    storage: { setSecure, getSecure },
     agent: {
       registerTool: (tool: {
         name: string
@@ -74,6 +73,8 @@ function makeCtx(config: Record<string, unknown> = {}) {
     tools,
     definitions,
     secureStore,
+    setSecure,
+    getSecure,
     readText,
     registerToolResultRenderer,
     warn,
@@ -245,6 +246,135 @@ describe("clipboard-history (built-in)", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/poll failed: Document is not focused/))
     await dispose()
   })
+})
+
+describe("clear, polling and adds share one order", () => {
+  const texts = (entries: unknown) => (entries as ClipboardEntry[]).map((entry) => entry.text)
+  const listed = async (tools: Record<string, ToolExecute>, config = {}) =>
+    texts(((await tools.clipboard_history_list({}, call(config))) as { entries: unknown }).entries)
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it("a clear returns while an add is still reading, and the add writes nothing back", async () => {
+    const { tools, secureStore, getSecure, dispose } = await activate()
+    await tools.clipboard_history_add({ text: "OLD" }, call())
+    const read = Promise.withResolvers<void>()
+    getSecure.mockImplementationOnce(async (k) => {
+      const snapshot = secureStore.get(k)
+      await read.promise
+      return snapshot
+    })
+    const slow = tools.clipboard_history_add({ text: "SLOW" }, call())
+    await flush()
+    await tools.clipboard_history_clear({}, call())
+    expect(await listed(tools)).toEqual([])
+    const next = tools.clipboard_history_add({ text: "NEXT" }, call())
+    read.resolve()
+    await expect(slow).resolves.toEqual({ ok: true, added: false, persisted: false })
+    await expect(next).resolves.toMatchObject({ added: true })
+    expect(texts(secureStore.get("buffer"))).toEqual(["NEXT"])
+    await dispose()
+  })
+
+  it("a clear lands after a write in flight", async () => {
+    const { tools, secureStore, setSecure, dispose } = await activate()
+    const write = Promise.withResolvers<void>()
+    setSecure.mockImplementationOnce(async (k, v) => {
+      await write.promise
+      secureStore.set(k, v)
+    })
+    const slow = tools.clipboard_history_add({ text: "SLOW" }, call())
+    await flush()
+    const queued = tools.clipboard_history_add({ text: "QUEUED" }, call())
+    const clear = tools.clipboard_history_clear({}, call())
+    await flush()
+    write.resolve()
+    await Promise.all([slow, queued, clear])
+    expect(secureStore.get("buffer")).toEqual([])
+    expect(await listed(tools)).toEqual([])
+    await dispose()
+  })
+
+  it("keeps every one of several concurrent adds, in order", async () => {
+    const { tools, dispose } = await activate()
+    await Promise.all(["a", "b", "c"].map((text) => tools.clipboard_history_add({ text }, call())))
+    expect(await listed(tools)).toEqual(["a", "b", "c"])
+    await dispose()
+  })
+
+  it("a failed write is reported to its caller and does not block later ones", async () => {
+    const { tools, setSecure, dispose } = await activate()
+    setSecure.mockRejectedValueOnce(new Error("quota"))
+    await expect(tools.clipboard_history_add({ text: "a" }, call())).rejects.toThrow("quota")
+    await expect(tools.clipboard_history_add({ text: "b" }, call())).resolves.toMatchObject({
+      persisted: true,
+    })
+    expect(await listed(tools)).toEqual(["b"])
+    await dispose()
+  })
+
+  it("a clear discards a poll in flight and is not undone by the next tick", async () => {
+    jest.useFakeTimers()
+    const { tools, readText, secureStore, dispose } = await activate({ pollIntervalMs: 1000 })
+    const read = Promise.withResolvers<string>()
+    readText.mockReturnValueOnce(read.promise).mockResolvedValue("OLD")
+    await jest.advanceTimersByTimeAsync(1000)
+    await tools.clipboard_history_clear({}, call())
+    read.resolve("OLD")
+    // The text is still on the clipboard when the poller looks again.
+    await jest.advanceTimersByTimeAsync(3000)
+    expect(secureStore.get("buffer")).toEqual([])
+    readText.mockResolvedValue("COPIED LATER")
+    await jest.advanceTimersByTimeAsync(1000)
+    expect(texts(secureStore.get("buffer"))).toEqual(["COPIED LATER"])
+    await dispose()
+  })
+
+  it("a poll that outlives the plugin writes nothing", async () => {
+    jest.useFakeTimers()
+    const { readText, setSecure, dispose } = await activate({ pollIntervalMs: 1000 })
+    const read = Promise.withResolvers<string>()
+    readText.mockReturnValueOnce(read.promise)
+    await jest.advanceTimersByTimeAsync(1000)
+    await dispose()
+    read.resolve("LATE")
+    await jest.advanceTimersByTimeAsync(0)
+    expect(setSecure).not.toHaveBeenCalled()
+  })
+
+  it("drops the in-memory entry when privacy mode ends, in the list and the command", async () => {
+    const { tools, hooks, dispose } = await activate()
+    await tools.clipboard_history_add({ text: "OLD" }, call())
+    hooks.onConfigChange({ privacyMode: true })
+    await tools.clipboard_history_add({ text: "PRIVATE" }, call({ privacyMode: true }))
+    expect(await listed(tools, { privacyMode: true })).toEqual(["OLD", "PRIVATE"])
+    hooks.onConfigChange({ privacyMode: false })
+    await tools.clipboard_history_add({ text: "NEW" }, call())
+    expect(await listed(tools)).toEqual(["OLD", "NEW"])
+    const { message } = (await hooks.onCommand("clipboard-history", [])) as { message: string }
+    expect(message).toContain("1. just now — ` NEW `\n2. just now — ` OLD `")
+    expect(message).not.toContain("PRIVATE")
+    // Privacy mode starts empty the next time.
+    expect(await listed(tools, { privacyMode: true })).toEqual(["OLD", "NEW"])
+    await dispose()
+  })
+
+  it.each(["polled in privacy mode", "read when privacy mode ends"])(
+    "never persists text %s that is still on the clipboard afterwards",
+    async (timing) => {
+      jest.useFakeTimers()
+      const config = { pollIntervalMs: 1000, privacyMode: true }
+      const { hooks, readText, setSecure, dispose } = await activate(config)
+      const read = Promise.withResolvers<string>()
+      readText.mockReturnValueOnce(read.promise).mockResolvedValue("PRIVATE")
+      if (timing === "polled in privacy mode") read.resolve("PRIVATE")
+      await jest.advanceTimersByTimeAsync(1000)
+      hooks.onConfigChange({ ...config, privacyMode: false })
+      read.resolve("PRIVATE")
+      await jest.advanceTimersByTimeAsync(3000)
+      expect(setSecure).not.toHaveBeenCalled()
+      await dispose()
+    }
+  )
 })
 
 describe("normalizeConfig", () => {

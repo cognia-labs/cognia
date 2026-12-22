@@ -53,6 +53,78 @@ function sampleOp(sessionId = "mtg_1"): MeetingOperation {
 }
 
 describe("MeetingStore: transactional page commit, stop race fence, caps, retention", () => {
+  it("recovers a crashed publisher and rejects late acknowledgements from the old lease", async () => {
+    const host = createFakeMeetingHost()
+    let now = 1_000
+    const first = new MeetingStore(host.ctx.dexie!, () => now)
+    const second = new MeetingStore(host.ctx.dexie!, () => now)
+    const session = sampleSession()
+    session.ref.accountId = host.accounts[0]!.id
+    await first.createSession(session, sampleOp())
+    const [claim, competing] = await Promise.all([
+      first.claimEvent(session.id, "old"),
+      second.claimEvent(session.id, "competing"),
+    ])
+    expect(claim?.event.payload.attendance).toBe("joined")
+    expect(competing).toBeUndefined()
+    now += 60_000
+    const retry = await second.claimEvent(session.id, "replacement")
+    expect(retry).toEqual(claim)
+    await first.finishEvent(session.id, "old", true)
+    expect(await second.ownsEvent(session.id, "replacement")).toBe(true)
+    await second.finishEvent(session.id, "replacement", true)
+    expect(await first.dueEventSessions()).toEqual([])
+  })
+
+  it("prunes outstanding artifact notifications without removing status events", async () => {
+    const host = createFakeMeetingHost()
+    const store = new MeetingStore(host.ctx.dexie!, () => 100_000_000)
+    const session = sampleSession({ attendance: "left" })
+    session.ref.accountId = host.accounts[0]!.id
+    await store.createSession(session, sampleOp())
+    await store.saveArtifact({
+      id: "art_private",
+      sessionId: session.id,
+      kind: "summary",
+      coverageRevision: 1,
+      title: "Private",
+      markdown: "Private content",
+      citations: [],
+      privateOnly: true,
+      coverageSummary: {
+        segmentCount: 1,
+        unknownSpeakerCount: 0,
+        gapCount: 0,
+        sharedDocMissingCount: 0,
+        partialReasons: [],
+      },
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    })
+    const queues = await host.ctx.dexie!.table("eventOutbox").toArray()
+    expect(queues).toMatchObject([
+      {
+        events: [
+          { eventType: "meeting.session.status" },
+          {
+            eventType: "meeting.artifact.ready",
+            payload: { artifactId: "art_private", kind: "summary" },
+          },
+        ],
+      },
+    ])
+    expect(JSON.stringify(queues)).not.toContain("Private")
+    const result = await store.pruneExpiredData({
+      rawRetentionHours: 1,
+      transcriptRetentionDays: 1,
+      summaryRetentionDays: 1,
+    })
+    expect(result.prunedArtifacts).toBe(1)
+    expect((await store.claimEvent(session.id, "status"))?.event.payload.attendance).toBe("left")
+    expect(await store.finishEvent(session.id, "status", true)).toBe(false)
+    expect(await store.dueEventSessions()).toEqual([])
+  })
+
   it("replays the original join request but rejects a competing join without a revision", async () => {
     const store = new MeetingStore(createFakeMeetingHost().ctx.dexie!)
     await store.createSession(sampleSession({ attendance: "prepared" }), sampleOp())

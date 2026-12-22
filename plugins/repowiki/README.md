@@ -100,9 +100,11 @@ Two declarative context panels, neither of which hands the host any JavaScript
   `repowiki_search` for anything else.
 
 The wiki is written in the app's language unless the plugin's `language`
-setting names one, and the panel's own chrome is translated through
-`ctx.i18n.t` against this manifest's `i18n.locales`. Fallback is per key, so a
-partial bundle leaves the rest in English rather than painting dotted keys.
+setting names one, and the panel's own chrome is translated from this
+manifest's `i18n.locales`. The plugin reads the bundle itself, because
+`ctx.i18n.t` is one host round trip per key; only the current locale is asked
+for, at start and whenever a panel opens. Fallback is per key, so a partial
+bundle leaves the rest in English rather than painting dotted keys.
 
 The reader badges whether the wiki still matches the checkout, and that badge
 has **three** states rather than two. A freshness check that cannot be answered
