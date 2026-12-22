@@ -6872,6 +6872,11 @@ var UNSUPPORTED_SKILL_EXECUTION_FIELDS = [
   // Devin-origin SKILL.md keeps it as inert frontmatter.)
   "trigger"
 ];
+function requestsExecution(draft, field) {
+  if (field === "context") return draft.context === "fork";
+  if (field === "agent") return draft.agent !== void 0;
+  return Object.hasOwn(draft.frontmatterExtensions ?? {}, field);
+}
 function buildSkill(text, resources = [], sourceName) {
   const { draft, warnings } = parseSkillMarkdown(text, { fallbackName: sourceName });
   const id = slugify(draft.name);
@@ -6885,7 +6890,7 @@ function buildSkill(text, resources = [], sourceName) {
   }
   const allWarnings = [...warnings];
   const blockers = UNSUPPORTED_SKILL_EXECUTION_FIELDS.filter(
-    (field) => Object.hasOwn(draft.frontmatterExtensions ?? {}, field)
+    (field) => requestsExecution(draft, field)
   ).map(
     (field) => `Skill "${id}" requires unsupported execution field "${field}"; preserving its text does not implement its behavior.`
   );
@@ -11512,13 +11517,20 @@ function convertHookDocuments(args) {
               });
               usable = false;
             }
-            if (record.timeout !== void 0 && (typeof record.timeout !== "number" || !Number.isFinite(record.timeout) || record.timeout <= 0) || record.async !== void 0 && typeof record.async !== "boolean" || record.if !== void 0 && typeof record.if !== "string" || record.onFailure !== void 0 && record.onFailure !== "continue" && record.onFailure !== "block" || record.allowedEnvVars !== void 0 && (!Array.isArray(record.allowedEnvVars) || !record.allowedEnvVars.every(
-              (v) => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)
-            ))) {
+            const invalid = [
+              record.timeout !== void 0 && (typeof record.timeout !== "number" || !Number.isFinite(record.timeout) || record.timeout <= 0) && "Hook timeout must be a positive number",
+              record.async !== void 0 && typeof record.async !== "boolean" && "Hook async must be boolean",
+              record.if !== void 0 && typeof record.if !== "string" && "Hook if must be a string",
+              record.onFailure !== void 0 && record.onFailure !== "continue" && record.onFailure !== "block" && 'Hook onFailure must be "continue" or "block"',
+              record.allowedEnvVars !== void 0 && (!Array.isArray(record.allowedEnvVars) || !record.allowedEnvVars.every(
+                (v) => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)
+              )) && "Hook allowedEnvVars must be an array of environment variable names"
+            ].filter((message) => message !== false);
+            for (const message of invalid) {
               report.blocking.push({
                 capability: "commandHooks",
                 path: document.path,
-                message: "Hook fields must have valid types (positive timeout, boolean async, string if, continue|block onFailure, valid env var names in allowedEnvVars)",
+                message,
                 blocking: true
               });
               usable = false;

@@ -4079,6 +4079,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-handle",
                     "disposeMethod": "dispose",
@@ -4219,6 +4220,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -4377,6 +4379,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -4427,6 +4430,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -4479,6 +4483,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -4551,6 +4556,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -4913,6 +4919,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -5052,6 +5059,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -5085,6 +5093,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -5222,6 +5231,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -5236,6 +5246,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -5278,6 +5289,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -5292,6 +5304,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -5747,6 +5760,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-handle",
                     "disposeMethod": "unregister",
@@ -6390,6 +6404,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -6561,6 +6576,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -6575,6 +6591,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -6930,6 +6947,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -6944,6 +6962,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -7110,6 +7129,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -7456,6 +7476,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -7917,6 +7938,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -7931,6 +7953,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -8427,6 +8450,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -8439,6 +8463,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -8508,6 +8533,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -8522,6 +8548,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -8536,6 +8563,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -8550,6 +8578,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -8715,6 +8744,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -8756,6 +8786,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-handle",
                     "disposeMethod": "unregister",
@@ -8849,6 +8880,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-handle",
                     "disposeMethod": "unregister",
@@ -9009,6 +9041,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -9323,6 +9356,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -9341,6 +9375,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -9451,6 +9486,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -9485,6 +9521,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -9501,6 +9538,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -9517,6 +9555,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -9702,6 +9741,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -9771,6 +9811,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -9828,6 +9869,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -9979,6 +10021,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -10397,6 +10440,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -10716,6 +10760,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -10989,6 +11034,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -11480,6 +11526,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -11494,6 +11541,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -12086,6 +12134,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -12173,6 +12222,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -12187,6 +12237,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -12199,6 +12250,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -12532,6 +12584,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -12753,6 +12806,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -12837,6 +12891,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -13207,6 +13262,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -13267,6 +13323,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -13315,6 +13372,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -13533,6 +13591,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -13698,6 +13757,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -13767,6 +13827,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-handle",
                     "disposeMethod": "close",
@@ -14006,6 +14067,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -14147,6 +14209,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-handle",
                     "disposeMethod": "unregister",
@@ -14244,6 +14307,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -14432,6 +14496,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -14669,6 +14734,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -15157,6 +15223,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -15310,6 +15377,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -15475,6 +15543,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -15672,6 +15741,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -15708,6 +15778,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -15854,6 +15925,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -15946,6 +16018,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
@@ -16311,6 +16384,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -16325,6 +16399,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -16422,6 +16497,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -16696,6 +16772,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -16708,6 +16785,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -17102,6 +17180,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -17116,6 +17195,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -17410,6 +17490,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -17704,6 +17785,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -17952,6 +18034,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -17994,6 +18077,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -18230,6 +18314,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -18327,6 +18412,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -18363,6 +18449,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -18375,6 +18462,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -18763,6 +18851,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -19391,6 +19480,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -19403,6 +19493,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-disposer",
                 },
@@ -19625,6 +19716,7 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
+                "takesCallback": True,
                 "resourceEffect": {
                     "kind": "returned-handle",
                     "disposeMethod": "unregister",

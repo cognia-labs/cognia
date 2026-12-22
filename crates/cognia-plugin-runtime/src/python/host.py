@@ -10,6 +10,7 @@ Protocol (NDJSON over stdio, driven by crates/cognia-plugin-runtime/src/python/)
     request        {"id": <int>, "method": <str>, "params": <object>}
     host_response  {"type": "host_response", "id": <int>, "ok": true, "result": <json>}
                  | {"type": "host_response", "id": <int>, "ok": false, "error": <str>}
+    cancel         {"type": "cancel", "id": <int>}
 
   plugin -> host
     response       {"id": <int>, "ok": true, "result": <json>}
@@ -25,6 +26,12 @@ reach the host's `ctx.*` API surface (agent, storage, fs, git, ui, chat, ...).
 Its `id` namespace is plugin-assigned and independent of the host-assigned
 request ids -- the two travel in opposite directions and carry distinct `type`
 tags, so they can never collide.
+
+`cancel` ends the request with that id and no other. An async handler gets
+CancelledError at its next await. A sync handler runs on a worker thread, which
+Python cannot interrupt: it runs on to its own end. In both cases the reply is
+written when the handler has really stopped, so the host can count the call as
+running until then.
 
 Methods: ping, import_main, get_tools, call_tool, call, call_hook,
 push_config, get_info, shutdown, eval, import, module_call, module_getattr.
@@ -136,6 +143,8 @@ _CONFIG_LISTENERS = []  # cognia.on_config_changed(fn) subscribers, fired on pus
 #: `progress` / `chunk` frames must stay correlated to the right one. Copied
 #: into worker threads by `_to_worker`.
 _CURRENT_CALL_ID = contextvars.ContextVar("cognia_current_call_id", default=None)
+#: Request id -> the task serving it, so a `cancel` frame finds its one call.
+_SERVING = {}
 
 #: Set once the asyncio loop is running; worker threads reach the loop through
 #: it to schedule host calls (`cognia.ctx.run_sync`).
@@ -618,7 +627,18 @@ async def _to_worker(fn, *args, **kwargs):
     loop = asyncio.get_running_loop()
     ctx = contextvars.copy_context()
     call = functools.partial(fn, *args, **kwargs)
-    return await loop.run_in_executor(_WORK_POOL, lambda: ctx.run(call))
+    job = _WORK_POOL.submit(lambda: ctx.run(call))
+    result = asyncio.wrap_future(job, loop=loop)
+    try:
+        return await asyncio.shield(result)
+    except asyncio.CancelledError:
+        # A thread that has started cannot be stopped. The call is over when
+        # the thread is, not when somebody stopped waiting for it.
+        if not job.cancel():
+            await asyncio.wait({result})
+            if not result.cancelled():
+                result.exception()  # retrieved, so asyncio does not log it
+        raise
 
 
 async def _invoke(fn, *args, **kwargs):
@@ -1042,10 +1062,10 @@ def _respond(payload):
 
 
 def _classify_inbound(line):
-    """Parse one stdin line into ("host_response" | "request", value).
+    """Parse one stdin line into ("host_response" | "cancel" | "request", value).
 
-    Returns None for anything unparseable. `host_response` is matched on its
-    explicit `type` tag before the id check, mirroring `classify_frame` on the
+    Returns None for anything unparseable. Tagged frames are matched on their
+    explicit `type` before the id check, mirroring `classify_frame` on the
     Rust side.
     """
     try:
@@ -1054,9 +1074,9 @@ def _classify_inbound(line):
         return None
     if not isinstance(value, dict):
         return None
-    if value.get("type") == "host_response":
+    if value.get("type") in ("host_response", "cancel"):
         if isinstance(value.get("id"), int):
-            return ("host_response", value)
+            return (value["type"], value)
         return None
     if isinstance(value.get("id"), int) and isinstance(value.get("method"), str):
         return ("request", value)
@@ -1068,6 +1088,23 @@ def _resolve_host_response(frame):
     if future is None or future.done():
         return  # timed out, cancelled, or a duplicate reply
     future.set_result(frame)
+
+
+def _start(request):
+    """Serve one request on its own task, with exactly one reply."""
+    request_id = request["id"]
+    task = asyncio.ensure_future(_serve(request))
+    _SERVING[request_id] = task
+
+    def finished(done):
+        _SERVING.pop(request_id, None)
+        # `_serve` replies for itself, except when it was cancelled before its
+        # first step: then none of its body ran.
+        if done.cancelled():
+            _respond({"id": request_id, "ok": False, "error": "CancelledError: "})
+
+    task.add_done_callback(finished)
+    return task
 
 
 async def _serve(request):
@@ -1122,10 +1159,15 @@ async def _main_async():
         if kind == "host_response":
             _resolve_host_response(frame)
             continue
+        if kind == "cancel":
+            serving = _SERVING.get(frame["id"])
+            if serving is not None:  # None: it already finished
+                serving.cancel()
+            continue
         if shutdown_task is not None:
             _respond({"id": frame["id"], "ok": False, "error": "python host is shutting down"})
             continue
-        task = asyncio.ensure_future(_serve(frame))
+        task = _start(frame)
         tasks.add(task)
         task.add_done_callback(tasks.discard)
         if frame.get("method") == "shutdown":

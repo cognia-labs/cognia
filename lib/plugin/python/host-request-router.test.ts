@@ -219,6 +219,33 @@ describe("routePythonHostRequest", () => {
     expect(register).not.toHaveBeenCalled()
   })
 
+  it.each([
+    "agent.guardrails.register",
+    "agent.registerExternalAgentAdapter",
+    "decisions.registerProvider",
+    "workspace.registerBackend",
+  ])("rejects %s, which takes a callback without returning a disposer (R09)", async (method) => {
+    const getContext = jest.fn()
+    const outcome = await routePythonHostRequest(frame(method), { getContext })
+    expect(outcome).toEqual({ ok: false, error: expect.stringContaining("host-side callback") })
+    expect(getContext).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["agent.context.unregisterProvider", ["p"]],
+    ["agent.registerMcpServerPreset", [{ id: "p" }]],
+    ["i18n.registerTranslations", ["en", { greeting: "Hello" }]],
+  ])("still routes %s, whose arguments are plain data (R09)", async (method, args) => {
+    const called = jest.fn()
+    const [namespace, ...path] = method.split(".")
+    const surface = path.reduceRight<unknown>((member, key) => ({ [key]: member }), called)
+    const outcome = await routePythonHostRequest(frame(method, { args }), {
+      getContext: () => contextWith({ [namespace]: surface }),
+    })
+    expect(outcome).toEqual({ ok: true, result: null })
+    expect(called).toHaveBeenCalledWith(...args)
+  })
+
   it("normalizes undefined to null because the wire has no undefined", async () => {
     const outcome = await routePythonHostRequest(frame("ui.showToast"), {
       getContext: () => contextWith({ ui: { showToast: () => undefined } }),

@@ -61,6 +61,8 @@ pub struct VscodeLoadResult {
 /// Wall-clock cap on any single sidecar request. 30s matches the VS Code
 /// extension activation budget that real extensions assume.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait for an ended activation to finish writing its state.
+const STATE_LEASE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Monotonic id source for every outbound JSON-RPC frame so renderer-side
 /// pending maps never collide.
@@ -205,6 +207,13 @@ fn stale_generation(plugin_id: &str, generation: &str) -> VscodeCommandError {
     VscodeCommandError::new(
         "stale_generation",
         format!("stale VS Code runtime generation for {plugin_id}: {generation}"),
+    )
+}
+
+fn state_busy(plugin_id: &str) -> VscodeCommandError {
+    VscodeCommandError::new(
+        "state_busy",
+        format!("the stored state of {plugin_id} is still in use"),
     )
 }
 
@@ -935,6 +944,16 @@ pub async fn plugin_activate_vscode_generation_for_state(
 ) -> Result<ActivateResult, VscodeCommandError> {
     let sidecar = sidecar_for_generation(state, &plugin_id, &generation)?;
     let pid = sidecar.pid;
+    let _turn = sidecar.activation.lock().await;
+    // A previous activation may still be writing: this host's own, which ends
+    // here, or that of a generation being unloaded. Its writes come before
+    // this read.
+    drop(sidecar.mementos.lock().take());
+    let lease = state
+        .state_lease(&plugin_id, STATE_LEASE_TIMEOUT)
+        .await
+        .map_err(|_| state_busy(&plugin_id))?;
+    sidecar_for_generation(state, &plugin_id, &generation)?;
     let paths = state
         .storage_paths(&plugin_id, workspace_root.as_deref())
         .map_err(|error| VscodeCommandError::new("storage_unavailable", error.to_string()))?;
@@ -953,8 +972,12 @@ pub async fn plugin_activate_vscode_generation_for_state(
         .as_ref()
         .map(|store| serde_json::Value::Object(store.values().clone()))
         .unwrap_or_else(|| serde_json::json!({}));
-    *sidecar.mementos.lock() = Some(mementos);
-    let result = request_sidecar(
+    *sidecar.mementos.lock() = Some(super::memento::MementoSession::start(
+        plugin_id.clone(),
+        mementos,
+        lease,
+    ));
+    let request = request_sidecar(
         sidecar.as_ref(),
         "extension:activate",
         serde_json::json!({
@@ -968,8 +991,20 @@ pub async fn plugin_activate_vscode_generation_for_state(
             "initialWorkspaceState": initial_workspace,
             "config": serde_json::from_str::<serde_json::Value>(&config_json).unwrap_or(serde_json::Value::Null),
         }),
-    )
-    .await?;
+    );
+    let result = tokio::select! {
+        biased;
+        result = request => result?,
+        // Ended before the request reached it, so no reply comes. Its last
+        // session was collected before this one opened: give the state back.
+        _ = sidecar.exited() => {
+            drop(sidecar.mementos.lock().take());
+            return Err(VscodeCommandError::new(
+                "sidecar_exited",
+                "the extension host ended during activation",
+            ));
+        }
+    };
     let activated = ActivateResult {
         sidecar_pid: pid,
         registered_commands: extract_string_array(&result, "registeredCommands"),
@@ -1078,19 +1113,26 @@ pub async fn plugin_vscode_uninstall_for_state(
 ) -> Result<(), VscodeCommandError> {
     crate::validate_plugin_id_path_component(&plugin_id)
         .map_err(|error| VscodeCommandError::new("bad_plugin_id", error.to_string()))?;
-    let running = state
-        .sidecars
-        .read()
-        .get(&plugin_id)
-        .map(|sidecar| sidecar.generation.clone());
-    if let Some(generation) = running {
-        // A host that will not unload cleanly is still killed by the unload.
-        let _ =
-            plugin_unload_vscode_generation_for_state(state, plugin_id.clone(), generation).await;
-    }
     let install = state.extension_dir(&plugin_id);
     let state_dir = state.state_dir(&plugin_id);
+    // Held across the deletion: no write of an ended activation is pending
+    // before it, and no new activation opens the state during it.
+    let lease = loop {
+        while let Ok(generation) = current_generation(state, &plugin_id) {
+            // An unload that fails has still killed that generation, or found
+            // a newer one, which the next round unloads.
+            let _ = plugin_unload_vscode_generation_for_state(state, plugin_id.clone(), generation)
+                .await;
+        }
+        let lease = state.state_lease(&plugin_id, STATE_LEASE_TIMEOUT).await;
+        // A generation loaded during the wait goes first, and may be what
+        // keeps the state.
+        if current_generation(state, &plugin_id).is_err() {
+            break lease.map_err(|_| state_busy(&plugin_id))?;
+        }
+    };
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let _lease = lease;
         for dir in [install, state_dir] {
             match std::fs::symlink_metadata(&dir) {
                 Ok(metadata) if metadata.file_type().is_symlink() => std::fs::remove_file(&dir)?,
@@ -1504,6 +1546,7 @@ rl.on("line", (line) => {
     /// A fake host that records what activation sent, writes a memento,
     /// talks on stderr, and crashes on request.
     const RECORDING_HOST: &str = r#"
+const fs = require("node:fs");
 const readline = require("node:readline");
 const rl = readline.createInterface({ input: process.stdin });
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
@@ -1519,7 +1562,14 @@ rl.on("line", (line) => {
     send({ id: request.id, result: { echoed: request.params } });
     return;
   }
-  send({ id: request.id, result: { ok: true } });
+  const reply = () => send({ id: request.id, result: { ok: true } });
+  const hold = process.env.COGNIA_VSCODE_EXTENSION_PATH + "/hold-unload";
+  if (request.method !== "extension:unload" || !fs.existsSync(hold)) return reply();
+  const timer = setInterval(() => {
+    if (fs.existsSync(hold)) return;
+    clearInterval(timer);
+    reply();
+  }, 10);
 });
 "#;
 
@@ -1652,6 +1702,211 @@ rl.on("line", (line) => {
         assert!(!install_dir.exists());
         assert!(!global.exists());
         assert!(state.sidecars.read().is_empty());
+    }
+
+    /// Loads and activates `RECORDING_HOST`, which writes one memento at every
+    /// activation, in a fresh data directory.
+    #[cfg(unix)]
+    struct Recorder {
+        _temp: tempfile::TempDir,
+        runtime: PluginRuntimeState,
+        state: Arc<VscodeExtensionState>,
+    }
+
+    #[cfg(unix)]
+    impl Recorder {
+        const ID: &'static str = "acme.recorder";
+
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let plugins = temp.path().join("cognia").join("plugins");
+            let state =
+                VscodeExtensionState::new(super::super::extension_install_dir_for(&plugins));
+            let script = temp.path().join("recording-host.cjs");
+            std::fs::write(&script, RECORDING_HOST).unwrap();
+            state.configure_host(script, None, Arc::new(|_, _| {}));
+            Self {
+                _temp: temp,
+                runtime: PluginRuntimeState::new(plugins),
+                state: Arc::new(state),
+            }
+        }
+
+        /// Install, load and activate; the generation that now runs.
+        async fn start(&self) -> String {
+            let generation = self.load().await;
+            self.activate(&generation).await.unwrap();
+            generation
+        }
+
+        async fn activate(&self, generation: &str) -> Result<ActivateResult, VscodeCommandError> {
+            plugin_activate_vscode_generation_for_state(
+                &self.state,
+                Self::ID.to_string(),
+                generation.to_string(),
+                "{}".to_string(),
+                None,
+            )
+            .await
+        }
+
+        async fn load(&self) -> String {
+            let install = self.state.extension_dir(Self::ID);
+            std::fs::create_dir_all(install.join("out")).unwrap();
+            std::fs::write(install.join("out/extension.js"), "module.exports = {};").unwrap();
+            let manifest = serde_json::json!({
+                "id": Self::ID,
+                "vscodeMain": "out/extension.js",
+                "vscodeExtension": { "bundleFormat": "cjs" },
+            });
+            let loaded = plugin_load_vscode_for_state(
+                &self.state,
+                &self.runtime,
+                Self::ID.to_string(),
+                manifest.to_string(),
+                install.to_string_lossy().to_string(),
+            )
+            .await
+            .unwrap();
+            loaded.generation
+        }
+
+        fn memento(&self) -> PathBuf {
+            self.state
+                .state_dir(Self::ID)
+                .join("global")
+                .join("state.json")
+        }
+
+        fn seen(&self) -> Option<serde_json::Value> {
+            let bytes = std::fs::read(self.memento()).ok()?;
+            serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+        }
+
+        /// Make the next flush hang: a FIFO in place of the temporary file
+        /// blocks its writer until someone reads. Returns the FIFO.
+        fn hang_next_flush(&self) -> PathBuf {
+            let fifo = self.memento().with_extension("json.tmp");
+            std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            fifo
+        }
+    }
+
+    /// A write accepted before the unload is on disk when the unload returns,
+    /// so a restarted extension or an exiting app never loses it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unload_returns_after_the_last_memento_is_written() {
+        let recorder = Recorder::new();
+        for count in 1..=3 {
+            let generation = recorder.start().await;
+            plugin_unload_vscode_generation_for_state(
+                &recorder.state,
+                Recorder::ID.to_string(),
+                generation,
+            )
+            .await
+            .unwrap();
+            assert_eq!(recorder.seen(), Some(serde_json::json!({ "seen": count })));
+        }
+    }
+
+    /// An uninstall that finds a memento write hanging waits for it, and only
+    /// then deletes the state: nothing of it comes back. A reinstall starts
+    /// from empty state.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn uninstall_waits_for_a_hanging_memento_write_and_leaves_no_state() {
+        let recorder = Recorder::new();
+        let fifo = recorder.hang_next_flush();
+        recorder.start().await;
+        let uninstall = {
+            let state = Arc::clone(&recorder.state);
+            tokio::spawn(async move {
+                plugin_vscode_uninstall_for_state(&state, Recorder::ID.to_string()).await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(!uninstall.is_finished());
+        assert!(
+            fifo.exists(),
+            "state deleted while a write to it was pending"
+        );
+
+        // Let the write finish.
+        tokio::task::spawn_blocking(move || std::fs::read(fifo))
+            .await
+            .unwrap()
+            .unwrap();
+        uninstall.await.unwrap().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!recorder.state.state_dir(Recorder::ID).exists());
+
+        recorder.start().await;
+        wait_until(|| recorder.seen() == Some(serde_json::json!({ "seen": 1 }))).await;
+    }
+
+    /// Two activations of one host take turns. The later one waits for the
+    /// earlier one's writes, not for its process to end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_activations_of_one_host_both_finish() {
+        let recorder = Recorder::new();
+        let generation = recorder.start().await;
+        let both = async {
+            tokio::join!(
+                recorder.activate(&generation),
+                recorder.activate(&generation)
+            )
+        };
+        let (first, second) = tokio::time::timeout(Duration::from_secs(8), both)
+            .await
+            .expect("one activation waited for the other's process");
+        first.unwrap();
+        second.unwrap();
+        wait_until(|| recorder.seen() == Some(serde_json::json!({ "seen": 3 }))).await;
+    }
+
+    /// A generation that starts while an uninstall is still unloading the
+    /// previous one is next in line for the state. The uninstall ends it too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_uninstall_ends_a_generation_that_started_during_it() {
+        let recorder = Recorder::new();
+        let first = recorder.start().await;
+        let hold = recorder
+            .state
+            .extension_dir(Recorder::ID)
+            .join("hold-unload");
+        std::fs::write(&hold, "").unwrap();
+        let uninstall =
+            plugin_vscode_uninstall_for_state(&recorder.state, Recorder::ID.to_string());
+        let replace = async {
+            wait_until(|| recorder.state.sidecars.read().is_empty()).await;
+            let second = recorder.load().await;
+            assert_ne!(first, second);
+            let mut activating = std::pin::pin!(recorder.activate(&second));
+            let waiting = tokio::time::timeout(Duration::from_millis(200), activating.as_mut());
+            assert!(waiting.await.is_err(), "the first generation has the state");
+            std::fs::remove_file(&hold).unwrap();
+            // Active for a moment or never: the uninstall decides.
+            let _ = activating.await;
+        };
+        let (uninstalled, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(8), uninstall),
+            replace
+        );
+        uninstalled
+            .expect("the uninstall waited for the new generation's process")
+            .unwrap();
+        assert!(recorder.state.sidecars.read().is_empty());
+        assert!(!recorder.state.state_dir(Recorder::ID).exists());
+        assert!(!recorder.state.extension_dir(Recorder::ID).exists());
     }
 
     /// Minimal valid `.vsix` for the staged-install path.

@@ -25,11 +25,12 @@ use super::discover::{discover_interpreter, Interpreter};
 use super::interpreter_check::{
     interpreter_warning, read_requires_python, warning_line, InterpreterWarning, RequiresPython,
 };
-use super::protocol::{PluginHost, CONTROL_TIMEOUT};
+use super::protocol::PluginHost;
 use super::readiness::{
     compute_readiness, LockInputs, LockSummary, PrepareError, ReadinessInputs, ReadinessReport,
 };
 use super::PythonRuntimeState;
+use crate::executions::{Execution, ExecutionOutcome};
 use crate::{PluginError, PluginRuntimeState, Result};
 
 /// Embedded host script, written to `<python_dir>/host.py` at initialize.
@@ -236,7 +237,11 @@ pub async fn plugin_python_runtime_info(
     state: State<'_, PythonRuntimeState>,
 ) -> Result<PythonRuntimeInfo> {
     let available = state.interpreter.read().is_some();
-    let version = state.interpreter.read().as_ref().and_then(|i| i.version.clone());
+    let version = state
+        .interpreter
+        .read()
+        .as_ref()
+        .and_then(|i| i.version.clone());
     let plugin_count = state.hosts.read().len();
     let lazy_hosts = state.lazy_count();
     let total_calls = state.counters.total_calls.load(Ordering::Relaxed);
@@ -245,11 +250,10 @@ pub async fn plugin_python_runtime_info(
         .total_execution_time_ms
         .load(Ordering::Relaxed);
     let failed_calls = state.counters.failed_calls.load(Ordering::Relaxed);
-    let uv_version = tokio::task::spawn_blocking(|| {
-        super::venv::discover_uv_with_version(None).map(|(_, v)| v)
-    })
-    .await
-    .map_err(|e| PluginError::Internal(format!("uv probe task panicked: {e}")))?;
+    let uv_version =
+        tokio::task::spawn_blocking(|| super::venv::discover_uv_with_version(None).map(|(_, v)| v))
+            .await
+            .map_err(|e| PluginError::Internal(format!("uv probe task panicked: {e}")))?;
     Ok(PythonRuntimeInfo {
         available,
         version,
@@ -436,7 +440,7 @@ pub async fn plugin_python_get_tools_for_state(
     plugin_id: String,
 ) -> Result<Value> {
     let host = state.materialize(&plugin_id).await?;
-    host.request("get_tools", json!({}), CONTROL_TIMEOUT).await
+    host.control("get_tools").await
 }
 
 pub async fn plugin_python_get_tools_generation_for_state(
@@ -447,11 +451,15 @@ pub async fn plugin_python_get_tools_generation_for_state(
     let host = state
         .materialize_generation(&plugin_id, Some(&generation))
         .await?;
-    host.request("get_tools", json!({}), CONTROL_TIMEOUT).await
+    host.control("get_tools").await
 }
 
+/// `execution` names the call so a second invocation with the same id and
+/// `cancel: true` can end it; see [`crate::executions`] for the addressing and
+/// [`PluginHost::request`] for what ending a Python call means.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn plugin_python_call_tool(
     state: State<'_, PythonRuntimeState>,
     plugins: State<'_, PluginRuntimeState>,
@@ -459,14 +467,16 @@ pub async fn plugin_python_call_tool(
     tool_name: String,
     args: Value,
     generation: String,
+    execution: Option<Execution>,
 ) -> Result<Value> {
-    call_tool_generation_inner(
+    plugin_python_call_tool_generation_for_state(
         state.inner(),
         plugins.inner(),
         plugin_id,
         tool_name,
         args,
-        Some(generation),
+        generation,
+        execution,
     )
     .await
 }
@@ -488,8 +498,30 @@ pub async fn plugin_python_call_tool_generation_for_state(
     tool_name: String,
     args: Value,
     generation: String,
+    execution: Option<Execution>,
 ) -> Result<Value> {
-    call_tool_generation_inner(state, plugins, plugin_id, tool_name, args, Some(generation)).await
+    let call = call_tool_generation_inner(
+        state,
+        plugins,
+        plugin_id.clone(),
+        tool_name,
+        args,
+        Some(generation.clone()),
+    );
+    match state
+        .executions
+        .run(&plugin_id, &generation, execution, call)
+        .await
+    {
+        ExecutionOutcome::Finished(result) => result,
+        ExecutionOutcome::CancelDelivered => Ok(Value::Null),
+        ExecutionOutcome::Cancelled => Err(PluginError::PythonHost(
+            "the tool call was cancelled".into(),
+        )),
+        ExecutionOutcome::Duplicate => Err(PluginError::InvalidArgument(
+            "duplicate python execution id".into(),
+        )),
+    }
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1027,7 +1059,6 @@ pub async fn plugin_python_host_response_for_state(
     state
         .reply_routes
         .answer(plugin_id, generation, request_id, outcome)
-        .await
 }
 
 /// Install `uv` with the probed interpreter's own pip.
@@ -1374,6 +1405,7 @@ async fn load_inner(
             generation: generation.clone(),
             max_concurrent_calls: settings.max_concurrent_calls,
             max_outbound_host_calls: settings.max_outbound_host_calls,
+            host_call_timeout: Some(super::effective_call_timeout(settings.call_timeout_ms)),
             env: settings.env,
             sandboxed,
             plugin_path: Some(plugin_path_buf),
@@ -1651,7 +1683,10 @@ async fn push_config_generation_inner(
     let Some(host) = host else {
         return Ok(()); // lazy — config lands at next respawn
     };
-    host.request("push_config", json!({ "config": config }), CONTROL_TIMEOUT)
+    // Runs plugin code (`on_config_updated`, listeners), possibly after waiting
+    // for a busy call slot, so it gets the call budget, not the control one.
+    let timeout = state.call_timeout(&plugin_id);
+    host.request("push_config", json!({ "config": config }), timeout)
         .await
         .map(|_| ())
 }
@@ -1832,6 +1867,7 @@ async fn unload_generation_inner(
 
 #[cfg(test)]
 mod tests {
+    use super::super::protocol::CONTROL_TIMEOUT;
     use super::*;
     use crate::PermissionGrant;
     use std::time::Duration;
@@ -3724,6 +3760,78 @@ def current():
         assert_eq!(state.lazy_count(), 1);
     }
 
+    /// A config that changes during a respawn is delivered before the host is
+    /// published. That runs `on_config_updated`, which gets the plugin's call
+    /// budget: here shorter than the 10 s control one, to keep the test quick.
+    #[tokio::test]
+    async fn a_config_push_during_a_respawn_has_the_plugins_call_timeout() {
+        let Some(interp) = super::super::discover::discover_interpreter(None) else {
+            eprintln!("skipping respawn config test: no python interpreter found");
+            return;
+        };
+        let tmp = TempDir::new().unwrap();
+        let state = py_state(&tmp);
+        let plugins = plugins_state(&tmp);
+        grant_execute(&plugins, "demo");
+        apply_initialize(&state, Some(interp)).unwrap();
+        let plugin_dir = tmp.path().join("demo-plugin");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("main.py"),
+            r#"from pathlib import Path
+import time
+
+def on_startup():
+    root = Path(__file__).parent
+    if (root / "hold").exists():
+        (root / "started").touch()
+        while (root / "hold").exists():
+            time.sleep(0.01)
+
+def on_config_updated(config):
+    time.sleep(6)
+"#,
+        )
+        .unwrap();
+        load_inner(
+            &state,
+            &plugins,
+            "demo".into(),
+            plugin_dir.to_string_lossy().into_owned(),
+            "main.py".into(),
+            Some(json!({"value": 1})),
+            PythonHostSettings {
+                call_timeout_ms: Some(3000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(state.stop_plugin_host("demo").await);
+        let hold = plugin_dir.join("hold");
+        std::fs::write(&hold, "").unwrap();
+        let update = async {
+            while !plugin_dir.join("started").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            push_config_inner(&state, &plugins, "demo".into(), json!({"value": 2}))
+                .await
+                .unwrap();
+            std::fs::remove_file(&hold).unwrap();
+        };
+        let respawn = async { tokio::join!(state.materialize("demo"), update) };
+        let (respawned, ()) = tokio::time::timeout(Duration::from_secs(20), respawn)
+            .await
+            .expect("the respawn never reached the plugin");
+        let error = respawned.err().expect("the handler outlives its budget");
+        assert!(
+            error
+                .to_string()
+                .contains("push_config' timed out after 3s"),
+            "{error}"
+        );
+    }
+
     /// Idle sweep demotes a spawned host to Lazy; the next call materializes
     /// a fresh subprocess transparently (counts preserved throughout).
     #[tokio::test]
@@ -4502,5 +4610,89 @@ def current():
         );
         let slow = slow.await.unwrap();
         assert!(slow.is_err(), "the in-flight call fails with the host");
+    }
+
+    /// A cancel names one call of one generation. It ends that call and leaves
+    /// a concurrent one, and the interpreter, running.
+    #[tokio::test]
+    async fn cancelling_one_tool_call_leaves_the_others_running() {
+        let tmp = TempDir::new().unwrap();
+        let Some(state) = answering_runtime(&tmp, tmp.path()) else {
+            eprintln!("skipping tool cancel test: no python interpreter found");
+            return;
+        };
+        let plugins = plugins_state(&tmp);
+        grant_execute(&plugins, "cancel-one");
+        let path = write_plugin(
+            &tmp,
+            "cancel-one",
+            "import cognia, asyncio\n\
+             SEEN = []\n\
+             @cognia.tool\nasync def wait(name: str, seconds: float):\n\
+             \x20   try:\n        await asyncio.sleep(seconds)\n\
+             \x20   except asyncio.CancelledError:\n        SEEN.append(name)\n        raise\n\
+             \x20   return name\n\
+             @cognia.tool\nasync def seen():\n    return SEEN\n",
+        );
+        let info = load_inner(
+            &state,
+            &plugins,
+            "cancel-one".into(),
+            path,
+            "main.py".into(),
+            None,
+            PythonHostSettings::default(),
+        )
+        .await
+        .unwrap();
+        let generation = info["generation"].as_str().unwrap().to_string();
+        let pid = state.host("cancel-one").unwrap().pid();
+        let call = |generation: &str, tool: &str, args: Value, execution: Option<(&str, bool)>| {
+            plugin_python_call_tool_generation_for_state(
+                &state,
+                &plugins,
+                "cancel-one".into(),
+                tool.into(),
+                args,
+                generation.into(),
+                execution.map(|(id, cancel)| Execution {
+                    id: id.into(),
+                    cancel,
+                }),
+            )
+        };
+        let started = Instant::now();
+        let (stopped, finished, ()) = tokio::join!(
+            call(
+                &generation,
+                "wait",
+                json!({"name": "a", "seconds": 60}),
+                Some(("a", false))
+            ),
+            call(
+                &generation,
+                "wait",
+                json!({"name": "b", "seconds": 1.5}),
+                Some(("b", false))
+            ),
+            async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                // Another generation's cancel reaches nothing.
+                for generation in ["another-generation", &generation] {
+                    let delivered = call(generation, "wait", json!({}), Some(("a", true))).await;
+                    assert_eq!(delivered.unwrap(), Value::Null);
+                }
+            }
+        );
+        assert!(stopped.unwrap_err().to_string().contains("cancelled"));
+        assert_eq!(finished.unwrap(), json!("b"));
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(
+            call(&generation, "seen", json!({}), None).await.unwrap(),
+            json!(["a"]),
+            "only the named call was cancelled inside the interpreter"
+        );
+        assert_eq!(state.host("cancel-one").unwrap().pid(), pid);
+        unload_inner(&state, "cancel-one").await.unwrap();
     }
 }

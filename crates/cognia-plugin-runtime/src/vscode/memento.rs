@@ -6,11 +6,24 @@
 //! the extension's state directory (`<data>/cognia/vscode-extension-state/<id>`),
 //! outside its install directory, so it survives a restart, an update and a
 //! reinstall. Writes are atomic (temporary file, then rename).
+//!
+//! One activation at a time owns that directory: its [`MementoSession`] holds
+//! the directory's lease until the last write is on disk. A later activation
+//! and an uninstall take the lease first, so neither can read or delete the
+//! state underneath a pending write.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
+use tokio::sync::{mpsc, OwnedMutexGuard};
+use tokio::task::JoinHandle;
+use tokio::time::{timeout_at, Instant};
+
+/// How long writes are collected before they go to disk together.
+const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Largest a scope's file may grow. A write that would exceed it is refused,
 /// so one extension cannot fill the disk through its Memento.
@@ -122,6 +135,67 @@ impl ExtensionMementos {
     pub fn apply_write(&mut self, params: &Value) -> io::Result<()> {
         let (path, bytes) = self.stage_write(params)?;
         write_atomically(&path, &bytes)
+    }
+}
+
+/// Exclusive use of one extension's state directory; see
+/// [`super::VscodeExtensionState::state_lease`].
+pub type StateLease = OwnedMutexGuard<()>;
+
+/// One activation's open Mementos and the task that writes them. Dropping it
+/// ends the task too, after the writes already accepted.
+#[derive(Debug)]
+pub struct MementoSession {
+    mementos: ExtensionMementos,
+    flush: mpsc::UnboundedSender<(PathBuf, Vec<u8>)>,
+    writer: JoinHandle<()>,
+}
+
+impl MementoSession {
+    pub fn start(extension_id: String, mementos: ExtensionMementos, lease: StateLease) -> Self {
+        let (flush, staged) = mpsc::unbounded_channel();
+        Self {
+            mementos,
+            flush,
+            writer: tokio::spawn(write_staged(extension_id, staged, lease)),
+        }
+    }
+
+    /// Accept one `memento:write` notification.
+    pub fn write(&mut self, params: &Value) -> io::Result<()> {
+        let staged = self.mementos.stage_write(params)?;
+        self.flush.send(staged).map_err(io::Error::other)
+    }
+
+    /// Finish the accepted writes and give the state directory back.
+    pub async fn close(self) {
+        drop(self.flush);
+        let _ = self.writer.await;
+    }
+}
+
+/// Coalesce bursts by target file and write off the async reader, so disk I/O
+/// never stalls the sidecar's stdout. Holds `_lease` until the last write.
+async fn write_staged(
+    extension_id: String,
+    mut staged: mpsc::UnboundedReceiver<(PathBuf, Vec<u8>)>,
+    _lease: StateLease,
+) {
+    while let Some((path, bytes)) = staged.recv().await {
+        let mut batch = HashMap::from([(path, bytes)]);
+        let deadline = Instant::now() + FLUSH_INTERVAL;
+        while let Ok(Some((path, bytes))) = timeout_at(deadline, staged.recv()).await {
+            batch.insert(path, bytes);
+        }
+        let extension_id = extension_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for (path, bytes) in batch {
+                if let Err(error) = write_atomically(&path, &bytes) {
+                    log::warn!("VS Code extension {extension_id} memento flush failed: {error}");
+                }
+            }
+        })
+        .await;
     }
 }
 

@@ -68022,6 +68022,22 @@
           "generation": {
             "type": "string"
           },
+          "execution": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cancel": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
           "plugin_id": {
             "type": "string"
           },
@@ -68271,6 +68287,92 @@
         ],
         "x-cognia-opaque-reason": "The legacy dispatch seam intentionally carries provider-, plugin-, or bridge-defined JSON. The command remains contract-covered at the JSON value boundary until its owning domain publishes a narrower stable wire type.",
         "x-cognia-schema-owner": "plugin-python"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "plugin_python_host_response",
+      "category": "extensions",
+      "resource": "plugin-python",
+      "target": "service",
+      "operation": "side-effect",
+      "capability": "service.internal",
+      "risk": "critical",
+      "approval": "signed-policy",
+      "idempotency": "required",
+      "summary": "plugin_python_host_response (service.internal)",
+      "description": "Loopback service-token command. Target: service; risk: critical.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "generation",
+          "ok"
+        ],
+        "properties": {
+          "pluginId": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "result": {},
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plugin_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "plugin_id"
+                ]
+              },
+              {
+                "required": [
+                  "pluginId"
+                ]
+              }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "request_id"
+                ]
+              },
+              {
+                "required": [
+                  "requestId"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
       },
       "outputTyped": true
     },
@@ -119560,5 +119662,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "eecc0ef902969b8722d7e4b60cfba9bf4fe137e791fdeb5df8a9b7f184eedd5b"
+  "catalogHash": "054aee6f76de6b82a23399a11e87d699bffb0ba13091240404e4fc2c81783ede"
 }

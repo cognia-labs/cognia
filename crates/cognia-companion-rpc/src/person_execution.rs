@@ -1495,9 +1495,9 @@ mod tests {
             args: vec!["acp".into()],
             cwd: None,
             env: std::collections::HashMap::new(),
-            sandbox_policy: None,
-            network_proxy: None,
-            approval_policy: None,
+            sandbox_policy: Default::default(),
+            framing: Default::default(),
+            sandbox: None,
         };
         let mut payload = json!({ "files": {} });
         person_broker_configuration(

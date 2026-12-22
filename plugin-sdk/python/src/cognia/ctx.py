@@ -62,12 +62,11 @@ def _python_namespaces() -> Dict[str, FrozenSet[str]]:
 def _callback_methods() -> Dict[str, FrozenSet[str]]:
     """Namespace -> methods that hand the host a function.
 
-    A namespace is open to python as a whole, but a *method* that registers a
-    callback (and hands back a disposer to unregister it) cannot work over
-    NDJSON in either direction: the function does not serialize on the way in,
-    and neither does the disposer on the way out. The contract already marks
-    these — ``resourceEffect.kind == "returned-disposer"`` — so the rule is read
-    from the same catalog as everything else rather than kept as a list here.
+    A namespace is open to python as a whole, but a *method* that takes a
+    callback or hands back a disposer cannot work over NDJSON: neither function
+    serializes. The contract marks both — ``takesCallback`` and
+    ``resourceEffect.kind == "returned-disposer"`` — so the rule is read from
+    the same catalog as everything else rather than kept as a list here.
 
     Python plugins register through the **manifest** instead, which is the whole
     design: a declared contribution is data the host resolves itself.
@@ -77,7 +76,10 @@ def _callback_methods() -> Dict[str, FrozenSet[str]]:
             method["name"]
             for method in namespace.get("methods", [])
             if "python" in method.get("runtimes", namespace["runtimes"])
-            and (method.get("resourceEffect") or {}).get("kind") == "returned-disposer"
+            and (
+                method.get("takesCallback", False)
+                or (method.get("resourceEffect") or {}).get("kind") == "returned-disposer"
+            )
         )
         for namespace in API_NAMESPACE_CONTRACTS
         if "python" in (namespace.get("runtimes") or ())

@@ -3492,6 +3492,199 @@ def helper(a, b):
     std::fs::remove_dir_all(&plugin_dir).expect("cleanup Python fixture");
 }
 
+/// A plugin's `ctx.*` call reaches the headless Brain over the event bus and the
+/// Brain's answer reaches the plugin, while it starts, while it serves a tool
+/// and while it shuts down. A paired device can neither see the call nor answer
+/// it.
+#[tokio::test]
+async fn the_brain_answers_python_host_calls_and_a_device_cannot() {
+    use cognia_companion::event_bus::SubscribeResult;
+    use cognia_companion::event_channels::{
+        ConnectionScope, EventSubscription, SubscribeMode, SubscribeRequest,
+    };
+    use cognia_plugin_runtime::python::events::PYTHON_HOST_REQUEST_EVENT;
+
+    let request = SubscribeRequest {
+        mode: SubscribeMode::Add,
+        channels: vec![PYTHON_HOST_REQUEST_EVENT.to_owned()],
+    };
+    for (scope, delivered) in [
+        (ConnectionScope::Service, true),
+        (ConnectionScope::Device, false),
+        (ConnectionScope::PersonBrain, false),
+    ] {
+        let mut subscription = EventSubscription::defaults_for(scope);
+        subscription.apply(&request);
+        assert_eq!(
+            subscription.allows(PYTHON_HOST_REQUEST_EVENT),
+            delivered,
+            "{scope:?}"
+        );
+    }
+
+    let state = test_state();
+    let host = headless_host_for_account(ACCOUNT_ID);
+    let services = host.headless().expect("headless services");
+    let plugin_id = format!("rpc-python-host-{}", uuid::Uuid::new_v4());
+    let plugin_dir = services.plugin_runtime.plugin_dir(&plugin_id);
+    std::fs::create_dir_all(&plugin_dir).expect("create Python plugin root");
+    std::fs::write(
+        plugin_dir.join("main.py"),
+        r#"
+import cognia, os
+
+STARTED = []
+
+async def on_startup():
+    STARTED.append(await cognia.ctx.demo.startup())
+
+@cognia.tool
+async def ask():
+    return [STARTED[0], await cognia.ctx.demo.tool()]
+
+async def on_shutdown():
+    answer = await cognia.ctx.demo.shutdown()
+    with open(os.path.join(os.path.dirname(__file__), "stopped"), "w") as out:
+        out.write(answer)
+"#,
+    )
+    .expect("write Python plugin");
+
+    macro_rules! call {
+        ($scope:expr, $name:expr, $args:expr) => {
+            dispatch(
+                $name,
+                $args,
+                &state,
+                &host,
+                "brain-local",
+                Some(ACCOUNT_ID),
+                Some($scope),
+            )
+            .await
+        };
+    }
+    call!("service", "plugin_python_initialize", json!({})).expect("initialize Python runtime");
+    let runtime = call!("service", "plugin_python_runtime_info", json!({})).expect("runtime info");
+    if runtime["available"] != json!(true) {
+        eprintln!("skipping Python host-call dispatch test: no python interpreter found");
+        std::fs::remove_dir_all(&plugin_dir).expect("cleanup unavailable Python fixture");
+        return;
+    }
+    call!(
+        "service",
+        "plugin_permission_grant",
+        json!({
+            "pluginId": plugin_id,
+            "permission": "python:execute",
+            "grantedBy": "test",
+            "expiresAt": Value::Null,
+        })
+    )
+    .expect("grant python:execute");
+
+    let SubscribeResult::Ok { mut receiver, .. } = services.event_bus.subscribe(None, 0) else {
+        panic!("fixture subscription failed");
+    };
+    // The Brain's half: answer each call with its method name, sending exactly
+    // what `lib/plugin/core/manager.ts` sends.
+    let brain = async {
+        let contract = cognia_companion::command_manifest::headless_contract().unwrap();
+        let mut answered = Vec::new();
+        while answered.len() < 3 {
+            let frame = receiver.recv().await.expect("event bus open");
+            if frame.event_type != PYTHON_HOST_REQUEST_EVENT {
+                continue;
+            }
+            let method = frame.payload["method"].as_str().unwrap().to_owned();
+            let answer = json!({
+                "pluginId": frame.payload["pluginId"],
+                "generation": frame.payload["generation"],
+                "requestId": frame.payload["requestId"],
+                "ok": true,
+                "result": method,
+                "error": Value::Null,
+            });
+            contract
+                .validate_input("plugin_python_host_response", &answer)
+                .expect("the answer matches its published contract");
+            for scope in ["device", "companion"] {
+                let refused = call!(scope, "plugin_python_host_response", answer.clone())
+                    .expect_err("only the service principal may answer");
+                assert_eq!(refused.0, StatusCode::FORBIDDEN, "{scope}");
+            }
+            // The refusals consumed nothing: the real answer still lands.
+            let done = call!("service", "plugin_python_host_response", answer.clone())
+                .expect("the Brain answers");
+            assert_eq!(done, Value::Null);
+            let repeated = call!("service", "plugin_python_host_response", answer)
+                .expect_err("one request takes one answer");
+            assert_eq!(repeated.0, StatusCode::NOT_FOUND);
+            answered.push(method);
+        }
+        answered
+    };
+    let plugin = async {
+        let loaded = call!(
+            "service",
+            "plugin_python_load",
+            json!({
+                "pluginId": plugin_id,
+                "pluginPath": plugin_dir.to_string_lossy(),
+                "mainModule": "main.py",
+                "config": {},
+                "hostSettings": { "callTimeoutMs": 10_000 },
+            })
+        )
+        .expect("load answers on_startup");
+        let generation = loaded["generation"].as_str().unwrap().to_owned();
+        let result = call!(
+            "service",
+            "plugin_python_call_tool",
+            json!({
+                "pluginId": plugin_id,
+                "toolName": "ask",
+                "args": {},
+                "generation": generation,
+                "execution": { "id": "call-1" },
+            })
+        )
+        .expect("the tool gets its answer");
+        assert_eq!(result, json!(["demo.startup", "demo.tool"]));
+        // A cancel for a call that already finished is not an error.
+        let late = call!(
+            "service",
+            "plugin_python_call_tool",
+            json!({
+                "pluginId": plugin_id,
+                "toolName": "ask",
+                "args": {},
+                "generation": generation,
+                "execution": { "id": "call-1", "cancel": true },
+            })
+        );
+        assert_eq!(late.expect("late cancel"), Value::Null);
+        call!(
+            "service",
+            "plugin_python_unload",
+            json!({ "pluginId": plugin_id, "generation": generation })
+        )
+        .expect("unload Python plugin");
+    };
+    let (answered, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::join!(brain, plugin)
+    })
+    .await
+    .expect("every host call was answered");
+    assert_eq!(answered, ["demo.startup", "demo.tool", "demo.shutdown"]);
+    assert_eq!(
+        std::fs::read_to_string(plugin_dir.join("stopped")).unwrap(),
+        "demo.shutdown",
+        "on_shutdown finished with its answer"
+    );
+    std::fs::remove_dir_all(&plugin_dir).expect("cleanup Python fixture");
+}
+
 #[tokio::test]
 async fn vscode_runtime_arms_use_the_headless_process_registry() {
     let state = test_state();

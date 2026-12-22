@@ -150536,6 +150536,17 @@ paths:
                   example: {}
                 generation:
                   type: string
+                execution:
+                  type: object
+                  required:
+                    - id
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                    cancel:
+                      type: boolean
+                  additionalProperties: false
                 plugin_id:
                   type: string
                 tool_name:
@@ -151142,6 +151153,203 @@ paths:
                   command remains contract-covered at the JSON value boundary until its owning domain publishes a
                   narrower stable wire type.
                 x-cognia-schema-owner: plugin-python
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/plugin_python_host_response:
+    post:
+      operationId: internalRpcPluginPythonHostResponse
+      tags:
+        - headless-rpc
+      summary: plugin_python_host_response (service.internal)
+      description: "Loopback service-token command. Target: service; risk: critical."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - generation
+                - ok
+              properties:
+                pluginId:
+                  type: string
+                generation:
+                  type: string
+                requestId:
+                  type: integer
+                  minimum: 0
+                ok:
+                  type: boolean
+                result: {}
+                error:
+                  type:
+                    - string
+                    - "null"
+                plugin_id:
+                  type: string
+                request_id:
+                  type: integer
+                  minimum: 0
+              additionalProperties: false
+              allOf:
+                - anyOf:
+                    - required:
+                        - plugin_id
+                    - required:
+                        - pluginId
+                - anyOf:
+                    - required:
+                        - request_id
+                    - required:
+                        - requestId
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: "null"
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -239131,6 +239339,7 @@ components:
           - plugin_python_eval
           - plugin_python_get_info
           - plugin_python_get_tools
+          - plugin_python_host_response
           - plugin_python_import
           - plugin_python_initialize
           - plugin_python_install_deps
@@ -239749,10 +239958,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1040
-  generatedRequestSchemaCount: 1040
+  internalCommandCount: 1041
+  generatedRequestSchemaCount: 1041
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1040
+  contractRequestSchemaCount: 1041
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1040
+  generatedResponseSchemaCount: 1041
   loopbackOnly: true

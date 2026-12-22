@@ -184,6 +184,32 @@ pub struct NodeLaunchResult {
     pub argv: Vec<String>,
     pub generation: String,
     pub activation: serde_json::Value,
+    /// Whether [`NODE_FRAME_EVENT`] announces this process's frames. Without
+    /// it the caller has to poll for them.
+    #[serde(rename = "frameEvents")]
+    pub frame_events: bool,
+}
+
+/// Announces that a resident Node plugin has a frame to collect, or ended.
+pub const NODE_FRAME_EVENT: &str = "plugin:node:frame";
+
+/// Builds the announcement for one process, from its plugin id and generation.
+pub type NodeFrameNotifierFactory =
+    Box<dyn Fn(&str, uuid::Uuid) -> std::sync::Arc<dyn Fn() + Send + Sync> + Send + Sync>;
+
+/// A factory whose notifiers hand `publish` the [`NODE_FRAME_EVENT`] payload.
+pub fn node_frame_notifier(
+    publish: impl Fn(serde_json::Value) + Send + Sync + 'static,
+) -> NodeFrameNotifierFactory {
+    let publish = std::sync::Arc::new(publish);
+    Box::new(move |plugin_id, generation| {
+        let publish = std::sync::Arc::clone(&publish);
+        let payload = serde_json::json!({
+            "pluginId": plugin_id,
+            "generation": generation.to_string(),
+        });
+        std::sync::Arc::new(move || publish(payload.clone()))
+    })
 }
 
 const NODE_PLUGIN_HOST_SOURCE: &str = include_str!("../../../scripts/plugin/node-plugin-host.mjs");
@@ -1202,24 +1228,10 @@ pub async fn plugin_launch_js(
     let resource_dir = app.path().resource_dir().map_err(|error| {
         PluginError::Internal(format!("cannot resolve resource directory: {error}"))
     })?;
-    let emit_app = app.clone();
-    let frame_factory: Box<
-        dyn Fn(&str, uuid::Uuid) -> std::sync::Arc<dyn Fn() + Send + Sync> + Send + Sync,
-    > = Box::new(move |pid: &str, gen: uuid::Uuid| {
-        let app = emit_app.clone();
-        let plugin_id = pid.to_string();
-        let generation = gen.to_string();
-        std::sync::Arc::new(move || {
-            let _ = app.emit(
-                "plugin:node:frame",
-                serde_json::json!({
-                    "pluginId": plugin_id,
-                    "generation": generation,
-                }),
-            );
-        })
+    let frame_factory = node_frame_notifier(move |payload| {
+        let _ = app.emit(NODE_FRAME_EVENT, payload);
     });
-    plugin_launch_js_inner(
+    plugin_launch_js_for_state(
         state.inner(),
         plugin_id,
         plugin_path,
@@ -1238,29 +1250,7 @@ pub async fn plugin_launch_js_for_state(
     entry: String,
     extra_args: Vec<String>,
     resource_dir: Option<PathBuf>,
-) -> Result<NodeLaunchResult> {
-    plugin_launch_js_inner(
-        state,
-        plugin_id,
-        plugin_path,
-        entry,
-        extra_args,
-        resource_dir,
-        None,
-    )
-    .await
-}
-
-async fn plugin_launch_js_inner(
-    state: &PluginRuntimeState,
-    plugin_id: String,
-    plugin_path: String,
-    entry: String,
-    extra_args: Vec<String>,
-    resource_dir: Option<PathBuf>,
-    on_frame_factory: Option<
-        Box<dyn Fn(&str, uuid::Uuid) -> std::sync::Arc<dyn Fn() + Send + Sync> + Send + Sync>,
-    >,
+    on_frame_factory: Option<NodeFrameNotifierFactory>,
 ) -> Result<NodeLaunchResult> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
     let grants = match state.permissions.read().get(&plugin_id).cloned() {
@@ -1318,6 +1308,7 @@ async fn plugin_launch_js_inner(
     };
     let argv = node_plugin_host_argv(argv, &plugin_id)?;
     let child = spawn_reserved_node_process(state, &plugin_id, generation, &command, &argv, &root)?;
+    let frame_events = on_frame_factory.is_some();
     let on_frame = on_frame_factory.map(|factory| factory(&plugin_id, generation));
     let (relay, activation, reader_done) =
         match attach_node_plugin_relay_with_notifier(state, &plugin_id, generation, &child, on_frame).await {
@@ -1352,6 +1343,7 @@ async fn plugin_launch_js_inner(
         argv,
         generation: generation.to_string(),
         activation,
+        frame_events,
     })
 }
 
@@ -2087,6 +2079,91 @@ mod tests {
         assert!(
             read_plugin_static_asset_bytes_inner(&root, &root, "assets/icon.png", Some(0)).is_err()
         );
+    }
+
+    /// Node as the bundled runtime of a resource directory, or `None` when the
+    /// machine has no Node the launcher accepts. Hard-linked because the
+    /// launcher refuses a symlink.
+    fn node_resources() -> Option<TempDir> {
+        let found = std::process::Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .ok()?;
+        let node = PathBuf::from(String::from_utf8(found.stdout).ok()?.trim());
+        let node = validate_node_runtime(node.canonicalize().ok()?).ok()?;
+        let resources = TempDir::new().unwrap();
+        let bin = resources.path().join("plugin-node/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let target = bin.join(if cfg!(windows) { "node.exe" } else { "node" });
+        if std::fs::hard_link(&node, &target).is_err() {
+            std::fs::copy(&node, &target).unwrap();
+        }
+        Some(resources)
+    }
+
+    /// `frameEvents` tells the caller whether it may stop polling, so it is
+    /// true exactly when the frames of this process are announced.
+    #[tokio::test]
+    async fn a_node_launch_reports_whether_its_frames_are_announced() {
+        let Some(resources) = node_resources() else {
+            eprintln!("skipping Node launch test: no supported node on this machine");
+            return;
+        };
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        state.activate_account("account").unwrap();
+        let root = state.plugin_dir("demo");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.mjs"), "export default {};").unwrap();
+        std::fs::write(
+            root.join("manifest.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "id": "demo",
+                "name": "Demo",
+                "version": "1.0.0",
+                "type": "frontend",
+                "main": "index.mjs",
+                "capabilities": [],
+                "permissions": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (announce, mut announced) = tokio::sync::mpsc::unbounded_channel();
+        for with_factory in [true, false] {
+            let announce = announce.clone();
+            let factory = node_frame_notifier(move |payload| {
+                let _ = announce.send(payload);
+            });
+            let launched = plugin_launch_js_for_state(
+                &state,
+                "demo".into(),
+                root.to_string_lossy().into_owned(),
+                "index.mjs".into(),
+                Vec::new(),
+                Some(resources.path().to_path_buf()),
+                with_factory.then_some(factory),
+            )
+            .await
+            .unwrap();
+            assert_eq!(launched.frame_events, with_factory);
+            assert_eq!(
+                serde_json::to_value(&launched).unwrap()["frameEvents"],
+                with_factory
+            );
+            // The child ending is a frame too: the caller has to hear of it.
+            stop_node_plugin_process(&state, "demo", None)
+                .await
+                .unwrap();
+            if with_factory {
+                assert_eq!(
+                    announced.recv().await.unwrap(),
+                    serde_json::json!({ "pluginId": "demo", "generation": launched.generation })
+                );
+            } else {
+                assert!(announced.try_recv().is_err());
+            }
+        }
     }
 
     #[test]

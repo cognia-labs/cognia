@@ -602,6 +602,24 @@ pub static EVENT_CHANNELS: &[EventChannelSpec] = &[
         note: "python plugin bridge results; carries tool output",
     },
     EventChannelSpec {
+        pattern: "plugin:python:host-request",
+        audience: ChannelAudience::ServiceOnly,
+        default_on: false,
+        // `HeadlessServices` publishes it straight to the bus. On the desktop
+        // the renderer answers its own Tauri event, and a second answerer
+        // would race it.
+        tauri_forwarded: false,
+        note: "python plugin's ctx.* call addressed to the brain, which answers with \
+               plugin_python_host_response",
+    },
+    EventChannelSpec {
+        pattern: "plugin:node:frame",
+        audience: ChannelAudience::ServiceOnly,
+        default_on: false,
+        tauri_forwarded: false,
+        note: "a resident Node plugin has a frame to collect; the brain runs the bridge loop",
+    },
+    EventChannelSpec {
         pattern: "plugin:file-change",
         audience: ChannelAudience::Any,
         default_on: false,
@@ -1594,6 +1612,28 @@ mod tests {
                 !spec.tauri_forwarded,
                 "{channel} reaches the bus by direct publish; a listener would distort it"
             );
+        }
+    }
+    /// Requests a plugin process addresses to the brain that runs it. A paired
+    /// device neither receives them nor can ask to.
+    #[test]
+    fn plugin_process_requests_reach_the_brain_only() {
+        for channel in ["plugin:python:host-request", "plugin:node:frame"] {
+            assert!(!spec_for(channel).expect("catalogued").tauri_forwarded);
+            for scope in [
+                ConnectionScope::Service,
+                ConnectionScope::Device,
+                ConnectionScope::PersonBrain,
+            ] {
+                let mut sub = EventSubscription::defaults_for(scope);
+                assert!(!sub.allows(channel), "{channel} is opt-in");
+                sub.apply(&request(SubscribeMode::Add, &[channel]));
+                assert_eq!(
+                    sub.allows(channel),
+                    scope == ConnectionScope::Service,
+                    "{channel} at {scope:?}"
+                );
+            }
         }
     }
     #[test]

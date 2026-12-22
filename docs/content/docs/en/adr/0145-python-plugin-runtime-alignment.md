@@ -107,7 +107,9 @@ by name, with a message that says why:
 > `ctx.chat.use` registers a host-side callback, which cannot cross the plugin's
 > stdio boundary. Declare the contribution in plugin.json instead.
 
-The rule is derived, not listed: the contract already marks those methods
+The rule is derived, not listed: the contract marks a method that cannot be
+called without a function `takesCallback`, which the contract generator checks
+against the `PluginContext` signatures, and one that hands a disposer back
 `resourceEffect: "returned-disposer"`. That is also the honest statement of how
 a Python plugin registers anything — through the **manifest**, which is data the
 host resolves itself.

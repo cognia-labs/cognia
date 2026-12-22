@@ -40,6 +40,7 @@ mod contract;
 pub mod dev_reload;
 pub mod devtools;
 pub mod error;
+pub mod executions;
 pub mod fs_watcher;
 pub mod generated_files;
 pub mod github;

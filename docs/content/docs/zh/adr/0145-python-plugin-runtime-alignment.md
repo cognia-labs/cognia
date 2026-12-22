@@ -63,7 +63,7 @@ host_response  {"id": <int>, "ok": true,  "result": <json>}
 > `ctx.chat.use` 注册的是宿主侧回调，无法穿过插件的 stdio 边界。请改为在
 > plugin.json 中声明该贡献。
 
-这条规则是**推导出来的**，不是列出来的：契约里这些方法已经标了 `resourceEffect: "returned-disposer"`。而这句话本身也是对「Python 插件如何注册东西」最诚实的表述——**通过 manifest**，那是宿主自己解析的数据。
+这条规则是**推导出来的**，不是列出来的：不传函数就无法调用的方法在契约里标为 `takesCallback`（契约生成器会对照 `PluginContext` 的签名校验），把 disposer 交回来的方法标为 `resourceEffect: "returned-disposer"`。而这句话本身也是对「Python 插件如何注册东西」最诚实的表述——**通过 manifest**，那是宿主自己解析的数据。
 
 ### 两种声明式面板类
 

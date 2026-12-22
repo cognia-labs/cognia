@@ -28,6 +28,7 @@ pub mod openvsx_download;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -129,6 +130,8 @@ pub struct VscodeExtensionState {
     /// by path, until the install consumes it. Kept here rather than taken
     /// from the renderer, which could otherwise claim any staged file signed.
     staged_downloads: RwLock<HashMap<PathBuf, StagedDownload>>,
+    /// One lock per extension's state directory; see [`Self::state_lease`].
+    state_leases: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 type DeviceLspSlot = Arc<tokio::sync::Mutex<Option<DeviceLspHost>>>;
@@ -167,7 +170,26 @@ impl VscodeExtensionState {
             node_binary: RwLock::new(None),
             event_sink: RwLock::new(None),
             staged_downloads: RwLock::new(HashMap::new()),
+            state_leases: parking_lot::Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Wait for exclusive use of an extension's state directory. An activation
+    /// holds it from reading the Mementos until their last write is on disk,
+    /// which can be after its process ended; an uninstall holds it to delete.
+    /// A running generation keeps it, so the wait is limited to `wait`.
+    pub async fn state_lease(
+        &self,
+        extension_id: &str,
+        wait: Duration,
+    ) -> Result<memento::StateLease, tokio::time::error::Elapsed> {
+        let lease = Arc::clone(
+            self.state_leases
+                .lock()
+                .entry(extension_id.to_string())
+                .or_default(),
+        );
+        tokio::time::timeout(wait, lease.lock_owned()).await
     }
 
     /// Remember what the download verified about a file it staged.
@@ -374,6 +396,17 @@ mod tests {
                 .workspace,
             None
         );
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_held_state_lease_ends_with_an_error() {
+        let state = VscodeExtensionState::new(PathBuf::from("/tmp"));
+        let wait = Duration::from_millis(50);
+        let held = state.state_lease("acme.tools", wait).await.unwrap();
+        assert!(state.state_lease("acme.tools", wait).await.is_err());
+        assert!(state.state_lease("acme.other", wait).await.is_ok());
+        drop(held);
+        assert!(state.state_lease("acme.tools", wait).await.is_ok());
     }
 
     #[test]

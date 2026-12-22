@@ -119,9 +119,39 @@ def test_callback_methods_are_derived_from_the_contract_not_a_local_list():
             method["name"]
             for method in namespace["methods"]
             if "python" in method.get("runtimes", namespace["runtimes"])
-            and (method.get("resourceEffect") or {}).get("kind") == "returned-disposer"
+            and (
+                method.get("takesCallback", False)
+                or (method.get("resourceEffect") or {}).get("kind") == "returned-disposer"
+            )
         }
         assert CALLBACK_HOST_METHODS[namespace["id"]] == expected
+
+
+def test_a_host_owned_registration_that_takes_a_callback_is_refused(fresh_runtime):
+    # These return nothing (or a handle), so only the marking tells them apart
+    # from the data registrations next to them.
+    refused = {
+        "agent": ["context.registerProvider", "guardrails.register", "registerExternalAgentAdapter"],
+        "decisions": ["registerProvider"],
+        "workspace": ["registerBackend"],
+    }
+    for namespace, methods in refused.items():
+        for path in methods:
+            assert path in CALLBACK_HOST_METHODS[namespace]
+            target = getattr(cognia.ctx, namespace)
+            *groups, leaf = path.split(".")
+            for group in groups:
+                target = getattr(target, group)
+            with pytest.raises(AttributeError, match="registers a host-side callback"):
+                getattr(target, leaf)
+
+    seen = _record_calls(fresh_runtime)
+    asyncio.run(cognia.ctx.agent.registerMcpServerPreset({"id": "p"}))
+    asyncio.run(cognia.ctx.agent.context.unregisterProvider("p"))
+    assert [method for method, _ in seen] == [
+        "agent.registerMcpServerPreset",
+        "agent.context.unregisterProvider",
+    ]
 
 
 def test_the_declarative_panel_surface_is_callable_from_python(fresh_runtime):

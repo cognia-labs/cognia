@@ -1059,6 +1059,7 @@ mod tests {
         ("plugin_python_push_config", OutputShape::Scalar(ScalarShape::Null)),
         ("plugin_python_get_tools", OutputShape::Opaque(RootType::Any)),
         ("plugin_python_call_tool", OutputShape::Opaque(RootType::Any)),
+        ("plugin_python_host_response", OutputShape::Scalar(ScalarShape::Null)),
         ("plugin_python_call", OutputShape::Opaque(RootType::Any)),
         ("plugin_python_eval", OutputShape::Opaque(RootType::Any)),
         ("plugin_python_import", OutputShape::Opaque(RootType::Any)),

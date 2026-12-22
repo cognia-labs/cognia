@@ -224,7 +224,7 @@ export async function routePythonHostRequest(
   if (namespace && !(contract?.runtimes ?? namespace.runtimes).includes("python")) {
     return { ok: false, error: `host call '${frame.method}' is unavailable to python plugins` }
   }
-  if (contract?.resourceEffect.kind === "returned-disposer") {
+  if (contract?.takesCallback || contract?.resourceEffect.kind === "returned-disposer") {
     return {
       ok: false,
       error: `host call '${frame.method}' registers a host-side callback; declare the contribution in plugin.json instead`,

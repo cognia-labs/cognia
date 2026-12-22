@@ -33,6 +33,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::memento::MementoSession;
+
 #[derive(Debug, thiserror::Error)]
 pub enum SidecarError {
     #[error("sidecar spawn failed: {0}")]
@@ -78,10 +80,13 @@ pub struct Sidecar {
     /// Inbound frame sink for sidecar-initiated requests/notifications.
     /// `commands::plugin_load_vscode` wires this to a Tauri event emitter.
     pub notify_tx: Arc<Mutex<Option<mpsc::UnboundedSender<InboundFrame>>>>,
-    /// The extension's persisted `globalState` / `workspaceState`, set at
-    /// activation. `memento:write` notifications are applied here and never
-    /// reach the renderer.
-    pub mementos: Arc<Mutex<Option<super::memento::ExtensionMementos>>>,
+    /// The extension's persisted `globalState` / `workspaceState`, opened at
+    /// activation and closed when the process ends. `memento:write`
+    /// notifications are applied here and never reach the renderer.
+    pub mementos: Arc<Mutex<Option<MementoSession>>>,
+    /// Held by an activation from replacing `mementos` to its reply, so
+    /// activations of one host take turns.
+    pub activation: tokio::sync::Mutex<()>,
     /// Asks the waiter task (which owns the child) to kill it.
     kill_tx: Mutex<Option<oneshot::Sender<()>>>,
     /// How the process ended, once it has.
@@ -97,6 +102,10 @@ pub struct SidecarExit {
     /// Killed by the host (unload, replacement), not a crash.
     pub intentional: bool,
 }
+
+/// How long the stdout reader may drain after the process ended. Only a
+/// descendant that kept the pipe open uses it up.
+const STDOUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Longest stderr line forwarded to the renderer; the rest is cut.
 pub const MAX_STDERR_LINE: usize = 4096;
@@ -159,8 +168,7 @@ impl Sidecar {
         let stdin = child.stdin.take().ok_or(SidecarError::StdioNotPiped)?;
         let stdout = child.stdout.take().ok_or(SidecarError::StdioNotPiped)?;
         let stderr = child.stderr.take().ok_or(SidecarError::StdioNotPiped)?;
-        let mementos: Arc<Mutex<Option<super::memento::ExtensionMementos>>> =
-            Arc::new(Mutex::new(None));
+        let mementos: Arc<Mutex<Option<MementoSession>>> = Arc::new(Mutex::new(None));
 
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
         let pending: Arc<Mutex<HashMap<i64, oneshot::Sender<String>>>> =
@@ -185,54 +193,6 @@ impl Sidecar {
             }
         });
 
-        let (memento_tx, mut memento_rx) =
-            mpsc::unbounded_channel::<(std::path::PathBuf, Vec<u8>)>();
-        let extension_id_for_memento = req.extension_id.clone();
-        // Coalesce bursty `memento:write` notifications by target path and
-        // flush asynchronously via `spawn_blocking` so disk I/O never stalls
-        // the JSON-RPC stdout reader task.
-        tokio::spawn(async move {
-            let mut dirty: HashMap<std::path::PathBuf, Vec<u8>> = HashMap::new();
-            let mut open = true;
-            while open {
-                if dirty.is_empty() {
-                    match memento_rx.recv().await {
-                        Some((path, bytes)) => {
-                            dirty.insert(path, bytes);
-                        }
-                        None => break,
-                    }
-                }
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
-                loop {
-                    match tokio::time::timeout_at(deadline, memento_rx.recv()).await {
-                        Ok(Some((path, bytes))) => {
-                            dirty.insert(path, bytes);
-                        }
-                        Ok(None) => {
-                            open = false;
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                if !dirty.is_empty() {
-                    let batch = std::mem::take(&mut dirty);
-                    let ext_id = extension_id_for_memento.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        for (path, bytes) in batch {
-                            if let Err(error) = super::memento::write_atomically(&path, &bytes) {
-                                log::warn!(
-                                    "VS Code extension {ext_id} memento flush failed: {error}"
-                                );
-                            }
-                        }
-                    })
-                    .await;
-                }
-            }
-        });
-
         // Stdout reader task — classify each line:
         //   * Has `id` and (`result` xor `error`) but no `method` → response
         //     → fire the matching pending oneshot.
@@ -243,7 +203,7 @@ impl Sidecar {
         let notify_for_reader = notify_tx.clone();
         let extension_id_for_reader = req.extension_id.clone();
         let mementos_for_reader = mementos.clone();
-        tokio::spawn(async move {
+        let stdout_reader = tokio::spawn(async move {
             let stdout: ChildStdout = stdout;
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -269,32 +229,19 @@ impl Sidecar {
                     && id_value.is_none()
                 {
                     // Persisted here, never forwarded: the renderer has no
-                    // part in an extension's own state. Stage under the short
-                    // mutex and hand disk I/O to the background coalescer.
+                    // part in an extension's own state.
                     let params = parsed.get("params").cloned().unwrap_or_default();
-                    let staged = {
-                        let mut guard = mementos_for_reader.lock();
-                        match guard.as_mut() {
-                            Some(mementos) => Some(mementos.stage_write(&params)),
-                            None => {
-                                log::warn!(
-                                    "VS Code extension {extension_id_for_reader} wrote a memento before activation"
-                                );
-                                None
-                            }
-                        }
-                    };
-                    if let Some(result) = staged {
-                        match result {
-                            Ok(entry) => {
-                                let _ = memento_tx.send(entry);
-                            }
-                            Err(error) => {
+                    match mementos_for_reader.lock().as_mut() {
+                        Some(session) => {
+                            if let Err(error) = session.write(&params) {
                                 log::warn!(
                                     "VS Code extension {extension_id_for_reader} memento write refused: {error}"
                                 );
                             }
                         }
+                        None => log::warn!(
+                            "VS Code extension {extension_id_for_reader} wrote a memento while not activated"
+                        ),
                     }
                     continue;
                 }
@@ -347,11 +294,14 @@ impl Sidecar {
         });
 
         // Waiter: owns the child, kills it on request, and reports how it
-        // ended, so a crash is visible instead of a silent dead entry.
+        // ended, so a crash is visible instead of a silent dead entry. The
+        // end is published only once the extension's state is on disk:
+        // whoever sees it may restart the extension or exit the app.
         let (kill_tx, kill_rx) = oneshot::channel::<()>();
         let (exit_tx, exit_rx) = watch::channel::<Option<SidecarExit>>(None);
         let notify_for_waiter = notify_tx.clone();
         let extension_id_for_waiter = req.extension_id.clone();
+        let mementos_for_waiter = mementos.clone();
         tokio::spawn(async move {
             let (status, intentional) = tokio::select! {
                 status = child.wait() => (status, false),
@@ -371,6 +321,11 @@ impl Sidecar {
                     exit.code,
                     exit.signal
                 );
+            }
+            let _ = tokio::time::timeout(STDOUT_DRAIN, stdout_reader).await;
+            let session = mementos_for_waiter.lock().take();
+            if let Some(session) = session {
+                session.close().await;
             }
             forward(
                 &notify_for_waiter,
@@ -392,6 +347,7 @@ impl Sidecar {
             pending,
             notify_tx,
             mementos,
+            activation: tokio::sync::Mutex::new(()),
             kill_tx: Mutex::new(Some(kill_tx)),
             exit_rx,
         })

@@ -115,6 +115,9 @@ PYTHON_MIRRORS: dict[str, str] = {
     "theme-pack": "define_theme_pack",
     "font-contribution": "define_font_contribution",
     "wallpaper": "define_wallpaper",
+    # plain data the host renders itself: a preset name, colors and asset refs
+    "ambient-effect": "define_ambient_effect",
+    "composer-decoration": "define_composer_decoration",
     # pi-package (ADR-0210)
     "pi-package": "define_pi_package",
 }

@@ -18585,6 +18585,22 @@
         },
         "generation": {
           "type": "string"
+        },
+        "execution": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "cancel": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -18644,6 +18660,38 @@
         },
         "generation": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "plugin_python_host_response": {
+      "type": "object",
+      "required": [
+        "pluginId",
+        "generation",
+        "requestId",
+        "ok"
+      ],
+      "properties": {
+        "pluginId": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {},
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

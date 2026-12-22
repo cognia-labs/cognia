@@ -131,27 +131,42 @@ pub async fn plugin_backup_restore(
     state: State<'_, PluginRuntimeState>,
     plugin_id: String,
     backup_id: String,
+    expected_version: Option<String>,
 ) -> Result<()> {
-    plugin_backup_restore_for_state(state.inner(), plugin_id, backup_id).await
+    restore_backup(state.inner(), plugin_id, backup_id, expected_version).await
 }
 
-/// Host-neutral backup restore used by Tauri and the headless companion host.
+/// Host-neutral backup restore used by the headless companion host.
 pub async fn plugin_backup_restore_for_state(
     state: &PluginRuntimeState,
     plugin_id: String,
     backup_id: String,
 ) -> Result<()> {
+    restore_backup(state, plugin_id, backup_id, None).await
+}
+
+/// `expected_version` is the version the caller agreed to restore. An archive
+/// holding another one is refused while the installed package is still in place.
+async fn restore_backup(
+    state: &PluginRuntimeState,
+    plugin_id: String,
+    backup_id: String,
+    expected_version: Option<String>,
+) -> Result<()> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
     let state = state.clone();
-    tokio::task::spawn_blocking(move || plugin_backup_restore_blocking(&state, plugin_id, backup_id))
-        .await
-        .map_err(|e| PluginError::Internal(format!("backup restore worker panicked: {e}")))?
+    tokio::task::spawn_blocking(move || {
+        plugin_backup_restore_blocking(&state, plugin_id, backup_id, expected_version.as_deref())
+    })
+    .await
+    .map_err(|e| PluginError::Internal(format!("backup restore worker panicked: {e}")))?
 }
 
 fn plugin_backup_restore_blocking(
     state: &PluginRuntimeState,
     plugin_id: String,
     backup_id: String,
+    expected_version: Option<&str>,
 ) -> Result<()> {
     let _guard = crate::marketplace::INSTALL_COMMIT_LOCK
         .lock()
@@ -245,6 +260,9 @@ fn plugin_backup_restore_blocking(
             "backup does not contain the requested plugin".into(),
         ));
     }
+    if let Some(expected) = expected_version {
+        assert_staged_version(&staged_plugin, &staged_vscode, expected)?;
+    }
     let pairs = [
         (staged_plugin, plugin_dir),
         (
@@ -298,6 +316,35 @@ fn plugin_backup_restore_blocking(
         log::warn!("plugin restore cleanup deferred: {error}");
     }
     Ok(())
+}
+
+/// Prefix of the refusal below; `lib/plugin/lifecycle/backup.ts` reads it to
+/// know the installed package was not touched.
+const BACKUP_IDENTITY_MISMATCH: &str = "PLUGIN_BACKUP_IDENTITY_MISMATCH";
+
+/// Refuse extracted trees whose manifest does not name `expected`. A `.vsix`
+/// install has no plugin directory; its manifest is the extension's own.
+fn assert_staged_version(plugin: &Path, vscode: &Path, expected: &str) -> Result<()> {
+    let version = [
+        plugin.join("manifest.json"),
+        plugin.join("plugin.json"),
+        vscode.join("package.json"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+    .and_then(|path| fs::read(path).ok())
+    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    .and_then(|manifest| Some(manifest.get("version")?.as_str()?.to_owned()));
+    if version.as_deref() == Some(expected) {
+        return Ok(());
+    }
+    Err(PluginError::InvalidArgument(format!(
+        "{BACKUP_IDENTITY_MISMATCH}: the backup holds {}, not version {expected}",
+        version.map_or_else(
+            || "no readable manifest version".to_owned(),
+            |version| format!("version {version}")
+        )
+    )))
 }
 
 const HOST_STATE_ENTRY: &str = ".host-state";
@@ -719,6 +766,74 @@ mod tests {
 
         let restored = fs::read_to_string(state.plugin_dir("demo").join("manifest.json")).unwrap();
         assert_eq!(restored, "{\"id\":\"demo\",\"version\":\"1.0.0\"}");
+    }
+
+    #[tokio::test]
+    async fn a_restore_refuses_another_version_before_touching_the_package() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        let installed = |state: &PluginRuntimeState| {
+            fs::read_to_string(state.plugin_dir("demo").join("manifest.json")).unwrap()
+        };
+        let old = r#"{"id":"demo","version":"1.0.0"}"#;
+        let new = r#"{"id":"demo","version":"2.0.0"}"#;
+        seed_plugin_dir(&state, "demo", old);
+        let backup = plugin_backup_create_for_state(&state, "demo".into(), None)
+            .await
+            .unwrap();
+        seed_plugin_dir(&state, "demo", new);
+
+        let refused = restore_backup(
+            &state,
+            "demo".into(),
+            backup.backup_id.clone(),
+            Some("1.5.0".into()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            refused.to_string().contains(
+                "PLUGIN_BACKUP_IDENTITY_MISMATCH: the backup holds version 1.0.0, not version 1.5.0"
+            ),
+            "{refused}"
+        );
+        assert_eq!(installed(&state), new);
+        assert!(!restore_transactions_dir(&state)
+            .read_dir()
+            .unwrap()
+            .any(|entry| entry.is_ok()));
+
+        restore_backup(
+            &state,
+            "demo".into(),
+            backup.backup_id,
+            Some("1.0.0".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(installed(&state), old);
+    }
+
+    #[tokio::test]
+    async fn a_vscode_backup_is_checked_against_the_extension_manifest() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        let install = BackupTrees::for_plugin(&state, "acme.tools").vscode_install;
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("package.json"), br#"{"version":"1.0.0"}"#).unwrap();
+        let backup = plugin_backup_create_for_state(&state, "acme.tools".into(), None)
+            .await
+            .unwrap();
+        for (expected, accepted) in [("2.0.0", false), ("1.0.0", true)] {
+            let restored = restore_backup(
+                &state,
+                "acme.tools".into(),
+                backup.backup_id.clone(),
+                Some(expected.into()),
+            )
+            .await;
+            assert_eq!(restored.is_ok(), accepted, "{expected}: {restored:?}");
+        }
     }
 
     #[test]

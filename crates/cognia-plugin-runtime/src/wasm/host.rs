@@ -130,7 +130,7 @@ pub struct WasmPluginState {
     /// time, drained by `plugin_wasm_logs` (see `capabilities::logger`).
     pub logs: Arc<WasmLogBuffer>,
     /// Workflow calls can be cancelled while queued for the instance mutex.
-    pub executions: Arc<super::commands::WasmExecutions>,
+    pub executions: Arc<crate::executions::Executions>,
 }
 
 /// The cognia API surface for WASM plugins. `load` stashes a typed

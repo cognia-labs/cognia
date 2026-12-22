@@ -35,7 +35,7 @@ use serde_json::Value;
 
 use discover::Interpreter;
 use events::{EventSink, HostRequestSink};
-use protocol::{HostOptions, HostReplyRoutes, PluginHost, CALL_TIMEOUT, CONTROL_TIMEOUT};
+use protocol::{HostOptions, HostReplyRoutes, PluginHost, CALL_TIMEOUT};
 
 use crate::{PluginError, Result};
 
@@ -139,6 +139,8 @@ pub struct PythonRuntimeState {
     /// Answers to `host_request` frames, routed to the process that asked
     /// whether or not it is published in `hosts` (starting, shutting down).
     pub reply_routes: Arc<HostReplyRoutes>,
+    /// Tool calls a caller can still cancel.
+    pub executions: crate::executions::Executions,
     /// Per-plugin locks serialize lazy materialization so concurrent first-calls
     /// for one plugin spawn one subprocess without blocking other plugins.
     materialize_locks: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -157,6 +159,7 @@ impl PythonRuntimeState {
             event_sink: RwLock::new(None),
             host_request_sink: RwLock::new(None),
             reply_routes: Arc::new(HostReplyRoutes::default()),
+            executions: crate::executions::Executions::default(),
             materialize_locks: parking_lot::Mutex::new(HashMap::new()),
             sweep_started: AtomicBool::new(false),
             preparations: readiness::Preparations::default(),
@@ -392,6 +395,7 @@ impl PythonRuntimeState {
                 generation: generation.clone(),
                 max_concurrent_calls: spec.max_concurrent_calls,
                 max_outbound_host_calls: spec.max_outbound_host_calls,
+                host_call_timeout: Some(effective_call_timeout(spec.call_timeout_ms)),
                 env: spec.env.clone(),
                 sandboxed: spec.sandboxed,
                 plugin_path: spec.plugin_path.clone(),
@@ -450,7 +454,8 @@ impl PythonRuntimeState {
                         .request(
                             "push_config",
                             serde_json::json!({"config": &config}),
-                            CONTROL_TIMEOUT,
+                            // Runs the plugin's `on_config_updated`.
+                            effective_call_timeout(spec.call_timeout_ms),
                         )
                         .await
                     {

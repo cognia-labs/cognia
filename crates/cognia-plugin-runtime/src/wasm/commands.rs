@@ -31,6 +31,7 @@ use super::host::{
 use super::store::{CapabilitySet, HostState};
 use super::wit::since_v0_2;
 use super::WasmPluginState;
+use crate::executions::{Execution, ExecutionOutcome};
 
 /// Epoch checks yield back to the async executor; the outer wall-clock timer
 /// owns the deadline. A host import must be able to lower its TIMEOUT response
@@ -582,65 +583,6 @@ fn encode_output(bytes: Vec<u8>) -> String {
     })
 }
 
-#[derive(serde::Deserialize)]
-pub struct WasmExecution {
-    id: String,
-    #[serde(default)]
-    cancel: bool,
-}
-
-type ExecutionKey = (String, String, String);
-type ExecutionToken = super::capabilities::process::ProcessCancellation;
-
-#[derive(Default)]
-pub struct WasmExecutions(
-    parking_lot::Mutex<std::collections::HashMap<ExecutionKey, ExecutionToken>>,
-);
-
-struct PendingExecution<'a> {
-    calls: &'a WasmExecutions,
-    key: ExecutionKey,
-}
-
-impl Drop for PendingExecution<'_> {
-    fn drop(&mut self) {
-        self.calls.0.lock().remove(&self.key);
-    }
-}
-
-impl WasmExecutions {
-    async fn run(
-        &self,
-        key: ExecutionKey,
-        cancel: bool,
-        call: impl std::future::Future<Output = Result<String, String>>,
-    ) -> Result<String, String> {
-        let token = {
-            let mut entries = self.0.lock();
-            if cancel {
-                if let Some(token) = entries.get(&key) {
-                    token.cancel();
-                }
-                return Ok("null".into());
-            }
-            if entries.contains_key(&key) {
-                return Err("duplicate WASM execution id".into());
-            }
-            let token = ExecutionToken::default();
-            entries.insert(key.clone(), token.clone());
-            token
-        };
-        let _pending = PendingExecution { calls: self, key };
-        // Dropping an active call runs RetainedCallGuard just like a trap;
-        // dropping a queued call leaves the active instance alone.
-        tokio::select! {
-            biased;
-            _ = token.cancelled() => Err("WASM workflow cancelled".into()),
-            result = call => result,
-        }
-    }
-}
-
 pub async fn plugin_wasm_execute_for_state(
     state: &WasmPluginState,
     runtime: &PluginRuntimeState,
@@ -648,25 +590,27 @@ pub async fn plugin_wasm_execute_for_state(
     export_name: String,
     payload_json: String,
     generation: String,
-    execution: Option<WasmExecution>,
+    execution: Option<Execution>,
 ) -> Result<String, String> {
-    let key = execution.map(|execution| {
-        (
-            (plugin_id.clone(), generation.clone(), execution.id),
-            execution.cancel,
-        )
-    });
+    // Cancelling drops the call. An active one runs RetainedCallGuard just like
+    // a trap; a queued one leaves the active instance alone.
     let call = plugin_wasm_call_generation_for_state(
         state,
         runtime,
-        plugin_id,
+        plugin_id.clone(),
         export_name,
         payload_json,
-        generation,
+        generation.clone(),
     );
-    match key {
-        Some((key, cancel)) => state.executions.run(key, cancel, call).await,
-        None => call.await,
+    match state
+        .executions
+        .run(&plugin_id, &generation, execution, call)
+        .await
+    {
+        ExecutionOutcome::Finished(result) => result,
+        ExecutionOutcome::CancelDelivered => Ok("null".into()),
+        ExecutionOutcome::Cancelled => Err("WASM workflow cancelled".into()),
+        ExecutionOutcome::Duplicate => Err("duplicate WASM execution id".into()),
     }
 }
 
@@ -679,7 +623,7 @@ pub async fn plugin_wasm_call(
     export_name: String,
     payload_json: String,
     generation: String,
-    execution: Option<WasmExecution>,
+    execution: Option<Execution>,
 ) -> Result<String, String> {
     plugin_wasm_execute_for_state(
         state.inner(),
@@ -1007,33 +951,6 @@ pub fn plugin_wasm_logs_for_state(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn workflow_cancel_is_scoped_to_the_execution_and_generation() {
-        use std::future::Future;
-        let calls = WasmExecutions::default();
-        let key =
-            |generation: &str, id: &str| ("demo".to_owned(), generation.to_owned(), id.to_owned());
-        let mut running = std::pin::pin!(calls.run(key("a", "1"), false, std::future::pending()));
-        assert!(
-            std::future::poll_fn(|cx| std::task::Poll::Ready(running.as_mut().poll(cx)))
-                .await
-                .is_pending()
-        );
-        for (generation, id) in [("b", "1"), ("a", "2")] {
-            calls
-                .run(key(generation, id), true, std::future::pending())
-                .await
-                .unwrap();
-        }
-        assert!(!calls.0.lock().get(&key("a", "1")).unwrap().is_cancelled());
-        calls
-            .run(key("a", "1"), true, std::future::pending())
-            .await
-            .unwrap();
-        assert_eq!(running.await.unwrap_err(), "WASM workflow cancelled");
-        assert!(calls.0.lock().is_empty());
-    }
-
     #[test]
     fn stale_cleanup_preserves_a_replacement_instance() {
         let old = Arc::new(());
@@ -1253,8 +1170,7 @@ mod tests {
             "",
             "pushed",
         );
-        let frames =
-            transport.frames_for(super::super::capabilities::logger::LOG_EVENT);
+        let frames = transport.frames_for(super::super::capabilities::logger::LOG_EVENT);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0]["message"], "pushed");
     }

@@ -241,6 +241,49 @@ describe("buildWasmToolDefinitions", () => {
     expect(policy.timeoutMs).toBe(80_000 + TOOL_TIMEOUT_SLACK_MS)
   })
 
+  it("cancels only the aborted tool call and keeps the generation serving (R02)", async () => {
+    const [tool] = buildWasmToolDefinitions(
+      {
+        ...baseManifest,
+        tools: [{ name: "slow", description: "Slow", parametersSchema: { type: "object" } }],
+      },
+      "wasm-gen-1"
+    )
+    const settle: Array<(value: string) => void> = []
+    invokeMock.mockImplementation((_command, payload: { execution?: { cancel?: boolean } }) =>
+      payload.execution?.cancel
+        ? Promise.resolve("null")
+        : new Promise((resolve) => settle.push(resolve))
+    )
+    const controller = new AbortController()
+    const aborted = tool.execute({ n: 1 }, {
+      signal: controller.signal,
+    } as unknown as PluginToolContext)
+    const other = tool.execute({ n: 2 }, {
+      signal: new AbortController().signal,
+    } as unknown as PluginToolContext)
+    void aborted.catch(() => {})
+    while (settle.length < 2) await new Promise((resolve) => setTimeout(resolve, 0))
+    controller.abort()
+    // The native call still answers; its late result must not pass for success.
+    settle.forEach((resolve, index) => resolve(String(index + 1)))
+
+    await expect(aborted).rejects.toMatchObject({ name: "AbortError" })
+    await expect(other).resolves.toBe(2)
+    const starts = invokeMock.mock.calls.filter(([, payload]) => !payload.execution.cancel)
+    const cancels = invokeMock.mock.calls.filter(([, payload]) => payload.execution.cancel)
+    expect(starts[0][1].execution.id).not.toBe(starts[1][1].execution.id)
+    expect(cancels).toEqual([
+      [
+        "plugin_wasm_call",
+        expect.objectContaining({
+          generation: "wasm-gen-1",
+          execution: { id: starts[0][1].execution.id, cancel: true },
+        }),
+      ],
+    ])
+  })
+
   it("returns an empty list when the manifest declares no tools", () => {
     expect(buildWasmToolDefinitions(baseManifest)).toEqual([])
   })

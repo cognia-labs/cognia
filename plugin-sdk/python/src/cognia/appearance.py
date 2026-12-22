@@ -7,6 +7,9 @@ declarative appearance contributions:
 * ``theme-pack``        → ``PluginThemePackContribution`` (manifest ``themePacks``)
 * ``font-contribution`` → ``PluginFontContribution``      (manifest ``fonts``)
 * ``wallpaper``         → ``PluginWallpaperContribution`` (manifest ``wallpapers``)
+* ``composer-decoration`` → ``PluginComposerDecorationContribution``
+  (manifest ``composerDecorations``)
+* ``ambient-effect``    → ``PluginAmbientEffectContribution`` (manifest ``ambientEffects``)
 
 Each helper builds a validated dataclass whose ``to_dict()`` emits the camelCase
 shape the host reads from the manifest. Structured sub-objects (a theme pack's

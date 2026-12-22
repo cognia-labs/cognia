@@ -3,13 +3,18 @@
 //! One [`PluginHost`] per loaded plugin: spawns
 //! `<interpreter> -u <host.py>` with piped stdio (mirroring the Node
 //! sidecar pattern in `src-tauri/src/claude/sidecar.rs`), correlates
-//! requests/responses by numeric id through a pending-map of oneshot
-//! senders, and forwards the child's stderr into the app log.
+//! requests/responses by numeric id through a map of oneshot senders, and
+//! forwards the child's stderr into the app log.
 //!
-//! Failure policy: a timeout or protocol corruption kills the process —
-//! a host that stopped answering is unrecoverable by design (state lives
-//! in the dead interpreter). Pending calls fail immediately when the
-//! child exits.
+//! Each request, in either direction, is one task that owns its concurrency
+//! slot, its place in the reply table and its deadline, and releases them
+//! together: [`HostCall`] for host -> plugin, [`route_host_request`] for
+//! plugin -> host.
+//!
+//! Failure policy: a call that misses its deadline kills the process — a host
+//! that stopped answering is unrecoverable by design (state lives in the dead
+//! interpreter). [`PluginHost::settle`] is the one place where the end of the
+//! process reaches everything waiting on it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,11 +26,12 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
+use tokio::task::AbortHandle;
+use tokio::time::{timeout_at, Instant};
 
 const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024; // 16 MiB cap per NDJSON frame
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024; // 64 KiB cap per log line
-const OUTBOUND_PERMIT_TTL: Duration = Duration::from_secs(65);
 /// One deadline for the whole graceful stop: sending `shutdown`, the plugin's
 /// `on_shutdown` (including the host calls it makes) and reading the reply.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -86,7 +92,7 @@ use super::discover::Interpreter;
 use super::events::{EventSink, HostRequestSink, PythonEvent, PythonHostRequest};
 use crate::{PluginError, Result};
 
-/// Timeout for cheap control calls (ping, get_tools, get_info).
+/// Timeout for cheap control calls ([`PluginHost::control`]).
 pub const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Timeout for plugin code execution (call_tool, call, import_main —
 /// imports can be slow on cold caches).
@@ -120,6 +126,11 @@ pub struct HostOptions {
     pub max_concurrent_calls: Option<usize>,
     /// Outbound host-call gate; `None` → [`DEFAULT_MAX_OUTBOUND_HOST_CALLS`].
     pub max_outbound_host_calls: Option<usize>,
+    /// How long one plugin -> host call may take, waiting for the gate
+    /// included; `None` → [`CALL_TIMEOUT`]. Must match the
+    /// `host_call_timeout_ms` handed to `host.py`, so both ends give a call
+    /// up together.
+    pub host_call_timeout: Option<Duration>,
     /// Extra environment variables forwarded to the host process.
     pub env: HashMap<String, String>,
     /// ADR-0028 — when true, the interpreter is launched under the OS
@@ -148,47 +159,75 @@ pub struct HostOptions {
 /// (already unpublished) must be answerable, and a lazily respawned process
 /// that reuses its generation must never receive an answer meant for its
 /// predecessor, whose plugin-assigned ids overlap with its own.
+///
+/// A route lives exactly as long as its request: answered, out of time, or
+/// its process ended. An answer that finds no route is [`PluginError::NotFound`]
+/// and reaches nobody.
 #[derive(Default)]
 pub struct HostReplyRoutes {
-    next_wire_id: AtomicU64,
+    next_id: AtomicU64,
     routes: parking_lot::Mutex<HashMap<u64, HostReplyRoute>>,
 }
 
 struct HostReplyRoute {
     plugin_id: String,
     generation: String,
-    /// The id the plugin assigned, which its `host_response` must carry.
-    local_id: u64,
-    host: Weak<PluginHost>,
+    /// [`PluginHost::instance`] of the asking process.
+    instance: u64,
+    answer: oneshot::Sender<HostReply>,
+}
+
+/// One registered route; dropping it withdraws the route.
+struct RouteRegistration {
+    routes: Arc<HostReplyRoutes>,
+    wire_id: u64,
+}
+
+impl Drop for RouteRegistration {
+    fn drop(&mut self) {
+        self.routes.routes.lock().remove(&self.wire_id);
+    }
 }
 
 impl HostReplyRoutes {
-    fn register(
-        &self,
-        plugin_id: &str,
-        generation: &str,
-        local_id: u64,
-        host: Weak<PluginHost>,
-    ) -> u64 {
-        let wire_id = self.next_wire_id.fetch_add(1, Ordering::Relaxed) + 1;
-        self.routes.lock().insert(
-            wire_id,
-            HostReplyRoute {
-                plugin_id: plugin_id.to_string(),
-                generation: generation.to_string(),
-                local_id,
-                host,
-            },
-        );
-        wire_id
+    fn allocate_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    /// Drop every route of a host whose process ended: nothing can answer
-    /// them any more.
-    fn forget_host(&self, host: &Weak<PluginHost>) {
+    /// `None` when the process already ended. Checked under the table's lock:
+    /// [`PluginHost::settle`] marks the end before it sweeps the table, so a
+    /// route is either swept or never added.
+    fn register(
+        self: &Arc<Self>,
+        host: &PluginHost,
+    ) -> Option<(RouteRegistration, oneshot::Receiver<HostReply>)> {
+        let wire_id = self.allocate_id();
+        let (answer, answered) = oneshot::channel();
+        let mut routes = self.routes.lock();
+        if host.is_exited() {
+            return None;
+        }
+        routes.insert(
+            wire_id,
+            HostReplyRoute {
+                plugin_id: host.plugin_id.clone(),
+                generation: host.generation.clone(),
+                instance: host.instance,
+                answer,
+            },
+        );
+        let registration = RouteRegistration {
+            routes: Arc::clone(self),
+            wire_id,
+        };
+        Some((registration, answered))
+    }
+
+    /// Withdraw every route of a process that ended.
+    fn forget_host(&self, instance: u64) {
         self.routes
             .lock()
-            .retain(|_, route| !Weak::ptr_eq(&route.host, host));
+            .retain(|_, route| route.instance != instance);
     }
 
     /// Number of requests still waiting for an answer (tests).
@@ -200,40 +239,30 @@ impl HostReplyRoutes {
     /// Deliver the answer to wire request `wire_id`. The route is consumed
     /// only when plugin id and generation match, so a forged or misrouted
     /// answer cannot cancel the real one.
-    pub async fn answer(
+    pub fn answer(
         &self,
         plugin_id: &str,
         generation: &str,
         wire_id: u64,
         outcome: std::result::Result<Value, String>,
     ) -> Result<()> {
+        let not_pending = || {
+            PluginError::NotFound(format!(
+                "no pending host request {wire_id} for python plugin {plugin_id}"
+            ))
+        };
         let route = {
             let mut routes = self.routes.lock();
-            match routes.get(&wire_id) {
-                None => {
-                    return Err(PluginError::NotFound(format!(
-                        "no pending host request {wire_id} for python plugin {plugin_id}"
-                    )))
-                }
-                Some(route) if route.plugin_id != plugin_id || route.generation != generation => {
-                    return Err(PluginError::InvalidArgument(format!(
-                        "stale python plugin generation for {plugin_id}"
-                    )))
-                }
-                Some(_) => routes.remove(&wire_id).expect("route checked above"),
+            let route = routes.get(&wire_id).ok_or_else(not_pending)?;
+            if route.plugin_id != plugin_id || route.generation != generation {
+                return Err(PluginError::InvalidArgument(format!(
+                    "stale python plugin generation for {plugin_id}"
+                )));
             }
+            routes.remove(&wire_id).ok_or_else(not_pending)?
         };
-        let host = route
-            .host
-            .upgrade()
-            .filter(|host| !host.is_exited())
-            .ok_or_else(|| {
-                PluginError::InvalidArgument(format!(
-                    "python host for {plugin_id} is no longer running; \
-                     host request {wire_id} cannot be answered"
-                ))
-            })?;
-        host.respond_to_host_request(route.local_id, outcome).await
+        // The receiver is gone when the request's deadline passed just now.
+        route.answer.send(outcome).map_err(|_| not_pending())
     }
 }
 
@@ -480,8 +509,6 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-type PendingMap = Arc<parking_lot::Mutex<HashMap<u64, oneshot::Sender<HostReply>>>>;
-
 /// Raw host response: `Ok(result)` for `ok: true`, `Err(message)` for
 /// `ok: false` or transport-level failures.
 type HostReply = std::result::Result<Value, String>;
@@ -550,40 +577,181 @@ pub fn classify_frame(value: Value) -> Frame {
 pub struct PluginHost {
     plugin_id: String,
     generation: String,
+    /// Tells this process apart from the others sharing its reply table. A
+    /// lazily respawned process has the generation of its predecessor.
+    instance: u64,
     pid: Option<u32>,
-    /// The process handle has its own lock so `kill` never queues behind a
-    /// writer blocked on a full stdin pipe.
-    child: Mutex<Option<Child>>,
-    stdin: Mutex<Option<ChildStdin>>,
+    child: parking_lot::Mutex<Option<Child>>,
+    /// Frames for the child's stdin. One task writes them whole and in order,
+    /// so a caller that gives up cannot leave half a frame in the pipe, and a
+    /// cancel cannot overtake the request it names.
+    outbox: mpsc::UnboundedSender<String>,
+    writer: AbortHandle,
     sink: Option<EventSink>,
     next_id: AtomicU64,
-    pending: PendingMap,
+    /// Requests waiting for their reply, by id. `None` once the process ended.
+    calls: parking_lot::Mutex<Option<HashMap<u64, oneshot::Sender<HostReply>>>>,
     /// Back-pressure: bounds in-flight requests per host.
-    semaphore: Semaphore,
-    /// Bounds `host_request` frames being routed at once. A permit is taken
-    /// when the frame arrives and released when the response is written, so
-    /// the gate measures real in-flight host work rather than dispatch rate.
-    outbound_gate: Arc<Semaphore>,
-    /// request_id -> its held gate permit. Dropping the entry releases it.
-    outbound_permits: Arc<parking_lot::Mutex<HashMap<u64, OwnedSemaphorePermit>>>,
+    call_gate: Arc<Semaphore>,
+    /// Bounds plugin -> host calls the host app is working on.
+    host_call_gate: Arc<Semaphore>,
+    host_call_timeout: Duration,
+    reply_routes: Arc<HostReplyRoutes>,
     /// Epoch ms of the most recent request activity (for idle shutdown).
-    pub last_activity: AtomicU64,
-    active_requests: AtomicU64,
-    /// Set once stdout reaches EOF or `kill()` runs so callers can auto-demote
-    /// and respawn a crashed/timed-out subprocess.
-    exited: Arc<AtomicBool>,
+    pub last_activity: Arc<AtomicU64>,
+    active_requests: Arc<AtomicU64>,
+    /// Set by [`Self::settle`], so callers can auto-demote and respawn a
+    /// crashed/timed-out subprocess.
+    exited: AtomicBool,
+    /// True once the OS has reaped the process. Whoever ends it first takes
+    /// `child`, so [`Self::kill`] waits on this rather than on the child.
+    reaped: watch::Sender<bool>,
 }
 
-// Includes requests waiting for the semaphore. Publish the completion timestamp
-// before the final decrement, including on failed writes and cancelled futures.
-struct RequestActivity<'a>(&'a PluginHost);
+// Includes requests waiting for a call slot. Publish the completion timestamp
+// before the final decrement, including on failed writes and cancelled calls.
+struct RequestActivity {
+    last_activity: Arc<AtomicU64>,
+    active_requests: Arc<AtomicU64>,
+}
 
-impl Drop for RequestActivity<'_> {
+impl RequestActivity {
+    fn begin(host: &PluginHost) -> Self {
+        host.active_requests.fetch_add(1, Ordering::AcqRel);
+        Self {
+            last_activity: Arc::clone(&host.last_activity),
+            active_requests: Arc::clone(&host.active_requests),
+        }
+    }
+}
+
+impl Drop for RequestActivity {
     fn drop(&mut self) {
-        self.0
-            .last_activity
-            .store(now_epoch_ms(), Ordering::Relaxed);
-        self.0.active_requests.fetch_sub(1, Ordering::Release);
+        self.last_activity.store(now_epoch_ms(), Ordering::Relaxed);
+        self.active_requests.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// One host -> plugin request. Its task owns the call slot, the activity mark
+/// and the deadline from the moment of asking until the handler has stopped,
+/// which can be after the caller left.
+struct HostCall {
+    host: Weak<PluginHost>,
+    /// `None` for control calls, which the interpreter answers itself.
+    gate: Option<Arc<Semaphore>>,
+    activity: RequestActivity,
+    id: u64,
+    method: String,
+    params: Value,
+    timeout: Duration,
+    deadline: Instant,
+}
+
+impl HostCall {
+    /// `caller` closing its end is the cancel.
+    async fn run(self, mut caller: oneshot::Sender<Result<Value>>) {
+        let timed_out = |what: &str| {
+            PluginError::PythonHost(format!(
+                "request '{}' timed out after {}s{what}",
+                self.method,
+                self.timeout.as_secs()
+            ))
+        };
+        let slot = async {
+            match &self.gate {
+                Some(gate) => Arc::clone(gate).acquire_owned().await.map(Some),
+                None => Ok(None),
+            }
+        };
+        let slot = tokio::select! {
+            biased;
+            // Never sent, so there is nothing to stop.
+            _ = caller.closed() => return,
+            slot = timeout_at(self.deadline, slot) => slot,
+        };
+        let result = match slot {
+            // The calls holding the slots have deadlines of their own; missing
+            // this one says nothing about the health of the process.
+            Err(_) => Err(timed_out(" waiting for a free call slot")),
+            Ok(Err(_)) => Err(host_not_running()),
+            Ok(Ok(_slot)) => {
+                let reply = self
+                    .host
+                    .upgrade()
+                    .ok_or_else(host_not_running)
+                    .and_then(|host| host.open_call(self.id, &self.method, &self.params));
+                match reply {
+                    Err(error) => Err(error),
+                    Ok(reply) => {
+                        let mut reply = std::pin::pin!(timeout_at(self.deadline, reply));
+                        let reply = tokio::select! {
+                            reply = &mut reply => reply,
+                            _ = caller.closed() => {
+                                if let Some(host) = self.host.upgrade() {
+                                    host.send_frame(&json!({ "type": "cancel", "id": self.id }));
+                                }
+                                reply.await
+                            }
+                        };
+                        match reply {
+                            Ok(reply) => settled_reply(reply),
+                            Err(_) => {
+                                if let Some(host) = self.host.upgrade() {
+                                    host.terminate();
+                                }
+                                Err(timed_out("; host killed"))
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        drop(self.activity);
+        let _ = caller.send(result);
+    }
+}
+
+fn host_not_running() -> PluginError {
+    PluginError::PythonHost("python host is not running".into())
+}
+
+const HOST_EXITED: &str = "python host exited";
+
+/// The caller-facing form of a raw reply. A dropped sender means the host
+/// went away with the call still open.
+fn settled_reply(
+    reply: std::result::Result<HostReply, oneshot::error::RecvError>,
+) -> Result<Value> {
+    reply
+        .unwrap_or_else(|_| Err(HOST_EXITED.into()))
+        .map_err(PluginError::PythonHost)
+}
+
+/// Write the host's outgoing frames until the process ends.
+async fn write_frames(
+    host: Weak<PluginHost>,
+    mut stdin: ChildStdin,
+    mut frames: mpsc::UnboundedReceiver<String>,
+) {
+    while let Some(mut frame) = frames.recv().await {
+        frame.push('\n');
+        let written = async {
+            stdin.write_all(frame.as_bytes()).await?;
+            stdin.flush().await
+        };
+        if let Err(error) = written.await {
+            if let Some(host) = host.upgrade() {
+                log::warn!("[python.{}] stdin write failed: {error}", host.plugin_id);
+                host.terminate();
+            }
+            return;
+        }
+    }
+}
+
+impl Drop for PluginHost {
+    fn drop(&mut self) {
+        self.settle();
     }
 }
 
@@ -611,6 +779,7 @@ impl PluginHost {
             generation,
             max_concurrent_calls,
             max_outbound_host_calls,
+            host_call_timeout,
             env,
             sandboxed,
             plugin_path,
@@ -664,45 +833,53 @@ impl PluginHost {
             .take()
             .ok_or_else(|| PluginError::PythonHost("child has no stdin".into()))?;
 
-        let host = Arc::new(Self {
+        let (outbox, frames) = mpsc::unbounded_channel();
+        let host = Arc::new_cyclic(|host| Self {
             plugin_id: plugin_id.to_string(),
             generation: generation.clone(),
+            instance: reply_routes.allocate_id(),
             pid,
-            child: Mutex::new(Some(child)),
-            stdin: Mutex::new(Some(stdin)),
+            child: parking_lot::Mutex::new(Some(child)),
+            outbox,
+            writer: tokio::spawn(write_frames(Weak::clone(host), stdin, frames)).abort_handle(),
             sink: sink.clone(),
             next_id: AtomicU64::new(1),
-            pending: Arc::new(parking_lot::Mutex::new(HashMap::new())),
-            semaphore: Semaphore::new(
+            calls: parking_lot::Mutex::new(Some(HashMap::new())),
+            call_gate: Arc::new(Semaphore::new(
                 max_concurrent_calls
                     .unwrap_or(DEFAULT_MAX_CONCURRENT_CALLS)
                     .max(1),
-            ),
-            outbound_gate: Arc::new(Semaphore::new(
+            )),
+            host_call_gate: Arc::new(Semaphore::new(
                 max_outbound_host_calls
                     .unwrap_or(DEFAULT_MAX_OUTBOUND_HOST_CALLS)
                     .max(1),
             )),
-            outbound_permits: Arc::new(parking_lot::Mutex::new(HashMap::new())),
-            last_activity: AtomicU64::new(now_epoch_ms()),
-            active_requests: AtomicU64::new(0),
-            exited: Arc::new(AtomicBool::new(false)),
+            host_call_timeout: host_call_timeout.unwrap_or(CALL_TIMEOUT),
+            reply_routes,
+            last_activity: Arc::new(AtomicU64::new(now_epoch_ms())),
+            active_requests: Arc::new(AtomicU64::new(0)),
+            exited: AtomicBool::new(false),
+            reaped: watch::Sender::new(false),
         });
 
         // stdout reader: resolve pending requests by id; route notification
         // frames to the renderer sink.
         {
-            let pending = Arc::clone(&host.pending);
             let plugin_id = host.plugin_id.clone();
             let generation = generation.clone();
             let sink = sink.clone();
-            let host_request_sink = host_request_sink.clone();
-            let outbound_gate = Arc::clone(&host.outbound_gate);
-            let outbound_permits = Arc::clone(&host.outbound_permits);
-            let exited = Arc::clone(&host.exited);
-            let weak_host = Arc::downgrade(&host);
-            let reply_routes = Arc::clone(&reply_routes);
-            tokio::spawn(async move {
+            let ended_sink = sink.clone();
+            let ended = PythonEvent {
+                plugin_id: plugin_id.clone(),
+                generation: generation.clone(),
+                kind: "exit".into(),
+                call_id: None,
+                data: Value::Null,
+            };
+            let ended_host = Arc::downgrade(&host);
+            let host = Weak::clone(&ended_host);
+            let reader = tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout);
                 loop {
                     match read_line_capped(&mut reader, MAX_STDOUT_LINE_BYTES).await {
@@ -721,7 +898,9 @@ impl PluginHost {
                             match serde_json::from_str::<Value>(trimmed) {
                                 Ok(value) => match classify_frame(value) {
                                     Frame::Reply(reply) => {
-                                        dispatch_reply(&pending, &plugin_id, &reply)
+                                        if let Some(host) = host.upgrade() {
+                                            host.dispatch_reply(&reply);
+                                        }
                                     }
                                     Frame::Event {
                                         event,
@@ -739,28 +918,22 @@ impl PluginHost {
                                         }
                                     }
                                     Frame::HostRequest { id, method, params } => {
-                                        route_host_request(
-                                            RouteHostRequest {
-                                                host: weak_host.clone(),
-                                                sink: host_request_sink.clone(),
-                                                gate: Arc::clone(&outbound_gate),
-                                                permits: Arc::clone(&outbound_permits),
-                                                routes: Arc::clone(&reply_routes),
-                                                plugin_id: plugin_id.clone(),
-                                                generation: generation.clone(),
-                                            },
-                                            id,
-                                            method,
-                                            params,
-                                        );
+                                        if let Some(host) = host.upgrade() {
+                                            route_host_request(
+                                                &host,
+                                                host_request_sink.clone(),
+                                                id,
+                                                method,
+                                                params,
+                                            );
+                                        }
                                     }
                                     Frame::Malformed(value) => log::warn!(
                                         "[python.{plugin_id}] malformed protocol frame: {value}"
                                     ),
                                 },
                                 Err(e) => log::warn!(
-                                    "[python.{plugin_id}] non-JSON protocol line ({e}): {}",
-                                    &trimmed[..trimmed.len().min(200)]
+                                    "[python.{plugin_id}] non-JSON protocol line ({e}): {trimmed:.200}"
                                 ),
                             }
                         }
@@ -771,27 +944,21 @@ impl PluginHost {
                         }
                     }
                 }
-                // Child is gone: mark exited so callers auto-demote/respawn,
-                // tell the renderer, then fail everything still in flight.
-                exited.store(true, Ordering::Release);
-                if let Some(sink) = &sink {
-                    sink(PythonEvent {
-                        plugin_id: plugin_id.clone(),
-                        generation: generation.clone(),
-                        kind: "exit".into(),
-                        call_id: None,
-                        data: Value::Null,
-                    });
+            });
+            // Nobody can reach a process whose stdout is no longer read,
+            // whether it closed the pipe or the reader (or a sink it called)
+            // panicked. Settle before reporting: whoever sees `exit` finds no
+            // request of this process left behind.
+            tokio::spawn(async move {
+                if let Err(error) = reader.await {
+                    log::error!("[python.{}] stdout reader failed: {error}", ended.plugin_id);
                 }
-                let mut map = pending.lock();
-                for (_, tx) in map.drain() {
-                    let _ = tx.send(Err("python host exited".into()));
+                if let Some(host) = ended_host.upgrade() {
+                    host.terminate();
                 }
-                drop(map);
-                // Nothing will ever answer these now; releasing the permits
-                // keeps the gate from staying closed on a dead host.
-                outbound_permits.lock().clear();
-                reply_routes.forget_host(&weak_host);
+                if let Some(sink) = ended_sink {
+                    sink(ended);
+                }
             });
         }
 
@@ -827,82 +994,112 @@ impl PluginHost {
         Ok(host)
     }
 
-    /// Write one NDJSON frame to the child's stdin.
-    async fn write_line(&self, line: &str) -> Result<()> {
-        let mut guard = self.stdin.lock().await;
-        let stdin = guard
-            .as_mut()
-            .ok_or_else(|| PluginError::PythonHost("python host is not running".into()))?;
-        let write = async {
-            stdin.write_all(line.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.flush().await?;
-            std::io::Result::Ok(())
-        };
-        write
-            .await
-            .map_err(|e| PluginError::PythonHost(format!("stdin write failed: {e}")))
+    /// Queue one frame for the child. A frame for a process that ended goes
+    /// nowhere; `settle` has already failed whatever waits on it.
+    fn send_frame(&self, frame: &Value) {
+        let _ = self.outbox.send(frame.to_string());
     }
 
-    /// Answer one plugin -> host RPC request. Releases the outbound gate
-    /// permit whether or not the write succeeds — a permit held by a frame
-    /// nobody can deliver would close the gate permanently.
-    pub async fn respond_to_host_request(
-        &self,
-        request_id: u64,
-        outcome: std::result::Result<Value, String>,
-    ) -> Result<()> {
-        self.outbound_permits.lock().remove(&request_id);
-        let frame = match outcome {
+    /// Answer one plugin -> host call, by the id the plugin gave it.
+    fn respond(&self, local_id: u64, outcome: HostReply) {
+        self.send_frame(&match outcome {
             Ok(result) => json!({
-                "type": "host_response", "id": request_id, "ok": true, "result": result
+                "type": "host_response", "id": local_id, "ok": true, "result": result
             }),
             Err(error) => json!({
-                "type": "host_response", "id": request_id, "ok": false, "error": error
+                "type": "host_response", "id": local_id, "ok": false, "error": error
             }),
-        };
-        self.write_line(&serde_json::to_string(&frame)?).await
+        });
     }
 
-    /// Send one request and await its correlated reply.
-    pub async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        self.active_requests.fetch_add(1, Ordering::AcqRel);
-        let _activity = RequestActivity(self);
-        // Back-pressure: never closed, so acquire only fails on overflow —
-        // treat that as a host error rather than panicking.
-        let _permit = self
-            .semaphore
-            .acquire()
-            .await
-            .map_err(|_| PluginError::PythonHost("host request gate closed".into()))?;
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().insert(id, tx);
+    /// Register a call and queue its frame. The receiver always settles: with
+    /// the reply, or when the process ends.
+    fn open_call(
+        &self,
+        id: u64,
+        method: &str,
+        params: &Value,
+    ) -> Result<oneshot::Receiver<HostReply>> {
+        let (settle, reply) = oneshot::channel();
+        self.calls
+            .lock()
+            .as_mut()
+            .ok_or_else(host_not_running)?
+            .insert(id, settle);
+        self.send_frame(&json!({ "id": id, "method": method, "params": params }));
+        Ok(reply)
+    }
 
-        let line = serde_json::to_string(&json!({
-            "id": id,
-            "method": method,
-            "params": params,
-        }))?;
+    fn dispatch_reply(&self, reply: &Value) {
+        let plugin_id = &self.plugin_id;
+        let Some(id) = reply.get("id").and_then(Value::as_u64) else {
+            log::warn!("[python.{plugin_id}] protocol reply without id: {reply}");
+            return;
+        };
+        let settle = match self.calls.lock().as_mut() {
+            Some(calls) => calls.remove(&id),
+            None => return,
+        };
+        let Some(settle) = settle else {
+            log::warn!("[python.{plugin_id}] reply for unknown request id {id}");
+            return;
+        };
+        let outcome = if reply.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+        } else {
+            Err(reply
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown host error")
+                .to_string())
+        };
+        let _ = settle.send(outcome);
+    }
 
-        if let Err(e) = self.write_line(&line).await {
-            self.pending.lock().remove(&id);
-            return Err(e);
-        }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(Ok(result))) => Ok(result),
-            Ok(Ok(Err(message))) => Err(PluginError::PythonHost(message)),
-            // Sender dropped without a reply — reader task ended abnormally.
-            Ok(Err(_)) => Err(PluginError::PythonHost("python host exited".into())),
-            Err(_) => {
-                self.pending.lock().remove(&id);
-                self.kill().await;
-                Err(PluginError::PythonHost(format!(
-                    "request '{method}' timed out after {}s; host killed",
-                    timeout.as_secs()
-                )))
-            }
-        }
+    /// Send one request and await its correlated reply. `timeout` is one
+    /// deadline for the whole request: waiting for a call slot, writing the
+    /// frame, the reply, and ending a host that misses it.
+    ///
+    /// Dropping the future cancels this call and no other. A call still
+    /// waiting for its slot is never sent. A running one gets a `cancel`
+    /// frame; it keeps its slot and its deadline until `host.py` reports that
+    /// the handler stopped, which a sync handler does only at its own end.
+    pub async fn request(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let gate = Some(Arc::clone(&self.call_gate));
+        self.call(gate, method, params, timeout).await
+    }
+
+    /// Ask something `host.py` answers without running plugin code. Takes no
+    /// call slot: busy tools say nothing about whether the host is alive.
+    pub async fn control(self: &Arc<Self>, method: &str) -> Result<Value> {
+        self.call(None, method, json!({}), CONTROL_TIMEOUT).await
+    }
+
+    async fn call(
+        self: &Arc<Self>,
+        gate: Option<Arc<Semaphore>>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let (caller, settled) = oneshot::channel();
+        let call = HostCall {
+            host: Arc::downgrade(self),
+            gate,
+            activity: RequestActivity::begin(self),
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            method: method.to_string(),
+            params,
+            timeout,
+            deadline: Instant::now() + timeout,
+        };
+        tokio::spawn(call.run(caller));
+        settled.await.unwrap_or_else(|_| Err(host_not_running()))
     }
 
     /// Milliseconds since the last request activity on this host.
@@ -919,12 +1116,11 @@ impl PluginHost {
     /// tool cannot use up the grace period before `on_shutdown` starts. A
     /// forced stop is logged and reported on the plugin's log surface.
     pub async fn shutdown(&self) -> ShutdownOutcome {
-        let outcome = match tokio::time::timeout(
-            SHUTDOWN_GRACE,
-            self.exchange("shutdown", json!({})),
-        )
-        .await
-        {
+        let exchange = async {
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            settled_reply(self.open_call(id, "shutdown", &json!({}))?.await)
+        };
+        let outcome = match tokio::time::timeout(SHUTDOWN_GRACE, exchange).await {
             Ok(Ok(_)) => ShutdownOutcome::Graceful,
             Ok(Err(error)) => ShutdownOutcome::Forced(error.to_string()),
             Err(_) => ShutdownOutcome::Forced(format!(
@@ -949,155 +1145,122 @@ impl PluginHost {
         outcome
     }
 
-    /// Write one control request and await its reply, outside the call gate
-    /// and without a deadline of its own: the caller bounds it.
-    async fn exchange(&self, method: &str, params: Value) -> Result<Value> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().insert(id, tx);
-        let line = serde_json::to_string(&json!({
-            "id": id,
-            "method": method,
-            "params": params,
-        }))?;
-        if let Err(error) = self.write_line(&line).await {
-            self.pending.lock().remove(&id);
-            return Err(error);
-        }
-        match rx.await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(message)) => Err(PluginError::PythonHost(message)),
-            Err(_) => Err(PluginError::PythonHost("python host exited".into())),
+    /// The end of the process, for everything that waits on it. Runs whether
+    /// it was killed or died by itself, and is idempotent. New work is refused
+    /// before the work in flight fails, so nothing registers behind the sweep.
+    fn settle(&self) {
+        self.exited.store(true, Ordering::Release);
+        self.call_gate.close();
+        self.host_call_gate.close();
+        let calls = self.calls.lock().take();
+        self.reply_routes.forget_host(self.instance);
+        self.writer.abort();
+        for settle in calls.into_iter().flat_map(HashMap::into_values) {
+            let _ = settle.send(Err(HOST_EXITED.into()));
         }
     }
 
-    /// Terminate the subprocess and reap it cleanly. Idempotent. Takes the
-    /// process handle first: a writer blocked on a full pipe holds the stdin
-    /// lock until the dead child turns its write into an error.
-    pub async fn kill(&self) {
-        self.exited.store(true, Ordering::Release);
-        let child = self.child.lock().await.take();
-        if let Some(mut child) = child {
-            if let Err(e) = child.kill().await {
-                log::warn!("[python.{}] kill failed: {e}", self.plugin_id);
-            }
-            let _ = child.wait().await;
+    /// Kill the process and settle everything waiting on it, now. `reaped`
+    /// turns true once the OS has reaped the process.
+    fn terminate(&self) {
+        self.settle();
+        let Some(mut child) = self.child.lock().take() else {
+            return;
+        };
+        if let Err(e) = child.start_kill() {
+            log::warn!("[python.{}] kill failed: {e}", self.plugin_id);
         }
-        self.stdin.lock().await.take();
+        let reaped = self.reaped.clone();
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+            reaped.send_replace(true);
+        });
+    }
+
+    /// Terminate the subprocess and return once it is reaped, whoever ended
+    /// it. Idempotent.
+    pub async fn kill(&self) {
+        self.terminate();
+        let mut reaped = self.reaped.subscribe();
+        let _ = reaped.wait_for(|reaped| *reaped).await;
     }
 
     /// Liveness probe: protocol-level ping with the control timeout.
-    pub async fn ping(&self) -> bool {
+    pub async fn ping(self: &Arc<Self>) -> bool {
         matches!(
-            self.request("ping", json!({}), CONTROL_TIMEOUT).await,
+            self.control("ping").await,
             Ok(Value::String(s)) if s == "pong"
         )
     }
 }
 
-/// Everything one routed `host_request` needs. A struct rather than six
-/// positional args so the reader's clone site stays readable.
-struct RouteHostRequest {
-    host: Weak<PluginHost>,
+/// Hand one plugin -> host call to the registered sink and its answer back to
+/// the plugin. The task is the call: gate slot, reply route and deadline are
+/// its locals, so they end together when it is answered, runs out of time or
+/// its process ends. The deadline counts from the frame's arrival, as the
+/// plugin's own does.
+fn route_host_request(
+    host: &Arc<PluginHost>,
     sink: Option<HostRequestSink>,
-    gate: Arc<Semaphore>,
-    permits: Arc<parking_lot::Mutex<HashMap<u64, OwnedSemaphorePermit>>>,
-    routes: Arc<HostReplyRoutes>,
-    plugin_id: String,
-    generation: String,
-}
-
-/// Answer a `host_request` we cannot route. Refusing beats silence: the
-/// plugin gets a real error now instead of stalling until its own timeout.
-async fn refuse_host_request(host: &Weak<PluginHost>, request_id: u64, message: String) {
-    if let Some(host) = host.upgrade() {
-        if let Err(e) = host.respond_to_host_request(request_id, Err(message)).await {
-            log::warn!(
-                "[python.{}] could not refuse host request {request_id}: {e}",
-                host.plugin_id
-            );
-        }
-    }
-}
-
-/// Hand one plugin -> host RPC frame to the registered sink, under the
-/// outbound gate. Spawns because acquiring the gate may block and the stdout
-/// reader must keep draining — the very responses that release these permits
-/// arrive on the host app side, but `chunk`/`progress` frames from other
-/// in-flight calls still come through this loop.
-fn route_host_request(route: RouteHostRequest, id: u64, method: String, params: Value) {
+    id: u64,
+    method: String,
+    params: Value,
+) {
+    let Some(sink) = sink else {
+        // Refusing beats silence: the plugin gets a real error now instead of
+        // stalling until its own timeout.
+        host.respond(
+            id,
+            Err(format!(
+                "plugin->host RPC is unavailable in this runtime (method '{method}')"
+            )),
+        );
+        return;
+    };
+    let timeout = host.host_call_timeout;
+    let deadline = Instant::now() + timeout;
+    let gate = Arc::clone(&host.host_call_gate);
+    let host = Arc::downgrade(host);
+    // Its own task because the gate may block, and the stdout reader must keep
+    // draining: other calls' frames come through the same loop.
     tokio::spawn(async move {
-        let RouteHostRequest {
-            host,
-            sink,
-            gate,
-            permits,
-            routes,
-            plugin_id,
-            generation,
-        } = route;
-        let Some(sink) = sink else {
-            refuse_host_request(
-                &host,
-                id,
-                format!("plugin->host RPC is unavailable in this runtime (method '{method}')"),
-            )
-            .await;
-            return;
-        };
-        let permit = match Arc::clone(&gate).acquire_owned().await {
-            Ok(permit) => permit,
-            Err(_) => {
-                refuse_host_request(&host, id, "host request gate closed".into()).await;
-                return;
-            }
-        };
-        permits.lock().insert(id, permit);
-        // Watchdog: if the renderer dies/reloads without answering `request_id`,
-        // evict the held permit after OUTBOUND_PERMIT_TTL so the 8-slot gate
-        // cannot permanently deadlock.
-        let permits_for_ttl = Arc::clone(&permits);
-        let plugin_for_ttl = plugin_id.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(OUTBOUND_PERMIT_TTL).await;
-            if permits_for_ttl.lock().remove(&id).is_some() {
-                log::warn!(
-                    "[python.{plugin_for_ttl}] evicted unanswered outbound host_request permit {id} after {}s",
-                    OUTBOUND_PERMIT_TTL.as_secs()
+        let timed_out = format!(
+            "host call '{method}' was not answered within {}s",
+            timeout.as_secs()
+        );
+        let answered = timeout_at(deadline, async {
+            let _slot = gate.acquire_owned().await.ok()?;
+            let (route, answer) = {
+                let host = host.upgrade()?;
+                let (route, answer) = host.reply_routes.register(&host)?;
+                log::debug!(
+                    "[python.{}] host request {id} (wire {}): {method}",
+                    host.plugin_id,
+                    route.wire_id
                 );
-            }
-        });
-        let wire_id = routes.register(&plugin_id, &generation, id, host);
-        log::debug!("[python.{plugin_id}] host request {id} (wire {wire_id}): {method}");
-        sink(PythonHostRequest {
-            plugin_id,
-            generation,
-            request_id: wire_id,
-            method,
-            params,
-        });
+                sink(PythonHostRequest {
+                    plugin_id: host.plugin_id.clone(),
+                    generation: host.generation.clone(),
+                    request_id: route.wire_id,
+                    method,
+                    params,
+                });
+                (route, answer)
+            };
+            let answer = answer.await.ok();
+            drop(route);
+            answer
+        })
+        .await;
+        let outcome = match answered {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => return, // the process ended
+            Err(_) => Err(timed_out),
+        };
+        if let Some(host) = host.upgrade() {
+            host.respond(id, outcome);
+        }
     });
-}
-
-fn dispatch_reply(pending: &PendingMap, plugin_id: &str, reply: &Value) {
-    let Some(id) = reply.get("id").and_then(Value::as_u64) else {
-        log::warn!("[python.{plugin_id}] protocol reply without id: {reply}");
-        return;
-    };
-    let Some(tx) = pending.lock().remove(&id) else {
-        log::warn!("[python.{plugin_id}] reply for unknown request id {id}");
-        return;
-    };
-    let outcome = if reply.get("ok").and_then(Value::as_bool) == Some(true) {
-        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
-    } else {
-        Err(reply
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown host error")
-            .to_string())
-    };
-    let _ = tx.send(outcome);
 }
 
 #[cfg(test)]
@@ -1105,6 +1268,7 @@ mod tests {
     use super::*;
     use crate::python::discover::discover_interpreter;
     use std::path::PathBuf;
+    use tokio::task::JoinHandle;
 
     /// A rendered host script that lives as long as the value: the child reads
     /// it at startup, after `spawn` has already returned.
@@ -1258,7 +1422,14 @@ asyncio.run(check('next'))
 
     #[test]
     fn build_host_command_sandboxed_is_platform_appropriate() {
-        let res = build_host_command(true, "python3", &[], Path::new("/tmp/cognia/host.py"), None, false);
+        let res = build_host_command(
+            true,
+            "python3",
+            &[],
+            Path::new("/tmp/cognia/host.py"),
+            None,
+            false,
+        );
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         assert!(res.is_err(), "windows python sandbox must fail closed");
         // On Linux/macOS: Ok when bwrap/sandbox-exec resolves, strict Err
@@ -1293,7 +1464,10 @@ asyncio.run(check('next'))
         assert!(scope.readable.iter().any(|r| r == "/plugins/demo"));
         // venv prefix bound so site-packages resolves.
         assert!(scope.readable.iter().any(|r| r == "/home/u/.venv"));
-        assert_eq!(scope.network, cognia_exec_sandbox::types::NetworkPolicy::Off);
+        assert_eq!(
+            scope.network,
+            cognia_exec_sandbox::types::NetworkPolicy::Off
+        );
         assert!(!scope.writable.is_empty());
 
         let net_scope = python_host_scope(
@@ -1540,7 +1714,9 @@ for line in sys.stdin:
         );
         let (both, ()) = tokio::join!(biased; requests, async {
             // Simulate a request lasting longer than the idle budget.
-            assert!(!host.pending.lock().is_empty());
+            while open_calls(&host) == 0 {
+                tokio::task::yield_now().await;
+            }
             host.last_activity.store(0, Ordering::Relaxed);
             assert_eq!(host.idle_ms(), 0);
         });
@@ -1755,7 +1931,7 @@ for line in sys.stdin:
 
         // Stands in for the renderer's host-request router.
         {
-            let host = Arc::clone(&host);
+            let routes = Arc::clone(&host.reply_routes);
             tokio::spawn(async move {
                 while let Some(request) = rx.recv().await {
                     assert_eq!(request.generation, "gen-1");
@@ -1764,9 +1940,12 @@ for line in sys.stdin:
                         "method": request.method,
                         "word": request.params.get("word").cloned(),
                     });
-                    let _ = host
-                        .respond_to_host_request(request.request_id, Ok(echo))
-                        .await;
+                    let _ = routes.answer(
+                        &request.plugin_id,
+                        &request.generation,
+                        request.request_id,
+                        Ok(echo),
+                    );
                 }
             });
         }
@@ -1888,6 +2067,95 @@ for line in sys.stdin:
         assert!(written.is_err());
     }
 
+    /// The first to end the process takes the child. A `kill` behind it still
+    /// returns only once the process is gone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_waits_for_a_reap_somebody_else_started() {
+        let Some(interp) = interpreter_or_skip("kill_waits_for_a_reap") else {
+            return;
+        };
+        let script = host_script();
+        let host = PluginHost::spawn("t-reap", &interp, &script.path, HostOptions::default())
+            .await
+            .unwrap();
+        assert!(host.ping().await);
+        // Signal 0 finds a killed process until it is reaped.
+        let pid = host.pid().unwrap().to_string();
+        let exists = || {
+            let probe = std::process::Command::new("/bin/kill")
+                .args(["-0", &pid])
+                .stderr(Stdio::null())
+                .status();
+            probe.unwrap().success()
+        };
+        host.terminate();
+        assert!(exists(), "nothing has reaped it yet");
+        host.kill().await;
+        assert!(!exists(), "kill returned before the process was reaped");
+    }
+
+    /// The log line for a non-JSON frame is cut without splitting a character.
+    #[tokio::test]
+    async fn a_long_multibyte_stdout_line_does_not_end_the_reader() {
+        let Some(interp) = interpreter_or_skip("a_long_multibyte_stdout_line") else {
+            return;
+        };
+        // Below the level nothing is formatted, so nothing would be cut.
+        log::set_max_level(log::LevelFilter::Warn);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let chatty = tmp.path().join("chatty.py");
+        std::fs::write(
+            &chatty,
+            r#"import json, sys
+sys.stdout.buffer.write(b"x" * 199 + b"\xc3\xa9" * 40 + b"\n")
+for line in sys.stdin:
+    print(json.dumps({"id": json.loads(line)["id"], "ok": True, "result": "pong"}), flush=True)
+"#,
+        )
+        .unwrap();
+        let host = PluginHost::spawn("t-multibyte", &interp, &chatty, HostOptions::default())
+            .await
+            .unwrap();
+        assert!(host.ping().await);
+        host.kill().await;
+    }
+
+    /// A panic on the reader task ends the host like a crash does.
+    #[tokio::test]
+    async fn a_panicking_reader_settles_and_reports_exit() {
+        let Some(interp) = interpreter_or_skip("a_panicking_reader") else {
+            return;
+        };
+        let tmp = tempfile::TempDir::new().unwrap();
+        let script = tmp.path().join("boom.py");
+        std::fs::write(
+            &script,
+            "import sys\nfor line in sys.stdin:\n    print('{\"type\": \"event\", \"event\": \"boom\"}', flush=True)\n",
+        )
+        .unwrap();
+        let (collect, events) = collector();
+        let options = HostOptions {
+            sink: Some(Arc::new(move |event: PythonEvent| {
+                assert_ne!(event.kind, "boom", "the test's sink fails on purpose");
+                collect(event);
+            })),
+            ..HostOptions::default()
+        };
+        let host = PluginHost::spawn("t-panic", &interp, &script, options)
+            .await
+            .unwrap();
+        let request = host.request("ping", json!({}), CALL_TIMEOUT);
+        let error = tokio::time::timeout(Duration::from_secs(10), request)
+            .await
+            .expect("the open request must settle")
+            .unwrap_err();
+        assert!(error.to_string().contains("exited"), "{error}");
+        assert!(wait_for_event(&events, |event| event.kind == "exit").await);
+        assert!(host.is_exited());
+        host.kill().await;
+    }
+
     /// A forced stop is reported, and reaches the plugin's log surface.
     #[tokio::test]
     async fn shutdown_reports_a_forced_stop() {
@@ -1922,54 +2190,361 @@ for line in sys.stdin:
                 .is_some_and(|line| line.contains("without a clean shutdown"))));
     }
 
+    fn open_calls(host: &PluginHost) -> usize {
+        host.calls.lock().as_ref().map_or(0, HashMap::len)
+    }
+
+    async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never happened: {what}");
+    }
+
+    type HostRequests = tokio::sync::mpsc::UnboundedReceiver<PythonHostRequest>;
+
+    /// Spawn the real host script, import `source`, and collect the plugin's
+    /// host calls instead of answering them.
+    async fn plugin(
+        interp: &Interpreter,
+        source: &str,
+        options: HostOptions,
+    ) -> (Arc<PluginHost>, HostRequests, HostScript, tempfile::TempDir) {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("main.py"), source).unwrap();
+        let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+        let script = host_script();
+        let host = PluginHost::spawn(
+            "t-plugin",
+            interp,
+            &script.path,
+            HostOptions {
+                host_request_sink: Some(Arc::new(move |request| {
+                    let _ = tx.send(request);
+                })),
+                generation: "gen-a".into(),
+                ..options
+            },
+        )
+        .await
+        .unwrap();
+        host.request(
+            "import_main",
+            json!({
+                "plugin_path": dir.path().to_string_lossy(),
+                "main_module": "main.py",
+                "config": {},
+            }),
+            CALL_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        (host, requests, script, dir)
+    }
+
+    fn call_tool(
+        host: &Arc<PluginHost>,
+        name: &str,
+        timeout: Duration,
+    ) -> JoinHandle<Result<Value>> {
+        let host = Arc::clone(host);
+        let params = json!({ "name": name });
+        tokio::spawn(async move { host.request("call_tool", params, timeout).await })
+    }
+
+    const SLOW_TOOLS: &str = "import cognia, asyncio, time\n\
+         @cognia.tool\nasync def sleep():\n    await asyncio.sleep(60)\n\
+         @cognia.tool\ndef block():\n    time.sleep(1.5)\n    return 'blocked'\n\
+         @cognia.tool\nasync def quick():\n    return 'quick'\n";
+
+    /// Waiting for a call slot counts against the request's deadline, and
+    /// running out there does not take down the calls holding the slots.
+    #[tokio::test]
+    async fn the_deadline_covers_waiting_for_a_call_slot() {
+        let Some(interp) = interpreter_or_skip("the_deadline_covers_waiting_for_a_call_slot")
+        else {
+            return;
+        };
+        let options = HostOptions {
+            max_concurrent_calls: Some(1),
+            ..HostOptions::default()
+        };
+        let (host, _requests, _script, _dir) = plugin(&interp, SLOW_TOOLS, options).await;
+        let busy = call_tool(&host, "block", CALL_TIMEOUT);
+        eventually("the slot is taken", || open_calls(&host) == 1).await;
+
+        let started = std::time::Instant::now();
+        let error = call_tool(&host, "quick", Duration::from_millis(300))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("timed out"), "{error}");
+        assert!(started.elapsed() < Duration::from_millis(1_200));
+        assert!(!host.is_exited(), "a full queue is not a dead host");
+        assert_eq!(busy.await.unwrap().unwrap(), json!("blocked"));
+        host.kill().await;
+    }
+
+    /// A child that stops reading its stdin blocks the write, not the caller.
+    #[tokio::test]
+    async fn the_deadline_covers_writing_to_a_child_that_stopped_reading() {
+        let Some(interp) = interpreter_or_skip("the_deadline_covers_writing") else {
+            return;
+        };
+        let tmp = tempfile::TempDir::new().unwrap();
+        let deaf = tmp.path().join("deaf.py");
+        std::fs::write(&deaf, "import time\ntime.sleep(120)\n").unwrap();
+        let host = PluginHost::spawn("t-deaf-write", &interp, &deaf, HostOptions::default())
+            .await
+            .unwrap();
+        let pad = "x".repeat(4 * 1024 * 1024);
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            host.request("ping", json!({ "pad": pad }), Duration::from_millis(500)),
+        )
+        .await
+        .expect("the request outlived its deadline")
+        .unwrap_err();
+        assert!(error.to_string().contains("host killed"), "{error}");
+        assert!(host.is_exited());
+    }
+
+    /// Abandoning a call stops its async handler and frees its slot; the
+    /// interpreter keeps serving.
+    #[tokio::test]
+    async fn an_abandoned_async_call_is_stopped_and_frees_its_slot() {
+        let Some(interp) = interpreter_or_skip("an_abandoned_async_call_is_stopped") else {
+            return;
+        };
+        let options = HostOptions {
+            max_concurrent_calls: Some(1),
+            ..HostOptions::default()
+        };
+        let (host, _requests, _script, _dir) = plugin(&interp, SLOW_TOOLS, options).await;
+        let abandoned = call_tool(&host, "sleep", CALL_TIMEOUT);
+        eventually("the call is running", || open_calls(&host) == 1).await;
+        abandoned.abort();
+        let quick = call_tool(&host, "quick", Duration::from_secs(10));
+        assert_eq!(quick.await.unwrap().unwrap(), json!("quick"));
+        assert!(!host.is_exited());
+        host.kill().await;
+    }
+
+    /// A sync handler runs on a thread nobody can stop. Its caller is free at
+    /// once, but the call keeps its slot until the thread is really done.
+    #[tokio::test]
+    async fn an_abandoned_sync_call_keeps_its_slot_until_the_thread_ends() {
+        let Some(interp) = interpreter_or_skip("an_abandoned_sync_call_keeps_its_slot") else {
+            return;
+        };
+        let options = HostOptions {
+            max_concurrent_calls: Some(1),
+            ..HostOptions::default()
+        };
+        let (host, _requests, _script, _dir) = plugin(&interp, SLOW_TOOLS, options).await;
+        let started = std::time::Instant::now();
+        let abandoned = call_tool(&host, "block", CALL_TIMEOUT);
+        eventually("the call is running", || open_calls(&host) == 1).await;
+        abandoned.abort();
+        let quick = call_tool(&host, "quick", Duration::from_secs(10));
+        assert_eq!(quick.await.unwrap().unwrap(), json!("quick"));
+        assert!(
+            started.elapsed() >= Duration::from_millis(1_400),
+            "the slot was handed on while the handler was still running: {:?}",
+            started.elapsed()
+        );
+        assert!(!host.is_exited());
+        host.kill().await;
+    }
+
+    /// A cancel can reach the interpreter before the call has taken its first
+    /// step. The call still gets its one reply; without it the slot would stay
+    /// taken until the deadline killed the host.
+    #[tokio::test]
+    async fn a_cancel_right_behind_its_request_still_gets_a_reply() {
+        let Some(interp) = interpreter_or_skip("a_cancel_right_behind_its_request") else {
+            return;
+        };
+        let script = r#"
+import asyncio, runpy, sys
+host = runpy.run_path(sys.argv[1])
+replies = []
+host['_start'].__globals__['_respond'] = replies.append
+async def main():
+    task = host['_start']({'id': 5, 'method': 'ping'})
+    task.cancel()
+    await asyncio.wait({task})
+    await asyncio.sleep(0)
+    assert host['_SERVING'] == {}
+asyncio.run(main())
+assert replies == [{'id': 5, 'ok': False, 'error': 'CancelledError: '}], replies
+"#;
+        let host = host_script();
+        let mut argv = interp.argv_prefix.iter();
+        let output = Command::new(argv.next().unwrap())
+            .args(argv)
+            .args(["-c", script])
+            .arg(&host.path)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// A plugin -> host call holds its gate slot for exactly as long as it can
+    /// still be answered. The ninth waits until one of the first eight is over.
+    #[tokio::test]
+    async fn a_host_call_holds_its_slot_until_it_is_answered_or_out_of_time() {
+        let Some(interp) = interpreter_or_skip("a_host_call_holds_its_slot") else {
+            return;
+        };
+        let source = "import cognia, asyncio\n\
+             @cognia.tool\nasync def fan_out():\n\
+             \x20   calls = [cognia.ctx.demo.slow(n=n) for n in range(9)]\n\
+             \x20   done = await asyncio.gather(*calls, return_exceptions=True)\n\
+             \x20   return [str(value) for value in done]\n";
+        let options = HostOptions {
+            host_call_timeout: Some(Duration::from_secs(3)),
+            ..HostOptions::default()
+        };
+        let (host, mut requests, _script, _dir) = plugin(&interp, source, options).await;
+        let taken = || DEFAULT_MAX_OUTBOUND_HOST_CALLS - host.host_call_gate.available_permits();
+        let tool = call_tool(&host, "fan_out", CALL_TIMEOUT);
+        let mut running = Vec::new();
+        for _ in 0..DEFAULT_MAX_OUTBOUND_HOST_CALLS {
+            running.push(requests.recv().await.unwrap());
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), requests.recv())
+                .await
+                .is_err(),
+            "the ninth call ran beside eight unfinished ones"
+        );
+        assert_eq!((taken(), host.reply_routes.pending()), (8, 8));
+
+        let first = running.remove(0);
+        let answer = |request: &PythonHostRequest| {
+            host.reply_routes.answer(
+                &request.plugin_id,
+                &request.generation,
+                request.request_id,
+                Ok(json!("answered")),
+            )
+        };
+        answer(&first).unwrap();
+        let ninth = requests.recv().await.unwrap();
+        assert_eq!((taken(), host.reply_routes.pending()), (8, 8));
+
+        // Nobody answers the rest: slot and route go together at the deadline,
+        // and the plugin is told.
+        let results = tool.await.unwrap().unwrap();
+        let count = |text: &str| {
+            let results = results.as_array().unwrap().iter();
+            results
+                .filter(|value| value.as_str().unwrap().contains(text))
+                .count()
+        };
+        assert_eq!((count("answered"), count("not answered within")), (9, 8));
+        eventually("the slots are free again", || taken() == 0).await;
+        assert_eq!(host.reply_routes.pending(), 0);
+        assert!(matches!(answer(&ninth), Err(PluginError::NotFound(_))));
+        host.kill().await;
+    }
+
+    const ASKING_TOOL: &str = "import cognia, os\n\
+         @cognia.tool\nasync def ask():\n    return await cognia.ctx.demo.ask()\n\
+         @cognia.tool\ndef crash():\n    os._exit(3)\n";
+
     /// Answers are routed per request: a wrong generation or plugin cannot
-    /// consume the route, and an exited host is reported, not hung on.
+    /// consume the route, and an answer for a process that ended reaches
+    /// nobody, not even a replacement with the same generation whose plugin is
+    /// waiting under the same local id.
     #[tokio::test]
     async fn reply_routes_bind_answers_to_the_asking_process() {
         let Some(interp) = interpreter_or_skip("reply_routes_bind_answers_to_the_asking_process")
         else {
             return;
         };
-        let script = host_script();
         let routes = Arc::new(HostReplyRoutes::default());
-        let host = PluginHost::spawn(
-            "t-routes",
-            &interp,
-            &script.path,
-            HostOptions {
-                generation: "gen-a".into(),
-                reply_routes: Arc::clone(&routes),
-                ..HostOptions::default()
-            },
-        )
-        .await
-        .unwrap();
-        let wire = routes.register("t-routes", "gen-a", 7, Arc::downgrade(&host));
-        let wrong_generation = routes
-            .answer("t-routes", "gen-b", wire, Ok(Value::Null))
-            .await
-            .unwrap_err();
-        assert!(matches!(wrong_generation, PluginError::InvalidArgument(_)));
-        let wrong_plugin = routes
-            .answer("other", "gen-a", wire, Ok(Value::Null))
-            .await
-            .unwrap_err();
-        assert!(matches!(wrong_plugin, PluginError::InvalidArgument(_)));
+        let options = || HostOptions {
+            reply_routes: Arc::clone(&routes),
+            ..HostOptions::default()
+        };
+        let (old, mut old_requests, _s1, _d1) = plugin(&interp, ASKING_TOOL, options()).await;
+        let old_tool = call_tool(&old, "ask", CALL_TIMEOUT);
+        let asked = old_requests.recv().await.unwrap();
+        for (plugin_id, generation) in [("t-plugin", "gen-b"), ("other", "gen-a")] {
+            let refused = routes.answer(plugin_id, generation, asked.request_id, Ok(json!("x")));
+            assert!(matches!(refused, Err(PluginError::InvalidArgument(_))));
+        }
         assert_eq!(
             routes.pending(),
             1,
             "a mismatched answer must not consume the route"
         );
-        host.kill().await;
-        let gone = routes
-            .answer("t-routes", "gen-a", wire, Ok(Value::Null))
-            .await
-            .unwrap_err();
-        assert!(gone.to_string().contains("no longer running"), "{gone}");
-        let unknown = routes
-            .answer("t-routes", "gen-a", wire, Ok(Value::Null))
-            .await
-            .unwrap_err();
-        assert!(matches!(unknown, PluginError::NotFound(_)));
+
+        let (new, mut new_requests, _s2, _d2) = plugin(&interp, ASKING_TOOL, options()).await;
+        let new_tool = call_tool(&new, "ask", CALL_TIMEOUT);
+        let asked_again = new_requests.recv().await.unwrap();
+
+        // `kill` settles before it returns: no polling, no grace period.
+        old.kill().await;
+        assert_eq!(routes.pending(), 1, "only the live process keeps its route");
+        let late = routes.answer("t-plugin", "gen-a", asked.request_id, Ok(json!("late")));
+        assert!(matches!(late, Err(PluginError::NotFound(_))), "{late:?}");
+        assert!(old_tool.await.unwrap().is_err());
+
+        routes
+            .answer(
+                "t-plugin",
+                "gen-a",
+                asked_again.request_id,
+                Ok(json!("mine")),
+            )
+            .unwrap();
+        assert_eq!(new_tool.await.unwrap().unwrap(), json!("mine"));
+        new.kill().await;
+    }
+
+    /// A process that dies by itself: its work is settled before `exit` is
+    /// reported, so whoever reacts to `exit` finds nothing left behind.
+    #[tokio::test]
+    async fn a_crash_settles_everything_before_exit_is_reported() {
+        let Some(interp) = interpreter_or_skip("a_crash_settles_everything") else {
+            return;
+        };
+        let routes = Arc::new(HostReplyRoutes::default());
+        let at_exit = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (seen, observed) = (Arc::clone(&at_exit), Arc::clone(&routes));
+        let options = HostOptions {
+            reply_routes: Arc::clone(&routes),
+            sink: Some(Arc::new(move |event: PythonEvent| {
+                if event.kind == "exit" {
+                    seen.lock().push(observed.pending());
+                }
+            })),
+            ..HostOptions::default()
+        };
+        let (host, mut requests, _script, _dir) = plugin(&interp, ASKING_TOOL, options).await;
+        let asking = call_tool(&host, "ask", CALL_TIMEOUT);
+        let asked = requests.recv().await.unwrap();
+        let crashing = call_tool(&host, "crash", CALL_TIMEOUT);
+        for call in [asking, crashing] {
+            let error = call.await.unwrap().unwrap_err();
+            assert!(error.to_string().contains("exited"), "{error}");
+        }
+        eventually("exit is reported", || !at_exit.lock().is_empty()).await;
+        assert_eq!(*at_exit.lock(), [0], "exit reported once, after the sweep");
+        assert!(host.is_exited());
+        let late = routes.answer("t-plugin", "gen-a", asked.request_id, Ok(Value::Null));
+        assert!(matches!(late, Err(PluginError::NotFound(_))), "{late:?}");
+        assert!(!host.ping().await, "no new work after the end");
     }
 }

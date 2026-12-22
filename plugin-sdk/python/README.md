@@ -91,7 +91,7 @@ async def first_update():
 | `cognia.agent`               | `define_skill`, `define_subagent`, `define_command`, `define_quick_action`, `define_mcp_server_preset`, `define_native_anthropic_tool`, `define_agent_team_template`, `define_character_pack`     |
 | `cognia.providers`           | `define_ai_provider`, `define_ocr_provider`, `define_lsp_server`, `define_cli_tool`, `define_connector`                                                                                           |
 | `cognia.workflow`            | `define_workflow_template`, `define_scheduled_task`, `define_configuration`                                                                                                                       |
-| `cognia.appearance`          | `define_theme`, `define_theme_pack`, `define_font_contribution`, `define_wallpaper`                                                                                                               |
+| `cognia.appearance`          | `define_theme`, `define_theme_pack`, `define_font_contribution`, `define_wallpaper`, `define_composer_decoration`, `define_ambient_effect`                                                        |
 | `cognia.glance`              | `define_glance_module`, `glance_modules_manifest`, `validate_glance_data` (authoring + tests; publish with `ctx.glance.update`)                                                                   |
 
 ## Module-style plugin

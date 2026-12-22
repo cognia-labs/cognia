@@ -30,6 +30,13 @@ pub struct MarketplaceVersion {
     pub version: String,
     pub published_at: Option<String>,
     pub download_url: Option<String>,
+    pub changelog: Option<String>,
+    pub min_app_version: Option<String>,
+    /// Integrity and provenance, checked again when the archive is installed.
+    /// Dropping them here makes every pinned or signed install fail.
+    pub checksum: Option<String>,
+    pub signature: Option<String>,
+    pub public_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -484,6 +491,11 @@ fn parse_marketplace_versions(value: &serde_json::Value) -> Vec<MarketplaceVersi
                         version: version.to_string(),
                         published_at: pick(v, "publishedAt", "published_at"),
                         download_url: pick(v, "downloadUrl", "download_url"),
+                        changelog: pick(v, "changelog", "changelog"),
+                        min_app_version: pick(v, "minAppVersion", "min_app_version"),
+                        checksum: pick(v, "checksum", "checksum"),
+                        signature: pick(v, "signature", "signature"),
+                        public_key: pick(v, "publicKey", "public_key"),
                     })
                 })
                 .collect()
@@ -2299,7 +2311,8 @@ mod tests {
     fn parse_versions_drops_versionless_entries_and_reads_both_key_styles() {
         let json = serde_json::json!([
             { "version": "1.0.0", "downloadUrl": "https://x/1.tgz", "publishedAt": "2026-01-01" },
-            { "version": "1.1.0", "download_url": "https://x/2.tgz" },
+            { "version": "1.1.0", "download_url": "https://x/2.tgz", "checksum": "ab",
+              "signature": "cd", "public_key": "ef", "min_app_version": "0.9.0" },
             { "noVersion": true },
         ]);
         let versions = parse_marketplace_versions(&json);
@@ -2308,5 +2321,14 @@ mod tests {
         assert_eq!(versions[0].download_url.as_deref(), Some("https://x/1.tgz"));
         assert_eq!(versions[0].published_at.as_deref(), Some("2026-01-01"));
         assert_eq!(versions[1].download_url.as_deref(), Some("https://x/2.tgz"));
+        let wire = serde_json::to_value(&versions[1]).unwrap();
+        for (key, expected) in [
+            ("checksum", "ab"),
+            ("signature", "cd"),
+            ("publicKey", "ef"),
+            ("minAppVersion", "0.9.0"),
+        ] {
+            assert_eq!(wire[key], expected, "{key} must reach the installer");
+        }
     }
 }

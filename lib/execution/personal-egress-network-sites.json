@@ -5776,36 +5776,18 @@
       "entry": "lib/plugin/core/vscode-loader.ts#invokeVscodeRpc"
     },
     {
-      "key": "lib/plugin/core/wasm-loader.ts::invokeWasmHost>dispatch::network::58002fcd8a8a:1",
+      "key": "lib/plugin/core/wasm-loader.ts::invokeWasmHost>dispatch>send::network::b7b57413fa57:1",
       "file": "lib/plugin/core/wasm-loader.ts",
-      "owner": "invokeWasmHost>dispatch",
-      "kind": "network",
-      "primitive": "invoke",
-      "line": 71,
-      "lexicalGate": null,
-      "classification": "tool-gated",
-      "authority": "lib/plugin/core/wasm-loader.ts#invokeWasmHost",
-      "reason": "plugin_wasm_call now captures pluginExecutionContext before awaits and enters runPersonalEgressOperation before native/companion dispatch. Load/activate/status/unload remain lifecycle control plane.",
-      "basis": [
-        "lib/plugin/core/wasm-loader.ts#invokeWasmHost>dispatch",
-        "lib/plugin/core/wasm-loader.ts#callWasmExport",
-        "lib/plugin/core/invocation-identity.ts#pluginExecutionContext"
-      ],
-      "entry": "lib/plugin/core/wasm-loader.ts#invokeWasmHost"
-    },
-    {
-      "key": "lib/plugin/core/wasm-loader.ts::invokeWasmHost>dispatch::network::281151d0b576:1",
-      "file": "lib/plugin/core/wasm-loader.ts",
-      "owner": "invokeWasmHost>dispatch",
+      "owner": "invokeWasmHost>dispatch>send",
       "kind": "network",
       "primitive": "transport.call",
-      "line": 74,
+      "line": 83,
       "lexicalGate": null,
       "classification": "tool-gated",
       "authority": "lib/plugin/core/wasm-loader.ts#invokeWasmHost",
       "reason": "plugin_wasm_call now captures pluginExecutionContext before awaits and enters runPersonalEgressOperation before native/companion dispatch. Load/activate/status/unload remain lifecycle control plane.",
       "basis": [
-        "lib/plugin/core/wasm-loader.ts#invokeWasmHost>dispatch",
+        "lib/plugin/core/wasm-loader.ts#invokeWasmHost>dispatch>send",
         "lib/plugin/core/wasm-loader.ts#callWasmExport",
         "lib/plugin/core/invocation-identity.ts#pluginExecutionContext"
       ],

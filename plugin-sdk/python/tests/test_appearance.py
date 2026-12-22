@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from cognia import (
+    define_ambient_effect,
+    define_composer_decoration,
     define_font_contribution,
     define_theme,
     define_theme_pack,
@@ -119,3 +121,57 @@ def test_wallpaper_rejects_bad_source():
         define_wallpaper("wp", "W", {})
     with pytest.raises(ValueError, match="kind"):
         define_wallpaper("wp", "W", {"kind": "hologram"})
+
+
+# -- composer-decoration & ambient-effect -----------------------------------
+
+
+def test_composer_decoration_emits_manifest_field_names():
+    art = {"light": "assets/cap.svg", "dark": "assets/cap-dark.svg", "heightPx": 14}
+    d = define_composer_decoration(
+        "frost",
+        "Frost",
+        top_rim_cap=art,
+        local_particles={"preset": "snow", "allowHoverHide": True},
+        focus_glow_color={"light": "#9cf", "dark": "#39f"},
+    )
+    assert d.to_dict() == {
+        "id": "frost",
+        "name": "Frost",
+        "topRimCap": art,
+        "localParticles": {"preset": "snow", "allowHoverHide": True},
+        "focusGlowColor": {"light": "#9cf", "dark": "#39f"},
+    }
+
+
+def test_composer_decoration_rejects_unknown_particles():
+    with pytest.raises(ValueError):
+        define_composer_decoration("frost", "Frost", local_particles={"preset": "lava"})
+
+
+def test_ambient_effect_emits_manifest_field_names():
+    e = define_ambient_effect(
+        "drift",
+        "Drift",
+        "petals",
+        shape="petal",
+        color={"light": "#fbb", "dark": "#f88"},
+        intensity=0.8,
+        center_column_calm=0.5,
+    )
+    assert e.to_dict() == {
+        "id": "drift",
+        "name": "Drift",
+        "preset": "petals",
+        "shape": "petal",
+        "color": {"light": "#fbb", "dark": "#f88"},
+        "intensity": 0.8,
+        "centerColumnCalm": 0.5,
+    }
+
+
+def test_ambient_effect_rejects_unknown_preset_and_shape():
+    with pytest.raises(ValueError):
+        define_ambient_effect("drift", "Drift", "lava")
+    with pytest.raises(ValueError):
+        define_ambient_effect("drift", "Drift", "rain", shape="cube")

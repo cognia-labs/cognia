@@ -296,13 +296,19 @@ export function buildWasmToolDefinitions(
     // path params, approval and cross-plugin permissions all ride on the
     // definition the invoker resolves its policy from.
     definition: { ...toolDef },
-    execute: async (args: Record<string, unknown>) => {
+    execute: async (args: Record<string, unknown>, ctx) => {
       if (!boundGeneration) {
         throw new Error(
           `WASM tool ${pluginId}:${toolDef.name} is not bound to a runtime generation`
         )
       }
-      return callWasmExport(pluginId, "tool-execute", { kind: toolDef.name, args }, boundGeneration)
+      return callWasmExport(
+        pluginId,
+        "tool-execute",
+        { kind: toolDef.name, args },
+        boundGeneration,
+        ctx.signal
+      )
     },
   }))
 }

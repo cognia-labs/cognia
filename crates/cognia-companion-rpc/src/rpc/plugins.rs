@@ -41,6 +41,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "plugin_python_push_config",
     "plugin_python_get_tools",
     "plugin_python_call_tool",
+    "plugin_python_host_response",
     "plugin_python_call",
     "plugin_python_eval",
     "plugin_python_import",
@@ -145,6 +146,20 @@ fn package_change_error(detail: String) -> (StatusCode, Json<RpcError>) {
     } else {
         RpcError::internal(detail)
     }
+}
+
+/// Tells the Brain when a resident Node plugin has a frame to collect, so an
+/// idle plugin is not polled.
+fn node_frame_publisher(
+    bus: &Arc<cognia_companion::event_bus::EventBus>,
+) -> cognia_plugin_runtime::lifecycle::NodeFrameNotifierFactory {
+    let bus = Arc::clone(bus);
+    cognia_plugin_runtime::lifecycle::node_frame_notifier(move |payload| {
+        bus.publish(
+            cognia_plugin_runtime::lifecycle::NODE_FRAME_EVENT.to_string(),
+            payload,
+        );
+    })
 }
 
 /// Transfer errors carry a stable code prefix the device's TypeScript reads.
@@ -803,8 +818,33 @@ pub(super) async fn dispatch(
                 tool_name,
                 tool_args,
                 generation,
+                optional(&args, "execution")?,
             )
             .await
+            .map_err(plugin_rpc_error)
+        }
+        // The Brain's answer to a plugin's `ctx.*` call. Routed by the request
+        // itself, so a plugin still importing or already shutting down is
+        // answered too.
+        "plugin_python_host_response" => {
+            let services = host
+                .headless()
+                .ok_or_else(|| RpcError::headless_host_required(name))?;
+            let plugin_id: String = required_aliased(&args, "plugin_id", "pluginId")?;
+            let generation: String = required(&args, "generation")?;
+            let request_id: u64 = required_aliased(&args, "request_id", "requestId")?;
+            let ok: bool = required(&args, "ok")?;
+            cognia_plugin_runtime::python::commands::plugin_python_host_response_for_state(
+                services.python_plugins.as_ref(),
+                &plugin_id,
+                &generation,
+                request_id,
+                ok,
+                optional(&args, "result")?,
+                optional(&args, "error")?,
+            )
+            .await
+            .map(|_| Value::Null)
             .map_err(plugin_rpc_error)
         }
         "plugin_python_call" => {
@@ -1592,6 +1632,7 @@ pub(super) async fn dispatch(
                 entry,
                 extra_args.unwrap_or_default(),
                 None,
+                Some(node_frame_publisher(&services.event_bus)),
             )
             .await
             .map_err(plugin_rpc_error)
@@ -1977,6 +2018,24 @@ readline.createInterface({input: process.stdin}).on("line", (line) => {
         let (status, Json(error)) = codeserver_rpc_error("socket closed".into());
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(error.code, "service_unavailable");
+    }
+
+    #[tokio::test]
+    async fn node_frames_are_announced_on_the_bus() {
+        use cognia_companion::event_bus::{EventBus, SubscribeResult};
+
+        let bus = EventBus::new();
+        let SubscribeResult::Ok { mut receiver, .. } = bus.subscribe(None, 0) else {
+            panic!("fixture subscription failed");
+        };
+        let generation = uuid::Uuid::new_v4();
+        node_frame_publisher(&bus)("demo", generation)();
+        let frame = receiver.recv().await.expect("event bus open");
+        assert_eq!(frame.event_type, "plugin:node:frame");
+        assert_eq!(
+            frame.payload,
+            json!({ "pluginId": "demo", "generation": generation.to_string() })
+        );
     }
 
     #[test]

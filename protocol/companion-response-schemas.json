@@ -21083,6 +21083,9 @@
     "plugin_python_get_tools": {
       "$ref": "#/$defs/LegacyResult"
     },
+    "plugin_python_host_response": {
+      "$ref": "#/$defs/NullResult"
+    },
     "plugin_python_import": {
       "$ref": "#/$defs/LegacyResult"
     },
