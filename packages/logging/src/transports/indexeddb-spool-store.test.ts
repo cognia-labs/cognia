@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 
-import "@/lib/db/sqlite-indexeddb/auto"
-import { installSqliteIndexedDb } from "@/lib/db/sqlite-indexeddb"
+import "fake-indexeddb/auto"
+import { IDBFactory } from "fake-indexeddb"
 
 import type { ObservabilityEventV1 } from "../observability-event"
 import { ObservabilitySpool } from "../spool"
@@ -44,7 +44,7 @@ function makeEvent(
 }
 
 beforeEach(() => {
-  installSqliteIndexedDb({ mode: "memory" })
+  globalThis.indexedDB = new IDBFactory()
 })
 
 describe("IndexedDBObservabilitySpoolStore", () => {

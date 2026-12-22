@@ -125,6 +125,20 @@ function isPlainObject(value: object): boolean {
   return proto === Object.prototype || proto === null
 }
 
+/** Assigning `__proto__` sets the prototype and drops the entry; define it instead. */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key !== "__proto__") {
+    target[key] = value
+    return
+  }
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 /**
  * Check whether `value` can take the ultra-fast direct `JSON.stringify` path
  * without losing any structured-clone fidelity.
@@ -430,7 +444,7 @@ function snapshotAndValidate(value: unknown, ctx: SnapshotContext): unknown {
   ctx.seen.set(obj, copy)
   for (const key of Object.keys(obj as Record<string, unknown>)) {
     if (key === ENVELOPE_KEY) ctx.hasSpecial = true
-    copy[key] = snapshotAndValidate((obj as Record<string, unknown>)[key], ctx)
+    setOwn(copy, key, snapshotAndValidate((obj as Record<string, unknown>)[key], ctx))
   }
   return copy
 }
@@ -709,7 +723,7 @@ function encodeEnvelopeNode(
     return { [ENVELOPE_KEY]: { type: "escaped-object", id: refId, entries } }
   }
   for (const k of keys) {
-    out[k] = encodeEnvelopeNode(source[k], opts, visited, nextRef)
+    setOwn(out, k, encodeEnvelopeNode(source[k], opts, visited, nextRef))
   }
   return out
 }
@@ -997,7 +1011,7 @@ function decodeEnvelopeNode(
         const out: Record<string, unknown> = {}
         if (typeof env.id === "number") refs.set(env.id, out)
         for (const [k, v] of env.entries as Array<[string, unknown]>) {
-          out[k] = decodeEnvelopeNode(v, binaryRoot, refs)
+          setOwn(out, k, decodeEnvelopeNode(v, binaryRoot, refs))
         }
         return out
       }
@@ -1013,7 +1027,7 @@ function decodeEnvelopeNode(
 
   const out: Record<string, unknown> = {}
   for (const k of keys) {
-    out[k] = decodeEnvelopeNode(obj[k], binaryRoot, refs)
+    setOwn(out, k, decodeEnvelopeNode(obj[k], binaryRoot, refs))
   }
   return out
 }

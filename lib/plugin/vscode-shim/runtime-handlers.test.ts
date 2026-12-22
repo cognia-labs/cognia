@@ -40,6 +40,7 @@ import {
 import {
   __makeSession,
   __resetAuthRegistryForTesting,
+  setAuthProviderOwnershipStore,
   getProvider,
   registerAuthenticationProvider,
 } from "@/lib/plugin/auth/auth-provider-registry"
@@ -79,6 +80,8 @@ describe("VS Code host-neutral runtime handlers", () => {
     __resetCommandRegistryForTesting()
     __resetTaskRegistryForTesting()
     __resetAuthRegistryForTesting()
+    let owners: string | null = null
+    setAuthProviderOwnershipStore({ read: () => owners, write: (value) => void (owners = value) })
     jest.clearAllMocks()
     listPermissions.mockResolvedValue(["secrets:read", "secrets:write"])
     configureVscodeRuntimeHandlersForTesting(invokeSidecar)

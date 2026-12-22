@@ -404,13 +404,11 @@ export async function ensurePluginDbSchema(
 
     let db = await openExistingPluginDb(mainDatabaseName, pluginId)
     let schemasByStore: Record<string, string> = {}
-    let hadPriorRegistration = false
+    // The dedicated DB can exist without a ledger (an interrupted restore), so
+    // the registration is looked for in both.
+    const hadPriorRegistration = Boolean(await readAuthoritativePluginMeta(mainDb, pluginId))
 
     if (!db) {
-      if (!mainDb.isOpen()) await mainDb.open()
-      if (mainDb.tables.some((t) => t.name === "pluginDexieMeta")) {
-        hadPriorRegistration = Boolean(await mainDb.table("pluginDexieMeta").get(pluginId))
-      }
       // Brand-new plugin DB: create at v1 directly with all declared stores —
       // zero close→bump→reopen!
       schemasByStore = { ...declaredSchemas }
@@ -420,7 +418,6 @@ export async function ensurePluginDbSchema(
       const cachedSpec = knownSchemas.get(dbName)
       schemasByStore = { ...(cachedSpec?.tableSchemas ?? {}) }
       const localMeta = await db.table<PluginLocalMetaRow, string>("pluginDexieMeta").get(pluginId)
-      hadPriorRegistration = Boolean(localMeta)
       const liveTables = new Set(db.tables.map((t) => t.name))
       const physicalStores = new Set(Array.from(db.backendDB().objectStoreNames))
       const allLiveAndPhysical = namespacedNames.every(
@@ -528,19 +525,43 @@ export async function deleteDedicatedPluginDb(
   })
 }
 
-/** Read a plugin's authoritative metadata from its dedicated DB, falling back to `mainDb` pre-cutover. */
+async function readMainMeta(
+  mainDb: Dexie,
+  pluginId: string
+): Promise<PluginLocalMetaRow | undefined> {
+  if (!mainDb.isOpen()) await mainDb.open()
+  if (!mainDb.tables.some((t) => t.name === "pluginDexieMeta")) return undefined
+  return (await mainDb.table("pluginDexieMeta").get(pluginId)) as PluginLocalMetaRow | undefined
+}
+
+/**
+ * The database that holds `pluginId`'s data now, and the ledger that describes
+ * it. The dedicated DB existing is not enough: a restore or a cutover that was
+ * interrupted leaves one behind without a ledger, or with one still
+ * `in_progress`, and until the move commits the legacy stores in `mainDb` are
+ * the plugin's data.
+ */
+export async function resolvePluginDataDb(
+  mainDb: Dexie,
+  pluginId: string
+): Promise<{ db: Dexie; meta: PluginLocalMetaRow | undefined }> {
+  const dedicated = await openExistingPluginDb(mainDb.name, pluginId)
+  const local = dedicated
+    ? await dedicated.table<PluginLocalMetaRow, string>("pluginDexieMeta").get(pluginId)
+    : undefined
+  if (dedicated && local && local.cutoverState !== "in_progress") {
+    return { db: dedicated, meta: local }
+  }
+  const legacy = await readMainMeta(mainDb, pluginId)
+  return legacy ? { db: mainDb, meta: legacy } : { db: dedicated ?? mainDb, meta: local }
+}
+
+/** Read the ledger of the database that holds the plugin's data ({@link resolvePluginDataDb}). */
 export async function readAuthoritativePluginMeta(
   mainDb: Dexie,
   pluginId: string
 ): Promise<PluginLocalMetaRow | undefined> {
-  const dedicated = await openExistingPluginDb(mainDb.name, pluginId)
-  if (dedicated) {
-    const local = await dedicated.table<PluginLocalMetaRow, string>("pluginDexieMeta").get(pluginId)
-    if (local) return local
-  }
-  if (!mainDb.isOpen()) await mainDb.open()
-  if (!mainDb.tables.some((t) => t.name === "pluginDexieMeta")) return undefined
-  return (await mainDb.table("pluginDexieMeta").get(pluginId)) as PluginLocalMetaRow | undefined
+  return (await resolvePluginDataDb(mainDb, pluginId)).meta
 }
 
 /** List every plugin DB currently cached/open for `mainDatabaseName` (for telemetry/cleanup). */

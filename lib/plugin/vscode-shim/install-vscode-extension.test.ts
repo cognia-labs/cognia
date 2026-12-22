@@ -673,11 +673,21 @@ describe("lifecycle contract (ADR-0258)", () => {
       } as never)
     }
 
+    const controller = new AbortController()
+    if (scenario.fault === "cancel") {
+      // The user cancels while the previous version is being snapshotted.
+      const snapshot = mockBackup.createBackup.getMockImplementation()!
+      mockBackup.createBackup.mockImplementationOnce(async (...args: unknown[]) => {
+        controller.abort(new Error("cancelled by the user"))
+        return (snapshot as (...args: unknown[]) => never)(...args)
+      })
+    }
+
     let outcome: ReplacementObservation["outcome"] = "succeeded"
     try {
-      await commitVscodeExtension(prepared)
-    } catch {
-      outcome = "failed"
+      await commitVscodeExtension(prepared, { signal: controller.signal })
+    } catch (error) {
+      outcome = error === controller.signal.reason ? "cancelled" : "failed"
     }
     return {
       outcome,

@@ -23,10 +23,7 @@ import { getDb } from "@/lib/db/schema"
 import { listPluginDataSnapshots } from "@/lib/db/plugin-data-snapshots"
 import { getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
 import { estimatePluginTableBytes, extrapolateRowBytes } from "@/lib/plugin/dexie/data-snapshots"
-import {
-  openExistingPluginDb,
-  readAuthoritativePluginMeta,
-} from "@/lib/plugin/dexie/plugin-db-manager"
+import { resolvePluginDataDb } from "@/lib/plugin/dexie/plugin-db-manager"
 
 /** Rows sampled per host table to estimate its size. */
 const SAMPLE_ROWS = 100
@@ -106,10 +103,10 @@ export async function estimatePluginStorage(
   db: Dexie = getDb()
 ): Promise<PluginStorageEstimate> {
   if (!db.isOpen()) await db.open()
-  const meta =
-    (await readAuthoritativePluginMeta(db, pluginId)) ?? (await getPluginDexieMeta(pluginId))
-  const dedicated = await openExistingPluginDb(db.name, pluginId)
-  const pluginDataDb = dedicated ?? db
+  const owner = await resolvePluginDataDb(db, pluginId)
+  const meta = owner.meta ?? (await getPluginDexieMeta(pluginId))
+  const pluginDataDb = owner.db
+  const isDedicated = pluginDataDb !== db
   if (!pluginDataDb.isOpen()) await pluginDataDb.open()
 
   const declared = new Set(pluginDataDb.tables.map((table) => table.name))
@@ -125,7 +122,7 @@ export async function estimatePluginStorage(
         ...(await estimatePluginTableBytes(pluginDataDb, name)),
       })
     } else if (physical.has(name)) {
-      if (!dedicated && typeof pluginDataDb.backendDB().transaction === "function") {
+      if (!isDedicated && typeof pluginDataDb.backendDB().transaction === "function") {
         // Pre-cutover legacy store in CogniaDB: estimate via readonly native IDB
         // cursor without reopening CogniaDB.
         try {
@@ -148,8 +145,7 @@ export async function estimatePluginStorage(
     tables.push({ table, kind: "host", ...(await estimateCollection(byPlugin(table))) })
   }
 
-  const snapshotDb = dedicated ?? db
-  const snapshots = await listPluginDataSnapshots(snapshotDb, pluginId)
+  const snapshots = await listPluginDataSnapshots(pluginDataDb, pluginId)
   const snapshotIds = snapshots.map((snapshot) => snapshot.id)
   tables.push({
     table: "pluginDataSnapshots",
@@ -163,7 +159,7 @@ export async function estimatePluginStorage(
     ...(snapshotIds.length === 0
       ? { rows: 0, estimatedBytes: 0 }
       : await estimateCollection(() =>
-          snapshotDb.table("pluginDataSnapshotRows").where("snapshotId").anyOf(snapshotIds)
+          pluginDataDb.table("pluginDataSnapshotRows").where("snapshotId").anyOf(snapshotIds)
         )),
   })
 

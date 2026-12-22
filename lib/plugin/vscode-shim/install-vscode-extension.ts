@@ -222,6 +222,15 @@ async function undoPackage(
   return failures
 }
 
+export interface CommitVscodeExtensionOptions {
+  viaCogpack?: CogpackProvenance
+  /**
+   * Cancels the install up to the moment the host replaces the package: the
+   * commit then throws the signal's reason with the previous runtime back.
+   */
+  signal?: AbortSignal
+}
+
 /**
  * Unpack a prepared extension to disk, record it in Dexie and register it
  * with the runtime, as one transaction. Desktop only: elsewhere there is no
@@ -236,8 +245,10 @@ async function undoPackage(
  */
 export async function commitVscodeExtension(
   prepared: PreparedVscodeExtension,
-  provenance: { viaCogpack?: CogpackProvenance } = {}
+  options: CommitVscodeExtensionOptions = {}
 ): Promise<VscodeExtensionCommit> {
+  const { signal, viaCogpack } = options
+  signal?.throwIfAborted()
   const { bytes, vsix, adapted, stagedPath } = prepared
   if (!canUseTauriInvoke()) throw new VscodeExtensionsUnavailableError()
   const id = adapted.manifest.id
@@ -284,6 +295,7 @@ export async function commitVscodeExtension(
       }
       row = await manager.withPluginPackageMutation(id, async () => {
         const { invoke } = await import("@tauri-apps/api/core")
+        signal?.throwIfAborted()
         // Two commands, one installer behind them. `..._from_path` is used when
         // the downloader already put a verified copy on disk; the base64 form is
         // for bytes that only ever existed in the renderer (drag-drop).
@@ -310,7 +322,7 @@ export async function commitVscodeExtension(
           )
         }
         try {
-          return await recordCommittedPackage(manager, prepared, result, replaced, provenance)
+          return await recordCommittedPackage(manager, prepared, result, replaced, viaCogpack)
         } catch (error) {
           const failures = await undoPackage(manager, id, result.installPath, replaced)
           if (failures.length === 0) throw error
@@ -367,7 +379,7 @@ async function recordCommittedPackage(
   prepared: PreparedVscodeExtension,
   result: RustInstallResult,
   replaced: ReplacedInstall,
-  provenance: { viaCogpack?: CogpackProvenance }
+  viaCogpack: CogpackProvenance | undefined
 ): Promise<PluginRow> {
   const { vsix, adapted } = prepared
   if (result.sha256Hex.toLowerCase() !== vsix.sha256.toLowerCase()) {
@@ -396,7 +408,7 @@ async function recordCommittedPackage(
     pluginId: adapted.manifest.id,
     version: adapted.manifest.version,
     origin: vscodeInstallOrigin(adapted.manifest.vscodeExtension, vsix.sha256),
-    viaCogpack: provenance.viaCogpack,
+    viaCogpack,
   })
   return row
 }

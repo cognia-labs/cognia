@@ -254,6 +254,20 @@ describe("PluginTelemetryRecorder", () => {
     expect(delta.calls).toBe(2)
     expect(delta.failures).toBe(2)
   })
+
+  it("orders the last error by when it happened, not when it was recorded (P05)", () => {
+    const { deps } = makeDeps()
+    const recorder = new PluginTelemetryRecorder(deps)
+    const call = { pluginId: "p", channel: "api" as const, name: "x", durationMs: 1, ok: false }
+    recorder.record({ ...call, errorCode: "LATER", at: T0 + 1_000 })
+    recorder.record({ ...call, errorCode: "EARLY", at: T0 })
+    expect(recorder.pendingAll()[0]).toMatchObject({
+      failures: 2,
+      lastErrorCode: "LATER",
+      lastErrorAt: T0 + 1_000,
+    })
+    recorder.dispose()
+  })
 })
 
 describe("apiAuditToTelemetry", () => {

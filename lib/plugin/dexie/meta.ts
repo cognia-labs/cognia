@@ -1,8 +1,8 @@
 import { getDb, type PluginDexieMeta as CorePluginDexieMeta } from "@/lib/db/schema"
 import type Dexie from "dexie"
 import {
-  openExistingPluginDb,
   readAuthoritativePluginMeta,
+  resolvePluginDataDb,
   type PluginLocalMetaRow,
 } from "./plugin-db-manager"
 
@@ -17,7 +17,7 @@ export interface PluginDexieMeta extends CorePluginDexieMeta {
 
 /**
  * Read a plugin's authoritative metadata from its dedicated `PluginDexieDB`,
- * falling back to `CogniaDB.pluginDexieMeta` only for pre-cutover plugins.
+ * falling back to `CogniaDB.pluginDexieMeta` until its cutover has completed.
  */
 export async function getPluginDexieMeta(pluginId: string): Promise<PluginDexieMeta | undefined> {
   return readAuthoritativePluginMeta(getDb() as unknown as Dexie, pluginId)
@@ -25,16 +25,14 @@ export async function getPluginDexieMeta(pluginId: string): Promise<PluginDexieM
 
 /**
  * Establish a known legacy baseline without creating a registration or
- * advancing an existing ledger. Writes to the plugin's dedicated DB when
- * present, falling back to `db` for pre-cutover plugins or standalone test DBs.
+ * advancing an existing ledger. Writes to whichever DB holds the plugin's data.
  */
 export async function baselinePluginMigrationVersion(
   db: Dexie,
   pluginId: string,
   version: number
 ): Promise<number | undefined> {
-  const dedicated = await openExistingPluginDb(db.name, pluginId)
-  const targetDb = dedicated ?? db
+  const { db: targetDb } = await resolvePluginDataDb(db, pluginId)
   const table = targetDb.table<PluginLocalMetaRow, string>("pluginDexieMeta")
   return targetDb.transaction("rw", table, async () => {
     const current = await table.get(pluginId)

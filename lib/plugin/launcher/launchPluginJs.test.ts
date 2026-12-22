@@ -1,3 +1,8 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createInterface } from "node:readline"
 import {
   buildLaunchArgv,
   deriveScopeFromManifest,
@@ -6,9 +11,19 @@ import {
   nodePermissionSupport,
   type NodePermissionScope,
   type PluginJsHostInvoker,
+  type PluginJsHostSubscriber,
   encodeNodePluginValue,
   reviveNodePluginValue,
 } from "./launchPluginJs"
+
+const mockTauriInvoke = jest.fn()
+const mockTauriListen = jest.fn()
+jest.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => mockTauriInvoke(...args),
+}))
+jest.mock("@tauri-apps/api/event", () => ({
+  listen: (...args: unknown[]) => mockTauriListen(...args),
+}))
 
 describe("nodePermissionSupport", () => {
   it("reports scoped filesystem grants as supported", () => {
@@ -669,7 +684,12 @@ describe("launchPluginJs", () => {
     let exchangeCalls = 0
     const invoker = jest.fn(async (command: string, args: Record<string, unknown>) => {
       if (command === "plugin_launch_js") {
-        return { command: "node", argv: ["--permission"], generation: "gen-ev" }
+        return {
+          command: "node",
+          argv: ["--permission"],
+          generation: "gen-ev",
+          frameEvents: true,
+        }
       }
       if (command === "plugin_stop_js" || command === "plugin_deactivate_js") return undefined
       exchangeCalls += 1
@@ -694,8 +714,9 @@ describe("launchPluginJs", () => {
     const result = await launchPluginJs({
       ...launchOptions,
       hostInvoker: invoker as PluginJsHostInvoker,
-      frameNotifier: async (onFrame) => {
-        notifyFrame = onFrame
+      hostSubscriber: async (event, handler) => {
+        expect(event).toBe("plugin:node:frame")
+        notifyFrame = () => handler({ pluginId: "demo", generation: "gen-ev" } as never)
         return unlisten
       },
     })
@@ -808,4 +829,242 @@ it("splits large binary host replies and reassembles writes within the exchange 
   await result.process.kill()
   expect(parts).toBeGreaterThan(0)
   expect(Buffer.from(received!).equals(Buffer.from(data))).toBe(true)
+})
+
+describe("frame wake-up behind a host invoker (P07)", () => {
+  type Handler = (payload: { pluginId: string; generation: string }) => void
+  /** A host that answers `activate`, and then only speaks when told to. */
+  function quietHost(frameEvents: boolean) {
+    const inbox: Frame[] = []
+    let handler: Handler | undefined
+    let exited = false
+    let exchanges = 0
+    const invoker = jest.fn(async (command: string, args: Record<string, unknown>) => {
+      if (command === "plugin_launch_js")
+        return { command: "node", argv: ["--permission"], generation: "generation", frameEvents }
+      if (command !== "plugin_invoke_js_callback") return undefined
+      exchanges += 1
+      const { frames, waitMs } = args.args as { frames: Frame[]; waitMs: number }
+      for (const frame of frames) {
+        if (frame.type !== "activate") continue
+        inbox.push({
+          type: "activated",
+          id: frame.id,
+          hooks: { ping: { $callback: "ping" } },
+          exports: {},
+        })
+        announce()
+      }
+      if (!inbox.length && waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs))
+      if (exited) throw new Error("Node plugin exited before replying")
+      return { frames: inbox.splice(0) }
+    })
+    const announce = (generation = "generation") => handler?.({ pluginId: "demo", generation })
+    const subscriber = jest.fn(async (_event: string, next: Handler) => {
+      handler = next
+      return () => (handler = undefined)
+    })
+    return {
+      launch: (context: object = {}) =>
+        launchPluginJs({
+          ...launchOptions,
+          context,
+          hostInvoker: invoker as PluginJsHostInvoker,
+          hostSubscriber: subscriber as unknown as PluginJsHostSubscriber,
+        }),
+      invoker,
+      subscriber,
+      announce,
+      push: (frame: Frame) => {
+        inbox.push(frame)
+        announce()
+      },
+      exit: () => {
+        exited = true
+        announce()
+      },
+      get exchanges() {
+        return exchanges
+      },
+    }
+  }
+  const idle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it("sleeps while idle, wakes for a frame the child starts, and ignores other generations", async () => {
+    const host = quietHost(true)
+    const set = jest.fn()
+    const launched = await host.launch({ storage: { set } })
+    await idle(20)
+    const settled = host.exchanges
+    await idle(300)
+    host.announce("older-generation")
+    await idle(20)
+    expect(host.exchanges).toBe(settled)
+    host.push({ type: "call", id: "late", path: "storage.set", args: ["key", "value"] })
+    await idle(20)
+    expect(set).toHaveBeenCalledWith("key", "value")
+    await launched.process.kill()
+  })
+
+  it("reports the child's exit to an idle plugin at once", async () => {
+    const host = quietHost(true)
+    const launched = await host.launch()
+    await idle(20)
+    host.exit()
+    await idle(20)
+    await expect(launched.process.isRunning()).resolves.toBe(false)
+    await expect(launched.invokeCallback("ping", [])).rejects.toThrow("exited before replying")
+  })
+
+  it("hears frames through Tauri events when no host is injected", async () => {
+    const host = quietHost(true)
+    let deliver!: (event: { payload: unknown }) => void
+    const unlisten = jest.fn()
+    mockTauriInvoke.mockImplementation(host.invoker)
+    mockTauriListen.mockImplementation(async (event, handler) => {
+      expect(event).toBe("plugin:node:frame")
+      deliver = handler
+      return unlisten
+    })
+    host.subscriber("", (payload) => deliver({ payload }))
+    const launched = await launchPluginJs(launchOptions)
+    await idle(20)
+    const settled = host.exchanges
+    await idle(250)
+    expect(host.exchanges).toBe(settled)
+    await launched.process.kill()
+    expect(unlisten).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps polling a host that does not announce frames", async () => {
+    const host = quietHost(false)
+    const launched = await host.launch()
+    await idle(20)
+    const settled = host.exchanges
+    await idle(250)
+    expect(host.subscriber).not.toHaveBeenCalled()
+    expect(host.exchanges).toBeGreaterThan(settled)
+    await launched.process.kill()
+  })
+})
+
+describe("host state in a real resident process (R04)", () => {
+  /** The native host's part, over a real child running the real bootstrap. */
+  function realHost(directory: string) {
+    let child: ChildProcessWithoutNullStreams
+    let inbox: Frame[] = []
+    const invoker = async (command: string, args: Record<string, unknown>) => {
+      if (command === "plugin_launch_js") {
+        child = spawn(globalThis.process.execPath, [
+          "--input-type=module",
+          "--eval",
+          readFileSync(join(__dirname, "../../../scripts/plugin/node-plugin-host.mjs"), "utf8"),
+          "resident",
+          join(directory, "plugin.mjs"),
+          "demo",
+        ])
+        child.stderr.resume()
+        await new Promise<void>((resolve) => {
+          createInterface({ input: child.stdout }).on("line", (line) => {
+            const frame = JSON.parse(line.slice(line.indexOf("{")))
+            if (frame.type === "ready") resolve()
+            else inbox.push(frame)
+          })
+        })
+        return { command: "node", argv: ["--permission"], generation: "generation" }
+      }
+      if (command === "plugin_stop_js") {
+        child.kill()
+        return undefined
+      }
+      if (command === "plugin_deactivate_js") {
+        child.stdin.write(`${JSON.stringify({ type: "deactivate", id: "deactivate" })}\n`)
+        return undefined
+      }
+      for (const frame of (args.args as { frames: Frame[] }).frames)
+        child.stdin.write(`${JSON.stringify(frame)}\n`)
+      if (!inbox.length) await new Promise((resolve) => setTimeout(resolve, 2))
+      const frames = inbox
+      inbox = []
+      return { frames }
+    }
+    return invoker as PluginJsHostInvoker
+  }
+
+  it("answers change callbacks, later tool calls and a relaunch with the current config", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "cognia-node-state-"))
+    writeFileSync(
+      join(directory, "plugin.mjs"),
+      `export default { activate(ctx) {
+        const read = () => [ctx.config.flag, ctx.configuration.get("flag"), ctx.i18n.getCurrentLocale()]
+        return {
+          onConfigChange: (config) => [config.flag, ...read()],
+          tool: read,
+          save: async () => { await ctx.configuration.update("flag", "own"); return read() },
+        }
+      } }`
+    )
+    let flag = "old"
+    let locale = "en"
+    const listeners = new Set<() => void>()
+    const change = (next: { flag?: string; locale?: string }) => {
+      flag = next.flag ?? flag
+      locale = next.locale ?? locale
+      listeners.forEach((listener) => listener())
+    }
+    const context = {
+      get config() {
+        return { flag }
+      },
+      configuration: { update: async (_key: string, value: string) => change({ flag: value }) },
+      i18n: {
+        getCurrentLocale: () => locale,
+        getAvailableLocales: () => ["en", "zh-CN"],
+        getLocaleName: (id: string) => id,
+      },
+    }
+    type Hooks = Record<
+      "onConfigChange" | "tool" | "save",
+      (...args: unknown[]) => Promise<unknown>
+    >
+    const launch = async () => {
+      const launched = await launchPluginJs({
+        ...launchOptions,
+        context,
+        hostInvoker: realHost(directory),
+        subscribeHostState: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      })
+      return { launched, hooks: launched.activation.hooks as Hooks }
+    }
+    try {
+      const { launched, hooks } = await launch()
+      const saves = ["a", "b"].map((value) => {
+        change({ flag: value })
+        return hooks.onConfigChange({ flag: value })
+      })
+      await expect(Promise.all(saves)).resolves.toEqual([
+        ["a", "a", "a", "en"],
+        ["b", "b", "b", "en"],
+      ])
+      change({ locale: "zh-CN" })
+      await expect(hooks.tool()).resolves.toEqual(["b", "b", "zh-CN"])
+      await expect(hooks.save()).resolves.toEqual(["own", "own", "zh-CN"])
+      await launched.deactivate()
+      expect(listeners.size).toBe(0)
+
+      change({ flag: "while stopped" })
+      const relaunched = await launch()
+      await expect(relaunched.hooks.tool()).resolves.toEqual([
+        "while stopped",
+        "while stopped",
+        "zh-CN",
+      ])
+      await relaunched.launched.deactivate()
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 20_000)
 })

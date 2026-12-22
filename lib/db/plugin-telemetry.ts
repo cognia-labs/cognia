@@ -31,6 +31,8 @@ export interface PluginTelemetryRow {
   latencyBuckets: number[]
   /** Error code of the most recent failure in the hour. */
   lastErrorCode?: string
+  /** When that failure happened (ms). Windows flush out of order, so this decides which code is latest. */
+  lastErrorAt?: number
   updatedAt: number
 }
 
@@ -62,7 +64,10 @@ export function mergePluginTelemetryRow(
   now: number
 ): PluginTelemetryRow {
   const id = pluginTelemetryRowId(delta.pluginId, delta.hourStart, delta.channel, delta.name)
-  const lastErrorCode = delta.lastErrorCode ?? existing?.lastErrorCode
+  const latest =
+    delta.lastErrorCode !== undefined && (delta.lastErrorAt ?? 0) >= (existing?.lastErrorAt ?? 0)
+      ? delta
+      : existing
   return {
     id,
     pluginId: delta.pluginId,
@@ -73,7 +78,8 @@ export function mergePluginTelemetryRow(
     failures: (existing?.failures ?? 0) + delta.failures,
     totalMs: (existing?.totalMs ?? 0) + delta.totalMs,
     latencyBuckets: addBuckets(existing?.latencyBuckets ?? [], delta.latencyBuckets),
-    ...(lastErrorCode !== undefined ? { lastErrorCode } : {}),
+    ...(latest?.lastErrorCode !== undefined ? { lastErrorCode: latest.lastErrorCode } : {}),
+    ...(latest?.lastErrorAt !== undefined ? { lastErrorAt: latest.lastErrorAt } : {}),
     updatedAt: now,
   }
 }

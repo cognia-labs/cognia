@@ -64,6 +64,21 @@ export function nodePermissionSupport(permission: PluginPermission): NodePermiss
 
 export type PluginJsHostInvoker = <T>(command: string, args: Record<string, unknown>) => Promise<T>
 
+export type PluginJsHostSubscriber = <T>(
+  event: string,
+  handler: (payload: T) => void
+) => Promise<() => void> | (() => void)
+
+/** Announces that the native host buffered a frame, or saw the child exit. */
+export const NODE_FRAME_EVENT = "plugin:node:frame"
+
+/**
+ * Reserved callback id of the resident host: replaces its copy of the host
+ * state. The state travels beside `args`, which the native host caps far below
+ * the size a config may have. Mirrored in `scripts/plugin/node-plugin-host.mjs`.
+ */
+export const HOST_STATE_CALLBACK = "$state"
+
 export interface HostPluginProcess {
   killed: boolean
   isRunning(): Promise<boolean>
@@ -78,12 +93,17 @@ export interface LaunchPluginJsOptions {
   cwd?: string
   hostInvoker?: PluginJsHostInvoker
   /**
-   * Optional event-push notifier triggered whenever the native host buffers an
-   * inbound frame for this plugin generation. When omitted and using the
-   * default Tauri invoker, `launchPluginJs` automatically subscribes to the
-   * `"plugin:node:frame"` Tauri event so idle resident plugins do 0 Hz polling.
+   * Event subscription of the host behind `hostInvoker`; Tauri events when
+   * neither is given. A host that reports `frameEvents` at launch announces
+   * every frame it buffers as {@link NODE_FRAME_EVENT}, so an idle plugin costs
+   * no exchange calls. Any other host is polled.
    */
-  frameNotifier?: (onFrame: () => void) => Promise<() => void>
+  hostSubscriber?: PluginJsHostSubscriber
+  /**
+   * Hear every change to the host state the child holds a copy of (its config
+   * and the app locale). It must fire before the plugin's own change callbacks.
+   */
+  subscribeHostState?: (onChange: () => void) => () => void
   context?: object
   manifest?: PluginManifest
   requestTimeoutMs?: number
@@ -339,6 +359,7 @@ export async function launchPluginJs(
     command: string
     argv: string[]
     generation: string
+    frameEvents?: boolean
   }>("plugin_launch_js", {
     pluginId: options.pluginId,
     pluginPath: options.cwd,
@@ -372,6 +393,7 @@ export async function launchPluginJs(
   let stopping: Promise<void> | undefined
   let eventPushActive = false
   let unlistenFrameEvents: (() => void) | null = null
+  let unsubscribeHostState: (() => void) | undefined
   let wakeSignal = false
   let wakeResolver: (() => void) | null = null
   const wakePump = () => {
@@ -488,6 +510,8 @@ export async function launchPluginJs(
       stopping = (async () => {
         closed = true
         wakePump()
+        unsubscribeHostState?.()
+        unsubscribeHostState = undefined
         const unlisten = unlistenFrameEvents
         unlistenFrameEvents = null
         try {
@@ -880,6 +904,26 @@ export async function launchPluginJs(
     }
   }
   try {
+    const onFrameEvent = (payload?: { pluginId?: string; generation?: string }) => {
+      if (payload?.pluginId === options.pluginId && payload.generation === launched.generation)
+        wakePump()
+    }
+    const subscribe: PluginJsHostSubscriber | undefined =
+      options.hostSubscriber ??
+      (options.hostInvoker
+        ? undefined
+        : async (event, handler) => {
+            const { listen } = await import("@tauri-apps/api/event")
+            return listen(event, ({ payload }) => handler(payload as never))
+          })
+    if (launched.frameEvents && subscribe) {
+      try {
+        unlistenFrameEvents = await subscribe(NODE_FRAME_EVENT, onFrameEvent)
+        eventPushActive = true
+      } catch {
+        eventPushActive = false
+      }
+    }
     const i18n = context.i18n as
       | {
           getCurrentLocale?: () => string
@@ -892,12 +936,17 @@ export async function launchPluginJs(
       { getGrantedPermissions?: () => string[] } | undefined
     const configuration = context.configuration as
       { getAll?: () => Record<string, unknown> } | undefined
+    const readConfig = () => context.config ?? configuration?.getAll?.() ?? {}
+    const encodeHostState = () =>
+      encodeNodePluginValue({ config: readConfig(), locale: i18n?.getCurrentLocale?.() }, () => {
+        throw new Error("Node plugin host state contains a function")
+      })
     const snapshot = encodeNodePluginValue(
       {
         pluginId: context.pluginId ?? options.pluginId,
         pluginPath: context.pluginPath ?? options.cwd,
         manifest: context.manifest ?? options.manifest ?? {},
-        config: context.config ?? configuration?.getAll?.() ?? {},
+        config: readConfig(),
         capabilities: context.capabilities,
         local: {
           permissions: permissions?.getGrantedPermissions?.() ?? [],
@@ -917,36 +966,21 @@ export async function launchPluginJs(
         throw new Error("Node plugin snapshot contains a function")
       }
     ) as Record<string, unknown>
-    if (options.frameNotifier) {
-      try {
-        unlistenFrameEvents = await options.frameNotifier(() => wakePump())
-        eventPushActive = true
-      } catch {
-        eventPushActive = false
-      }
-    } else if (!options.hostInvoker) {
-      try {
-        const { listen } = await import("@tauri-apps/api/event")
-        unlistenFrameEvents = await listen<{ pluginId?: string; generation?: string }>(
-          "plugin:node:frame",
-          (event) => {
-            if (
-              event.payload?.pluginId === options.pluginId &&
-              event.payload?.generation === launched.generation
-            ) {
-              wakePump()
-            }
-          }
-        )
-        eventPushActive = true
-      } catch {
-        eventPushActive = false
-      }
-    }
     const lifecycle = context.lifecycle as { signal?: AbortSignal } | undefined
     if (lifecycle?.signal instanceof AbortSignal) {
       snapshot.lifecycleSignal = encodeSignal("generation", lifecycle.signal)
     }
+    // No await between the snapshot above and this request: a change in between
+    // would reach the child before the state it replaces.
+    let sentHostState = JSON.stringify(encodeHostState())
+    unsubscribeHostState = options.subscribeHostState?.(() => {
+      if (closed) return
+      const state = encodeHostState()
+      const serialized = JSON.stringify(state)
+      if (serialized === sentHostState) return
+      sentHostState = serialized
+      enqueueOutbox({ type: "invoke", callbackId: HOST_STATE_CALLBACK, args: [], state })
+    })
     const activationRequest = request({ type: "activate", snapshot }, Math.min(timeoutMs, 30_000))
     void pump()
     const frame = await activationRequest

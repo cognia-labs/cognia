@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 
-import "@/lib/db/sqlite-indexeddb/auto"
-import { installSqliteIndexedDb } from "@/lib/db/sqlite-indexeddb"
+import "fake-indexeddb/auto"
+import { IDBFactory } from "fake-indexeddb"
 import {
   IndexedDBRemoteRetryQueueStore,
   createRemoteRetryQueueStore,
@@ -23,7 +23,7 @@ function makeEntry(id: string): StructuredLogEntry {
 }
 
 beforeEach(() => {
-  installSqliteIndexedDb({ mode: "memory" })
+  globalThis.indexedDB = new IDBFactory()
 })
 
 describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {

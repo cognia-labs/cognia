@@ -18,6 +18,7 @@ import type { IndexableType, Table } from "dexie"
 import {
   deletePluginDataSnapshotRecords,
   listPluginDataSnapshots,
+  PLUGIN_DATA_SNAPSHOTS_TABLE,
   pluginDataSnapshotStores,
   type CapturedPluginDataSnapshot,
   type PluginDataSnapshotRecord,
@@ -246,6 +247,37 @@ export async function recordSkippedPluginDataSnapshot(
     reason: "insufficient-space",
   }
   await pluginDataSnapshotStores(db).snapshots.add(record)
+  return record
+}
+
+/**
+ * The captured snapshot `snapshotId` of `pluginId` in `db`, with every chunk
+ * its tables name still stored; throws otherwise.
+ */
+export async function assertPluginDataSnapshotComplete(
+  db: Dexie,
+  pluginId: string,
+  snapshotId: string
+): Promise<CapturedPluginDataSnapshot> {
+  const declared = db.tables.some((table) => table.name === PLUGIN_DATA_SNAPSHOTS_TABLE)
+  const record = declared ? await pluginDataSnapshotStores(db).snapshots.get(snapshotId) : undefined
+  if (!record || record.pluginId !== pluginId || record.kind !== "captured") {
+    throw new Error(`Plugin "${pluginId}" has no data snapshot ${snapshotId} to restore`)
+  }
+  const stored = new Set(
+    (
+      await pluginDataSnapshotStores(db).chunks.where("snapshotId").equals(record.id).primaryKeys()
+    ).map((key) => JSON.stringify(key))
+  )
+  for (const table of record.tables) {
+    for (let chunk = 0; chunk < table.chunks; chunk += 1) {
+      if (!stored.has(JSON.stringify([record.id, table.name, chunk]))) {
+        throw new Error(
+          `Data snapshot ${record.id} of "${pluginId}" is missing chunk ${chunk} of ${table.name}`
+        )
+      }
+    }
+  }
   return record
 }
 

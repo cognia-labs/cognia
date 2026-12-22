@@ -3,8 +3,7 @@ import * as utils from "./index"
 describe("lib/plugin/utils re-exports", () => {
   test("exposes the documented public surface", () => {
     const expected = [
-      "pluginLearningEngine",
-      "getPluginRecommendations",
+      "rankPluginRecommendations",
       "PluginI18nLoader",
       "getPluginI18nLoader",
       "resetPluginI18nLoader",

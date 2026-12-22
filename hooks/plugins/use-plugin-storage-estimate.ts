@@ -22,8 +22,11 @@ export interface PluginStorageEstimateState {
 export function usePluginStorageEstimate(
   pluginId: string | null | undefined
 ): PluginStorageEstimateState {
+  // The querier must be an `async` function: Dexie only keeps its observation
+  // zone across native awaits for one, and reads made after the zone is lost
+  // never trigger a re-run.
   const estimate = useLiveQuery(
-    () => (pluginId ? estimatePluginStorage(pluginId) : null),
+    async () => (pluginId ? estimatePluginStorage(pluginId) : null),
     [pluginId]
   )
   if (!pluginId) return { estimate: null, loading: false }

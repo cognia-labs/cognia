@@ -1769,7 +1769,7 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
     maxRows: 50_000,
     enforcement: "domain",
     reason:
-      "`lib/plugin/security/audit-log-store.ts` deletes entries older than 90 days and then the oldest past 50,000 rows, at most hourly after a write; uninstalling a plugin with its data deletes its rows.",
+      "`lib/db/plugin-audit-log.ts` drops the oldest entries past 50,000 rows on every write; `lib/plugin/security/audit-log-store.ts` deletes entries older than 90 days at most hourly after a write; uninstalling a plugin with its data deletes its rows.",
   },
   runAcknowledgements: {
     mode: "ttl",

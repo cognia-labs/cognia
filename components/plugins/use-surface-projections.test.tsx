@@ -175,6 +175,94 @@ it("reprojects when one decorator is disabled while another remains live", async
   expect(await screen.findByText("Extension content")).toBeVisible()
 })
 
+const disableOrders = {
+  "status first": (unregister: () => void, setDisabled: () => void) => [setDisabled, unregister],
+  "unregister first": (unregister: () => void, setDisabled: () => void) => [
+    unregister,
+    setDisabled,
+  ],
+}
+it.each(Object.keys(disableOrders) as Array<keyof typeof disableOrders>)(
+  "drops a disabled decorator and keeps the remaining one (%s, U08)",
+  async (order) => {
+    const statuses = (decorator: string) =>
+      ({ plugins: { decorator: { status: decorator }, second: { status: "enabled" } } }) as never
+    usePluginStore.setState(statuses("enabled"))
+    const unregister = contribute((input) => ({
+      ...input,
+      presentation: { hidden: false, title: "From decorator" },
+    }))
+    registerInterceptor(
+      createInterceptorRegistration({
+        pluginId: "second",
+        pointId: "ui.surface.project",
+        semantic: "transform",
+        source: "interceptors",
+        handler: ((input: SurfaceProjection) => ({
+          ...input,
+          presentation: {
+            hidden: false,
+            title: `${input.presentation.title ?? "Undecorated"} + second`,
+          },
+        })) as never,
+      })
+    )
+    render(<PluginExtensionSlot point="chat.input.above" />)
+    expect(await screen.findByTitle("From decorator + second")).toBeVisible()
+    const [first, last] = disableOrders[order](unregister, () =>
+      usePluginStore.setState(statuses("disabled"))
+    )
+    await act(async () => first())
+    expect(await screen.findByTitle("Undecorated + second")).toBeVisible()
+    await act(async () => last())
+    expect(await screen.findByTitle("Undecorated + second")).toBeVisible()
+  }
+)
+
+it("drops the title when the only decorator is disabled by status alone (U08)", async () => {
+  usePluginStore.setState({ plugins: { decorator: { status: "enabled" } } } as never)
+  contribute((input) => ({ ...input, presentation: { hidden: false, title: "From decorator" } }))
+  render(<PluginExtensionSlot point="chat.input.above" />)
+  expect(await screen.findByTitle("From decorator")).toBeVisible()
+  await act(async () =>
+    usePluginStore.setState({ plugins: { decorator: { status: "suspended" } } } as never)
+  )
+  expect(screen.queryByTitle("From decorator")).not.toBeInTheDocument()
+  expect(screen.getByText("Extension content")).toBeVisible()
+})
+
+it("ignores a projection still running when its decorator is disabled (U08)", async () => {
+  const statuses = (decorator: string) =>
+    ({ plugins: { decorator: { status: decorator }, second: { status: "enabled" } } }) as never
+  usePluginStore.setState(statuses("enabled"))
+  let finish!: () => void
+  contribute(
+    (input) =>
+      new Promise((resolve) => {
+        finish = () =>
+          resolve({ ...input, presentation: { hidden: false, title: "From decorator" } })
+      })
+  )
+  registerInterceptor(
+    createInterceptorRegistration({
+      pluginId: "second",
+      pointId: "ui.surface.project",
+      semantic: "transform",
+      source: "interceptors",
+      handler: ((input: SurfaceProjection) => ({
+        ...input,
+        presentation: { hidden: false, title: input.presentation.title ?? "Current" },
+      })) as never,
+    })
+  )
+  render(<PluginExtensionSlot point="chat.input.above" />)
+  await waitFor(() => expect(finish).toBeDefined())
+  await act(async () => usePluginStore.setState(statuses("disabled")))
+  expect(await screen.findByTitle("Current")).toBeVisible()
+  await act(async () => finish())
+  expect(screen.getByTitle("Current")).toBeVisible()
+})
+
 it.each([false, true])("honors the projection failure policy (strict=%s)", async (strict) => {
   const handler = jest.fn(() => {
     throw new Error("projection failed")

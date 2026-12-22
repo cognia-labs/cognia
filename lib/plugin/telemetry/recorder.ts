@@ -88,7 +88,13 @@ function addDelta(target: PluginTelemetryDelta, source: PluginTelemetryDelta): v
     target.latencyBuckets[index] =
       (target.latencyBuckets[index] ?? 0) + source.latencyBuckets[index]
   }
-  if (source.lastErrorCode !== undefined) target.lastErrorCode = source.lastErrorCode
+  if (
+    source.lastErrorCode !== undefined &&
+    (source.lastErrorAt ?? 0) >= (target.lastErrorAt ?? 0)
+  ) {
+    target.lastErrorCode = source.lastErrorCode
+    target.lastErrorAt = source.lastErrorAt
+  }
 }
 
 function cloneDelta(delta: PluginTelemetryDelta): PluginTelemetryDelta {
@@ -122,7 +128,7 @@ export class PluginTelemetryRecorder {
       failures: event.ok ? 0 : 1,
       totalMs: Number.isFinite(durationMs) ? durationMs : 0,
       latencyBuckets,
-      ...(!event.ok && event.errorCode ? { lastErrorCode: event.errorCode } : {}),
+      ...(!event.ok && event.errorCode ? { lastErrorCode: event.errorCode, lastErrorAt: at } : {}),
     })
     this.schedule()
   }
@@ -209,8 +215,7 @@ export class PluginTelemetryRecorder {
     } catch (error) {
       this.failureStreak += 1
       // Everything pending now was recorded after this batch was taken, so
-      // the batch is the older side of each merge: its counts add, while the
-      // newer delta's last error stays the last error.
+      // the batch is the older side of each merge and loses a last-error tie.
       for (const delta of batch) {
         if (discarded.has(delta.pluginId)) continue
         const key = deltaKey(delta)

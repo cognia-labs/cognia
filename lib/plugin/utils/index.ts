@@ -3,11 +3,9 @@
  */
 
 export {
-  pluginLearningEngine,
-  getPluginRecommendations,
+  rankPluginRecommendations,
   type InstalledPluginCapabilities,
   type PluginRecommendation,
-  type PluginRecommendationBasis,
   type PluginRecommendationCandidate,
   type PluginRecommendationInput,
 } from "./analytics"

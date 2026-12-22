@@ -31,8 +31,10 @@ import {
   deletePluginDataSnapshotRecords,
   listPluginDataSnapshots,
   pluginDataSnapshotStores,
+  type PluginDataSnapshotChunk,
 } from "@/lib/db/plugin-data-snapshots"
 import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
+import { assertPluginDataSnapshotComplete } from "./data-snapshots"
 import { clearLegacyPluginDataInMainDb } from "./legacy-cutover"
 import {
   computePluginSchemaFingerprint,
@@ -40,6 +42,7 @@ import {
   ensureExtraStoresInPluginDb,
   ensurePluginDbSchema,
   openExistingPluginDb,
+  resolvePluginDataDb,
   runPluginDbExclusive,
   type PluginLocalMetaRow,
 } from "./plugin-db-manager"
@@ -454,9 +457,10 @@ export async function clearPluginTables(
  * Put a plugin's rows back as a captured snapshot holds them (ADR-0258).
  *
  * Commits inside ONE readwrite transaction on the plugin's dedicated
- * `PluginDexieDB` (falling back to `mainDb` only when an unmigrated legacy
- * snapshot resides exclusively in a standalone test/legacy DB). Never closes
- * or bumps `CogniaDB`.
+ * `PluginDexieDB`, reading the snapshot from `mainDb` while that still holds
+ * the plugin's data. Until it commits, `mainDb` stays the owner, so a restore
+ * that failed or was cut short is asked for again. Never closes or bumps
+ * `CogniaDB`.
  */
 export async function restorePluginDataSnapshot(
   dbSource: DexieSource,
@@ -467,73 +471,33 @@ export async function restorePluginDataSnapshot(
   const pluginDbName = pluginDatabaseName(mainDb.name, pluginId)
 
   return runPluginDbExclusive(pluginDbName, async () => {
-    let dedicated = await openExistingPluginDb(mainDb.name, pluginId)
-    let sourceDb: Dexie | null = null
-
-    if (dedicated) {
-      if (!dedicated.isOpen()) await dedicated.open()
-      const dedicatedRecord = await pluginDataSnapshotStores(dedicated).snapshots.get(snapshotId)
-      if (dedicatedRecord) sourceDb = dedicated
-    }
-
-    if (!sourceDb) {
-      if (!mainDb.isOpen()) await mainDb.open()
-      const mainRecord = mainDb.tables.some((t) => t.name === "pluginDataSnapshots")
-        ? await pluginDataSnapshotStores(mainDb).snapshots.get(snapshotId)
-        : undefined
-      if (mainRecord) sourceDb = mainDb
-    }
-
-    const record = sourceDb
-      ? await pluginDataSnapshotStores(sourceDb).snapshots.get(snapshotId)
-      : undefined
-    if (!sourceDb || !record || record.pluginId !== pluginId || record.kind !== "captured") {
-      throw new Error(`Plugin "${pluginId}" has no data snapshot ${snapshotId} to restore`)
-    }
-
+    // Everything that can refuse the restore is checked against the data's
+    // current owner first: creating the dedicated DB is already a change.
+    const { db: sourceDb, meta } = await resolvePluginDataDb(mainDb, pluginId)
+    const record = await assertPluginDataSnapshotComplete(sourceDb, pluginId, snapshotId)
+    if (!meta) throw new Error(`Plugin "${pluginId}" has no Dexie registration`)
     const fromLegacyMain = sourceDb === mainDb
+
+    // Pre-read all chunks from `mainDb`: the write transaction below covers
+    // only the dedicated DB.
+    const legacyChunks = new Map<string, PluginDataSnapshotChunk>()
+    if (fromLegacyMain) {
+      const stored = await pluginDataSnapshotStores(mainDb)
+        .chunks.where("snapshotId")
+        .equals(record.id)
+        .toArray()
+      for (const part of stored) legacyChunks.set(`${part.chunk}:${part.table}`, part)
+    }
 
     // Always restore into the isolated per-plugin DB — NEVER close or version-bump
     // `CogniaDB` even when restoring a pre-cutover snapshot stored in `mainDb`.
     const requiredSchemas = Object.fromEntries(
       record.tables.map((table) => [table.name, table.schema])
     )
-    dedicated = await ensureExtraStoresInPluginDb(mainDb.name, pluginId, requiredSchemas)
-
-    // Pre-read all chunks from `mainDb` before opening the single-DB write
-    // transaction on `dedicated` when migrating a pre-cutover snapshot.
-    const legacyChunksByTable = new Map<
-      string,
-      Array<import("@/lib/db/plugin-data-snapshots").PluginDataSnapshotChunk>
-    >()
-    if (fromLegacyMain) {
-      const { chunks: legacyChunks } = pluginDataSnapshotStores(mainDb)
-      for (const table of record.tables) {
-        const tableChunks: Array<import("@/lib/db/plugin-data-snapshots").PluginDataSnapshotChunk> =
-          []
-        for (let chunk = 0; chunk < table.chunks; chunk += 1) {
-          const part = await legacyChunks.get([record.id, table.name, chunk])
-          if (!part) {
-            throw new Error(
-              `Data snapshot ${record.id} of "${pluginId}" is missing chunk ${chunk} of ${table.name}`
-            )
-          }
-          tableChunks.push(part)
-        }
-        legacyChunksByTable.set(table.name, tableChunks)
-      }
-    }
-
-    const db = dedicated
+    const db = await ensureExtraStoresInPluginDb(mainDb.name, pluginId, requiredSchemas)
     const metaTable = db.table<PluginLocalMetaRow, string>("pluginDexieMeta")
     const { snapshots, chunks } = pluginDataSnapshotStores(db)
     const existingLocalMeta = await metaTable.get(pluginId)
-    const legacyDirMeta =
-      !existingLocalMeta && mainDb.tables.some((t) => t.name === "pluginDexieMeta")
-        ? ((await mainDb.table("pluginDexieMeta").get(pluginId)) as PluginDexieMeta | undefined)
-        : undefined
-    const meta = existingLocalMeta ?? legacyDirMeta
-    if (!meta) throw new Error(`Plugin "${pluginId}" has no Dexie registration`)
 
     const captured = new Set(record.tables.map((table) => table.name))
     const live = new Set(db.tables.map((table) => table.name))
@@ -560,7 +524,7 @@ export async function restorePluginDataSnapshot(
           await store.clear()
           for (let chunk = 0; chunk < table.chunks; chunk += 1) {
             const part = fromLegacyMain
-              ? legacyChunksByTable.get(table.name)![chunk]
+              ? legacyChunks.get(`${chunk}:${table.name}`)
               : await chunks.get([record.id, table.name, chunk])
             if (!part) {
               throw new Error(
@@ -578,7 +542,11 @@ export async function restorePluginDataSnapshot(
         const records = await listPluginDataSnapshots(db, pluginId)
         await deletePluginDataSnapshotRecords(
           db,
-          records.filter((other) => other.createdAt >= record.createdAt).map((other) => other.id)
+          records
+            // An interrupted cutover may have copied some of the legacy
+            // snapshots without their rows; none of those copies count.
+            .filter((other) => fromLegacyMain || other.createdAt >= record.createdAt)
+            .map((other) => other.id)
         )
         await metaTable.put({
           ...meta,

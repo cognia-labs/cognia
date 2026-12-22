@@ -145,4 +145,23 @@ describe("sqlite-indexeddb value-codec", () => {
     expect(out.a).toEqual({ tag: "shared" })
     expect(out.a).toBe(out.b)
   })
+
+  it("keeps an own __proto__ key through both codecs", async () => {
+    const source = () => {
+      const map = Object.create(null) as Record<string, unknown>
+      map["__proto__"] = "kept"
+      return map
+    }
+    const records = [
+      { storage: source() },
+      { storage: source(), absent: undefined },
+      { storage: source(), $cogniaSnapshotValue: 1 },
+    ]
+    for (const record of records) {
+      const encoded = await prepareValueForStorage(record, { binaryRoot: root }).encodeAsync(root)
+      const out = decodeStoredValue(encoded.bytes, encoded.codec, root) as typeof record
+      expect(Object.keys(out.storage)).toEqual(["__proto__"])
+      expect(Object.getOwnPropertyDescriptor(out.storage, "__proto__")?.value).toBe("kept")
+    }
+  })
 })

@@ -1,26 +1,29 @@
 /**
  * Plugin recommendations from what the person actually uses.
  *
- * Usage comes from plugin telemetry (`lib/plugin/telemetry/`): every tool,
- * command and `ctx.*` call a plugin handled in the window. A plugin's calls
- * count toward every capability it declares, so heavy use of, say, media
- * plugins makes other `media` plugins rank higher. Scores grow with the
- * logarithm of usage so one chatty plugin does not drown everything else, and
- * a task context adds weight for candidates whose description shares words
- * with it.
+ * Usage comes from plugin telemetry (`lib/plugin/telemetry/`), which stays on
+ * this device. A used plugin's runs count toward every capability it declares,
+ * so heavy use of, say, media plugins makes other `media` plugins rank higher.
+ * Scores grow with the logarithm of usage so one chatty plugin does not drown
+ * everything else.
  *
- * This replaced a localStorage analytics store that recorded events nobody
- * ever read; its insights and health checks had no caller and went with it.
- * Recommendations carry a basis and its parameters, not prose: the surface
- * that shows one words it in the person's language.
+ * Each recommendation carries the facts behind it, not prose: the surface that
+ * shows one words it in the person's language.
  */
 
 import type { PluginTelemetryRange, PluginUsageSummary } from "../telemetry/query"
 
+/** The usage window. The reason shown to the person states it. */
+export const RECOMMENDATION_RANGE: PluginTelemetryRange = "30d"
+
+/** Runs in the window before a plugin counts as one the person uses often. */
+export const OFTEN_USED_RUNS = 5
+
 export interface PluginRecommendationCandidate {
+  /** Source and id (`pluginEntryKey`): two sources can list one id. */
+  key: string
   id: string
   capabilities: readonly string[]
-  description?: string
 }
 
 export interface InstalledPluginCapabilities {
@@ -28,134 +31,91 @@ export interface InstalledPluginCapabilities {
   capabilities: readonly string[]
 }
 
-export type PluginRecommendationBasis = "capability_match" | "task_context"
-
 export interface PluginRecommendation {
-  pluginId: string
+  key: string
   score: number
-  /** What contributed most of the score. */
-  basedOn: PluginRecommendationBasis
-  /** The used capability that contributed most (when any did). */
-  capability?: string
-  /** Distinct words the description shares with the task context (when more than two). */
-  contextMatches?: number
+  /** The shared capability that contributed most of the score. */
+  capability: string
+  /** The most used installed plugin with that capability. */
+  usedPluginId: string
+  /** That plugin's runs in the window. */
+  usedRuns: number
 }
 
 export interface PluginRecommendationInput {
   /** Per-plugin usage over the window (`listPluginUsageSummaries`). */
   usage: readonly PluginUsageSummary[]
-  /** Installed plugins and the capabilities they declare. */
+  /** Installed plugins, enabled or not; none of their ids is recommended. */
   installed: readonly InstalledPluginCapabilities[]
-  /** Plugins already enabled; never recommended. */
-  enabledPlugins: readonly string[]
-  availablePlugins: readonly PluginRecommendationCandidate[]
-  /** What the person is working on, for description matching. */
-  recentContext?: string
-  /** Most recommendations returned (default 5). */
-  limit?: number
+  candidates: readonly PluginRecommendationCandidate[]
 }
 
-/** Minimum distinct shared words before a context match counts. */
-const CONTEXT_MATCH_THRESHOLD = 3
-const CONTEXT_WORD_WEIGHT = 5
 const CAPABILITY_WEIGHT = 10
 
-function contextWords(text: string): Set<string> {
-  return new Set(
-    text
-      .toLowerCase()
-      .split(/[^\p{L}\p{N}]+/u)
-      .filter((word) => word.length >= 3)
-  )
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
 }
-
-class PluginLearningEngine {
-  generateRecommendations(input: PluginRecommendationInput): PluginRecommendation[] {
-    const capabilitiesById = new Map(input.installed.map((plugin) => [plugin.id, plugin]))
-    const capabilityUsage = new Map<string, number>()
-    for (const summary of input.usage) {
-      if (summary.calls <= 0) continue
-      const plugin = capabilitiesById.get(summary.pluginId)
-      if (!plugin) continue
-      for (const capability of new Set(plugin.capabilities)) {
-        capabilityUsage.set(capability, (capabilityUsage.get(capability) ?? 0) + summary.calls)
-      }
-    }
-
-    const enabled = new Set(input.enabledPlugins)
-    const context = input.recentContext ? contextWords(input.recentContext) : null
-    const recommendations: PluginRecommendation[] = []
-    for (const candidate of input.availablePlugins) {
-      if (enabled.has(candidate.id)) continue
-
-      let capabilityScore = 0
-      let bestCapability: string | undefined
-      let bestCapabilityScore = 0
-      for (const capability of new Set(candidate.capabilities)) {
-        const used = capabilityUsage.get(capability) ?? 0
-        if (used <= 0) continue
-        const score = CAPABILITY_WEIGHT * Math.log10(1 + used)
-        capabilityScore += score
-        if (score > bestCapabilityScore) {
-          bestCapabilityScore = score
-          bestCapability = capability
-        }
-      }
-
-      let contextScore = 0
-      let contextMatches = 0
-      if (context && candidate.description) {
-        for (const word of contextWords(candidate.description)) {
-          if (context.has(word)) contextMatches += 1
-        }
-        if (contextMatches >= CONTEXT_MATCH_THRESHOLD) {
-          contextScore = contextMatches * CONTEXT_WORD_WEIGHT
-        }
-      }
-
-      const score = capabilityScore + contextScore
-      if (score <= 0) continue
-      recommendations.push({
-        pluginId: candidate.id,
-        score,
-        basedOn: contextScore > capabilityScore ? "task_context" : "capability_match",
-        ...(bestCapability ? { capability: bestCapability } : {}),
-        ...(contextScore > 0 ? { contextMatches } : {}),
-      })
-    }
-
-    recommendations.sort((a, b) => b.score - a.score || a.pluginId.localeCompare(b.pluginId))
-    return recommendations.slice(0, input.limit ?? 5)
-  }
-}
-
-export const pluginLearningEngine = new PluginLearningEngine()
 
 /**
- * Recommendations from this account's telemetry and installed plugins.
- * `range` is the usage window (default 30 days).
+ * Tool and command runs. A plugin's own `ctx.*` calls are left out: they also
+ * come from background work nobody asked for, so they do not show use.
  */
-export async function getPluginRecommendations(input: {
-  enabledPlugins: readonly string[]
-  availablePlugins: readonly PluginRecommendationCandidate[]
-  recentContext?: string
-  range?: PluginTelemetryRange
-  limit?: number
-}): Promise<PluginRecommendation[]> {
-  const [{ listPluginUsageSummaries }, { listPlugins }] = await Promise.all([
-    import("../telemetry/query"),
-    import("@/lib/db/plugins"),
-  ])
-  const [usage, rows] = await Promise.all([
-    listPluginUsageSummaries(input.range ?? "30d"),
-    listPlugins(),
-  ])
-  return pluginLearningEngine.generateRecommendations({
-    usage,
-    installed: rows.map((row) => ({ id: row.id, capabilities: row.capabilities ?? [] })),
-    enabledPlugins: input.enabledPlugins,
-    availablePlugins: input.availablePlugins,
-    recentContext: input.recentContext,
-    limit: input.limit,
-  })
+function runsOf(summary: PluginUsageSummary): number {
+  return summary.byChannel.tool + summary.byChannel.command
+}
+
+/**
+ * Every candidate worth recommending, best first. Pure, and the same input in
+ * any order gives the same list.
+ */
+export function rankPluginRecommendations(
+  input: PluginRecommendationInput
+): PluginRecommendation[] {
+  const installed = new Map(input.installed.map((plugin) => [plugin.id, plugin]))
+  const used = new Map<string, { runs: number; topId: string; topRuns: number }>()
+  for (const summary of input.usage) {
+    const runs = runsOf(summary)
+    const plugin = installed.get(summary.pluginId)
+    if (!plugin || runs < OFTEN_USED_RUNS) continue
+    for (const capability of new Set(plugin.capabilities)) {
+      const entry = used.get(capability) ?? { runs: 0, topId: plugin.id, topRuns: 0 }
+      entry.runs += runs
+      if (
+        runs > entry.topRuns ||
+        (runs === entry.topRuns && compareText(plugin.id, entry.topId) < 0)
+      ) {
+        entry.topId = plugin.id
+        entry.topRuns = runs
+      }
+      used.set(capability, entry)
+    }
+  }
+
+  const recommendations: Array<PluginRecommendation & { id: string }> = []
+  for (const candidate of input.candidates) {
+    if (installed.has(candidate.id)) continue
+    let score = 0
+    let best: { capability: string; score: number } | null = null
+    for (const capability of [...new Set(candidate.capabilities)].sort(compareText)) {
+      const entry = used.get(capability)
+      if (!entry) continue
+      const part = CAPABILITY_WEIGHT * Math.log10(1 + entry.runs)
+      score += part
+      if (!best || part > best.score) best = { capability, score: part }
+    }
+    if (!best) continue
+    const { topId, topRuns } = used.get(best.capability)!
+    recommendations.push({
+      key: candidate.key,
+      id: candidate.id,
+      score,
+      capability: best.capability,
+      usedPluginId: topId,
+      usedRuns: topRuns,
+    })
+  }
+
+  return recommendations
+    .sort((a, b) => b.score - a.score || compareText(a.id, b.id) || compareText(a.key, b.key))
+    .map(({ id: _id, ...recommendation }) => recommendation)
 }

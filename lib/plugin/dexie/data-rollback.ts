@@ -15,19 +15,16 @@
 import type Dexie from "dexie"
 import { listPluginDataSnapshots } from "@/lib/db/plugin-data-snapshots"
 import { restorePluginDataSnapshot } from "./bridge"
-import { pluginDataVersionOf, selectRestoreSnapshot } from "./data-snapshots"
-import type { PluginDexieMeta } from "./meta"
-import { openExistingPluginDb } from "./plugin-db-manager"
+import {
+  assertPluginDataSnapshotComplete,
+  pluginDataVersionOf,
+  selectRestoreSnapshot,
+} from "./data-snapshots"
+import { resolvePluginDataDb } from "./plugin-db-manager"
 
 type DexieSource = Dexie | (() => Dexie)
 
 const resolveDb = (source: DexieSource): Dexie => (typeof source === "function" ? source() : source)
-
-async function resolvePluginDataDb(source: DexieSource, pluginId: string): Promise<Dexie> {
-  const main = resolveDb(source)
-  const dedicated = await openExistingPluginDb(main.name, pluginId)
-  return dedicated ?? main
-}
 
 export type PluginDataRollback =
   /** The target package can read the data as it is. */
@@ -67,10 +64,6 @@ export class PluginDataRestoreUnconfirmedError extends Error {
   }
 }
 
-async function readMeta(db: Dexie, pluginId: string): Promise<PluginDexieMeta | undefined> {
-  return db.table<PluginDexieMeta, string>("pluginDexieMeta").get(pluginId)
-}
-
 async function countNativeStore(idb: IDBDatabase, storeName: string): Promise<number> {
   return new Promise((resolve, reject) => {
     const tx = idb.transaction([storeName], "readonly")
@@ -103,8 +96,7 @@ export async function describePluginDataRollback(
   pluginId: string,
   targetVersion: string
 ): Promise<PluginDataRollback> {
-  const db = await resolvePluginDataDb(dbSource, pluginId)
-  const meta = await readMeta(db, pluginId)
+  const { db, meta } = await resolvePluginDataDb(resolveDb(dbSource), pluginId)
   const current = meta?.appliedMigrationVersion
   const target = pluginDataVersionOf(targetVersion)
   if (!meta || current === undefined || !Number.isFinite(target) || target >= current) {
@@ -126,6 +118,19 @@ export async function describePluginDataRollback(
 }
 
 /**
+ * Refuse a rollback whose snapshot can no longer be read back in full, before
+ * the package it belongs to is touched.
+ */
+export async function assertPluginDataRollbackReady(
+  dbSource: DexieSource,
+  pluginId: string,
+  snapshotId: string
+): Promise<void> {
+  const { db } = await resolvePluginDataDb(resolveDb(dbSource), pluginId)
+  await assertPluginDataSnapshotComplete(db, pluginId, snapshotId)
+}
+
+/**
  * After a failed update put the previous package back, undo the data
  * migration that update ran, from the snapshot it took (`since` is when the
  * update started). Earlier snapshots are never used here: restoring one would
@@ -137,8 +142,7 @@ export async function restoreDataTakenSince(
   packageVersion: string,
   since: number
 ): Promise<"not-needed" | "restored" | "unavailable"> {
-  const db = await resolvePluginDataDb(dbSource, pluginId)
-  const meta = await readMeta(db, pluginId)
+  const { db, meta } = await resolvePluginDataDb(resolveDb(dbSource), pluginId)
   const target = pluginDataVersionOf(packageVersion)
   const current = meta?.appliedMigrationVersion
   if (current === undefined || !Number.isFinite(target) || current <= target) return "not-needed"

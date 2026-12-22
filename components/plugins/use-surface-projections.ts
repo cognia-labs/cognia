@@ -8,7 +8,6 @@ import {
 } from "@/lib/plugin/api/extension-api"
 import {
   getInterceptorRevision,
-  hasInterceptors,
   resolveInterceptorChain,
   subscribeInterceptorChanges,
 } from "@/lib/plugin/interceptors/registry"
@@ -35,27 +34,21 @@ export function useSurfaceProjections(
   )
   const all = getExtensionsForPoint(point)
   const hasEntries = all.length > 0
-  const active = hasEntries && hasInterceptors("ui.surface.project")
 
-  // Subscribe only to a primitive owner-status fingerprint for plugins actually
-  // contributing to this point, preventing global re-render fan-out when
-  // unrelated plugins mutate `usePluginStore.plugins`.
-  const owners = usePluginStore((state) => {
-    if (!active) return ""
-    let key = ""
-    for (let i = 0; i < all.length; i++) {
-      const ext = all[i]
-      if (i > 0) key += ";"
-      key += `${ext.id}:${state.plugins[ext.pluginId]?.status ?? "activating"}`
-    }
-    return key
+  // Liveness of a decorator and of a contributing plugin both live in the plugin
+  // store, and a disable can flip the status before or after its interceptors are
+  // unregistered. Resolve the live chain inside the selector, so either order is
+  // seen, and return a primitive so unrelated plugin changes cause no re-render.
+  const participants = usePluginStore((state) => {
+    if (!hasEntries) return ""
+    const decorators = resolveInterceptorChain("ui.surface.project").ordered
+    if (decorators.length === 0) return ""
+    return JSON.stringify([
+      decorators.map((entry) => `${entry.registrationId}:${entry.generation}`),
+      all.map((ext) => `${ext.id}:${state.plugins[ext.pluginId]?.status ?? "activating"}`),
+    ])
   })
-
-  const decorators = active
-    ? resolveInterceptorChain("ui.surface.project")
-        .ordered.map((entry) => `${entry.registrationId}:${entry.generation}`)
-        .join(";")
-    : ""
+  const active = participants !== ""
 
   // Only serialize `context` when an active projection interceptor actually
   // consumes it — avoids 60fps `JSON.stringify(tp.input)` on streaming tool
@@ -70,7 +63,7 @@ export function useSurfaceProjections(
   }
 
   const key = active
-    ? JSON.stringify([point, revision, interceptorRevision, contextJson, owners, decorators, true])
+    ? JSON.stringify([point, revision, interceptorRevision, contextJson, participants])
     : ""
   const [result, setResult] = useState<{ key: string; values: Map<string, string | undefined> }>()
   useEffect(() => {

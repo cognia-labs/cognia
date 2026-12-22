@@ -4,10 +4,19 @@ import Dexie from "dexie"
 import { CURRENT_SCHEMA } from "@/lib/db/schema"
 import { listPluginDataSnapshots } from "@/lib/db/plugin-data-snapshots"
 import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
-import { applyPluginTables } from "./bridge"
+import { applyPluginTables, restorePluginDataSnapshot } from "./bridge"
 import { runPluginMigrations } from "./migration-runner"
-import { describePluginDataRollback, restoreDataTakenSince } from "./data-rollback"
-import { __resetPluginDbManagerForTesting, getPluginDbSync } from "./plugin-db-manager"
+import {
+  assertPluginDataRollbackReady,
+  describePluginDataRollback,
+  restoreDataTakenSince,
+} from "./data-rollback"
+import {
+  __resetPluginDbManagerForTesting,
+  ensureExtraStoresInPluginDb,
+  getPluginDbSync,
+  readAuthoritativePluginMeta,
+} from "./plugin-db-manager"
 
 describe("plugin data rollback", () => {
   let db: Dexie
@@ -83,6 +92,131 @@ describe("plugin data rollback", () => {
         currentDataVersion: 2,
         targetDataVersion: 0,
       })
+    })
+  })
+
+  describe("data still in the main DB (I05)", () => {
+    let legacy: Dexie
+    const dedicatedName = () => pluginDatabaseName(legacy.name, "p")
+
+    beforeEach(async () => {
+      legacy = new Dexie(`data-rollback-legacy-${crypto.randomUUID()}`)
+      legacy.version(1).stores({
+        pluginDexieMeta: "&pluginId, appliedAt",
+        pluginDataSnapshots: CURRENT_SCHEMA.pluginDataSnapshots!,
+        pluginDataSnapshotRows: CURRENT_SCHEMA.pluginDataSnapshotRows!,
+        "p:items": "id",
+      })
+      await legacy.open()
+      await legacy.table("pluginDexieMeta").put({
+        pluginId: "p",
+        tableNames: ["p:items"],
+        dexieVersion: 1,
+        appliedAt: 1,
+        appliedMigrationVersion: 2,
+      })
+      await legacy.table("p:items").put({ id: 1, shape: 2 })
+      await legacy.table("pluginDataSnapshots").put({
+        id: "s",
+        kind: "captured",
+        pluginId: "p",
+        dataVersion: 1,
+        migratedTo: 2,
+        createdAt: 123,
+        rows: 1,
+        bytes: 64,
+        tables: [{ name: "p:items", schema: "id", rows: 1, chunks: 1, outboundKeys: false }],
+      })
+    })
+    afterEach(async () => {
+      const name = dedicatedName()
+      __resetPluginDbManagerForTesting()
+      legacy.close()
+      await Dexie.delete(legacy.name)
+      await Dexie.delete(name)
+    })
+    const storeChunk = () =>
+      legacy
+        .table("pluginDataSnapshotRows")
+        .put({ snapshotId: "s", table: "p:items", chunk: 0, values: [{ id: 1, shape: 1 }] })
+    const needsRestore = expect.objectContaining({
+      kind: "restore",
+      snapshotId: "s",
+      currentDataVersion: 2,
+      currentRows: 1,
+    })
+
+    it("asks for the same restore again after one that failed on a missing chunk", async () => {
+      await expect(describePluginDataRollback(legacy, "p", "1.0.0")).resolves.toEqual(needsRestore)
+      await expect(assertPluginDataRollbackReady(legacy, "p", "s")).rejects.toThrow(
+        "missing chunk 0 of p:items"
+      )
+      await expect(restorePluginDataSnapshot(legacy, "p", "s")).rejects.toThrow(
+        "missing chunk 0 of p:items"
+      )
+      // Refused before the dedicated DB was created.
+      expect(await Dexie.exists(dedicatedName())).toBe(false)
+      await expect(describePluginDataRollback(legacy, "p", "1.0.0")).resolves.toEqual(needsRestore)
+    })
+
+    it("asks again after an interruption left an empty dedicated DB, and then restores", async () => {
+      await storeChunk()
+      await ensureExtraStoresInPluginDb(legacy.name, "p", { "p:items": "id" })
+      __resetPluginDbManagerForTesting()
+      await expect(describePluginDataRollback(legacy, "p", "1.0.0")).resolves.toEqual(needsRestore)
+
+      await expect(assertPluginDataRollbackReady(legacy, "p", "s")).resolves.toBeUndefined()
+      await expect(restorePluginDataSnapshot(legacy, "p", "s")).resolves.toEqual({
+        dataVersion: 1,
+        rows: 1,
+      })
+      await expect(describePluginDataRollback(legacy, "p", "1.0.0")).resolves.toEqual({
+        kind: "none",
+      })
+      expect(await getPluginDbSync(legacy.name, "p").table("p:items").toArray()).toEqual([
+        { id: 1, shape: 1 },
+      ])
+    })
+
+    it("reads the main DB while a cutover is still in progress, and restores over its partial copy", async () => {
+      await storeChunk()
+      const partial = await ensureExtraStoresInPluginDb(legacy.name, "p", { "p:items": "id" })
+      await partial.table("pluginDexieMeta").put({
+        pluginId: "p",
+        tableNames: ["p:items"],
+        dexieVersion: 1,
+        appliedAt: 1,
+        cutoverState: "in_progress",
+      })
+      // The cutover copies snapshot records before their rows.
+      await partial
+        .table("pluginDataSnapshots")
+        .bulkPut([
+          await legacy.table("pluginDataSnapshots").get("s"),
+          { ...(await legacy.table("pluginDataSnapshots").get("s")), id: "older", createdAt: 1 },
+        ])
+      await expect(describePluginDataRollback(legacy, "p", "1.0.0")).resolves.toEqual(needsRestore)
+      expect((await readAuthoritativePluginMeta(legacy, "p"))?.appliedMigrationVersion).toBe(2)
+
+      await restorePluginDataSnapshot(legacy, "p", "s")
+      const dedicated = getPluginDbSync(legacy.name, "p")
+      expect(await dedicated.table("pluginDataSnapshots").count()).toBe(0)
+      expect((await readAuthoritativePluginMeta(legacy, "p"))?.appliedMigrationVersion).toBe(1)
+    })
+
+    it("does not baseline a pre-ledger plugin whose dedicated DB an interrupted restore left empty", async () => {
+      await legacy.table("pluginDexieMeta").put({
+        pluginId: "p",
+        tableNames: ["p:items"],
+        dexieVersion: 1,
+        appliedAt: 1,
+      })
+      await ensureExtraStoresInPluginDb(legacy.name, "p", { "p:items": "id" })
+      await applyPluginTables(legacy, "p", { tables: [{ name: "items", schema: "id" }] }, 3)
+      // Marked v3 here, the plugin's migrations would never run on its v1 rows.
+      expect((await readAuthoritativePluginMeta(legacy, "p"))?.appliedMigrationVersion).toBe(
+        undefined
+      )
     })
   })
 

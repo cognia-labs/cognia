@@ -1,100 +1,118 @@
 import type { PluginUsageSummary } from "../telemetry/query"
-import { getPluginRecommendations, pluginLearningEngine } from "./analytics"
+import { OFTEN_USED_RUNS, rankPluginRecommendations } from "./analytics"
 
-jest.mock("../telemetry/query", () => ({ listPluginUsageSummaries: jest.fn() }))
-jest.mock("@/lib/db/plugins", () => ({ listPlugins: jest.fn() }))
-
-import { listPluginUsageSummaries } from "../telemetry/query"
-import { listPlugins } from "@/lib/db/plugins"
-
-function usage(pluginId: string, calls: number): PluginUsageSummary {
+function usage(
+  pluginId: string,
+  channels: Partial<PluginUsageSummary["byChannel"]>
+): PluginUsageSummary {
+  const byChannel = { tool: 0, api: 0, command: 0, ...channels }
   return {
     pluginId,
-    calls,
+    calls: byChannel.tool + byChannel.api + byChannel.command,
     failures: 0,
-    byChannel: { tool: calls, api: 0, command: 0 },
+    byChannel,
     lastActiveHour: 0,
   }
 }
 
-describe("pluginLearningEngine.generateRecommendations", () => {
-  it("ranks candidates by the capabilities of the plugins the person uses", () => {
-    const result = pluginLearningEngine.generateRecommendations({
-      usage: [usage("used-media", 1_000), usage("used-tools", 9)],
-      installed: [
-        { id: "used-media", capabilities: ["media", "tools"] },
-        { id: "used-tools", capabilities: ["tools"] },
-      ],
-      enabledPlugins: ["used-media", "used-tools"],
-      availablePlugins: [
-        { id: "other-media", capabilities: ["media"] },
-        { id: "other-tools", capabilities: ["tools"] },
-        { id: "unrelated", capabilities: ["themes"] },
-      ],
-    })
-
-    expect(result.map((entry) => entry.pluginId)).toEqual(["other-tools", "other-media"])
-    expect(result[0]).toMatchObject({ basedOn: "capability_match", capability: "tools" })
-    // log10(1 + 1009) * 10 vs log10(1 + 1000) * 10
-    expect(result[0].score).toBeCloseTo(10 * Math.log10(1010))
-    expect(result[1].score).toBeCloseTo(10 * Math.log10(1001))
-  })
-
-  it("never recommends an enabled plugin and ignores usage of plugins no longer installed", () => {
-    const result = pluginLearningEngine.generateRecommendations({
-      usage: [usage("gone", 500), usage("kept", 0)],
-      installed: [{ id: "kept", capabilities: ["tools"] }],
-      enabledPlugins: ["already-on"],
-      availablePlugins: [
-        { id: "already-on", capabilities: ["tools"] },
-        { id: "candidate", capabilities: ["tools"] },
-      ],
-    })
-    expect(result).toEqual([])
-  })
-
-  it("adds a task-context match of three or more distinct words and labels it", () => {
-    const result = pluginLearningEngine.generateRecommendations({
-      usage: [],
-      installed: [],
-      enabledPlugins: [],
-      availablePlugins: [
-        { id: "pdf", capabilities: ["exporters"], description: "Export invoices as PDF reports" },
-        { id: "weak", capabilities: ["exporters"], description: "Export a file" },
-      ],
-      recentContext: "I need to export these invoices into PDF reports, the PDF reports",
-    })
-    expect(result).toEqual([
-      { pluginId: "pdf", score: 20, basedOn: "task_context", contextMatches: 4 },
-    ])
-  })
-
-  it("caps the list at the requested limit", () => {
-    const result = pluginLearningEngine.generateRecommendations({
-      usage: [usage("used", 10)],
-      installed: [{ id: "used", capabilities: ["tools"] }],
-      enabledPlugins: [],
-      availablePlugins: ["a", "b", "c"].map((id) => ({ id, capabilities: ["tools"] })),
-      limit: 2,
-    })
-    expect(result.map((entry) => entry.pluginId)).toEqual(["a", "b"])
-  })
+const candidate = (id: string, capabilities: string[], source = "registry") => ({
+  key: `${source}|${id}`,
+  id,
+  capabilities,
 })
 
-describe("getPluginRecommendations", () => {
-  it("feeds the engine from telemetry usage and installed plugin rows", async () => {
-    jest.mocked(listPluginUsageSummaries).mockResolvedValue([usage("used", 99)])
-    jest.mocked(listPlugins).mockResolvedValue([{ id: "used", capabilities: ["media"] } as never])
-
-    const result = await getPluginRecommendations({
-      enabledPlugins: ["used"],
-      availablePlugins: [{ id: "candidate", capabilities: ["media"] }],
-      range: "7d",
+describe("rankPluginRecommendations", () => {
+  it("says which capability and which used plugin a recommendation rests on", () => {
+    const result = rankPluginRecommendations({
+      usage: [usage("sketch", { tool: 60, command: 30 }), usage("paint", { tool: 9 })],
+      installed: [
+        { id: "sketch", capabilities: ["media", "media", "canvas"] },
+        { id: "paint", capabilities: ["media"] },
+      ],
+      candidates: [
+        candidate("photo", ["media", "exporters"]),
+        candidate("board", ["canvas"]),
+        candidate("calendar", ["scheduler"]),
+      ],
     })
-
-    expect(listPluginUsageSummaries).toHaveBeenCalledWith("7d")
     expect(result).toEqual([
-      { pluginId: "candidate", score: 20, basedOn: "capability_match", capability: "media" },
+      // 90 + 9 runs of `media`.
+      {
+        key: "registry|photo",
+        score: 20,
+        capability: "media",
+        usedPluginId: "sketch",
+        usedRuns: 90,
+      },
+      {
+        key: "registry|board",
+        score: 10 * Math.log10(91),
+        capability: "canvas",
+        usedPluginId: "sketch",
+        usedRuns: 90,
+      },
     ])
+  })
+
+  it("recommends nothing with no history, too little of it, or only background calls", () => {
+    const base = {
+      installed: [{ id: "used", capabilities: ["tools"] }],
+      candidates: [candidate("other", ["tools"])],
+    }
+    expect(rankPluginRecommendations({ ...base, usage: [] })).toEqual([])
+    expect(
+      rankPluginRecommendations({ ...base, usage: [usage("used", { tool: OFTEN_USED_RUNS - 1 })] })
+    ).toEqual([])
+    expect(rankPluginRecommendations({ ...base, usage: [usage("used", { api: 5000 })] })).toEqual(
+      []
+    )
+    expect(
+      rankPluginRecommendations({ ...base, usage: [usage("used", { command: OFTEN_USED_RUNS })] })
+    ).toHaveLength(1)
+  })
+
+  it("leaves out installed ids from any source, and usage of plugins that are gone", () => {
+    expect(
+      rankPluginRecommendations({
+        usage: [usage("kept", { tool: 50 }), usage("gone", { tool: 500 })],
+        installed: [
+          { id: "kept", capabilities: ["tools"] },
+          { id: "off", capabilities: [] },
+        ],
+        candidates: [
+          candidate("off", ["tools"]),
+          candidate("off", ["tools"], "github:acme/store"),
+          candidate("themes", ["themes"]),
+        ],
+      })
+    ).toEqual([])
+  })
+
+  it("orders ties the same way whatever order the input came in", () => {
+    const input = {
+      usage: [usage("b-used", { tool: 10 }), usage("a-used", { tool: 10 })],
+      installed: [
+        { id: "b-used", capabilities: ["tools", "media"] },
+        { id: "a-used", capabilities: ["media", "tools"] },
+      ],
+      candidates: [
+        candidate("y", ["tools", "media"]),
+        candidate("x", ["media", "tools"], "github:acme/store"),
+        candidate("x", ["tools", "media"]),
+      ],
+    }
+    const forward = rankPluginRecommendations(input)
+    const backward = rankPluginRecommendations({
+      usage: [...input.usage].reverse(),
+      installed: [...input.installed].reverse(),
+      candidates: [...input.candidates].reverse(),
+    })
+    expect(backward).toEqual(forward)
+    expect(forward.map(({ key }) => key)).toEqual([
+      "github:acme/store|x",
+      "registry|x",
+      "registry|y",
+    ])
+    expect(forward[0]).toMatchObject({ capability: "media", usedPluginId: "a-used" })
   })
 })
