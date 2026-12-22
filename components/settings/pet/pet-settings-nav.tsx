@@ -9,6 +9,7 @@
 import { useTranslations } from "next-intl"
 import {
   BrushIcon,
+  InboxIcon,
   MessageCircleHeartIcon,
   MonitorIcon,
   MoonIcon,
@@ -29,6 +30,7 @@ export const PET_SETTINGS_NAV_GROUPS: readonly SettingsNavGroup<PetSettingsPane,
       { id: "appearance", icon: BrushIcon },
       { id: "windows", icon: MonitorIcon },
       { id: "pushes", icon: MessageCircleHeartIcon },
+      { id: "deliveries", icon: InboxIcon },
       { id: "dnd", icon: MoonIcon },
     ],
   },

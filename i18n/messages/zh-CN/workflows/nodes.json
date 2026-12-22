@@ -1570,6 +1570,24 @@
         "description": "按名称为事项添加或移除标签。",
         "label": "标记事项"
       }
+    },
+    "pet": {
+      "deliver": {
+        "label": "给桌宠留言",
+        "description": "在桌宠对话里留一条消息，以这个工作流的名义逐字显示。每天最多三条；没有送达时，输出会说明原因。",
+        "fields": {
+          "text": {
+            "label": "消息"
+          },
+          "title": {
+            "label": "标题"
+          },
+          "link": {
+            "label": "链接",
+            "description": "消息链接到的 http 或 https 地址。"
+          }
+        }
+      }
     }
   },
   "ai": {

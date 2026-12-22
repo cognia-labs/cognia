@@ -230,6 +230,8 @@ export type WorkflowNodeKind =
   | "action.notify.send"
   | "action.notify.list"
   | "action.notify.resolve"
+  // A message left in the desktop pet's conversation (ADR-0273 §10).
+  | "action.pet.deliver"
   // Remote device steps (ADR 0061 P3): hub-side proxy executors dispatch to
   // a capable paired device via the remote-step broker and marshal the
   // device's output back into the run.
@@ -555,6 +557,7 @@ export const WORKFLOW_NODE_KINDS: readonly WorkflowNodeKind[] = [
   "action.notify.send",
   "action.notify.list",
   "action.notify.resolve",
+  "action.pet.deliver",
   "action.mobile.camera",
   "action.mobile.scanBarcode",
   "action.mobile.location",

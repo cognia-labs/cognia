@@ -11405,6 +11405,20 @@
       },
       "shiftTabHint": "按 Shift+Tab 可循环切换。"
     },
+    "petDelivery": {
+      "failed": "没有成功，请重试。",
+      "from": {
+        "agent": "来自对话「{name}」",
+        "plugin": "来自插件「{name}」",
+        "workflow": "来自工作流「{name}」"
+      },
+      "link": "打开链接",
+      "menu": "更多操作",
+      "open": "前往「{name}」",
+      "stop": "不再接收「{name}」的消息",
+      "stopped": "「{name}」不能再留言。可在设置 → 桌宠 → 投递里恢复。",
+      "truncated": "后面的内容已截断。"
+    },
     "petPush": {
       "kind": {
         "brief": "兴趣简报 · 自动",
@@ -41607,6 +41621,7 @@
         "notebook:execute": "运行笔记本单元格和笔记本内核",
         "notification": "显示系统通知",
         "perf:read": "读取性能仪表盘快照和实时采样流",
+        "pet:deliver": "在桌宠对话里留言",
         "pet:read": "读取桌宠的状态并订阅其变化",
         "plan:read": "读取你的 Agent 计划及其步骤和进度",
         "plan:write": "创建、编辑、批准、运行、暂停和重新规划 Agent 计划（计划可以派发队友、工具和子工作流）",
@@ -61442,6 +61457,18 @@
           "unset": "未设置"
         }
       },
+      "deliveries": {
+        "description": "插件、工作流和其他对话可以给桌宠留言，每个来源每天最多三条。在消息的菜单里可以停止某个来源；恢复之前它会列在这里。",
+        "empty": "没有停止任何来源。",
+        "failed": "没有成功，请重试。",
+        "kinds": {
+          "agent": "对话",
+          "plugin": "插件",
+          "workflow": "工作流"
+        },
+        "restore": "恢复「{name}」",
+        "title": "已停止的来源"
+      },
       "description": "你的桌宠：和你对话的 Agent、外观、窗口与勿扰。",
       "desktopPet": {
         "clickThrough": {
@@ -61663,6 +61690,10 @@
           "appearance": {
             "description": "皮肤、动作与各角色的外观",
             "label": "外观"
+          },
+          "deliveries": {
+            "description": "谁可以给桌宠留言",
+            "label": "投递"
           },
           "dnd": {
             "description": "让桌宠安静一会儿",
@@ -79304,6 +79335,24 @@
               }
             },
             "label": "发送通知"
+          }
+        },
+        "pet": {
+          "deliver": {
+            "description": "在桌宠对话里留一条消息，以这个工作流的名义逐字显示。每天最多三条；没有送达时，输出会说明原因。",
+            "fields": {
+              "link": {
+                "description": "消息链接到的 http 或 https 地址。",
+                "label": "链接"
+              },
+              "text": {
+                "label": "消息"
+              },
+              "title": {
+                "label": "标题"
+              }
+            },
+            "label": "给桌宠留言"
           }
         },
         "plan": {

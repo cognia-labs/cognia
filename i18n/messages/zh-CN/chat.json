@@ -3792,5 +3792,19 @@
       "declined": "未关注",
       "failed": "没有成功，请重试。"
     }
+  },
+  "petDelivery": {
+    "from": {
+      "plugin": "来自插件「{name}」",
+      "workflow": "来自工作流「{name}」",
+      "agent": "来自对话「{name}」"
+    },
+    "open": "前往「{name}」",
+    "link": "打开链接",
+    "menu": "更多操作",
+    "stop": "不再接收「{name}」的消息",
+    "stopped": "「{name}」不能再留言。可在设置 → 桌宠 → 投递里恢复。",
+    "truncated": "后面的内容已截断。",
+    "failed": "没有成功，请重试。"
   }
 }

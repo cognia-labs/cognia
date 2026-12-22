@@ -110,6 +110,7 @@ function previewMessage(
     metadata: {
       sessionId,
       createdAt: preview.createdAt,
+      ...preview.petRow,
       ...(activity ? { [TRANSCRIPT_ACTIVITY_METADATA_KEY]: activity } : {}),
     },
   }

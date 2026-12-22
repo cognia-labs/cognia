@@ -25,6 +25,7 @@ import type {
 } from "@cognia/agent-config-types"
 import { createLogger } from "@cognia/logging"
 
+import type { PetDeliverySource } from "@cognia/plugin-contract/types/pet/index"
 import type { PetTopicStanding } from "@/types/pet/push"
 import type { PetCardAnswer } from "./bridge"
 import {
@@ -106,6 +107,8 @@ export interface PetCardServiceDeps<P = unknown> {
   /** Record the answer to the shortcut offer; `take` opens where it is set. */
   answerShortcutOffer(take: boolean): Promise<void>
   pickerOptions(): Promise<PetCardPickerOptions>
+  openSource(source: PetDeliverySource): Promise<void>
+  stopSource(source: PetDeliverySource): Promise<void>
   topicStanding(topic: string): Promise<PetTopicStanding>
   answerTopic(topic: string, watch: boolean): Promise<PetTopicStanding>
   /** The new pet's conversation id, or null when the choice did not take. */
@@ -385,6 +388,9 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
         const result = await deps.clear()
         return result ? ok(result) : fail("no-pet")
       }
+      case "deliverySource":
+        await (request.action === "open" ? deps.openSource : deps.stopSource)(request.from)
+        return ok({ done: true })
       case "watchTopic":
         return ok({
           standing:

@@ -48,8 +48,10 @@ describe("pet module manifest", () => {
     expect("syncHandlers" in petModule).toBe(false)
   })
 
-  it("contributes no workflow nodes once the pet interaction and trigger are gone", () => {
-    expect("workflowNodes" in petModule).toBe(false)
+  it("contributes the delivery node and what was delivered, and no nurture node", async () => {
+    expect((await petModule.workflowNodes.load()).workflowNodeKinds).toEqual(["action.pet.deliver"])
+    const { contributions } = await petModule.context.load()
+    expect(contributions.map((contribution) => contribution.id)).toEqual(["deliveries"])
   })
 
   it("has no page or rail destination: its home is its settings section", () => {

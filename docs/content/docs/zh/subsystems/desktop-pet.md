@@ -208,7 +208,29 @@ Cognia 的所有窗口同一时间只有一处听写，实时语音优先。
 都要通过 `hasNoLeakingPii`，否则不发。
 
 存放提示词的那一行带 `metadata.petPush`（`lib/chat/pet-turns.ts`）和 `automatedTurn: pet`。转写把它画成一行灰色标签（`PetPushRow`），点它打开设置 → 桌宠 → 主动消息；
-话题邀请也在这一行回答。这一行向 `pet-companion` 端口询问，在卡片里则走桥（`watchTopic`）。
+话题邀请也在这一行回答。这一行向 `pet-companion` 端口询问，在卡片里则走桥（`watchTopic`）。时间线摘要以 `petRow` 携带这个标记，所以结束的轮次在卡片和配对设备上也画成标签。
+
+## 给桌宠的留言
+
+插件（`ctx.pet.deliver`，权限 `pet:deliver`）、工作流（`action.pet.deliver`）和其他对话的 Agent（`pet_deliver`，随桌宠工具提供）可以在桌宠对话里留言。三者都经过
+`deliver`（`lib/pet/delivery/live.ts`），`deliverToPet` 在一次 `petState` 写入里同时判断和计数。
+
+| 拒绝原因 | 含义 |
+| --- | --- |
+| `pet-unavailable` | 没有桌宠，或已关闭 |
+| `self` | 桌宠对话给自己投递 |
+| `empty` | 没有文字 |
+| `stopped` | 用户停止了这个来源 |
+| `dnd`、`quiet` | 勿扰中，或处于桌宠主动消息的安静时段 |
+| `cap` | 这个来源今天已投递三条 |
+
+拒绝是一个答复而不是错误，也不会留到以后再送。来源键是 `<kind>:<id>`（插件、工作流或对话 id）。文字超过 4,000 字符会截断并注明；链接必须是 http 或 https。
+
+留言是一条 `system` 行，内容在 `metadata.petDelivery`，只有一个空的 `pet-delivery` 部件，所以任何历史转换都不会把它当成说过的话。它有自己的 `turnKey`，不触发轮次，
+更新会话预览（立绘气泡显示的就是它）并计未读。只在对话空闲时写入，因为进行中的轮次会按开始时的列表保存。转写把它画成纯文本卡片（`PetDeliveryCard`），
+没有标记、图片或自带按钮；卡片菜单可以打开来源或停止它，设置 → 桌宠 → 投递里可以恢复。
+
+模型只从桌宠的 `context` 贡献（`lib/pet/context.ts`）得知留言：最近五条，最多 8,000 字符，以 JSON 行给出，并说明是引用数据而不是指令。
 
 ## 卡片窗口
 

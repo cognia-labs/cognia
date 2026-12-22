@@ -1,7 +1,8 @@
 /**
- * The agent's half of the desktop pet (ADR-0273): one tool, `pet_show`, that
- * puts the pet figure on screen or opens Settings → Pet. The nurture tools
- * (status, care, say, reward) went with the nurture game.
+ * The agent's half of the desktop pet (ADR-0273): `pet_show` puts the pet
+ * figure on screen or opens Settings → Pet, and `pet_deliver` leaves a message
+ * in the pet conversation. The nurture tools (status, care, say, reward) went
+ * with the nurture game.
  *
  * ## Why this rides the plugin-tool relay
  *
@@ -31,11 +32,14 @@ import type {
   ToolSurfaceContext,
 } from "@/lib/modules/manifest-types"
 import type { PetAvailability, PetUnavailableReason } from "./access/availability"
+import type { PetDeliveryResult } from "./delivery/deliver"
 import { isPetSettingsPane, PET_SETTINGS_PANES, type PetSettingsPane } from "./settings-panes"
 
 export const PET_SHOW_TOOL_NAME = "pet_show"
 
-export const PET_TOOL_NAMES = [PET_SHOW_TOOL_NAME] as const
+export const PET_DELIVER_TOOL_NAME = "pet_deliver"
+
+export const PET_TOOL_NAMES = [PET_SHOW_TOOL_NAME, PET_DELIVER_TOOL_NAME] as const
 
 const SHOW_TARGETS = ["figure", "settings"] as const
 type ShowTarget = (typeof SHOW_TARGETS)[number]
@@ -52,6 +56,24 @@ export function buildPetManifestEntries(): ModuleToolEntry[] {
         properties: {
           target: { type: "string", enum: [...SHOW_TARGETS] },
           pane: { type: "string", enum: [...PET_SETTINGS_PANES] },
+        },
+      },
+    },
+    {
+      name: PET_DELIVER_TOOL_NAME,
+      description:
+        "Leave a message for the user in their desktop pet's conversation, where they find it when they next look. It is shown word for word under this conversation's name, starts no turn, and raises no notification. Use it for a result or a heads-up worth finding later, not for progress. At most three a day from one conversation; `delivered: false` says why a message was not left, and it is not kept for later.",
+      jsonSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["text"],
+        properties: {
+          text: {
+            type: "string",
+            description: "The message, as plain text, at most 4000 characters.",
+          },
+          title: { type: "string" },
+          link: { type: "string", description: "An http or https address the message links to." },
         },
       },
     },
@@ -86,6 +108,11 @@ export interface PetToolDeps {
    * or mobile host cannot host it.
    */
   availability: () => PetAvailability
+  /** Leave a message in the pet conversation from the conversation `sessionId`. */
+  deliver: (
+    sessionId: string,
+    message: { text: string; title?: string; link?: string }
+  ) => Promise<PetDeliveryResult>
 }
 
 let testDepsFactory: (() => PetToolDeps) | null = null
@@ -118,6 +145,17 @@ export async function resolvePetToolDeps(): Promise<PetToolDeps> {
       availability.resolveLivePetAvailability(
         settings.petSettingsView.get()?.petSettings?.enabled !== false
       ),
+    async deliver(sessionId, message) {
+      const [{ deliver }, { getSession }] = await Promise.all([
+        import("./delivery/live"),
+        import("@/lib/db/sessions"),
+      ])
+      const session = await getSession(sessionId)
+      return deliver({
+        source: { kind: "agent", id: sessionId, name: session?.title?.trim() || sessionId },
+        ...message,
+      })
+    },
   }
 }
 
@@ -148,9 +186,24 @@ export async function runPetBuiltinTool(
   name: string,
   args: Record<string, unknown>,
   deps: PetToolDeps,
-  _context: PetToolContext = {}
+  context: PetToolContext = {}
 ): Promise<unknown> {
   try {
+    if (name === PET_DELIVER_TOOL_NAME) {
+      const text = str(args, "text")
+      if (text === null) return fail("invalid_arguments", "text is required")
+      if (!context.sessionId) {
+        return fail("invalid_arguments", "This run has no conversation to deliver from.")
+      }
+      const title = str(args, "title")
+      const link = str(args, "link")
+      const result = await deps.deliver(context.sessionId, {
+        text,
+        ...(title ? { title } : {}),
+        ...(link ? { link } : {}),
+      })
+      return { ok: true, ...result }
+    }
     if (name !== PET_SHOW_TOOL_NAME) {
       return fail("invalid_arguments", `Unknown pet tool "${name}"`)
     }

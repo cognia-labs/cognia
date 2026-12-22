@@ -1660,6 +1660,7 @@ const NODE_FIXTURE_PARAMS = {
     sessionId: "sess_fixture",
   },
   "action.notify.list": {},
+  "action.pet.deliver": { text: "Hello from a workflow" },
   "action.fs.list": {},
   "action.site.build": {
     siteId: "site_fixture",

@@ -20,6 +20,7 @@ import { LongPress } from "@/components/interactions/long-press"
 import { MessageActionSheet } from "@/components/mobile/chat/message-action-sheet"
 import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import type { MessageRenderContextValue } from "@/lib/chat/message-render-context"
+import { readPetDelivery } from "@/lib/chat/pet-turns"
 import { selectionFeedback } from "@/lib/capacitor/haptics"
 import { deleteMessage as deleteMessageOnDesktop } from "@/lib/ai/agent/execution/sidecar-client"
 import { isHostUnavailableError } from "@/lib/companion/host-unavailable"
@@ -1288,7 +1289,8 @@ function isListAside(message: UIMessage): boolean {
   return (
     isCompactBoundaryMessage(message) ||
     isSessionNoticeMessage(message) ||
-    isHookNoticeMessage(message)
+    isHookNoticeMessage(message) ||
+    readPetDelivery((message as { metadata?: unknown }).metadata) !== null
   )
 }
 

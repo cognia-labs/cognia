@@ -12,19 +12,21 @@ function deps(overrides: Partial<PetToolDeps> = {}): PetToolDeps {
     openFigure: jest.fn().mockResolvedValue(true),
     openSettings: jest.fn().mockReturnValue(true),
     availability: () => ({ available: true }),
+    deliver: jest.fn(async () => ({ delivered: true as const })),
     ...overrides,
   }
 }
 
 describe("pet tool manifest", () => {
-  it("offers only pet_show now that the nurture tools are gone (ADR-0273 §3)", () => {
-    expect(PET_TOOL_NAMES).toEqual(["pet_show"])
+  it("offers showing the pet and leaving it a message, nothing of the nurture game", () => {
+    expect(PET_TOOL_NAMES).toEqual(["pet_show", "pet_deliver"])
+    expect(buildPetManifestEntries().map((tool) => tool.name)).toEqual([...PET_TOOL_NAMES])
     const [entry] = buildPetManifestEntries()
     expect(entry.name).toBe(PET_SHOW_TOOL_NAME)
     expect(entry.jsonSchema).toMatchObject({
       properties: {
         target: { enum: ["figure", "settings"] },
-        pane: { enum: ["pet", "appearance", "windows", "pushes", "dnd"] },
+        pane: { enum: ["pet", "appearance", "windows", "pushes", "deliveries", "dnd"] },
       },
     })
   })
@@ -36,6 +38,31 @@ describe("pet tool manifest", () => {
     })
     expect(toolFamily.surface({ host: "web", settings: on } as never)).toBeNull()
     expect(toolFamily.surface({ host: "desktop", settings: {} } as never)).toBeNull()
+  })
+})
+
+describe("pet_deliver", () => {
+  it("leaves a message from the run's own conversation", async () => {
+    const d = deps()
+    const args = { text: " done ", title: "T", link: "https://e.org" }
+    await expect(runPetBuiltinTool("pet_deliver", args, d, { sessionId: "s1" })).resolves.toEqual({
+      ok: true,
+      delivered: true,
+    })
+    expect(d.deliver).toHaveBeenCalledWith("s1", { ...args, text: "done" })
+  })
+
+  it("tells the model why a message was not left, or what the call lacks", async () => {
+    const d = deps({ deliver: async () => ({ delivered: false, reason: "cap" }) })
+    await expect(
+      runPetBuiltinTool("pet_deliver", { text: "x" }, d, { sessionId: "s1" })
+    ).resolves.toEqual({ ok: true, delivered: false, reason: "cap" })
+    for (const call of [
+      runPetBuiltinTool("pet_deliver", {}, d, { sessionId: "s1" }),
+      runPetBuiltinTool("pet_deliver", { text: "x" }, d),
+    ]) {
+      await expect(call).resolves.toMatchObject({ ok: false, code: "invalid_arguments" })
+    }
   })
 })
 

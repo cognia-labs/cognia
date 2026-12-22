@@ -365,6 +365,13 @@ describe("PetCardConversation", () => {
     petCompanion.openSettings("pushes")
     expect(request).toHaveBeenCalledWith("openInMain", { target: "pet-pushes" })
     await expect(petCompanion.topicStanding("x")).resolves.toBe("watching")
+    petCompanion.openSettings("deliveries")
+    expect(request).toHaveBeenCalledWith("openInMain", { target: "pet-deliveries" })
+    const from = { kind: "plugin", id: "p", name: "P" } as const
+    await petCompanion.openSource(from)
+    await petCompanion.stopSource(from)
+    expect(request).toHaveBeenCalledWith("deliverySource", { from, action: "open" })
+    expect(request).toHaveBeenCalledWith("deliverySource", { from, action: "stop" })
     await petCompanion.answerTopic("x", true)
     expect(request).toHaveBeenLastCalledWith("watchTopic", { topic: "x", watch: true })
   })

@@ -509,7 +509,13 @@ export function PetCardConversation({
   // watch list and the settings.
   const petCompanion = useMemo<PetCompanionPort>(
     () => ({
-      openSettings: () => void request("openInMain", { target: "pet-pushes" }).catch(report),
+      openSettings: (pane) => void request("openInMain", { target: `pet-${pane}` }).catch(report),
+      openSource: async (source) => {
+        await request("deliverySource", { from: source, action: "open" })
+      },
+      stopSource: async (source) => {
+        await request("deliverySource", { from: source, action: "stop" })
+      },
       topicStanding: async (topic) => (await request("watchTopic", { topic })).standing,
       answerTopic: async (topic, watch) => (await request("watchTopic", { topic, watch })).standing,
     }),

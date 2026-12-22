@@ -36,6 +36,7 @@ import { destroyPetCard } from "@/lib/tauri/pet-card-window"
 import { isTauri } from "@/lib/platform/detect"
 import { usePlatform } from "@/hooks/use-platform"
 import { onPetConversationRequest, openPetConversation } from "@/lib/pet/open-conversation"
+import { onDeliverySourceRequest } from "@/lib/pet/delivery/open-source"
 import { onPetSettingsRequest, petSettingsHref } from "@/lib/pet/settings-panes"
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { startPetSettingsFollower, updatePetSettings } from "@/lib/pet/settings-sync"
@@ -98,7 +99,12 @@ export function PetMount() {
   const router = useRouter()
   useEffect(() => {
     if (role !== "main" && role !== "web") return
-    return onPetSettingsRequest(({ pane }) => router.push(petSettingsHref(pane)))
+    const stopSettings = onPetSettingsRequest(({ pane }) => router.push(petSettingsHref(pane)))
+    const stopSources = onDeliverySourceRequest((href) => router.push(href))
+    return () => {
+      stopSettings()
+      stopSources()
+    }
   }, [role, router])
 
   // Requests to open the pet conversation: a tap or the menu on the figure,

@@ -34,3 +34,28 @@ export interface PluginPetEvent {
   /** Epoch ms. */
   at: number
 }
+
+/** A message a plugin leaves in the pet's conversation. */
+export interface PluginPetDelivery {
+  /** Shown word for word, as plain text; what goes past 4,000 characters is cut. */
+  text: string
+  title?: string
+  /** An http or https address the message links to; any other is left out. */
+  link?: string
+}
+
+/**
+ * Why a message was not delivered. It is not kept for later.
+ *
+ * - `missing-capability`: the manifest does not declare the `pet` capability.
+ * - `pet-unavailable`: there is no pet here, or it is switched off.
+ * - `empty`: there is no text.
+ * - `stopped`: the person takes no more messages from this plugin.
+ * - `dnd`, `quiet`: do not disturb runs, or it is the pet's quiet hours.
+ * - `cap`: this plugin already delivered three messages today.
+ */
+export type PluginPetDeliveryRefusal =
+  "missing-capability" | "pet-unavailable" | "empty" | "stopped" | "dnd" | "quiet" | "cap"
+
+export type PluginPetDeliveryResult =
+  { delivered: true } | { delivered: false; reason: PluginPetDeliveryRefusal }

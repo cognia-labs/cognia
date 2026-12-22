@@ -1531,6 +1531,7 @@ describe("handlePluginToolExec — desktop pet built-ins", () => {
       openFigure,
       openSettings: () => true,
       availability: () => ({ available: true }),
+      deliver: async () => ({ delivered: true }),
     }))
     const res = await handlePluginToolExec({
       id: "r1",

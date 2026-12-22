@@ -35,6 +35,7 @@ import {
   TRANSCRIPT_TIMELINE_PAGE_MAX,
 } from "@cognia/agent-config-types"
 import type { ComposerImageInput } from "@/lib/chat/attachments/image-input"
+import type { PetDeliverySource } from "@cognia/plugin-contract/types/pet/index"
 import type { PetTopicStanding } from "@/types/pet/push"
 import type { OutboundAttachmentRefusal } from "@/lib/chat/attachments/prepare-outbound"
 import {
@@ -75,7 +76,7 @@ const HASH_MAX = 256
 const CODE_MAX = 64
 
 /** Where `openInMain` takes the person. */
-export type PetCardOpenTarget = "conversation" | "pet-settings" | "pet-pushes"
+export type PetCardOpenTarget = "conversation" | "pet-settings" | "pet-pushes" | "pet-deliveries"
 
 /** What the card offers in the picker when there is no pet. */
 export interface PetCardPickerOption {
@@ -295,6 +296,11 @@ export interface PetCardRequestMap {
    */
   answerShortcutOffer: { body: { take: boolean }; value: { answered: true } }
   pickerOptions: { body: Record<never, never>; value: PetCardPickerOptions }
+  /** Go to what delivered a message, or take no more from it. */
+  deliverySource: {
+    body: { from: PetDeliverySource; action: "open" | "stop" }
+    value: { done: true }
+  }
   /** Where a topic the pet offered to watch stands; `watch` answers the offer. */
   watchTopic: { body: { topic: string; watch?: boolean }; value: { standing: PetTopicStanding } }
   choosePet: { body: { choice: PetCardPetChoice }; value: { conversationId: string } }
@@ -461,7 +467,12 @@ function isDecision(value: unknown): value is ApprovalDecision {
 }
 
 function isOpenTarget(value: unknown): value is PetCardOpenTarget {
-  return value === "conversation" || value === "pet-settings" || value === "pet-pushes"
+  return (
+    value === "conversation" ||
+    value === "pet-settings" ||
+    value === "pet-pushes" ||
+    value === "pet-deliveries"
+  )
 }
 
 function decodeTurnMessagesRequest(
@@ -480,6 +491,13 @@ function decodeTurnMessagesRequest(
     ...(value.cursor !== undefined ? { cursor: value.cursor as string } : {}),
     ...(value.limit !== undefined ? { limit: value.limit as number } : {}),
   }
+}
+
+function decodeDeliverySource(value: unknown): PetDeliverySource | null {
+  if (!isRecord(value) || !isId(value.id) || !isId(value.name)) return null
+  const { kind } = value
+  if (kind !== "plugin" && kind !== "workflow" && kind !== "agent") return null
+  return { kind, id: value.id, name: value.name }
 }
 
 function decodeChoice(value: unknown): PetCardPetChoice | null {
@@ -626,6 +644,11 @@ export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
     case "answerShortcutOffer":
       if (typeof raw.take !== "boolean") return null
       return { ...base, kind: "answerShortcutOffer", take: raw.take }
+    case "deliverySource": {
+      const from = decodeDeliverySource(raw.from)
+      if (!from || (raw.action !== "open" && raw.action !== "stop")) return null
+      return { ...base, kind: "deliverySource", from, action: raw.action }
+    }
     case "watchTopic":
       if (!isId(raw.topic)) return null
       if (raw.watch !== undefined && typeof raw.watch !== "boolean") return null

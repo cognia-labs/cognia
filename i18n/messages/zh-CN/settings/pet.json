@@ -301,6 +301,10 @@
         "label": "主动消息",
         "description": "桌宠自己发起的内容"
       },
+      "deliveries": {
+        "label": "投递",
+        "description": "谁可以给桌宠留言"
+      },
       "dnd": {
         "label": "勿扰",
         "description": "让桌宠安静一会儿"
@@ -472,5 +476,17 @@
       "full": "列表最多 {max} 个话题，请先移除一个。",
       "failed": "没有成功，请重试。"
     }
+  },
+  "deliveries": {
+    "title": "已停止的来源",
+    "description": "插件、工作流和其他对话可以给桌宠留言，每个来源每天最多三条。在消息的菜单里可以停止某个来源；恢复之前它会列在这里。",
+    "empty": "没有停止任何来源。",
+    "restore": "恢复「{name}」",
+    "kinds": {
+      "plugin": "插件",
+      "workflow": "工作流",
+      "agent": "对话"
+    },
+    "failed": "没有成功，请重试。"
   }
 }

@@ -96,6 +96,7 @@
     "notification": "显示系统通知",
     "perf:read": "读取性能仪表盘快照和实时采样流",
     "pet:read": "读取桌宠的状态并订阅其变化",
+    "pet:deliver": "在桌宠对话里留言",
     "plan:read": "读取你的 Agent 计划及其步骤和进度",
     "plan:write": "创建、编辑、批准、运行、暂停和重新规划 Agent 计划（计划可以派发队友、工具和子工作流）",
     "process:spawn": "创建子进程",

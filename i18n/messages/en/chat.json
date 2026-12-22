@@ -3792,5 +3792,19 @@
       "declined": "Not watching",
       "failed": "That didn't work. Try again."
     }
+  },
+  "petDelivery": {
+    "from": {
+      "plugin": "From the plugin {name}",
+      "workflow": "From the workflow {name}",
+      "agent": "From the conversation {name}"
+    },
+    "open": "Go to {name}",
+    "link": "Open the link",
+    "menu": "More for this message",
+    "stop": "Stop messages from {name}",
+    "stopped": "{name} can't leave messages any more. Settings → Pet → Deliveries lets it back.",
+    "truncated": "The rest was cut off.",
+    "failed": "That didn't work. Try again."
   }
 }

@@ -2418,6 +2418,11 @@ export const PARAMS_SCHEMAS = {
     dedupeKey: optionalString,
     ttlMs: numberRange(1000).int().optional(),
   }),
+  "action.pet.deliver": z.object({
+    text: requiredString("required"),
+    title: optionalString,
+    link: optionalString,
+  }),
   "action.notify.list": z.object({
     source: optionalString,
     readStates: z.array(z.enum(["unseen", "seen", "read", "done"])).optional(),

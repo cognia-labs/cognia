@@ -308,6 +308,7 @@ export const PERMISSION_DESCRIPTIONS: Record<PluginPermission, string> = {
   "integrations:events": "Publish normalized Integration events to workflows and Inbox",
   "integrations:execute": "Run Integration actions and authenticated platform requests",
   "integrations:manage": "Manage Integration accounts, subscriptions, and ingress",
+  "pet:deliver": "Leave messages in the desktop pet's conversation",
   "pet:read": "Read the desktop pet's public state and subscribe to its events",
   "hooks:chat-intercept":
     "Intercept every chat prompt, tool call, and tool result — can rewrite or block them",

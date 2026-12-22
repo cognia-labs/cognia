@@ -134,6 +134,7 @@ export const CANONICAL_PLUGIN_PERMISSION_IDS = [
   "native:screen",
   "native:filesystem",
   "native:process",
+  "pet:deliver",
   "pet:read",
   "hooks:chat-intercept",
 ] as const
@@ -2054,6 +2055,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.permissions.requestPermission": {
+    kind: "none",
+  },
+  "ctx.pet.deliver": {
     kind: "none",
   },
   "ctx.pet.getAvailability": {

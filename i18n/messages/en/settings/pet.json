@@ -301,6 +301,10 @@
         "label": "Pushes",
         "description": "What the pet says on its own"
       },
+      "deliveries": {
+        "label": "Deliveries",
+        "description": "Who may leave the pet a message"
+      },
       "dnd": {
         "label": "Do not disturb",
         "description": "Quiet the pet for a while"
@@ -472,5 +476,17 @@
       "full": "The list holds {max} topics. Remove one first.",
       "failed": "That didn't work. Try again."
     }
+  },
+  "deliveries": {
+    "title": "Stopped sources",
+    "description": "Plugins, workflows and other conversations may leave the pet a message, at most three a day each. Stop one from the message's menu; it waits here until you let it back.",
+    "empty": "Nothing is stopped.",
+    "restore": "Let {name} back",
+    "kinds": {
+      "plugin": "Plugin",
+      "workflow": "Workflow",
+      "agent": "Conversation"
+    },
+    "failed": "That didn't work. Try again."
   }
 }

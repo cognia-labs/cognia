@@ -147,6 +147,7 @@
     "native:screen",
     "native:filesystem",
     "native:process",
+    "pet:deliver",
     "pet:read",
     "hooks:chat-intercept"
   ],
@@ -10315,6 +10316,18 @@
       "errorPolicy": "preserve",
       "lifecycle": "plugin",
       "methods": [
+        {
+          "id": "pet.deliver",
+          "name": "deliver",
+          "requiredPermissions": ["pet:deliver"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
         {
           "id": "pet.getAvailability",
           "name": "getAvailability",

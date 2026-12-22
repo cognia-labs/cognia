@@ -11405,6 +11405,20 @@
       },
       "shiftTabHint": "Shift+Tab to cycle."
     },
+    "petDelivery": {
+      "failed": "That didn't work. Try again.",
+      "from": {
+        "agent": "From the conversation {name}",
+        "plugin": "From the plugin {name}",
+        "workflow": "From the workflow {name}"
+      },
+      "link": "Open the link",
+      "menu": "More for this message",
+      "open": "Go to {name}",
+      "stop": "Stop messages from {name}",
+      "stopped": "{name} can't leave messages any more. Settings → Pet → Deliveries lets it back.",
+      "truncated": "The rest was cut off."
+    },
     "petPush": {
       "kind": {
         "brief": "Interest brief · automatic",
@@ -41607,6 +41621,7 @@
         "notebook:execute": "Execute notebook cells and notebook kernels",
         "notification": "Show system notifications",
         "perf:read": "Read performance dashboard snapshots and the live sample stream",
+        "pet:deliver": "Leave messages in the desktop pet's conversation",
         "pet:read": "Read the desktop pet's state and subscribe to its changes",
         "plan:read": "Read your agent plans, their steps, and their progress",
         "plan:write": "Create, edit, approve, run, pause, and replan agent plans (a plan can dispatch teammates, tools, and sub-workflows)",
@@ -61442,6 +61457,18 @@
           "unset": "Not set"
         }
       },
+      "deliveries": {
+        "description": "Plugins, workflows and other conversations may leave the pet a message, at most three a day each. Stop one from the message's menu; it waits here until you let it back.",
+        "empty": "Nothing is stopped.",
+        "failed": "That didn't work. Try again.",
+        "kinds": {
+          "agent": "Conversation",
+          "plugin": "Plugin",
+          "workflow": "Workflow"
+        },
+        "restore": "Let {name} back",
+        "title": "Stopped sources"
+      },
       "description": "Your pet on the desktop: the agent you talk to, how it looks, its window and do not disturb.",
       "desktopPet": {
         "clickThrough": {
@@ -61663,6 +61690,10 @@
           "appearance": {
             "description": "Skins, motion and each character's look",
             "label": "Appearance"
+          },
+          "deliveries": {
+            "description": "Who may leave the pet a message",
+            "label": "Deliveries"
           },
           "dnd": {
             "description": "Quiet the pet for a while",
@@ -79304,6 +79335,24 @@
               }
             },
             "label": "Send notification"
+          }
+        },
+        "pet": {
+          "deliver": {
+            "description": "Leave a message in the desktop pet's conversation, shown word for word under this workflow's name. At most three a day; the output says when it was not delivered.",
+            "fields": {
+              "link": {
+                "description": "An http or https address the message links to.",
+                "label": "Link"
+              },
+              "text": {
+                "label": "Message"
+              },
+              "title": {
+                "label": "Title"
+              }
+            },
+            "label": "Message the desktop pet"
           }
         },
         "plan": {

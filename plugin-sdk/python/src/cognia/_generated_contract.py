@@ -145,6 +145,7 @@ VALID_PERMISSIONS = (
     "native:screen",
     "native:filesystem",
     "native:process",
+    "pet:deliver",
     "pet:read",
     "hooks:chat-intercept",
 )
@@ -14379,6 +14380,20 @@ API_NAMESPACE_CONTRACTS = [
         "errorPolicy": "preserve",
         "lifecycle": "plugin",
         "methods": [
+            {
+                "id": "pet.deliver",
+                "name": "deliver",
+                "requiredPermissions": [
+                    "pet:deliver",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
             {
                 "id": "pet.getAvailability",
                 "name": "getAvailability",

@@ -67,7 +67,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.ocr` | 8 | `media:image:read`, `database:write`, `native:filesystem`, `automation:screenshot`, `native:screen` | frontend, hybrid | internal |
 | `ctx.perf` | 5 | `perf:read` | frontend, hybrid | internal |
 | `ctx.permissions` | 5 | None | frontend, hybrid | internal |
-| `ctx.pet` | 3 | `pet:read` | frontend, hybrid | internal |
+| `ctx.pet` | 4 | `pet:deliver`, `pet:read` | frontend, hybrid | internal |
 | `ctx.project` | 24 | `project:write`, `project:read`, `project:delete` | frontend, hybrid | sensitive |
 | `ctx.python` | 3 | `python:execute` | frontend, hybrid | internal |
 | `ctx.quickActions` | 2 | None | frontend, hybrid | internal |
@@ -1034,6 +1034,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
+| `pet.deliver` | `pet:deliver` | medium | No | frontend, hybrid |
 | `pet.getAvailability` | `pet:read` | medium | Yes | frontend, hybrid |
 | `pet.getView` | `pet:read` | medium | Yes | frontend, hybrid |
 | `pet.onEvent` | `pet:read` | medium | No | frontend, hybrid |

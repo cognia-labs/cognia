@@ -56,6 +56,8 @@ import {
 } from "@/lib/pet/conversation"
 import { requestPetConversation } from "@/lib/pet/open-conversation"
 import type { PetTemplateCopy } from "@/lib/pet/template"
+import { stopDeliverySource } from "@/lib/pet/delivery/live"
+import { openDeliverySource } from "@/lib/pet/delivery/open-source"
 import { answerTopicOffer, topicStanding } from "@/lib/pet/push/watch-list"
 import { requestPetSettings } from "@/lib/pet/settings-panes"
 import { loadPort } from "@/lib/modules/ports"
@@ -226,7 +228,9 @@ export function livePetCardServiceDeps(
       }
       // The main window may be hidden behind the card: bring it forward.
       void showMainWindow()
-      requestPetSettings({ pane: target === "pet-pushes" ? "pushes" : "pet" })
+      const pane =
+        target === "pet-pushes" ? "pushes" : target === "pet-deliveries" ? "deliveries" : "pet"
+      requestPetSettings({ pane })
     },
     async answerShortcutOffer(take) {
       await patchPetCardSettings({ shortcutOffered: true })
@@ -234,6 +238,8 @@ export function livePetCardServiceDeps(
       void showMainWindow()
       requestPetSettings({ pane: "windows" })
     },
+    openSource: openDeliverySource,
+    stopSource: stopDeliverySource,
     topicStanding,
     answerTopic: answerTopicOffer,
     async pickerOptions() {

@@ -65,6 +65,8 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
     clear: jest.fn(async () => ({ conversationId: "c2", previousConversationKept: false })),
     openInMain: jest.fn(async () => {}),
     answerShortcutOffer: jest.fn(async () => {}),
+    openSource: jest.fn(async () => {}),
+    stopSource: jest.fn(async () => {}),
     topicStanding: jest.fn(async () => "open" as const),
     answerTopic: jest.fn(async (_topic: string, watch: boolean) =>
       watch ? ("watching" as const) : ("declined" as const)
@@ -280,6 +282,19 @@ describe("createPetCardService", () => {
     // The card gone: its microphone is not listened to any more.
     service.dispose()
     expect(deps.dictations.cancel).toHaveBeenLastCalledWith()
+  })
+
+  it("goes to a delivery's source, or stops it", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    const from = { kind: "plugin", id: "p", name: "News" } as const
+    await service.handle(req({ kind: "deliverySource", from, action: "open" }, "r1"))
+    expect(deps.openSource).toHaveBeenCalledWith(from)
+    expect(deps.stopSource).not.toHaveBeenCalled()
+    await expect(
+      service.handle(req({ kind: "deliverySource", from, action: "stop" }, "r2"))
+    ).resolves.toEqual({ ok: true, value: { done: true } })
+    expect(deps.stopSource).toHaveBeenCalledWith(from)
   })
 
   it("reads and answers an offered topic", async () => {

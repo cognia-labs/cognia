@@ -85,6 +85,8 @@ export const DEFAULT_RATE_LIMITS: Record<string, RateLimitConfig> = {
   "python:eval": { capacity: 10, refillPerSecond: 0.2 },
   "python:import": { capacity: 10, refillPerSecond: 0.2 },
   "ui:notification": { capacity: 30, refillPerSecond: 0.5 },
+  // Three a day are shown; this only keeps a loop from asking all day.
+  "pet:deliver": { capacity: 10, refillPerSecond: 0.02 },
   // Model calls spend the user's paid quota, and there is no budget ceiling
   // anywhere else in the plugin API — the `ai:chat` permission is a yes/no, not
   // an allowance. WASM api-version 0.2 made this the first path where sandboxed

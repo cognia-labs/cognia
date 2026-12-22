@@ -99,6 +99,13 @@ export interface TranscriptMessagePreview {
    * from hosts that do not compute it; an absent key takes no part.
    */
   agentKey?: string
+  /**
+   * What a row of the desktop pet's conversation is besides its text (ADR-0273
+   * §9, §10): the pet speaking first, whose text is its hidden prompt, or a
+   * message something delivered. The metadata keys of the row itself, so a
+   * reader draws both from a preview as from the message.
+   */
+  petRow?: { petPush?: unknown; petDelivery?: unknown }
 }
 
 export interface TranscriptCollapsedDetail {

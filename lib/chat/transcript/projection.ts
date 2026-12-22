@@ -20,6 +20,7 @@ import {
 } from "@cognia/agent-config-types"
 import { isToolPartType } from "@/lib/chat/agent-flow-grouping"
 import { resolveBranchWinners, visibleThread } from "@/lib/chat/branch-visibility"
+import { petRowOf, readPetDelivery } from "@/lib/chat/pet-turns"
 import { runMetadataOf } from "@/lib/chat/message-run-metadata"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import { normalizeToolName, type ToolPartLike } from "@/lib/chat/tool-summary"
@@ -128,6 +129,7 @@ function preview(message: StoredMessage): TranscriptMessagePreview {
   const textResult = truncateUtf8(messageText(message), PREVIEW_TEXT_BYTE_LIMIT)
   const allMedia = collectMedia(message)
   const agentKey = assistantAgentKey(message)
+  const petRow = petRowOf(message.metadata)
   return {
     id: message.id,
     role: message.role,
@@ -135,6 +137,7 @@ function preview(message: StoredMessage): TranscriptMessagePreview {
     ...(allMedia.length > 0 ? { media: allMedia.slice(0, TRANSCRIPT_SUMMARY_MEDIA_LIMIT) } : {}),
     createdAt: message.createdAt,
     ...(agentKey ? { agentKey } : {}),
+    ...(petRow ? { petRow } : {}),
     ...(textResult.truncated || allMedia.length > TRANSCRIPT_SUMMARY_MEDIA_LIMIT
       ? { truncated: true }
       : {}),
@@ -425,7 +428,10 @@ export function projectTranscriptTimeline(
   }
 
   for (const message of messages) {
-    if (message.role === "system" && current === null && !message.turnKey) {
+    // A delivery stands by itself, whatever turn it landed next to.
+    const delivered = message.role === "system" && readPetDelivery(message.metadata) !== null
+    if (delivered) flush()
+    if (message.role === "system" && current === null && (delivered || !message.turnKey)) {
       if (!visibleIds.has(message.id)) continue
       items.push({
         kind: "system",

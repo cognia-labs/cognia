@@ -19,6 +19,7 @@ export {
   type PetCardSettings,
   type PetPushSettings,
 } from "./settings"
+export type { PetDelivery, PetDeliverySource, PetStoppedSource } from "./delivery"
 export { PET_STATE_ID } from "./state"
 export type {
   PetSkin,

@@ -170,6 +170,8 @@ it("v282 drops the pet's nurture tables, keeps its skins and adds the state row"
       pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
       watchList: [],
       declinedTopics: [],
+      deliveryLedger: { day: "", counts: {} },
+      stoppedSources: [],
       characterId: null,
       conversationId: null,
       dndUntil: null,

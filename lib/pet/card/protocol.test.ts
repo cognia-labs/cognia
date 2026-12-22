@@ -497,3 +497,19 @@ describe("an offered topic on the wire", () => {
     expect(decodePetCardRequest(open)).toEqual(open)
   })
 })
+
+describe("a delivery's source on the wire", () => {
+  const from = { kind: "workflow", id: "w", name: "W" }
+  it("opens or stops a source, whole or not at all", () => {
+    const ask = { ...base, kind: "deliverySource", from, action: "stop" }
+    expect(decodePetCardRequest(ask)).toEqual(ask)
+    for (const bad of [
+      { ...ask, action: "delete" },
+      { ...ask, from: { ...from, kind: "person" } },
+      { ...ask, from: { kind: "workflow", id: "w" } },
+      { ...ask, from: undefined },
+    ]) {
+      expect(decodePetCardRequest(bad)).toBeNull()
+    }
+  })
+})

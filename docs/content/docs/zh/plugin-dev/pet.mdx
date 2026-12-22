@@ -26,7 +26,7 @@ description: 插件能对桌宠做什么。询问它是否在场，读取它的�
 ```json title="plugin.json"
 {
   "capabilities": ["pet"],
-  "permissions": ["pet:read"]
+  "permissions": ["pet:read", "pet:deliver"]
 }
 ```
 
@@ -42,6 +42,7 @@ description: 插件能对桌宠做什么。询问它是否在场，读取它的�
 | `getAvailability()` | `pet:read` |
 | `getView()` | `pet:read` |
 | `onEvent(cb)` | `pet:read` |
+| `deliver(message)` | `pet:deliver` |
 
 宿主用一个对齐测试把这张表与契约目录钉在一起（`lib/plugin/api/pet-api.ts` 中的 `PET_API_PERMISSIONS`），参考文档因此不会和实际执行的规则脱节。
 
@@ -105,3 +106,30 @@ ADR-0273 §10 计划了投递：一个 `deliver` 方法，受新的 `pet:deliver
 
 第一方插件 `pet-daily-quests` 曾是养成 API 的参考实现，现已从产品的插件列表中移除。
 它在 `plugins/` 下的冻结镜像会保留到下一次 cognia-plugins 发版。
+
+## 留一条消息
+
+```ts
+const result = await ctx.pet.deliver({
+  title: "每晚摘要",
+  text: "有三篇新论文符合你的话题。",
+  link: "https://example.org/digest",
+})
+if (!result.delivered) console.log(result.reason)
+```
+
+消息以卡片形式出现在桌宠对话里，署你的插件名，按纯文本逐字显示：没有 Markdown、图片或按钮。超过 4,000 字符会截断，不是 http 或 https 的链接会去掉。
+它不触发轮次，也不发系统通知；桌宠知道有这条消息，用户可以问它。
+
+被拒不会抛错，消息也不会留到以后再送。
+
+| 原因 | 含义 |
+| --- | --- |
+| `missing-capability` | 清单没有声明 `pet` |
+| `pet-unavailable` | 这里没有桌宠，或已关闭 |
+| `empty` | 没有文字 |
+| `stopped` | 用户不再接收你的插件的消息 |
+| `dnd`、`quiet` | 勿扰中，或处于桌宠的安静时段 |
+| `cap` | 你的插件今天已投递三条 |
+
+调用还有频率限制（`pet:deliver`，可突发十次），超出后 `deliver` 抛出 `RateLimitError`。

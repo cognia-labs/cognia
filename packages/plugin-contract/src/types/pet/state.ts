@@ -2,6 +2,8 @@
 // must not ride a settings sync. One row (`id: "pet"`) in the `petState` table.
 // Preferences live in `PetSettings`.
 
+import type { PetStoppedSource } from "./delivery"
+
 export const PET_STATE_ID = "pet" as const
 
 /** The pet's own messages of one local day; a new day starts it over. */
@@ -50,6 +52,10 @@ export interface PetState {
   watchList: PetWatchTopic[]
   /** Topics the pet offered to watch and the person turned down. */
   declinedTopics: string[]
+  /** What each source delivered today, by `<kind>:<id>`. */
+  deliveryLedger: { day: string; counts: Record<string, number> }
+  /** Sources whose deliveries the person stopped. */
+  stoppedSources: PetStoppedSource[]
   /** Epoch ms of the last write. */
   updatedAt: number
 }

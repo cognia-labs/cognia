@@ -1,17 +1,17 @@
 ---
 title: Desktop pet API
-description: What a plugin can do with the desktop pet. Ask whether it is there, read its public view (on, figure shown, do not disturb), and follow changes. Read-only; desktop shell only.
+description: What a plugin can do with the desktop pet. Ask whether it is there, read its public view (on, figure shown, do not disturb), and follow changes, and leave the person a message in the pet's conversation. Desktop shell only.
 ---
 
 # Desktop pet API
 
 The desktop pet ([ADR-0273](../adr/0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation)) runs only in the
 desktop app's main window.
-A plugin reaches it through one read-only surface, `ctx.pet`.
+A plugin reaches it through one surface, `ctx.pet`.
 
 | Surface | What it does | Gate | Runtimes |
 | --- | --- | --- | --- |
-| `ctx.pet` | Ask whether the pet is there, read its public view, follow changes | The `pet` capability plus `pet:read` | frontend, hybrid |
+| `ctx.pet` | Ask whether the pet is there, read its public view, follow changes, leave a message | The `pet` capability plus `pet:read` to read and `pet:deliver` to leave a message | frontend, hybrid |
 
 The authoritative per-method reference is generated from the contract catalog (`packages/plugin-contract/contract/catalog.json`).
 This page explains the rules behind those methods.
@@ -28,7 +28,7 @@ This page explains the rules behind those methods.
 ```json title="plugin.json"
 {
   "capabilities": ["pet"],
-  "permissions": ["pet:read"]
+  "permissions": ["pet:read", "pet:deliver"]
 }
 ```
 
@@ -44,6 +44,7 @@ A missing permission throws, because the guard fails closed.
 | `getAvailability()` | `pet:read` |
 | `getView()` | `pet:read` |
 | `onEvent(cb)` | `pet:read` |
+| `deliver(message)` | `pet:deliver` |
 
 The host pins this table against the contract catalog with a parity test (`PET_API_PERMISSIONS` in `lib/plugin/api/pet-api.ts`), so the reference cannot drift from what is enforced.
 
@@ -107,3 +108,32 @@ It is not built yet; the pet conversation it writes into does not exist yet eith
 
 The first-party `pet-daily-quests` plugin, which was the reference for the nurture API, is gone from the product's plugin lists.
 Its frozen mirror under `plugins/` stays until the next cognia-plugins release.
+
+## Leave a message
+
+```ts
+const result = await ctx.pet.deliver({
+  title: "Nightly digest",
+  text: "Three new papers match your topics.",
+  link: "https://example.org/digest",
+})
+if (!result.delivered) console.log(result.reason)
+```
+
+The message appears in the pet's conversation as a card under your plugin's name.
+It is shown word for word as plain text: no Markdown, no images, no buttons.
+Text past 4,000 characters is cut, and a link that is not http or https is left out.
+It starts no turn and raises no system notification; the pet knows of it and the person can ask about it.
+
+A refusal does not throw, and the message is not kept for later.
+
+| Reason | Meaning |
+| --- | --- |
+| `missing-capability` | Your manifest does not declare `pet` |
+| `pet-unavailable` | There is no pet here, or it is switched off |
+| `empty` | There is no text |
+| `stopped` | The person takes no more messages from your plugin |
+| `dnd`, `quiet` | Do not disturb runs, or it is the pet's quiet hours |
+| `cap` | Your plugin already delivered three messages today |
+
+Calls are also rate limited (`pet:deliver`, a burst of ten); past that `deliver` throws a `RateLimitError`.

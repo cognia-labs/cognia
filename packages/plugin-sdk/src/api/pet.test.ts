@@ -16,12 +16,15 @@ describe("plugin-sdk: api/pet", () => {
         cb({ kind: "changed", view, at: 1 })
         return () => {}
       },
+      deliver: async ({ text }) =>
+        text ? { delivered: true } : { delivered: false, reason: "empty" },
     }
     await expect(api.getView()).resolves.toEqual(view)
     await expect(api.getAvailability()).resolves.toEqual({
       available: false,
       reason: "secondary-window",
     })
+    await expect(api.deliver({ text: "" })).resolves.toEqual({ delivered: false, reason: "empty" })
     const dispose = api.onEvent((event) => seen.push(event))
     dispose()
     expect(seen).toEqual([{ kind: "changed", view, at: 1 }])

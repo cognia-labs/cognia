@@ -12,7 +12,13 @@ jest.mock("@/lib/platform/detect", () => ({
   isTauri: jest.fn(() => true),
 }))
 
+const deliver = jest.fn()
+jest.mock("@/lib/pet/delivery/live", () => ({
+  deliver: (request: unknown) => deliver(request),
+}))
+
 import { detectPlatform, isTauri } from "@/lib/platform/detect"
+import { resetPluginRateLimiter } from "@/lib/plugin/security/rate-limiter"
 import { __resetTopicsForTesting, clearTopic, publishTopic } from "@/lib/runtime/topics"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
@@ -222,5 +228,49 @@ describe("published contract", () => {
 
   it("no longer publishes the nurture permission", () => {
     expect(catalog.permissions).not.toContain("pet:interact")
+  })
+})
+
+describe("ctx.pet.deliver", () => {
+  const api = (permissions = ["pet:deliver"]) => {
+    getPermissionGuard().registerPlugin(PLUGIN, permissions as never)
+    return createPetAPI({ pluginId: PLUGIN, pluginName: "News", capabilities: ["pet"] })
+  }
+  beforeEach(() => {
+    resetPluginRateLimiter()
+    deliver.mockReset().mockResolvedValue({ delivered: true })
+  })
+
+  it("leaves a message under the plugin's own name, whatever the call says", async () => {
+    await expect(
+      api().deliver({ text: "hi", title: 7, link: "https://e.org", source: "x" } as never)
+    ).resolves.toEqual({ delivered: true })
+    expect(deliver).toHaveBeenCalledWith({
+      source: { kind: "plugin", id: PLUGIN, name: "News" },
+      text: "hi",
+      link: "https://e.org",
+    })
+    await api().deliver(null as never)
+    expect(deliver).toHaveBeenLastCalledWith(expect.objectContaining({ text: "" }))
+  })
+
+  it("needs its own permission, and hands a refusal back", async () => {
+    await expect(async () => api(["pet:read"]).deliver({ text: "hi" })).rejects.toThrow()
+    expect(deliver).not.toHaveBeenCalled()
+    deliver.mockResolvedValueOnce({ delivered: false, reason: "stopped" })
+    await expect(api().deliver({ text: "hi" })).resolves.toEqual({
+      delivered: false,
+      reason: "stopped",
+    })
+    await expect(
+      createPetAPI({ pluginId: PLUGIN, capabilities: [] }).deliver({ text: "hi" })
+    ).resolves.toEqual({ delivered: false, reason: "missing-capability" })
+  })
+
+  it("stops a loop before it reaches the pet", async () => {
+    const pet = api()
+    for (let call = 0; call < 10; call += 1) await pet.deliver({ text: "hi" })
+    await expect(async () => pet.deliver({ text: "hi" })).rejects.toThrow("Rate limit")
+    expect(deliver).toHaveBeenCalledTimes(10)
   })
 })

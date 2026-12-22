@@ -48,6 +48,33 @@ function text(value: string): StoredMessage["parts"][number] {
 }
 
 describe("transcript projection", () => {
+  it("lets a preview say the pet started the turn, and sets a delivery apart", () => {
+    const petDelivery = { source: { kind: "plugin", id: "p", name: "P" }, text: "news" }
+    const items = projectTranscriptTimeline({
+      sessionId: "session-1",
+      revision: 1,
+      messages: [
+        message("u1", "user", [text("the hidden prompt")], {
+          metadata: { petPush: { kind: "reminder" }, other: 1 },
+        }),
+        message("a2", "assistant", [text("Water the plants")]),
+        message("d3", "system", [{ type: "pet-delivery" } as never], {
+          turnKey: "turn:d3",
+          metadata: { petDelivery },
+        }),
+        message("u4", "user", [text("thanks")]),
+      ],
+    })
+    expect(items.map((item) => item.kind)).toEqual(["completed-turn", "system", "completed-turn"])
+    expect(items[0]).toMatchObject({
+      userMessages: [{ petRow: { petPush: { kind: "reminder" } } }],
+      finalResponse: { text: "Water the plants" },
+    })
+    expect(JSON.stringify(items[0])).not.toContain('"other"')
+    expect(items[1]).toMatchObject({ message: { id: "d3", petRow: { petDelivery } } })
+    expect(items[2]).toMatchObject({ userMessages: [{ id: "u4" }] })
+  })
+
   it.each(["tool-Read", "dynamic-tool"] as const)(
     "keeps a two-message turn with a %s result expandable without adding the result to the preview",
     (type) => {

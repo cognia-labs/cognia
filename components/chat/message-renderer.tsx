@@ -205,7 +205,8 @@ import React, {
 import { useTranslations } from "next-intl"
 import { buildMessagePermalink } from "@/lib/chat/message-permalink"
 import { PetPushRow } from "@/components/chat/message-parts/pet-push-row"
-import { readPetPush } from "@/lib/chat/pet-turns"
+import { PetDeliveryCard } from "@/components/chat/message-parts/pet-delivery-card"
+import { readPetDelivery, readPetPush } from "@/lib/chat/pet-turns"
 import { cn } from "@/lib/utils"
 import { avatarColor, deterministicColor, type AvatarSubject } from "@/lib/ui/avatar"
 import { resolveMessageSpeaker, type SpeakerSource } from "@/lib/chat/speaker"
@@ -2157,13 +2158,17 @@ function MessageRendererWithAgentCatalog(suppliedProps: Props) {
   )
 }
 
-/** The pet speaking first writes its prompt as a user row; the row is a label. */
+/**
+ * The rows of the pet conversation nobody typed: the pet speaking first, whose
+ * prompt is a user row drawn as a label, and what something delivered.
+ */
 function MessageRendererEntry(props: ComponentProps<typeof MessageRendererWithAgentCatalog>) {
-  const petPush =
-    props.message.role === "user"
-      ? readPetPush((props.message as { metadata?: unknown }).metadata)
-      : null
-  return petPush ? <PetPushRow push={petPush} /> : <MessageRendererWithAgentCatalog {...props} />
+  const { metadata } = props.message as { metadata?: unknown }
+  const petPush = props.message.role === "user" ? readPetPush(metadata) : null
+  if (petPush) return <PetPushRow push={petPush} />
+  const delivery = props.message.role === "system" ? readPetDelivery(metadata) : null
+  if (delivery) return <PetDeliveryCard delivery={delivery} />
+  return <MessageRendererWithAgentCatalog {...props} />
 }
 
 export const MessageRenderer = memo(

@@ -879,7 +879,11 @@ export function createFullPluginContext(
     eval: createEvalAPI(),
     userScheduler: createUserSchedulerAPI(pluginId),
     companion: createCompanionAPI(pluginId),
-    pet: createPetAPI({ pluginId, capabilities: plugin.manifest.capabilities ?? [] }),
+    pet: createPetAPI({
+      pluginId,
+      pluginName: plugin.manifest.name,
+      capabilities: plugin.manifest.capabilities ?? [],
+    }),
     resources: createResourcesAPI(pluginId),
     sites: createSitesAPI(),
   } satisfies PublicPluginContext

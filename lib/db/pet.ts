@@ -73,6 +73,8 @@ export function emptyPetState(updatedAt: number): PetState {
     pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
     watchList: [],
     declinedTopics: [],
+    deliveryLedger: { day: "", counts: {} },
+    stoppedSources: [],
     updatedAt,
   }
 }

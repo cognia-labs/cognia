@@ -562,6 +562,8 @@ describe("cleanupCategories", () => {
       pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
       watchList: [],
       declinedTopics: [],
+      deliveryLedger: { day: "", counts: {} },
+      stoppedSources: [],
       characterId: null,
       conversationId: null,
       dndUntil: null,

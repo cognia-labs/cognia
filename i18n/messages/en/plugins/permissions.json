@@ -96,6 +96,7 @@
     "notification": "Show system notifications",
     "perf:read": "Read performance dashboard snapshots and the live sample stream",
     "pet:read": "Read the desktop pet's state and subscribe to its changes",
+    "pet:deliver": "Leave messages in the desktop pet's conversation",
     "plan:read": "Read your agent plans, their steps, and their progress",
     "plan:write": "Create, edit, approve, run, pause, and replan agent plans (a plan can dispatch teammates, tools, and sub-workflows)",
     "process:spawn": "Spawn child processes",

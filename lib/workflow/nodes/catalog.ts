@@ -1708,6 +1708,27 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
       },
     },
   },
+  "action.pet.deliver": {
+    label: "Message the desktop pet",
+    description:
+      "Leave a message in the desktop pet's conversation, shown word for word under this workflow's name. At most three a day; the output says when it was not delivered.",
+    iconName: "PawPrint",
+    keywords: ["pet", "deliver", "message", "tell", "companion", "mascot"],
+    paramsSchema: {
+      type: "object",
+      required: ["text"],
+      properties: {
+        text: { type: "string", format: "expression", title: "Message" },
+        title: { type: "string", format: "expression", title: "Title" },
+        link: {
+          type: "string",
+          format: "expression",
+          title: "Link",
+          description: "An http or https address the message links to.",
+        },
+      },
+    },
+  },
   "action.notify.list": {
     label: "List notifications",
     description: "Read the notification centre, newest first, with the current badge counts.",

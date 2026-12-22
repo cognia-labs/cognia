@@ -1,7 +1,13 @@
 /**
  * The plugin contract's share of `lib/plugin/api/pet-api.ts`, which re-exports these.
  */
-import type { PluginPetAvailability, PluginPetEvent, PluginPetView } from "./pet-api-contract"
+import type {
+  PluginPetAvailability,
+  PluginPetDelivery,
+  PluginPetDeliveryResult,
+  PluginPetEvent,
+  PluginPetView,
+} from "./pet-api-contract"
 
 export interface PluginPetAPI {
   /** Whether the pet is there right now, and if not, why. */
@@ -13,4 +19,10 @@ export interface PluginPetAPI {
   getView(): Promise<PluginPetView | null>
   /** Called with the new view whenever it changes. Returns a disposer. */
   onEvent(cb: (event: PluginPetEvent) => void): () => void
+  /**
+   * Leave a message in the pet's conversation, shown word for word under this
+   * plugin's name. Never rejects for a refusal: the answer says why it was not
+   * delivered.
+   */
+  deliver(message: PluginPetDelivery): Promise<PluginPetDeliveryResult>
 }

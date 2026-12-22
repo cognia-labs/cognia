@@ -274,6 +274,42 @@ describe("<TranscriptTimelineSurface />", () => {
     expect(messageRenderMock.mock.calls.at(-2)?.[0].metadata.sessionId).toBe("other-session")
   })
 
+  it("hands the renderer what a pet row is, from its preview alone", () => {
+    const petRow = { petPush: { kind: "reminder" } }
+    render(
+      <TranscriptTimelineSurface
+        sessionId="s1"
+        items={[
+          {
+            kind: "completed-turn",
+            itemKey: "turn:u1",
+            turnKey: "turn:u1",
+            revision: 1,
+            detailRevision: 1,
+            status: "completed",
+            userMessages: [{ id: "u1", role: "user", text: "prompt", createdAt: 1, petRow }],
+            collapsed: { exists: false, messageCount: 1, trailingCount: 0, mediaCount: 0 },
+            startedAt: 1,
+          },
+        ]}
+        expandedTurnKeys={new Set()}
+        getDetail={() => undefined}
+        onExpand={jest.fn()}
+        onCollapse={jest.fn()}
+        onLoadOlder={jest.fn()}
+        onRetry={jest.fn()}
+        hasMore={false}
+        loading={false}
+        loadingOlder={false}
+        error={null}
+        liveMessages={[]}
+        liveStatus="idle"
+        labels={{ expand: "e", collapse: "c", loadingOlder: "l", loading: "l", retry: "r" }}
+      />
+    )
+    expect(messageRenderMock.mock.calls.at(-1)?.[0]).toMatchObject({ metadata: petRow })
+  })
+
   it("refreshes summaries and loaded details without caching stale content or controls", () => {
     const item = {
       kind: "completed-turn" as const,

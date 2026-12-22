@@ -28,7 +28,8 @@ export default defineHostModule({
   // through chat's writers, and picks an existing agent with chat's picker.
   // It dictates with the person's speech settings and microphone capture.
   // Its offers to watch a topic come from what its Character may recall.
-  dependsOn: ["chat", "memory", "speech"],
+  // `action.pet.deliver` registers with the workflow engine.
+  dependsOn: ["chat", "memory", "speech", "workflow"],
   // The engine behind the card's dictation; without it the card says so.
   requires: ["speech?"],
   // Its appearance files (Live2D model files, Sprite atlases, Media Packs) in
@@ -40,12 +41,14 @@ export default defineHostModule({
   ],
   // What other modules use: whether the pet can run here (plugins, the tray),
   // its preferences, the links to its settings (glance, ⌘K, the title bar, the
-  // phone's Me tab), its command ids (the shortcut sheet), do not disturb, and
+  // phone's Me tab), its command ids (the shortcut sheet), leaving it a message
+  // (plugins), do not disturb, and
   // the paired-phone client.
   api: [
     "components/pet/pet-conversation-clear-dialog.tsx",
     "lib/pet/access/availability.ts",
     "lib/pet/command-ids.ts",
+    "lib/pet/delivery/live.ts",
     "lib/pet/dnd.ts",
     "lib/pet/remote/client.ts",
     "lib/pet/settings.ts",
@@ -76,17 +79,24 @@ export default defineHostModule({
       load: () => import("./slash-command"),
     },
   ],
-  // The agent's pet tool (`./agent-tools.ts`), offered on the desktop once the
+  // The agent's pet tools (`./agent-tools.ts`), offered on the desktop once the
   // user turns pet tools on. `pet_show` asks, because it raises an
   // always-on-top window and switches the pet on (a summon enables). An
-  // explicit user rule overrides either way. It does not honour a cancel signal.
+  // explicit user rule overrides either way. `pet_deliver` leaves a message in
+  // the pet conversation and needs no approval: it is shown under its source,
+  // limited per day, and the person can stop it. Neither honours a cancel signal.
   tools: {
     when: { hosts: ["desktop"], selfInvoke: "pet" },
     declare: {
       pet_show: { consent: "ask", effect: "write", cancellable: false },
+      pet_deliver: { consent: "allow", effect: "write", cancellable: false },
     },
     load: () => import("./agent-tools"),
   },
+  // What was delivered into the pet conversation, as quoted data for its turns.
+  context: { load: () => import("./context") },
+  // `action.pet.deliver`.
+  workflowNodes: { load: () => import("./workflow-nodes") },
   // Its sprite-hatch prompt, for the Prompt Center.
   prompts: () => import("./prompts"),
   messages: "pet",

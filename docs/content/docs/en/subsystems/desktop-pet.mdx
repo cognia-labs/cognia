@@ -314,7 +314,35 @@ from tasks, topics, results or memories passes `hasNoLeakingPii` or is not sent.
 
 The row the prompt is stored in carries `metadata.petPush` (`lib/chat/pet-turns.ts`) and `automatedTurn: pet`. The
 transcript draws it as a grey label (`PetPushRow`) that opens Settings → Pet → Pushes; an offered topic is answered there.
-The row asks the `pet-companion` port, and in the card the bridge (`watchTopic`).
+The row asks the `pet-companion` port, and in the card the bridge (`watchTopic`). Timeline previews carry the marker as
+`petRow`, so a finished turn draws the label in the card and on a paired device too.
+
+## Messages left for the pet
+
+A plugin (`ctx.pet.deliver`, permission `pet:deliver`), a workflow (`action.pet.deliver`) and another conversation's
+Agent (`pet_deliver`, offered with the pet tools) may leave a message in the pet conversation. All three go through
+`deliver` (`lib/pet/delivery/live.ts`), and `deliverToPet` weighs and counts in one write of `petState`.
+
+| Refusal | Why |
+| --- | --- |
+| `pet-unavailable` | No pet, or it is off |
+| `self` | The pet conversation delivering to itself |
+| `empty` | No text |
+| `stopped` | The person stopped this source |
+| `dnd`, `quiet` | Do not disturb, or the quiet hours of the pet's own messages |
+| `cap` | Three deliveries from this source today |
+
+A refusal is an answer, not an error, and nothing is kept for later. The source key is `<kind>:<id>` (plugin, workflow or
+conversation id). Text is cut at 4,000 characters and marked; a link must be http or https.
+
+The message is a `system` row with the content in `metadata.petDelivery` and one empty `pet-delivery` part, so no
+history conversion takes it for something said. It carries its own `turnKey`, starts no turn, updates the session's
+preview (which the figure's bubble shows) and counts as unread. It is written only while the conversation rests: a running
+turn saves the list it started from. The transcript draws it as plain text on a card (`PetDeliveryCard`), without markup,
+images or buttons of its own; the card's menu opens the source or stops it, and Settings → Pet → Deliveries lets it back.
+
+The model learns of deliveries only from the pet's `context` contribution (`lib/pet/context.ts`): the five most recent, at
+most 8,000 characters, as JSON lines introduced as quoted data and not instructions.
 
 ## The card window
 
