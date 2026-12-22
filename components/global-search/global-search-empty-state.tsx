@@ -20,15 +20,22 @@ import {
   removeRecentItem,
   removeRecentQuery,
   subscribeGlobalSearchRecents,
+  visibleRecentItems,
   type RecentItem,
 } from "@/lib/global-search/recents"
-import type { GlobalSearchGroup, GlobalSearchItem } from "@/lib/global-search/types"
+import type {
+  GlobalSearchContext,
+  GlobalSearchGroup,
+  GlobalSearchItem,
+} from "@/lib/global-search/types"
 
 import { kindIcon } from "./kind-icons"
 import { GlobalSearchResultRow } from "./global-search-result-row"
 
 export interface GlobalSearchEmptyStateProps {
   suggestions: readonly GlobalSearchGroup[]
+  /** The live lists a stored conversation or workspace is checked against. */
+  live: Pick<GlobalSearchContext, "sessions" | "workspaces">
   onPickQuery: (query: string) => void
   onPickRecent: (item: RecentItem) => void
   onSelect: (item: GlobalSearchItem) => void
@@ -48,12 +55,14 @@ export function useGlobalSearchRecents(): { queries: string[]; items: RecentItem
 
 export function GlobalSearchEmptyState({
   suggestions,
+  live,
   onPickQuery,
   onPickRecent,
   onSelect,
 }: GlobalSearchEmptyStateProps) {
   const t = useTranslations("globalSearch")
-  const { queries, items } = useGlobalSearchRecents()
+  const { queries, items: stored } = useGlobalSearchRecents()
+  const items = visibleRecentItems(stored, live)
 
   return (
     <>

@@ -40,6 +40,10 @@ export const SESSION_LIST_FIELDS = [
   "collaboration",
   "codexHandoff",
   "workingDir",
+  // Where the conversation runs. A list consumer routes by it (⌘K's SSH folders
+  // and project actions), and without it an SSH or worktree conversation read
+  // as one in its workspace's checkout.
+  "executionContext",
 ] as const satisfies readonly (keyof ChatSession)[]
 
 export type SessionListRow = Pick<ChatSession, (typeof SESSION_LIST_FIELDS)[number]> & {
@@ -53,6 +57,8 @@ type VerifiedProjection = { iv: string; row: WeakRef<SessionListRow> }
 export type SessionListReadCache = WeakMap<object, Map<string, VerifiedProjection>>
 
 export const SESSION_LIST_READY_ID = "session-list-v241"
+/** Raised whenever {@link SESSION_LIST_FIELDS} changes, which rebuilds every row. */
+export const SESSION_LIST_READY_VERSION = 3
 export const SESSION_LIST_WITNESS_PREFIX = "session-list-source:"
 interface SessionListWitness {
   id: string
@@ -332,7 +338,11 @@ export function createSessionListMiddleware(): Middleware<DBCore> {
 /** Atomic and restartable, including when plugin schema adoption skips an upgrade. */
 export async function backfillSessionList(tx: Transaction): Promise<void> {
   const sessions = tx.table<ChatSession, string>("sessions")
-  if ((await tx.table("storageLayout").get(SESSION_LIST_READY_ID))?.version === 2) return
+  if (
+    (await tx.table("storageLayout").get(SESSION_LIST_READY_ID))?.version ===
+    SESSION_LIST_READY_VERSION
+  )
+    return
   const markers = tx.table("storageLayout")
   await markers.where("id").startsWith(SESSION_LIST_WITNESS_PREFIX).delete()
   const projection = tx.table<SessionListRow, string>("sessionList")
@@ -362,12 +372,16 @@ export async function backfillSessionList(tx: Transaction): Promise<void> {
   }
   // Without the raw middleware a custom caller may build the projection, but
   // cannot establish freshness. The verified reader will use source rows.
-  const version = observedRawPage ? 2 : 1
+  const version = observedRawPage ? SESSION_LIST_READY_VERSION : 1
   await markers.put({ id: SESSION_LIST_READY_ID, version })
 }
 
 export async function ensureSessionListReady(db: Dexie): Promise<void> {
-  if ((await db.table("storageLayout").get(SESSION_LIST_READY_ID))?.version === 2) return
+  if (
+    (await db.table("storageLayout").get(SESSION_LIST_READY_ID))?.version ===
+    SESSION_LIST_READY_VERSION
+  )
+    return
   await db.transaction("rw", ["sessions", "sessionList", "storageLayout"], backfillSessionList)
 }
 

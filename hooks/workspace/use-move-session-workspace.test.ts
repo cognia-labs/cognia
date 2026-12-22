@@ -26,8 +26,12 @@ jest.mock("@/lib/db/project-scope", () => ({
 }))
 // This suite only needs the folder lookup. Keep the schema graph out of the fake DB.
 const folderRows = new Map<string, { id: string; projectId?: string }>()
+const sessionRows = new Map<string, unknown>()
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ sessionFolders: { get: async (id: string) => folderRows.get(id) } }),
+  getDb: () => ({
+    sessions: { get: async (id: string) => sessionRows.get(id) },
+    sessionFolders: { get: async (id: string) => folderRows.get(id) },
+  }),
 }))
 
 // Whether the paired Host offers the move; true everywhere but an org
@@ -48,6 +52,12 @@ import {
 } from "./use-move-session-workspace"
 
 const session: MovableSession = { id: "s1", projectId: "project-a" }
+
+/** The writer reads the conversation's own row, so a row a surface holds is stored first. */
+function stored<T extends { id: string }>(row: T): T {
+  sessionRows.set(row.id, row)
+  return row
+}
 
 function seed(running = false) {
   jest.spyOn(getExecutionBroker(), "hasActiveSession").mockReturnValue(running)
@@ -74,6 +84,7 @@ function seed(running = false) {
 
 beforeEach(() => {
   folderRows.clear()
+  sessionRows.clear()
   updateSession.mockReset().mockResolvedValue(undefined)
   enqueue.mockReset().mockResolvedValue(null)
   toastError.mockClear()
@@ -87,7 +98,7 @@ describe("useMoveSessionWorkspace", () => {
 
     let moved = false
     await act(async () => {
-      moved = await result.current.move(session, "project-b")
+      moved = await result.current.move(stored(session), "project-b")
     })
 
     expect(moved).toBe(true)
@@ -113,7 +124,7 @@ describe("useMoveSessionWorkspace", () => {
 
     let moved = false
     await act(async () => {
-      moved = await result.current.move(session, "project-b")
+      moved = await result.current.move(stored(session), "project-b")
     })
 
     expect(moved).toBe(true)
@@ -146,7 +157,7 @@ describe("useMoveSessionWorkspace", () => {
     const { result } = renderHook(() => useMoveSessionWorkspace())
 
     await act(async () => {
-      await result.current.move(session, "project-b")
+      await result.current.move(stored(session), "project-b")
     })
 
     expect(order).toEqual(["load", "write"])
@@ -158,7 +169,7 @@ describe("useMoveSessionWorkspace", () => {
     const { result } = renderHook(() => useMoveSessionWorkspace())
 
     await act(async () => {
-      await result.current.move({ ...session, folderId: "f-a" }, "project-b")
+      await result.current.move(stored({ ...session, folderId: "f-a" }), "project-b")
     })
 
     const [, patch] = updateSession.mock.calls[0] as [string, Record<string, unknown>]
@@ -173,13 +184,13 @@ describe("useMoveSessionWorkspace", () => {
     const { result } = renderHook(() => useMoveSessionWorkspace())
 
     await act(async () => {
-      await result.current.move({ ...session, folderId: "f-any" }, "project-b")
+      await result.current.move(stored({ ...session, folderId: "f-any" }), "project-b")
     })
     await act(async () => {
-      await result.current.move({ ...session, folderId: "f-b" }, "project-b")
+      await result.current.move(stored({ ...session, folderId: "f-b" }), "project-b")
     })
     await act(async () => {
-      await result.current.move({ ...session, folderId: "f-missing" }, "project-b")
+      await result.current.move(stored({ ...session, folderId: "f-missing" }), "project-b")
     })
 
     expect(updateSession).toHaveBeenCalledTimes(3)
@@ -194,7 +205,7 @@ describe("useMoveSessionWorkspace", () => {
 
     let moved = true
     await act(async () => {
-      moved = await result.current.move({ ...session, archivedAt: 123 }, "project-b")
+      moved = await result.current.move(stored({ ...session, archivedAt: 123 }), "project-b")
     })
 
     expect(moved).toBe(false)
@@ -208,7 +219,7 @@ describe("useMoveSessionWorkspace", () => {
 
     let moved = true
     await act(async () => {
-      moved = await result.current.move(session, "project-b")
+      moved = await result.current.move(stored(session), "project-b")
     })
 
     expect(moved).toBe(false)
@@ -223,7 +234,7 @@ describe("useMoveSessionWorkspace", () => {
 
     let moved = true
     await act(async () => {
-      moved = await result.current.move(session, "project-b")
+      moved = await result.current.move(stored(session), "project-b")
     })
 
     expect(moved).toBe(false)
@@ -244,7 +255,7 @@ describe("useSessionWorkspaceMoveMenu", () => {
         { id: "project-c", name: "Gone", roots: [], sessionIds: [], isArchived: true },
       ] as unknown as Project[],
     }))
-    const { result } = renderHook(() => useSessionWorkspaceMoveMenu(session))
+    const { result } = renderHook(() => useSessionWorkspaceMoveMenu(stored(session)))
     expect(result.current.workspaceTargets.map((workspace) => workspace.id)).toEqual([
       "project-a",
       "project-b",
@@ -304,7 +315,7 @@ describe("useBulkMoveSessionWorkspace (sidebar audit item 10)", () => {
 
     let ok = true
     await act(async () => {
-      ok = await result.current.moveMany(rows, "project-b")
+      ok = await result.current.moveMany(rows.map(stored), "project-b")
     })
 
     // The row already there is skipped; the locked one is refused, named.
@@ -326,7 +337,7 @@ describe("useBulkMoveSessionWorkspace (sidebar audit item 10)", () => {
     const { result } = renderHook(() => useBulkMoveSessionWorkspace())
     let ok = false
     await act(async () => {
-      ok = await result.current.moveMany([rows[0]!], "project-b")
+      ok = await result.current.moveMany([stored(rows[0]!)], "project-b")
     })
     expect(ok).toBe(true)
     expect(updateSession).not.toHaveBeenCalled()
@@ -342,7 +353,7 @@ describe("useBulkMoveSessionWorkspace (sidebar audit item 10)", () => {
     updateSession.mockRejectedValue(new Error("disk"))
     const { result } = renderHook(() => useBulkMoveSessionWorkspace())
     await act(async () => {
-      await result.current.moveMany([rows[0]!], "project-b")
+      await result.current.moveMany([stored(rows[0]!)], "project-b")
     })
     expect(toastError).toHaveBeenCalledTimes(1)
     const [, options] = toastError.mock.calls[0] as [string, { description: string }]
@@ -354,7 +365,7 @@ describe("useBulkMoveSessionWorkspace (sidebar audit item 10)", () => {
     const { result } = renderHook(() => useBulkMoveSessionWorkspace())
     let ok = false
     await act(async () => {
-      ok = await result.current.moveMany([rows[2]!], "project-b")
+      ok = await result.current.moveMany([stored(rows[2]!)], "project-b")
     })
     expect(ok).toBe(true)
     expect(updateSession).not.toHaveBeenCalled()

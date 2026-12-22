@@ -6,6 +6,7 @@
 // changes to the per-table accessors. See `docs/.../adr` Subsystem Map.
 
 import type { Collection, Table } from "dexie"
+import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getDb } from "./schema"
 import { tombstoneAgentTurnOperations } from "./shared-run-journal"
@@ -382,13 +383,20 @@ export type ProjectRemovalMode = "detach" | "delete-data"
  * Default with them, and rows still labeled with the workspace whose
  * conversation was moved elsewhere earlier are re-labeled to where it lives.
  *
- * Sessions additionally lose their `executionContext`. It names the workspace
- * being removed, and leaving it would make every later send resolve against a
+ * Sessions additionally lose an `executionContext` that names the workspace
+ * being removed: leaving it would make every later send resolve against a
  * project that no longer exists — `resolveSessionWorkspace` correctly refuses
  * to substitute another one, so the turn would fail rather than run somewhere
  * wrong, but failing forever is not a resting state. Dropping it lets the next
  * send rebuild the binding the same way a fresh conversation does. Task
  * Workspace history is addressed by session id on the host and is untouched.
+ * A conversation bound to a folder on an SSH machine (ADR-0082 D1.2) does not
+ * run in the workspace at all, so it keeps its binding and only the owner it
+ * names moves, exactly as in a single move (`planSessionMove`).
+ *
+ * `settle`, when given, runs inside the same transaction once everything has
+ * moved, so a removal's record that the contents are settled commits with them
+ * or not at all.
  *
  * Every moved row a paired device pulls by cursor is stamped so the device
  * learns the new owner, and the workspace's conversation folders move to
@@ -398,14 +406,22 @@ export type ProjectRemovalMode = "detach" | "delete-data"
  *
  * Returns the workspace the contents landed in.
  */
-export async function detachProjectContents(projectId: string): Promise<string> {
+export async function detachProjectContents(
+  projectId: string,
+  settle?: () => Promise<void>
+): Promise<string> {
   const fallback = await ensureDefaultProject()
   if (fallback.id === projectId) {
     throw new Error("the Default workspace cannot be detached into itself")
   }
   const db = getDb()
   const now = Date.now()
-  const tables = [...PROJECT_SCOPED_TABLES.map((name) => db.table(name)), db.sessionFolders]
+  const tables = [
+    ...PROJECT_SCOPED_TABLES.map((name) => db.table(name)),
+    db.sessionFolders,
+    db.libraryItems,
+    ...(settle ? [db.projects] : []),
+  ]
   await db.transaction("rw", tables, async () => {
     const projectSessions = await scopedWhere(db.sessions, projectId).toArray()
     assertNoHandoffLock(projectSessions)
@@ -430,7 +446,12 @@ export async function detachProjectContents(projectId: string): Promise<string> 
           .equals(projectId)
           .modify((row: Record<string, unknown>) => {
             row.projectId = fallback.id
-            delete row.executionContext
+            const context = row.executionContext as ChatSession["executionContext"]
+            if (context?.workspaceBinding?.kind === "ssh") {
+              row.executionContext = { ...context, projectId: fallback.id }
+            } else {
+              delete row.executionContext
+            }
             stampOrganizationalWrite(row as { lastMessageAt?: number; updatedAt: number }, now)
           })
         continue
@@ -454,8 +475,45 @@ export async function detachProjectContents(projectId: string): Promise<string> 
         })
       }
     }
+    await relabelLibraryItemsForRemovedProject(db, projectId, fallback.id, sessionIds)
+    await settle?.()
   })
   return fallback.id
+}
+
+/**
+ * Kept files and uploads (ADR-0200) of a workspace whose contents move to
+ * `landingId`. An item follows its origin conversation, like every other
+ * conversation-owned row: one of the workspace's own goes with it, whatever it
+ * was stamped with, and one whose conversation lives elsewhere follows that
+ * conversation. An item with no conversation, or whose conversation is gone,
+ * lands with the workspace's other contents.
+ */
+async function relabelLibraryItemsForRemovedProject(
+  db: ReturnType<typeof getDb>,
+  projectId: string,
+  landingId: string,
+  sessionIds: readonly string[]
+): Promise<void> {
+  if (sessionIds.length > 0) {
+    await db.libraryItems
+      .where("originSessionId")
+      .anyOf([...sessionIds])
+      .modify((row) => {
+        if (row.projectId !== undefined) row.projectId = landingId
+      })
+  }
+  const labeled = await db.libraryItems.where("projectId").equals(projectId).toArray()
+  const originIds = [...new Set(labeled.flatMap((row) => row.originSessionId ?? []))]
+  const holders = new Map(
+    (await db.sessions.bulkGet(originIds)).flatMap((session) =>
+      session?.projectId ? [[session.id, session.projectId] as const] : []
+    )
+  )
+  for (const row of labeled) {
+    const owner = (row.originSessionId && holders.get(row.originSessionId)) || landingId
+    await db.libraryItems.update(row.key, { projectId: owner })
+  }
 }
 
 /**
@@ -475,7 +533,13 @@ export interface ProjectCascadeResult {
 export async function deleteProjectCascade(
   projectId: string,
   confirmedInstallIds: readonly string[] = [],
-  uninstallForDeletion?: (installIds: readonly string[]) => Promise<void>
+  uninstallForDeletion?: (installIds: readonly string[]) => Promise<void>,
+  /**
+   * Runs inside the cascade's transaction, last: the removal's record that the
+   * contents are gone commits with the deletion. The cleanup steps have not run
+   * yet, so it is handed all of them as still owed.
+   */
+  settle?: (owed: ProjectCleanupStep[]) => Promise<void>
 ): Promise<ProjectCascadeResult> {
   const { deleteOutboundJobs } = await import("./outbound-jobs")
   const { jobExecutionTables } = await import("./execution-runs")
@@ -534,6 +598,7 @@ export async function deleteProjectCascade(
     ...libraryProjectCascadeTables(db),
     db.artifactAppInstalls,
     db.sessionFolders,
+    ...(settle ? [db.projects] : []),
   ]
   const orphanCandidates = new Set<string>()
 
@@ -688,6 +753,7 @@ export async function deleteProjectCascade(
       ...deletedRunIds.map((id) => ({ table: "workflowRuns" as const, id, deletedAt: now })),
       ...deletedFolderIds.map((id) => ({ table: "sessionFolders" as const, id, deletedAt: now })),
     ])
+    await settle?.(["media", "runtime-objects", "vectors"])
   })
 
   purgeProjectBuckets(projectId)

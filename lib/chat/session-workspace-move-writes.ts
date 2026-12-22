@@ -35,10 +35,19 @@ import { useProjectStore } from "@/stores/project/project-store"
 import { hasActiveRemovalLease, readRemovalMarker } from "@/lib/workspace/workspace-removal"
 import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 
-export type MovableSession = Pick<
-  ChatSession,
-  "id" | "projectId" | "executionContext" | "handoffLock" | "archivedAt" | "folderId"
->
+/** What a surface needs to offer a move. The writer takes only the id. */
+export type MovableSession = Pick<ChatSession, "id" | "projectId" | "handoffLock" | "archivedAt">
+
+/**
+ * The conversation's own row. A list row is a projection without
+ * `executionContext` (`lib/db/session-list.ts`), and planning from one rebuilt
+ * an SSH conversation as a local one (W02), so no caller hands its row in.
+ */
+async function readMovedSession(sessionId: string): Promise<ChatSession> {
+  const session = await getDb().sessions.get(sessionId)
+  if (!session) throw new Error(`session workspace move: session ${sessionId} not found`)
+  return session
+}
 
 export type SessionWorkspaceMoveResult =
   /** Moved on this device: the row, its context and both rosters are written. */
@@ -61,7 +70,7 @@ type ProjectStoreState = ReturnType<typeof useProjectStore.getState>
  * initializer hydrated it would write the column and reach no roster.
  */
 async function planOnThisDevice(
-  session: MovableSession,
+  session: ChatSession,
   targetId: string
 ): Promise<{ plan: MoveSessionPlan; store: ProjectStoreState }> {
   await useProjectStore.getState().load()
@@ -134,13 +143,14 @@ async function writePlannedMove(
 }
 
 /**
- * Move `session` to workspace `targetId`: refuse early, else hand it to the
+ * Move a conversation to workspace `targetId`: refuse early, else hand it to the
  * Host when one takes it, else write it here. A failed local write throws.
  */
 export async function moveSessionWorkspaceRouted(
-  session: MovableSession,
+  sessionId: string,
   targetId: string
 ): Promise<SessionWorkspaceMoveResult> {
+  const session = await readMovedSession(sessionId)
   const { plan, store } = await planOnThisDevice(session, targetId)
   if (!plan.ok) return { status: "refused", reason: plan.reason }
   const queued = await enqueueHostStateIntentIfAvailable({
@@ -164,8 +174,7 @@ export async function moveSessionWorkspaceLocally(
   sessionId: string,
   targetId: string
 ): Promise<SessionWorkspaceMoveResult> {
-  const session = await getDb().sessions.get(sessionId)
-  if (!session) throw new Error(`session workspace move: session ${sessionId} not found`)
+  const session = await readMovedSession(sessionId)
   const { plan, store } = await planOnThisDevice(session, targetId)
   if (!plan.ok) return { status: "refused", reason: plan.reason }
   await writePlannedMove(sessionId, plan, store)

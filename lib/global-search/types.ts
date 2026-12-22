@@ -18,10 +18,12 @@ import type { AvatarSubject } from "@/lib/ui/avatar"
 import type { Snippet } from "@/lib/chat/search/snippet"
 import type { Platform } from "@/lib/platform/detect"
 import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
+import type { SharedWorkspaceEntry } from "@/lib/collab/shared-workspaces"
 import type { WorkspaceCapabilityOverlay } from "@/lib/workspace/capability-overlay"
 import type { QuickActionEntry } from "@/lib/plugin/registries/quick-action-registry"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { WorkspaceRole } from "@/types/identity"
 import type { EntityMentionCandidate } from "@/lib/chat/mentions/entity-sources"
 
 /** Every kind of item the dialog knows how to render and act on. */
@@ -330,6 +332,12 @@ export interface ParsedFilterToken {
   source: string
 }
 
+/** A shared workspace as search lists it: which org's, and this person's role there. */
+export interface SharedWorkspaceResult extends SharedWorkspaceEntry {
+  orgName?: string
+  role?: WorkspaceRole
+}
+
 /**
  * Everything a provider may need that lives in React / stores. Assembled by
  * the dialog once per run. Providers must not import stores directly for data
@@ -350,6 +358,11 @@ export interface GlobalSearchContext {
   sessions: readonly ChatSession[]
   /** Every workspace (project) the store knows, archived ones included. */
   workspaces: readonly Project[]
+  /**
+   * Workspaces shared with this person that have no folder on this device.
+   * Absent from a context with no collaboration to read (the CLI, a test).
+   */
+  sharedWorkspaces?: readonly SharedWorkspaceResult[]
   /**
    * The active workspace's capability overlay — which globally-defined skills
    * and MCP servers it actually uses (`lib/workspace/capability-overlay.ts`).

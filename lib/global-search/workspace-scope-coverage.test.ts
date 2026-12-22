@@ -134,6 +134,18 @@ const EXPECTED: Record<string, { scoping: Scoping; why: string }> = {
     scoping: "filter",
     why: "An upload belongs to the workspace of its conversation, or the one active when it was uploaded to Files; rows with neither are shared.",
   },
+  "builtin.project-actions": {
+    scoping: "own-query",
+    why: "Lists the actions of one workspace by construction: `paletteActionTarget` resolves the active workspace (none active, none listed) and an action can only run in that workspace's checkout, so `workspace:all` does not widen it.",
+  },
+  "builtin.ssh-workspaces.recent": {
+    scoping: "global",
+    why: "A folder on another machine, not a local workspace's record. It is reopened as a new conversation from wherever the user stands, exactly like picking another workspace.",
+  },
+  "builtin.ssh-workspaces.open": {
+    scoping: "global",
+    why: "One row per saved SSH profile; profiles belong to the device.",
+  },
   "builtin.team-files": {
     scoping: "global",
     why: "Team Files live in org-level collaboration spaces (not local projectIds); the server's org-wide search filters results by the caller's workspace memberships and direct grants.",

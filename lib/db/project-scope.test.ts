@@ -1134,6 +1134,85 @@ describe("project-scope helper", () => {
       expect(await db.sessions.count()).toBeGreaterThan(0)
     })
 
+    it("keeps an SSH conversation bound to its machine (W03)", async () => {
+      const db = getDb()
+      const workspaceBinding = { kind: "ssh", profileId: "box", remoteRoot: "/srv/app" }
+      await db.sessions.put({
+        id: "remote",
+        title: "r",
+        projectId: "project-a",
+        createdAt: 1,
+        updatedAt: 1,
+        executionContext: {
+          location: "local",
+          projectId: "project-a",
+          projectRoot: "",
+          workspaceBinding,
+          taskWorkspace: { taskId: "t", workspaceKey: "w" },
+        },
+      } as never)
+
+      await detachProjectContents("project-a")
+
+      expect((await db.sessions.get("remote"))?.executionContext).toMatchObject({
+        projectId: DEFAULT_PROJECT_ID,
+        workspaceBinding,
+      })
+    })
+
+    it("moves kept files with their conversation, and the rest to Default (W05)", async () => {
+      const db = getDb()
+      await db.sessions.bulkPut([
+        { id: "s1", title: "s", projectId: "project-a", createdAt: 1, updatedAt: 1 },
+        { id: "s2", title: "s", projectId: "project-b", createdAt: 1, updatedAt: 1 },
+      ] as never)
+      const item = (key: string, projectId: string | undefined, originSessionId?: string) => ({
+        key,
+        projectId,
+        originSessionId,
+        updatedAt: 1,
+      })
+      await db.libraryItems.bulkPut([
+        item("image:own", "project-a", "s1"),
+        item("image:relabelled", "project-c", "s1"),
+        item("image:shared", undefined, "s1"),
+        item("image:moved-out", "project-a", "s2"),
+        item("upload:loose", "project-a"),
+        item("image:orphan", "project-a", "gone"),
+      ] as never)
+
+      await detachProjectContents("project-a")
+
+      const owners = Object.fromEntries(
+        (await db.libraryItems.toArray()).map((row) => [row.key, row.projectId])
+      )
+      expect(owners).toEqual({
+        "image:own": DEFAULT_PROJECT_ID,
+        "image:relabelled": DEFAULT_PROJECT_ID,
+        "image:shared": undefined,
+        "image:moved-out": "project-b",
+        "upload:loose": DEFAULT_PROJECT_ID,
+        "image:orphan": DEFAULT_PROJECT_ID,
+      })
+    })
+
+    it("moves nothing when the caller's record cannot be written (W01)", async () => {
+      const db = getDb()
+      await db.sessions.put({
+        id: "s1",
+        title: "s",
+        projectId: "project-a",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      await expect(
+        detachProjectContents("project-a", async () => {
+          throw new Error("changed")
+        })
+      ).rejects.toThrow("changed")
+      expect((await db.sessions.get("s1"))?.projectId).toBe("project-a")
+    })
+
     it("stamps moved rows so a paired device with an old cursor learns the new owner (F14)", async () => {
       const db = getDb()
       await db.sessions.put({

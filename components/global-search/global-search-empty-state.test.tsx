@@ -67,7 +67,12 @@ function renderEmpty(props: Partial<React.ComponentProps<typeof GlobalSearchEmpt
   render(
     <Command shouldFilter={false}>
       <Command.List>
-        <GlobalSearchEmptyState suggestions={suggestions} {...handlers} {...props} />
+        <GlobalSearchEmptyState
+          suggestions={suggestions}
+          live={{ sessions: [], workspaces: [] }}
+          {...handlers}
+          {...props}
+        />
       </Command.List>
     </Command>
   )

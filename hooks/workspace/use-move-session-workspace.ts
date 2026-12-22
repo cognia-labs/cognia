@@ -50,7 +50,7 @@ export function useMoveSessionWorkspace(): MoveSessionWorkspace {
       try {
         const { moveSessionWorkspaceRouted } =
           await import("@/lib/chat/session-workspace-move-writes")
-        const result = await moveSessionWorkspaceRouted(session, targetId)
+        const result = await moveSessionWorkspaceRouted(session.id, targetId)
         switch (result.status) {
           case "refused":
             toast.error(t(`refused.${result.reason}`))
@@ -135,7 +135,7 @@ export function useBulkMoveSessionWorkspace(): BulkMoveSessionWorkspace {
         for (const session of pending) {
           const name = session.title?.trim() || t("bulk.untitled")
           try {
-            const result = await moveSessionWorkspaceRouted(session, targetId)
+            const result = await moveSessionWorkspaceRouted(session.id, targetId)
             if (result.status === "moved") moved += 1
             else if (result.status === "sent-to-host") sentToHost += 1
             else {

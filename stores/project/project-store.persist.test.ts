@@ -29,8 +29,9 @@ jest.mock("@/lib/workspace/rebind-workspace-schedules", () => ({
   applyWorkspaceScheduleRebind: jest.fn(async () => []),
 }))
 
+import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
-import { getAllProjects, loadActiveProjectId } from "@/lib/db/projects"
+import { getAllProjects, loadActiveProjectId, persistActiveProjectId } from "@/lib/db/projects"
 import { saveSettings } from "@/lib/db/settings"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { useProjectStore } from "./project-store"
@@ -147,8 +148,7 @@ describe("load()", () => {
     await useProjectStore.getState().load()
     const local = useProjectStore.getState().createProject({ name: "Local" })
     await flush()
-    useProjectStore.getState().setActiveProject("collab-ws-shared")
-    await settleActivePointerWrites()
+    await persistActiveProjectId("collab-ws-shared")
 
     useProjectStore.setState({ projects: [], activeProjectId: null, loaded: false })
     await useProjectStore.getState().load()
@@ -246,6 +246,46 @@ describe("mutations persist (only after load)", () => {
     })
     await settleActivePointerWrites()
     expect(await loadActiveProjectId()).toBe(DEFAULT_PROJECT_ID)
+  })
+
+  it.each(["detach", "delete-data"] as const)(
+    "deleteProject (%s) completes while the app's own subscription re-adopts every write (W01)",
+    async (mode) => {
+      await useProjectStore.getState().load()
+      const p = useProjectStore.getState().createProject({ name: "Live" })
+      await waitForCondition(async () => expect(await getDb().projects.get(p.id)).toBeDefined())
+      await getDb().sessions.put({
+        id: "s-live",
+        projectId: p.id,
+        title: "Chat",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      let emissions = 0
+      const subscription = Dexie.liveQuery(() => getAllProjects()).subscribe((rows) => {
+        emissions += 1
+        useProjectStore.getState().adoptPersistedProjects(rows)
+      })
+      try {
+        await waitForCondition(() => expect(emissions).toBeGreaterThan(0))
+        await useProjectStore.getState().deleteProject(p.id, mode)
+      } finally {
+        subscription.unsubscribe()
+      }
+      expect(await getDb().projects.get(p.id)).toBeUndefined()
+      const session = await getDb().sessions.get("s-live")
+      if (mode === "detach") expect(session?.projectId).toBe(DEFAULT_PROJECT_ID)
+      else expect(session).toBeUndefined()
+    }
+  )
+
+  it("never writes a pointer to a workspace this device does not have (W04)", async () => {
+    await useProjectStore.getState().load()
+    const local = useProjectStore.getState().createProject({ name: "Local" })
+    useProjectStore.getState().setActiveProject(local.id)
+    useProjectStore.getState().setActiveProject("removed")
+    await settleActivePointerWrites()
+    expect(await loadActiveProjectId()).toBe(local.id)
   })
 
   it.each(["detach", "delete-data"] as const)(

@@ -2,14 +2,22 @@ import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { backfillRootsForRow, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {
+  advanceProjectRemoval,
+  assertProjectRemovalCurrent,
   claimProjectRemovalLease,
+  releaseProjectRemoval,
+  WorkspaceChangedDuringRemovalError,
   getAllProjects,
   putProject,
   deleteProjectRow,
   loadActiveProjectId,
   persistActiveProjectId,
 } from "./projects"
-import { metadataWithRemovalMarker, readRemovalMarker } from "@/lib/workspace/workspace-removal"
+import {
+  metadataWithRemovalMarker,
+  readRemovalMarker,
+  type ProjectRemovalMarker,
+} from "@/lib/workspace/workspace-removal"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 
 const dbFixture = createDbTestFixture()
@@ -213,5 +221,48 @@ describe("claimProjectRemovalLease (F27)", () => {
       lease: { ownerId: "this-process", expiresAt: Date.now() + 60_000 },
     }))
     expect(readRemovalMarker(reclaimed)?.lease?.ownerId).toBe("this-process")
+  })
+})
+
+describe("a removal's revision (W01)", () => {
+  const leased = (ownerId: string): ProjectRemovalMarker => ({
+    mode: "detach",
+    startedAt: 1,
+    done: [],
+    schedules: [],
+    residue: [],
+    lease: { ownerId, expiresAt: Date.now() + 60_000 },
+  })
+
+  it("advances over an equal copy of the row, and refuses an edited or replaced one", async () => {
+    await putProject(makeProject("rev"))
+    const claimed = await claimProjectRemovalLease("rev", () => ({ ...leased("me") }))
+    const advanced = await advanceProjectRemoval(
+      { ...claimed },
+      { ...leased("me"), done: ["contents"] }
+    )
+    expect(+advanced.updatedAt).toBeGreaterThan(+claimed.updatedAt)
+    await expect(assertProjectRemovalCurrent({ ...advanced })).resolves.toBeUndefined()
+    // The revision before the advance is a stale one.
+    await expect(advanceProjectRemoval(claimed, { ...leased("me") })).rejects.toBeInstanceOf(
+      WorkspaceChangedDuringRemovalError
+    )
+    // Same stamp, no lease of ours: another account's row under the same id.
+    await putProject({ ...advanced, metadata: undefined })
+    await expect(assertProjectRemovalCurrent(advanced)).rejects.toBeInstanceOf(
+      WorkspaceChangedDuringRemovalError
+    )
+  })
+
+  it("stops on the latest row, keeping an edit made meanwhile, and only under its own lease", async () => {
+    await putProject(makeProject("stop"))
+    const claimed = await claimProjectRemovalLease("stop", () => ({ ...leased("me") }))
+    await putProject({ ...claimed, name: "Renamed" })
+    const failure = { stage: "contents", message: "x", at: 1 } as const
+    expect(await releaseProjectRemoval("stop", "someone-else", failure)).toBeUndefined()
+    const stopped = await releaseProjectRemoval("stop", "me", failure)
+    expect(stopped?.name).toBe("Renamed")
+    expect(readRemovalMarker(stopped)).toMatchObject({ failure })
+    expect(readRemovalMarker(stopped)?.lease).toBeUndefined()
   })
 })

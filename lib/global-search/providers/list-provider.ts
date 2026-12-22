@@ -106,22 +106,30 @@ export function createListProvider<T>(spec: ListProviderSpec<T>): ListProvider<T
         now: ctx.now,
         limit,
         fuzzy: spec.fuzzy,
+        // Demote rather than drop: the row stays findable, just below everything
+        // this workspace actually uses. Weighed before the cut to `limit`, or a
+        // full page of switched-off rows would crowd out the one in use (W08).
+        ...(spec.workspaceScope?.mode === "demote" && scopeId != null
+          ? {
+              weight: (row: T) =>
+                spec.workspaceScope!.belongs(row, ctx, scopeId) ? 1 : DEMOTED_SCORE_FACTOR,
+            }
+          : {}),
       })
-      const items = hits.map((hit) => {
-        const item = spec.toItem(hit, ctx, query)
-        if (spec.workspaceScope?.mode !== "demote" || scopeId == null) return item
-        // Demote by re-scoring the item rather than dropping the row: it stays
-        // findable, just below everything this workspace actually uses.
-        return spec.workspaceScope.belongs(hit.row, ctx, scopeId)
-          ? item
-          : { ...item, score: item.score * DEMOTED_SCORE_FACTOR }
-      })
+      const items = hits.map((hit) => spec.toItem(hit, ctx, query))
       return { items, total, truncated }
     },
     ...(spec.suggest
       ? {
           async suggest({ ctx, limit }) {
-            const rows = visible(await loadRows(ctx), ctx)
+            const loaded = visible(await loadRows(ctx), ctx)
+            // An empty query is scoped like a typed one without a token.
+            const rows =
+              spec.workspaceScope?.mode === "filter" && ctx.activeProjectId
+                ? loaded.filter((row) =>
+                    spec.workspaceScope!.belongs(row, ctx, ctx.activeProjectId!)
+                  )
+                : loaded
             return spec.suggest!(rows, ctx, limit)
           },
         }

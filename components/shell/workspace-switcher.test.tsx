@@ -17,6 +17,7 @@ const isTauriMock = jest.requireMock("@/lib/tauri").isTauri as jest.Mock
 const openDialogMock = jest.fn()
 jest.mock("@tauri-apps/plugin-dialog", () => ({ open: (...a: unknown[]) => openDialogMock(...a) }))
 jest.mock("@/lib/workspace/host-trust", () => ({
+  ...jest.requireActual("@/lib/workspace/host-trust"),
   isHostTrusted: jest.fn(async () => true),
 }))
 jest.mock("@/lib/workspace/trust-actions", () => ({
@@ -47,8 +48,21 @@ jest.mock("@/lib/task-workspace/client", () => ({
   listWorkspaceEnvironments: () => listWorkspaceEnvironmentsMock(),
 }))
 jest.mock("@cognia/logging", () => {
-  const logger = () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() })
-  return { loggers: { shell: logger() }, createLogger: logger }
+  // Modules in the import graph derive child loggers at load time, so the whole
+  // logger contract is kept and only the output is silenced.
+  const actual = jest.requireActual("@cognia/logging")
+  const logger = (): Record<string, unknown> => ({
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+    child: () => logger(),
+  })
+  return {
+    ...actual,
+    loggers: Object.fromEntries(Object.keys(actual.loggers).map((name) => [name, logger()])),
+    createLogger: logger,
+  }
 })
 // Keep the real manage dialog, while leaving coordinator execution to its
 // own suite: opening the workspace picker must not initialize that runtime.

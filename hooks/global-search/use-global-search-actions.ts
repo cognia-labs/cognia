@@ -33,7 +33,12 @@ import {
 } from "@/lib/context-workbench/active-context"
 import { inboxConversationHref } from "@/lib/inbox/conversation-href"
 import type { BuiltinCommandId } from "@/lib/global-search/providers/actions"
-import { clearAllGlobalSearchRecents, recordRecentItem } from "@/lib/global-search/recents"
+import { workspaceItemId } from "@/lib/global-search/providers/workspaces"
+import {
+  clearAllGlobalSearchRecents,
+  recordRecentItem,
+  removeRecentItem,
+} from "@/lib/global-search/recents"
 import type { GlobalSearchAction, GlobalSearchItem } from "@/lib/global-search/types"
 import { piPackageInstallHref } from "@/lib/pi-packages/deep-link"
 import { detectPlatform } from "@/lib/platform/detect"
@@ -481,8 +486,15 @@ export function useGlobalSearchActions({
           })
           return
         case "switch-workspace": {
+          // The hydrated list decides: a recent can outlive its workspace, and
+          // activating a removed id would attribute new work to nothing (W04).
+          await useProjectStore.getState().load()
           const store = useProjectStore.getState()
-          if (store.projects.find((project) => project.id === action.projectId)?.isArchived) {
+          const target = store.projects.find((project) => project.id === action.projectId)
+          if (!target) {
+            removeRecentItem(workspaceItemId(action.projectId))
+            toast.error(t("recents.unavailable"))
+          } else if (target.isArchived) {
             requestWorkspaceDialog("manage", { workspaceId: action.projectId })
           } else {
             store.setActiveProject(action.projectId)

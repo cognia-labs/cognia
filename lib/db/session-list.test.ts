@@ -15,6 +15,7 @@ import {
   ensureSessionListReady,
   projectSessionListRow,
   SESSION_LIST_READY_ID,
+  SESSION_LIST_READY_VERSION,
   type SessionListReadCache,
 } from "./session-list"
 
@@ -197,7 +198,7 @@ it("rebuilds atomically and idempotently, including records from another connect
     expect(await raw("sessionList", "a")).toEqual(projection)
     expect(await db.table("storageLayout").get(SESSION_LIST_READY_ID)).toEqual({
       id: SESSION_LIST_READY_ID,
-      version: 2,
+      version: SESSION_LIST_READY_VERSION,
     })
   } finally {
     other.close()
@@ -297,7 +298,7 @@ describe("bounded witness backfill", () => {
       })
       expect(await db.table("storageLayout").get(SESSION_LIST_READY_ID)).toEqual({
         id: SESSION_LIST_READY_ID,
-        version: 2,
+        version: SESSION_LIST_READY_VERSION,
       })
     } finally {
       get.mockRestore()
@@ -358,7 +359,7 @@ describe("bounded witness backfill", () => {
       expect(await db.table("sessionList").count()).toBe(502)
       expect(await db.table("storageLayout").get(SESSION_LIST_READY_ID)).toEqual({
         id: SESSION_LIST_READY_ID,
-        version: 2,
+        version: SESSION_LIST_READY_VERSION,
       })
     }
   )
@@ -468,7 +469,7 @@ describe("bounded witness backfill", () => {
       }
       expect(await db.table("storageLayout").get(SESSION_LIST_READY_ID)).toEqual({
         id: SESSION_LIST_READY_ID,
-        version: 2,
+        version: SESSION_LIST_READY_VERSION,
       })
     }
   )
@@ -491,7 +492,7 @@ describe("bounded witness backfill", () => {
       await ensureSessionListReady(db)
       expect(await db.table("storageLayout").get(SESSION_LIST_READY_ID)).toEqual({
         id: SESSION_LIST_READY_ID,
-        version: 2,
+        version: SESSION_LIST_READY_VERSION,
       })
     } finally {
       custom.close()
@@ -560,7 +561,7 @@ it("initializes a freshly activated database lazily before its first verified li
   expect(await readVerifiedSessionListRows(db)).toEqual([projectSessionListRow(row("fresh"))])
   expect(await db.table("storageLayout").get(SESSION_LIST_READY_ID)).toEqual({
     id: SESSION_LIST_READY_ID,
-    version: 2,
+    version: SESSION_LIST_READY_VERSION,
   })
 })
 

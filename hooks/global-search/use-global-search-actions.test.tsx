@@ -30,6 +30,7 @@ const openRecorder = jest.fn()
 const clearMessages = jest.fn()
 const recordRecentItem = jest.fn()
 const clearAllRecents = jest.fn()
+const removeRecentItem = jest.fn()
 const isTauriMock = jest.fn(() => true)
 const toggleDesktopPetWindow = jest.fn(async () => true)
 const trackEvent = jest.fn(async () => true)
@@ -119,6 +120,7 @@ jest.mock("@/lib/context-workbench/active-context", () => ({
 jest.mock("@/lib/global-search/recents", () => ({
   recordRecentItem: (...a: unknown[]) => recordRecentItem(...a),
   clearAllGlobalSearchRecents: (...a: unknown[]) => clearAllRecents(...a),
+  removeRecentItem: (...a: unknown[]) => removeRecentItem(...a),
 }))
 jest.mock("@/lib/plugin/registries/quick-action-registry", () => ({
   runQuickAction: (...a: unknown[]) => runQuickAction(...a),
@@ -147,8 +149,9 @@ const chatState = {
 }
 jest.mock("@/stores/chat", () => ({ useChatStore: { getState: () => chatState } }))
 const projectState = {
-  projects: [{ id: "archived", isArchived: true }],
+  projects: [{ id: "archived", isArchived: true }, { id: "p9" }],
   activeProjectId: "p1",
+  load: jest.fn(async () => undefined),
   setActiveProject: jest.fn(),
 }
 jest.mock("@/stores/project/project-store", () => ({
@@ -299,6 +302,14 @@ describe("useGlobalSearchActions", () => {
     } finally {
       stop()
     }
+  })
+
+  it("does not activate a workspace that was removed since it was remembered (W04)", async () => {
+    const { result } = setup()
+    await act(() => result.current.runAction({ type: "switch-workspace", projectId: "gone" }))
+    expect(projectState.setActiveProject).not.toHaveBeenCalledWith("gone")
+    expect(toast.error).toHaveBeenCalledWith("recents.unavailable")
+    expect(removeRecentItem).toHaveBeenCalledWith("workspace:gone")
   })
 
   it("routes navigate / settings / panel / workspace / guild / character actions", async () => {

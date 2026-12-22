@@ -136,7 +136,9 @@ export const sessionsProvider: GlobalSearchProvider = {
     }
   },
   async suggest({ ctx, limit }) {
-    const rows = await personalVisibleSessions(ctx, {})
+    // The un-typed query means the current workspace, as it does once a letter
+    // is typed; the dialog's scope chip already says so (W06).
+    const rows = await personalVisibleSessions(ctx, { workspace: "current" })
     return rows
       .slice()
       .sort((a, b) => sessionTimestamp(b) - sessionTimestamp(a))

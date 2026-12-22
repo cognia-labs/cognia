@@ -19,6 +19,11 @@ export interface MatchTitlesOptions<T> {
   limit: number
   fuzzy?: boolean
   recencyWeight?: number
+  /**
+   * Scales a hit's score before the rows are ranked and cut to `limit`, so a
+   * preference decides who makes the cut and not only the order of those who did.
+   */
+  weight?: (row: T) => number
 }
 
 export interface TitleHit<T> {
@@ -45,12 +50,13 @@ export function matchTitles<T>(
     limit,
     fuzzy,
     recencyWeight,
+    weight,
   }: MatchTitlesOptions<T>
 ): MatchTitlesResult<T> {
   const scored: Array<TitleHit<T> & { title: string; timestamp?: number; score: number }> = []
   for (const row of rows) {
     const title = getTitle(row)
-    const match = scoreTitleMatch(needle, title, {
+    const scoredMatch = scoreTitleMatch(needle, title, {
       secondary: getSecondary?.(row),
       keywords: getKeywords?.(row),
       timestamp: getTimestamp?.(row),
@@ -58,7 +64,8 @@ export function matchTitles<T>(
       fuzzy,
       recencyWeight,
     })
-    if (!match) continue
+    if (!scoredMatch) continue
+    const match = weight ? { ...scoredMatch, score: scoredMatch.score * weight(row) } : scoredMatch
     scored.push({ row, match, title, timestamp: getTimestamp?.(row), score: match.score })
   }
   scored.sort(compareByScore)

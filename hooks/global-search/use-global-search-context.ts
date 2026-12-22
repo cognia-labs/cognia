@@ -22,6 +22,7 @@ import { usePluginQuickActions } from "@/hooks/plugins/use-plugin-quick-actions"
 import { useSettingsSectionReachability } from "@/hooks/settings/use-settings-section-reachability"
 import { useRecorderAvailable } from "@/hooks/skills/use-skill-recorder"
 import { usePlatform } from "@/hooks/use-platform"
+import { useSharedWorkspaceResults } from "@/hooks/global-search/use-shared-workspace-results"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import {
@@ -106,6 +107,7 @@ export function useGlobalSearchContext({
     (s) => s.projects.find((p) => p.id === s.activeProjectId)?.capabilityOverlay
   )
   const workspaces = useProjectStore((s) => s.projects)
+  const sharedWorkspaces = useSharedWorkspaceResults()
   const activeSessionId = useChatStore((s) => s.activeSessionId)
   const hasApiKey = useSettingsStore((s) => Boolean(s.settings?.apiKey))
   // The rail as it resolves right now, for the navigation-customization
@@ -161,6 +163,7 @@ export function useGlobalSearchContext({
       runtimeSnapshot,
       sessions,
       workspaces,
+      sharedWorkspaces,
       capabilityOverlay,
       scope,
       host: {
@@ -187,6 +190,7 @@ export function useGlobalSearchContext({
       runtimeSnapshot,
       sessions,
       workspaces,
+      sharedWorkspaces,
       capabilityOverlay,
       scope,
       sections,

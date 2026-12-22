@@ -9,7 +9,12 @@
  */
 
 import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
-import type { GlobalSearchAction, GlobalSearchItem, GlobalSearchKind } from "./types"
+import type {
+  GlobalSearchAction,
+  GlobalSearchContext,
+  GlobalSearchItem,
+  GlobalSearchKind,
+} from "./types"
 
 export const RECENT_QUERIES_KEY = "cognia.globalSearch.recentQueries"
 export const RECENT_ITEMS_KEY = "cognia.globalSearch.recentItems"
@@ -156,6 +161,23 @@ export function clearRecentQueries(): void {
 
 // ---- items ---------------------------------------------------------------
 
+/**
+ * Kinds whose subtitle is text somebody wrote (a message, a conversation's last
+ * line, an issue's description). It is never kept in `localStorage`: it would
+ * outlive the record it was copied from (audit A07, W07).
+ */
+const CONTENT_SUBTITLE_KINDS: ReadonlySet<GlobalSearchKind> = new Set([
+  "message",
+  "session",
+  "issue",
+])
+
+function withoutContentSubtitle(item: RecentItem): RecentItem {
+  if (item.subtitle === undefined || !CONTENT_SUBTITLE_KINDS.has(item.kind)) return item
+  const { subtitle: _content, ...rest } = item
+  return rest
+}
+
 /** Destructive commands that must never be saved to or replayed from recents (C02). */
 const NON_RECENT_COMMAND_IDS: ReadonlySet<string> = new Set(["clear-conversation"])
 
@@ -188,16 +210,52 @@ export function listRecentItems(): RecentItem[] {
   if (!key) return []
   const rows = readJson<unknown>(key, [])
   if (!Array.isArray(rows)) return []
-  return rows.filter(
-    (r): r is RecentItem =>
-      typeof r === "object" &&
-      r !== null &&
-      typeof (r as RecentItem).id === "string" &&
-      typeof (r as RecentItem).kind === "string" &&
-      typeof (r as RecentItem).title === "string" &&
-      typeof (r as RecentItem).action === "object" &&
-      !isBlockedRecentAction((r as RecentItem).action)
-  )
+  return rows
+    .filter(
+      (r): r is RecentItem =>
+        typeof r === "object" &&
+        r !== null &&
+        typeof (r as RecentItem).id === "string" &&
+        typeof (r as RecentItem).kind === "string" &&
+        typeof (r as RecentItem).title === "string" &&
+        typeof (r as RecentItem).action === "object" &&
+        !isBlockedRecentAction((r as RecentItem).action)
+    )
+    .map(withoutContentSubtitle)
+}
+
+/**
+ * The recents as they may be shown now: a conversation or workspace is read
+ * from the live lists, so a renamed one shows its current name and preview, and
+ * one that was deleted, or that this account cannot see, is not offered at all.
+ * Other kinds have no list here and keep what was stored. An empty session list
+ * means "not read yet" and hides nothing.
+ */
+export function visibleRecentItems(
+  items: readonly RecentItem[],
+  live: Pick<GlobalSearchContext, "sessions" | "workspaces">
+): RecentItem[] {
+  return items.flatMap((item) => {
+    const { action } = item
+    if (action.type === "open-session" && live.sessions.length > 0) {
+      const session = live.sessions.find((row) => row.id === action.sessionId)
+      if (!session) return []
+      if (item.kind !== "session") return [item]
+      const subtitle = session.lastMessagePreview?.trim()
+      return [
+        {
+          ...item,
+          title: session.title?.trim() || item.title,
+          ...(subtitle && !action.parentSessionId ? { subtitle } : {}),
+        },
+      ]
+    }
+    if (action.type === "switch-workspace") {
+      const workspace = live.workspaces.find((row) => row.id === action.projectId)
+      return workspace ? [{ ...item, title: workspace.name }] : []
+    }
+    return [item]
+  })
 }
 
 /** Remember an opened item. Items with non-serialisable actions are skipped. */
@@ -210,16 +268,15 @@ export function recordRecentItem(item: GlobalSearchItem, openedAt: number = Date
     id: item.id,
     kind: item.kind,
     title: item.title,
-    // Do not persist raw message body snippets into localStorage (audit A07).
-    ...(item.kind !== "message" && item.subtitle ? { subtitle: item.subtitle } : {}),
+    ...(item.subtitle ? { subtitle: item.subtitle } : {}),
     meta: item.meta,
     action,
     openedAt,
   }
-  const next = [stored, ...listRecentItems().filter((r) => r.id !== item.id)].slice(
-    0,
-    MAX_RECENT_ITEMS
-  )
+  const next = [
+    withoutContentSubtitle(stored),
+    ...listRecentItems().filter((r) => r.id !== item.id),
+  ].slice(0, MAX_RECENT_ITEMS)
   writeJson(key, next)
   notify()
 }

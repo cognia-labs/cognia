@@ -561,6 +561,7 @@ export function GlobalSearchDialogContent({
               {isEmptyQuery ? (
                 <GlobalSearchEmptyState
                   suggestions={suggestions}
+                  live={ctx}
                   onPickQuery={(query) => setRawQuery(query)}
                   onPickRecent={handleRecent}
                   onSelect={handleSelect}

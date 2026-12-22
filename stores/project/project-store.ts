@@ -29,12 +29,15 @@ import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/inde
 import { normalizeRoots, syncDerivedDirFields, rootsFromLegacy } from "@/lib/workspace/roots"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import {
+  advanceProjectRemoval,
+  assertProjectRemovalCurrent,
   claimProjectRemovalLease,
   getAllProjects,
   loadActiveProjectId,
   putProject,
   deleteProjectRow,
   persistActiveProjectId,
+  releaseProjectRemoval,
 } from "@/lib/db/projects"
 import {
   deleteProjectCascade,
@@ -42,7 +45,7 @@ import {
   ensureDefaultProject,
   retryProjectCleanup,
 } from "@/lib/db/project-scope"
-import type { ProjectRemovalMode } from "@/lib/db/project-scope"
+import type { ProjectCleanupStep, ProjectRemovalMode } from "@/lib/db/project-scope"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import {
   applyWorkspaceScheduleRebind,
@@ -50,14 +53,9 @@ import {
   type ScheduleRebindResult,
 } from "@/lib/workspace/rebind-workspace-schedules"
 import { releaseProjectPortLeases } from "@/lib/task-workspace/execution-port-lease"
-import {
-  fenceWorkspaceForRemoval,
-  WorkspaceRemovalInProgressError,
-} from "@/lib/workspace/workspace-removal-fence"
+import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import {
   currentRemovalLeaseOwnerId,
-  isForeignRemovalLeaseHeld,
-  metadataWithRemovalMarker,
   readRemovalMarker,
   REMOVAL_LEASE_TTL_MS,
   WorkspaceBusyError,
@@ -320,25 +318,11 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     void getPluginEventHooks().dispatchProjectUpdate(row, updates)
   }
 
-  // Write the removal record onto the row (memory and Dexie), without the
-  // plugin update event a user edit fires: it is the store's own bookkeeping.
-  // Refuses when the row is no longer the one the removal has been working on
-  // (an edit, or another account's workspace loaded under the same id).
-  const writeRemovalMarker = async (
-    expected: Project,
-    marker: ProjectRemovalMarker | undefined
-  ): Promise<Project> => {
-    const current = get().projects.find((p) => p.id === expected.id)
-    if (current !== expected) throw new Error("Workspace changed during deletion; retry deletion")
-    const next: Project = {
-      ...current,
-      metadata: metadataWithRemovalMarker(current.metadata, marker),
-      updatedAt: nowDate(),
-    }
-    set((state) => ({ projects: state.projects.map((p) => (p === current ? next : p)) }))
-    await writeRow(next)
-    return next
-  }
+  // Show a row the removal just wrote. The table stays the authority: the
+  // store's own subscription replaces this object with an equal one at will, so
+  // nothing here may be compared by identity.
+  const showRow = (row: Project): void =>
+    set((state) => ({ projects: state.projects.map((p) => (p.id === row.id ? row : p)) }))
 
   /**
    * The removal itself, stage by stage (F03, F27, F28). Returns the fallback
@@ -405,68 +389,75 @@ export const useProjectStore = create<ProjectState>((set, get) => {
               lease: freshLease(),
             }
       }
-      if (get().projects.find((item) => item.id === id) !== project) {
-        throw new Error("Workspace changed during deletion; retry deletion")
-      }
       // F27 / X11: atomically check foreign leases and persist ours inside one
       // Dexie `rw` transaction so two processes/tabs cannot both pass the check.
       let marker!: ProjectRemovalMarker
       let expected: Project
-      if (typeof claimProjectRemovalLease === "function") {
-        markPending(id)
-        try {
-          expected = await claimProjectRemovalLease(
-            id,
-            (persisted) => {
-              marker = buildInitialMarker(persisted)
-              return marker
-            },
-            project
-          )
-        } finally {
-          settlePending(id)
-        }
-        set((state) => ({
-          projects: state.projects.map((p) => (p.id === id ? expected : p)),
-        }))
-      } else {
-        const persisted = (await getAllProjects()).find((item) => item.id === id)
-        if (isForeignRemovalLeaseHeld(persisted ?? project)) {
-          throw new WorkspaceRemovalInProgressError(id)
-        }
-        marker = buildInitialMarker(persisted ?? project)
-        expected = await writeRemovalMarker(project, marker)
+      markPending(id)
+      try {
+        expected = await claimProjectRemovalLease(
+          id,
+          (persisted) => {
+            marker = buildInitialMarker(persisted)
+            return marker
+          },
+          project
+        )
+      } finally {
+        settlePending(id)
       }
+      showRow(expected)
       const mode = marker.mode
-      const step = async (next: ProjectRemovalMarker) => {
-        marker = { ...next, lease: freshLease() }
-        expected = await writeRemovalMarker(expected, marker)
+      const leased = (next: ProjectRemovalMarker) => ({ ...next, lease: freshLease() })
+      const adopt = (next: ProjectRemovalMarker, row: Project) => {
+        marker = next
+        expected = row
+        showRow(row)
       }
-      const assertUnchanged = () => {
-        if (get().projects.find((item) => item.id === id) !== expected) {
-          throw new Error("Workspace changed during deletion; retry deletion")
-        }
+      const step = async (next: ProjectRemovalMarker) => {
+        const leasedNext = leased(next)
+        adopt(leasedNext, await advanceProjectRemoval(expected, leasedNext))
+      }
+      // The contents stage commits its data and its record in one transaction,
+      // so no failure can leave the contents moved and the record silent.
+      const settleContents = async (
+        run: (settle: (owed: ProjectCleanupStep[]) => Promise<void>) => Promise<void>
+      ) => {
+        let settled: { next: ProjectRemovalMarker; row: Project } | undefined
+        await run(async (residue) => {
+          const next = leased({ ...marker, done: [...marker.done, "contents"], residue })
+          settled = { next, row: await advanceProjectRemoval(expected, next) }
+        })
+        if (settled) adopt(settled.next, settled.row)
       }
       let stage: ProjectRemovalStage = "contents"
       try {
         // Native histories must be removed before their durable references.
         const fallback = await ensureDefaultProject()
         if (!marker.done.includes("contents")) {
-          let residue = marker.residue
           if (mode === "delete-data") {
-            const result = await deleteProjectCascade(
-              id,
-              confirmedInstallIds,
-              async (installIds) => {
-                const { loadPort } = await import("@/lib/modules/ports")
-                const port = await loadPort("artifact-installs")
-                if (!port) throw new Error("Installed apps cannot be uninstalled on this device.")
-                await port.uninstallForDeletion(installIds)
-              }
-            )
-            residue = result.residue
-          } else await detachProjectContents(id)
-          await step({ ...marker, done: [...marker.done, "contents"], residue })
+            let residue: ProjectCleanupStep[] = []
+            await settleContents(async (settle) => {
+              const result = await deleteProjectCascade(
+                id,
+                confirmedInstallIds,
+                async (installIds) => {
+                  const { loadPort } = await import("@/lib/modules/ports")
+                  const port = await loadPort("artifact-installs")
+                  if (!port) throw new Error("Installed apps cannot be uninstalled on this device.")
+                  await port.uninstallForDeletion(installIds)
+                },
+                settle
+              )
+              residue = result.residue
+            })
+            // The transaction recorded every cleanup step as owed.
+            await step({ ...marker, residue })
+          } else {
+            await settleContents(async (settle) => {
+              await detachProjectContents(id, () => settle(marker.residue))
+            })
+          }
         } else if (marker.residue.length > 0) {
           stage = "cleanup"
           await step({ ...marker, residue: await retryProjectCleanup(id, marker.residue) })
@@ -482,7 +473,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           )
           await step({ ...marker, done: [...marker.done, "schedules"], scheduleResults })
         }
-        assertUnchanged()
+        await assertProjectRemovalCurrent(expected)
         if (!marker.done.includes("ports")) {
           stage = "ports"
           await releaseProjectPortLeases(id, undefined, expected)
@@ -493,7 +484,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           throw new Error(`cleanup left: ${marker.residue.join(", ")}`)
         }
         stage = "row"
-        assertUnchanged()
+        await assertProjectRemovalCurrent(expected)
         await deleteProjectRow(id)
         return { fallback, summary: { mode, schedules: marker.scheduleResults ?? [] } }
       } catch (error) {
@@ -506,42 +497,12 @@ export const useProjectStore = create<ProjectState>((set, get) => {
             at: Date.now(),
           },
         }
-        try {
-          await writeRemovalMarker(expected, failed)
-        } catch {
-          // If the in-memory reference diverged (e.g. a concurrent edit triggered
-          // `assertUnchanged()`), still clear our own durable lease on the latest
-          // persisted row so a failed removal never strands a 2-minute zombie
-          // lease (F27 / X11).
-          const latest = (await getAllProjects().catch(() => [])).find((item) => item.id === id)
-          if (latest) {
-            const latestMarker = readRemovalMarker(latest)
-            if (latestMarker?.lease?.ownerId === currentRemovalLeaseOwnerId) {
-              const { lease: _stale, ...rest } = latestMarker
-              const nextMarker: ProjectRemovalMarker = {
-                ...rest,
-                failure: failed.failure,
-              }
-              const cleaned: Project = {
-                ...latest,
-                metadata: metadataWithRemovalMarker(latest.metadata, nextMarker),
-                updatedAt: nowDate(),
-              }
-              await writeRow(cleaned).catch(() => undefined)
-              set((state) => ({
-                projects: state.projects.map((p) =>
-                  p.id === id && readRemovalMarker(p)?.lease?.ownerId === currentRemovalLeaseOwnerId
-                    ? {
-                        ...p,
-                        metadata: metadataWithRemovalMarker(p.metadata, nextMarker),
-                        updatedAt: cleaned.updatedAt,
-                      }
-                    : p
-                ),
-              }))
-            }
-          }
-        }
+        const stopped = await releaseProjectRemoval(
+          id,
+          currentRemovalLeaseOwnerId,
+          failed.failure!
+        ).catch(() => undefined)
+        if (stopped) showRow(stopped)
         throw new WorkspaceRemovalIncompleteError(id, failed, { cause: error })
       }
     } finally {
@@ -736,11 +697,13 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       const target = get().projects.find((p) => p.id === id)
       if (target && !isSelectable(target)) return
       if (!target) {
-        // Allow setting an id even when the project list hasn't hydrated yet
-        // (Dexie load is async). The next render reconciles. Don't throw —
-        // plugins shouldn't have to await load order.
+        // An id chosen before the list hydrated is an intent: `load()` keeps it
+        // if the workspace exists, and repairs it if not. Once hydrated, an
+        // unknown id is a shared workspace whose conversation is being opened
+        // without a folder here. It may be on screen, but it is never written:
+        // the persisted pointer is what new rows are attributed to, and it must
+        // name a workspace this device has (W04).
         set({ activeProjectId: id })
-        persistActive(id)
         getPluginEventHooks().dispatchProjectSwitch(id, previousProjectId)
         return
       }

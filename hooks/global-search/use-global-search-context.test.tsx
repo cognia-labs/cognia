@@ -16,6 +16,10 @@ jest.mock("next-intl", () => {
   return { useTranslations: () => t, useLocale: () => "zh-CN", useNow: () => now }
 })
 jest.mock("next-themes", () => ({ useTheme: () => ({ theme: "dark" }) }))
+const mockSharedWorkspaces = [{ orgId: "org_a", id: "ws_shared", name: "Shared" }]
+jest.mock("@/hooks/global-search/use-shared-workspace-results", () => ({
+  useSharedWorkspaceResults: () => mockSharedWorkspaces,
+}))
 let mockPlatform: "web" | "tauri" | "mobile" = "web"
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => mockPlatform }))
 jest.mock("@/lib/tauri", () => ({ isTauri: () => false }))
@@ -131,6 +135,7 @@ describe("useGlobalSearchContext", () => {
     expect(ctx.scope).toBe("chats")
     expect(ctx.sessions).toBe(sessions)
     expect(ctx.workspaces).toEqual(projectState.projects)
+    expect(ctx.sharedWorkspaces).toBe(mockSharedWorkspaces)
     expect(ctx.activeProjectId).toBe("p1")
     expect(ctx.activeSessionId).toBe("s1")
     expect(ctx.now).toBe(1_750_000_000_000)

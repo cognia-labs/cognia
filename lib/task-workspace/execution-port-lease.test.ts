@@ -329,19 +329,6 @@ it("releases only the project-id subject when no project snapshot is supplied", 
   expect(getSubjectPortLeases).not.toHaveBeenCalled()
 })
 
-it("releases host-only allocations for legacy project roots", async () => {
-  await releaseProjectPortLeases(project.id, undefined, {
-    id: project.id,
-    rootDir: "/checkout",
-    additionalDirs: ["/another-checkout"],
-  })
-  expect(jest.mocked(releaseSubjectPortLeases).mock.calls.map(([input]) => input.key)).toEqual([
-    "root:/checkout",
-    "root:/another-checkout",
-    project.id,
-  ])
-})
-
 it("does not send a mutation when approval fails", async () => {
   const error = new Error("approval unavailable")
   jest.mocked(runWorkspaceUserAction).mockRejectedValueOnce(error)

@@ -186,8 +186,15 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   // user clicked "new chat".
   const store = useProjectStore.getState()
   // An explicit `projectId` wins: the caller named the workspace, and a caller
-  // that names one knows something the UI pointer does not.
-  const seededProjectId = sessionSeed.projectId ?? store.activeProjectId ?? undefined
+  // that names one knows something the UI pointer does not. The pointer itself
+  // may be on a shared workspace with no row here (its conversation is open);
+  // a new conversation belongs to a workspace this device has, so that falls
+  // through to the persisted pointer, which only ever names one (W04).
+  const pointedProjectId =
+    !store.loaded || store.projects.some((project) => project.id === store.activeProjectId)
+      ? store.activeProjectId
+      : null
+  const seededProjectId = sessionSeed.projectId ?? pointedProjectId ?? undefined
   if (rootId && !sessionSeed.executionContext) {
     const { target, host } = getRuntimeSnapshot()
     if (

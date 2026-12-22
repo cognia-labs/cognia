@@ -33,7 +33,10 @@ describe("built-in provider roster", () => {
   beforeEach(() => __resetGlobalSearchRegistryForTesting())
 
   it("covers every kind exactly once with unique ids, module providers included", async () => {
-    // Squads contributes its provider from `lib/squads/module.ts` (ADR-0250 §14).
+    // Squads contributes its provider from `lib/squads/module.ts` (ADR-0250 §14),
+    // and the terminal module adds project actions and SSH folders to two kinds
+    // the built-ins already cover.
+    const EXTRA: GlobalSearchKind[] = ["action", "action", "workspace"]
     const contributed = await Promise.all(
       activeHostModules()
         .filter((manifest) => manifest.searchProviders)
@@ -41,7 +44,7 @@ describe("built-in provider roster", () => {
     )
     const providers = [...builtinGlobalSearchProviders(), ...contributed.flat()]
     const kinds = providers.map((p) => p.kind).sort()
-    const expected = (Object.keys(KIND_SCOPES) as GlobalSearchKind[]).sort()
+    const expected = [...(Object.keys(KIND_SCOPES) as GlobalSearchKind[]), ...EXTRA].sort()
     expect(kinds).toEqual(expected)
     expect(new Set(providers.map((p) => p.id)).size).toBe(providers.length)
     expect(providers.every((p) => p.id.startsWith("builtin."))).toBe(true)

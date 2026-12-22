@@ -1,6 +1,6 @@
 import { isTauri } from "@/lib/tauri"
 import { isPathWithinRoot } from "@/lib/files/permissions"
-import { allRootPaths, rootsFromLegacy } from "@/lib/workspace/roots"
+import { allRootPaths } from "@/lib/workspace/roots"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import {
@@ -14,10 +14,7 @@ import { runWorkspaceUserAction } from "./user-action"
 
 export interface ExecutionPortLeaseInput {
   cwd?: string
-  // `roots` is optional: rows stored before multi-root projects carry only
-  // rootDir/additionalDirs, which rootsFromLegacy turns into roots.
-  project?:
-    (Pick<Project, "id" | "rootDir" | "additionalDirs"> & Partial<Pick<Project, "roots">>) | null
+  project?: Pick<Project, "id" | "roots"> | null
   projectId?: string | null
   sessionId?: string | null
   executionContext?: SessionExecutionContext | null
@@ -84,8 +81,7 @@ export async function ensureExecutionPortLease(
       }
     }
     if (!project) return resolved
-    const roots = project.roots ?? rootsFromLegacy(project.rootDir, project.additionalDirs)
-    const root = allRootPaths({ roots })
+    const root = allRootPaths(project)
       .filter((path) => isPathWithinRoot(cwd, path))
       .sort((left, right) => right.length - left.length)[0]
     if (!root) return resolved
@@ -110,13 +106,7 @@ export async function releaseProjectPortLeases(
   if (!isTauri()) return
   // Only the project's explicit roots may release host-derived subjects.
   // A discovered ancestor checkout can also serve unrelated subdirectory projects.
-  const roots = new Set(
-    project
-      ? allRootPaths({
-          roots: project.roots ?? rootsFromLegacy(project.rootDir, project.additionalDirs),
-        })
-      : []
-  )
+  const roots = new Set(project ? allRootPaths(project) : [])
   for (const root of roots) {
     await runWorkspaceUserAction("task_workspace_port_lease_subject_release", () =>
       releaseSubjectPortLeases({ kind: "project-root", key: `root:${root}`, namespace })

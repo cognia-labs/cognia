@@ -12,6 +12,7 @@ import { workspaceIdForPath } from "@/lib/workspace/locate-workspace"
 import {
   isForeignRemovalLeaseHeld,
   metadataWithRemovalMarker,
+  readRemovalMarker,
   type ProjectRemovalMarker,
 } from "@/lib/workspace/workspace-removal"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
@@ -52,6 +53,95 @@ export async function claimProjectRemovalLease(
       ...persisted,
       metadata: metadataWithRemovalMarker(persisted.metadata, marker),
       updatedAt: new Date(),
+    }
+    await db.projects.put(next)
+    return next
+  })
+}
+
+/** The workspace row stopped being the one this removal has been working on. */
+export class WorkspaceChangedDuringRemovalError extends Error {
+  readonly code = "workspace_changed_during_removal"
+
+  constructor(readonly projectId: string) {
+    super("Workspace changed during deletion; retry deletion")
+    this.name = "WorkspaceChangedDuringRemovalError"
+  }
+}
+
+/**
+ * The persisted row, provided it is still the revision `expected` names: the
+ * same edit stamp, under the same removal lease. Compared against the table and
+ * never by object identity: the store re-adopts every row the table emits, this
+ * removal's own writes included, so an unedited workspace is a new object after
+ * each stage. Another window's edit moves the stamp; another account's row
+ * under the same id, or a removal that took over, carries no lease of ours.
+ * Must run inside a transaction that holds `projects`.
+ */
+async function readRemovalRevision(expected: Project): Promise<Project> {
+  const persisted = await getDb().projects.get(expected.id)
+  const owner = readRemovalMarker(expected)?.lease?.ownerId
+  if (
+    !persisted ||
+    !owner ||
+    readRemovalMarker(persisted)?.lease?.ownerId !== owner ||
+    +new Date(persisted.updatedAt) !== +new Date(expected.updatedAt)
+  ) {
+    throw new WorkspaceChangedDuringRemovalError(expected.id)
+  }
+  return persisted
+}
+
+/** Throws {@link WorkspaceChangedDuringRemovalError} unless `expected` is still current. */
+export async function assertProjectRemovalCurrent(expected: Project): Promise<void> {
+  const db = getDb()
+  await db.transaction("r", db.projects, () => readRemovalRevision(expected))
+}
+
+/**
+ * Record a removal's next marker on the row it has been working on. Joins the
+ * caller's transaction when it holds `projects`, which is how the contents and
+ * the record that they moved commit together. Returns the row as written.
+ */
+export async function advanceProjectRemoval(
+  expected: Project,
+  marker: ProjectRemovalMarker
+): Promise<Project> {
+  const db = getDb()
+  return db.transaction("rw", db.projects, async () => {
+    const persisted = await readRemovalRevision(expected)
+    const next: Project = {
+      ...persisted,
+      metadata: metadataWithRemovalMarker(persisted.metadata, marker),
+      // Strictly later, so two stages of one millisecond are two revisions.
+      updatedAt: new Date(Math.max(Date.now(), +new Date(persisted.updatedAt) + 1)),
+    }
+    await db.projects.put(next)
+    return next
+  })
+}
+
+/**
+ * Stop a removal: record why, and give up our lease. Written onto the latest
+ * row rather than the revision the removal last saw, because the usual reason
+ * to stop IS that the row moved on; an edit made meanwhile is kept. A row whose
+ * lease is no longer ours is not ours to write: returns `undefined`.
+ */
+export async function releaseProjectRemoval(
+  id: string,
+  ownerId: string,
+  failure: NonNullable<ProjectRemovalMarker["failure"]>
+): Promise<Project | undefined> {
+  const db = getDb()
+  return db.transaction("rw", db.projects, async () => {
+    const persisted = await db.projects.get(id)
+    const marker = readRemovalMarker(persisted)
+    if (!persisted || !marker || marker.lease?.ownerId !== ownerId) return undefined
+    const { lease: _released, ...rest } = marker
+    const next: Project = {
+      ...persisted,
+      metadata: metadataWithRemovalMarker(persisted.metadata, { ...rest, failure }),
+      updatedAt: new Date(Math.max(Date.now(), +new Date(persisted.updatedAt) + 1)),
     }
     await db.projects.put(next)
     return next

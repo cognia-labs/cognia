@@ -14,6 +14,7 @@ import {
   activateAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
 import { CogniaDB } from "@/lib/db/schema"
+import { SESSION_LIST_READY_VERSION } from "@/lib/db/session-list"
 import {
   TARGET_MIGRATION_JOURNAL_DB_NAME,
   TargetDatabaseMigrationJournal,
@@ -151,7 +152,7 @@ it("rebuilds the target session list while excluding stale source projection sta
     ])
     expect(await target.table("storageLayout").get("session-list-v241")).toEqual({
       id: "session-list-v241",
-      version: 2,
+      version: SESSION_LIST_READY_VERSION,
     })
     expect(await target.table("storageLayout").get("singleton")).toMatchObject({
       layout: "single-database",

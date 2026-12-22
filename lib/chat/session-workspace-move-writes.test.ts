@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const updateSession = jest.fn(async (..._a: unknown[]) => undefined)
@@ -34,10 +35,15 @@ import { useProjectStore } from "@/stores/project/project-store"
 import {
   moveSessionWorkspaceLocally,
   moveSessionWorkspaceRouted,
-  type MovableSession,
 } from "./session-workspace-move-writes"
 
-const session: MovableSession = { id: "s1", projectId: "project-a" }
+const session: Partial<ChatSession> & { id: string } = { id: "s1", projectId: "project-a" }
+
+/** Put the conversation's own row in the table, then move it by id as every caller does. */
+function moveStored(row: Partial<ChatSession> & { id: string }, targetId: string) {
+  sessionRows.set(row.id, row as unknown as Record<string, unknown>)
+  return moveSessionWorkspaceRouted(row.id, targetId)
+}
 
 function seed(running = false) {
   jest.spyOn(getExecutionBroker(), "hasActiveSession").mockReturnValue(running)
@@ -82,7 +88,7 @@ describe("moveSessionWorkspaceRouted", () => {
     seed()
     folderRows.set("f-a", { id: "f-a", projectId: "project-a" })
 
-    const result = await moveSessionWorkspaceRouted({ ...session, folderId: "f-a" }, "project-b")
+    const result = await moveStored({ ...session, folderId: "f-a" }, "project-b")
 
     expect(result).toEqual({ status: "moved" })
     expect(enqueue).toHaveBeenCalledTimes(1)
@@ -102,6 +108,37 @@ describe("moveSessionWorkspaceRouted", () => {
     expect(restamp).toHaveBeenCalledWith("s1", "project-b")
   })
 
+  it("re-files an SSH conversation without re-pointing it, from the row and not the caller's copy (W02)", async () => {
+    seed()
+    const workspaceBinding = { kind: "ssh", profileId: "box", remoteRoot: "/srv/app" } as const
+    await moveStored(
+      {
+        ...session,
+        executionContext: {
+          location: "local",
+          projectId: "project-a",
+          projectRoot: "",
+          workspaceBinding,
+          taskWorkspace: { taskId: "t", workspaceKey: "w" },
+        },
+      },
+      "project-b"
+    )
+    expect(updateSession).toHaveBeenCalledWith(
+      "s1",
+      expect.objectContaining({
+        projectId: "project-b",
+        executionContext: expect.objectContaining({ workspaceBinding, projectRoot: "" }),
+      })
+    )
+  })
+
+  it("refuses to move a conversation whose row is gone", async () => {
+    seed()
+    await expect(moveSessionWorkspaceRouted("gone", "project-b")).rejects.toThrow("not found")
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it("does not move into a partially removed workspace after the lease is released", async () => {
     seed()
     const { metadataWithRemovalMarker } = await import("@/lib/workspace/workspace-removal")
@@ -114,7 +151,7 @@ describe("moveSessionWorkspaceRouted", () => {
       startedAt: 1,
       residue: [],
     })
-    expect(await moveSessionWorkspaceRouted(session, "project-b")).toEqual({
+    expect(await moveStored(session, "project-b")).toEqual({
       status: "refused",
       reason: "unknown-workspace",
     })
@@ -125,7 +162,7 @@ describe("moveSessionWorkspaceRouted", () => {
     seed()
     const release = fenceWorkspaceForRemoval("project-b")
     try {
-      const result = await moveSessionWorkspaceRouted(session, "project-b")
+      const result = await moveStored(session, "project-b")
       expect(result).toEqual({ status: "refused", reason: "unknown-workspace" })
       expect(updateSession).not.toHaveBeenCalled()
     } finally {
@@ -148,7 +185,7 @@ describe("moveSessionWorkspaceRouted", () => {
 
     // 1) Deleted targetRow in Dexie does NOT fall back to stale storeTarget.
     projectRows = new Map([["project-a", projA]])
-    await expect(moveSessionWorkspaceRouted(session, "project-b")).resolves.toEqual({
+    await expect(moveStored(session, "project-b")).resolves.toEqual({
       status: "refused",
       reason: "unknown-workspace",
     })
@@ -158,7 +195,7 @@ describe("moveSessionWorkspaceRouted", () => {
       ["project-a", projA],
       ["project-b", { ...projB, metadata: activeLease }],
     ])
-    await expect(moveSessionWorkspaceRouted(session, "project-b")).resolves.toEqual({
+    await expect(moveStored(session, "project-b")).resolves.toEqual({
       status: "refused",
       reason: "unknown-workspace",
     })
@@ -168,7 +205,7 @@ describe("moveSessionWorkspaceRouted", () => {
       ["project-a", { ...projA, metadata: activeLease }],
       ["project-b", projB],
     ])
-    await expect(moveSessionWorkspaceRouted(session, "project-b")).resolves.toEqual({
+    await expect(moveStored(session, "project-b")).resolves.toEqual({
       status: "refused",
       reason: "unknown-workspace",
     })
@@ -179,7 +216,7 @@ describe("moveSessionWorkspaceRouted", () => {
     seed()
     enqueue.mockResolvedValueOnce({ id: "job-1" })
 
-    const result = await moveSessionWorkspaceRouted(session, "project-b")
+    const result = await moveStored(session, "project-b")
 
     expect(result).toEqual({ status: "sent-to-host" })
     // The client's plan is never sent: only the destination travels.
@@ -207,7 +244,7 @@ describe("moveSessionWorkspaceRouted", () => {
     "refuses %s before anything is written or sent",
     async (reason, input, target, running) => {
       seed(running)
-      const result = await moveSessionWorkspaceRouted(input as MovableSession, target)
+      const result = await moveStored(input as typeof session, target)
       expect(result).toEqual({ status: "refused", reason })
       expect(enqueue).not.toHaveBeenCalled()
       expect(updateSession).not.toHaveBeenCalled()
@@ -222,7 +259,7 @@ describe("moveSessionWorkspaceRouted", () => {
     })
     useProjectStore.setState({ loaded: false, load })
 
-    await moveSessionWorkspaceRouted(session, "project-b")
+    await moveStored(session, "project-b")
 
     expect(load).toHaveBeenCalledTimes(1)
     expect(rosters()["project-b"]).toEqual(["s1"])
@@ -231,16 +268,14 @@ describe("moveSessionWorkspaceRouted", () => {
   it("throws a failed local write and leaves the rosters alone", async () => {
     seed()
     updateSession.mockRejectedValueOnce(new Error("db closed"))
-    await expect(moveSessionWorkspaceRouted(session, "project-b")).rejects.toThrow("db closed")
+    await expect(moveStored(session, "project-b")).rejects.toThrow("db closed")
     expect(rosters()).toEqual({ "project-a": ["s1"], "project-b": [] })
   })
 
   it("propagates a full outbox rather than silently writing locally", async () => {
     seed()
     enqueue.mockRejectedValueOnce(new Error("mobile_outbound_queue_full"))
-    await expect(moveSessionWorkspaceRouted(session, "project-b")).rejects.toThrow(
-      "mobile_outbound_queue_full"
-    )
+    await expect(moveStored(session, "project-b")).rejects.toThrow("mobile_outbound_queue_full")
     expect(updateSession).not.toHaveBeenCalled()
   })
 })
