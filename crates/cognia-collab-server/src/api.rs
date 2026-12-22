@@ -2691,16 +2691,17 @@ async fn delete_workspace_member(
 struct SeatExpiryBody {
     /// When the seat ends; `null` makes it last until removed.
     expires_at: Option<i64>,
-    /// The end the caller saw (`null`: none). Absent from older clients,
-    /// whose change is not checked against it.
-    #[serde(default, deserialize_with = "stated")]
-    expected_expires_at: Option<Option<i64>>,
+    /// The end the caller saw (`null`: none). Leaving it out is refused, so
+    /// nobody overwrites an end they never read.
+    #[serde(deserialize_with = "stated")]
+    expected_expires_at: Option<i64>,
     reason: String,
 }
 
-/// A field that is there, `null` included, as opposed to one left out.
-fn stated<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Option<i64>>, D::Error> {
-    Option::deserialize(deserializer).map(Some)
+/// A field that must be there, `null` included. Naming a deserializer is what
+/// stops serde reading a missing `Option` as `None`.
+fn stated<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    Option::deserialize(deserializer)
 }
 
 /// A seat's end must be ahead of `now` and within the longest term.
@@ -2730,9 +2731,7 @@ async fn set_workspace_seat_expiry(
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     authorize_workspace_member_mutation(&state, &claims, &workspace_id, &user_id, None).await?;
     let mut context = authorization_context(&claims, &headers, body.reason.trim().to_owned(), now);
-    if let Some(expected) = body.expected_expires_at {
-        context.source["expectedExpiresAt"] = serde_json::json!(expected);
-    }
+    context.source["expectedExpiresAt"] = serde_json::json!(body.expected_expires_at);
     state
         .store
         .set_workspace_seat_expiry(&org_id, &workspace_id, &user_id, body.expires_at, context)
@@ -8349,7 +8348,7 @@ mod tests {
     async fn a_maintainer_renews_or_clears_a_seat_and_the_change_is_audited() {
         let store = maintained();
         let ends = 1_000 + 10 * 86_400_000_i64;
-        let (status, body) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "reason": "contract"}))).await;
+        let (status, body) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "expectedExpiresAt": null, "reason": "contract"}))).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
         let (status, roster) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/workspaces/proj-1/members"), &token_for(&ada()))).await;
         assert_eq!(status, StatusCode::OK);
@@ -8361,25 +8360,27 @@ mod tests {
         assert!(changed.source["previousExpiresAt"].is_null());
 
         // Cleared: the seat lasts again.
-        // M01: a change based on another end than the seat's is refused.
+        // M01: a change that names no end, or another than the seat's, is refused.
+        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": ends + 5, "reason": "r"}))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         for seen in [serde_json::Value::Null, serde_json::json!(ends + 1)] {
             let (status, body) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": ends + 5, "expectedExpiresAt": seen, "reason": "r"}))).await;
             assert_eq!((status, &body["reason"]), (StatusCode::CONFLICT, &serde_json::json!("seat_expiry_changed")), "{body}");
         }
         let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "expectedExpiresAt": ends, "reason": "r"}))).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": null, "reason": "hired"}))).await;
+        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": null, "expectedExpiresAt": ends, "reason": "hired"}))).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(store.list_workspace_members(ORG, "proj-1").await.unwrap().iter().find(|m| m.user_id == bob().as_str()).unwrap().expires_at, None);
 
         // In the past, too far, by a plain member, or on nobody's seat: refused.
-        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": 999, "reason": "r"}))).await;
+        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": 999, "expectedExpiresAt": null, "reason": "r"}))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": 1_000 + 400 * 86_400_000_i64, "reason": "r"}))).await;
+        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": 1_000 + 400 * 86_400_000_i64, "expectedExpiresAt": null, "reason": "r"}))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (status, _) = call(app(store.clone()), put_expiry(&ada(), &token_for(&bob()), serde_json::json!({"expiresAt": ends, "reason": "r"}))).await;
+        let (status, _) = call(app(store.clone()), put_expiry(&ada(), &token_for(&bob()), serde_json::json!({"expiresAt": ends, "expectedExpiresAt": null, "reason": "r"}))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        let (status, _) = call(app(store), put_expiry(&cat(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "reason": "r"}))).await;
+        let (status, _) = call(app(store), put_expiry(&cat(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "expectedExpiresAt": null, "reason": "r"}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 

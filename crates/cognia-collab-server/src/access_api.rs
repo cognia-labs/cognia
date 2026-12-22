@@ -645,7 +645,7 @@ mod tests {
             let answer = plane.call("PUT", &expiry, OWNER, json!({"expiresAt": ends + 1, "expectedExpiresAt": seen, "reason": "r"})).await;
             assert!(if moved { answer.0 == StatusCode::NO_CONTENT } else { refused(&answer, "seat_expiry_changed") }, "{answer:?}");
         }
-        assert_eq!(plane.call("PUT", &expiry, OWNER, json!({"expiresAt": ends, "reason": "r"})).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(plane.call("PUT", &expiry, OWNER, json!({"expiresAt": ends, "expectedExpiresAt": ends + 1, "reason": "r"})).await.0, StatusCode::NO_CONTENT);
         // Only the organization's managers hand out a maintainer seat.
         let (_, answer) = plane.call("POST", "workspaces/w/members/batch", MAINT, body(&[EXTRA], "maintainer")).await;
         assert_eq!(answer["results"][0], json!({"userId": EXTRA, "status": "failed", "reason": "forbidden"}));
