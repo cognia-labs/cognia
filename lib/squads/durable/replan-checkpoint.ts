@@ -13,18 +13,22 @@
  *     store (task panel) and feed the next wave.
  *
  * Fail-open everywhere: any lead/dispatch failure resolves to "continue", so an
- * LLM hiccup never blocks or corrupts a run.
+ * LLM hiccup never blocks or corrupts a run. A decision is applied whole or not
+ * at all (`replan-plan.ts`): one whose references mean nothing leaves the plan
+ * as it was, and the run says so.
  */
 import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamRunContext } from "../team-run-context"
 import { readDependencyResultsForRun } from "../memory/shared-memory-orchestrator"
 import { dispatchStructured } from "../teammate/structured-dispatch"
 import {
-  replanDecisionSchema,
-  continueDecision,
-  REPLAN_SCHEMA_HINT,
-  type ReplanDecision,
-} from "../gates/replan-schema"
+  planReplanAdditions,
+  replanDecisionSchemaFor,
+  type ReplanAdditions,
+  type ReplanRef,
+  type ReplanScope,
+} from "./replan-plan"
+import { continueDecision, REPLAN_SCHEMA_HINT, type ReplanDecision } from "../gates/replan-schema"
 import { addedByRunMetadata } from "../squad/task-scope"
 import { awaitReplanApproval, type ReplanGateOutcome } from "../gates/replan-gate"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
@@ -62,13 +66,15 @@ export interface ReplanCheckpointOutcome {
 /** The lead's re-plan request, resolved once for this checkpoint (ADR-0236). */
 async function buildPrompt(
   teamCtx: TeamRunContext,
-  justRanTaskIds: string[],
-  remaining: AgentTeamTask[]
+  results: Awaited<ReturnType<typeof readDependencyResultsForRun>>,
+  remaining: AgentTeamTask[],
+  scope: ReplanScope
 ): Promise<string> {
-  const results = await readDependencyResultsForRun(teamCtx, justRanTaskIds)
   const resultLines =
     results.length > 0
-      ? results.map((r) => `- ${r.taskTitle ?? r.taskId}: ${r.value.slice(0, 600)}`).join("\n")
+      ? results
+          .map((r) => `- [${r.taskId}] ${r.taskTitle ?? r.taskId}: ${r.value.slice(0, 600)}`)
+          .join("\n")
       : "(no captured output)"
   const remainingLines =
     remaining.length > 0
@@ -76,20 +82,31 @@ async function buildPrompt(
       : "(none)"
   // Recruiting is only offered when the run can materialize members AND there
   // are digital employees (twins) to bring in.
-  const canRecruit =
-    Boolean(teamCtx.storeWriter.addTeammate) && (teamCtx.availableTwins?.length ?? 0) > 0
-  const recruitRoster = canRecruit
-    ? [
-        "",
-        "",
-        "Digital employees you may recruit as new members (set newMembers with their twinId):",
-        (teamCtx.availableTwins ?? [])
-          .map((t) => `- [${t.id}] ${t.name}${t.expertise ? `: ${t.expertise}` : ""}`)
-          .join("\n"),
-      ].join("\n")
-    : ""
+  const twins = teamCtx.availableTwins ?? []
+  const canRecruit = scope.canRecruit && twins.length > 0
+  const rosterLines = teamCtx.pool
+    .members()
+    .map(
+      (member) =>
+        `- [${member.id}] ${member.name}${
+          member.config?.specialization ? `: ${member.config.specialization}` : ""
+        }`
+    )
+  const recruitRoster = [
+    ...(rosterLines.length > 0
+      ? ["", "", "Members you may assign new tasks to (assignedTo):", ...rosterLines]
+      : []),
+    ...(canRecruit
+      ? [
+          "",
+          "",
+          "Digital employees you may recruit as new members (set newMembers with their twinId):",
+          ...twins.map((t) => `- [${t.id}] ${t.name}${t.expertise ? `: ${t.expertise}` : ""}`),
+        ]
+      : []),
+  ].join("\n")
   const recruitAction = canRecruit
-    ? '\n- "recruit": bring in a digital employee whose expertise fits the remaining work (set newMembers). You may also set newTasks to assign them work.'
+    ? '\n- "recruit": bring in a digital employee whose expertise fits the remaining work (set newMembers). You may also set newTasks and assign them to the new member by the name you gave it.'
     : ""
   return (
     await resolvePromptAsync(REPLAN_LEAD_PROMPT, {
@@ -106,15 +123,68 @@ async function buildPrompt(
   ).text
 }
 
-/** Resolve a new-task `dependsOn` entry to a real task id, or null to drop it. */
-function resolveDep(
-  dep: string,
-  knownIds: Set<string>,
-  titleToNewId: Map<string, string>
-): string | null {
-  if (knownIds.has(dep)) return dep
-  const byTitle = titleToNewId.get(dep)
-  return byTitle ?? null
+/** Leave the plan as it was and say why, so a lost revision is not mistaken for "no change". */
+function keepPlan(deps: ReplanCheckpointDeps, reason: string): ReplanCheckpointOutcome {
+  deps.teamCtx.notifier.notify({
+    level: "warn",
+    title: "Re-plan not applied",
+    body: `The run continues with its current plan: ${reason}`,
+    runId: deps.runId,
+    teamId: deps.teamCtx.teamId,
+  })
+  return { remaining: [...deps.remaining], finish: false, decision: continueDecision(reason) }
+}
+
+/** Create the members and tasks of a resolved decision; returns the new tasks. */
+function materialize(
+  teamCtx: TeamRunContext,
+  runId: string,
+  additions: ReplanAdditions
+): AgentTeamTask[] {
+  const knownTwinIds = new Set((teamCtx.availableTwins ?? []).map((t) => t.id))
+  // Members first: a task may be assigned to one, whose id exists only now.
+  const members = additions.members.map((nm) => {
+    const twinBind = nm.twinId && knownTwinIds.has(nm.twinId) ? { twinId: nm.twinId } : {}
+    const created = teamCtx.storeWriter.addTeammate!({
+      teamId: teamCtx.teamId,
+      name: nm.name,
+      description: nm.description ?? "",
+      role: "teammate",
+      config: {
+        ...twinBind,
+        ...(nm.specialization ? { specialization: nm.specialization } : {}),
+      },
+    })
+    // Claimable from the next wave on.
+    teamCtx.pool.register(created)
+    teamCtx.notifier.notify({
+      level: "info",
+      title: `Recruited teammate: ${created.name}`,
+      body: twinBind.twinId
+        ? `Digital employee bound (${twinBind.twinId}).`
+        : "New generalist member.",
+      runId,
+      teamId: teamCtx.teamId,
+    })
+    return created
+  })
+  const tasks: AgentTeamTask[] = []
+  const idOf = (ref: ReplanRef, created: ReadonlyArray<{ id: string }>) =>
+    "id" in ref ? ref.id : created[ref.proposed]!.id
+  for (const { task, assignee, dependencies } of additions.tasks) {
+    tasks.push(
+      teamCtx.storeWriter.addTask!({
+        teamId: teamCtx.teamId,
+        title: task.title,
+        description: task.description,
+        ...(task.expectedOutput ? { expectedOutput: task.expectedOutput } : {}),
+        ...(assignee ? { assignedTo: idOf(assignee, members) } : {}),
+        dependencies: dependencies.map((dep) => idOf(dep, tasks)),
+        metadata: addedByRunMetadata(runId),
+      })
+    )
+  }
+  return tasks
 }
 
 export async function runReplanCheckpoint(
@@ -124,6 +194,26 @@ export async function runReplanCheckpoint(
   const remaining = [...deps.remaining]
   const cfg = teamCtx.team.config.adaptiveReplan ?? {}
   const maxInjected = cfg.maxInjectedTasksPerCheckpoint ?? DEFAULT_MAX_INJECTED
+  let results: Awaited<ReturnType<typeof readDependencyResultsForRun>> = []
+  try {
+    results = await readDependencyResultsForRun(teamCtx, justRanTaskIds)
+  } catch (error) {
+    return keepPlan(deps, error instanceof Error ? error.message : "the results are unreadable")
+  }
+  const scope: ReplanScope = {
+    tasks: [
+      ...remaining,
+      ...justRanTaskIds.map((id) => ({
+        id,
+        title: results.find((result) => result.taskId === id)?.taskTitle ?? id,
+      })),
+    ],
+    isFinished: (id) => teamCtx.storeWriter.getTaskStatus?.(teamCtx.teamId, id) === "completed",
+    members: teamCtx.pool.members(),
+    canAddTasks: Boolean(teamCtx.storeWriter.addTask),
+    canRecruit: Boolean(teamCtx.storeWriter.addTeammate),
+    maxInjected,
+  }
 
   // ── 1. Ask the lead (fail-open to continue) ──
   const dispatch =
@@ -132,27 +222,28 @@ export async function runReplanCheckpoint(
       const r = await dispatchStructured(
         ctx,
         { taskId: `replan:${runId}`, prompt, ...(sig ? { signal: sig } : {}) },
-        replanDecisionSchema,
-        { schemaHint: REPLAN_SCHEMA_HINT }
+        replanDecisionSchemaFor(scope),
+        {
+          schemaHint: `${REPLAN_SCHEMA_HINT}\nAt most ${maxInjected} newTasks and ${maxInjected} newMembers.`,
+        }
       )
       return r.value
     })
 
   let decision: ReplanDecision
   try {
-    const prompt = await buildPrompt(teamCtx, justRanTaskIds, remaining)
+    const prompt = await buildPrompt(teamCtx, results, remaining, scope)
     signal?.throwIfAborted()
     decision = await dispatch({
       teamCtx,
       prompt,
       ...(signal ? { signal } : {}),
     })
-  } catch {
-    return {
-      remaining,
-      finish: false,
-      decision: continueDecision("Lead unavailable — continuing."),
+  } catch (error) {
+    if (signal?.aborted) {
+      return { remaining, finish: false, decision: continueDecision("The run was stopped.") }
     }
+    return keepPlan(deps, error instanceof Error ? error.message : "the lead is unavailable")
   }
 
   if (decision.action === "continue") {
@@ -182,6 +273,10 @@ export async function runReplanCheckpoint(
     decision = outcome.decision
   }
 
+  // The operator may have edited what the lead's own answer was checked for.
+  const planned = planReplanAdditions(decision, scope)
+  if (!planned.ok) return keepPlan(deps, planned.issues.join("; "))
+
   // ── 3. Apply the (possibly edited) decision ──
   teamCtx.notifier.notify({
     level: "info",
@@ -191,66 +286,14 @@ export async function runReplanCheckpoint(
     teamId: teamCtx.teamId,
   })
 
-  const knownIds = new Set<string>([...remaining.map((t) => t.id), ...justRanTaskIds])
-  const rosterIds = new Set(teamCtx.team.teammateIds)
-
-  // ── Recruit digital employees as fresh members (before task injection so an
-  // injected task can target a just-recruited member). Registered live in the
-  // pool → claimable on the next wave. Fail-open: skipped without an addTeammate
-  // sink. Bounded by the same maxInjected knob. ──
-  if (decision.newMembers.length > 0 && teamCtx.storeWriter.addTeammate) {
-    const knownTwinIds = new Set((teamCtx.availableTwins ?? []).map((t) => t.id))
-    for (const nm of decision.newMembers.slice(0, maxInjected)) {
-      const twinBind = nm.twinId && knownTwinIds.has(nm.twinId) ? { twinId: nm.twinId } : {}
-      const created = teamCtx.storeWriter.addTeammate({
-        teamId: teamCtx.teamId,
-        name: nm.name,
-        description: nm.description ?? "",
-        role: "teammate",
-        config: {
-          ...twinBind,
-          ...(nm.specialization ? { specialization: nm.specialization } : {}),
-        },
-      })
-      teamCtx.pool.register(created)
-      rosterIds.add(created.id)
-      teamCtx.notifier.notify({
-        level: "info",
-        title: `Recruited teammate: ${created.name}`,
-        body: nm.twinId ? `Digital employee bound (${nm.twinId}).` : "New generalist member.",
-        runId,
-        teamId: teamCtx.teamId,
-      })
-    }
-  }
-
   switch (decision.action) {
     case "recruit":
-      // Members already materialized + registered above; existing remaining
-      // tasks can now be claimed by them (round-robin). No task-graph change.
-      return { remaining, finish: false, decision }
-    case "inject": {
-      const titleToNewId = new Map<string, string>()
-      for (const nt of decision.newTasks.slice(0, maxInjected)) {
-        if (!teamCtx.storeWriter.addTask) break // can't materialize without an id sink
-        const dependencies = nt.dependsOn
-          .map((d) => resolveDep(d, knownIds, titleToNewId))
-          .filter((d): d is string => d !== null)
-        const created = teamCtx.storeWriter.addTask({
-          teamId: teamCtx.teamId,
-          title: nt.title,
-          description: nt.description,
-          ...(nt.expectedOutput ? { expectedOutput: nt.expectedOutput } : {}),
-          ...(nt.assignedTo && rosterIds.has(nt.assignedTo) ? { assignedTo: nt.assignedTo } : {}),
-          dependencies,
-          metadata: addedByRunMetadata(runId),
-        })
-        titleToNewId.set(nt.title, created.id)
-        knownIds.add(created.id)
-        remaining.push(created)
+    case "inject":
+      return {
+        remaining: [...remaining, ...materialize(teamCtx, runId, planned.additions)],
+        finish: false,
+        decision,
       }
-      return { remaining, finish: false, decision }
-    }
     case "cancel": {
       const toCancel = new Set(decision.cancelTaskIds)
       const kept: AgentTeamTask[] = []

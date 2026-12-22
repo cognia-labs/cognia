@@ -325,7 +325,7 @@ export const REPLAN_LEAD_PROMPT = definePrompt({
   ],
   requiredFragments: ['"continue"', '"inject"', '"cancel"', '"reorder"', '"finish"'],
   outputContract:
-    'The re-plan schema hint and the JSON-only instruction are appended; the reply is validated as a re-plan decision. {{recruitRoster}} and {{recruitAction}} are empty unless the run can recruit digital employees, then carry the recruitable roster block and the "recruit" action line.',
+    'The re-plan schema hint and the JSON-only instruction are appended; the reply is validated as a re-plan decision. {{recruitRoster}} lists the members a new task may be assigned to, and the digital employees the run can recruit, if any; {{recruitAction}} is the "recruit" action line, empty unless it can.',
   consumers: ["lib/squads/durable/replan-checkpoint.ts"],
   defaultBody: [
     'You are the lead of the agent team "{{teamName}}".',

@@ -265,6 +265,13 @@ describe("TeammatePool — error classification (PR 6)", () => {
 })
 
 describe("TeammatePool — mid-run register (twin recruit)", () => {
+  it("lists the members who can take work, recruits included", () => {
+    const pool = createTeammatePool({ teammates: [tm("a"), tm("b")] })
+    pool.register(tm("c"))
+    pool.recordFailure("b", new Error("401 unauthorized"))
+    expect(pool.members().map((member) => member.id)).toEqual(["a", "c"])
+  })
+
   it("makes a newly registered teammate claimable", () => {
     const a = tm("a")
     const pool = createTeammatePool({ teammates: [a] })

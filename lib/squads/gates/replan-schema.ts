@@ -4,9 +4,9 @@
  * just-completed results and returns one of these decisions; `dispatchStructured`
  * validates the model's fenced-JSON output against it.
  *
- * Index/title-free: `dependsOn` may reference either an existing task id or the
- * title of another injected task in the same checkpoint — the checkpoint
- * resolves titles → ids when materializing.
+ * `dependsOn` and `assignedTo` may name what the same decision proposes, by
+ * title or name; `durable/replan-plan.ts` resolves them and refuses a decision
+ * whose references mean nothing.
  */
 import { z } from "zod"
 
@@ -15,9 +15,9 @@ export const replanNewTaskSchema = z.object({
   title: z.string().min(1),
   description: z.string().min(1),
   expectedOutput: z.string().optional(),
-  /** Teammate id to prefer for this task; dropped if it is not on the roster. */
+  /** Id or name of a member, or the name of one in `newMembers`. */
   assignedTo: z.string().optional(),
-  /** Existing task ids or sibling new-task titles this task depends on. */
+  /** Ids or titles of tasks in the plan, or titles of sibling new tasks. */
   dependsOn: z.array(z.string()).default([]),
 })
 
@@ -42,7 +42,7 @@ export const replanDecisionSchema = z.object({
   action: z.enum(["continue", "inject", "cancel", "reorder", "finish", "recruit"]),
   /** One-line rationale, surfaced in the activity panel + approval gate. */
   reasoning: z.string().min(1),
-  /** New tasks to add to the remaining plan (only for action="inject"). */
+  /** New tasks to add to the remaining plan (action="inject" or "recruit"). */
   newTasks: z.array(replanNewTaskSchema).default([]),
   /**
    * Digital employees (twins) to recruit as fresh members (action="recruit").
@@ -62,7 +62,7 @@ export type ReplanDecision = z.infer<typeof replanDecisionSchema>
 export const REPLAN_SCHEMA_HINT = [
   '{ "action": "continue" | "inject" | "cancel" | "reorder" | "finish" | "recruit",',
   '  "reasoning": string,',
-  '  "newTasks": [{ "title": string, "description": string, "expectedOutput"?: string, "assignedTo"?: string, "dependsOn"?: string[] }],',
+  '  "newTasks": [{ "title": string, "description": string, "expectedOutput"?: string, "assignedTo"?: string (member id, or the name of a new member), "dependsOn"?: string[] (task ids, or titles of other newTasks) }],',
   '  "newMembers": [{ "name": string, "twinId"?: string, "specialization"?: string, "description"?: string }],',
   '  "cancelTaskIds": string[],',
   '  "reorderTaskIds": string[] }',

@@ -47,6 +47,7 @@ function makeCtx(
   configOverrides: Record<string, unknown> = {},
   teammateIds: string[] = ["lead", "w1", "w2"],
   extra: {
+    getTaskStatus?: (teamId: string, taskId: string) => string | undefined
     availableTwins?: Array<{ id: string; name: string; expertise: string }>
     noAddTeammate?: boolean
   } = {}
@@ -65,11 +66,10 @@ function makeCtx(
       expectedOutput: input.expectedOutput,
     } as AgentTeamTask
   })
-  let memberCounter = 0
+  // Like the store's, an id nobody can know before the member exists.
   const addTeammate = jest.fn((input: Record<string, unknown>) => {
-    memberCounter += 1
     return {
-      id: `recruit-${memberCounter}`,
+      id: `recruit-${crypto.randomUUID()}`,
       teamId: "team1",
       name: input.name,
       description: input.description ?? "",
@@ -95,7 +95,11 @@ function makeCtx(
       config: { adaptiveReplan: { enabled: true, ...configOverrides } },
     },
     ...(extra.availableTwins ? { availableTwins: extra.availableTwins } : {}),
-    pool: { register },
+    pool: {
+      register,
+      members: () =>
+        teammateIds.filter((id) => id !== "lead").map((id) => ({ id, name: `Member ${id}` })),
+    },
     notifier: { notify, suspend: jest.fn(), resume: jest.fn() },
     storeWriter: {
       setTaskStatus,
@@ -103,6 +107,7 @@ function makeCtx(
       addTask,
       addMessage: jest.fn(),
       updateTeammate: jest.fn(),
+      ...(extra.getTaskStatus ? { getTaskStatus: extra.getTaskStatus } : {}),
       ...(extra.noAddTeammate ? {} : { addTeammate }),
     },
   } as unknown as TeamRunContext
@@ -150,8 +155,13 @@ describe("runReplanCheckpoint", () => {
     expect(out.remaining).toHaveLength(1)
   })
 
-  it("injects new tasks, resolves dependsOn titles + ids, and caps the count", async () => {
-    const { ctx, addTask } = makeCtx({ maxInjectedTasksPerCheckpoint: 2 })
+  it("injects new tasks and resolves the titles and names they refer to", async () => {
+    const { ctx, addTask } = makeCtx({}, ["lead", "w1"], {
+      getTaskStatus: (_team, id) => (id === "t0" ? "completed" : undefined),
+    })
+    readDependencyResultsMock.mockReturnValue([
+      { taskId: "t1", taskTitle: "Research", value: "found" },
+    ])
     const out = await runReplanCheckpoint({
       teamCtx: ctx,
       runId: "run1",
@@ -161,38 +171,56 @@ describe("runReplanCheckpoint", () => {
         decide({
           action: "inject",
           newTasks: [
-            { title: "A", description: "da", dependsOn: ["t1", "ghost"] },
-            { title: "B", description: "db", dependsOn: ["A"] },
-            { title: "C", description: "dc", dependsOn: [] }, // over the cap → dropped
+            // Listed before the task it waits for.
+            { title: "B", description: "db", dependsOn: ["A", "t2"], assignedTo: "Member w1" },
+            { title: "A", description: "da", dependsOn: ["Research", "t0"], assignedTo: "w1" },
           ],
         }),
     })
-    expect(addTask).toHaveBeenCalledTimes(2)
-    // A keeps the valid existing dep t1, drops the unknown "ghost".
-    expect(addTask.mock.calls[0]![0].dependencies).toEqual(["t1"])
-    // B's dependsOn "A" resolves to the freshly-created A id.
-    expect(addTask.mock.calls[1]![0].dependencies).toEqual(["new-1"])
-    expect(out.remaining).toHaveLength(3) // t2 + A + B
+    expect(addTask.mock.calls.map(([input]) => input)).toMatchObject([
+      { title: "A", dependencies: ["t1", "t0"], assignedTo: "w1" },
+      { title: "B", dependencies: ["new-1", "t2"], assignedTo: "w1" },
+    ])
+    expect(out.remaining.map((t) => t.id)).toEqual(["t2", "new-1", "new-2"])
   })
 
-  it("drops assignedTo that is not on the roster", async () => {
-    const { ctx, addTask } = makeCtx({}, ["lead", "w1"])
-    await runReplanCheckpoint({
+  it.each([
+    [
+      "a dependency that is no task",
+      [{ title: "A", description: "d", dependsOn: ["t1", "ghost"] }],
+      '"ghost"',
+    ],
+    [
+      "an assignee who is no member",
+      [{ title: "A", description: "d", assignedTo: "ghost", dependsOn: [] }],
+      '"ghost"',
+    ],
+    [
+      "more tasks than one checkpoint may add",
+      ["A", "B", "C"].map((title) => ({ title, description: "d", dependsOn: [] })),
+      "at most 2",
+    ],
+  ])("changes nothing for %s, and says so (R06)", async (_name, newTasks, why) => {
+    const { ctx, addTask, addTeammate, notify } = makeCtx(
+      { maxInjectedTasksPerCheckpoint: 2 },
+      ["lead", "w1"],
+      { availableTwins: [{ id: "tw1", name: "Alice", expertise: "x" }] }
+    )
+    const out = await runReplanCheckpoint({
       teamCtx: ctx,
       runId: "run1",
-      justRanTaskIds: [],
-      remaining: [],
+      justRanTaskIds: ["t1"],
+      remaining: [task("t2")],
       dispatch: async () =>
-        decide({
-          action: "inject",
-          newTasks: [
-            { title: "A", description: "da", assignedTo: "ghost", dependsOn: [] },
-            { title: "B", description: "db", assignedTo: "w1", dependsOn: [] },
-          ],
-        }),
+        decide({ action: "inject", newTasks, newMembers: [{ name: "Sec", twinId: "tw1" }] }),
     })
-    expect(addTask.mock.calls[0]![0].assignedTo).toBeUndefined()
-    expect(addTask.mock.calls[1]![0].assignedTo).toBe("w1")
+    expect(addTask).not.toHaveBeenCalled()
+    expect(addTeammate).not.toHaveBeenCalled()
+    expect(out.remaining.map((t) => t.id)).toEqual(["t2"])
+    expect(out.decision.action).toBe("continue")
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "warn", body: expect.stringContaining(why) })
+    )
   })
 
   it("cancels listed remaining tasks and removes them from the plan", async () => {
@@ -310,7 +338,7 @@ describe("runReplanCheckpoint", () => {
       expect(input.config.twinId).toBe("tw1")
       expect(input.config.specialization).toBe("security")
       expect(register).toHaveBeenCalledTimes(1)
-      expect(register.mock.calls[0]![0]).toMatchObject({ id: "recruit-1" })
+      expect(register.mock.calls[0]![0]).toBe(addTeammate.mock.results[0]!.value)
       // No task-graph change for a plain recruit; remaining is untouched.
       expect(out.finish).toBe(false)
       expect(out.remaining.map((t) => t.id)).toEqual(["t2"])
@@ -330,26 +358,31 @@ describe("runReplanCheckpoint", () => {
       expect(input.config.twinId).toBeUndefined()
     })
 
-    it("lets an injected task target a freshly recruited member", async () => {
-      const { ctx, addTeammate, addTask } = makeCtx({}, ["lead"], { availableTwins: twins })
-      await runReplanCheckpoint({
-        teamCtx: ctx,
-        runId: "run1",
-        justRanTaskIds: [],
-        remaining: [],
-        dispatch: async () =>
-          decide({
-            action: "inject",
-            newMembers: [{ name: "Sec", twinId: "tw1" }],
-            newTasks: [
-              { title: "Audit", description: "do audit", assignedTo: "recruit-1", dependsOn: [] },
-            ],
-          }),
-      })
-      expect(addTeammate).toHaveBeenCalledTimes(1)
-      // The recruit id is added to rosterIds, so the injected task keeps it.
-      expect(addTask.mock.calls[0]![0].assignedTo).toBe("recruit-1")
-    })
+    it.each(["recruit", "inject"] as const)(
+      "gives the tasks of a %s to the member it brings in (R04, R05)",
+      async (action) => {
+        const { ctx, addTeammate, addTask } = makeCtx({}, ["lead"], { availableTwins: twins })
+        const out = await runReplanCheckpoint({
+          teamCtx: ctx,
+          runId: "run1",
+          justRanTaskIds: [],
+          remaining: [task("t2")],
+          dispatch: async () =>
+            decide({
+              action,
+              newMembers: [{ name: "Sec", twinId: "tw1" }],
+              newTasks: [
+                { title: "Audit", description: "do audit", assignedTo: "Sec", dependsOn: ["t2"] },
+              ],
+            }),
+        })
+        const recruited = addTeammate.mock.results[0]!.value as { id: string }
+        expect(addTask).toHaveBeenCalledWith(
+          expect.objectContaining({ assignedTo: recruited.id, dependencies: ["t2"] })
+        )
+        expect(out.remaining.map((t) => t.title)).toEqual(["t2", "Audit"])
+      }
+    )
 
     it("skips recruiting (no throw) when the store has no addTeammate sink", async () => {
       const { ctx, register } = makeCtx({}, ["lead"], {
@@ -384,6 +417,15 @@ describe("runReplanCheckpoint", () => {
         remaining: [task("t2"), task("t3")],
       })
       expect(dispatchStructuredMock).toHaveBeenCalled()
+      // An answer that refers to nothing goes back to the lead, with the reason.
+      const [, , schema, options] = dispatchStructuredMock.mock.calls[0]!
+      const refused = schema.safeParse({
+        action: "inject",
+        reasoning: "r",
+        newTasks: [{ title: "A", description: "d", dependsOn: ["ghost"] }],
+      })
+      expect(refused.error?.issues[0]?.message).toContain('"ghost", which is no task of this run')
+      expect(options.schemaHint).toContain("At most 5 newTasks")
       expect(setTaskStatus).toHaveBeenCalledWith("t2", "cancelled")
       expect(out.remaining.map((t) => t.id)).toEqual(["t3"])
     })
@@ -440,7 +482,8 @@ describe("runReplanCheckpoint", () => {
         remaining: [],
       })
       const prompt = (dispatchStructuredMock.mock.calls[0]![1] as { prompt: string }).prompt
-      expect(prompt).toContain("Research: found three leads")
+      expect(prompt).toContain("[t1] Research: found three leads")
+      expect(prompt).toContain("- [w1] Member w1")
       // Empty remaining renders the "(none)" branch.
       expect(prompt).toContain("(none)")
     })
@@ -489,6 +532,9 @@ describe("runReplanCheckpoint — Prompt Center (ADR-0236)", () => {
         "Goal: do a thing",
         "Ran: (no captured output)",
         "Left: - [t2] t2: desc t2",
+        "",
+        "Members you may assign new tasks to (assignedTo):",
+        "- [w1] Member w1",
         'One of "continue", "inject", "cancel", "reorder", "finish".',
       ].join("\n")
     )

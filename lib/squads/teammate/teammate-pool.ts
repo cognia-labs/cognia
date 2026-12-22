@@ -51,6 +51,8 @@ export interface TeammatePool {
    * The new member is immediately claimable on the next wave.
    */
   register(teammate: AgentTeammate): void
+  /** Everyone who can still be given work: a disqualified member is not one of them. */
+  members(): AgentTeammate[]
   availableCount(): number
   isDisqualified(teammateId: string): boolean
   allUnavailable(): boolean
@@ -211,6 +213,8 @@ export function createTeammatePool(opts: TeammatePoolOptions): TeammatePool {
       // the edge so a parked deadlock gate can recover.
       checkAllUnavailableEdge()
     },
+    members: () =>
+      [...entries.values()].filter((entry) => !entry.disqualified).map((entry) => entry.teammate),
     recordSuccess: (teammateId) => {
       const e = entries.get(teammateId)
       if (!e) return
