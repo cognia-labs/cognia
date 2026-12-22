@@ -10,4 +10,4 @@ The scheduler trigger reacts to somebody else's task, including when it fails, w
 
 The two sensitive ones stay sensitive. A captured item carries ids and classification, plus the host of its source URL but never the path or query where tracking identifiers live, and its text only when you ask and only through the redaction gate. A memory trigger never carries the memory text at all: read it downstream if you need it, through the gate that read normally passes.
 
-Also mounts the pet and issue triggers on cloud hosts, where both were quietly dormant, and fixes two trigger kinds whose registration was failing invisibly.
+Also mounts the issue trigger on cloud hosts, where it was quietly dormant, and fixes two trigger kinds whose registration was failing invisibly.
