@@ -9,7 +9,9 @@ import { A2UIErrorBoundary } from "./a2ui-error-boundary"
 const mockUiError = jest.fn()
 
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     ui: {
       error: (...args: unknown[]) => mockUiError(...args),
     },

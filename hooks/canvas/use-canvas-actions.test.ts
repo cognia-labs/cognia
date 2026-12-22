@@ -33,7 +33,11 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 jest.mock("@cognia/logging", () => ({
-  loggers: { canvas: { error: jest.fn(), warn: jest.fn(), info: jest.fn() } },
+  ...jest.requireActual("@cognia/logging"),
+  loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
+    canvas: { error: jest.fn(), warn: jest.fn(), info: jest.fn() },
+  },
 }))
 
 import { useCanvasActions } from "./use-canvas-actions"

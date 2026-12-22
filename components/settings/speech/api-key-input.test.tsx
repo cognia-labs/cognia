@@ -40,7 +40,11 @@ jest.mock("sonner", () => ({
 }))
 
 jest.mock("@cognia/logging", () => ({
-  loggers: { tts: { info: jest.fn(), error: jest.fn() } },
+  ...jest.requireActual("@cognia/logging"),
+  loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
+    tts: { info: jest.fn(), error: jest.fn() },
+  },
 }))
 
 beforeEach(() => {

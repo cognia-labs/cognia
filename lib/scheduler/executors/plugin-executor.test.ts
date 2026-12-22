@@ -5,8 +5,23 @@
  */
 
 jest.mock("@cognia/logging", () => {
-  const stub = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }
-  return { loggers: { app: stub, scheduler: stub, store: stub, plugin: stub } }
+  const stub = {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+    child: () => stub,
+  }
+  return {
+    ...jest.requireActual("@cognia/logging"),
+    loggers: {
+      ...jest.requireActual("@cognia/logging").loggers,
+      app: stub,
+      scheduler: stub,
+      store: stub,
+      plugin: stub,
+    },
+  }
 })
 
 // The executor persists handler logs mid-run; the database is a spy here so

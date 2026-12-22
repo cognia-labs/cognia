@@ -69,11 +69,8 @@ describe("BUILTIN_SLASH_COMMANDS registry", () => {
     const pet = BUILTIN_SLASH_COMMANDS.find((c) => c.name === "pet")
     expect(pet?.handler).toBeDefined()
     expect(pet?.template).toBeUndefined()
-    expect(pet?.argumentHint).toContain("feed")
-    expect(pet?.argumentHint).toContain("treat")
-    expect(pet?.argumentOptions).toEqual(
-      expect.arrayContaining(["status", "feed", "play", "sleep", "clean", "treat"])
-    )
+    expect(pet?.argumentHint).toContain("status | show | dnd")
+    expect(pet?.argumentOptions).toEqual(["status", "show", "dnd"])
   })
 
   it("/init carries a non-empty template (no Action handler)", () => {

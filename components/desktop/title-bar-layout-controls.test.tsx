@@ -107,7 +107,9 @@ jest.mock("@/components/ui/dropdown-menu", () => ({
 const mockLogInfo = jest.fn()
 const mockLogWarn = jest.fn()
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     ui: {
       info: (...args: unknown[]) => mockLogInfo(...args),
       warn: (...args: unknown[]) => mockLogWarn(...args),

@@ -8,7 +8,9 @@ import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
 const logInfo = jest.fn()
 const logWarn = jest.fn()
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     ui: {
       info: (...args: unknown[]) => logInfo(...args),
       warn: (...args: unknown[]) => logWarn(...args),

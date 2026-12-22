@@ -40,7 +40,9 @@ import type { A2UIAppTemplate } from "@/lib/a2ui/templates/types"
 // ---------------------------------------------------------------------------
 
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     ui: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() },
     ai: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() },
   },

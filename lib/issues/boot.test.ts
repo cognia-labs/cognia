@@ -68,7 +68,11 @@ jest.mock("@/lib/issues/github-sync-schedule", () => ({
   syncGithubIssueSchedule: (...args: unknown[]) => mockSyncSchedule(...args),
 }))
 jest.mock("@cognia/logging", () => ({
-  loggers: { shell: { warn: (...a: unknown[]) => mockWarn(...a) } },
+  ...jest.requireActual("@cognia/logging"),
+  loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
+    shell: { warn: (...a: unknown[]) => mockWarn(...a) },
+  },
 }))
 
 const mockCollabRefresh = jest.fn(async (..._args: unknown[]) => null)

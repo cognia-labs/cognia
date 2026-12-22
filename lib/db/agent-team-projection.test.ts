@@ -21,9 +21,11 @@ jest.mock("@cognia/logging", () => {
     child: () => child,
   }
   return {
+    ...jest.requireActual("@cognia/logging"),
     createLogger: () => ({ ...child, child: () => child }),
     logger: { ...child, child: () => child },
     loggers: {
+      ...jest.requireActual("@cognia/logging").loggers,
       agent: { ...child, child: () => child },
       plugin: { ...child, child: () => child },
     },

@@ -14,7 +14,9 @@ jest.mock("next-intl", () => ({
 }))
 
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     ui: {
       info: (...args: unknown[]) => logInfo(...args),
       warn: (...args: unknown[]) => logWarn(...args),
@@ -592,7 +594,7 @@ test("renders dynamic title when an active session resolves", async () => {
   )
 })
 
-test("dynamic title prefers character name over session title", async () => {
+test("the title names the conversation, not its character", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   chatStateRef.activeSessionId = "s1"
@@ -601,7 +603,7 @@ test("dynamic title prefers character name over session title", async () => {
   render(<TitleBar />)
   await waitFor(() =>
     expect(screen.getByTestId("title-bar-title")).toHaveTextContent(
-      "desktop.titleBar.appNamedesktop.titleBar.separatorPixel"
+      "desktop.titleBar.appNamedesktop.titleBar.separatorSession"
     )
   )
 })

@@ -4,7 +4,11 @@ jest.mock("next-intl", () => ({
   useTranslations: (ns: string) => (key: string) => `${ns}.${key}`,
 }))
 jest.mock("@cognia/logging", () => ({
-  loggers: { ui: { info: jest.fn(), warn: jest.fn(), error: jest.fn() } },
+  ...jest.requireActual("@cognia/logging"),
+  loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
+    ui: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+  },
 }))
 
 const setTheme = jest.fn()

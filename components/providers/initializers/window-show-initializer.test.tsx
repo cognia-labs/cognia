@@ -5,7 +5,9 @@ import { render, waitFor } from "@testing-library/react"
 
 const logWarn = jest.fn()
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     ui: {
       warn: (...args: unknown[]) => logWarn(...args),
       info: jest.fn(),

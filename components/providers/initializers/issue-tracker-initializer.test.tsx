@@ -82,7 +82,11 @@ jest.mock("@/lib/collab/connection", () => ({
   },
 }))
 jest.mock("@cognia/logging", () => ({
-  loggers: { shell: { warn: (...a: unknown[]) => mockWarn(...a) } },
+  ...jest.requireActual("@cognia/logging"),
+  loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
+    shell: { warn: (...a: unknown[]) => mockWarn(...a) },
+  },
 }))
 
 let unlockedAccountId: string | null = null

@@ -20,7 +20,11 @@ jest.mock("@/lib/connectors/delivery-gateway", () => ({ enqueueAuthorized: jest.
 jest.mock("@/lib/connectors/audit", () => ({ appendAudit: jest.fn() }))
 jest.mock("@cognia/logging", () => {
   const stub = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }
-  return { loggers: { scheduler: stub }, createLogger: () => stub }
+  return {
+    ...jest.requireActual("@cognia/logging"),
+    loggers: { ...jest.requireActual("@cognia/logging").loggers, scheduler: stub },
+    createLogger: () => stub,
+  }
 })
 
 import { createImPushExecutor, executeImPushTask } from "./im-push-executor"

@@ -92,7 +92,9 @@ const logInfo = jest.fn()
 const logWarn = jest.fn()
 const logError = jest.fn()
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     ui: {
       info: (...a: unknown[]) => logInfo(...a),
       warn: (...a: unknown[]) => logWarn(...a),

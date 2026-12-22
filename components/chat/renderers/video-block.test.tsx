@@ -15,7 +15,8 @@ jest.mock("@/lib/tauri/opener", () => ({
   openExternal: jest.fn(async () => undefined),
 }))
 jest.mock("@cognia/logging", () => ({
-  loggers: { chat: { warn: jest.fn() } },
+  ...jest.requireActual("@cognia/logging"),
+  loggers: { ...jest.requireActual("@cognia/logging").loggers, chat: { warn: jest.fn() } },
 }))
 
 import { openExternal } from "@/lib/tauri/opener"

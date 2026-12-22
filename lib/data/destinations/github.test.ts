@@ -15,7 +15,11 @@ jest.mock("@/lib/db/settings", () => ({
 }))
 jest.mock("@cognia/logging", () => {
   const stub = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }
-  return { loggers: { export: stub, scheduler: stub }, createLogger: () => stub }
+  return {
+    ...jest.requireActual("@cognia/logging"),
+    loggers: { ...jest.requireActual("@cognia/logging").loggers, export: stub, scheduler: stub },
+    createLogger: () => stub,
+  }
 })
 
 import { __setBackupDestinationSecretStoreForTesting, setGithubBackupToken } from "./config"

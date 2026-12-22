@@ -67,7 +67,9 @@ jest.mock("@/components/settings/agent-runtime/sdk-session-manager", () => ({
 
 const warnMock = jest.fn()
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     chat: { warn: (...args: unknown[]) => warnMock(...args) },
     ui: { warn: jest.fn(), info: jest.fn() },
   },

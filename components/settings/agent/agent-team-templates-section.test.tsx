@@ -101,7 +101,9 @@ jest.mock("next/navigation", () => ({
 }))
 
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     agent: {
       child: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
       info: jest.fn(),

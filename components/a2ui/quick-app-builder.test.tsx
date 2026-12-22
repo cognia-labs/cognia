@@ -17,7 +17,9 @@ jest.mock("sonner", () => ({
 }))
 
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     ui: {
       error: (...args: unknown[]) => mockLoggerError(...args),
     },

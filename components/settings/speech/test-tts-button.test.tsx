@@ -28,7 +28,8 @@ jest.mock("next-intl", () => ({
 }))
 
 jest.mock("@cognia/logging", () => ({
-  loggers: { tts: { info: jest.fn() } },
+  ...jest.requireActual("@cognia/logging"),
+  loggers: { ...jest.requireActual("@cognia/logging").loggers, tts: { info: jest.fn() } },
 }))
 
 beforeEach(() => {

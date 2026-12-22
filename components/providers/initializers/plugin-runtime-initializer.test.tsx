@@ -13,7 +13,9 @@ jest.mock("@/lib/platform/detect", () => ({
 }))
 
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
     plugin: { debug: jest.fn(), info: jest.fn(), warn: jest.fn() },
   },
 }))

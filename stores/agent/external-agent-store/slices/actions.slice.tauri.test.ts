@@ -18,7 +18,9 @@ jest.mock("@cognia/logging", () => {
     child: () => child,
   }
   return {
+    ...jest.requireActual("@cognia/logging"),
     loggers: {
+      ...jest.requireActual("@cognia/logging").loggers,
       agent: { ...child, child: () => child },
     },
   }
@@ -846,7 +848,7 @@ describe("refreshTerminals (Tauri)", () => {
     const state = useExternalAgentStore.getState()
     expect(state.terminals.good).toBeDefined()
     expect(state.terminals.bad).toBeUndefined()
-    expect(state.terminalIds).toEqual(["good", "bad"])
+    expect(state.terminalIds).toEqual(["good"])
     expect(state.lastError).toBeNull()
   })
 

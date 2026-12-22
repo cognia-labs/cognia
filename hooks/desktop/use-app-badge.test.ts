@@ -19,7 +19,11 @@ jest.mock("@/lib/platform/window-role", () => ({ isMainAppWindow: jest.fn(() => 
 
 const warnMock = jest.fn()
 jest.mock("@cognia/logging", () => ({
-  loggers: { ui: { warn: (...a: unknown[]) => warnMock(...a) } },
+  ...jest.requireActual("@cognia/logging"),
+  loggers: {
+    ...jest.requireActual("@cognia/logging").loggers,
+    ui: { warn: (...a: unknown[]) => warnMock(...a) },
+  },
 }))
 
 const setBadgeCount = jest.fn(async (_count?: number) => {})

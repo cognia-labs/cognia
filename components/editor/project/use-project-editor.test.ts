@@ -39,7 +39,14 @@ jest.mock("@cognia/logging", () => {
   }
   const ns = { ...child, child: () => child }
   return {
-    loggers: { app: ns, agent: ns, plugin: ns, canvas: ns },
+    ...jest.requireActual("@cognia/logging"),
+    loggers: {
+      ...jest.requireActual("@cognia/logging").loggers,
+      app: ns,
+      agent: ns,
+      plugin: ns,
+      canvas: ns,
+    },
     createLogger: () => ns,
     logger: ns,
   }
