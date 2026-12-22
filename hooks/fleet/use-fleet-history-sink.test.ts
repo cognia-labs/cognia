@@ -67,6 +67,17 @@ beforeEach(() => {
 })
 
 describe("toHistoryRow", () => {
+  it("says when the latest turn finished", () => {
+    const at = (over: Partial<FleetSession>) =>
+      toHistoryRow(session({ turnCount: 1, ...over }), 9_000).turnFinishedAt
+    expect(at({ status: "idle" })).toBe(2_000)
+    expect(at({ status: "ended", endedAt: 5_000 })).toBe(5_000)
+    expect(at({ status: "ended" })).toBe(9_000)
+    expect(at({ status: "working" })).toBeNull()
+    expect(at({ status: "waiting-input" })).toBeNull()
+    expect(at({ status: "idle", turnCount: 0 })).toBeNull()
+  })
+
   it("projects an active session", () => {
     const r = toHistoryRow(session(), 5000)
     expect(r).toMatchObject({

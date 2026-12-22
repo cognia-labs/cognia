@@ -3,6 +3,7 @@ import {
   buildLucideSvg,
   buildMacOsTraySvg,
   drawBadge,
+  drawUnreadDot,
   rasterizeSvgToPng,
   __STATE_NODES_FOR_TESTING,
 } from "./icon-builder"
@@ -265,5 +266,40 @@ describe("STATE_NODES", () => {
       expect(svg.endsWith("</svg>")).toBe(true)
       expect(svg).toMatch(/<path [^>]*d="[^"]+"/)
     }
+  })
+})
+
+describe("drawUnreadDot", () => {
+  function draw(template: boolean) {
+    const fills: Array<{ style: string; mode: string; radius: number }> = []
+    let radius = 0
+    const ctx = {
+      fillStyle: "",
+      globalCompositeOperation: "source-over",
+      save() {},
+      restore() {},
+      beginPath() {},
+      arc(x: number, y: number, r: number) {
+        expect(x - r).toBeGreaterThanOrEqual(-2)
+        expect(y).toBe(x)
+        radius = r
+      },
+      fill() {
+        fills.push({ style: this.fillStyle, mode: this.globalCompositeOperation, radius })
+      },
+    }
+    drawUnreadDot(ctx as unknown as CanvasRenderingContext2D, 32, template)
+    return fills
+  }
+
+  it("cuts a ring out of the icon, then fills the dot inside it", () => {
+    const [ring, dot] = draw(false)
+    expect(ring.mode).toBe("destination-out")
+    expect(dot).toMatchObject({ mode: "source-over", style: "#f43f5e" })
+    expect(dot.radius).toBeLessThan(ring.radius)
+  })
+
+  it("stays monochrome in a template image", () => {
+    expect(draw(true)[1].style).toBe("#000000")
   })
 })

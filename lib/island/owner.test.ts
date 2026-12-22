@@ -366,3 +366,20 @@ describe("ownerRoute", () => {
     expect(ownerRoute({ kind: "chat", sessionId: "s" })).toBe("/")
   })
 })
+
+describe("a scheduled run", () => {
+  const owner = { kind: "scheduled", item: "plugin", taskId: "t 1", runId: "e1" } as const
+
+  it("is one run, opened on the scheduler page", () => {
+    expect(taskIdentity(owner)).toBe("scheduled:e1")
+    expect(taskIdentity({ ...owner, runId: "" })).toBeNull()
+    const href = new URL(ownerRoute(owner)!, "http://app")
+    expect(href.pathname).toBe("/scheduler")
+    expect(href.searchParams.get("item")).toBe("plugin:t 1")
+    expect(href.searchParams.get("run")).toBe("plugin:e1")
+  })
+
+  it("opens the conversation it ran in when it has one", () => {
+    expect(ownerRoute({ ...owner, sessionId: "s1" })).toBe("/")
+  })
+})

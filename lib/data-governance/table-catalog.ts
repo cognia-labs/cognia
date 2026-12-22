@@ -379,6 +379,7 @@ export const CORE_TABLE_NAMES = [
   "runLearningProposals",
   "runRecords",
   "runResultSummaries",
+  "runAcknowledgements",
   "runRetrospectives",
   "sandboxConnections",
   "sandboxRunReceipts",
@@ -1769,6 +1770,13 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
     enforcement: "domain",
     reason:
       "`lib/plugin/security/audit-log-store.ts` deletes entries older than 90 days and then the oldest past 50,000 rows, at most hourly after a write; uninstalling a plugin with its data deletes its rows.",
+  },
+  runAcknowledgements: {
+    mode: "ttl",
+    days: 30,
+    enforcement: "domain",
+    reason:
+      "`lib/db/run-acknowledgements.ts` deletes acknowledgements older than 30 days on each write, keeping the one row that marks when tracking began (ADR-0273 §8).",
   },
   sandboxRunReceipts: {
     mode: "cap",

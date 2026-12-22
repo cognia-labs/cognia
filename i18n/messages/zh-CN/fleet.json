@@ -59,7 +59,8 @@
       "external": "打开所属会话",
       "run": "打开运行控制台",
       "team": "打开小队工作区",
-      "gate": "打开审批"
+      "gate": "打开审批",
+      "scheduled": "打开这次定时运行"
     },
     "openTranscript": "在文件管理器中显示记录",
     "source": {
@@ -67,7 +68,8 @@
       "external": "外部 Agent",
       "run": "运行",
       "team": "小队",
-      "gate": "审批"
+      "gate": "审批",
+      "scheduled": "定时任务"
     },
     "state": {
       "awaitingApproval": "等待你处理",
@@ -86,7 +88,8 @@
     "waitingFor": "已等待 {duration}",
     "collapse": "收起任务列表",
     "announceFinished": "已完成：{title}",
-    "stopTurn": "停止当前回合"
+    "stopTurn": "停止当前回合",
+    "acknowledge": "标为已查看"
   },
   "permission": {
     "allow": "允许",

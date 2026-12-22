@@ -272,15 +272,17 @@ export function useSyncTrayToRust(): void {
   }, [titleText, hydrated])
 
   const badgeText = display.taskbarUsageMode === "iconBadge" && short ? short.text : null
+  const unreadDot = useTrayStore((s) => s.unreadDot)
   const badgeColor = short ? BADGE_STATUS_COLORS[short.status] : BADGE_STATUS_COLORS.unknown
   useEffect(() => {
     if (!isTauri() || !hydrated) return
-    const key = `${display.iconColor}|${badgeText ?? ""}|${badgeText ? badgeColor : ""}`
+    const key = `${display.iconColor}|${badgeText ?? ""}|${badgeText ? badgeColor : ""}${unreadDot ? "|unread" : ""}`
     if (lastRasterKey.current === key) return
     lastRasterKey.current = key
     void rasterizeAndRegisterTrayIcons({
       color: display.iconColor,
       badge: badgeText ? { text: badgeText, color: badgeColor } : undefined,
+      unreadDot,
     })
-  }, [display.iconColor, badgeText, badgeColor, hydrated])
+  }, [display.iconColor, badgeText, badgeColor, unreadDot, hydrated])
 }

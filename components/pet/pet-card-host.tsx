@@ -26,6 +26,8 @@ import { isMessageMediaReferencedBySession } from "@/lib/db/message-media-refs"
 import { getPetState } from "@/lib/db/pet"
 import { getSessionState, markSessionRead } from "@/lib/db/session-state"
 import { getSession } from "@/lib/db/sessions"
+import { clearPetActivity, openPetActivity } from "@/lib/pet/activity/commands"
+import type { PetActivity } from "@/lib/pet/activity/tray"
 import { createPetCardDictations } from "@/lib/pet/card/dictation-host"
 import { petCardDictationEngine, petCardDictationPrefs } from "@/lib/pet/card/dictation-prefs"
 import { startMainCardBridge, type MainCardBridge } from "@/lib/pet/card/bridge"
@@ -76,12 +78,19 @@ async function readBytes(blob: Blob): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer())
 }
 
+/** The activity tray as the host was last given it, and what its rows do. */
+export interface PetCardActivitySource {
+  current(): PetActivity
+  navigate(href: string): void
+}
+
 /** The live wiring of the card service. */
 export function livePetCardServiceDeps(
   templateCopy: () => PetTemplateCopy,
   conversationState: (conversationId: string) => Promise<PetCardConversationState>,
   attachmentChanged: (uploadId: string, state: PetCardAttachmentState) => void,
-  dictationUpdated: (dictationId: string, update: PetCardDictationUpdate) => void
+  dictationUpdated: (dictationId: string, update: PetCardDictationUpdate) => void,
+  activity: PetCardActivitySource
 ): PetCardServiceDeps<PreparedOutboundAttachment> {
   return {
     conversationId: () => readTopic("pet.conversation")?.conversationId ?? null,
@@ -96,6 +105,7 @@ export function livePetCardServiceDeps(
         liveTail: [],
         offerShortcut: false,
         dictation: petCardDictationPrefs(speechSettingsView.get()),
+        activity: activity.current(),
       }
       // The pet's conversation, repaired or recreated when something else
       // removed it (plan §5). With the pet off the topic is null and the card
@@ -115,6 +125,7 @@ export function livePetCardServiceDeps(
         liveTail: petCardLiveTailOf(slice),
         offerShortcut: petCardShortcutOfferPending(),
         dictation: petCardDictationPrefs(speechSettingsView.get()),
+        activity: activity.current(),
       }
     },
     async readTimeline(request) {
@@ -240,6 +251,8 @@ export function livePetCardServiceDeps(
     },
     openSource: openDeliverySource,
     stopSource: stopDeliverySource,
+    openActivity: (rowId) => openPetActivity(activity.current(), rowId, activity.navigate),
+    clearActivity: (rowIds) => clearPetActivity(activity.current(), rowIds),
     topicStanding,
     answerTopic: answerTopicOffer,
     async pickerOptions() {
@@ -310,7 +323,15 @@ function PetCardImageInputWatch({
   return null
 }
 
-export function PetCardHost() {
+export function PetCardHost({
+  activity,
+  navigate,
+}: {
+  /** What the activity tray lists now. */
+  activity: PetActivity
+  /** The main window's router. */
+  navigate: (href: string) => void
+}) {
   const t = useTranslations("pet.picker")
   const copyRef = useRef<PetTemplateCopy>({
     defaultName: t("template.defaultName"),
@@ -326,6 +347,16 @@ export function PetCardHost() {
   const watched = useTopic("pet.conversation")?.conversationId ?? null
   const imageInputRef = useRef<PetCardImageInput | null>(null)
   const publishRef = useRef<() => void>(() => {})
+  const bridgeRef = useRef<MainCardBridge | null>(null)
+  const activityRef = useRef(activity)
+  const navigateRef = useRef(navigate)
+  useEffect(() => {
+    navigateRef.current = navigate
+  }, [navigate])
+  useEffect(() => {
+    activityRef.current = activity
+    bridgeRef.current?.emit({ event: "activity", activity })
+  }, [activity])
   const onImageInput = useCallback((verdict: PetCardImageInput | null) => {
     imageInputRef.current = verdict
     publishRef.current()
@@ -355,7 +386,11 @@ export function PetCardHost() {
         async (id) =>
           stateOf(id, id === conversationId && rows ? rows : await readConversationRows(id)),
         (uploadId, state) => bridge?.emit({ event: "attachment", uploadId, state }),
-        (dictationId, update) => bridge?.emit({ event: "dictation", dictationId, update })
+        (dictationId, update) => bridge?.emit({ event: "dictation", dictationId, update }),
+        {
+          current: () => activityRef.current,
+          navigate: (href) => navigateRef.current(href),
+        }
       )
     )
 
@@ -395,6 +430,7 @@ export function PetCardHost() {
     }
 
     bridge = startMainCardBridge({ handle: (request) => service.handle(request) })
+    bridgeRef.current = bridge
     watchRows(conversationId)
 
     const stopTopic = subscribeTopic("pet.conversation", (value) => {
@@ -455,6 +491,7 @@ export function PetCardHost() {
       service.dispose()
       bridge?.dispose()
       bridge = null
+      bridgeRef.current = null
     }
   }, [])
 

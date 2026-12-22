@@ -79,6 +79,15 @@ function rowOf(row: IslandRowProjection): GlanceFleetRow {
   }
 }
 
+/** A workflow run's journal id names its engine (`workflowExecutionRunId`). */
+function isRunningWorkflow(row: IslandRowProjection): boolean {
+  return (
+    row.status === "working" &&
+    row.owner.kind === "run" &&
+    row.owner.runId.startsWith("execution:workflow:")
+  )
+}
+
 /**
  * Project the island state. Rows keep the island's priority order. A host
  * with no island (a phone) passes null and gets an empty row list; running
@@ -89,7 +98,10 @@ export function buildFleetSlice(
   now: number,
   workflows: GlanceFleetWorkflows = NO_RUNNING_WORKFLOWS
 ): GlanceFleetSlice {
-  const rows = (island?.rows ?? []).map(rowOf)
+  // Running workflows have their own line, from the same runs.
+  const rows = (island?.rows ?? [])
+    .filter((row) => !(workflows.running > 0 && isRunningWorkflow(row)))
+    .map(rowOf)
   const counts = { working: 0, awaiting: 0, failed: 0 }
   for (const row of rows) {
     if (row.state === "working") counts.working += 1

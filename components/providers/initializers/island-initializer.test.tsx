@@ -70,12 +70,19 @@ const focusWindowMock = jest.fn()
 const getWindowMock = jest.fn()
 jest.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => getWindowMock() }))
 jest.mock("@/lib/island/main-window-controls", () => ({
+  acknowledgeRow: jest.fn(),
   dismissStaleRow: jest.fn(),
   respondToChatApproval: jest.fn(),
   decideGate: jest.fn(),
   decideRunApproval: jest.fn(),
   stopConversation: jest.fn(),
   replyToConversation: jest.fn(),
+}))
+let workKey = "[]"
+jest.mock("@/hooks/island/use-island-work", () => ({ useIslandWorkKey: () => workKey }))
+const focusSessionMock = jest.fn(async () => undefined)
+jest.mock("@/lib/chat/focus-session", () => ({
+  focusSessionInItsWorkspace: (...args: unknown[]) => focusSessionMock(...(args as [])),
 }))
 // Session rows behind the candidate conversations, as the live query answers.
 const liveRows: { current: ChatSession[] | undefined } = { current: [] }
@@ -143,6 +150,7 @@ import {
   __resetIslandProjectionForTesting,
   getIslandProjection,
 } from "@/lib/island/projection-store"
+import { runIslandRow } from "@/lib/island/row-commands"
 import { IslandInitializer } from "./island-initializer"
 
 function session(overrides: Partial<FleetSession> = {}): FleetSession {
@@ -725,4 +733,50 @@ describe("owning surfaces", () => {
     expect(state.rows[0]).toMatchObject({ id: "run:run-2", source: "run" })
     expect(state.rows[0].capabilities).toMatchObject({ interrupt: false, reply: false })
   })
+})
+
+it("follows a scheduled run into its conversation's workspace", async () => {
+  await mount()
+  await act(async () =>
+    onActionIntent({ kind: "open-owner", requestId: "req", revision: 1, rowId: "scheduled:e1" })
+  )
+  const deps = (executeMock.mock.calls[0] as unknown[])[2] as IslandActionDeps
+  deps.navigate("/", {
+    kind: "scheduled",
+    item: "app",
+    taskId: "t",
+    runId: "e1",
+    sessionId: "s1",
+  })
+  expect(focusSessionMock).toHaveBeenCalledWith("s1")
+  expect(navigateMock).toHaveBeenCalledWith("/")
+})
+
+it("projects the kept runs and runs the activity tray's commands on them", async () => {
+  workKey = JSON.stringify([
+    {
+      key: "workflow:w1",
+      owner: { kind: "run", runId: "r1" },
+      title: "Report",
+      state: "finished",
+      startedAt: 1,
+      finishedAt: 2,
+    },
+  ])
+  try {
+    await mount()
+    expect(getIslandProjection()?.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "run:r1", unread: { key: "workflow:w1", at: 2 } }),
+      ])
+    )
+    await expect(runIslandRow("run:r1", "acknowledge")).resolves.toBe(true)
+    expect(executeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "acknowledge", rowId: "run:r1" }),
+      expect.objectContaining({ rows: expect.any(Array) }),
+      expect.any(Object)
+    )
+  } finally {
+    workKey = "[]"
+  }
 })

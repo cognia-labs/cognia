@@ -63,6 +63,7 @@ function row(over: Partial<IslandRowProjection> = {}): IslandRowProjection {
       focusTerminal: true,
       openTranscript: true,
       dismissStale: false,
+      acknowledge: false,
       detail: true,
     },
     permission: {
@@ -95,6 +96,7 @@ function deps(): jest.Mocked<IslandActionDeps> {
   return {
     navigate: jest.fn(),
     dismissStale: jest.fn<Promise<boolean>, [IslandRowProjection]>(async () => true),
+    acknowledge: jest.fn<Promise<boolean>, [IslandRowProjection]>(async () => true),
     respondToChatApproval: jest.fn<Promise<Reason>, [string, string, IslandDecisionBehavior]>(
       async () => null
     ),
@@ -671,5 +673,57 @@ describe("executeIslandAction Cognia owners", () => {
     expect(d.replyToConversation).toHaveBeenCalledWith("chat-1", "keep going")
     expect(sendMessage).not.toHaveBeenCalled()
     expect(interrupt).not.toHaveBeenCalled()
+  })
+})
+
+describe("finished work", () => {
+  const finished = (over: Partial<IslandRowProjection> = {}) =>
+    row({
+      id: "run:r1",
+      source: "run",
+      owner: { kind: "run", runId: "r1" },
+      status: "done",
+      permission: undefined,
+      question: undefined,
+      unread: { key: "workflow:w1", at: 1 },
+      capabilities: { ...row().capabilities, openOwner: true, acknowledge: true },
+      ...over,
+    })
+
+  it("is seen once opened", async () => {
+    const live = deps()
+    const target = finished()
+    const result = await executeIslandAction(
+      intent({ kind: "open-owner", rowId: "run:r1" }),
+      state([target]),
+      live
+    )
+    expect(result.outcome).toBe("completed")
+    expect(live.navigate).toHaveBeenCalledWith("/agent-runs?run=r1", target.owner)
+    expect(live.acknowledge).toHaveBeenCalledWith(target)
+  })
+
+  it("is seen without opening it, and says when that could not be saved", async () => {
+    const live = deps()
+    const press = () =>
+      executeIslandAction(
+        intent({ kind: "acknowledge", rowId: "run:r1" }),
+        state([finished()]),
+        live
+      )
+    expect((await press()).outcome).toBe("completed")
+    live.acknowledge.mockResolvedValue(false)
+    expect(await press()).toMatchObject({ outcome: "failed", reason: "callFailed" })
+  })
+
+  it("refuses to mark work that is not unread", async () => {
+    const live = deps()
+    const result = await executeIslandAction(
+      intent({ kind: "acknowledge", rowId: "run:r1" }),
+      state([finished({ unread: undefined })]),
+      live
+    )
+    expect(result).toMatchObject({ outcome: "rejected", reason: "notPermitted" })
+    expect(live.acknowledge).not.toHaveBeenCalled()
   })
 })

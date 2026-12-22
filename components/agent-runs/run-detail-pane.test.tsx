@@ -67,6 +67,12 @@ jest.mock("./squad-review-form", () => ({
     </button>
   ),
 }))
+const acknowledgeRuns = jest.fn(async (_keys: string[]) => undefined)
+jest.mock("@/lib/db/run-acknowledgements", () => ({
+  ...jest.requireActual("@/lib/db/run-acknowledgements"),
+  acknowledgeRuns: (keys: string[]) => acknowledgeRuns(keys),
+}))
+
 jest.mock("@/hooks/agent-runs/use-execution-run-detail", () => ({
   useExecutionRunDetail: () => detailState,
 }))
@@ -166,7 +172,11 @@ describe("RunDetailPane", () => {
       if (phase === "completed")
         detailState.botResult = { output: { status: "published", ...evidence } }
       else {
-        detailState.run = { latestSnapshot: { pendingInterrupt: { id: "approval" } } }
+        detailState.run = {
+          id: "run-1",
+          kind: "bot",
+          latestSnapshot: { pendingInterrupt: { id: "approval" } },
+        }
         detailState.interrupts = [
           { id: "approval", type: "bot_approval", status: "pending", approvalDetail: evidence },
         ]
@@ -1237,5 +1247,17 @@ describe("RunDetailPane steer outcome presentation (F06, T05)", () => {
       hostProfile: "desktop",
     })
     expect(dispatch).not.toHaveBeenCalled()
+  })
+})
+
+describe("seen work", () => {
+  it("marks a finished workflow run as seen, and no run that still works", () => {
+    acknowledgeRuns.mockClear()
+    detailState.run = { id: "execution:workflow:w1", kind: "workflow" }
+    const { rerender } = render(<RunDetailPane row={row()} actions={makeActions()} />)
+    expect(acknowledgeRuns).not.toHaveBeenCalled()
+    detailState = { ...detailState, run: { ...(detailState.run as object), endedAt: 5 } }
+    rerender(<RunDetailPane row={row()} actions={makeActions()} />)
+    expect(acknowledgeRuns).toHaveBeenCalledWith(["workflow:w1"])
   })
 })

@@ -29,7 +29,9 @@ export default defineHostModule({
   // It dictates with the person's speech settings and microphone capture.
   // Its offers to watch a topic come from what its Character may recall.
   // `action.pet.deliver` registers with the workflow engine.
-  dependsOn: ["chat", "memory", "speech", "workflow"],
+  // The activity tray lists the island's rows; the tray icon carries the unread
+  // dot while the figure is hidden.
+  dependsOn: ["chat", "island", "memory", "speech", "tray", "workflow"],
   // The engine behind the card's dictation; without it the card says so.
   requires: ["speech?"],
   // Its appearance files (Live2D model files, Sprite atlases, Media Packs) in

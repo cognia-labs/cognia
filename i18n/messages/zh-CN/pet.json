@@ -99,7 +99,10 @@
     "bubble": {
       "open": "打开桌宠卡片",
       "dismiss": "关闭"
-    }
+    },
+    "labelNeedsYou": "桌宠（有别的事需要你）",
+    "labelReview": "桌宠（有完成的工作还没看）",
+    "labelWorking": "桌宠（有别的工作在进行）"
   },
   "conversation": {
     "badge": "桌宠对话",
@@ -209,6 +212,39 @@
       "tooLarge": "超过 {max} MB",
       "audio": "{count, plural, other {# 个录音}}需要先转录才能发送，请在主窗口添加。",
       "only": "{count, plural, other {# 个文件}}"
+    },
+    "activity": {
+      "title": "活动",
+      "label": "活动",
+      "labelCount": "活动：{needsYou} 项需要你，{unread} 项未读，{working} 项进行中",
+      "empty": "没有需要你处理的，也没有正在运行的。",
+      "clear": "标为已查看",
+      "clearAll": "全部标为已查看",
+      "open": "在主窗口打开“{title}”",
+      "more": "还有 {count} 项",
+      "untitled": "未命名",
+      "section": {
+        "needs-you": "需要你",
+        "unread": "未读",
+        "working": "进行中"
+      },
+      "kind": {
+        "conversation": "对话",
+        "team": "Squad",
+        "run": "运行",
+        "scheduled": "定时任务",
+        "external": "外部 Agent",
+        "gate": "审批"
+      },
+      "state": {
+        "approval": "等你批准",
+        "question": "等你回答",
+        "waiting": "等你处理",
+        "failed": "失败",
+        "finished": "已完成",
+        "unread": "有新消息",
+        "working": "进行中"
+      }
     }
   }
 }

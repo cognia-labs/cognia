@@ -10,6 +10,12 @@ jest.mock("@/components/workflow/runs/run-status-pill", () => ({
   RunStatusPill: ({ status }: { status: string }) => <span data-testid="stub-pill">{status}</span>,
 }))
 
+const acknowledgeRuns = jest.fn(async (_keys: string[]) => undefined)
+jest.mock("@/lib/db/run-acknowledgements", () => ({
+  ...jest.requireActual("@/lib/db/run-acknowledgements"),
+  acknowledgeRuns: (keys: string[]) => acknowledgeRuns(keys),
+}))
+
 import { RunDetailSheet, runProgressFraction } from "./run-detail-sheet"
 
 function makeRun(overrides: Partial<UnifiedExecutionRun> = {}): UnifiedExecutionRun {
@@ -389,4 +395,16 @@ describe("RunDetailSheet · stopping a run from where it is read", () => {
     expect(onResendNotification).toHaveBeenCalledWith(run)
     await screen.findByText("Resend notification")
   })
+})
+
+it("marks the run as seen once it is open and finished", () => {
+  const view = (open: boolean, over: Partial<UnifiedExecutionRun> = {}) => (
+    <RunDetailSheet open={open} onOpenChange={() => {}} run={makeRun(over)} />
+  )
+  acknowledgeRuns.mockClear()
+  const { rerender } = render(view(false))
+  rerender(view(true, { status: "running", finishedAt: undefined }))
+  expect(acknowledgeRuns).not.toHaveBeenCalled()
+  rerender(view(true))
+  expect(acknowledgeRuns).toHaveBeenCalledWith(["scheduled:run-1"])
 })

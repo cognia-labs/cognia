@@ -30,8 +30,10 @@ import {
   getAttentionSnapshot,
   subscribeAttention,
 } from "@/lib/attention/attention-store"
+import { focusSessionInItsWorkspace } from "@/lib/chat/focus-session"
 import { getSessionsByIds } from "@/lib/db/sessions"
 import { unifiedFleetStore } from "@/lib/fleet/unified-fleet-store"
+import { useIslandWorkKey } from "@/hooks/island/use-island-work"
 import { executeIslandAction, type IslandActionDeps } from "@/lib/island/actions"
 import {
   onIslandActionIntent,
@@ -45,6 +47,7 @@ import {
 import { chatStatusOf, conversationCandidates, conversationFacts } from "@/lib/island/conversations"
 import { detailFromAttention, detailFromSession } from "@/lib/island/detail"
 import {
+  acknowledgeRow,
   decideGate,
   decideRunApproval,
   dismissStaleRow,
@@ -55,7 +58,9 @@ import {
 import { attentionOwner, fleetSessionOwner, taskIdentity } from "@/lib/island/owner"
 import { takePendingIslandFocus } from "@/lib/island/focus-request"
 import { projectIslandState, type IslandConversationFacts } from "@/lib/island/projection"
+import type { IslandWork } from "@/lib/island/work"
 import { publishIslandProjection } from "@/lib/island/projection-store"
+import { registerIslandRowRunner } from "@/lib/island/row-commands"
 import { useIslandStore } from "@/lib/island/store"
 import type { IslandActionIntent, IslandDetailRequest, IslandState } from "@/lib/island/types"
 import { isTauri } from "@/lib/tauri"
@@ -117,6 +122,9 @@ export function IslandInitializer() {
       )
     )
   }, [candidatesKey, statusesKey, sessionRows])
+  // Runs kept across a restart. Keyed by value for the same reason.
+  const workKey = useIslandWorkKey()
+  const work = useMemo(() => JSON.parse(workKey) as IslandWork[], [workKey])
   const conversations = useMemo(
     () => JSON.parse(conversationsKey) as Record<string, IslandConversationFacts>,
     [conversationsKey]
@@ -140,12 +148,13 @@ export function IslandInitializer() {
         fleet,
         attention,
         conversations,
+        work,
         detailVisibility,
         epoch: epochRef.current,
         revision: revisionRef.current,
       })
     )
-  }, [fleet, attention, conversations, detailVisibility, hydrated])
+  }, [fleet, attention, conversations, work, detailVisibility, hydrated])
 
   // Push on every change. A closed island makes the emit resolve false, which
   // is the normal case rather than an error. The same projection is published
@@ -171,6 +180,10 @@ export function IslandInitializer() {
           useChatStore.getState().setActiveSession(owner.sessionId)
           useUIStore.getState().setSelectedGuild({ kind: "dm" })
         }
+        // Its conversation may be another workspace's, or hidden by the list.
+        if (owner.kind === "scheduled" && owner.sessionId) {
+          void focusSessionInItsWorkspace(owner.sessionId)
+        }
         if (owner.kind === "external") {
           // An ACP session bound to a chat opens that conversation; otherwise
           // the external-agents page shows the agent the row belongs to.
@@ -194,6 +207,7 @@ export function IslandInitializer() {
         }
       },
       dismissStale: dismissStaleRow,
+      acknowledge: acknowledgeRow,
       respondToChatApproval,
       decideGate,
       decideRunApproval,
@@ -201,6 +215,21 @@ export function IslandInitializer() {
       replyToConversation,
     }
   }, [router])
+
+  // The pet's activity tray opens and clears rows through the same checks.
+  useEffect(
+    () =>
+      registerIslandRowRunner(async (rowId, kind) => {
+        const current = latest.current
+        const revision = current?.revision ?? 0
+        const intent = { requestId: `tray:${rowId}`, revision, rowId, kind }
+        if (!current || !deps.current) {
+          return { requestId: intent.requestId, revision, outcome: "rejected" }
+        }
+        return executeIslandAction(intent, current, deps.current)
+      }),
+    []
+  )
 
   /**
    * Answer a detail request.

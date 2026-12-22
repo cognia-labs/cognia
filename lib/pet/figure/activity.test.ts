@@ -4,7 +4,6 @@ import {
   isPetFigureActivity,
   petFigureActivityOf,
   petFigureExpressionOf,
-  type PetFigureActivity,
 } from "./activity"
 
 const user: UIMessage = { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] }
@@ -80,6 +79,25 @@ describe("petFigureActivityOf", () => {
   })
 })
 
+describe("the activity tray behind a quiet conversation", () => {
+  it("shows its highest state while the pet conversation rests", () => {
+    const idle = { status: "idle" as const, messages: [user] }
+    for (const slice of [undefined, idle]) {
+      expect(petFigureActivityOf(slice, "needs-you")).toBe("needs-you")
+      expect(petFigureActivityOf(slice, "unread")).toBe("review")
+      expect(petFigureActivityOf(slice, "working")).toBe("working")
+      expect(petFigureActivityOf(slice, null)).toBe("idle")
+    }
+  })
+
+  it("gives way to the pet conversation", () => {
+    expect(petFigureActivityOf({ status: "streaming", messages: [user] }, "needs-you")).toBe(
+      "thinking"
+    )
+    expect(petFigureActivityOf({ status: "error", messages: [user] }, "unread")).toBe("error")
+  })
+})
+
 describe("petFigureExpressionOf", () => {
   it("maps each activity to a resting state, moving the mouth only while speaking", () => {
     const expressions = Object.fromEntries(
@@ -94,6 +112,9 @@ describe("petFigureExpressionOf", () => {
       speaking: { state: "idle", speaking: true },
       waiting: { state: "waiting", speaking: false },
       error: { state: "error", speaking: false },
+      "needs-you": { state: "waiting", speaking: false },
+      review: { state: "review", speaking: false },
+      working: { state: "thinking", speaking: false },
     })
   })
 
@@ -108,12 +129,10 @@ describe("petFigureExpressionOf", () => {
 })
 
 describe("isPetFigureActivity", () => {
-  it("accepts the five activities and nothing else", () => {
+  it("accepts the known activities and nothing else", () => {
     for (const activity of PET_FIGURE_ACTIVITIES) expect(isPetFigureActivity(activity)).toBe(true)
-    for (const value of ["listening", "review", "", null, 1, undefined] as unknown[]) {
+    for (const value of ["listening", "", null, 1, undefined] as unknown[]) {
       expect(isPetFigureActivity(value)).toBe(false)
     }
-    const typed: PetFigureActivity[] = [...PET_FIGURE_ACTIVITIES]
-    expect(typed).toHaveLength(5)
   })
 })

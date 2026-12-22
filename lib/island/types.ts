@@ -56,7 +56,7 @@ export function mergeIslandPreferences(raw: unknown): IslandPreferencesV1 {
 /* -- Owner --------------------------------------------------------------- */
 
 /** Which task or approval surface a row belongs to. */
-export type IslandSource = "chat" | "team" | "run" | "external" | "gate"
+export type IslandSource = "chat" | "team" | "run" | "scheduled" | "external" | "gate"
 
 /**
  * The surface that actually owns a task, meaning where "open" must land, and
@@ -69,6 +69,18 @@ export type FleetOwnerRef =
   | { kind: "chat"; sessionId: string; requestId?: string }
   | { kind: "team"; teamId?: string; runId?: string }
   | { kind: "run"; runId: string; interruptId?: string }
+  /**
+   * One run of a scheduled task. `sessionId` names the conversation it ran in,
+   * when it has one the person can open: that is where its result is.
+   */
+  | {
+      kind: "scheduled"
+      /** Which scheduler item kind the task is (its page address needs it). */
+      item: "app" | "plugin" | "connector"
+      taskId: string
+      runId: string
+      sessionId?: string
+    }
   | { kind: "gate"; gateKey: { scope: string; id: string }; sessionId?: string }
   | {
       kind: "external"
@@ -134,6 +146,8 @@ export interface IslandRowCapabilities {
   focusTerminal: boolean
   openTranscript: boolean
   dismissStale: boolean
+  /** Finished work nobody has opened yet: it can be marked as seen. */
+  acknowledge: boolean
   /** Whether a detail request for this row can be satisfied at all. */
   detail: boolean
 }
@@ -147,6 +161,7 @@ export const NO_ISLAND_CAPABILITIES: IslandRowCapabilities = {
   focusTerminal: false,
   openTranscript: false,
   dismissStale: false,
+  acknowledge: false,
   detail: false,
 }
 
@@ -233,6 +248,12 @@ export interface IslandRowProjection {
   terminal?: TerminalSource
   /** True when the underlying waiter is gone. Render muted, sort last. */
   stale: boolean
+  /**
+   * Finished work that is not a conversation and that the person has not
+   * opened or cleared (ADR-0273 §8): its `runAcknowledgements` key, and when
+   * it finished. Such a row outlives {@link ISLAND_DONE_LINGER_MS}.
+   */
+  unread?: { key: string; at: number }
 }
 
 /**
@@ -301,6 +322,7 @@ export type IslandActionIntent = IslandActionEnvelope &
     | { kind: "focus-terminal" }
     | { kind: "open-transcript" }
     | { kind: "dismiss-stale" }
+    | { kind: "acknowledge" }
   )
 
 export type IslandActionOutcome = "completed" | "rejected" | "failed"
@@ -319,6 +341,12 @@ export const ISLAND_ACTION_TIMEOUT_MS = 20_000
 
 /** How long a finished row lingers in its result state before it is swept. */
 export const ISLAND_DONE_LINGER_MS = 10_000
+
+/** How long finished work nobody opened stays listed as unread. */
+export const ISLAND_UNREAD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+/** Most unread finished rows listed; older ones wait in their own pages. */
+export const ISLAND_UNREAD_MAX_ROWS = 20
 
 /* -- Detail -------------------------------------------------------------- */
 

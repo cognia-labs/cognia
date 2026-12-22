@@ -29,6 +29,11 @@ interface TrayState {
   items: TrayMenuItem[]
   /** Current icon variant — set by `sync.ts` in response to app-state changes. */
   iconState: TrayIconState
+  /**
+   * Draw a dot on the icon: the pet conversation has something unread and no
+   * figure is on the desktop to show it (ADR-0273 §9). Session state only.
+   */
+  unreadDot: boolean
   /** OS-level tooltip. Defaults to "Cognia". */
   tooltip: string
   /** Display preferences (usage surfaces, taskbar mode, icon color, …). */
@@ -39,6 +44,7 @@ interface TrayState {
   hydrate(): Promise<void>
   setItems(next: TrayMenuItem[]): void
   setIconState(state: TrayIconState): void
+  setUnreadDot(unread: boolean): void
   setTooltip(text: string): void
   setDisplay(patch: Partial<TrayDisplayPrefs>): void
   reset(): void
@@ -164,6 +170,7 @@ export function mergeDisplay(
 
 export const useTrayStore = create<TrayState>((set, get) => ({
   items: DEFAULT_TRAY_ITEMS,
+  unreadDot: false,
   iconState: "idle",
   tooltip: "Cognia",
   display: DEFAULT_TRAY_DISPLAY,
@@ -195,6 +202,10 @@ export const useTrayStore = create<TrayState>((set, get) => ({
   setItems(next: TrayMenuItem[]): void {
     set({ items: next })
     void setPref(TRAY_LAYOUT_PREF, next)
+  },
+
+  setUnreadDot(unread) {
+    set({ unreadDot: unread })
   },
 
   setIconState(state: TrayIconState): void {

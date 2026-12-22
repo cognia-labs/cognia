@@ -19,6 +19,7 @@ import { Surface } from "@/components/surface/surface"
 import { useTranslations } from "next-intl"
 import {
   AlertTriangleIcon,
+  CheckIcon,
   ChevronDownIcon,
   ExternalLinkIcon,
   FileTextIcon,
@@ -49,6 +50,9 @@ const STATUS_DOT: Record<IslandRowProjection["status"], string> = {
   stale: "bg-slate-400/40",
 }
 
+/** Finished and not opened yet, against the quiet dot of a finish that lingers. */
+const UNREAD_DOT = "bg-sky-400"
+
 /** Every intent a row can dispatch, in the order their errors are reported. */
 const ROW_ACTION_KINDS: readonly IslandActionRequest["kind"][] = [
   "permission-decision",
@@ -60,6 +64,7 @@ const ROW_ACTION_KINDS: readonly IslandActionRequest["kind"][] = [
   "focus-terminal",
   "open-transcript",
   "dismiss-stale",
+  "acknowledge",
 ]
 
 export interface IslandTaskRowProps {
@@ -104,6 +109,7 @@ export function IslandTaskRow({
   const focus = statusOf("focus-terminal")
   const transcript = statusOf("open-transcript")
   const dismiss = statusOf("dismiss-stale")
+  const acknowledge = statusOf("acknowledge")
   // Every control reports through the same line, decisions and replies
   // included: a refused approval must say why ("no longer waiting", "approve
   // this device on the host first") instead of leaving the buttons silent.
@@ -136,7 +142,7 @@ export function IslandTaskRow({
           data-testid="status-dot"
           className={cn(
             "size-1.5 shrink-0 rounded-full transition-colors duration-300",
-            STATUS_DOT[row.status]
+            row.unread && row.status === "done" ? UNREAD_DOT : STATUS_DOT[row.status]
           )}
         />
         {row.agent ? (
@@ -245,6 +251,20 @@ export function IslandTaskRow({
             className="shrink-0 rounded-md p-0.5 text-white/50 transition-colors hover:bg-white/10 hover:text-white/80 disabled:opacity-40"
           >
             <XIcon className="size-3" aria-hidden />
+          </button>
+        ) : null}
+
+        {row.capabilities.acknowledge ? (
+          <button
+            type="button"
+            data-testid="island-acknowledge"
+            aria-label={t("acknowledge")}
+            title={t("acknowledge")}
+            disabled={acknowledge.pending}
+            onClick={() => void send({ kind: "acknowledge" })}
+            className="shrink-0 rounded-md p-0.5 text-white/50 transition-colors hover:bg-white/10 hover:text-white/80 disabled:opacity-40"
+          >
+            <CheckIcon className="size-3" aria-hidden />
           </button>
         ) : null}
 

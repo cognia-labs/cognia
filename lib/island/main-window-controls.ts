@@ -21,6 +21,7 @@
 import type { ApprovalKey } from "@/lib/runtime/approval-bus"
 import { answerChatApproval, stopChatTurn } from "@/hooks/chat/chat-control-bridge"
 import { sendChatMessage } from "@/hooks/chat/chat-send-bridge"
+import { acknowledgeRuns } from "@/lib/db/run-acknowledgements"
 import { decidePendingGate } from "@/lib/squads/gates/decide-pending-gate"
 import {
   dispatchRunControl,
@@ -121,6 +122,18 @@ export async function stopConversation(sessionId: string): Promise<IslandActionR
  */
 export function replyToConversation(sessionId: string, text: string): IslandActionReason | null {
   return sendChatMessage(sessionId, text) ? null : "callFailed"
+}
+
+/** Record that the person has seen a finished row (ADR-0273 §8). */
+export async function acknowledgeRow(row: IslandRowProjection): Promise<boolean> {
+  if (!row.unread) return false
+  try {
+    await acknowledgeRuns([row.unread.key])
+    return true
+  } catch (error) {
+    console.warn("finished work could not be marked as seen", error)
+    return false
+  }
 }
 
 /**

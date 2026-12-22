@@ -259,6 +259,7 @@ describe("isPetCardSnapshot", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
         dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       })
     ).toBe(true)
@@ -278,6 +279,7 @@ describe("isPetCardSnapshot", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
         dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       })
     ).toBe(true)
@@ -290,6 +292,7 @@ describe("isPetCardSnapshot", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
         dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       })
     ).toBe(false)
@@ -298,6 +301,7 @@ describe("isPetCardSnapshot", () => {
 
   it("requires the shortcut offer flag and the dictation settings", () => {
     const base = {
+      activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
       dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
       pet: null,
       conversationId: null,
@@ -310,6 +314,7 @@ describe("isPetCardSnapshot", () => {
     expect(isPetCardSnapshot({ ...base, offerShortcut: "yes" })).toBe(false)
     expect(isPetCardSnapshot({ ...base, offerShortcut: true })).toBe(true)
     expect(isPetCardSnapshot({ ...base, offerShortcut: true, dictation: {} })).toBe(false)
+    expect(isPetCardSnapshot({ ...base, offerShortcut: true, activity: {} })).toBe(false)
   })
 })
 
@@ -510,6 +515,36 @@ describe("a delivery's source on the wire", () => {
       { ...ask, from: undefined },
     ]) {
       expect(decodePetCardRequest(bad)).toBeNull()
+    }
+  })
+})
+
+describe("the activity tray", () => {
+  const activity = {
+    rows: [
+      { id: "run:1", section: "unread", kind: "run", title: "Report", state: "finished", at: 1 },
+    ],
+    counts: { "needs-you": 0, unread: 1, working: 0 },
+  }
+  const ask = (over: Record<string, unknown>) =>
+    decodePetCardRequest({ requestId: "r", source: PET_CARD_SOURCE, ...over })
+
+  it("carries what it lists, and drops a malformed list", () => {
+    expect(decodePetCardReply({ v: 1, t: "event", event: "activity", activity })).toEqual({
+      v: 1,
+      t: "event",
+      event: "activity",
+      activity,
+    })
+    expect(decodePetCardReply({ v: 1, t: "event", event: "activity", activity: {} })).toBeNull()
+  })
+
+  it("opens one row and marks named rows as seen", () => {
+    expect(ask({ kind: "openActivity", rowId: "run:1" })).toMatchObject({ rowId: "run:1" })
+    expect(ask({ kind: "openActivity" })).toBeNull()
+    expect(ask({ kind: "clearActivity", rowIds: ["a", "b"] })).toMatchObject({ rowIds: ["a", "b"] })
+    for (const rowIds of [undefined, [], [""], [1], Array.from({ length: 31 }, () => "x")]) {
+      expect(ask({ kind: "clearActivity", rowIds })).toBeNull()
     }
   })
 })

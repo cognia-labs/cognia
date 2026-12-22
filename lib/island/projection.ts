@@ -1,7 +1,8 @@
 /**
  * Pure projection from the live inputs (the unified Fleet snapshot, the
  * Control Center attention aggregation and what the main window knows about
- * its conversations) to the read-only island state.
+ * its conversations, and the runs kept across a restart) to the read-only
+ * island state.
  *
  * Runs in the MAIN window only. The island window receives the result and
  * nothing else, which is what keeps the overlay away from stores, Dexie and
@@ -25,6 +26,7 @@ import {
   type ExecutionRunInterrupt,
 } from "@cognia/plugin-contract/types/execution/run"
 import { attentionOwner, fleetSessionOwner, ownerRoute, taskIdentity } from "./owner"
+import type { IslandWork } from "./work"
 import {
   ISLAND_DONE_LINGER_MS,
   ISLAND_STATUS_RANK,
@@ -78,6 +80,8 @@ export interface IslandProjectionInputs {
    * run whose session is listed belongs to that conversation.
    */
   conversations: Readonly<Record<string, IslandConversationFacts>>
+  /** Runs kept across a restart: running ones, and finished ones nobody opened. */
+  work: readonly IslandWork[]
   detailVisibility: IslandDetailVisibility
   /** Main-window session id. See {@link IslandState.epoch}. */
   epoch: number
@@ -199,6 +203,7 @@ function sessionCapabilities(
     openTranscript:
       external && session.capabilities.openTranscript && Boolean(session.transcriptPath),
     dismissStale: false,
+    acknowledge: false,
     detail: inputs.detailVisibility !== "summary-only",
   }
 }
@@ -304,6 +309,7 @@ function canDismissStale(item: AttentionItem, owner: FleetOwnerRef): boolean {
         !(item.interrupt !== undefined && isOverdueOnlyInterrupt(item.interrupt))
       )
     case "team":
+    case "scheduled":
     case "external":
       return false
   }
@@ -475,11 +481,56 @@ function mergeRows(base: IslandRowProjection, incoming: IslandRowProjection): Is
       interrupt: base.capabilities.interrupt || incoming.capabilities.interrupt,
       focusTerminal: base.capabilities.focusTerminal || incoming.capabilities.focusTerminal,
       openTranscript: base.capabilities.openTranscript || incoming.capabilities.openTranscript,
+      acknowledge: base.capabilities.acknowledge || incoming.capabilities.acknowledge,
       dismissStale: stale && (base.capabilities.dismissStale || incoming.capabilities.dismissStale),
       detail: base.capabilities.detail || incoming.capabilities.detail,
     },
   }
   return { ...merged, statusKey: statusKeyFor(merged) }
+}
+
+/**
+ * Fold one kept run into the rows. A live observation of the same work wins
+ * while it still runs or waits: an external session whose next turn started is
+ * working, not finished.
+ */
+function rowFromWork(
+  work: IslandWork,
+  existing: IslandRowProjection | undefined
+): IslandRowProjection | null {
+  const id = taskIdentity(work.owner)
+  if (!id) return null
+  if (existing && (existing.status === "blocked" || existing.status === "working")) {
+    return existing.title ? existing : { ...existing, title: safe(work.title, TITLE_MAX) }
+  }
+  const finishedAt = work.finishedAt
+  const status: IslandRowStatus =
+    work.state === "working" ? "working" : work.state === "failed" ? "failed" : "done"
+  const unread = finishedAt === undefined ? undefined : { key: work.key, at: finishedAt }
+  const row: IslandRowProjection = {
+    ...(existing ?? {
+      id,
+      source: work.owner.kind,
+      owner: work.owner,
+      ...(work.owner.kind === "external" ? { agent: work.owner.agent } : {}),
+      title: "",
+      summary: "",
+      startedAt: work.startedAt,
+      capabilities: { ...NO_ISLAND_CAPABILITIES, openOwner: ownerRoute(work.owner) !== null },
+    }),
+    status,
+    // Unread work never outranks what runs or waits now, a failed one neither.
+    priority: unread ? ISLAND_STATUS_RANK.done : ISLAND_STATUS_RANK[status],
+    updatedAt: finishedAt ?? work.startedAt,
+    stale: false,
+    ...(unread ? { unread } : {}),
+  }
+  return {
+    ...row,
+    title: row.title || safe(work.title, TITLE_MAX),
+    capabilities: { ...row.capabilities, acknowledge: unread !== undefined },
+    statusKey: statusKeyFor(row),
+  }
 }
 
 /**
@@ -522,6 +573,12 @@ export function projectIslandState(
     if (!row) continue
     const existing = byId.get(row.id)
     byId.set(row.id, existing ? mergeRows(existing, row) : row)
+  }
+
+  for (const work of inputs.work) {
+    const id = taskIdentity(work.owner)
+    const row = rowFromWork(work, id ? byId.get(id) : undefined)
+    if (row) byId.set(row.id, row)
   }
 
   const rows = sortIslandRows([...byId.values()]).map((row) =>

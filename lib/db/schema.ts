@@ -447,7 +447,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 283
+export const CURRENT_SCHEMA_VERSION = 284
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1307,6 +1307,12 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // encrypted at rest and the middleware binds the key before the write.
   pluginTelemetry: "&id, pluginId, hourStart, [pluginId+hourStart]",
   pluginAuditLog: "&id, pluginId, timestamp, [pluginId+timestamp], permission",
+  // v284 (ADR-0273 §8) — finished work that is not a conversation (a workflow
+  // or scheduled run, a Squad run, an external agent's turn) and that the
+  // person has opened or cleared. Read by the island projection, so the
+  // island, the tray panel and the pet's activity tray agree on what is
+  // unread. Owned by `lib/db/run-acknowledgements.ts`.
+  runAcknowledgements: "&key, acknowledgedAt",
 }
 
 // Encryption, clock allocation and capture all await work before issuing a
@@ -2065,6 +2071,9 @@ export class CogniaDB extends Dexie {
   // v271 — which paired browser a conversation acts in. See
   // `lib/db/browser-agent-bindings.ts`.
   browserAgentBindings!: Table<BrowserAgentBindingRow, string>
+  // v284 — finished work the person has seen. See
+  // `lib/db/run-acknowledgements.ts`.
+  runAcknowledgements!: Table<import("./run-acknowledgements").RunAcknowledgementRow, string>
   // v216 — ADR-0162 SFTP transfer queue. LOCAL ONLY, and deliberately so: a
   // row carries the bytes still to be uploaded, and the machine on the other
   // end is reachable from this host and not from a phone that synced the row.

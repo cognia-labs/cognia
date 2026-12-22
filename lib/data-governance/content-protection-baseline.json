@@ -293,6 +293,7 @@
   "retrievalRuntimeState": "metadata-only",
   "retrievalTombstones": "metadata-only",
   "retrievalTraces": "encrypted-content",
+  "runAcknowledgements": "metadata-only",
   "runLearningProposals": "metadata-only",
   "runRecords": "metadata-only",
   "runResultSummaries": "encrypted-content",

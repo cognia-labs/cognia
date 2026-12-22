@@ -6548,3 +6548,25 @@ it("v268 indexes sessionState.unreadCount without losing v267 read pointers", as
     await Dexie.delete(name)
   }
 })
+
+it("v284 adds the acknowledgements of finished work", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(284)
+  expect(CURRENT_SCHEMA.runAcknowledgements).toBe("&key, acknowledgedAt")
+  const name = "run-acknowledgements-v284"
+  const previous = new Dexie(name)
+  const { runAcknowledgements: _added, ...before } = CURRENT_SCHEMA
+  previous.version(283).stores(before)
+  await previous.open()
+  await previous.table("plugins").put({ id: "p1", name: "P1" })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(await current.plugins.get("p1")).toMatchObject({ name: "P1" })
+    await current.runAcknowledgements.put({ key: "workflow:w1", acknowledgedAt: 5 })
+    expect(await current.runAcknowledgements.where("acknowledgedAt").below(6).count()).toBe(1)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})

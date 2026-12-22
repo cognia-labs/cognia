@@ -99,7 +99,10 @@
     "bubble": {
       "open": "Open the pet card",
       "dismiss": "Dismiss"
-    }
+    },
+    "labelNeedsYou": "Desktop pet, something else needs you",
+    "labelReview": "Desktop pet, something finished that you haven't opened",
+    "labelWorking": "Desktop pet, something else is working"
   },
   "conversation": {
     "badge": "Pet conversation",
@@ -209,6 +212,39 @@
       "tooLarge": "Larger than {max} MB",
       "audio": "{count, plural, =1 {A recording needs} other {# recordings need}} transcribing before sending. Attach {count, plural, =1 {it} other {them}} in the main window.",
       "only": "{count, plural, =1 {1 file} other {# files}}"
+    },
+    "activity": {
+      "title": "Activity",
+      "label": "Activity",
+      "labelCount": "Activity: {needsYou} need you, {unread} unread, {working} working",
+      "empty": "Nothing needs you, and nothing is running.",
+      "clear": "Mark as seen",
+      "clearAll": "Mark all as seen",
+      "open": "Open {title} in the main window",
+      "more": "{count, plural, one {# more} other {# more}}",
+      "untitled": "Untitled",
+      "section": {
+        "needs-you": "Needs you",
+        "unread": "Unread",
+        "working": "Working"
+      },
+      "kind": {
+        "conversation": "Conversation",
+        "team": "Squad",
+        "run": "Run",
+        "scheduled": "Scheduled task",
+        "external": "External agent",
+        "gate": "Approval"
+      },
+      "state": {
+        "approval": "Waiting for your approval",
+        "question": "Waiting for your answer",
+        "waiting": "Waiting for you",
+        "failed": "Failed",
+        "finished": "Finished",
+        "unread": "New messages",
+        "working": "Working"
+      }
     }
   }
 }

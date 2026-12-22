@@ -37,6 +37,8 @@ import {
 import { formatDuration } from "@/lib/scheduler/format-utils"
 import { runApprovalRequest, type UnifiedExecutionRun } from "@/types/scheduler/unified-runs"
 
+import { useAcknowledgeRun } from "@/hooks/use-acknowledge-run"
+import { scheduledRunWorkKey } from "@/lib/island/work-keys"
 import { KindIcon } from "./kind-visuals"
 import { RunArtifactLinks } from "./run-artifact-links"
 import { RunOutcomePill, useTerminalReasonLabel } from "./run-row"
@@ -122,6 +124,8 @@ export function RunDetailSheet({
   const [showLogs, setShowLogs] = useState(false)
   const [showStack, setShowStack] = useState(false)
   const [isResending, setIsResending] = useState(false)
+
+  useAcknowledgeRun(open && run ? scheduledRunWorkKey(run) : null, run?.finishedAt)
 
   if (!run) return null
 

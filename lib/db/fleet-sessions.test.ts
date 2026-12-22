@@ -43,6 +43,22 @@ beforeEach(async () => {
 }, 30_000)
 
 describe("mergeHistoryRow", () => {
+  it("keeps when a turn finished until the next one runs", () => {
+    const finished = mergeHistoryRow(row(), row({ turnFinishedAt: 50, turnCount: 1 }))
+    expect(finished.turnFinishedAt).toBe(50)
+    // Later idle events and the session's end are the same finish.
+    const ended = mergeHistoryRow(
+      finished,
+      row({ turnFinishedAt: 90, turnCount: 1, endedAt: 90, outcome: "ended" })
+    )
+    expect(ended.turnFinishedAt).toBe(50)
+    expect(mergeHistoryRow(finished, row({ turnCount: 2 })).turnFinishedAt).toBeNull()
+    // A turn that ran while nobody watched is a new finish.
+    expect(
+      mergeHistoryRow(finished, row({ turnFinishedAt: 99, turnCount: 2 })).turnFinishedAt
+    ).toBe(99)
+  })
+
   it("returns the incoming row when none exists", () => {
     const r = row()
     expect(mergeHistoryRow(undefined, r)).toBe(r)

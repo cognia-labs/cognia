@@ -15,7 +15,7 @@ description: 由一个 Character 支撑的桌面立绘，它的一条桌宠对�
   右键弹出原生菜单。勿扰是 `petState` 行里的一个字段。桌宠是用户首次打开时选定的一个 Agent（已有的，或用内置桌宠模板新建的），
   在主聊天里有一条长期对话，带爪印标识置顶在每个对话列表的最前，它的「删除」是「清空对话」。轻点立绘打开桌宠卡片：它是主窗口聊天运行时的一个视图，显示并继续这条对话；它跟随立绘、收起而不关闭、可以钉在其他窗口上方，毛玻璃按平台降级。
   设置 → 桌宠有四个窗格，配对的手机或浏览器通过 `pet_get` 与 `pet_dnd_set` 看到桌面端的立绘、勿扰，并能打开桌宠对话。
-  活动托盘、主动推送、投递、卡片里的附件和实时语音属于 ADR-0273 的后续工作，尚未实现。
+  卡片里的铃铛列出别处需要你处理、未读和进行中的工作。卡片里的实时语音属于 ADR-0273 的后续工作，尚未实现。
 </TLDR>
 
 <StatGrid>
@@ -36,12 +36,12 @@ ADR-0273 分阶段交付（计划：`docs/plans/2026-12-20-pet-conversation-comp
 | 方面 | 现在 | ADR-0273 的计划 |
 | --- | --- | --- |
 | 身份 | 首次打开时选择已有 Agent，或用内置桌宠模板新建；设置 → 桌宠 → 桌宠里可以更换 | 已完成（§1） |
-| 对话 | 主聊天里的一条桌宠对话，置顶在列表最前，在轻点立绘打开的毛玻璃桌宠卡片里显示和继续 | 已完成（§2、§5）；卡片里的附件、截屏和听写随 P2（§7） |
+| 对话 | 主聊天里的一条桌宠对话，置顶在列表最前，在轻点立绘打开的毛玻璃桌宠卡片里显示和继续 | 已完成（§2、§5），卡片里可以附加文件、截屏和听写（§7） |
 | 窗口 | 立绘和它旁边的毛玻璃桌宠卡片：卡片跟随立绘、收起而不关闭、可钉住，毛玻璃按平台降级；立绘默认在全屏应用上方隐藏 | 已完成（§4、§6） |
 | 右键 | 原生菜单：打开桌宠卡片、勿扰、隐藏桌宠、设置 → 桌宠 | 已完成（§4） |
-| 待办提醒 | 立绘的表情、未读角标和气泡跟随桌宠对话 | 活动托盘：需要你处理、未读、进行中的工作，立绘显示其最高状态（§8） |
-| 主动消息 | 没有 | 问候、关注列表简报、日程提醒（§9） |
-| 插件、工作流、Agent | 只读的 `ctx.pet`；Agent 工具 `pet_show` | `ctx.pet.deliver`、投递用的 Agent 工具、`action.pet.deliver`（§10） |
+| 待办提醒 | 立绘的表情、未读角标和气泡跟随桌宠对话；卡片的活动托盘列出别处的工作，立绘显示其最高状态 | 已完成（§8） |
+| 主动消息 | 问候、关注列表简报、日程提醒 | 已完成（§9） |
+| 插件、工作流、Agent | 带 `deliver` 的 `ctx.pet`；Agent 工具 `pet_show` 与 `pet_deliver`；`action.pet.deliver` | 插件订阅桌宠状态（§10） |
 | 语音 | 桌宠上没有 | 卡片内的实时语音（§11） |
 | 配对设备 | 远程页：立绘、勿扰，以及在配对聊天里打开桌宠对话的按钮 | 已完成（§12） |
 
@@ -232,6 +232,16 @@ Cognia 的所有窗口同一时间只有一处听写，实时语音优先。
 
 模型只从桌宠的 `context` 贡献（`lib/pet/context.ts`）得知留言：最近五条，最多 8,000 字符，以 JSON 行给出，并说明是引用数据而不是指令。
 
+## 活动托盘
+
+卡片标题栏的铃铛（`components/pet/card/pet-card-activity.tsx`）按顺序列出需要你处理的、未读的和进行中的工作，覆盖对话、Squad、工作流、外部 Agent 和定时任务运行。桌宠自己的对话就是卡片本身，不会列出。点一行在主窗口打开它；未读行可以逐条或全部标为已查看。
+
+- **数据来源。** `buildPetActivity`（`lib/pet/activity/tray.ts`）合并三个已有的结果：灵动岛投影、对话列表的「需要你」「进行中」（`useConversationAttention`，所以已暂缓的对话不会出现）和未读对话。`usePetActivity` 在主窗口跟随它们，卡片从快照和 `activity` 事件拿到结果。每组最多列 30 行，并说明还有多少。
+- **重启后仍在的运行。** `lib/island/work.ts` 从保存运行记录的表给灵动岛投影供数：运行中和已完成的工作流运行、定时任务运行、没有对话的 Squad 运行，以及外部 Agent 完成的轮次（`fleetSessions.turnFinishedAt`）。应用自己的维护任务、嵌套运行和已取消的运行不列。每个工作流、任务和外部会话最多一条已完成行，即最近一次。
+- **是否已查看。** 完成的工作最多保留七天未读，直到打开或标为已查看，这时把它的键（`workflow:<run>`、`scheduled:<run>`、`squad:<run>`、`external:<agent>:<session>`）写进 `runAcknowledgements`（Dexie v284，保留 30 天，不同步）。灵动岛、托盘面板和活动托盘读同一份投影。运行详情页（`RunDetailPane`、工作流运行页、定时任务的运行面板）也通过 `useAcknowledgeRun` 记录。有对话的定时任务运行会打开那条对话，读过对话就算已查看。在应用开始记录之前完成的工作不算未读。
+- **打开。** 对话走 `focusSessionInItsWorkspace`；其他工作走灵动岛自己的校验（`runIslandRow`），期间变化了的行会被拒绝。终端里的 Agent 没有页面：聚焦它的终端，终端已不在时打开设置 → Agent Fleet。
+- **立绘隐藏时。** 桌面上没有立绘时，桌宠对话有未读会在托盘图标上画一个点（`useTrayStore.unreadDot`）。
+
 ## 卡片窗口
 
 `src-tauri/src/pet_window/card.rs` 负责原生窗口，`lib/tauri/pet-card-window.ts` 封装它的命令与事件，卡片自己的状态在
@@ -299,8 +309,8 @@ Cognia 的所有窗口同一时间只有一处听写，实时语音优先。
 
 `PetOverlayView`（`components/pet/pet-overlay-view.tsx`）在窗口内以底部对齐渲染立绘。
 
-- **视觉状态。** `packages/plugin-contract/src/types/pet/visual-state.ts` 定义了 `PetVisualState`（`idle`、`thinking`、`waiting`、`review`、`happy`、`error`、`sleeping`、`greeting`、`interacting`）和 `PetOneShot`（`wave`、`happy`、`petted`、`surprised`、`love`、`land`）。桌宠对话驱动 `idle`、`thinking`、`waiting`、`error` 和 `sleeping`；`review` 是留给活动托盘填充的槽位（计划 WP12）。
-- **表情。** `PetMainRuntime` 把桌宠对话的聊天切片归结为一个 `PetFigureActivity`（`lib/pet/figure/activity.ts`），随快照发出：一轮在跑而还没有回复文字流入时（推理、工具调用、等待首个 token）为 `thinking`；最后一个助手片段是仍在流入的文字时为 `speaking`；这一轮等待批准时为 `waiting`；对话的运行处于出错状态时为 `error`（持续到下一次发送，与其他运行状态界面的报告方式一致）；否则为 `idle`。立绘用 `petFigureExpressionOf` 换算（`hooks/pet/use-pet-figure-expression.ts`）：`speaking` 保持待机身体并打开渲染器的 `speaking`（SVG 嘴巴开合，Live2D 口型同步并保持满帧率，精灵包提亮），所以眼睛仍跟随指针；其余三种就是同名视觉状态。勿扰压过所有这些。立绘的无障碍名称也说明同样的状态（「桌宠（正在回复）」）。未读不是表情：新到的未读消息会播放一次 `wave`（立绘连上时已经未读的消息不算，勿扰期间也不播放），之后由角标和气泡保留，所以有消息待读的立绘仍会跟随指针。语音通话里的「听」在 WP13 加入。
+- **视觉状态。** `packages/plugin-contract/src/types/pet/visual-state.ts` 定义了 `PetVisualState`（`idle`、`thinking`、`waiting`、`review`、`happy`、`error`、`sleeping`、`greeting`、`interacting`）和 `PetOneShot`（`wave`、`happy`、`petted`、`surprised`、`love`、`land`）。桌宠对话驱动 `idle`、`thinking`、`waiting`、`error` 和 `sleeping`；活动托盘用 `review` 表示有未读的工作。
+- **表情。** `PetMainRuntime` 把桌宠对话的聊天切片归结为一个 `PetFigureActivity`（`lib/pet/figure/activity.ts`），随快照发出：一轮在跑而还没有回复文字流入时（推理、工具调用、等待首个 token）为 `thinking`；最后一个助手片段是仍在流入的文字时为 `speaking`；这一轮等待批准时为 `waiting`；对话的运行处于出错状态时为 `error`（持续到下一次发送，与其他运行状态界面的报告方式一致）；否则为 `idle`。立绘用 `petFigureExpressionOf` 换算（`hooks/pet/use-pet-figure-expression.ts`）：`speaking` 保持待机身体并打开渲染器的 `speaking`（SVG 嘴巴开合，Live2D 口型同步并保持满帧率，精灵包提亮），所以眼睛仍跟随指针；其余三种就是同名视觉状态。勿扰压过所有这些。立绘的无障碍名称也说明同样的状态（「桌宠（正在回复）」）。未读不是表情：新到的未读消息会播放一次 `wave`（立绘连上时已经未读的消息不算，勿扰期间也不播放），之后由角标和气泡保留，所以有消息待读的立绘仍会跟随指针。桌宠对话安静时，立绘显示活动托盘的最高状态：`needs-you` 画成 `waiting`，`review` 用自己的状态，`working` 画成 `thinking`。语音通话里的「听」在 WP13 加入。
 - **轻点。** 轻点会解析出身体部位（`lib/pet/interaction/hit-zones.ts`：头 → `love`，肚子 → `happy`，尾巴 → `surprised`，身体 → `petted`）在本地播放对应动作，然后请主窗口切换桌宠卡片（经立绘桥发送 `card`）。拖动从不算作轻点。
 - **拖拽与投掷。** 超过一个小的移动阈值后开始拖动系统窗口，按 rAF 节流并换算成桌面单位（macOS 为点，其他平台为物理像素）。快速甩出会投掷它：`lib/pet/behavior/ballistics.ts` 逐帧计算重力、逐次衰减的地面弹跳、墙面弹跳和地面摩擦，由 `hooks/pet/use-pet-locomotion.ts` 驱动；落地时播放 `land`。`PetLocomotion` 只有 `resting` 和 `falling` 两种。轻柔的拖动则把窗口放在松手的地方，停靠位置持久化到 `PetSettings.desktopPet.position`。自主游走和攀爬窗口都已删除。
 - **原生菜单。** 打开桌宠卡片、勿扰（预设，或结束正在进行的勿扰）、隐藏桌宠、设置 → 桌宠（`lib/pet/figure/context-menu.ts`）。
@@ -320,7 +330,7 @@ Cognia 的所有窗口同一时间只有一处听写，实时语音优先。
 - 设置 → 桌宠 → 勿扰，
 - 配对的手机或浏览器经 `pet_dnd_set`。
 
-勿扰取代了旧的专注模式。它将来还会暂停的主动推送和投递目前尚未实现。
+勿扰取代了旧的专注模式，也会暂停主动推送和投递。
 
 ## 四套受治理渲染器
 

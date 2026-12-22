@@ -220,6 +220,7 @@
         "hooks/chat/session-media-provider.tsx",
         "hooks/chat/use-agent-chat.ts",
         "hooks/chat/use-artifact-detection.ts",
+        "hooks/chat/use-conversation-attention.ts",
         "hooks/chat/use-docs-providers.ts",
         "hooks/chat/use-effective-cwd.ts",
         "hooks/chat/use-message-display.ts",
@@ -603,7 +604,13 @@
       "class": "foundation"
     },
     "island": {
-      "class": "module"
+      "class": "module",
+      "api": [
+        "lib/island/projection-store.ts",
+        "lib/island/row-commands.ts",
+        "lib/island/types.ts",
+        "lib/island/work-keys.ts"
+      ]
     },
     "issues": {
       "class": "module",
@@ -1056,7 +1063,8 @@
       "class": "kernel"
     },
     "tray": {
-      "class": "module"
+      "class": "module",
+      "api": ["lib/tray/store.ts"]
     },
     "tray-panel": {
       "class": "module"

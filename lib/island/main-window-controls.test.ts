@@ -16,6 +16,11 @@ jest.mock("@/lib/execution/run-control", () => ({
   expireRunInterruptFromSource: jest.fn(async () => undefined),
 }))
 
+const acknowledgeRuns = jest.fn(async (_keys: string[]) => undefined)
+jest.mock("@/lib/db/run-acknowledgements", () => ({
+  acknowledgeRuns: (keys: string[]) => acknowledgeRuns(keys),
+}))
+
 const chat = {
   sessions: {} as Record<string, { status: string; pendingApprovals: unknown[] }>,
   clearApproval: jest.fn(),
@@ -32,6 +37,7 @@ import { decidePendingGate } from "@/lib/squads/gates/decide-pending-gate"
 import { expireRunInterruptFromSource } from "@/lib/execution/run-control"
 import { dispatchRunControl } from "@/lib/execution/run-control-dispatch"
 import {
+  acknowledgeRow,
   decideGate,
   decideRunApproval,
   dismissStaleRow,
@@ -221,5 +227,22 @@ describe("dismissStaleRow", () => {
     ] as const) {
       await expect(dismissStaleRow(stale(owner))).resolves.toBe(false)
     }
+  })
+})
+
+describe("acknowledgeRow", () => {
+  const row = { unread: { key: "workflow:w1", at: 1 } } as IslandRowProjection
+
+  it("records the row's key, and reports a failed write", async () => {
+    await expect(acknowledgeRow(row)).resolves.toBe(true)
+    expect(acknowledgeRuns).toHaveBeenCalledWith(["workflow:w1"])
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    acknowledgeRuns.mockRejectedValueOnce(new Error("closed"))
+    await expect(acknowledgeRow(row)).resolves.toBe(false)
+    warn.mockRestore()
+  })
+
+  it("has nothing to record for a row that is not unread", async () => {
+    await expect(acknowledgeRow({} as IslandRowProjection)).resolves.toBe(false)
   })
 })

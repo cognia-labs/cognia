@@ -10,6 +10,14 @@ const usePetPushes = jest.fn()
 jest.mock("@/hooks/pet/use-pet-pushes", () => ({ usePetPushes: () => usePetPushes() }))
 jest.mock("@/hooks/pet/use-pet-look", () => ({ usePetLook: () => lookResult }))
 
+let tray: PetActivity = NO_PET_ACTIVITY
+jest.mock("@/hooks/pet/use-pet-activity", () => ({ usePetActivity: () => tray }))
+let figureOnDesktop = true
+jest.mock("@/lib/pet/settings", () => ({
+  usePetSettingsView: (select: (settings: unknown) => unknown) =>
+    select({ petSettings: { desktopPet: { enabled: figureOnDesktop } } }),
+}))
+
 const publish = jest.fn()
 const disposeBridge = jest.fn()
 let bridgeDeps: {
@@ -73,6 +81,11 @@ jest.mock("@/lib/tauri/overlay-windows", () => ({ showMainWindow: () => showMain
 
 let tauri = true
 jest.mock("@/lib/platform/detect", () => ({ isTauri: () => tauri }))
+const trayStore = {
+  unreadDot: false,
+  setUnreadDot: (on: boolean) => void (trayStore.unreadDot = on),
+}
+jest.mock("@/lib/tray/store", () => ({ useTrayStore: { getState: () => trayStore } }))
 jest.mock("./pet-card-host", () => ({ PetCardHost: () => <div data-testid="pet-card-host" /> }))
 
 jest.mock("@/stores/chat/chat-store", () => {
@@ -120,6 +133,7 @@ async function rerunLive() {
 }
 
 import { useChatStore } from "@/stores/chat/chat-store"
+import { NO_PET_ACTIVITY, type PetActivity } from "@/lib/pet/activity/tray"
 import { PetMainRuntime, runFigureDndRequest } from "./pet-main-runtime"
 
 /** Put the given chat slices in the (stubbed) chat store. */
@@ -138,6 +152,8 @@ beforeEach(() => {
   jest.clearAllMocks()
   bridgeDeps = null
   tauri = true
+  tray = NO_PET_ACTIVITY
+  figureOnDesktop = true
   lookResult = { look: null, state: undefined }
   topic = undefined
   live.length = 0
@@ -224,6 +240,30 @@ describe("PetMainRuntime", () => {
     getSessionState.mockResolvedValue({ unreadCount: 0 })
     await rerunLive()
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ unread: NOTHING_UNREAD }))
+  })
+
+  it("shows the activity tray's highest state while the pet conversation rests", () => {
+    topic = { conversationId: "c1" }
+    lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
+    tray = { rows: [], counts: { "needs-you": 0, unread: 2, working: 1 } }
+    render(<PetMainRuntime settings={settings} />)
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "review" }))
+  })
+
+  it("puts the unread dot on the tray icon only while no figure can show it", async () => {
+    topic = { conversationId: "c1" }
+    getSessionState.mockResolvedValue({ unreadCount: 1 })
+    getSession.mockResolvedValue({ id: "c1" })
+    const first = render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
+    expect(trayStore.unreadDot).toBe(false)
+    first.unmount()
+    figureOnDesktop = false
+    const second = render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
+    expect(trayStore.unreadDot).toBe(true)
+    second.unmount()
+    expect(trayStore.unreadDot).toBe(false)
   })
 
   it("shows nothing unread without a pet conversation", async () => {

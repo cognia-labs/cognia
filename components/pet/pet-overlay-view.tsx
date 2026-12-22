@@ -68,6 +68,9 @@ const FIGURE_LABEL = {
   speaking: "labelSpeaking",
   waiting: "labelWaiting",
   error: "labelError",
+  "needs-you": "labelNeedsYou",
+  review: "labelReview",
+  working: "labelWorking",
 } as const satisfies Record<PetFigureActivity, string>
 
 /** Keyboard nudge, in CSS pixels; Shift moves farther. */

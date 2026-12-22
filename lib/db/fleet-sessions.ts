@@ -33,6 +33,12 @@ export interface FleetSessionHistoryRow {
   /** Epoch ms when the session ended, or null while still active. */
   endedAt: number | null
   outcome: FleetSessionOutcome
+  /**
+   * When the session's latest turn finished, or null while one runs. Kept as
+   * the session ends or drops out of sight, so a finished turn the person has
+   * not looked at survives a restart (ADR-0273 §8).
+   */
+  turnFinishedAt?: number | null
   /** Stable ADR-0090 journal run id for this externally observed session. */
   canonicalRunId?: string
   toolUseCount?: number
@@ -65,7 +71,19 @@ export function mergeHistoryRow(
     // Never un-end a session; keep the earliest end.
     endedAt: existing.endedAt ?? incoming.endedAt,
     outcome: existing.endedAt !== null ? "ended" : incoming.outcome,
+    turnFinishedAt: mergedTurnFinish(existing, incoming),
   }
+}
+
+/** A finish holds until the next turn runs; ending the session is no new one. */
+function mergedTurnFinish(
+  existing: FleetSessionHistoryRow,
+  incoming: FleetSessionHistoryRow
+): number | null {
+  const next = incoming.turnFinishedAt ?? null
+  if (next === null) return null
+  const known = existing.turnFinishedAt ?? null
+  return known !== null && existing.turnCount === incoming.turnCount ? known : next
 }
 
 export async function recordFleetHistory(incoming: FleetSessionHistoryRow): Promise<void> {

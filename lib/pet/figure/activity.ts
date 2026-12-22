@@ -8,11 +8,13 @@
 // message plays a one-shot wave (`hooks/pet/use-pet-figure-expression.ts`), so
 // the figure keeps following the pointer while something waits to be read.
 //
-// Later work packages add their own sources to the activity: the activity
-// tray's highest state (WP12) and listening in a voice call (WP13).
+// While the conversation is quiet the figure shows the activity tray's highest
+// state instead (ADR-0273 §8): work elsewhere that needs the person, is unread
+// or runs.
 
 import type { UIMessage } from "ai"
 import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
+import type { PetActivitySection } from "@/lib/pet/activity/tray"
 import type { PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 /**
@@ -25,8 +27,11 @@ import type { PetVisualState } from "@cognia/plugin-contract/types/pet/index"
  * - `error`: the last turn failed, until the conversation leaves that state
  *   (the next send, or the failure being cleared), as every other run surface
  *   reports it (`lib/chat/aggregate-run-state.ts`).
+ * - `needs-you`, `review`, `working`: nothing of the above; work elsewhere
+ *   needs the person, is unread, or runs.
  */
-export type PetFigureActivity = "idle" | "thinking" | "speaking" | "waiting" | "error"
+export type PetFigureActivity =
+  "idle" | "thinking" | "speaking" | "waiting" | "error" | "needs-you" | "review" | "working"
 
 export const PET_FIGURE_ACTIVITIES: readonly PetFigureActivity[] = Object.freeze([
   "idle",
@@ -34,6 +39,9 @@ export const PET_FIGURE_ACTIVITIES: readonly PetFigureActivity[] = Object.freeze
   "speaking",
   "waiting",
   "error",
+  "needs-you",
+  "review",
+  "working",
 ])
 
 export function isPetFigureActivity(value: unknown): value is PetFigureActivity {
@@ -54,11 +62,28 @@ function replyTextStreaming(messages: readonly UIMessage[]): boolean {
   return part?.type === "text" && part.state === "streaming"
 }
 
-/** The figure's activity for the pet conversation's chat slice (none: idle). */
+function trayActivity(top: PetActivitySection | null): PetFigureActivity {
+  switch (top) {
+    case "needs-you":
+      return "needs-you"
+    case "unread":
+      return "review"
+    case "working":
+      return "working"
+    case null:
+      return "idle"
+  }
+}
+
+/**
+ * The figure's activity for the pet conversation's chat slice, or the activity
+ * tray's highest state while that conversation is quiet.
+ */
 export function petFigureActivityOf(
-  slice: PetFigureConversationView | undefined
+  slice: PetFigureConversationView | undefined,
+  trayTop: PetActivitySection | null = null
 ): PetFigureActivity {
-  if (!slice) return "idle"
+  if (!slice) return trayActivity(trayTop)
   switch (slice.status) {
     case "streaming":
       return replyTextStreaming(slice.messages) ? "speaking" : "thinking"
@@ -67,7 +92,7 @@ export function petFigureActivityOf(
     case "error":
       return "error"
     case "idle":
-      return "idle"
+      return trayActivity(trayTop)
   }
 }
 
@@ -90,11 +115,15 @@ export function petFigureExpressionOf(input: {
   if (input.dndActive) return { state: "sleeping", speaking: false }
   switch (input.activity) {
     case "thinking":
+    case "working":
       return { state: "thinking", speaking: false }
     case "speaking":
       return { state: "idle", speaking: true }
     case "waiting":
+    case "needs-you":
       return { state: "waiting", speaking: false }
+    case "review":
+      return { state: "review", speaking: false }
     case "error":
       return { state: "error", speaking: false }
     case "idle":

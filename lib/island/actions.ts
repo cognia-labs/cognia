@@ -69,6 +69,8 @@ export interface IslandActionDeps {
   focusMainWindow?(): void | Promise<void>
   /** Clear a stale pending item. */
   dismissStale(row: IslandRowProjection): Promise<boolean>
+  /** Record that the person has seen a finished row (ADR-0273 §8). */
+  acknowledge(row: IslandRowProjection): Promise<boolean>
   /** Answer a conversation's live tool approval. */
   respondToChatApproval(
     sessionId: string,
@@ -127,6 +129,11 @@ function acpManagedOwner(owner: FleetOwnerRef): boolean {
   return owner.kind === "external" && Boolean(owner.agentId)
 }
 
+/** Opening finished work is seeing it. A failed write leaves the row unread. */
+async function seen(row: IslandRowProjection, deps: IslandActionDeps): Promise<void> {
+  if (row.unread) await deps.acknowledge(row)
+}
+
 /**
  * Validate then perform. `state` is the main window's live projection, which
  * is the only authority. `intent.revision` is what the user was looking at.
@@ -149,6 +156,7 @@ export async function executeIslandAction(
       if (!route) return reject(intent, revision, "noRoute")
       deps.navigate(route, row.owner)
       await deps.focusMainWindow?.()
+      await seen(row, deps)
       return ok(intent, revision)
     }
 
@@ -191,6 +199,7 @@ export async function executeIslandAction(
             await deps.decideRunApproval(owner.runId, intent.permissionRequestId, approve)
           )
         case "team":
+        case "scheduled":
           return reject(intent, revision, "notPermitted")
       }
     }
@@ -249,6 +258,7 @@ export async function executeIslandAction(
       if (!row.capabilities.focusTerminal) return reject(intent, revision, "notPermitted")
       if (row.owner.kind !== "external") return reject(intent, revision, "notPermitted")
       const focused = await fleetFocusTerminal(row.owner.agent, row.owner.sessionId)
+      if (focused) await seen(row, deps)
       return focused ? ok(intent, revision) : fail(intent, revision, "callFailed")
     }
 
@@ -256,6 +266,7 @@ export async function executeIslandAction(
       if (!row.capabilities.openTranscript) return reject(intent, revision, "notPermitted")
       if (row.owner.kind !== "external") return reject(intent, revision, "notPermitted")
       const revealed = await fleetRevealTranscript(row.owner.transcriptPath)
+      if (revealed) await seen(row, deps)
       return revealed ? ok(intent, revision) : fail(intent, revision, "callFailed")
     }
 
@@ -263,6 +274,14 @@ export async function executeIslandAction(
       if (!row.capabilities.dismissStale) return reject(intent, revision, "notPermitted")
       const cleared = await deps.dismissStale(row)
       return cleared ? ok(intent, revision) : fail(intent, revision, "callFailed")
+    }
+
+    case "acknowledge": {
+      if (!row.capabilities.acknowledge || !row.unread) {
+        return reject(intent, revision, "notPermitted")
+      }
+      const recorded = await deps.acknowledge(row)
+      return recorded ? ok(intent, revision) : fail(intent, revision, "callFailed")
     }
   }
 }

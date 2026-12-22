@@ -90,6 +90,7 @@ import type { TransportBinaryResource, TransportBinaryResponse } from "@/lib/tau
 import { createMicCapture } from "@/lib/voice/live/capture"
 import type { PetCompanionPort } from "@/types/modules/ports/pet-companion"
 import type { SpeechDictationRequest } from "@/types/modules/ports/speech"
+import { PetCardActivity } from "./pet-card-activity"
 import { PetCardComposer } from "./pet-card-composer"
 
 /** How the timeline draws the running turn. */
@@ -616,6 +617,7 @@ export function PetCardConversation({
         {dndActive ? (
           <MoonIcon className="size-3.5 text-muted-foreground" aria-label={t("status.dnd")} />
         ) : null}
+        <PetCardActivity activity={session.activity} request={request} onError={report} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button

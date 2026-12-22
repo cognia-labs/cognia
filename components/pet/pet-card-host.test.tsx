@@ -156,6 +156,7 @@ import { patchPetCardSettings, petCardShortcutOfferPending } from "@/lib/pet/car
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { livePetCardServiceDeps, PetCardHost } from "./pet-card-host"
+import { NO_PET_ACTIVITY } from "@/lib/pet/activity/tray"
 
 const pet = { id: "pet", name: "Pebble", avatarColor: "red" } as Character
 const copy = { defaultName: "Buddy", description: "A pet" }
@@ -199,10 +200,15 @@ const conversationState = jest.fn(async (conversationId: string) => ({
   revision: 3,
 }))
 
+const navigate = jest.fn()
+const activity = NO_PET_ACTIVITY
 const attachmentChanged = jest.fn()
 const dictationUpdated = jest.fn()
 const deps = () =>
-  livePetCardServiceDeps(() => copy, conversationState, attachmentChanged, dictationUpdated)
+  livePetCardServiceDeps(() => copy, conversationState, attachmentChanged, dictationUpdated, {
+    current: () => activity,
+    navigate,
+  })
 
 function blob(text: string, type: string) {
   const bytes = new TextEncoder().encode(text)
@@ -231,6 +237,7 @@ describe("livePetCardServiceDeps", () => {
       approvals: [],
       liveTail: [],
       offerShortcut: false,
+      activity,
       dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
     })
     expect(ensurePetConversation).not.toHaveBeenCalled()
@@ -530,7 +537,7 @@ describe("PetCardHost", () => {
   it("tells the card the conversation's state, and again when it changes", async () => {
     publishTopic("pet.conversation", { conversationId: "c1" })
     store.setState({ sessions: { c1: slice() } })
-    const { unmount } = render(<PetCardHost />)
+    const { unmount } = render(<PetCardHost activity={activity} navigate={navigate} />)
     await act(async () => {})
     expect(bridge.handle).not.toBeNull()
     expect(bridge.events).toContainEqual({
@@ -584,7 +591,7 @@ describe("PetCardHost", () => {
       modelName: "Blindfold",
       agentName: null,
     }
-    const { unmount } = render(<PetCardHost />)
+    const { unmount } = render(<PetCardHost activity={activity} navigate={navigate} />)
     await rerunLiveQueries()
     await waitFor(() =>
       expect(bridge.events).toContainEqual({
@@ -607,7 +614,7 @@ describe("PetCardHost", () => {
   it("follows the pet's conversation and refuses writes aimed at the old one", async () => {
     publishTopic("pet.conversation", { conversationId: "c1" })
     jest.mocked(submitChatMessage).mockResolvedValue("accepted")
-    render(<PetCardHost />)
+    render(<PetCardHost activity={activity} navigate={navigate} />)
     await act(async () => {})
     await expect(
       request("send", { conversationId: "c1", clientRequestId: "x", text: "hi" })
@@ -629,7 +636,7 @@ describe("PetCardHost", () => {
 
   it("asks the card for a fresh snapshot when the pet's agent changes", async () => {
     publishTopic("pet.conversation", { conversationId: "c1" })
-    render(<PetCardHost />)
+    render(<PetCardHost activity={activity} navigate={navigate} />)
     await act(async () => {})
     expect(bridge.events.some((event) => event.event === "conversation-changed")).toBe(false)
 
@@ -640,7 +647,7 @@ describe("PetCardHost", () => {
 
   it("holds the conversation's pane while the card is present", async () => {
     publishTopic("pet.conversation", { conversationId: "c1" })
-    const { unmount } = render(<PetCardHost />)
+    const { unmount } = render(<PetCardHost activity={activity} navigate={navigate} />)
     await act(async () => {})
     await expect(request("presence")).resolves.toMatchObject({ ok: true, value: { held: true } })
     expect(store.getState().retainPane).toHaveBeenCalledWith("c1", "pet-card")

@@ -2,6 +2,7 @@ import type { AttentionItem } from "@/lib/attention/types"
 import type { FleetSession, FleetSnapshot } from "@/lib/fleet/types"
 import { projectIslandState, sortIslandRows, type IslandConversationFacts } from "./projection"
 import { ISLAND_DONE_LINGER_MS, type IslandRowProjection } from "./types"
+import type { IslandWork } from "./work"
 
 const NOW = 1_000_000
 
@@ -43,13 +44,15 @@ function project(
   sessions: FleetSession[],
   attention: AttentionItem[] = [],
   visibility: "click-to-reveal" | "hover" | "summary-only" = "click-to-reveal",
-  conversations: Record<string, IslandConversationFacts> = {}
+  conversations: Record<string, IslandConversationFacts> = {},
+  work: IslandWork[] = []
 ) {
   return projectIslandState(
     {
       fleet: snapshot(sessions),
       attention,
       conversations,
+      work,
       detailVisibility: visibility,
       epoch: 1,
       revision: 7,
@@ -506,6 +509,7 @@ describe("projectIslandState lifecycle", () => {
           } as AttentionItem,
         ],
         conversations: {},
+        work: [],
         detailVisibility: "summary-only",
         epoch: 1,
         revision: 1,
@@ -556,6 +560,7 @@ describe("sortIslandRows", () => {
         focusTerminal: false,
         openTranscript: false,
         dismissStale: false,
+        acknowledge: false,
         detail: false,
       },
       stale: false,
@@ -1083,5 +1088,72 @@ describe("projectIslandState gate and run decisions", () => {
   it("offers nothing on an approval past its deadline", () => {
     const row = project([], [runItem({ expiresAt: NOW - 1 }, true)]).rows[0]
     expect(row.capabilities.permissionDecision).toBe(false)
+  })
+})
+
+describe("kept work", () => {
+  const work = (over: Partial<IslandWork> = {}): IslandWork => ({
+    key: "workflow:w1",
+    owner: { kind: "run", runId: "execution:workflow:w1" },
+    title: "Nightly report",
+    state: "finished",
+    startedAt: NOW - 90_000_000,
+    finishedAt: NOW - 86_400_000,
+    ...over,
+  })
+  const rowsOf = (sessions: FleetSession[], items: IslandWork[]) =>
+    project(sessions, [], undefined, {}, items).rows
+
+  it("lists a finished run nobody opened long after a finished session leaves", () => {
+    expect(rowsOf([], [work()])).toEqual([
+      expect.objectContaining({
+        id: "run:execution:workflow:w1",
+        title: "Nightly report",
+        status: "done",
+        statusKey: "done",
+        unread: { key: "workflow:w1", at: NOW - 86_400_000 },
+        capabilities: expect.objectContaining({
+          openOwner: true,
+          acknowledge: true,
+          detail: false,
+        }),
+      }),
+    ])
+  })
+
+  it("does not let an old failure outrank what runs now", () => {
+    const rows = rowsOf(
+      [],
+      [
+        work({ state: "failed" }),
+        work({
+          key: "workflow:w2",
+          owner: { kind: "run", runId: "r2" },
+          state: "working",
+          finishedAt: undefined,
+        }),
+      ]
+    )
+    expect(rows.map((row) => row.status)).toEqual(["working", "failed"])
+    expect(rows[0].unread).toBeUndefined()
+    expect(rows[0].capabilities.acknowledge).toBe(false)
+  })
+
+  it("marks a quiet external session's finished turn, keeping its controls", () => {
+    const owner = { kind: "external", agent: "claude-code", sessionId: "s1" } as const
+    const item = work({ key: "external:claude-code:s1", owner, title: "" })
+    const quiet = rowsOf([session({ sessionId: "s1", status: "idle" })], [item])
+    expect(quiet).toHaveLength(1)
+    expect(quiet[0]).toMatchObject({ status: "done", unread: { key: item.key } })
+    const busy = rowsOf([session({ sessionId: "s1", status: "working" })], [item])
+    expect(busy).toHaveLength(1)
+    expect(busy[0].status).toBe("working")
+    expect(busy[0].unread).toBeUndefined()
+  })
+
+  it("redacts and caps the name", () => {
+    const [row] = rowsOf([], [work({ title: `mail me at someone@example.com ${"x".repeat(200)}` })])
+    expect(row.title).not.toContain("someone@example.com")
+    expect(row.title.length).toBeLessThanOrEqual(65)
   })
 })

@@ -54,6 +54,17 @@ const ROW_KEYS = [
 ]
 
 describe("buildFleetSlice", () => {
+  it("leaves running workflows to their own line", () => {
+    const run = row("w", "working", {
+      source: "run",
+      owner: { kind: "run", runId: "execution:workflow:w" },
+    })
+    const state = island([run, row("a", "working")])
+    const workflows = { running: 1, latest: null }
+    expect(buildFleetSlice(state, NOW, workflows).rows.map((entry) => entry.id)).toEqual(["a"])
+    expect(buildFleetSlice(state, NOW).counts.working).toBe(2)
+  })
+
   it("returns zeros stamped with now for a null island", () => {
     expect(buildFleetSlice(null, NOW)).toEqual({
       updatedAt: NOW,

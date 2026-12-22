@@ -34,6 +34,7 @@ function frameSource() {
 
 const snapshot = (overrides: Partial<PetCardSnapshot> = {}): PetCardSnapshot => ({
   offerShortcut: false,
+  activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
   dictation: { source: "browser", language: "en-US", ready: true, autoFormat: false },
   pet: { id: "pet", name: "Pebble", avatarColor: "red" } as PetCardSnapshot["pet"],
   conversationId: "c1",
@@ -132,10 +133,17 @@ describe("usePetCardSession", () => {
     const approvals = [
       { requestId: "a1", sessionId: "c1", toolUseID: "t", toolName: "Bash", input: {} },
     ]
-    current = { ...current, state, approvals }
+    const activity: PetCardSnapshot["activity"] = {
+      rows: [
+        { id: "run:1", section: "unread", kind: "run", title: "Report", state: "finished", at: 1 },
+      ],
+      counts: { "needs-you": 0, unread: 1, working: 0 },
+    }
+    current = { ...current, state, approvals, activity }
     act(() => {
       server.emit({ event: "state", state })
       server.emit({ event: "approvals", conversationId: "c1", approvals })
+      server.emit({ event: "activity", activity })
       server.emit({
         event: "state",
         state: { ...snapshot().state!, conversationId: "other", revision: 9 },
@@ -143,6 +151,7 @@ describe("usePetCardSession", () => {
     })
     await waitFor(() => expect(result.current.state?.status).toBe("awaiting-approval"))
     expect(result.current.approvals.map((entry) => entry.requestId)).toEqual(["a1"])
+    expect(result.current.activity).toEqual(activity)
     expect(revisions).toEqual([4])
   })
 

@@ -15,6 +15,7 @@ import {
 import type { AttentionItem } from "@/lib/attention/types"
 import { acpSessionOwnerFacts } from "@/lib/fleet/acp-session-registry"
 import type { FleetSession } from "@/lib/fleet/types"
+import { schedulerItemHref } from "@/lib/scheduler/page-query"
 import type { FleetOwnerRef } from "./types"
 
 /**
@@ -127,6 +128,8 @@ export function taskIdentity(owner: FleetOwnerRef): string | null {
     }
     case "run":
       return owner.runId ? `run:${owner.runId}` : null
+    case "scheduled":
+      return owner.runId ? `scheduled:${owner.runId}` : null
     case "gate":
       return owner.gateKey.scope && owner.gateKey.id
         ? `gate:${encodeURIComponent(owner.gateKey.scope)}:${encodeURIComponent(owner.gateKey.id)}`
@@ -153,6 +156,10 @@ export function ownerRoute(owner: FleetOwnerRef): string | null {
       return owner.teamId ? `/squads?id=${encodeURIComponent(owner.teamId)}` : "/squads"
     case "run":
       return `/agent-runs?run=${encodeURIComponent(owner.runId)}`
+    case "scheduled":
+      return owner.sessionId
+        ? "/"
+        : schedulerItemHref({ kind: owner.item, sourceId: owner.taskId }, owner.runId)
     case "external":
       // A renderer-managed (ACP) session DOES have a route: the chat it is
       // bound to, or the external-agents page that owns the agent. A

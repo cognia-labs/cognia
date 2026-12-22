@@ -24644,6 +24644,7 @@
       "opencode": "OpenCode"
     },
     "island": {
+      "acknowledge": "Mark as seen",
       "actionError": {
         "callFailed": "That did not go through. Try again.",
         "emptyInput": "Type something first.",
@@ -24697,6 +24698,7 @@
         "external": "Open the owning session",
         "gate": "Open approval",
         "run": "Open the run cockpit",
+        "scheduled": "Open the scheduled run",
         "team": "Open the Squad workspace"
       },
       "openTranscript": "Reveal transcript",
@@ -24705,6 +24707,7 @@
         "external": "Agent",
         "gate": "Approval",
         "run": "Run",
+        "scheduled": "Scheduled task",
         "team": "Squad"
       },
       "state": {
@@ -38442,6 +38445,39 @@
       "useSvg": "Built-in vector mascot"
     },
     "card": {
+      "activity": {
+        "clear": "Mark as seen",
+        "clearAll": "Mark all as seen",
+        "empty": "Nothing needs you, and nothing is running.",
+        "kind": {
+          "conversation": "Conversation",
+          "external": "External agent",
+          "gate": "Approval",
+          "run": "Run",
+          "scheduled": "Scheduled task",
+          "team": "Squad"
+        },
+        "label": "Activity",
+        "labelCount": "Activity: {needsYou} need you, {unread} unread, {working} working",
+        "more": "{count, plural, one {# more} other {# more}}",
+        "open": "Open {title} in the main window",
+        "section": {
+          "needs-you": "Needs you",
+          "unread": "Unread",
+          "working": "Working"
+        },
+        "state": {
+          "approval": "Waiting for your approval",
+          "failed": "Failed",
+          "finished": "Finished",
+          "question": "Waiting for your answer",
+          "unread": "New messages",
+          "waiting": "Waiting for you",
+          "working": "Working"
+        },
+        "title": "Activity",
+        "untitled": "Untitled"
+      },
       "approval": {
         "heading": "{tool} needs your OK",
         "waitingBehind": "{count, plural, one {# more is waiting} other {# more are waiting}}"
@@ -38551,10 +38587,13 @@
       },
       "label": "Desktop pet",
       "labelError": "Desktop pet, its last reply failed",
+      "labelNeedsYou": "Desktop pet, something else needs you",
       "labelResting": "Desktop pet, do not disturb",
+      "labelReview": "Desktop pet, something finished that you haven't opened",
       "labelSpeaking": "Desktop pet, replying",
       "labelThinking": "Desktop pet, working on a reply",
       "labelWaiting": "Desktop pet, waiting for your approval",
+      "labelWorking": "Desktop pet, something else is working",
       "menu": {
         "card": "Open the pet card",
         "dnd": "Do not disturb",

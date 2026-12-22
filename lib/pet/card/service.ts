@@ -109,6 +109,9 @@ export interface PetCardServiceDeps<P = unknown> {
   pickerOptions(): Promise<PetCardPickerOptions>
   openSource(source: PetDeliverySource): Promise<void>
   stopSource(source: PetDeliverySource): Promise<void>
+  /** Open a tray row in the main window; false when it is gone. */
+  openActivity(rowId: string): Promise<boolean>
+  clearActivity(rowIds: readonly string[]): Promise<void>
   topicStanding(topic: string): Promise<PetTopicStanding>
   answerTopic(topic: string, watch: boolean): Promise<PetTopicStanding>
   /** The new pet's conversation id, or null when the choice did not take. */
@@ -391,6 +394,11 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
       case "deliverySource":
         await (request.action === "open" ? deps.openSource : deps.stopSource)(request.from)
         return ok({ done: true })
+      case "openActivity":
+        return (await deps.openActivity(request.rowId)) ? ok({ opened: true }) : fail("not-found")
+      case "clearActivity":
+        await deps.clearActivity(request.rowIds)
+        return ok({ cleared: true })
       case "watchTopic":
         return ok({
           standing:

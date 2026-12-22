@@ -167,7 +167,8 @@ export async function rasterizeSvgToPng(
   svg: string,
   size: number,
   badge?: TrayIconBadge,
-  showStatus = true
+  showStatus = true,
+  unreadDot = false
 ): Promise<Uint8Array> {
   if (typeof document === "undefined") {
     throw new Error("rasterizeSvgToPng requires a DOM (document undefined)")
@@ -201,6 +202,7 @@ export async function rasterizeSvgToPng(
       ctx.drawImage(image, size - statusSize, 0, statusSize, statusSize)
     }
     if (badge) drawBadge(ctx, size, badge, template)
+    if (unreadDot) drawUnreadDot(ctx, size, template)
     return await canvasToPng(canvas)
   } finally {
     URL.revokeObjectURL(url)
@@ -246,6 +248,29 @@ export function drawBadge(
   ctx.restore()
 }
 
+/**
+ * Paint the unread dot in the top-left corner, the one the status plate and
+ * the usage badge leave free. A ring is cut out around it first, so it stays a
+ * dot over the glyph in a template image, where every pixel takes one tint.
+ */
+export function drawUnreadDot(ctx: CanvasRenderingContext2D, size: number, template = false): void {
+  const radius = size * 0.16
+  const center = radius + size * 0.02
+  const disc = (r: number) => {
+    ctx.beginPath()
+    ctx.arc(center, center, r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.save()
+  ctx.fillStyle = "#000000"
+  ctx.globalCompositeOperation = "destination-out"
+  disc(radius + size * 0.06)
+  ctx.globalCompositeOperation = "source-over"
+  ctx.fillStyle = template ? "#000000" : "#f43f5e"
+  disc(radius)
+  ctx.restore()
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image()
@@ -277,7 +302,13 @@ export async function rasterizeAndRegisterTrayIcons({
   color = "#000000",
   size = isMacOs() ? 36 : 32,
   badge,
-}: { color?: string; size?: number; badge?: TrayIconBadge } = {}): Promise<void> {
+  unreadDot = false,
+}: {
+  color?: string
+  size?: number
+  badge?: TrayIconBadge
+  unreadDot?: boolean
+} = {}): Promise<void> {
   if (!isTauri()) return
   const states: TrayIconState[] = ["idle", "busy", "error", "muted"]
   await Promise.all(
@@ -288,7 +319,7 @@ export async function rasterizeAndRegisterTrayIcons({
         // flips; Rust re-applies the current state's raster on registration
         // (`tray_register_icon`), so no extra `tray_set_icon_state` call is
         // needed for the swap to take effect.
-        const png = await rasterizeSvgToPng(svg, size, badge, state !== "idle")
+        const png = await rasterizeSvgToPng(svg, size, badge, state !== "idle", unreadDot)
         await invoke("tray_register_icon", { state, pngBytes: Array.from(png) })
       } catch (err) {
         loggers.tray.warn("tray icon raster failed", { state, error: String(err) })

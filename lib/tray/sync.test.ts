@@ -247,6 +247,7 @@ describe("useSyncTrayToRust", () => {
     expect(rasterizeMock).toHaveBeenCalledWith({
       color: "#000000",
       badge: { text: "42%", color: "#10b981" },
+      unreadDot: false,
     })
 
     rasterizeMock.mockClear()
@@ -259,6 +260,7 @@ describe("useSyncTrayToRust", () => {
     expect(rasterizeMock).toHaveBeenCalledWith({
       color: "#ff0000",
       badge: { text: "42%", color: "#10b981" },
+      unreadDot: false,
     })
   })
 

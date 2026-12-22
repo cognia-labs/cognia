@@ -13,7 +13,7 @@
 // Card → main: `request` (`requestId`, `source: "pet-card"`, a `kind`).
 // Main → card: `result` (the answer to one request) and `event` (`ready` when
 // the main side starts, `conversation-changed`, `state`, `approvals`,
-// `attachment`, `dictation`).
+// `attachment`, `dictation`, `activity`).
 //
 // Every request that names the conversation carries the `conversationId` the
 // card is showing. The main window refuses a mismatch with
@@ -36,6 +36,11 @@ import {
 } from "@cognia/agent-config-types"
 import type { ComposerImageInput } from "@/lib/chat/attachments/image-input"
 import type { PetDeliverySource } from "@cognia/plugin-contract/types/pet/index"
+import {
+  decodePetActivity,
+  PET_ACTIVITY_SECTION_MAX,
+  type PetActivity,
+} from "@/lib/pet/activity/tray"
 import type { PetTopicStanding } from "@/types/pet/push"
 import type { OutboundAttachmentRefusal } from "@/lib/chat/attachments/prepare-outbound"
 import {
@@ -164,6 +169,8 @@ export interface PetCardSnapshot {
    */
   offerShortcut: boolean
   dictation: PetCardDictationPrefs
+  /** What the activity tray lists (ADR-0273 §8). */
+  activity: PetActivity
 }
 
 export interface PetCardClearResult {
@@ -301,6 +308,10 @@ export interface PetCardRequestMap {
     body: { from: PetDeliverySource; action: "open" | "stop" }
     value: { done: true }
   }
+  /** Open one of the activity tray's rows in the main window. */
+  openActivity: { body: { rowId: string }; value: { opened: true } }
+  /** Mark unread tray rows as seen. */
+  clearActivity: { body: { rowIds: string[] }; value: { cleared: true } }
   /** Where a topic the pet offered to watch stands; `watch` answers the offer. */
   watchTopic: { body: { topic: string; watch?: boolean }; value: { standing: PetTopicStanding } }
   choosePet: { body: { choice: PetCardPetChoice }; value: { conversationId: string } }
@@ -391,6 +402,7 @@ export type PetCardEvent =
   /** An upload moved on after its last chunk was answered. */
   | { event: "attachment"; uploadId: string; state: PetCardAttachmentState }
   | { event: "dictation"; dictationId: string; update: PetCardDictationUpdate }
+  | { event: "activity"; activity: PetActivity }
 
 export type PetCardMessage =
   | { v: 1; t: "request"; request: PetCardRequest }
@@ -649,6 +661,13 @@ export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
       if (!from || (raw.action !== "open" && raw.action !== "stop")) return null
       return { ...base, kind: "deliverySource", from, action: raw.action }
     }
+    case "openActivity":
+      if (!isId(raw.rowId)) return null
+      return { ...base, kind: "openActivity", rowId: raw.rowId }
+    case "clearActivity":
+      if (!Array.isArray(raw.rowIds) || raw.rowIds.length > PET_ACTIVITY_SECTION_MAX) return null
+      if (raw.rowIds.length === 0 || !raw.rowIds.every((id) => isId(id))) return null
+      return { ...base, kind: "clearActivity", rowIds: raw.rowIds }
     case "watchTopic":
       if (!isId(raw.topic)) return null
       if (raw.watch !== undefined && typeof raw.watch !== "boolean") return null
@@ -830,6 +849,10 @@ export function decodePetCardReply(raw: unknown): Exclude<PetCardMessage, { t: "
       if (!isId(raw.dictationId) || !update) return null
       return { v: 1, t: "event", event: "dictation", dictationId: raw.dictationId, update }
     }
+    case "activity": {
+      const activity = decodePetActivity(raw.activity)
+      return activity ? { v: 1, t: "event", event: "activity", activity } : null
+    }
     default:
       return null
   }
@@ -865,6 +888,6 @@ export function isPetCardSnapshot(value: unknown): value is PetCardSnapshot {
   if (value.dndUntil !== null && typeof value.dndUntil !== "number") return false
   if (value.state !== null && !decodeState(value.state)) return false
   if (typeof value.offerShortcut !== "boolean") return false
-  if (!isDictationPrefs(value.dictation)) return false
+  if (!isDictationPrefs(value.dictation) || !decodePetActivity(value.activity)) return false
   return isApprovalList(value.approvals) && Array.isArray(value.liveTail)
 }

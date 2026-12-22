@@ -28,6 +28,7 @@ import {
   type CardBridge,
   type PetCardChannelLike,
 } from "@/lib/pet/card/bridge"
+import { NO_PET_ACTIVITY, type PetActivity } from "@/lib/pet/activity/tray"
 import { replayBufferedFrames } from "@/lib/pet/card/live-tail"
 import {
   isPetCardSnapshot,
@@ -80,6 +81,8 @@ export interface PetCardSession {
   snapshot: PetCardSnapshot | null
   state: PetCardConversationState | null
   approvals: PendingApproval[]
+  /** What the activity tray lists. */
+  activity: PetActivity
   /** The running turn as this card has reduced it. */
   tail: UIMessage[]
   request: CardBridge["request"]
@@ -190,6 +193,7 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
   const [snapshot, setSnapshot] = useState<PetCardSnapshot | null>(null)
   const [state, setState] = useState<PetCardConversationState | null>(null)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
+  const [activity, setActivity] = useState<PetActivity>(NO_PET_ACTIVITY)
   const [tail, setTail] = useState<UIMessage[]>([])
   const [generation, setGeneration] = useState(0)
 
@@ -261,6 +265,9 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
           return
         case "dictation":
           link.publishDictation(event.dictationId, event.update)
+          return
+        case "activity":
+          setActivity(event.activity)
           return
         case "state":
           if (event.state.conversationId !== conversationId) return
@@ -334,6 +341,7 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
           setSnapshot(value)
           setState(value.state)
           setApprovals(value.approvals)
+          setActivity(value.activity)
           setTail(replayed.messages)
           setPhase("ready")
           if (conversationId) startPresence()
@@ -404,6 +412,7 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
     snapshot,
     state,
     approvals,
+    activity,
     tail,
     request,
     source,

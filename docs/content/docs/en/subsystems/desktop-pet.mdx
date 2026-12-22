@@ -21,8 +21,8 @@ description: A figure on the desktop backed by a Character, with one pet convers
   over the main window's chat runtime that shows and continues that conversation: it follows the figure, collapses
   instead of closing, can be pinned above other windows, and its glass falls back by platform. Settings → Pet has four
   panes, and a paired phone or browser sees the desktop's figure, do not disturb and a way into the pet conversation
-  through `pet_get` and `pet_dnd_set`. The activity tray, pushes, deliveries, attachments in the card and live voice
-  are later ADR-0273 work and are not built yet.
+  through `pet_get` and `pet_dnd_set`. A bell in the card lists work elsewhere that needs the person, is unread or is
+  working. Live voice in the card is later ADR-0273 work and is not built yet.
 </TLDR>
 
 <StatGrid>
@@ -44,12 +44,12 @@ what the code does today.
 | Area | Today | Planned in ADR-0273 |
 | --- | --- | --- |
 | Identity | First open asks for an existing Agent or one made from the built-in pet template; Settings → Pet → Pet changes it | Done (§1) |
-| Conversation | One pet conversation in the main chat, pinned at the head of the lists, shown and continued in the glass pet card that a tap on the figure opens | Done (§2, §5); attachments, screenshot and dictation in the card come with P2 (§7) |
+| Conversation | One pet conversation in the main chat, pinned at the head of the lists, shown and continued in the glass pet card that a tap on the figure opens | Done (§2, §5), with attachments, screenshots and dictation in the card (§7) |
 | Windows | The figure and the glass pet card beside it: the card follows the figure, collapses instead of closing, can be pinned, and its glass falls back by platform; the figure hides over full-screen apps unless asked | Done (§4, §6) |
 | Right-click | Native menu: open the pet card, do not disturb, hide the pet, Settings → Pet | Done (§4) |
-| Attention | The figure's expression, unread badge and bubble follow the pet conversation | Activity tray of work that needs you, is unread or is working, its highest state on the figure (§8) |
-| Proactive messages | None | Greetings, watch-list briefs, schedule reminders (§9) |
-| Plugins, workflows, agents | Read-only `ctx.pet`; the agent tool `pet_show` | `ctx.pet.deliver`, a delivery agent tool, `action.pet.deliver` (§10) |
+| Attention | The figure's expression, unread badge and bubble follow the pet conversation; the card's activity tray lists work elsewhere, and the figure shows its highest state | Done (§8) |
+| Proactive messages | Greetings, watch-list briefs, schedule reminders | Done (§9) |
+| Plugins, workflows, agents | `ctx.pet` with `deliver`; the agent tools `pet_show` and `pet_deliver`; `action.pet.deliver` | A plugin subscription to the pet's state (§10) |
 | Voice | None on the pet | Live voice in the card (§11) |
 | Paired devices | Remote page: the figure, do not disturb, and a button that opens the pet conversation in paired chat | Done (§12) |
 
@@ -344,6 +344,33 @@ images or buttons of its own; the card's menu opens the source or stops it, and 
 The model learns of deliveries only from the pet's `context` contribution (`lib/pet/context.ts`): the five most recent, at
 most 8,000 characters, as JSON lines introduced as quoted data and not instructions.
 
+## The activity tray
+
+The bell in the card's header (`components/pet/card/pet-card-activity.tsx`) lists what needs the person, what is unread
+and what is working, in that order, across conversations, Squads, workflows, external agents and scheduled runs. The
+pet's own conversation is the card itself and is never listed. Opening a row opens its work in the main window; unread
+rows can be marked as seen, one or all.
+
+- **What it reads.** `buildPetActivity` (`lib/pet/activity/tray.ts`) joins three existing answers: the island projection,
+  the conversation list's "Needs you" / "Working" (`useConversationAttention`, so a snoozed conversation stays out) and
+  the unread conversations. `usePetActivity` follows them in the main window, and the card receives the result in its
+  snapshot and through `activity` events. Each section lists at most 30 rows and says how many more there are.
+- **Runs kept across a restart.** `lib/island/work.ts` feeds the island projection from the tables that hold runs:
+  running and finished workflow runs, scheduled runs, Squad runs without a conversation, and external agents' finished
+  turns (`fleetSessions.turnFinishedAt`). The app's own maintenance tasks, nested runs and cancelled runs are left out.
+  Each workflow, task and external session gives at most one finished row, its latest.
+- **Seen or not.** Finished work stays unread for up to seven days, until it is opened or marked as seen. That writes its
+  key (`workflow:<run>`, `scheduled:<run>`, `squad:<run>`, `external:<agent>:<session>`) to `runAcknowledgements`
+  (Dexie v284, kept 30 days, not synced). The island, the tray panel and the activity tray all read the same projection.
+  The run pages (`RunDetailPane`, the workflow run page, the scheduler's run sheet) record it too, through
+  `useAcknowledgeRun`. A scheduled run that has a conversation opens that conversation, and is seen once it was read.
+  Work that finished before the app first tracked this is never unread.
+- **Opening.** Conversations go through `focusSessionInItsWorkspace`. Everything else goes through the island's own
+  checks (`runIslandRow`), so a row that changed meanwhile is refused. An agent in someone's terminal has no page: its
+  terminal is focused, or Settings → Agent Fleet opens when it is gone.
+- **Figure hidden.** With no figure on the desktop, an unread pet conversation draws a dot on the tray icon
+  (`useTrayStore.unreadDot`).
+
 ## The card window
 
 `src-tauri/src/pet_window/card.rs` owns the native window, `lib/tauri/pet-card-window.ts` wraps its commands and
@@ -452,7 +479,7 @@ while that Agent is the pet.
 - **Visual states.** `packages/plugin-contract/src/types/pet/visual-state.ts` defines `PetVisualState` (`idle`,
   `thinking`, `waiting`, `review`, `happy`, `error`, `sleeping`, `greeting`, `interacting`) and `PetOneShot` (`wave`,
   `happy`, `petted`, `surprised`, `love`, `land`). The pet conversation drives `idle`, `thinking`, `waiting`, `error`
-  and `sleeping`; `review` is the slot the activity tray will fill (plan WP12).
+  and `sleeping`; the activity tray adds `review` for unread work.
 - **Expression.** `PetMainRuntime` reduces the pet conversation's chat slice to one `PetFigureActivity`
   (`lib/pet/figure/activity.ts`) and sends it in the snapshot: `thinking` while a turn runs and no reply text arrives
   (reasoning, a tool call, the wait for the first token), `speaking` while the last assistant part is text still
@@ -464,7 +491,8 @@ while that Agent is the pet.
   accessible name says the same ("Desktop pet, replying"). Unread is not an expression: a newly arrived unread message
   plays the `wave` one-shot (never the messages already unread when the figure connects, and not during do not
   disturb), and the badge and bubble hold it, so a figure with something to read keeps following the pointer.
-  Listening in a voice call joins in WP13.
+  While the conversation is quiet the figure shows the activity tray's highest state: `needs-you` draws `waiting`,
+  `review` its own state, `working` draws `thinking`. Listening in a voice call joins in WP13.
 - **Taps.** A tap resolves a body zone (`lib/pet/interaction/hit-zones.ts`: head → `love`, belly → `happy`, tail →
   `surprised`, body → `petted`), plays that flourish locally, then asks the main window to toggle the pet card
   (`card` over the figure bridge). A drag never counts as a tap.
@@ -514,7 +542,7 @@ one Dexie transaction so two quick presses never both start), shared by every sw
 - Settings → Pet → Do not disturb,
 - a paired phone or browser through `pet_dnd_set`.
 
-Do not disturb replaces the old focus mode. Pushes and deliveries, which it will also pause, are not built yet.
+Do not disturb replaces the old focus mode. It also pauses pushes and deliveries.
 
 ## Four governed renderers
 

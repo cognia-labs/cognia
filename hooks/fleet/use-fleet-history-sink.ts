@@ -23,6 +23,14 @@ import {
 } from "@/lib/ai/agent/recovery/canonical-log"
 import { redactText } from "@cognia/redact"
 
+/** When the session's latest turn finished, or null while one runs or none ran. */
+function turnFinishedAt(session: FleetSession, updatedAt: number): number | null {
+  if (session.turnCount === 0) return null
+  if (session.status === "idle") return session.lastEventAt
+  if (session.status === "ended") return session.endedAt ?? updatedAt
+  return null
+}
+
 /** Project one live session into a persistable history row. Pure. */
 export function toHistoryRow(session: FleetSession, updatedAt: number): FleetSessionHistoryRow {
   const ended = session.status === "ended"
@@ -39,6 +47,7 @@ export function toHistoryRow(session: FleetSession, updatedAt: number): FleetSes
     updatedAt,
     endedAt: ended ? (session.endedAt ?? updatedAt) : null,
     outcome: ended ? "ended" : "active",
+    turnFinishedAt: turnFinishedAt(session, updatedAt),
     canonicalRunId: fleetCanonicalRunId(session),
     toolUseCount: session.toolUseCount,
     turnCount: session.turnCount,

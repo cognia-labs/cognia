@@ -15,6 +15,7 @@ import { useRouter } from "next/navigation"
 import { liveQuery } from "dexie"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { usePetLook } from "@/hooks/pet/use-pet-look"
+import { usePetActivity } from "@/hooks/pet/use-pet-activity"
 import { usePetPushes } from "@/hooks/pet/use-pet-pushes"
 import { useTopic } from "@/hooks/use-topic"
 import { getPetModel } from "@/lib/db/pet-models"
@@ -32,6 +33,7 @@ import {
   type PetFigureUnread,
 } from "@/lib/pet/figure/bridge"
 import { petFigureActivityOf } from "@/lib/pet/figure/activity"
+import { highestPetActivity } from "@/lib/pet/activity/tray"
 import { startMainLive2dAssets } from "@/lib/pet/live2d/asset-bridge"
 import { startMainMediaAssets } from "@/lib/pet/media-packs/asset-bridge"
 import { startMainSpriteAssets } from "@/lib/pet/sprite-v2/asset-bridge"
@@ -41,9 +43,11 @@ import {
   togglePetCardWindow,
 } from "@/lib/pet/card/window"
 import { endPetDnd, startPetDnd } from "@/lib/pet/set-dnd"
+import { usePetSettingsView } from "@/lib/pet/settings"
 import { petSettingsHref } from "@/lib/pet/settings-panes"
 import { loadLive2dSkinAsset } from "@/lib/pet/skin-assets"
 import { isTauri } from "@/lib/platform/detect"
+import { useTrayStore } from "@/lib/tray/store"
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { PetCardHost } from "./pet-card-host"
@@ -106,9 +110,19 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
   const unread = usePetConversationUnread(conversationId)
   // The figure's expression follows the pet conversation's run, read from its
   // chat slice; the selector returns a string, so only a change re-renders.
+  // The activity tray's highest state shows through while it rests.
+  const tray = usePetActivity(conversationId)
+  const trayTop = highestPetActivity(tray)
   const activity = useChatStore((s) =>
-    petFigureActivityOf(conversationId === null ? undefined : s.sessions[conversationId])
+    petFigureActivityOf(conversationId === null ? undefined : s.sessions[conversationId], trayTop)
   )
+  // With no figure on the desktop to carry the unread badge, the tray icon does.
+  const figureHidden = usePetSettingsView((s) => s?.petSettings?.desktopPet?.enabled !== true)
+  const unreadOnIcon = figureHidden && unread.count > 0
+  useEffect(() => {
+    useTrayStore.getState().setUnreadDot(unreadOnIcon)
+    return () => useTrayStore.getState().setUnreadDot(false)
+  }, [unreadOnIcon])
   const snapshot = useMemo<PetFigureSnapshot | null>(
     () => (look ? { look, dndUntil, activity, unread } : null),
     [look, dndUntil, activity, unread]
@@ -193,7 +207,7 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
   }, [snapshot])
 
   // The card is a separate Tauri window; the browser has none to answer.
-  return isTauri() ? <PetCardHost /> : null
+  return isTauri() ? <PetCardHost activity={tray} navigate={router.push} /> : null
 }
 
 export default PetMainRuntime

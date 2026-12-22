@@ -42,6 +42,7 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
       approvals: [],
       liveTail: [],
       offerShortcut: false,
+      activity: { rows: [], counts: { "needs-you": 0, unread: 0, working: 0 } },
       dictation: { source: "browser" as const, language: "en-US", ready: true, autoFormat: false },
     })),
     readTimeline: jest.fn(async () => ({ items: [] }) as never),
@@ -56,6 +57,8 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
       stop: jest.fn(async () => "hello"),
       cancel: jest.fn(),
     },
+    openActivity: jest.fn(async () => true),
+    clearActivity: jest.fn(async () => undefined),
     formatDictation: jest.fn(async (_id: string, text: string) => `${text}.`),
     stop: jest.fn(async () => "stopped" as const),
     pendingApproval: jest.fn(() => approval()),
@@ -565,5 +568,27 @@ describe("the card's hold keeps approvals from being auto-denied", () => {
     lapse!()
     expect(isSessionOpen("pet-chat")).toBe(false)
     service.dispose()
+  })
+})
+
+describe("the activity tray", () => {
+  it("opens a row, or says it is gone", async () => {
+    const { deps } = makeDeps({ openActivity: jest.fn(async (rowId) => rowId === "run:1") })
+    const service = createPetCardService(deps)
+    await expect(
+      service.handle(req({ kind: "openActivity", rowId: "run:1" } as never))
+    ).resolves.toEqual({ ok: true, value: { opened: true } })
+    await expect(
+      service.handle(req({ kind: "openActivity", rowId: "run:2" } as never, "r2"))
+    ).resolves.toEqual({ ok: false, error: "not-found" })
+  })
+
+  it("marks rows as seen", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    await expect(
+      service.handle(req({ kind: "clearActivity", rowIds: ["run:1"] } as never))
+    ).resolves.toEqual({ ok: true, value: { cleared: true } })
+    expect(deps.clearActivity).toHaveBeenCalledWith(["run:1"])
   })
 })

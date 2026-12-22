@@ -24644,6 +24644,7 @@
       "opencode": "OpenCode"
     },
     "island": {
+      "acknowledge": "标为已查看",
       "actionError": {
         "callFailed": "操作未生效，请重试。",
         "emptyInput": "请先输入内容。",
@@ -24697,6 +24698,7 @@
         "external": "打开所属会话",
         "gate": "打开审批",
         "run": "打开运行控制台",
+        "scheduled": "打开这次定时运行",
         "team": "打开小队工作区"
       },
       "openTranscript": "在文件管理器中显示记录",
@@ -24705,6 +24707,7 @@
         "external": "外部 Agent",
         "gate": "审批",
         "run": "运行",
+        "scheduled": "定时任务",
         "team": "小队"
       },
       "state": {
@@ -38442,6 +38445,39 @@
       "useSvg": "内置矢量吉祥物"
     },
     "card": {
+      "activity": {
+        "clear": "标为已查看",
+        "clearAll": "全部标为已查看",
+        "empty": "没有需要你处理的，也没有正在运行的。",
+        "kind": {
+          "conversation": "对话",
+          "external": "外部 Agent",
+          "gate": "审批",
+          "run": "运行",
+          "scheduled": "定时任务",
+          "team": "Squad"
+        },
+        "label": "活动",
+        "labelCount": "活动：{needsYou} 项需要你，{unread} 项未读，{working} 项进行中",
+        "more": "还有 {count} 项",
+        "open": "在主窗口打开“{title}”",
+        "section": {
+          "needs-you": "需要你",
+          "unread": "未读",
+          "working": "进行中"
+        },
+        "state": {
+          "approval": "等你批准",
+          "failed": "失败",
+          "finished": "已完成",
+          "question": "等你回答",
+          "unread": "有新消息",
+          "waiting": "等你处理",
+          "working": "进行中"
+        },
+        "title": "活动",
+        "untitled": "未命名"
+      },
       "approval": {
         "heading": "{tool}需要你确认",
         "waitingBehind": "{count, plural, other {还有 # 项在等待}}"
@@ -38551,10 +38587,13 @@
       },
       "label": "桌宠",
       "labelError": "桌宠（上一条回复失败）",
+      "labelNeedsYou": "桌宠（有别的事需要你）",
       "labelResting": "桌宠（勿扰中）",
+      "labelReview": "桌宠（有完成的工作还没看）",
       "labelSpeaking": "桌宠（正在回复）",
       "labelThinking": "桌宠（正在处理）",
       "labelWaiting": "桌宠（等你批准）",
+      "labelWorking": "桌宠（有别的工作在进行）",
       "menu": {
         "card": "打开桌宠卡片",
         "dnd": "勿扰",

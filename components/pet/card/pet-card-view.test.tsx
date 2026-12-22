@@ -49,6 +49,7 @@ jest.mock("./pet-card-picker", () => ({
 
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { PetCardView } from "./pet-card-view"
+import { NO_PET_ACTIVITY } from "@/lib/pet/activity/tray"
 
 const pet = { id: "pet", name: "Pebble", avatarColor: "red" } as Character
 
@@ -79,6 +80,7 @@ const ready = (offerShortcut: boolean) =>
       approvals: [],
       liveTail: [],
       offerShortcut,
+      activity: NO_PET_ACTIVITY,
       dictation: { source: "browser" as const, language: "en-US", ready: true, autoFormat: false },
     },
   })
@@ -134,6 +136,7 @@ describe("PetCardView", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        activity: NO_PET_ACTIVITY,
         dictation: {
           source: "browser" as const,
           language: "en-US",
@@ -158,6 +161,7 @@ describe("PetCardView", () => {
         approvals: [],
         liveTail: [],
         offerShortcut: false,
+        activity: NO_PET_ACTIVITY,
         dictation: {
           source: "browser" as const,
           language: "en-US",

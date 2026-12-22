@@ -69,6 +69,8 @@ import {
   type DeliveryDecisionFormInterrupt,
 } from "./delivery-decision-form"
 import { DelegateReviewPane, isFusionApprovalInterrupt } from "./delegate-review-pane"
+import { useAcknowledgeRun } from "@/hooks/use-acknowledge-run"
+import { executionRunWorkKey } from "@/lib/island/work-keys"
 import { DiffViewer } from "@/components/source-control/diff-viewer"
 import type { BotWorkspaceSnapshot } from "@/lib/plugin/workspace/bot-run"
 
@@ -140,6 +142,8 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   const controlRow = run?.latestSnapshot
     ? { ...row, allowedActions: run.latestSnapshot.allowedActions }
     : row
+
+  useAcknowledgeRun(run ? executionRunWorkKey(run) : null, run?.endedAt)
 
   const busy = actions.pendingRowId === row.rowId
   const duration = row.endedAt ? formatDuration(row.endedAt - row.startedAt) : undefined

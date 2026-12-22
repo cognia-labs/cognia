@@ -59,7 +59,8 @@
       "external": "Open the owning session",
       "run": "Open the run cockpit",
       "team": "Open the Squad workspace",
-      "gate": "Open approval"
+      "gate": "Open approval",
+      "scheduled": "Open the scheduled run"
     },
     "openTranscript": "Reveal transcript",
     "source": {
@@ -67,7 +68,8 @@
       "external": "Agent",
       "run": "Run",
       "team": "Squad",
-      "gate": "Approval"
+      "gate": "Approval",
+      "scheduled": "Scheduled task"
     },
     "state": {
       "awaitingApproval": "Waiting for you",
@@ -86,7 +88,8 @@
     "waitingFor": "waiting {duration}",
     "collapse": "Collapse task list",
     "announceFinished": "Finished: {title}",
-    "stopTurn": "Stop this turn"
+    "stopTurn": "Stop this turn",
+    "acknowledge": "Mark as seen"
   },
   "permission": {
     "allow": "Allow",

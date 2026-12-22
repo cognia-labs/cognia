@@ -95,6 +95,23 @@ describe("RunDetail", () => {
     expect(await screen.findByTestId("run-detail-not-found")).toBeInTheDocument()
   })
 
+  it("marks the finished run as seen", async () => {
+    await getDb().workflowRuns.put({
+      id: "run1",
+      workflowId: "wf1",
+      status: "succeeded",
+      triggerKind: "trigger.manual",
+      triggerPayload: {},
+      startedAt: 100,
+      completedAt: 200,
+      workflowSnapshot: snapshot,
+    })
+    wrap()
+    await waitFor(async () =>
+      expect(await getDb().runAcknowledgements.get("workflow:run1")).toBeDefined()
+    )
+  })
+
   it("reads a paired Host's step events, and keeps its re-runs to that Host", async () => {
     mockAuthority = "host"
     const run = {

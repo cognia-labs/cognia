@@ -377,3 +377,24 @@ describe("accessibility", () => {
     expect(screen.getByTestId("agent-badge-acp").textContent).toContain("My Kiro")
   })
 })
+
+describe("finished work nobody opened", () => {
+  const unread = { key: "workflow:w1", at: 1 }
+
+  it("can be marked as seen", () => {
+    const dispatch = renderRow({
+      status: "done",
+      unread,
+      capabilities: { ...NO_ISLAND_CAPABILITIES, acknowledge: true },
+    })
+    expect(screen.getByTestId("status-dot").className).toContain("bg-sky-400")
+    fireEvent.click(screen.getByTestId("island-acknowledge"))
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ kind: "acknowledge" }))
+  })
+
+  it("keeps a failure's own dot", () => {
+    renderRow({ status: "failed", unread })
+    expect(screen.getByTestId("status-dot").className).toContain("bg-red-400")
+    expect(screen.queryByTestId("island-acknowledge")).toBeNull()
+  })
+})

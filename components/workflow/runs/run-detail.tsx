@@ -55,6 +55,8 @@ import { downloadRunExport, type RunExportMetadata } from "@/lib/workflow/runs/r
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
 import { workflowWriteAuthority } from "@/lib/workflow/remote/write-authority"
+import { useAcknowledgeRun } from "@/hooks/use-acknowledge-run"
+import { runWorkKey } from "@/lib/db/run-acknowledgements"
 import { usePort } from "@/hooks/modules/use-port"
 import { DEFAULT_MAX_HOST_RUN_EVENTS, useHostRunEvents } from "@/hooks/workflow/use-host-run-events"
 
@@ -115,6 +117,8 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
         ? undefined
         : hostRun.events
     : localEventsPage?.events
+
+  useAcknowledgeRun(runWorkKey("workflow", runId), run?.completedAt)
 
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)

@@ -95,6 +95,7 @@ jest.mock("./pet-card-dictation", () => ({
 }))
 
 import { PetCardConversation } from "./pet-card-conversation"
+import { NO_PET_ACTIVITY } from "@/lib/pet/activity/tray"
 
 const dictation = { source: "local", language: "en-US", ready: true, autoFormat: true } as const
 
@@ -121,6 +122,7 @@ function session(overrides: Partial<PetCardSession> = {}) {
     snapshot: null,
     state: state(),
     approvals: [],
+    activity: NO_PET_ACTIVITY,
     tail: [],
     request,
     source: {} as never,
