@@ -295,7 +295,7 @@
       },
       "windows": {
         "label": "窗口",
-        "description": "桌面上的桌宠立绘"
+        "description": "桌面上的立绘与对话卡片"
       },
       "dnd": {
         "label": "勿扰",
@@ -331,6 +331,11 @@
     "preview": {
       "unavailable": "账户加载完成后即可看到预览。",
       "hint": "预览显示桌宠立绘当前的样子。"
+    },
+    "backup": {
+      "title": "外观备份",
+      "description": "完整备份和定时备份会带上这里导入的 Live2D 模型、精灵图、动画角色包和各角色外观，恢复后无需重新导入。",
+      "action": "前往备份与恢复"
     }
   },
   "windows": {

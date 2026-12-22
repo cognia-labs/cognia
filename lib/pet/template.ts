@@ -70,11 +70,12 @@ export interface PetTemplateCopy {
  */
 export async function buildPetTemplateDraft(
   name: string,
-  copy: PetTemplateCopy,
-  resolve: typeof resolvePromptAsync = resolvePromptAsync
+  copy: PetTemplateCopy
 ): Promise<CharacterDraft & Pick<Character, "memoryPolicy">> {
   const petName = normalizePetName(name, copy.defaultName)
-  const persona = await resolve(PET_TEMPLATE_PERSONA_PROMPT, { values: { name: petName } })
+  const persona = await resolvePromptAsync(PET_TEMPLATE_PERSONA_PROMPT, {
+    values: { name: petName },
+  })
   return {
     name: petName,
     description: copy.description,

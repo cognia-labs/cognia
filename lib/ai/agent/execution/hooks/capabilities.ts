@@ -97,12 +97,12 @@ export function hookRuntimeCapability(id: HookRuntimeId): HookRuntimeDescriptor 
  *
  * Every other agent path bottoms out at `runAndCaptureAssistantReply` →
  * `agent_send`, where the host injects the hook config, so it is covered for
- * free. These three do not: they build a renderer-side `LlmClient` and call the
+ * free. These two do not: they build a renderer-side `LlmClient` and call the
  * provider directly, bypassing the sidecar where SDK-native hooks live.
  * Covering them would mean a fourth hook rail, not a fire site.
  *
  * Surfaced (not hidden) so the settings panel can say so — a hook author who
- * expects `PreToolUse` to gate the desktop pet deserves to find out here rather
+ * expects `PreToolUse` to gate a radar report deserves to find out here rather
  * than by watching it not happen. i18n labels are looked up by convention under
  * `settings.hooks.coverage.<id>`.
  */
@@ -113,7 +113,6 @@ export interface HookUncoveredSurface {
 }
 
 export const HOOK_UNCOVERED_SURFACES: readonly HookUncoveredSurface[] = [
-  { id: "petProactive", source: "hooks/pet/use-pet-proactive.ts" },
   { id: "radar", source: "lib/radar/generate.ts" },
   { id: "completionRail", source: "lib/ai/agent/agent-executor.ts" },
 ]

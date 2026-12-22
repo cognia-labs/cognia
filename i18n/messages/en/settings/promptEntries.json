@@ -215,38 +215,6 @@
     "title": "Message from another conversation",
     "description": "Protocol text read by the host: wraps a message from another conversation as untrusted, never as your consent."
   },
-  "chat__pet__history": {
-    "title": "Pet recent history",
-    "description": "Reminds the desktop pet of the lines you recently exchanged so it stays consistent."
-  },
-  "chat__pet__language": {
-    "title": "Pet reply language",
-    "description": "Tells the desktop pet to reply in your interface language."
-  },
-  "chat__pet__name-soul": {
-    "title": "Pet naming system prompt",
-    "description": "Sets the model up as a pet-naming helper that answers only in JSON when a new desktop pet hatches."
-  },
-  "chat__pet__name-soul__request": {
-    "title": "Pet naming request",
-    "description": "The request sent when a pet hatches, asking for a cute name and a one-line personality as JSON."
-  },
-  "chat__pet__persona": {
-    "title": "Pet bubble persona",
-    "description": "Makes the desktop pet reply in character with one short, playful line in its speech bubble."
-  },
-  "chat__pet__persona__bound-character": {
-    "title": "Pet: bound Agent persona",
-    "description": "Tells the desktop pet which Agent persona you are using when one is bound to it."
-  },
-  "chat__pet__persona__conversation": {
-    "title": "Pet chat persona",
-    "description": "Makes the desktop pet chat in character, in a few short sentences, in the pet chat panel."
-  },
-  "chat__pet__state": {
-    "title": "Pet mood and stats",
-    "description": "Gives the desktop pet its current mood, energy, bond, and level so its replies reflect them."
-  },
   "chat__reply-copilot__draft": {
     "title": "Reply copilot: drafts",
     "description": "Has the reply copilot write three candidate replies for an IM chat, which you review before sending."
@@ -1074,5 +1042,21 @@
   "team__room__handoff-protocol": {
     "title": "Group chat hand-off protocol",
     "description": "Protocol text for autonomous group chats: how a member hands the floor with @Name and ends the rounds with the stop tag."
+  },
+  "agents__pet__template-persona": {
+    "title": "Built-in pet persona",
+    "description": "The system prompt a new pet agent starts with when you create one from the built-in template. Changing it affects only pets created afterwards."
+  },
+  "ai-sdk__coding__base": {
+    "title": "AI SDK coding assistant",
+    "description": "The base instructions for the AI SDK runtime's coding assistant: read before editing, keep unrelated work, and say what was verified."
+  },
+  "ai-sdk__minimal__runtime": {
+    "title": "AI SDK minimal runtime",
+    "description": "Describes how the AI SDK runtime runs tools, limits output and manages context, for the minimal prompt."
+  },
+  "completion__dictation__system": {
+    "title": "Dictation formatting",
+    "description": "Restores punctuation and removes filler words in dictated text without changing what was said."
   }
 }

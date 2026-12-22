@@ -13,7 +13,7 @@ describe("PetSettingsNav", () => {
     const onSelect = jest.fn()
     render(<PetSettingsNav activeId="appearance" onSelect={onSelect} idPrefix="pet" />)
     expect(screen.getByText("Appearance")).toBeInTheDocument()
-    expect(screen.getByText("The pet figure on your desktop")).toBeInTheDocument()
+    expect(screen.getByText("The figure on your desktop and its card")).toBeInTheDocument()
     expect(screen.getByText("The agent that is your pet, and its conversation")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("pet-nav-item-pet"))
     expect(onSelect).toHaveBeenCalledWith("pet")

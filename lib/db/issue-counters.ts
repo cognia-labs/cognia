@@ -8,7 +8,7 @@
  *
  * That transaction is not optional. A read-modify-write outside one collides
  * the moment the app is open in two windows/tabs (or a desktop window plus the
- * pet popup), handing two different issues the same `MERC-4`. The identifier
+ * tray panel), handing two different issues the same `MERC-4`. The identifier
  * is denormalized onto the issue row and shared into commits and chat, so a
  * duplicate is effectively unrecoverable.
  *

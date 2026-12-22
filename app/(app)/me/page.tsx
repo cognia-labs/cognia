@@ -110,7 +110,7 @@ export default function MePage() {
     setLastSyncedLabel(max > 0 ? formatCompanionRelativeTime(max, tConn) : undefined)
   }, [compact, mounted, tConn])
 
-  // Rows a paired host must advertise (the pet console) come and go with its
+  // Rows a paired host must advertise (the pet) come and go with its
   // manifest. Filtered once here so search and a stale pin cannot resurface a
   // row the grouped list hides.
   const entries = useMemo(

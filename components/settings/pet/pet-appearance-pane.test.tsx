@@ -120,6 +120,14 @@ describe("PetAppearancePane", () => {
     expect(runtime.retryAsset).toHaveBeenCalledWith("live2d:m1")
   })
 
+  it("says the skin files travel with a full backup, and links to it", () => {
+    render(<PetAppearancePane />)
+    expect(screen.getByRole("link", { name: "Open Backup & restore" })).toHaveAttribute(
+      "href",
+      "/settings?section=data&dataTab=backup"
+    )
+  })
+
   it("explains the missing preview before the account seeds a look", () => {
     mockLook = null
     render(<PetAppearancePane />)

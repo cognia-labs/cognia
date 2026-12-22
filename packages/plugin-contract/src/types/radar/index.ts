@@ -1,7 +1,7 @@
 /**
  * Attention Radar — a periodic AI "info-diet" analysis over the user's recent
  * activity (long-term memories + captured items). Produces a 7-dimension
- * `RadarReport` surfaced in the pet console and teased via a pet bubble.
+ * `RadarReport` shown in Settings → Attention Radar.
  *
  * Inspired by OpenWiki's Radar Report, adapted to cognia's data (memories are
  * already PII-redacted; the report is regenerated on a schedule).

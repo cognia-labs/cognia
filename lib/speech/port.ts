@@ -9,7 +9,6 @@ import {
   isRealtimeToolApprovalRequestId,
 } from "@/lib/voice/live/approval"
 import { speakChatMessage, speakChatMessageStream } from "@/lib/tts/speak-chat-message"
-import { speakPetText } from "@/lib/tts/speak-pet"
 import {
   speakSelection,
   stopSelectionSpeech,
@@ -32,7 +31,6 @@ export const port: SpeechPort = {
     stop: () => ttsOrchestrator.stop(),
     speakChatMessage,
     speakChatMessageStream,
-    speakPet: speakPetText,
     speakSelection,
     stopSelection: stopSelectionSpeech,
     watchSelection: watchSelectionSpeech,

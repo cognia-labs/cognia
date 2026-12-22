@@ -22,7 +22,7 @@ description: 可复用的人格 + 每次发送配置单元——系统提示词�
   <Stat label="系统提示词预设" value="12" hint="SystemPromptPreset 内置项，lib/presets/built-ins.ts:18-173" />
   <Stat label="包托管字段" value="20" hint="PACK_MANAGED_FIELDS 可用于 Apply Update，diff-pack-update.ts:65-88" />
   <Stat label="包文件 schema" value="v2" hint="CHARACTER_PACK_FILE_SCHEMA_VERSION, schema.ts:28 — 支持 v1 + v2" />
-  <Stat label="消费面" value="6" hint="聊天发送 · 智能体团队 · TTS · 宠物 · 发现 · IM 平台" />
+  <Stat label="消费面" value="6" hint="聊天发送 · 智能体团队 · TTS · 桌宠 · 发现 · IM 平台" />
 </StatGrid>
 
 ## 角色是什么
@@ -76,7 +76,7 @@ flowchart TB
     SEND["聊天发送<br/>resolveSendOptions · build-options.ts:369"]
     PICK["角色选择器<br/>character-picker.tsx · groupCharacters"]
     TTS["TTS 语音覆盖层<br/>resolveCharacterVoice"]
-    PET["宠物绑定<br/>每角色物种"]
+    PET["桌宠外观绑定<br/>每角色物种或皮肤"]
     DISCOVER["发现<br/>discover-item-card.tsx"]
   end
 

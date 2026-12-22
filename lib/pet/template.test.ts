@@ -1,5 +1,8 @@
-import type { PromptDefinitionV1 } from "@/lib/prompts/types"
-import type { ResolvePromptOptions, ResolvedPrompt } from "@/lib/prompts/resolve"
+import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
+import {
+  __setPromptOverrideSnapshotForTests,
+  buildPromptOverrideSnapshot,
+} from "@/lib/prompts/snapshot"
 import {
   buildPetTemplateDraft,
   normalizePetName,
@@ -10,22 +13,35 @@ import {
   PET_TEMPLATE_PERSONA_PROMPT,
 } from "./template"
 
-jest.mock("@/lib/prompts/resolve", () => ({ resolvePromptAsync: jest.fn() }))
-
 const COPY = { defaultName: "Pebble", description: "Your desktop pet." }
 
-function fakeResolve(text: (values: Record<string, string | undefined>) => string) {
-  return jest.fn(
-    async (
-      def: PromptDefinitionV1,
-      options: ResolvePromptOptions = {}
-    ): Promise<ResolvedPrompt> => ({
-      text: text({ ...options.values }),
-      body: def.defaultBody,
-      source: { kind: "default" },
-    })
+/** The account's published prompt overrides: none, or one for the persona. */
+function publish(body?: string) {
+  __setPromptOverrideSnapshotForTests(
+    buildPromptOverrideSnapshot(
+      "test-db",
+      body === undefined
+        ? []
+        : [
+            {
+              bindingId: "pob",
+              promptId: PET_TEMPLATE_PERSONA_PROMPT.id,
+              scope: "account",
+              targetId: "",
+              revisionId: "por-pet-persona",
+              body,
+              contractVersion: PET_TEMPLATE_PERSONA_PROMPT.contractVersion,
+            },
+          ]
+    )
   )
 }
+
+beforeEach(() => publish())
+afterEach(() => {
+  __setPromptOverrideSnapshotForTests(null)
+  __resetPromptVerdictsForTests()
+})
 
 describe("the pet template persona prompt", () => {
   it("is an editable account-scoped role in the agents group", () => {
@@ -71,26 +87,27 @@ describe("normalizePetName", () => {
 
 describe("buildPetTemplateDraft", () => {
   it("builds a warm, memory-learning agent named by the person", async () => {
-    const resolve = fakeResolve((values) => `You are ${values.name}.`)
-    const draft = await buildPetTemplateDraft(" Mochi ", COPY, resolve)
+    const draft = await buildPetTemplateDraft(" Mochi ", COPY)
     expect(draft).toEqual({
       name: "Mochi",
       description: "Your desktop pet.",
-      systemPrompt: "You are Mochi.",
+      systemPrompt: PET_TEMPLATE_PERSONA_PROMPT.defaultBody.replace("{{name}}", "Mochi"),
       avatarColor: PET_TEMPLATE_AVATAR_COLOR,
       avatarEmoji: PET_TEMPLATE_AVATAR_EMOJI,
       memoryPolicy: PET_TEMPLATE_MEMORY_POLICY,
     })
-    expect(resolve).toHaveBeenCalledWith(PET_TEMPLATE_PERSONA_PROMPT, {
-      values: { name: "Mochi" },
-    })
   })
 
   it("uses the default name in both the agent and its persona when none is typed", async () => {
-    const resolve = fakeResolve((values) => `You are ${values.name}.`)
-    const draft = await buildPetTemplateDraft("", COPY, resolve)
+    const draft = await buildPetTemplateDraft("", COPY)
     expect(draft.name).toBe("Pebble")
-    expect(draft.systemPrompt).toBe("You are Pebble.")
+    expect(draft.systemPrompt).toContain("You are Pebble,")
+  })
+
+  it("starts the agent from a published override, with the name rendered in", async () => {
+    publish("{{name}} is a sleepy cat who answers in haiku.")
+    const draft = await buildPetTemplateDraft("Mochi", COPY)
+    expect(draft.systemPrompt).toBe("Mochi is a sleepy cat who answers in haiku.")
   })
 
   it("turns memory learning on with every operation allowed", () => {

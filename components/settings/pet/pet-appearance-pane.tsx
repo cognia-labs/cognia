@@ -3,7 +3,8 @@
 /**
  * Settings → Pet → Appearance (ADR-0273 §13): the skin the pet wears (the
  * built-in mascot, Live2D models, sprite and media packs, the official pet,
- * `$hatch-pet`), how it moves, and each Character's own look. A live preview
+ * `$hatch-pet`), how it moves, each Character's own look, and where its files
+ * are backed up. A live preview
  * draws exactly what the figure window draws (`usePetLook`), with the skin
  * status and its diagnostics under it.
  *
@@ -12,8 +13,10 @@
 
 import { useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
-import { BrushIcon, PawPrintIcon, UsersIcon } from "lucide-react"
+import Link from "next/link"
+import { ArchiveIcon, BrushIcon, PawPrintIcon, UsersIcon } from "lucide-react"
 
+import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty"
 import { FieldDescription } from "@/components/ui/field"
 import { SettingsBlock, SettingsStack } from "@/components/settings/common/settings-block"
@@ -30,6 +33,7 @@ import { toPetAssetDiagnostics } from "@/lib/pet/live2d/compatibility-diagnostic
 import { usePetSettingsView } from "@/lib/pet/settings"
 import { updatePetSettings } from "@/lib/pet/settings-sync"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
+import { settingsHref } from "@/lib/settings/deep-link"
 import {
   DEFAULT_PET_SETTINGS,
   type PetAssetDiagnostic,
@@ -112,6 +116,19 @@ export function PetAppearancePane() {
           description={t("binding.description")}
         >
           <PetBindingEditor />
+        </SettingsBlock>
+
+        <SettingsBlock
+          settingId="pet-backup"
+          icon={<ArchiveIcon />}
+          title={t("backup.title")}
+          description={t("backup.description")}
+        >
+          <Button asChild size="sm" variant="outline">
+            <Link href={settingsHref("data", { params: { dataTab: "backup" } })}>
+              {t("backup.action")}
+            </Link>
+          </Button>
         </SettingsBlock>
       </SettingsStack>
 

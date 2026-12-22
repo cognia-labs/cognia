@@ -52,7 +52,7 @@ function allowsRemoteSystemVoiceText(text: string): boolean {
 }
 
 /** UI surface identifier indicating which part of the app initiated TTS playback. */
-export type TTSActiveSource = "chat" | "chat-widget" | "selection" | "settings" | "pet" | "unknown"
+export type TTSActiveSource = "chat" | "chat-widget" | "selection" | "settings" | "unknown"
 
 /** Observable playback snapshot broadcast to `TTSOrchestrator` subscribers. */
 export interface TTSOrchestratorState {

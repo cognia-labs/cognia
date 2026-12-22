@@ -295,7 +295,7 @@
       },
       "windows": {
         "label": "Windows",
-        "description": "The pet figure on your desktop"
+        "description": "The figure on your desktop and its card"
       },
       "dnd": {
         "label": "Do not disturb",
@@ -331,6 +331,11 @@
     "preview": {
       "unavailable": "The preview appears once your account has loaded.",
       "hint": "The preview shows what the pet figure wears right now."
+    },
+    "backup": {
+      "title": "Appearance backup",
+      "description": "Full and scheduled backups carry the Live2D models, sprite sheets and animation packs you imported here, along with each agent's own look, so a restore brings them back.",
+      "action": "Open Backup & restore"
     }
   },
   "windows": {

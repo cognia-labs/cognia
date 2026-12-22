@@ -215,38 +215,6 @@
     "title": "来自其他对话的消息",
     "description": "由宿主读取的协议文本：把其他对话发来的消息标为不可信内容，不当作你的授权。"
   },
-  "chat__pet__history": {
-    "title": "宠物近期对话",
-    "description": "提醒桌面宠物你们最近说过的话，让回应前后连贯。"
-  },
-  "chat__pet__language": {
-    "title": "宠物回复语言",
-    "description": "要求桌面宠物用你的界面语言回复。"
-  },
-  "chat__pet__name-soul": {
-    "title": "宠物命名：系统提示词",
-    "description": "孵化新的桌面宠物时，让模型充当命名助手，并且只输出 JSON。"
-  },
-  "chat__pet__name-soul__request": {
-    "title": "宠物命名：请求",
-    "description": "孵化宠物时发送的请求，要求以 JSON 返回一个可爱的名字和一句性格描述。"
-  },
-  "chat__pet__persona": {
-    "title": "宠物气泡人设",
-    "description": "让桌面宠物按自己的性格，在气泡里用一句简短俏皮的话回应。"
-  },
-  "chat__pet__persona__bound-character": {
-    "title": "宠物：绑定的 Agent 人设",
-    "description": "绑定了 Agent 时，告诉桌面宠物你当前使用的人设。"
-  },
-  "chat__pet__persona__conversation": {
-    "title": "宠物聊天人设",
-    "description": "让桌面宠物在聊天面板里按自己的性格，用几句话和你聊天。"
-  },
-  "chat__pet__state": {
-    "title": "宠物当前状态",
-    "description": "把桌面宠物当前的心情、精力、亲密度和等级告诉它，让回复随之变化。"
-  },
   "chat__reply-copilot__draft": {
     "title": "回复副驾：起草",
     "description": "让回复副驾为 IM 对话起草三条候选回复，由你审阅后再发送。"
@@ -692,8 +660,8 @@
     "description": "在聊天图片工作台和插件媒体工具中，让图像模型去掉背景、保留主体。"
   },
   "generation__pet__hatch-sprite": {
-    "title": "宠物形象孵化草稿",
-    "description": "起草一个新对话，让 Agent 制作可导入的桌面宠物动画形象。"
+    "title": "桌宠形象孵化草稿",
+    "description": "起草一个新对话，让 Agent 制作可导入的桌宠动画形象。"
   },
   "generation__summary__conversation": {
     "title": "对话摘要",
@@ -1074,5 +1042,21 @@
   "team__room__handoff-protocol": {
     "title": "群聊交接协议",
     "description": "自主群聊的协议文本：成员如何用 @名字 交出发言权，以及用停止标签结束轮次。"
+  },
+  "agents__pet__template-persona": {
+    "title": "内置桌宠人设",
+    "description": "用内置模板新建桌宠 Agent 时写入的系统提示词。修改后只影响之后新建的桌宠。"
+  },
+  "ai-sdk__coding__base": {
+    "title": "AI SDK 编程助手",
+    "description": "AI SDK 运行时编程助手的基础指令：先读后改、保留无关改动，并说明哪些结果经过验证。"
+  },
+  "ai-sdk__minimal__runtime": {
+    "title": "AI SDK 精简运行时",
+    "description": "用于精简提示词，说明 AI SDK 运行时如何执行工具、限制输出和管理上下文。"
+  },
+  "completion__dictation__system": {
+    "title": "听写整理",
+    "description": "为听写文本补全标点、去掉口头语，不改变原意。"
   }
 }

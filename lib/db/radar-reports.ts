@@ -1,7 +1,7 @@
 /**
  * CRUD layer for the `radarReports` Dexie table (v96) — Attention Radar
- * output. Written by `lib/radar/radar-runner.ts`; read by the pet console
- * radar panel and the pet-insight teaser hook (both via `useLiveQuery`).
+ * output. Written by `lib/radar/radar-runner.ts`; read by
+ * Settings → Attention Radar through `useLiveQuery`.
  */
 
 import Dexie from "dexie"

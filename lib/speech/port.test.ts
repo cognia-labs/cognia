@@ -15,7 +15,6 @@ jest.mock("@/lib/tts/speak-chat-message", () => ({
   speakChatMessage: jest.fn(),
   speakChatMessageStream: jest.fn(),
 }))
-jest.mock("@/lib/tts/speak-pet", () => ({ speakPetText: jest.fn() }))
 jest.mock("@/lib/tts/speak-selection", () => ({
   speakSelection: jest.fn(),
   stopSelectionSpeech: jest.fn(),
@@ -29,7 +28,6 @@ jest.mock("@/lib/voice/live/approval", () => ({
 }))
 
 import { speakChatMessage, speakChatMessageStream } from "@/lib/tts/speak-chat-message"
-import { speakPetText } from "@/lib/tts/speak-pet"
 import {
   speakSelection,
   stopSelectionSpeech,
@@ -70,7 +68,6 @@ describe("the speech port's implementation", () => {
   it("speaks for each surface with the speech module's helpers", () => {
     expect(port.readAloud.speakChatMessage).toBe(speakChatMessage)
     expect(port.readAloud.speakChatMessageStream).toBe(speakChatMessageStream)
-    expect(port.readAloud.speakPet).toBe(speakPetText)
     expect(port.readAloud.speakSelection).toBe(speakSelection)
     expect(port.readAloud.stopSelection).toBe(stopSelectionSpeech)
     expect(port.readAloud.watchSelection).toBe(watchSelectionSpeech)

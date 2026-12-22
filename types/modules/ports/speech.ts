@@ -33,8 +33,6 @@ export interface SpeechReadAloud {
     tokens: AsyncIterable<string>,
     args: { messageId: string; character?: SpeechVoice }
   ): Promise<void>
-  /** The pet speaks. Text that fails the PII gate is not read. */
-  speakPet(text: string, character?: SpeechVoice): Promise<void>
   /** Read a desktop selection; `candidateId` becomes the active source id. */
   speakSelection(args: {
     candidateId: string

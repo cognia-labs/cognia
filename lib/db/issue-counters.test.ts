@@ -27,7 +27,7 @@ describe("allocateIssueNumber", () => {
 
   it("never hands out the same number twice under concurrent allocation", async () => {
     // The whole reason the allocator lives in a Dexie `rw` transaction: two
-    // windows (or a window plus the pet popup) allocating at once must not
+    // windows (or a window plus the tray panel) allocating at once must not
     // both get MERC-4. A read-modify-write outside a transaction fails here.
     const numbers = await Promise.all(Array.from({ length: 25 }, () => allocateIssueNumber("race")))
     expect(new Set(numbers).size).toBe(25)

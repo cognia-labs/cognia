@@ -40,7 +40,7 @@ jest.mock("@/hooks/companion/use-companion-config", () => ({
   }),
 }))
 
-// The pet console row follows the paired host's manifest (ADR-0219).
+// The pet row follows the paired host's manifest (ADR-0219).
 let platformValue: "mobile" | "web" | "tauri" = "mobile"
 jest.mock("@/hooks/use-platform", () => ({
   usePlatform: () => platformValue,
@@ -308,7 +308,7 @@ describe("MePage favorites", () => {
   })
 })
 
-describe("MePage pet console row", () => {
+describe("MePage pet row", () => {
   it("is absent on a phone whose paired host does not advertise pet_get", () => {
     compactValue = true
     companionConfigState.current = { paired: true, shortDeviceId: "ABCDEFGH" }

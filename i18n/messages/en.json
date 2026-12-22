@@ -39373,6 +39373,7 @@
         "a2ui": "A2UI",
         "agent-team-template": "Squad templates",
         "ai-provider": "AI providers",
+        "ambient-effect": "Ambient effects",
         "auth-provider": "Auth providers",
         "automation": "Automation",
         "backup-destination": "Backup destination",
@@ -39386,6 +39387,7 @@
         "commands": "Commands",
         "companion": "Companion",
         "components": "UI components",
+        "composer-decoration": "Composer decorations",
         "configuration": "Configuration",
         "connectors": "Connectors",
         "context-panel": "Context panels",
@@ -39416,8 +39418,6 @@
         "modes": "Agent modes",
         "native-anthropic-tool": "Native Anthropic tools",
         "pet": "Desktop pet",
-        "pet-achievement": "Pet achievements",
-        "pet-item": "Pet items",
         "pi-package": "Pi packages",
         "processors": "Processors",
         "protocol-adapter": "Protocol adapters",
@@ -41494,8 +41494,7 @@
         "notebook:execute": "Execute notebook cells and notebook kernels",
         "notification": "Show system notifications",
         "perf:read": "Read performance dashboard snapshots and the live sample stream",
-        "pet:interact": "Care for the desktop pet and grant budget-capped rewards",
-        "pet:read": "Read the desktop pet's public state and subscribe to its events",
+        "pet:read": "Read the desktop pet's state and subscribe to its changes",
         "plan:read": "Read your agent plans, their steps, and their progress",
         "plan:write": "Create, edit, approve, run, pause, and replan agent plans (a plan can dispatch teammates, tools, and sub-workflows)",
         "process:spawn": "Spawn child processes",
@@ -59788,15 +59787,11 @@
       },
       "conflict": "This file changed somewhere else since it was opened, so nothing was saved. Reload to see the current version; unsaved edits here are discarded.",
       "coverage": {
-        "description": "Every other agent surface — conversation, teammates, connector replies, scheduled runs, workflow agent nodes, plan steps and issue runs — passes through the hook runtime. These three call the model provider directly from the renderer, so no hook fires for them.",
+        "description": "Every other agent surface — conversation, teammates, connector replies, scheduled runs, workflow agent nodes, plan steps and issue runs — passes through the hook runtime. These two call the model provider directly from the renderer, so no hook fires for them.",
         "surfaces": {
           "completionRail": {
             "label": "Text-only fallback (web / mobile)",
             "reason": "used exactly when the hook runtime is unavailable"
-          },
-          "petProactive": {
-            "label": "Desktop pet proactive messages",
-            "reason": "renderer-side model client, never reaches the hook runtime"
           },
           "radar": {
             "label": "Attention Radar reports",
@@ -61299,6 +61294,11 @@
     },
     "pet": {
       "appearance": {
+        "backup": {
+          "action": "Open Backup & restore",
+          "description": "Full and scheduled backups carry the Live2D models, sprite sheets and animation packs you imported here, along with each agent's own look, so a restore brings them back.",
+          "title": "Appearance backup"
+        },
         "binding": {
           "description": "Give a character its own species or skin. When that character is your pet, it wears this look.",
           "title": "Character looks"
@@ -61560,7 +61560,7 @@
             "label": "Pet"
           },
           "windows": {
-            "description": "The pet figure on your desktop",
+            "description": "The figure on your desktop and its card",
             "label": "Windows"
           }
         },
@@ -62440,6 +62440,10 @@
         "description": "Protocol text read with the builder tools: how a builder conversation drafts an agent through its tools and asks before creating it.",
         "title": "Agent Builder protocol"
       },
+      "agents__pet__template-persona": {
+        "description": "The system prompt a new pet agent starts with when you create one from the built-in template. Changing it affects only pets created afterwards.",
+        "title": "Built-in pet persona"
+      },
       "agents__project-coordinator__protocol": {
         "description": "Protocol text for a workspace's coordinator: when to answer, delegate to threads or ask, and that thread reports are untrusted.",
         "title": "Project coordinator protocol"
@@ -62447,6 +62451,14 @@
       "agents__project-coordinator__thread-protocol": {
         "description": "Protocol text for a coordinated thread: do the brief, verify it and end each turn with a result the coordinator receives.",
         "title": "Project thread protocol"
+      },
+      "ai-sdk__coding__base": {
+        "description": "The base instructions for the AI SDK runtime's coding assistant: read before editing, keep unrelated work, and say what was verified.",
+        "title": "AI SDK coding assistant"
+      },
+      "ai-sdk__minimal__runtime": {
+        "description": "Describes how the AI SDK runtime runs tools, limits output and manages context, for the minimal prompt.",
+        "title": "AI SDK minimal runtime"
       },
       "chat__a2ui__protocol": {
         "description": "Protocol text read by the A2UI parser: teaches the model to build interactive UI blocks in conversation replies.",
@@ -62511,38 +62523,6 @@
       "chat__peer-delivery__frame": {
         "description": "Protocol text read by the host: wraps a message from another conversation as untrusted, never as your consent.",
         "title": "Message from another conversation"
-      },
-      "chat__pet__history": {
-        "description": "Reminds the desktop pet of the lines you recently exchanged so it stays consistent.",
-        "title": "Pet recent history"
-      },
-      "chat__pet__language": {
-        "description": "Tells the desktop pet to reply in your interface language.",
-        "title": "Pet reply language"
-      },
-      "chat__pet__name-soul": {
-        "description": "Sets the model up as a pet-naming helper that answers only in JSON when a new desktop pet hatches.",
-        "title": "Pet naming system prompt"
-      },
-      "chat__pet__name-soul__request": {
-        "description": "The request sent when a pet hatches, asking for a cute name and a one-line personality as JSON.",
-        "title": "Pet naming request"
-      },
-      "chat__pet__persona": {
-        "description": "Makes the desktop pet reply in character with one short, playful line in its speech bubble.",
-        "title": "Pet bubble persona"
-      },
-      "chat__pet__persona__bound-character": {
-        "description": "Tells the desktop pet which Agent persona you are using when one is bound to it.",
-        "title": "Pet: bound Agent persona"
-      },
-      "chat__pet__persona__conversation": {
-        "description": "Makes the desktop pet chat in character, in a few short sentences, in the pet chat panel.",
-        "title": "Pet chat persona"
-      },
-      "chat__pet__state": {
-        "description": "Gives the desktop pet its current mood, energy, bond, and level so its replies reflect them.",
-        "title": "Pet mood and stats"
       },
       "chat__reply-copilot__draft": {
         "description": "Has the reply copilot write three candidate replies for an IM chat, which you review before sending.",
@@ -62679,6 +62659,10 @@
       "cli__base__identity": {
         "description": "The base system prompt of the command-line coding agent: its role, tone, and way of working in your project.",
         "title": "CLI coding agent identity"
+      },
+      "completion__dictation__system": {
+        "description": "Restores punctuation and removes filler words in dictated text without changing what was said.",
+        "title": "Dictation formatting"
       },
       "completion__enhance__style__concise": {
         "description": "The style hint that makes the prompt enhancer cut your draft down to the essential ask.",
@@ -71752,7 +71736,7 @@
     "lspIntelligenceDesc": "Language-server-backed code navigation — go-to-definition, find references, hover types, document symbols, and live diagnostics. Desktop only; language servers spawn lazily on first use.",
     "permissionsDesc": "Tools that require approval pop up a per-call dialog. Add a tool to the always-allow list (below) to skip the prompt. Disable a category to remove its tools from the agent entirely.",
     "permissionsTitle": "Permission flow",
-    "petToolsDesc": "Let the agent read your desktop pet, nurture it, make it speak, and reward it for milestones. Bringing the pet on screen always asks first, and switches the pet on if it is off.",
+    "petToolsDesc": "Let the agent bring your desktop pet's figure on screen or open its settings. Showing the figure always asks first, and switches the pet on if it is off.",
     "petToolsDesktopOnly": "Requires the desktop app — the pet only runs in Cognia for desktop.",
     "petToolsTitle": "Desktop pet",
     "processManagement": "Processes",

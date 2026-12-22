@@ -27,7 +27,7 @@
     },
     "title": "本地持久化运行时"
   },
-  "summaryPetMissing": "{count, plural, other {缺少 # 个宠物外观资源}}",
+  "summaryPetMissing": "{count, plural, other {缺少 # 个桌宠外观资源}}",
   "summaryPetMissingKind": {
     "live2d": "Live2D 模型",
     "spritePack": "Sprite 图集",
@@ -38,8 +38,8 @@
     "bytes-incomplete": "文件不完整或已损坏",
     "invalid": "文件不是有效的资源"
   },
-  "summaryPetMissingRecovery": "重新导入之前，宠物会显示内置外观。",
-  "summaryPetMissingOpen": "打开宠物外观",
+  "summaryPetMissingRecovery": "重新导入之前，桌宠会显示内置外观。",
+  "summaryPetMissingOpen": "打开桌宠外观",
   "workspaceMaintenance": {
     "description": "按照宿主生命周期策略协调受管工作区、回收受保护快照并清理过期 blob。",
     "error": "工作区维护失败：{error}",
@@ -222,7 +222,7 @@
       "mcp": "MCP 服务器",
       "memory": "记忆",
       "other": "其他",
-      "pet": "桌面宠物",
+      "pet": "桌宠",
       "plugin": "插件与扩展",
       "preset": "提示词预设",
       "session": "对话",
