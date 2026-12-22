@@ -1946,11 +1946,18 @@ describe("PluginUpdater", () => {
       if (scenario.fault === "after-commit") {
         managerModule.__scanPluginsSpy.mockRejectedValueOnce(new Error("refresh failed"))
       }
+      if (scenario.fault === "cancel") {
+        // Asked for while the old runtime is being stopped.
+        managerModule.__disablePluginSpy.mockImplementation(async () => {
+          plugin().status = "disabled"
+          updater.cancelUpdate("plugin-a")
+        })
+      }
 
       const result = await updater.installUpdate("plugin-a", VERSIONS.to)
       const origins = recordOriginSpy.mock.calls as unknown as Array<[{ version: string }]>
       return {
-        outcome: result.success ? "succeeded" : "failed",
+        outcome: result.success ? "succeeded" : result.cancelled ? "cancelled" : "failed",
         restartRequired: Boolean(result.requiresRestart),
         packageVersion: plugin().manifest.version,
         recordedVersion: origins.at(-1)?.[0].version ?? VERSIONS.from,

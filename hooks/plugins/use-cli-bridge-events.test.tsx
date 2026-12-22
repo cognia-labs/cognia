@@ -125,12 +125,16 @@ describe("useCliBridgeEvents", () => {
     expect(entries.some((entry) => entry.kind === "hot-reload")).toBe(false)
   })
 
-  it("credits the in-app Load unpacked flow rather than the CLI", async () => {
+  it.each([
+    ["the in-app Load unpacked flow", "load-unpacked"],
+    ["a cogpack's embedded members", "cogpack"],
+  ])("credits %s rather than the CLI, and leaves discovery to it", async (_name, source) => {
     render(<Harness />)
     await flushMicrotasks()
     listeners["cli-bridge:plugin-installed"]!.callback({
-      payload: { plugin_id: "demo-plugin", source: "load-unpacked" },
+      payload: { plugin_id: "demo-plugin", source },
     })
+    await flushMicrotasks()
     expect(useHotReloadHistoryStore.getState().entries[0].source).toBe("app")
     expect(mockScan).not.toHaveBeenCalled()
   })

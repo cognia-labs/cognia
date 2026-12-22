@@ -1,4 +1,5 @@
 import React from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 import { clearPluginExtensions, getPluginExtensions } from "@/lib/plugin/api/extension-api"
 import { registerExtensionsForPlugin } from "./extension-bridge"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
@@ -42,11 +43,13 @@ describe("extension-bridge", () => {
 
     expect(result).toEqual({ registered: 1, errors: [] })
     expect(importer).toHaveBeenCalledWith("/plugins/declarative-extension/dist/surfaces.js")
-    expect(getPluginExtensions(manifest.id)).toEqual([
+    const registered = getPluginExtensions(manifest.id)
+    expect(registered).toEqual([
       expect.objectContaining({
         pluginId: manifest.id,
         point: "chat.input.actions",
-        component: ComposerAction,
+        // The Host wraps the export to bind who it runs for.
+        component: expect.any(Function),
         options: {
           priority: 15,
           labelKey: "surfaces.composerAction",
@@ -57,6 +60,9 @@ describe("extension-bridge", () => {
         },
       }),
     ])
+    expect(
+      renderToStaticMarkup(React.createElement(registered[0].component as React.ComponentType))
+    ).toBe("<button>Action</button>")
   })
 
   it("reports missing exports without registering a partial contribution", async () => {

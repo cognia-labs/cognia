@@ -303,9 +303,7 @@ async function replace<T>(
       throw new HostPackageChangeError("plugin_restart_required", error.message, { cause: error })
     }
     if (!committed) throw error
-    // The new package stays; leave its runtime stopped and say so.
-    await owner.disablePlugin(pluginId, `${REASON}-failed`).catch(() => undefined)
-    await owner.unloadPlugin(pluginId).catch(() => undefined)
+    // The new package stays; the replacement left its runtime stopped.
     throw new HostPackageChangeError(
       "plugin_restart_required",
       `${pluginId}: the package was replaced but could not be started: ${messageOf(error)}`,
@@ -333,8 +331,7 @@ async function installFromGithub(
   })
   const transactionId = staged.transactionId
   const pluginId = staged.manifest?.id
-  const version = staged.manifest?.version
-  if (!transactionId || !pluginId || !version) {
+  if (!transactionId || !pluginId) {
     throw new Error("plugin_install_from_github: the Host returned an invalid staged install")
   }
   const transaction = { pluginId, transactionId }
@@ -355,30 +352,54 @@ async function installFromGithub(
     }
     return error
   }
-  await replace(owner, deps, pluginId, async (landed) => {
-    try {
-      await deps.native("plugin_commit_staged_update", {
-        ...transaction,
-        expectedVersion: version,
-      })
-    } catch (error) {
-      throw await rollBack(`the install of ${version} was not committed`, error)
+  // Whatever ends this install before its commit runs (a stop that failed, a
+  // graph another operation holds, a runtime that stayed dirty) leaves only
+  // the staged files, and nobody else knows of them. From the commit on,
+  // `rollBack` settles the transaction.
+  let commitReached = false
+  try {
+    const version = staged.manifest.version
+    if (!version) {
+      throw new Error("plugin_install_from_github: the staged manifest has no version")
     }
-    landed()
-    // Confirmed now, with the runtime stopped: a Host change keeps its new
-    // package even when it cannot start, and left unconfirmed the Host's next
-    // start would quietly restore the previous one behind that answer.
+    await replace(owner, deps, pluginId, async (landed) => {
+      commitReached = true
+      try {
+        await deps.native("plugin_commit_staged_update", {
+          ...transaction,
+          expectedVersion: version,
+        })
+      } catch (error) {
+        throw await rollBack(`the install of ${version} was not committed`, error)
+      }
+      landed()
+      // Confirmed now, with the runtime stopped: a Host change keeps its new
+      // package even when it cannot start, and left unconfirmed the Host's next
+      // start would quietly restore the previous one behind that answer.
+      try {
+        await deps.native("plugin_finalize_staged_update", transaction)
+      } catch (error) {
+        const rolledBack = await rollBack(`the install of ${version} could not be confirmed`, error)
+        if (rolledBack !== error) throw rolledBack
+        throw new Error(
+          `plugin_install_from_github: ${pluginId}@${version} could not be confirmed, so the install was rolled back: ${messageOf(error)}`,
+          { cause: error }
+        )
+      }
+    })
+  } catch (error) {
+    if (commitReached) throw error
     try {
-      await deps.native("plugin_finalize_staged_update", transaction)
-    } catch (error) {
-      const rolledBack = await rollBack(`the install of ${version} could not be confirmed`, error)
-      if (rolledBack !== error) throw rolledBack
-      throw new Error(
-        `plugin_install_from_github: ${pluginId}@${version} could not be confirmed, so the install was rolled back: ${messageOf(error)}`,
+      await deps.native("plugin_discard_staged_update", transaction)
+    } catch (discardError) {
+      throw new AggregateError(
+        [error, discardError],
+        `${messageOf(error)}; discarding the staged install also failed: ${messageOf(discardError)}`,
         { cause: error }
       )
     }
-  })
+    throw error
+  }
   return { ...staged, transactionId: null }
 }
 

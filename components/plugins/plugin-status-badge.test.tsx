@@ -32,6 +32,23 @@ describe("PluginStatusPill", () => {
     expect(screen.getByText("error")).toBeInTheDocument()
   })
 
+  it("asks for a restart ahead of the error that caused it (I11)", () => {
+    const { container } = render(
+      <PluginStatusPill
+        status="error"
+        enabled={true}
+        lifecycle={{
+          intent: "enabled",
+          actual: "error",
+          restartRequired: { at: 1, message: "v2 does not start", hostEpoch: "e" },
+        }}
+      />
+    )
+    expect(screen.getByText("restartRequired")).toBeInTheDocument()
+    expect(screen.queryByText("error")).toBeNull()
+    expect(container.querySelector('[data-status="restart-required"]')).not.toBeNull()
+  })
+
   it("renders the loading variant when loading=true", () => {
     render(<PluginStatusPill status="enabled" enabled={true} loading />)
     expect(screen.getByText("loading")).toBeInTheDocument()

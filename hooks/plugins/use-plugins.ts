@@ -133,7 +133,7 @@ export function isPluginRowEnabled(row: Pick<PluginRow, "enabled">): boolean {
 export function isPluginRowErrored(row: Pick<PluginRow, "status" | "lifecycle">): boolean {
   if (row.status === "error") return true
   const actual = row.lifecycle?.actual
-  return actual === "error" || actual === "dirty"
+  return actual === "error" || actual === "dirty" || Boolean(row.lifecycle?.restartRequired)
 }
 
 /**

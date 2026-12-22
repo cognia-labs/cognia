@@ -22,10 +22,10 @@
 // and legacy `?tab=`) are applied by `usePluginsUrlSync`, the same hook the
 // phone body runs, so a link lands identically on both shells.
 
-import { useEffect, useState } from "react"
+import { useEffect } from "react"
 import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
 import { usePluginsStore } from "@/stores/plugins"
-import { usePluginMarketplace, usePluginRegistrySync, PluginsViewProvider } from "@/hooks/plugins"
+import { usePluginRegistrySync, PluginsViewProvider } from "@/hooks/plugins"
 import { usePluginsUrlSync } from "@/hooks/plugins/use-plugins-url-sync"
 import { useTranslations } from "next-intl"
 import { PlugIcon } from "lucide-react"
@@ -79,13 +79,7 @@ export function PluginPanel() {
   const rollbackTarget = usePluginsStore((s) => s.rollbackTarget)
   const setRollbackTarget = usePluginsStore((s) => s.setRollbackTarget)
 
-  // The panel only needs the imperative `refresh()` for the Sync Registry
-  // button, it never renders search/featured results itself. Opt out of the
-  // on-mount auto-search so entering /plugins from the sidebar (which lands on
-  // the Library section) doesn't fire a marketplace search. The Discover /
-  // marketplace surfaces keep their own auto-loading hook instances.
-  const market = usePluginMarketplace({ autoLoad: false })
-  const { syncing, sync } = usePluginRegistrySync(market.refresh)
+  const { syncing, sync } = usePluginRegistrySync()
 
   const dialogHosts = (
     <>
@@ -137,34 +131,25 @@ function NewShellLayout({ onCheckUpdates, onSyncRegistry, syncing }: NewShellLay
   // as a stray fragment whenever the description truncated.
   const isLibrary = visibleSection === "library"
 
-  // Below `lg` the shell moves the detail pane into a Sheet, and an
-  // uncontrolled Sheet only opens from its own 16px panel icon. Clicking a
-  // plugin's name (or "Open details" in its row menu) only writes
-  // `detailPluginId` to the store, so on a tablet-width window — a normal size
-  // for the desktop app — both paths ticked the row and showed nothing. The
-  // sheet is therefore driven by the selection, with the same rule the phone
-  // body uses: it opens on a CHANGE of selection, not on selection itself.
-  // `detailPluginId` survives navigation (it is what the full-width pane
-  // reopens on), so deriving `open` from it directly would pop the sheet every
-  // time the user comes back. Dismissing the sheet clears the selection, so
-  // clicking the same plugin again counts as a change once more. At `lg` and
-  // up the pane is inline and the shell ignores `open` / `onOpenChange`.
+  // Below `lg` the shell moves the detail pane into a Sheet, which an
+  // uncontrolled shell only opens from its own 16px panel icon. Every way of
+  // asking for a plugin (its name, "Open details", a link) sets `detailOpen`,
+  // so the sheet follows that. At `lg` and up the pane is inline and the shell
+  // ignores `open` / `onOpenChange`.
   const detailPluginId = usePluginsStore((s) => s.detailPluginId)
+  const detailSheetOpen = usePluginsStore((s) => s.detailOpen)
+  const setDetailSheetOpen = usePluginsStore((s) => s.setDetailOpen)
   const closeDetail = usePluginsStore((s) => s.closeDetail)
+  // The selection outlives this page; the sheet over it does not.
+  useEffect(() => () => setDetailSheetOpen(false), [setDetailSheetOpen])
   // Inline pane (>= lg) vs overlay sheet (tablet). The inline pane closes
   // from its own header button; the sheet from its corner button, which the
   // pane keeps clear (it used to sit on the plugin's name). The sheet covers
   // the list, so it also steps aside when the pane changes the list's filters.
   const inlineDetail = useBreakpoint() === "desktop"
-  const [detailSheetOpen, setDetailSheetOpen] = useState(false)
-  const [seenDetailId, setSeenDetailId] = useState(detailPluginId)
-  if (detailPluginId !== seenDetailId) {
-    setSeenDetailId(detailPluginId)
-    if (detailPluginId) setDetailSheetOpen(true)
-  }
   const handleDetailSheetOpenChange = (next: boolean) => {
-    setDetailSheetOpen(next)
-    if (!next && detailPluginId) closeDetail()
+    if (next) setDetailSheetOpen(true)
+    else closeDetail()
   }
 
   // Second header tier — one control vocabulary for every section. Each

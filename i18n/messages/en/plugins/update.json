@@ -1,5 +1,7 @@
 {
   "availableCount": "{count} available",
+  "cancel": "Cancel",
+  "cancelling": "Cancelling…",
   "checking": "Checking…",
   "close": "Close",
   "description": "Updates fetched from the marketplace.",

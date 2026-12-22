@@ -150,6 +150,8 @@ export interface UpdateResult {
   newVersion: string
   duration: number
   error?: string
+  /** Cancelled through {@link PluginUpdater.cancelUpdate} before the package changed. */
+  cancelled?: true
   requiresRestart?: boolean
   reviewRequired?: UpdateScopeReview
   rollback?: {
@@ -1117,6 +1119,7 @@ export class PluginUpdater {
         duration: Date.now() - startTime,
         error: errorMessage,
         requiresRestart,
+        ...(signal.aborted && error === signal.reason ? { cancelled: true as const } : {}),
         ...(error instanceof PluginUpdateScopeReviewError ? { reviewRequired: error.review } : {}),
         ...(rollback ? { rollback } : {}),
       }

@@ -83,6 +83,7 @@ function UpdateSession({
   const [updates, setUpdates] = useState<UpdateInfo[]>([])
   const [progress, setProgress] = useState<Record<string, number>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [cancelling, setCancelling] = useState(false)
   const [report, setReport] = useState<UpdateCheckReport | null>(null)
   const [restartIds, setRestartIds] = useState<string[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -119,8 +120,13 @@ function UpdateSession({
     }
   }, [pluginId])
 
-  const installOne = async (info: UpdateInfo, approvedScopeReview?: ApprovedUpdateScopeReview) => {
+  /** Resolves to false when the user cancelled, which also ends an "Install all". */
+  const installOne = async (
+    info: UpdateInfo,
+    approvedScopeReview?: ApprovedUpdateScopeReview
+  ): Promise<boolean> => {
     setBusyId(info.pluginId)
+    setCancelling(false)
     setErrors((prev) => {
       const next = { ...prev }
       delete next[info.pluginId]
@@ -135,11 +141,12 @@ function UpdateSession({
     }
     try {
       const client = await loadUpdaterClient()
-      if (!active.current) return
+      if (!active.current) return false
       const result = approvedScopeReview
         ? await client.installUpdate(info.pluginId, info.latestVersion, { approvedScopeReview })
         : await client.installUpdate(info.pluginId, info.latestVersion)
-      if (!active.current) return
+      if (!active.current) return false
+      if (result.cancelled) return false
       if (result.success) {
         if (result.requiresRestart) setRestartIds((ids) => [...ids, info.pluginId])
         setPendingReviews((prev) => {
@@ -169,7 +176,7 @@ function UpdateSession({
         }))
       }
     } catch (error) {
-      if (!active.current) return
+      if (!active.current) return false
       setErrors((prev) => ({
         ...prev,
         [info.pluginId]: error instanceof Error ? error.message : String(error),
@@ -177,13 +184,19 @@ function UpdateSession({
     } finally {
       if (active.current) setBusyId(null)
     }
+    return true
+  }
+
+  const cancelInstall = async (id: string) => {
+    setCancelling(true)
+    ;(await loadUpdaterClient()).cancelUpdate(id)
   }
 
   const installAll = async () => {
     for (const info of updates) {
       if (!active.current) break
       if (pendingReviews[info.pluginId]) continue
-      await installOne(info)
+      if (!(await installOne(info))) break
     }
   }
 
@@ -359,6 +372,16 @@ function UpdateSession({
                         </p>
                       )}
                     </div>
+                    {busyId === info.pluginId && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void cancelInstall(info.pluginId)}
+                        disabled={cancelling}
+                      >
+                        {cancelling ? t("cancelling") : t("cancel")}
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="outline"

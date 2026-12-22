@@ -148,6 +148,7 @@ describe("plugin runtime (real bootstrap)", () => {
           registerDiskPlugin: async () => {},
           getPlugin: () => undefined,
           getPluginLifecycleState: async () => ({ intent: "auto" }),
+          setRestartRequired: async () => {},
           loadPlugin: async () => {},
           enablePlugin: async () => {},
           disablePlugin: async () => {},

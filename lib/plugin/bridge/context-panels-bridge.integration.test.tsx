@@ -333,7 +333,8 @@ describe("declarative webview-backed panels, manifest to iframe", () => {
         __cogniaWebview: "host",
         data: contextPanelWebviewEvent("visibility", { visible: false }),
       },
-      "*"
+      "*",
+      []
     )
     disposeNative()
   })

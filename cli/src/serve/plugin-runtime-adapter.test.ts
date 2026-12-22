@@ -45,6 +45,7 @@ function fakeManager(
     registered: initial?.version,
   }
   const events: string[] = []
+  let restartRequired: string | undefined
   const manager = {
     events,
     state,
@@ -57,6 +58,10 @@ function fakeManager(
       state.status === undefined ? undefined : { status: state.status }
     ),
     getPluginLifecycleState: jest.fn(async (_id: string) => ({ intent })),
+    setRestartRequired: jest.fn(async (_id: string, message?: string) => {
+      restartRequired = message
+    }),
+    restartRequired: () => restartRequired,
     loadPlugin: jest.fn(async (_id: string) => {
       events.push("load")
       state.status = "loaded"
@@ -263,6 +268,13 @@ describe("ADR-0258 contract: headless-reconcile", () => {
         { id: "demo", dir: "/data/demo", manifest: disk, supported: true },
         manager
       )
+      if (scenario.fault === "after-commit") {
+        // The new package half-starts: it fails after its status moved.
+        manager.enablePlugin.mockImplementationOnce(async () => {
+          manager.state.status = "enabled"
+          throw new Error("activation failed")
+        })
+      }
       let outcome: "succeeded" | "failed" = "succeeded"
       await adapter.reconcile({ action: "installed", pluginId: "demo" }).catch(() => {
         outcome = "failed"
@@ -273,7 +285,7 @@ describe("ADR-0258 contract: headless-reconcile", () => {
           { from: "1.0.0", to: "2.0.0" },
           {
             outcome,
-            restartRequired: false,
+            restartRequired: manager.restartRequired() !== undefined,
             packageVersion: "2.0.0",
             recordedVersion: manager.state.registered,
             runtime: runtimeResumeStateOf(manager.state.status),
@@ -281,6 +293,33 @@ describe("ADR-0258 contract: headless-reconcile", () => {
         )
       ).toEqual([])
     }
+  )
+})
+
+it("asks for a restart when the new package cannot start, until it runs again (I11)", async () => {
+  const { adapter, manager } = harness()
+  manager.enablePlugin.mockRejectedValueOnce(new Error("activation failed"))
+  await expect(adapter.reconcile({ action: "installed", pluginId: "demo" })).rejects.toThrow(
+    "activation failed"
+  )
+  expect(manager.setRestartRequired).toHaveBeenLastCalledWith("demo", "activation failed")
+  expect(manager.state.status).toBe("installed")
+
+  manager.state.status = "enabled"
+  await adapter.reconcile({ action: "installed", pluginId: "demo" })
+  expect(manager.setRestartRequired).toHaveBeenLastCalledWith("demo")
+  expect(manager.restartRequired()).toBeUndefined()
+})
+
+it("does not keep the old runtime over a package it cannot register (I11)", async () => {
+  const { adapter, manager } = harness(null)
+  await expect(adapter.reconcile({ action: "installed", pluginId: "demo" })).rejects.toThrow(
+    "manifest is missing"
+  )
+  expect(manager.events).toEqual(["disable", "unload"])
+  expect(manager.setRestartRequired).toHaveBeenCalledWith(
+    "demo",
+    expect.stringContaining("manifest is missing")
   )
 })
 

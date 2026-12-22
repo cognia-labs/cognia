@@ -25,6 +25,7 @@ export interface ManagerLike {
   getPluginLifecycleState?: HostManager["getPluginLifecycleState"]
   hasUnresolvedActivationResources?: (id: string) => boolean
   hasActiveActivationLease?: (id: string) => boolean
+  setRestartRequired?: HostManager["setRestartRequired"]
 }
 
 /** A plugin row as held in the runtime store (`usePluginStore`). */
@@ -77,6 +78,12 @@ export function makeHostManager(deps: HostManagerDeps): HostManager {
               },
               id
             ),
+        }
+      : {}),
+    ...(deps.manager.setRestartRequired
+      ? {
+          setRestartRequired: (id: string, message?: string) =>
+            deps.manager.setRestartRequired!(id, message),
         }
       : {}),
     list: () =>

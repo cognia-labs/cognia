@@ -37,7 +37,7 @@
  * left a user who does not know the gesture with only the overlay to tap.
  */
 
-import { useState } from "react"
+import { useEffect } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { RefreshCwIcon } from "lucide-react"
@@ -68,7 +68,6 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
   PluginsViewProvider,
   useDevtoolsGate,
-  usePluginMarketplace,
   usePluginRegistrySync,
 } from "@/hooks/plugins"
 import { usePluginsUrlSync } from "@/hooks/plugins/use-plugins-url-sync"
@@ -129,23 +128,12 @@ function PluginsMobileBodyInner({ showHeader }: { showHeader: boolean }) {
   const openUpdateDialog = usePluginsStore((s) => s.openUpdateDialog)
   const closeUpdateDialog = usePluginsStore((s) => s.closeUpdateDialog)
 
-  const market = usePluginMarketplace({ autoLoad: false })
-  const { syncing, sync } = usePluginRegistrySync(market.refresh)
+  const { syncing, sync } = usePluginRegistrySync()
 
-  /**
-   * The drawer opens on a CHANGE of selection, not on selection itself.
-   *
-   * `detailPluginId` survives navigation, because it is what the desktop pane
-   * reopens on. Deriving `open` from it would pop the drawer every time the
-   * user comes back to this page. Closing clears the selection so tapping the
-   * same row again counts as a change once more.
-   */
-  const [detailOpen, setDetailOpen] = useState(false)
-  const [seenDetailId, setSeenDetailId] = useState(detailPluginId)
-  if (detailPluginId !== seenDetailId) {
-    setSeenDetailId(detailPluginId)
-    if (detailPluginId) setDetailOpen(true)
-  }
+  // The selection outlives this page; the drawer over it does not.
+  const detailOpen = usePluginsStore((s) => s.detailOpen)
+  const setDetailOpen = usePluginsStore((s) => s.setDetailOpen)
+  useEffect(() => () => setDetailOpen(false), [setDetailOpen])
 
   return (
     // The wallpaper only paints inside a `[data-bg-target]` subtree, and
@@ -291,8 +279,8 @@ function PluginsMobileBodyInner({ showHeader }: { showHeader: boolean }) {
         pluginId={detailPluginId}
         open={detailOpen}
         onOpenChange={(next) => {
-          setDetailOpen(next)
-          if (!next) closeDetail()
+          if (next) setDetailOpen(true)
+          else closeDetail()
         }}
         fallbackTitle={tSections("detailSheetLabel")}
       />

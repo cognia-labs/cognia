@@ -39318,19 +39318,46 @@
       "title": "已批准的二进制文件"
     },
     "audit": {
+      "actions": {
+        "check": "检查",
+        "deny": "拒绝",
+        "grant": "授权",
+        "request": "申请",
+        "revoke": "撤销"
+      },
       "colAction": "动作",
       "colPermission": "权限",
       "colPlugin": "插件",
       "colReason": "原因",
       "colTime": "时间",
-      "description": "近期所有插件的授权/拒绝/撤销决策。缓冲区只保留最近 200 条记录，更早的事件会被丢弃。",
+      "description": "插件在最近 {days} 天内的每一次权限检查、申请、授权、拒绝与撤销，最新的在前。",
       "empty": "暂无审计记录。",
+      "emptyFiltered": "没有符合这些筛选条件的审计记录。",
+      "exportComplete": "该时段内没有已知的缺失记录。",
       "exportCsv": "导出 CSV",
+      "exportDropped": "有 {count} 条符合条件的记录在保存前丢失。",
+      "exportFailed": "无法导出审计日志。",
       "exportFilename": "plugin-audit-log.csv",
+      "exportMemory": "无法读取已保存的审计日志，因此文件只包含本次会话最近的记录。",
+      "exportNoRange": "已导出 {count} 条记录。",
+      "exportPending": "有 {count} 条符合条件的记录尚未保存，因此不在文件中。请稍后再次导出以包含它们。",
+      "exportRange": "已导出 {count} 条记录，时段为 {from} 至 {to}。文件的第一行记录了这些信息。",
+      "exportRemoved": "写入文件期间有 {count} 条记录被删除。",
+      "filterActionAll": "全部动作",
+      "filterActionLabel": "动作",
       "filterPermissionAll": "全部权限",
       "filterPermissionLabel": "权限",
       "filterPluginAll": "全部插件",
       "filterPluginLabel": "插件",
+      "filterRangeLabel": "时间",
+      "loading": "正在加载审计日志…",
+      "memoryNote": "暂时无法读取已保存的审计日志，因此这里只显示本次会话最近的记录。",
+      "ranges": {
+        "all": "最近 {days} 天",
+        "day": "最近 24 小时",
+        "month": "最近 30 天",
+        "week": "最近 7 天"
+      },
       "showMore": "显示更多（{shown} / {total}）",
       "title": "审计日志"
     },
@@ -39534,6 +39561,7 @@
         "error": "异常",
         "loading": "加载中…",
         "onDemand": "按需运行",
+        "restartRequired": "需要重启",
         "suspended": "已休眠",
         "waiting": "等待服务"
       },
@@ -39992,6 +40020,7 @@
       "reason": {
         "blocked": "无法在此设备上运行",
         "config-failed": "设置未能应用",
+        "dependency-config-failed": "需要 {dependency}，但它的设置未能应用",
         "dependency-cycle": "它的依赖形成了循环：{cycle}",
         "dependency-disabled": "需要 {dependency}，但它无法在此设备上运行",
         "dependency-missing": "需要 {dependency}{constraint, select, any {} other { {constraint}}}，但它未安装",
@@ -40141,6 +40170,7 @@
         "formLocked": "请先修正 JSON，再切回表单。",
         "global": "全局",
         "globalHint": "插件自身的设置，在没有工作区 Cogset 覆盖时使用。",
+        "globalMirrored": "此设备镜像自主机。插件使用主机上的设置运行，请在主机上修改。",
         "globalWritesThrough": "{name} 正在应用，在这里保存也会记录到该 Cogset。",
         "inherited": "{name} 还没有为此插件单独设置，当前继承全局设置；在这里保存后它将拥有自己的设置。",
         "json": "JSON",
@@ -40624,6 +40654,7 @@
       "rawManifest": "查看原始 manifest",
       "rawManifestTitle": "原始 manifest",
       "readme": "README",
+      "restartRequired": "已安装的插件包发生变更，但新包未能启动：{message}。请关闭后重新开启插件，或重启其所在主机。",
       "rollback": "回滚…",
       "rollbackAria": "回滚 {name}",
       "runtimeContributions": "运行时贡献",
@@ -41125,9 +41156,17 @@
       "originLabel": "来源"
     },
     "discovery": {
+      "hiddenCount": "已隐藏 {count} 条推荐",
       "install": "安装",
       "installing": "安装中…",
-      "title": "精选插件"
+      "notInterested": "对 {name} 不感兴趣",
+      "notInterestedDone": "不再推荐 {name}。",
+      "recommendedPrivacy": "依据你使用的插件在本机计算，不会发送任何数据。",
+      "recommendedReason": "与 {plugin} 一样提供「{capability}」能力，后者最近 30 天运行了 {count} 次。",
+      "recommendedTitle": "根据你的使用推荐",
+      "showHidden": "重新显示",
+      "title": "精选插件",
+      "undo": "撤销"
     },
     "enableFailure": {
       "description": "{pluginName} 启用失败：{errorMessage}",
@@ -41357,6 +41396,26 @@
       "emptySearch": "没有匹配“{query}”的插件。",
       "emptySection": "此分区暂无内容。",
       "error": "市场错误：{message}",
+      "favorites": {
+        "checking": "正在检查来源…",
+        "emptyHint": "点按插件上的星标，即可收藏到这里。",
+        "emptySource": "所选来源和排行中没有你收藏的插件。",
+        "emptyTitle": "还没有收藏",
+        "show": "收藏",
+        "showAll": "显示全部插件",
+        "source": {
+          "builtin": "内置",
+          "openvsx": "Open VSX",
+          "registry": "Cognia 注册表"
+        },
+        "toggle": "收藏 {name}",
+        "unavailable": "已不可用",
+        "unavailableHint": "来源中已没有这个插件。",
+        "unreachable": "无法检查",
+        "unreachableHint": "暂时无法连接其来源，请刷新后重试。",
+        "unsupported": "无法在此运行",
+        "unsupportedHint": "VS Code 扩展仅能在桌面应用中运行。"
+      },
       "installCancelled": {
         "config": "已在配置步骤取消安装。",
         "conflict": "已在冲突审查步骤取消安装。",
@@ -41621,7 +41680,7 @@
         "automation:screenshot": "截取你的桌面屏幕",
         "automation:type": "在你的桌面上输入文字并发送键盘输入",
         "automation:window": "聚焦、关闭、最小化、最大化桌面窗口或调整其大小",
-        "backup:destination": "提供加密备份目的地",
+        "backup:destination": "通过 Host 连接提供加密备份目的地",
         "backup:read": "生成和读取加密备份及备份历史",
         "backup:write": "恢复备份，覆盖你的本地数据",
         "builtin-skills:invoke": "经宿主策略把关，调用 manifest 白名单中的内置技能",
@@ -41689,7 +41748,7 @@
         "notification": "显示系统通知",
         "perf:read": "读取性能仪表盘快照和实时采样流",
         "pet:deliver": "在桌宠对话里留言",
-        "pet:read": "读取桌宠的状态并订阅其变化",
+        "pet:read": "读取桌宠的公开状态并订阅其事件",
         "plan:read": "读取你的 Agent 计划及其步骤和进度",
         "plan:write": "创建、编辑、批准、运行、暂停和重新规划 Agent 计划（计划可以派发队友、工具和子工作流）",
         "process:spawn": "创建子进程",
@@ -41974,6 +42033,7 @@
     "rollback": {
       "canNotRollback": "此插件没有可回滚到的历史版本。",
       "cancel": "取消",
+      "cancelling": "正在取消…",
       "close": "关闭",
       "confirmAction": "回滚",
       "confirmBody": "{name} 将从 v{from} 回退到 v{to}。当前安装的版本会被替换，插件会以旧版本重新启动。",
@@ -42229,9 +42289,12 @@
       "moreActions": "更多插件操作",
       "syncDone": "注册表已同步 — {count, plural, =0 {暂无可用更新} other {# 个插件有更新}}",
       "syncFailed": "注册表同步失败：{message}",
+      "syncFailedCatalogs": "未能刷新：{names}。",
+      "syncPartial": "注册表仅部分同步 — {count, plural, =0 {未发现更新} other {发现 # 个插件有更新}}",
       "syncRegistry": "同步注册表",
       "syncRegistryAria": "刷新市场注册表并检查已安装插件的更新",
       "syncRegistryHint": "刷新插件市场目录，并标记有可用更新的已安装插件。",
+      "syncUncheckedPlugins": "{count, plural, other {# 个插件未能检查更新。}}",
       "syncing": "正在同步注册表…"
     },
     "triggers": {
@@ -42275,6 +42338,8 @@
     },
     "update": {
       "availableCount": "{count} 个可用",
+      "cancel": "取消",
+      "cancelling": "正在取消…",
       "checkFailed": "无法检查以下插件的更新，请稍后重试：{plugins}。",
       "checking": "检查中…",
       "close": "关闭",
@@ -42423,6 +42488,7 @@
     },
     "vsixInstall": {
       "cancel": "取消",
+      "cancelling": "正在取消…",
       "choose": "选择 .vsix 文件",
       "description": "选择一个 VSCode 扩展（.vsix），在安装前查看它将注册的内容。",
       "hint": "仅支持 .vsix 安装包。",

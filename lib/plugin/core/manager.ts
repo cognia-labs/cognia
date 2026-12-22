@@ -353,6 +353,7 @@ import { invalidateConfigComponentForPlugin } from "@/lib/plugin/bridge/config-c
 // other three capabilities via the disable loop.
 import { unregisterSkillsByPlugin } from "@/lib/plugin/registries/skill-registry"
 import { refreshAllPackWarnings } from "@/lib/plugin/registries/character-pack-registry"
+import { invokeCancellable } from "./cancellable-invoke"
 import { assertPluginManifestParity, findPluginManifestParityIssues } from "./manifest-parity"
 import { PLUGIN_MANIFEST_CONTRIBUTIONS } from "@cognia/plugin-contract/contracts/catalog"
 import {
@@ -382,6 +383,7 @@ import {
   type AdmissionVerdict,
   type StartupAdmissionPort,
 } from "./startup-admission"
+import { isMirroredPluginClient } from "./mirrored-client"
 import {
   InMemoryPluginLifecycleStateAdapter,
   PluginLifecycleRevisionError,
@@ -398,6 +400,7 @@ import {
   PluginLifecycleCoordinator,
   pluginLifecycleCoordinator,
   type PluginActivationLease,
+  type PluginGraphOperationOptions,
   type PluginGraphReservation,
   type PluginLifecycleCoordinatorSnapshot,
   type PluginIntentPauseLease,
@@ -500,6 +503,25 @@ export interface PluginManagerConfig {
 
 /** Default concurrency for layered startup restore. */
 const DEFAULT_MAX_LOAD_CONCURRENCY = 4
+type LedgerStatus = "installed" | "loaded" | "enabled" | "disabled" | "error"
+
+/** What the Host's status ledger (`plugin_list`) says while a plugin needs a restart. */
+const RESTART_REQUIRED_STATUS = "restart_required"
+
+function ledgerStatusOf(status: PluginStatus | undefined): LedgerStatus {
+  switch (status) {
+    case "loaded":
+    case "enabled":
+    case "disabled":
+    case "error":
+      return status
+    case "suspended":
+      return "disabled"
+    default:
+      return "installed"
+  }
+}
+
 const PLUGIN_HOST_EPOCH = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 
 /**
@@ -688,6 +710,15 @@ interface StagedBackendInstallResult {
 }
 
 class PluginInstallCancelledError extends Error {}
+
+function throwIfInstallCancelled(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) return
+  const reason: unknown = signal.reason
+  throw new PluginInstallCancelledError(
+    reason instanceof Error ? reason.message : "The install was cancelled",
+    { cause: reason }
+  )
+}
 
 interface InstallTransactionState {
   wasmPreloadGeneration?: string
@@ -1215,6 +1246,7 @@ export class PluginManager {
       frontendImporter: config.frontendImporter,
       builtinAssetFetcher: config.builtinAssetFetcher,
       nodeHostInvoker: config.nodeHostInvoker,
+      nodeHostSubscriber: config.nodeHostSubscriber,
     })
     this.registry = new PluginRegistry()
     this.hooksManager = getPluginLifecycleHooks()
@@ -1297,12 +1329,15 @@ export class PluginManager {
 
   private async invokeNativeHost<T = unknown>(
     command: string,
-    args: Record<string, unknown> = {}
+    args: Record<string, unknown> = {},
+    /** Only for commands that accept an `execution` id. */
+    signal?: AbortSignal
   ): Promise<T> {
-    const dispatch = () =>
+    const send = (payload: Record<string, unknown>) =>
       this.config.nodeHostInvoker
-        ? this.config.nodeHostInvoker<T>(command, args)
-        : invoke<T>(command, args)
+        ? this.config.nodeHostInvoker<T>(command, payload)
+        : invoke<T>(command, payload)
+    const dispatch = () => invokeCancellable(send, args, signal)
     if (
       typeof args.pluginId === "string" &&
       [
@@ -1717,7 +1752,10 @@ export class PluginManager {
 
   // Run only after the provider commits and releases its lifecycle lock. A
   // consumer owns its own activation failure, never the provider's rollback.
-  private async resumeWaitingServiceConsumers(provider?: Plugin): Promise<void> {
+  private async resumeWaitingServiceConsumers(
+    provider?: Plugin,
+    options: PluginGraphOperationOptions = {}
+  ): Promise<void> {
     const provided = provider?.manifest.providesServices ?? {}
     for (const id of [...this.waitingPlugins]) {
       const plugin = usePluginStore.getState().plugins[id]
@@ -1752,7 +1790,7 @@ export class PluginManager {
           continue
         }
         if (this.waitingForLoad.has(id)) await this.loadPlugin(id)
-        else await this.enablePlugin(id, "service-available")
+        else await this.enablePlugin(id, "service-available", options)
       } catch (error) {
         loggers.manager.error(`[plugin:${id}] failed to resume waiting consumer`, error)
       }
@@ -1975,7 +2013,15 @@ export class PluginManager {
     pluginId: string,
     options: { ignorePendingUpdateRestore?: boolean } = {}
   ): Promise<PluginLifecycleRecord> {
-    const lifecycle = await this.lifecycleState.read(pluginId)
+    let lifecycle = await this.lifecycleState.read(pluginId)
+    if (
+      lifecycle.restartRequired &&
+      lifecycle.restartRequired.hostEpoch !== PLUGIN_HOST_EPOCH &&
+      !isMirroredPluginClient()
+    ) {
+      // The restart it asked for has happened. A mirror only shows its Host's record.
+      lifecycle = await this.updatePluginLifecycleState(pluginId, { restartRequired: undefined })
+    }
     const pending = options.ignorePendingUpdateRestore
       ? undefined
       : getPluginBackupManager().getPendingUpdateRestore(pluginId)
@@ -1994,6 +2040,25 @@ export class PluginManager {
         message: lifecycle.dirty ? `${message}; ${lifecycle.dirty.message}` : message,
         labels: [...(lifecycle.dirty?.labels ?? []), label],
       },
+    })
+  }
+
+  /**
+   * Record that the plugin's package was replaced but its runtime could not
+   * come back, or (without a message) that it did. The management views read
+   * it from the lifecycle record and the CLI from the Host's status ledger.
+   */
+  async setRestartRequired(pluginId: string, message?: string): Promise<void> {
+    if (message === undefined) {
+      if ((await this.lifecycleState.read(pluginId)).restartRequired)
+        await this.updatePluginLifecycleState(pluginId, { restartRequired: undefined })
+      return
+    }
+    // A package that never registered has no lifecycle record, only the ledger entry.
+    if (!usePluginStore.getState().plugins[pluginId])
+      return this.writeBackendStatus(pluginId, RESTART_REQUIRED_STATUS)
+    await this.updatePluginLifecycleState(pluginId, {
+      restartRequired: { at: Date.now(), message, hostEpoch: PLUGIN_HOST_EPOCH },
     })
   }
 
@@ -2136,8 +2201,19 @@ export class PluginManager {
   ): Promise<PluginLifecycleRecord> {
     for (let attempt = 0; attempt < 3; attempt++) {
       const current = await this.lifecycleState.read(pluginId)
+      const settled =
+        current.restartRequired && (patch.actual === "active" || patch.intent === "disabled")
       try {
-        const updated = await this.lifecycleState.write(pluginId, current.revision, patch)
+        const updated = await this.lifecycleState.write(
+          pluginId,
+          current.revision,
+          settled ? { ...patch, restartRequired: undefined } : patch
+        )
+        if (Boolean(current.restartRequired) !== Boolean(updated.restartRequired))
+          await this.syncBackendStatus(
+            pluginId,
+            ledgerStatusOf(usePluginStore.getState().plugins[pluginId]?.status)
+          )
         if (updated.actual === "waiting") this.waitingPlugins.add(pluginId)
         else {
           this.waitingPlugins.delete(pluginId)
@@ -3223,22 +3299,23 @@ export class PluginManager {
       .sort()
   }
 
-  private async getRuntimeBlockingDependentIds(providerId: string): Promise<string[]> {
+  private async getRuntimeBlockingDependentIds(
+    providerId: string,
+    { reservations = [] }: PluginGraphOperationOptions = {}
+  ): Promise<string[]> {
     const store = usePluginStore.getState()
-    const blockingActualStates = new Set<PluginActualState>([
-      "activating",
-      "active",
-      "waiting",
-      "stopping",
-    ])
+    const liveActualStates = new Set<PluginActualState>(["activating", "active", "stopping"])
     const blocked: string[] = []
     for (const dependentId of this.getRequiredDependentIds(providerId)) {
       const dependent = store.plugins[dependentId]
       if (!dependent) continue
       const lifecycle = await this.getPluginLifecycleState(dependentId)
+      // A dependent the same operation holds is stopped and restarted by it:
+      // what still counts is running code, not that it is meant to run.
+      const held = this.lifecycleCoordinator.holdsProvider(dependentId, reservations)
       if (
-        lifecycle.intent === "enabled" ||
-        blockingActualStates.has(lifecycle.actual) ||
+        (!held && (lifecycle.intent === "enabled" || lifecycle.actual === "waiting")) ||
+        liveActualStates.has(lifecycle.actual) ||
         ["loading", "loaded", "enabling", "enabled", "disabling", "suspended"].includes(
           dependent.status
         )
@@ -3249,9 +3326,13 @@ export class PluginManager {
     return blocked
   }
 
-  private assertDependencyProvidersAccepting(plugin: Plugin): void {
+  private assertDependencyProvidersAccepting(
+    plugin: Plugin,
+    { reservations }: PluginGraphOperationOptions = {}
+  ): void {
     this.lifecycleCoordinator.assertProvidersAccepting(
-      Object.keys(plugin.manifest.dependencies ?? {})
+      Object.keys(plugin.manifest.dependencies ?? {}),
+      reservations
     )
   }
 
@@ -4451,7 +4532,8 @@ export class PluginManager {
   /** Commit a registry package through the same rollback-safe runtime transaction. */
   async installPluginFromRegistry(
     stage: () => Promise<import("../package/marketplace").StagedPluginUpdate>,
-    config?: Record<string, unknown>
+    config?: Record<string, unknown>,
+    options: { signal?: AbortSignal } = {}
   ): Promise<Plugin> {
     const installed = await this.installStagedBundle(
       async () => {
@@ -4468,7 +4550,9 @@ export class PluginManager {
       "marketplace",
       undefined,
       true,
-      config
+      config,
+      undefined,
+      options.signal
     )
     return installed.plugin
   }
@@ -4479,7 +4563,9 @@ export class PluginManager {
     grantDecision?: WasmCapabilityGrantDecision,
     allowFrontend = false,
     initialConfig?: Record<string, unknown>,
-    reviewStaged?: (staged: T) => Promise<WasmCapabilityGrantDecision | null>
+    reviewStaged?: (staged: T) => Promise<WasmCapabilityGrantDecision | null>,
+    /** Cancels until the commit is sent; after that the install finishes or rolls back. */
+    signal?: AbortSignal
   ): Promise<{ plugin: Plugin; result: T }> {
     const txn: InstallTransactionState = {
       pluginId: null,
@@ -4506,9 +4592,11 @@ export class PluginManager {
     // Snapshots a migration takes from here on belong to this install.
     const startedAt = Date.now()
     try {
+      throwIfInstallCancelled(signal)
       result = await stage()
       if (!result.transactionId)
         throw new Error("The host did not return a staged install transaction")
+      throwIfInstallCancelled(signal)
       if (!allowFrontend && source !== "git" && result.manifest.type !== "wasm")
         throw new Error('The bundle did not declare type: "wasm"')
       if (grantDecision && result.manifest.type !== "wasm") {
@@ -4586,6 +4674,7 @@ export class PluginManager {
           Number.parseInt(previousVersion.split(".")[0], 10)
         )
       }
+      throwIfInstallCancelled(signal)
       // Set before invoking: a lost response can hide a successful host commit.
       committed = true
       await invoke("plugin_commit_staged_update", {
@@ -5319,11 +5408,16 @@ export class PluginManager {
   async enablePlugin(
     pluginId: string,
     reason: string = "manual",
-    options: { activationParentId?: string; automatic?: boolean } = {}
+    options: {
+      activationParentId?: string
+      automatic?: boolean
+    } & PluginGraphOperationOptions = {}
   ): Promise<void> {
     // Dedupe concurrent enables of the same plugin onto one in-flight promise.
+    // An operation that holds providers does not join: the other attempt is
+    // refused by that very hold. It queues on the lifecycle lock instead.
     const inflight = this.enableInFlight.get(pluginId)
-    if (inflight) return inflight
+    if (inflight && !options.reservations?.length) return inflight
     // W6.4: the enable also serializes against disable/unload/uninstall.
     //
     // The progress failure is recorded HERE, in the outer catch, rather than in
@@ -5346,14 +5440,17 @@ export class PluginManager {
     try {
       await run
     } finally {
-      this.enableInFlight.delete(pluginId)
+      if (this.enableInFlight.get(pluginId) === run) this.enableInFlight.delete(pluginId)
     }
     if (this.runtimeServicesEnabled()) {
-      await this.notifyServiceConsumers(pluginId)
+      await this.notifyServiceConsumers(pluginId, { reservations: options.reservations })
     }
   }
 
-  private async notifyServiceConsumers(pluginId: string): Promise<void> {
+  private async notifyServiceConsumers(
+    pluginId: string,
+    options: PluginGraphOperationOptions = {}
+  ): Promise<void> {
     const plugins = usePluginStore.getState().plugins
     const provider = plugins[pluginId]
     if (!provider) return
@@ -5372,11 +5469,11 @@ export class PluginManager {
       ) {
         if (provider.status === "suspended") await this.resumePlugin(pluginId, "service-available")
         else if (this.waitingForLoad.has(pluginId)) await this.loadPlugin(pluginId)
-        else await this.enablePlugin(pluginId, "service-available")
+        else await this.enablePlugin(pluginId, "service-available", options)
       }
       return
     }
-    await this.resumeWaitingServiceConsumers(provider)
+    await this.resumeWaitingServiceConsumers(provider, options)
     if (Object.keys(provider.manifest.providesServices ?? {}).length > 0) {
       await this.refreshOptionalServiceConsumers(pluginId)
     }
@@ -5385,7 +5482,10 @@ export class PluginManager {
   private async enablePluginInner(
     pluginId: string,
     reason: string,
-    options: { activationParentId?: string; automatic?: boolean } = {}
+    options: {
+      activationParentId?: string
+      automatic?: boolean
+    } & PluginGraphOperationOptions = {}
   ): Promise<void> {
     const store = usePluginStore.getState()
     const plugin = store.plugins[pluginId]
@@ -5453,7 +5553,7 @@ export class PluginManager {
     // the required behaviour and falls out of the call graph rather than any
     // bookkeeping.
     advancePluginActivationProgress(pluginId, "dependencies")
-    this.assertDependencyProvidersAccepting(plugin)
+    this.assertDependencyProvidersAccepting(plugin, options)
     this.assertRequiredDependenciesSatisfied(pluginId)
 
     // Auto-enable required dependencies first so this plugin can rely on them
@@ -5472,6 +5572,7 @@ export class PluginManager {
             await this.enablePlugin(depId, "dependency", {
               activationParentId: pluginId,
               automatic,
+              reservations: options.reservations,
             })
           }
         }
@@ -5573,7 +5674,7 @@ export class PluginManager {
       // while this plugin was loading. The provider-side reservation sees our
       // activating state, so one side deterministically wins without a
       // multi-plugin lock.
-      this.assertDependencyProvidersAccepting(plugin)
+      this.assertDependencyProvidersAccepting(plugin, options)
 
       await store.enablePlugin(pluginId, { viaManager: false })
 
@@ -5726,15 +5827,25 @@ export class PluginManager {
     }
   }
 
-  async disablePlugin(pluginId: string, reason: string = "manual"): Promise<void> {
+  async disablePlugin(
+    pluginId: string,
+    reason: string = "manual",
+    options: PluginGraphOperationOptions = {}
+  ): Promise<void> {
     try {
-      await this.withLifecycleLock(pluginId, () => this.disablePluginInner(pluginId, reason))
+      await this.withLifecycleLock(pluginId, () =>
+        this.disablePluginInner(pluginId, reason, options)
+      )
     } finally {
       await this.flushOptionalServiceConsumers(pluginId)
     }
   }
 
-  private async disablePluginInner(pluginId: string, reason: string = "manual"): Promise<void> {
+  private async disablePluginInner(
+    pluginId: string,
+    reason: string = "manual",
+    options: PluginGraphOperationOptions = {}
+  ): Promise<void> {
     // A terminal op queued behind a failed or superseded enable leaves an
     // entry `running` forever otherwise. `withLifecycleLock` serializes these
     // against enable, so this never races a live advance.
@@ -5747,7 +5858,7 @@ export class PluginManager {
     }
 
     if (plugin.status === "suspended") {
-      const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId)
+      const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId, options)
       if (blockedBy.length > 0) throw new PluginDependencyInUseError(pluginId, blockedBy)
       const { suspendPluginExternalServices } = await import("@/lib/external-services/lifecycle")
       await suspendPluginExternalServices(pluginId)
@@ -5768,7 +5879,7 @@ export class PluginManager {
 
     const reservation = this.lifecycleCoordinator.reserveProviderDrain(this.managerId, pluginId)
     try {
-      const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId)
+      const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId, options)
       if (blockedBy.length > 0) throw new PluginDependencyInUseError(pluginId, blockedBy)
 
       // Service quiesce is a pre-teardown gate. If a consumer cannot prove a
@@ -5872,19 +5983,22 @@ export class PluginManager {
     }
   }
 
-  async unloadPlugin(pluginId: string): Promise<void> {
+  async unloadPlugin(pluginId: string, options: PluginGraphOperationOptions = {}): Promise<void> {
     // A terminal op queued behind a failed or superseded enable leaves an
     // entry `running` forever otherwise. `withLifecycleLock` serializes these
     // against enable, so this never races a live advance.
     cancelPluginActivationProgress(pluginId, "unload")
     try {
-      await this.withLifecycleLock(pluginId, () => this.unloadPluginInner(pluginId))
+      await this.withLifecycleLock(pluginId, () => this.unloadPluginInner(pluginId, options))
     } finally {
       await this.flushOptionalServiceConsumers(pluginId)
     }
   }
 
-  private async unloadPluginInner(pluginId: string): Promise<void> {
+  private async unloadPluginInner(
+    pluginId: string,
+    options: PluginGraphOperationOptions = {}
+  ): Promise<void> {
     const store = usePluginStore.getState()
     const plugin = store.plugins[pluginId]
 
@@ -5894,7 +6008,7 @@ export class PluginManager {
 
     const reservation = this.lifecycleCoordinator.reserveProviderDrain(this.managerId, pluginId)
     try {
-      const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId)
+      const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId, options)
       if (blockedBy.length > 0) throw new PluginDependencyInUseError(pluginId, blockedBy)
 
       try {
@@ -5907,7 +6021,7 @@ export class PluginManager {
         // Disable first if enabled
         if (plugin.status === "enabled") {
           // Inner variant — we already hold this plugin's lifecycle lock (W6.4).
-          await this.disablePluginInner(pluginId, "unload")
+          await this.disablePluginInner(pluginId, "unload", options)
         } else {
           await this.deactivatePluginRuntime(pluginId, { unloadModule: true })
           await this.unregisterPluginContributions(pluginId)
@@ -6273,24 +6387,34 @@ export class PluginManager {
    * stay registered so resume is cheap). Fires `onSuspend`. No-op unless the
    * plugin is currently enabled. Resume happens on the next activation event.
    */
-  async suspendPlugin(pluginId: string, reason: string = "idle"): Promise<void> {
+  async suspendPlugin(
+    pluginId: string,
+    reason: string = "idle",
+    options: PluginGraphOperationOptions = {}
+  ): Promise<void> {
     // Serialize with every other lifecycle transition (enable/disable/unload
     // and resume) so the status check-and-act is atomic — otherwise a suspend
     // can interleave with an in-flight tool call or a concurrent resume.
     try {
-      await this.withLifecycleLock(pluginId, () => this.suspendPluginInner(pluginId, reason))
+      await this.withLifecycleLock(pluginId, () =>
+        this.suspendPluginInner(pluginId, reason, options)
+      )
     } finally {
       await this.flushOptionalServiceConsumers(pluginId)
     }
   }
 
-  private async suspendPluginInner(pluginId: string, reason: string): Promise<void> {
+  private async suspendPluginInner(
+    pluginId: string,
+    reason: string,
+    options: PluginGraphOperationOptions = {}
+  ): Promise<void> {
     const store = usePluginStore.getState()
     const plugin = store.plugins[pluginId]
     if (!plugin || plugin.status !== "enabled") {
       return
     }
-    const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId)
+    const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId, options)
     if (blockedBy.length > 0) throw new PluginDependencyInUseError(pluginId, blockedBy)
     try {
       if (this.runtimeServicesEnabled()) {
@@ -7384,8 +7508,12 @@ export class PluginManager {
     const store = usePluginStore.getState()
     // Persist the existing dirty/recovery projection even for disabled plugins,
     // so their detail header offers Retry Cleanup after an interrupted update.
+    // Reading also settles a restart that an earlier Host asked for.
     for (const pluginId of Object.keys(store.plugins)) {
-      if (getPluginBackupManager().getPendingUpdateRestore(pluginId))
+      if (
+        getPluginBackupManager().getPendingUpdateRestore(pluginId) ||
+        (await this.lifecycleState.read(pluginId)).restartRequired
+      )
         await this.getPluginLifecycleState(pluginId)
     }
 
@@ -7424,6 +7552,7 @@ export class PluginManager {
         // `status` is a free-form String on the Rust side (`upsert_status`
         // preserves any value verbatim), so it must be validated before it
         // reaches a typed store setter.
+        if (snapshot.status === RESTART_REQUIRED_STATUS) continue
         if (!isPluginStatus(snapshot.status)) {
           loggers.manager.warn(
             `[plugin:${pluginId}] unrecognized runtime status "${snapshot.status}"; ignoring`
@@ -7441,9 +7570,15 @@ export class PluginManager {
     }
   }
 
-  private async syncBackendStatus(
+  private async syncBackendStatus(pluginId: string, status: LedgerStatus): Promise<void> {
+    const running = status === "loaded" || status === "enabled"
+    const restart = !running && (await this.lifecycleState.read(pluginId)).restartRequired
+    await this.writeBackendStatus(pluginId, restart ? RESTART_REQUIRED_STATUS : status)
+  }
+
+  private async writeBackendStatus(
     pluginId: string,
-    status: "installed" | "loaded" | "enabled" | "disabled" | "error"
+    status: LedgerStatus | typeof RESTART_REQUIRED_STATUS
   ): Promise<void> {
     try {
       // `plugin_set_status` writes the status ledger; `plugin_set_state`
@@ -8758,13 +8893,12 @@ export class PluginManager {
             description: toolDef.description,
             parametersSchema: toolDef.parameters,
           },
-          execute: async (args: Record<string, unknown>, _context: PluginToolContext) => {
-            return this.invokeNativeHost("plugin_python_call_tool", {
-              pluginId,
-              generation: pythonGeneration,
-              toolName: toolDef.name,
-              args,
-            })
+          execute: async (args: Record<string, unknown>, context: PluginToolContext) => {
+            return this.invokeNativeHost(
+              "plugin_python_call_tool",
+              { pluginId, generation: pythonGeneration, toolName: toolDef.name, args },
+              context.signal
+            )
           },
         }
         this.registry.registerTool(pluginId, tool)

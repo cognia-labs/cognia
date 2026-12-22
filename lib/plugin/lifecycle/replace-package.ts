@@ -9,7 +9,7 @@
  * (`lib/plugin/lifecycle/host-package-change.ts`), a cogpack carried to a
  * Host (`lib/plugin/cogpack/transfer-install.ts`) and files this desktop
  * writes itself, "Load unpacked" and a cogpack's embedded members
- * (`replaceLocalPluginPackage` in `lib/plugin/local/install-from-directory.ts`),
+ * (`replaceLocalPluginPackages` in `lib/plugin/local/install-from-directory.ts`),
  * all run through here, so they cannot disagree about what "the state it was
  * in" means:
  *
@@ -19,6 +19,11 @@
  *   was doing;
  * - a plugin that was not installed before comes up in `whenNew` (stopped
  *   unless the caller says otherwise);
+ * - several plugins replaced together may depend on each other: dependents
+ *   stop first, every manifest is registered before anything starts, and
+ *   dependencies start first. The graph reservations the operation holds stay
+ *   held until the end, so everybody else's dependents wait while its own
+ *   members may start;
  * - a commit that fails leaves every package where it was and puts back
  *   exactly what was running; a commit that cannot put a package back says
  *   so with {@link PluginPackageUnsettledError}, and that plugin stays stopped.
@@ -26,7 +31,8 @@
 
 import type { PluginGraphReservation } from "@/lib/plugin/core/lifecycle-coordinator"
 import type { PluginIntent } from "@/lib/plugin/core/lifecycle-state"
-import type { PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
+import { resolveLoadOrder } from "@/lib/plugin/core/load-order"
+import type { PluginManifest, PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   isPluginRuntimeStopped,
@@ -67,12 +73,26 @@ export class PluginPackageUnsettledError extends Error {
   }
 }
 
+/** The manifest fields that say which plugins one needs running before it. */
+export type PluginGraphManifest = Pick<
+  PluginManifest,
+  "dependencies" | "requiresServices" | "providesServices"
+>
+
 /** What a replacement needs from the plugin manager. `PluginManager` satisfies it through {@link packageOwnerOf}. */
 export interface PackageReplacementOwner extends RuntimeStateOwner {
   /** The plugin's status in the runtime store; `undefined` when it is not installed. */
   statusOf(pluginId: string): PluginStatus | string | undefined
+  /** The manifest registered for the plugin now, for ordering several of them. */
+  manifestOf?(pluginId: string): PluginGraphManifest | undefined
   /** The plugin's durable intent, when the host records one. */
   intentOf?(pluginId: string): Promise<PluginIntent | undefined>
+  /**
+   * Record that this plugin's package changed but its runtime could not come
+   * back, so every management surface asks for a restart; without a message,
+   * that it did come back.
+   */
+  setRestartRequired?(pluginId: string, message?: string): Promise<void>
   /** Confirm the runtime has neither live status, dirty lifecycle state, nor held leases. */
   isRuntimeStopped?(pluginId: string): Promise<boolean>
   reservePluginRuntimeGraph(pluginId: string): PluginGraphReservation
@@ -102,7 +122,8 @@ export interface PackageReplacementOutcome<T> {
   runtime: Record<string, RuntimeResumeState>
   /**
    * Plugins whose package changed but which could not be registered or
-   * restarted. Their runtime is left stopped; the caller reports them.
+   * restarted, and unchanged ones that could not be put back. A changed one is
+   * left stopped and marked as needing a restart; the caller reports them.
    */
   failures: Array<{ pluginId: string; error: unknown }>
 }
@@ -130,6 +151,59 @@ async function priorOf(
   return { pluginId, status, running, target }
 }
 
+/**
+ * `pluginIds` with every plugin after the listed ones it needs, by the
+ * manifests registered now. Members of a cycle keep the request's order; the
+ * lifecycle refuses to start them with its own error.
+ */
+function dependencyOrder(owner: PackageReplacementOwner, pluginIds: readonly string[]): string[] {
+  if (pluginIds.length < 2 || !owner.manifestOf) return [...pluginIds]
+  const manifests = new Map(pluginIds.map((id) => [id, owner.manifestOf?.(id)]))
+  const { order } = resolveLoadOrder(
+    pluginIds.map((id) => {
+      const { dependencies = {}, requiresServices = {} } = manifests.get(id) ?? {}
+      const needed = pluginIds.filter(
+        (other) =>
+          other !== id &&
+          (Object.hasOwn(dependencies, other) ||
+            Object.keys(manifests.get(other)?.providesServices ?? {}).some((service) =>
+              Object.hasOwn(requiresServices, service)
+            ))
+      )
+      // Only the order is asked for: versions and statuses are the lifecycle's to judge.
+      return {
+        id,
+        version: "0.0.0",
+        status: "installed" as const,
+        dependencies: Object.fromEntries(needed.map((other) => [other, "*"])),
+      }
+    })
+  )
+  return [...order, ...pluginIds.filter((id) => !order.includes(id))]
+}
+
+/**
+ * The owner's lifecycle calls, made as the operation that holds `reservations`.
+ * A plugin's own reservation never gates itself, so it is left out.
+ */
+function asOperation(
+  owner: PackageReplacementOwner,
+  reservations: readonly PluginGraphReservation[]
+): RuntimeStateOwner {
+  const held = (pluginId: string): [] | [{ reservations: PluginGraphReservation[] }] => {
+    const others = reservations.filter((reservation) => reservation.pluginId !== pluginId)
+    return others.length > 0 ? [{ reservations: others }] : []
+  }
+  return {
+    statusOf: (pluginId) => owner.statusOf(pluginId),
+    enablePlugin: (pluginId, reason) => owner.enablePlugin(pluginId, reason, ...held(pluginId)),
+    disablePlugin: (pluginId, reason) => owner.disablePlugin(pluginId, reason, ...held(pluginId)),
+    suspendPlugin: (pluginId, reason) => owner.suspendPlugin(pluginId, reason, ...held(pluginId)),
+    loadPlugin: (pluginId) => owner.loadPlugin(pluginId),
+    unloadPlugin: (pluginId) => owner.unloadPlugin(pluginId, ...held(pluginId)),
+  }
+}
+
 /** Run `operation` holding every plugin's package lock, in a stable order. */
 function withPackageLocks<T>(
   owner: PackageReplacementOwner,
@@ -144,6 +218,31 @@ function withPackageLocks<T>(
     )()
 }
 
+/**
+ * The new package stays while its runtime does not: stop whatever a failed
+ * start left behind and say that the plugin needs a restart.
+ */
+async function leaveStopped(
+  owner: PackageReplacementOwner,
+  operation: RuntimeStateOwner,
+  pluginId: string,
+  reason: string,
+  /** Whether a start was tried; otherwise the plugin is still stopped from before the commit. */
+  started: boolean,
+  error: unknown
+): Promise<void> {
+  let message = messageOf(error)
+  if (started) {
+    try {
+      await operation.disablePlugin(pluginId, `${reason}-failed`)
+      await operation.unloadPlugin(pluginId)
+    } catch (stopError) {
+      message = `${message}; stopping it also failed: ${messageOf(stopError)}`
+    }
+  }
+  await owner.setRestartRequired?.(pluginId, message)
+}
+
 /** Replace several plugins' packages in one commit. */
 export async function replacePluginPackages<T>(
   owner: PackageReplacementOwner,
@@ -151,18 +250,20 @@ export async function replacePluginPackages<T>(
 ): Promise<PackageReplacementOutcome<T>> {
   const pluginIds = [...new Set(request.pluginIds)]
   const whenNew = request.whenNew ?? "stopped"
-  const priors: Prior[] = []
-  for (const pluginId of pluginIds) priors.push(await priorOf(owner, pluginId, whenNew))
-  const reservations = priors
-    .filter((prior) => prior.status !== undefined)
-    .map((prior) => owner.reservePluginRuntimeGraph(prior.pluginId))
+  const reservations: PluginGraphReservation[] = []
+  const operation = asOperation(owner, reservations)
   const restoreRunning = async (
     subset: Prior[]
   ): Promise<Array<{ pluginId: string; error: unknown }>> => {
     const errors: Array<{ pluginId: string; error: unknown }> = []
     for (const prior of subset) {
       try {
-        await restoreRuntimeState(owner, prior.pluginId, prior.running, `${request.reason}-restore`)
+        await restoreRuntimeState(
+          operation,
+          prior.pluginId,
+          prior.running,
+          `${request.reason}-restore`
+        )
       } catch (error) {
         errors.push({ pluginId: prior.pluginId, error })
       }
@@ -172,15 +273,24 @@ export async function replacePluginPackages<T>(
   const verifyStopped = async (pluginId: string): Promise<boolean> =>
     owner.isRuntimeStopped ? owner.isRuntimeStopped(pluginId) : true
   try {
+    // Before the first await, so nothing changes state between the two; each
+    // hold is recorded as it is taken, so a refused one releases the others.
+    for (const pluginId of pluginIds) {
+      if (owner.statusOf(pluginId) !== undefined)
+        reservations.push(owner.reservePluginRuntimeGraph(pluginId))
+    }
+    const priors: Prior[] = []
+    for (const pluginId of dependencyOrder(owner, pluginIds))
+      priors.push(await priorOf(owner, pluginId, whenNew))
     const stoppedPriors: Prior[] = []
     let inFlightQuiesce: Prior | null = null
     let result: T
     try {
-      for (const prior of priors) {
+      for (const prior of priors.toReversed()) {
         inFlightQuiesce = prior
-        await quiesceRuntime(owner, prior.pluginId, prior.running, request.reason)
+        await quiesceRuntime(operation, prior.pluginId, prior.running, request.reason)
         // A disabled plugin is inactive but still loaded from the old tree.
-        if (prior.status === "disabled") await owner.unloadPlugin(prior.pluginId)
+        if (prior.status === "disabled") await operation.unloadPlugin(prior.pluginId)
         stoppedPriors.push(prior)
         inFlightQuiesce = null
       }
@@ -199,20 +309,20 @@ export async function replacePluginPackages<T>(
         error instanceof PluginRuntimeDirtyError || error instanceof PluginPackageUnsettledError
           ? error.pluginId
           : undefined
-      const candidates = [...stoppedPriors]
+      const candidates = new Set(stoppedPriors)
       // If a member threw mid-quiesce AFTER transitioning out of its prior running
       // state (e.g. disablePlugin succeeded and unloadPlugin failed cleanly), include
       // it for restore as well.
       if (inFlightQuiesce && inFlightQuiesce.running !== "stopped") {
         const currentState = runtimeResumeStateOf(owner.statusOf(inFlightQuiesce.pluginId))
         if (currentState !== inFlightQuiesce.running) {
-          candidates.push(inFlightQuiesce)
+          candidates.add(inFlightQuiesce)
         }
       }
       const restorable: Prior[] = []
       const probeFailures: Array<{ pluginId: string; error: unknown }> = []
-      for (const prior of candidates) {
-        if (prior.pluginId === keepStoppedId) continue
+      for (const prior of priors) {
+        if (!candidates.has(prior) || prior.pluginId === keepStoppedId) continue
         try {
           if (!(await verifyStopped(prior.pluginId))) continue
           restorable.push(prior)
@@ -221,6 +331,8 @@ export async function replacePluginPackages<T>(
         }
       }
       const restoreFailures = [...probeFailures, ...(await restoreRunning(restorable))]
+      if (error instanceof PluginPackageUnsettledError)
+        await owner.setRestartRequired?.(error.pluginId, error.message)
       if (restoreFailures.length > 0) {
         const restoreErrors = restoreFailures.map((entry) => entry.error)
         throw new AggregateError(
@@ -234,20 +346,55 @@ export async function replacePluginPackages<T>(
     const replaced = new Set(request.replaced ? request.replaced(result) : pluginIds)
     const runtime: Record<string, RuntimeResumeState> = {}
     const failures: PackageReplacementOutcome<T>["failures"] = []
-    for (const prior of priors) {
-      if (!replaced.has(prior.pluginId)) continue
+    const down = new Set<string>()
+    const fail = (pluginId: string, error: unknown) => {
+      failures.push({ pluginId, error })
+      down.add(pluginId)
+    }
+    for (const { pluginId } of priors) {
+      if (!replaced.has(pluginId)) continue
       try {
-        await request.register(prior.pluginId, result)
-        await restoreRuntimeState(owner, prior.pluginId, prior.target, request.reason)
-        runtime[prior.pluginId] = prior.target
+        await request.register(pluginId, result)
       } catch (error) {
-        failures.push({ pluginId: prior.pluginId, error })
+        fail(pluginId, error)
       }
     }
-    // A plugin the commit left alone still has its old package: put back what
-    // was running.
-    const untouched = priors.filter((prior) => !replaced.has(prior.pluginId))
-    failures.push(...(await restoreRunning(untouched)))
+    const byId = new Map(priors.map((prior) => [prior.pluginId, prior]))
+    const started = new Set<string>()
+    // Ordered again: a new package may depend on other members than the old one.
+    for (const pluginId of dependencyOrder(owner, pluginIds)) {
+      if (down.has(pluginId)) continue
+      const prior = byId.get(pluginId)!
+      const changed = replaced.has(pluginId)
+      // A plugin the commit left alone still has its old package: put back
+      // what was running.
+      const state = changed ? prior.target : prior.running
+      try {
+        const missing = Object.keys(owner.manifestOf?.(pluginId)?.dependencies ?? {}).find((id) =>
+          down.has(id)
+        )
+        // Starting it would start the failed dependency along with it.
+        if (missing && (state === "enabled" || state === "suspended"))
+          throw new Error(`${pluginId} was not started: its dependency ${missing} is not running`)
+        started.add(pluginId)
+        await restoreRuntimeState(
+          operation,
+          pluginId,
+          state,
+          changed ? request.reason : `${request.reason}-restore`
+        )
+        if (changed) {
+          runtime[pluginId] = state
+          await owner.setRestartRequired?.(pluginId)
+        }
+      } catch (error) {
+        fail(pluginId, error)
+      }
+    }
+    for (const { pluginId, error } of failures.toReversed()) {
+      if (replaced.has(pluginId))
+        await leaveStopped(owner, operation, pluginId, request.reason, started.has(pluginId), error)
+    }
     return { result, runtime, failures }
   } finally {
     for (const reservation of reservations) owner.releasePluginRuntimeGraph(reservation)
@@ -256,7 +403,8 @@ export async function replacePluginPackages<T>(
 
 /**
  * Replace one plugin's package. A failure after the commit is thrown as it
- * came, with the new package in place; the caller decides how to report it.
+ * came, with the new package in place, its runtime stopped and marked as
+ * needing a restart; the caller decides how to report it.
  */
 export async function replacePluginPackage<T>(
   owner: PackageReplacementOwner,
@@ -279,21 +427,23 @@ export async function replacePluginPackage<T>(
 
 /** The plugin manager as a {@link PackageReplacementOwner}. */
 export function packageOwnerOf(manager: {
-  getPlugin(pluginId: string): { status: PluginStatus } | undefined
+  getPlugin(pluginId: string): { status: PluginStatus; manifest?: PluginGraphManifest } | undefined
   getPluginLifecycleState(pluginId: string): Promise<{ intent: PluginIntent; actual?: string }>
   hasUnresolvedActivationResources?(pluginId: string): boolean
   hasActiveActivationLease?(pluginId: string): boolean
-  enablePlugin(pluginId: string, reason?: string): Promise<void>
-  disablePlugin(pluginId: string, reason?: string): Promise<void>
-  suspendPlugin(pluginId: string, reason?: string): Promise<void>
-  loadPlugin(pluginId: string): Promise<void>
-  unloadPlugin(pluginId: string): Promise<void>
+  setRestartRequired?(pluginId: string, message?: string): Promise<void>
+  enablePlugin: RuntimeStateOwner["enablePlugin"]
+  disablePlugin: RuntimeStateOwner["disablePlugin"]
+  suspendPlugin: RuntimeStateOwner["suspendPlugin"]
+  loadPlugin: RuntimeStateOwner["loadPlugin"]
+  unloadPlugin: RuntimeStateOwner["unloadPlugin"]
   reservePluginRuntimeGraph(pluginId: string): PluginGraphReservation
   releasePluginRuntimeGraph(reservation: PluginGraphReservation): unknown
   withPluginPackageMutation<T>(pluginId: string, operation: () => Promise<T>): Promise<T>
 }): PackageReplacementOwner {
   return {
     statusOf: (pluginId) => manager.getPlugin(pluginId)?.status,
+    manifestOf: (pluginId) => manager.getPlugin(pluginId)?.manifest,
     intentOf: async (pluginId) => (await manager.getPluginLifecycleState(pluginId)).intent,
     isRuntimeStopped: (pluginId) =>
       isPluginRuntimeStopped(
@@ -306,11 +456,12 @@ export function packageOwnerOf(manager: {
         },
         pluginId
       ),
-    enablePlugin: (pluginId, reason) => manager.enablePlugin(pluginId, reason),
-    disablePlugin: (pluginId, reason) => manager.disablePlugin(pluginId, reason),
-    suspendPlugin: (pluginId, reason) => manager.suspendPlugin(pluginId, reason),
+    setRestartRequired: async (...args) => manager.setRestartRequired?.(...args),
+    enablePlugin: (...args) => manager.enablePlugin(...args),
+    disablePlugin: (...args) => manager.disablePlugin(...args),
+    suspendPlugin: (...args) => manager.suspendPlugin(...args),
     loadPlugin: (pluginId) => manager.loadPlugin(pluginId),
-    unloadPlugin: (pluginId) => manager.unloadPlugin(pluginId),
+    unloadPlugin: (...args) => manager.unloadPlugin(...args),
     reservePluginRuntimeGraph: (pluginId) => manager.reservePluginRuntimeGraph(pluginId),
     releasePluginRuntimeGraph: (reservation) => manager.releasePluginRuntimeGraph(reservation),
     withPluginPackageMutation: (pluginId, operation) =>

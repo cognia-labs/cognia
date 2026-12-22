@@ -158,15 +158,14 @@ describe("recorded gaps", () => {
   it("pins every clause an environment has not closed", () => {
     // Closing a gap means deleting its entry here, in contract.ts and in ADR-0258.
     expect(CONTRACT_GAPS).toEqual({
-      "desktop-update": { cancel: expect.any(String) },
-      "desktop-rollback": { identity: expect.any(String), cancel: expect.any(String) },
+      "desktop-update": {},
+      "desktop-rollback": {},
       "cli-update": {},
-      "vscode-install": { cancel: expect.any(String) },
+      "vscode-install": {},
       "headless-reconcile": {
         identity: expect.any(String),
         "before-commit": expect.any(String),
         cancel: expect.any(String),
-        "after-commit": expect.any(String),
       },
       "host-package-change": { cancel: expect.any(String) },
       "local-files": { cancel: expect.any(String) },
@@ -174,25 +173,23 @@ describe("recorded gaps", () => {
   })
 
   it("runs every scenario except an environment's recorded gaps", () => {
-    expect(scenariosFor("cli-update")).toHaveLength(REPLACEMENT_SCENARIOS.length)
-    expect(scenariosFor("desktop-update").map((s) => s.fault)).not.toContain("cancel")
-    expect(scenariosFor("vscode-install")).toHaveLength(REPLACEMENT_SCENARIOS.length - 1)
+    for (const closed of [
+      "cli-update",
+      "desktop-update",
+      "desktop-rollback",
+      "vscode-install",
+    ] as const) {
+      expect(scenariosFor(closed)).toHaveLength(REPLACEMENT_SCENARIOS.length)
+    }
     expect(scenariosFor("headless-reconcile").map((s) => s.fault)).toEqual([
       "none",
       "none",
       "none",
       "none",
+      "after-commit",
     ])
     expect(scenariosFor("host-package-change").map((s) => s.fault)).not.toContain("cancel")
     expect(scenariosFor("local-files")).toHaveLength(REPLACEMENT_SCENARIOS.length - 1)
-    expect(scenariosFor("desktop-rollback").map((s) => s.fault)).toEqual([
-      "none",
-      "none",
-      "none",
-      "none",
-      "before-commit",
-      "after-commit",
-    ])
   })
 })
 

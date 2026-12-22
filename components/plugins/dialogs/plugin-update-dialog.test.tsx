@@ -100,6 +100,41 @@ describe("PluginUpdateDialog", () => {
     expect(screen.getByText(/restartRequired/)).toBeVisible()
   })
 
+  it("cancels the running update, shows no error and stops the batch (I10)", async () => {
+    const client = makeClient([
+      { pluginId: "first", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+      { pluginId: "second", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+    ])
+    let finish!: (value: UpdateResult) => void
+    client.installUpdate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    __resetPluginUpdateClientForTests(client)
+    render(<PluginUpdateDialog open onClose={() => {}} />)
+    await screen.findAllByRole("button", { name: "install" })
+    fireEvent.click(screen.getByRole("button", { name: "installAll" }))
+    fireEvent.click(await screen.findByRole("button", { name: "cancel" }))
+    await waitFor(() => expect(client.cancelUpdate).toHaveBeenCalledWith("first"))
+    expect(screen.getByRole("button", { name: "cancelling" })).toBeDisabled()
+    await act(async () => {
+      finish({
+        success: false,
+        cancelled: true,
+        pluginId: "first",
+        previousVersion: "1.0.0",
+        newVersion: "2.0.0",
+        duration: 0,
+        error: "Update cancelled for first",
+      })
+    })
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(client.installUpdate).toHaveBeenCalledTimes(1)
+    expect(screen.getAllByRole("button", { name: "install" })).toHaveLength(2)
+  })
+
   it("clears the previous error as soon as a retry starts", async () => {
     const client = makeClient([
       { pluginId: "retry", currentVersion: "1.0.0", latestVersion: "2.0.0" },

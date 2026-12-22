@@ -448,7 +448,11 @@ describe("PluginLoader", () => {
 
     it("forwards the host-neutral invoker to Node-target plugin lifecycle calls", async () => {
       const hostInvoker = jest.fn()
-      const nodeLoader = new PluginLoader({ nodeHostInvoker: hostInvoker })
+      const hostSubscriber = jest.fn()
+      const nodeLoader = new PluginLoader({
+        nodeHostInvoker: hostInvoker,
+        nodeHostSubscriber: hostSubscriber,
+      })
       const plugin = createMockPlugin("node-host-plugin")
       plugin.manifest.engines = { node: ">=26" }
 
@@ -456,7 +460,11 @@ describe("PluginLoader", () => {
       await definition.activate({} as never)
 
       expect(launcherModule.launchPluginJs).toHaveBeenCalledWith(
-        expect.objectContaining({ hostInvoker })
+        expect.objectContaining({
+          hostInvoker,
+          hostSubscriber,
+          subscribeHostState: expect.any(Function),
+        })
       )
     })
 

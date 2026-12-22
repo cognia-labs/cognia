@@ -29,7 +29,7 @@ export type ContractEnvironment =
   | "host-package-change"
   /**
    * Files this desktop writes as a plugin's package: "Load unpacked" and a
-   * cogpack's embedded members (`replaceLocalPluginPackage`).
+   * cogpack's embedded members (`replaceLocalPluginPackages`).
    */
   | "local-files"
 
@@ -70,28 +70,15 @@ export const REPLACEMENT_SCENARIOS: readonly ReplacementScenario[] = Object.free
 export const CONTRACT_GAPS: Readonly<
   Record<ContractEnvironment, Readonly<Partial<Record<ReplacementFault, string>>>>
 > = Object.freeze({
-  "desktop-update": {
-    cancel:
-      "PluginUpdater.installUpdate takes no AbortSignal; a running update cannot be cancelled",
-  },
-  "desktop-rollback": {
-    identity:
-      "PluginRollbackManager.rollback checks the installed version only after the package changed; the safety snapshot then restores the previous package, stopped, with a restart requested",
-    cancel:
-      "PluginRollbackManager.rollback takes no AbortSignal; a running rollback cannot be cancelled",
-  },
+  "desktop-update": {},
+  "desktop-rollback": {},
   "cli-update": {},
-  "vscode-install": {
-    cancel:
-      "commitVscodeExtension has no cancel point; a caller cancels by discarding the staged graph instead of committing it",
-  },
+  "vscode-install": {},
   "headless-reconcile": {
     identity:
       "a runtime-changed event reports a package that already changed on disk; the command that changed it checked the identity",
     "before-commit": "the commit happened before the event; there is no step before it to fail",
     cancel: "the commit happened before the event; there is nothing left to cancel",
-    "after-commit":
-      "a reconcile that cannot register or restart the plugin is logged by the brain; nothing asks the user for a restart",
   },
   "host-package-change": {
     cancel:
@@ -99,7 +86,7 @@ export const CONTRACT_GAPS: Readonly<
   },
   "local-files": {
     cancel:
-      "replaceLocalPluginPackage takes no AbortSignal; the user cancels in the review before it starts",
+      "replaceLocalPluginPackages takes no AbortSignal; the user cancels in the review before it starts",
   },
 })
 

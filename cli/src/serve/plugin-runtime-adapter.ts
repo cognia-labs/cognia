@@ -29,6 +29,7 @@ interface PluginManagerLifecycle {
   registerDiskPlugin(manifest: PluginManifest, dir: string): Promise<void>
   getPlugin(id: string): { status: PluginStatus } | undefined
   getPluginLifecycleState(id: string): Promise<{ intent: PluginIntent }>
+  setRestartRequired(id: string, message?: string): Promise<void>
   loadPlugin(id: string): Promise<void>
   enablePlugin(id: string, reason?: string): Promise<void>
   disablePlugin(id: string, reason?: string): Promise<void>
@@ -93,7 +94,9 @@ async function defaultDispose(): Promise<void> {
  * replacement every environment shares, the plugin is stopped, the manifest on
  * disk registered, and the plugin brought back to the state it was in. A
  * plugin new to the brain starts; one whose durable intent is disabled stays
- * stopped either way. An event for a change this Host's own arm already
+ * stopped either way. One whose new package cannot be registered or started is
+ * left stopped and marked as needing a restart, the state the Host's own
+ * package changes report. An event for a change this Host's own arm already
  * applied (`host-package-change.ts`) is skipped. Uninstalls unload
  * contributions before removing the store projection.
  */
@@ -142,12 +145,13 @@ export function createNodePluginRuntimeAdapter(
       return
     }
 
-    const entry = await runnableEntry(change.pluginId)
     await replacePluginPackage(packageOwnerOf(manager), {
       pluginId: change.pluginId,
       // The package on disk already changed; only the runtime is left.
       commit: async () => undefined,
-      register: () => manager.registerDiskPlugin(entry.manifest, entry.dir),
+      // Inside the replacement: when the package on disk cannot be registered,
+      // the runtime of the one it replaced must not keep running either.
+      register: () => register(change.pluginId),
       whenNew: "enabled",
       reason: "headless-reconcile",
     })

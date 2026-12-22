@@ -53,7 +53,12 @@ export interface RestoreResult {
   error?: string
   duration: number
   requiresRestart: boolean
+  /** The archive was not what was asked for; the installed package was not touched. */
+  refused?: true
 }
+
+/** The Host's refusal of an archive that holds another version (`backup.rs`). */
+const BACKUP_IDENTITY_MISMATCH = "PLUGIN_BACKUP_IDENTITY_MISMATCH"
 
 export interface BackupContents {
   manifest: Record<string, unknown>
@@ -399,8 +404,14 @@ export class PluginBackupManager {
   /**
    * Queue owners pass their stopped runtime to avoid re-entering its lifecycle
    * queue. Direct pending-recovery callers acquire that package fence here.
+   * `expectedVersion` is the version the user chose to go back to; the Host
+   * refuses an archive that holds another one before it replaces anything.
    */
-  async restore(backupId: string, stoppedRuntime?: PluginManager): Promise<RestoreResult> {
+  async restore(
+    backupId: string,
+    stoppedRuntime?: PluginManager,
+    expectedVersion?: string
+  ): Promise<RestoreResult> {
     const startTime = Date.now()
 
     // Find backup
@@ -432,7 +443,7 @@ export class PluginBackupManager {
         const { getPluginManager } = await import("../core/manager")
         const manager = getPluginManager()
         return await manager.withPluginPackageMutation(backup.pluginId, () =>
-          this.restore(backupId, manager)
+          this.restore(backupId, manager, expectedVersion)
         )
       }
       if (stoppedRuntime) {
@@ -468,6 +479,7 @@ export class PluginBackupManager {
       await invoke("plugin_backup_restore", {
         pluginId: backup.pluginId,
         backupId: backup.id,
+        ...(expectedVersion === undefined ? {} : { expectedVersion }),
       })
       if (backup.metadata?.hostStateRestorePending === true) this.completeUpdateRecovery(backup.id)
 
@@ -479,13 +491,19 @@ export class PluginBackupManager {
         requiresRestart,
       }
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      // Discarding a pending update first already moved the package.
+      const refused =
+        message.includes(BACKUP_IDENTITY_MISMATCH) &&
+        backup.metadata?.hostStateRestorePending !== true
       return {
         success: false,
         pluginId: backup.pluginId,
         restoredVersion: backup.version,
-        error: error instanceof Error ? error.message : String(error),
+        error: message,
         duration: Date.now() - startTime,
         requiresRestart,
+        ...(refused ? { refused: true as const } : {}),
       }
     }
   }

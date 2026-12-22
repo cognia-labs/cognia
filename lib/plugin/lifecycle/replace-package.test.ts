@@ -7,7 +7,9 @@ import {
   replacePluginPackage,
   replacePluginPackages,
   type PackageReplacementOwner,
+  type PluginGraphManifest,
 } from "./replace-package"
+import { PluginLifecycleCoordinator } from "@/lib/plugin/core/lifecycle-coordinator"
 
 type Status = "installed" | "loaded" | "enabled" | "disabled" | "suspended"
 
@@ -56,6 +58,10 @@ const register = (o: ReturnType<typeof owner>) => async (pluginId: string) => {
   o.events.push(`register:${pluginId}`)
   if (o.status[pluginId] === undefined) o.status[pluginId] = "installed"
 }
+
+/** Every start, as `id:reason`. */
+const enables = (o: PackageReplacementOwner) =>
+  (o.enablePlugin as jest.Mock).mock.calls.map(([id, reason]) => `${id}:${reason}`)
 
 describe("replacePluginPackage", () => {
   it("returns each runtime state to what it was", async () => {
@@ -158,18 +164,20 @@ describe("replacePluginPackages", () => {
     expect(o.events).toEqual([
       "reserve:b",
       "reserve:a",
+      // Dependents stop before what they need: the reverse of the start order.
+      "unload:a",
       "disable:b",
       "unload:b",
-      "unload:a",
       // Locks are taken in a stable order whatever the request's order.
       "lock:a",
       "lock:b",
       "lock:c",
+      // Every manifest is registered before anything starts.
       "register:b",
-      "enable:b",
       "register:a",
-      "load:a",
       "register:c",
+      "enable:b",
+      "load:a",
       "enable:c",
       "release:b",
       "release:a",
@@ -212,8 +220,7 @@ describe("replacePluginPackages", () => {
 
     expect(commit).not.toHaveBeenCalled()
     expect(o.status.clean).toBe("enabled")
-    expect(o.enablePlugin).toHaveBeenCalledWith("clean", "test-restore")
-    expect(o.enablePlugin).not.toHaveBeenCalledWith("stuck", "test-restore")
+    expect(enables(o)).toEqual(["clean:test-restore"])
   })
 
   it("leaves stopped a plugin whose package the failed commit could not put back", async () => {
@@ -232,8 +239,7 @@ describe("replacePluginPackages", () => {
     ).rejects.toBe(unsettled)
 
     expect(o.status.settled).toBe("enabled")
-    expect(o.enablePlugin).toHaveBeenCalledWith("settled", "test-restore")
-    expect(o.enablePlugin).not.toHaveBeenCalledWith("unsettled", "test-restore")
+    expect(enables(o)).toEqual(["settled:test-restore"])
     expect(o.status.unsettled).not.toBe("enabled")
   })
 
@@ -248,7 +254,8 @@ describe("replacePluginPackages", () => {
 
     await expect(
       replacePluginPackages(o, {
-        pluginIds: ["a", "b"],
+        // The last one listed stops first, so `a` is down when `b` refuses.
+        pluginIds: ["b", "a"],
         commit,
         register: register(o),
         reason: "test",
@@ -258,7 +265,7 @@ describe("replacePluginPackages", () => {
     expect(commit).not.toHaveBeenCalled()
     expect(o.status.a).toBe("enabled")
     expect(o.status.b).toBe("enabled")
-    expect(o.enablePlugin).toHaveBeenCalledWith("a", "test-restore")
+    expect(enables(o)).toEqual(["a:test-restore"])
   })
 
   it("attributes untouched restore failures to the actual failing plugin id (HU-24)", async () => {
@@ -281,6 +288,207 @@ describe("replacePluginPackages", () => {
     expect(outcome.failures).toHaveLength(1)
     expect(outcome.failures[0]?.pluginId).toBe("second")
     expect(String(outcome.failures[0]?.error)).toContain("second failed to restart")
+  })
+})
+
+describe("asking for a restart (I11)", () => {
+  const marked = (o: ReturnType<typeof owner>) => {
+    const setRestartRequired = jest.fn(async (_id: string, _message?: string) => undefined)
+    o.setRestartRequired = setRestartRequired
+    return setRestartRequired
+  }
+
+  it("stops what a failed start left running, then marks the plugin", async () => {
+    const o = owner({ broken: "enabled", fine: "enabled" })
+    const setRestartRequired = marked(o)
+    const enable = (o.enablePlugin as jest.Mock).getMockImplementation()!
+    ;(o.enablePlugin as jest.Mock).mockImplementation(async (pluginId: string) => {
+      await enable(pluginId)
+      if (pluginId === "broken") throw new Error("v2 does not start")
+    })
+    setRestartRequired.mockImplementation(async (id, message) => {
+      if (message !== undefined) o.events.push(`mark:${id}`)
+    })
+    const outcome = await replacePluginPackages(o, {
+      pluginIds: ["broken", "fine"],
+      commit: async () => undefined,
+      register: register(o),
+      reason: "test",
+    })
+    expect(outcome.failures.map(({ pluginId }) => pluginId)).toEqual(["broken"])
+    expect(o.status).toEqual({ broken: "installed", fine: "enabled" })
+    expect(o.events.slice(o.events.lastIndexOf("disable:broken"))).toEqual([
+      "disable:broken",
+      "unload:broken",
+      "mark:broken",
+      "release:broken",
+      "release:fine",
+    ])
+    expect(setRestartRequired.mock.calls).toEqual([["fine"], ["broken", "v2 does not start"]])
+  })
+
+  it("says when the failed start could not be stopped either", async () => {
+    const o = owner({ demo: "loaded" })
+    const setRestartRequired = marked(o)
+    o.loadPlugin = jest.fn(async () => {
+      o.disablePlugin = jest.fn().mockRejectedValue(new Error("worker still alive"))
+      throw new Error("v2 does not load")
+    })
+    await expect(
+      replacePluginPackage(o, {
+        pluginId: "demo",
+        commit: async () => undefined,
+        register: () => register(o)("demo"),
+        reason: "test",
+      })
+    ).rejects.toThrow("v2 does not load")
+    expect(setRestartRequired).toHaveBeenCalledWith(
+      "demo",
+      "v2 does not load; stopping it also failed: worker still alive"
+    )
+  })
+
+  it("marks a package its commit could not put back, and nothing for a refused one", async () => {
+    const o = owner({ demo: "enabled" })
+    const setRestartRequired = marked(o)
+    const replaceWith = (error: Error) =>
+      replacePluginPackage(o, {
+        pluginId: "demo",
+        commit: async () => {
+          throw error
+        },
+        register: () => register(o)("demo"),
+        reason: "test",
+      }).catch(() => undefined)
+    await replaceWith(new Error("disk full"))
+    expect(setRestartRequired).not.toHaveBeenCalled()
+    await replaceWith(new PluginPackageUnsettledError("demo", "half replaced"))
+    expect(setRestartRequired.mock.calls).toEqual([["demo", "half replaced"]])
+  })
+})
+
+describe("members that depend on each other (I06, I07)", () => {
+  /** A fake owner whose reservations and admission are the real coordinator's. */
+  function graph(
+    initial: Record<string, Status>,
+    manifests: Record<string, PluginGraphManifest>,
+    coordinator = new PluginLifecycleCoordinator()
+  ) {
+    const o = owner(initial)
+    o.manifestOf = (pluginId) => manifests[pluginId]
+    o.reservePluginRuntimeGraph = (pluginId) => coordinator.reserveProviderDrain("host", pluginId)
+    o.releasePluginRuntimeGraph = (reservation) => coordinator.releaseProviderDrain(reservation)
+    o.enablePlugin = jest.fn(async (pluginId, _reason, options) => {
+      coordinator.assertProvidersAccepting(
+        Object.keys(manifests[pluginId]?.dependencies ?? {}),
+        options?.reservations
+      )
+      o.events.push(`enable:${pluginId}`)
+      o.status[pluginId] = "enabled"
+    })
+    return { o, coordinator }
+  }
+  const addonNeedsBase = { base: {}, addon: { dependencies: { base: "^1.0.0" } } }
+
+  it.each([
+    ["the dependency first", ["base", "addon"]],
+    ["the dependent first", ["addon", "base"]],
+  ])("starts a new addon on the base it was carried with, %s", async (_name, pluginIds) => {
+    const { o, coordinator } = graph({ base: "enabled" }, addonNeedsBase)
+    const outcome = await replacePluginPackages(o, {
+      pluginIds,
+      commit: async () => undefined,
+      register: async (pluginId) => {
+        await register(o)(pluginId)
+        // Everybody else's dependents of `base` still wait.
+        expect(() => coordinator.assertProvidersAccepting(["base"])).toThrow("base is draining")
+      },
+      whenNew: "enabled",
+      reason: "transfer",
+    })
+    expect(outcome.failures).toEqual([])
+    expect(outcome.runtime).toEqual({ base: "enabled", addon: "enabled" })
+    expect(o.events.filter((event) => event.startsWith("enable:"))).toEqual([
+      "enable:base",
+      "enable:addon",
+    ])
+    expect(coordinator.isProviderDraining("base")).toBe(false)
+  })
+
+  it("stops dependents first, and starts a service consumer after its provider", async () => {
+    const { o } = graph(
+      { consumer: "enabled", provider: "enabled" },
+      {
+        consumer: { requiresServices: { "acme.api": "^1.0.0" } },
+        provider: { providesServices: { "acme.api": "1.0.0" } },
+      }
+    )
+    await replacePluginPackages(o, {
+      pluginIds: ["consumer", "provider"],
+      commit: async () => undefined,
+      register: register(o),
+      reason: "test",
+    })
+    expect(o.events.filter((event) => /^(disable|enable):/.test(event))).toEqual([
+      "disable:consumer",
+      "disable:provider",
+      "enable:provider",
+      "enable:consumer",
+    ])
+  })
+
+  it("does not start a dependent on a dependency that did not come back", async () => {
+    const { o } = graph({ base: "enabled", addon: "enabled" }, addonNeedsBase)
+    const outcome = await replacePluginPackages(o, {
+      pluginIds: ["base", "addon"],
+      commit: async () => undefined,
+      register: async (pluginId) => {
+        if (pluginId === "base") throw new Error("not discovered")
+      },
+      reason: "test",
+    })
+    expect(outcome.failures.map(({ pluginId, error }) => [pluginId, String(error)])).toEqual([
+      ["base", "Error: not discovered"],
+      ["addon", "Error: addon was not started: its dependency base is not running"],
+    ])
+    expect(enables(o)).toEqual([])
+  })
+
+  it("still waits for another operation that holds the same dependency", async () => {
+    const { o, coordinator } = graph({ base: "enabled" }, addonNeedsBase)
+    const other = coordinator.reserveProviderDrain("host", "base")
+    const outcome = await replacePluginPackages(o, {
+      pluginIds: ["base", "addon"],
+      commit: async () => undefined,
+      register: register(o),
+      whenNew: "enabled",
+      reason: "test",
+    })
+    expect(outcome.failures.map(({ pluginId, error }) => [pluginId, String(error)])).toEqual([
+      ["addon", "PluginProviderDrainingError: Plugin dependency base is draining"],
+    ])
+    expect(coordinator.isProviderDraining("base")).toBe(true)
+    coordinator.releaseProviderDrain(other)
+    expect(coordinator.isProviderDraining("base")).toBe(false)
+  })
+
+  it("releases what it already holds when a later member is held by another manager", async () => {
+    const { o, coordinator } = graph({ a: "enabled", b: "enabled" }, {})
+    coordinator.reserveProviderDrain("another-manager", "b")
+    const commit = jest.fn(async () => undefined)
+    await expect(
+      replacePluginPackages(o, {
+        pluginIds: ["a", "b"],
+        commit,
+        register: register(o),
+        reason: "test",
+      })
+    ).rejects.toThrow("b is draining")
+    expect(coordinator.isProviderDraining("a")).toBe(false)
+    expect(coordinator.isProviderDraining("b")).toBe(true)
+    // Nothing was stopped on the way to the refusal.
+    expect(o.status).toEqual({ a: "enabled", b: "enabled" })
+    expect(commit).not.toHaveBeenCalled()
   })
 })
 

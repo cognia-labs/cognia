@@ -76,6 +76,8 @@ const registeredProofIds = new Map<symbol, number>()
 let nextLocalProofId = 0
 function localProofKey(proof: PersonalCredentialContext["localAuthorization"]) {
   if (proof === undefined) return null
+  // Untyped callers can pass anything; credential admission refuses it.
+  if (typeof proof !== "symbol") return "forged"
   if (Symbol.keyFor(proof) === undefined) {
     let id = localProofIds.get(proof)
     if (id === undefined) {

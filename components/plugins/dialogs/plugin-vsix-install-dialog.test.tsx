@@ -54,7 +54,7 @@ jest.mock("@/lib/plugin/origin/install-origin", () => ({
   recordInstallOrigin: jest.fn(async () => undefined),
 }))
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { PluginVsixInstallDialog } from "./plugin-vsix-install-dialog"
 import { installVsix } from "@/lib/plugin/vscode-shim/vsix-installer"
 import { upsertPlugin } from "@/lib/db/plugins"
@@ -200,6 +200,25 @@ describe("PluginVsixInstallDialog", () => {
       "plugin_vscode_install_vsix",
       expect.objectContaining({ vsixBase64: expect.any(String) })
     )
+  })
+
+  it("cancels a running install before the host replaces anything (I10)", async () => {
+    installVsixMock.mockResolvedValueOnce(fakeParsedVsix())
+    const onOpenChange = jest.fn()
+    installFilePicker()
+    render(<PluginVsixInstallDialog open onOpenChange={onOpenChange} />)
+    fireEvent.click(screen.getByText("choose"))
+    await waitFor(() => screen.getByText("rust-analyzer"))
+    act(() => {
+      fireEvent.click(screen.getByText("install"))
+    })
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }))
+    expect(screen.getByRole("button", { name: "cancelling" })).toBeDisabled()
+    // Back to the review the user read, with nothing installed and no error.
+    await waitFor(() => expect(screen.getByRole("button", { name: "install" })).toBeEnabled())
+    expect(screen.queryByText("parseError")).toBeNull()
+    expect(invokeMock).not.toHaveBeenCalledWith("plugin_vscode_install_vsix", expect.anything())
+    expect(onOpenChange).not.toHaveBeenCalled()
   })
 
   it("refuses to install outside the desktop app, and says why", async () => {

@@ -18,6 +18,7 @@ import { recordInstallOrigin, resolvePluginOrigin } from "../origin/install-orig
 import { getDb } from "@/lib/db/schema"
 import { restorePluginDataSnapshot } from "../dexie/bridge"
 import {
+  assertPluginDataRollbackReady,
   describePluginDataRollback,
   PluginDataRestoreUnconfirmedError,
   type PluginDataRollback,
@@ -62,6 +63,8 @@ export interface RollbackResult {
   toVersion: string
   duration: number
   error?: string
+  /** Cancelled through `RollbackOptions.signal` before the package changed. */
+  cancelled?: true
   /** The plugin's data was put back to the snapshot taken before a migration. */
   dataRestored: boolean
   requiresRestart: boolean
@@ -76,6 +79,11 @@ export interface RollbackOptions {
    * saved since. Required when the rollback crosses a data migration.
    */
   confirmedDataSnapshot?: string
+  /**
+   * Cancels the rollback up to the moment the package is replaced; the plugin
+   * goes back to the state it was in. From then on it runs to its end.
+   */
+  signal?: AbortSignal
 }
 
 export interface RollbackConfig {
@@ -221,6 +229,7 @@ export class PluginRollbackManager {
     options: RollbackOptions = {}
   ): Promise<RollbackResult> {
     const startTime = Date.now()
+    const { signal } = options
     const info = await this.getRollbackInfo(pluginId)
     const fromVersion = info.currentVersion
     const candidates = info.availableVersions.filter((v) => v.version === targetVersion)
@@ -252,6 +261,9 @@ export class PluginRollbackManager {
       if (data.kind === "restore" && options.confirmedDataSnapshot !== data.snapshotId) {
         throw new PluginDataRestoreUnconfirmedError(pluginId, data.snapshotId)
       }
+      if (data.kind === "restore") {
+        await assertPluginDataRollbackReady(pluginDb, pluginId, data.snapshotId)
+      }
 
       if (!versionInfo || (versionInfo.source === "backup" && !backupId)) {
         throw new Error("The selected rollback target is no longer available")
@@ -260,6 +272,8 @@ export class PluginRollbackManager {
       if (!backupId && !this.matchesRegistry(pluginId, fromVersion, originBefore)) {
         throw new Error("The plugin install origin changed before rollback")
       }
+
+      signal?.throwIfAborted()
 
       // Step 1: Create backup if configured
       if (this.config.createBackupBeforeRollback) {
@@ -276,6 +290,7 @@ export class PluginRollbackManager {
         // The safety snapshot a failure after the package changed restores.
         safetyBackupId = backupResult.backup?.id
       }
+      signal?.throwIfAborted()
       // The TS manager owns frontend modules, contributions and graph leases.
       // Native status changes alone leave the old UI and commands alive.
       reservation = lifecycle.reservePluginRuntimeGraph(pluginId)
@@ -307,10 +322,11 @@ export class PluginRollbackManager {
       if (backupId) {
         await lifecycle.withPluginPackageMutation(pluginId, async () => {
           await assertStopped()
+          signal?.throwIfAborted()
           packageMutated = true
-          // Restore from backup
           const backupManager = getPluginBackupManager()
-          const restoreResult = await backupManager.restore(backupId, lifecycle)
+          const restoreResult = await backupManager.restore(backupId, lifecycle, targetVersion)
+          if (restoreResult.refused) packageMutated = false
           pendingRestore ||= restoreResult.requiresRestart
           if (!restoreResult.success) {
             throw new Error(`Restore failed: ${restoreResult.error}`)
@@ -326,6 +342,7 @@ export class PluginRollbackManager {
         // reports success.
         const installResult = await getPluginMarketplace().installPlugin(pluginId, targetVersion, {
           installDependencies: false,
+          ...(signal ? { signal } : {}),
         })
         if (!installResult.success) {
           throw new Error(installResult.error || "Marketplace install failed")
@@ -386,6 +403,8 @@ export class PluginRollbackManager {
       pendingRestore ||=
         lifecycle.hasUnresolvedActivationResources(pluginId) ||
         (error instanceof Error && error.name === "PluginActivationConflictError")
+      // A registry install reports its own cancellation as a failed result.
+      const cancelled = Boolean(signal?.aborted) && !packageMutated && !pendingRestore
       const cause = error instanceof Error ? error.message : String(error)
       // The newer package may come back below, but the data stays restored:
       // the user agreed to discard it, and that package migrates it again.
@@ -420,6 +439,7 @@ export class PluginRollbackManager {
         error: errorMessage,
         dataRestored,
         requiresRestart: pendingRestore,
+        ...(cancelled ? { cancelled: true as const } : {}),
         ...(compensation ? { rollback: compensation } : {}),
       }
       return result

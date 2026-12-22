@@ -80,7 +80,7 @@ The README renders through `MarkdownRenderer` with `untrusted` set for every plu
 - **Writes:** the recorder batches deltas and merges them into the row, so concurrent writers in the same hour add up instead of overwriting each other. It flushes on a timer and when the page is hidden.
 - **Retention:** rows older than 30 days are pruned at most once a day. Uninstalling a plugin with its data removes its rows.
 - **Reads:** the Data tab reads only these rows, through `usePluginTelemetry(id, range)`, plus live sources (rate-limit buckets, the storage estimate, scheduled-run health).
-- **Recommendations:** `generateRecommendations` reads the same rows.
+- **Recommendations:** `rankPluginRecommendations` reads the same rows (§10).
 
 `PluginAnalyticsStore` and its `localStorage` key are deleted. A command counts once per run on whichever path ran it: a manifest command where the plugin's `onCommand` handles it, and a command the plugin registered itself (`ctx.commands`, a shortcut, a VS Code extension command) at the contract registry, through `observeCommandExecutions`. A quick action or tray item that names a command or a slash line is counted where that target runs (its registry entry is marked `forwards`), so one click is one call; one with an inline `run` is counted as itself. A run a guard denied is not counted, and a command another one runs counts as its own run.
 
@@ -173,8 +173,16 @@ The update diff and the transfer install read agent packages too.
 ### 10. Discover searches every source
 
 - **Search:** across built-in, workspace, featured and every configured marketplace source.
-- **Favorites:** the person's.
-- **Recommendations:** local workspace signals and `generateRecommendations` (§3).
+- **Favorites (built):** a star on every Discover card and on the detail. A favorite is keyed by its source and plugin id, because two sources can publish the same id, and is stored per account (`plugin-marketplace-store`), so it neither follows an account switch nor outlives the account.
+  - The favorites view composes with the search, the source and the ranking.
+  - A favorite keeps its name, description and author. When its source stops listing it, or the source is removed, it stays in the view marked unavailable until the person removes it. A source that cannot be reached is reported as such, not as gone.
+  - The registry and Open VSX answer in pages, so the view asks them for the exact plugins it cannot find on the page. It asks only while it is open.
+- **Recommendations (built):** `rankPluginRecommendations` over the last 30 days of telemetry (§3), on this device. Nothing it reads or derives is sent.
+  - An installed plugin counts as used often from 5 tool or command runs. Its own `ctx.*` calls do not count, because background work makes them too. Its runs count toward each capability it declares.
+  - Candidates are the registry entries the page already holds. GitHub catalogs and Open VSX list no capabilities, so nothing from them is recommended. Workspace signals are not used.
+  - Each one says why: the capability it shares, the used plugin that has it, and how often that plugin ran.
+  - Installed plugins, plugins this platform cannot run, and plugins marked "Not interested" are left out. "Not interested" is kept per account and can be undone from the message or later from the strip.
+  - Without usage there is no strip, only the featured one. Ties are ordered by plugin id.
 - **Catalog shelf:** a GitHub `marketplace.json` catalog gains a `cogpacks` array, `{ name, description?, version?, url, sha256, publisherKey }`. `url` is repository-relative or HTTPS, `sha256` pins the file's bytes, and `publisherKey` is the key the cogpack's signature must verify against (ADR-0209). Discover shows those cogpacks on a shelf and installs them through the normal cogpack import, which refuses a mismatch.
 - **Recommended source:** the first-party repository `cognia-labs/cognia-plugins` ships such a catalog.
 

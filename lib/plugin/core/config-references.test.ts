@@ -44,6 +44,7 @@ import {
   refreshPluginConfigEnvironment,
   resolvePluginRuntimeConfig,
   setPluginConfigValueAt,
+  stagePluginConfigSecrets,
   subscribePluginConfigReferences,
   toPluginConfigPath,
   type PluginConfigEnvReader,
@@ -331,6 +332,46 @@ describe("externalizePluginConfigSecrets", () => {
       (caught: unknown) => caught
     )
     expect(isPluginSettingsError(removal, "secret-store-unavailable")).toBe(true)
+  })
+})
+
+describe("stagePluginConfigSecrets", () => {
+  it("restores every secret already changed when a later one is refused", async () => {
+    const keychain = memoryKeychain()
+    keychain.entries.set("p/apiKey", "old-a")
+    keychain.entries.set("p/token", "old-t")
+    __setPluginConfigReferenceBackendsForTesting({ secrets: keychain })
+    // The refusal arrives after the value landed: the entry still goes back.
+    keychain.write.mockImplementation(async (ref: { field: string }, value: string) => {
+      keychain.entries.set(`p/${ref.field}`, value)
+      if (value === "new-t") throw new Error("locked")
+    })
+    await expect(
+      stagePluginConfigSecrets("p", manifest, { apiKey: "new-a", token: "new-t" })
+    ).rejects.toMatchObject({ code: "secret-store-unavailable" })
+    expect([...keychain.entries]).toEqual([
+      ["p/apiKey", "old-a"],
+      ["p/token", "old-t"],
+    ])
+  })
+
+  it("lets the plugin read the new secret only once the save committed", async () => {
+    const keychain = memoryKeychain()
+    keychain.entries.set("p/apiKey", "old")
+    __setPluginConfigReferenceBackendsForTesting({ secrets: keychain })
+    const stored = { apiKey: "$KEYCHAIN" }
+    await primePluginConfigReferences("p", manifest, stored)
+    const read = () => resolvePluginRuntimeConfig("p", manifest, stored).apiKey
+
+    const failed = await stagePluginConfigSecrets("p", manifest, { apiKey: "new" })
+    expect(read()).toBe("old")
+    await failed.rollback()
+    expect(read()).toBe("old")
+    expect(keychain.entries.get("p/apiKey")).toBe("old")
+
+    const saved = await stagePluginConfigSecrets("p", manifest, { apiKey: "new" })
+    saved.commit()
+    expect(read()).toBe("new")
   })
 })
 

@@ -10,6 +10,7 @@
  * live, taken before teardown, and one way to return to it.
  */
 
+import type { PluginGraphOperationOptions } from "@/lib/plugin/core/lifecycle-coordinator"
 import type { PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
 
 /** What was live before teardown, in the terms the lifecycle can restore. */
@@ -40,11 +41,23 @@ export function runtimeResumeStateOf(
 export interface RuntimeStateOwner {
   statusOf?(pluginId: string): string | undefined
   getPlugin?(pluginId: string): { status: string } | undefined
-  enablePlugin(pluginId: string, reason?: string): Promise<void>
-  disablePlugin(pluginId: string, reason?: string): Promise<void>
-  suspendPlugin(pluginId: string, reason?: string): Promise<void>
+  enablePlugin(
+    pluginId: string,
+    reason?: string,
+    options?: PluginGraphOperationOptions
+  ): Promise<void>
+  disablePlugin(
+    pluginId: string,
+    reason?: string,
+    options?: PluginGraphOperationOptions
+  ): Promise<void>
+  suspendPlugin(
+    pluginId: string,
+    reason?: string,
+    options?: PluginGraphOperationOptions
+  ): Promise<void>
   loadPlugin(pluginId: string): Promise<void>
-  unloadPlugin(pluginId: string): Promise<void>
+  unloadPlugin(pluginId: string, options?: PluginGraphOperationOptions): Promise<void>
 }
 
 /** Stop whatever `state` says is running, so the package can be replaced. */

@@ -19,7 +19,7 @@
 //     is lost, and only that answer authorizes the restore (ADR-0258).
 //   - Dates are formatted for the user's locale, not sliced out of ISO.
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { HistoryIcon, RotateCcwIcon } from "lucide-react"
 import {
@@ -105,6 +105,8 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
   const [loaded, setLoaded] = useState<LoadedInfo | null>(null)
   const [loadError, setLoadError] = useState<{ pluginId: string; message: string } | null>(null)
   const [busyVersion, setBusyVersion] = useState<string | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+  const running = useRef<AbortController | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmVersion, setConfirmVersion] = useState<VersionInfo | null>(null)
   const tauri = isTauri()
@@ -147,6 +149,9 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
     const version = target.version
     setBusyVersion(target.backupId ?? version)
     setActionError(null)
+    setCancelling(false)
+    const controller = new AbortController()
+    running.current = controller
     try {
       // The confirmation showed this snapshot; restoring any other is refused.
       const result = await getClient().rollback(pluginId, version, {
@@ -154,7 +159,9 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
         ...(target.data.kind === "restore"
           ? { confirmedDataSnapshot: target.data.snapshotId }
           : {}),
+        signal: controller.signal,
       })
+      if (result.cancelled) return
       if (!result.success) {
         setActionError(result.error ?? t("rollbackFailed"))
         return
@@ -256,6 +263,20 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
                         )}
                         <PluginDataRollbackHint data={version.data} />
                       </div>
+                      {busyVersion === (version.backupId ?? version.version) && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="pointer-coarse:h-9"
+                          disabled={cancelling}
+                          onClick={() => {
+                            setCancelling(true)
+                            running.current?.abort(new Error("Rollback cancelled"))
+                          }}
+                        >
+                          {cancelling ? t("cancelling") : t("cancel")}
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"

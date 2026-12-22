@@ -134,6 +134,20 @@ export async function writePluginUserOverrides(
   pluginId: string,
   change: (current: PluginUserOverrides) => PluginUserOverrides
 ): Promise<PluginUserOverrides> {
+  const { overrides, publish } = await storePluginUserOverrides(pluginId, change)
+  publish()
+  return overrides
+}
+
+/**
+ * The row half of {@link writePluginUserOverrides}, for a change that is part
+ * of a larger database transaction. Call `publish` once that transaction
+ * committed; until then the cache and its subscribers keep the old overrides.
+ */
+export async function storePluginUserOverrides(
+  pluginId: string,
+  change: (current: PluginUserOverrides) => PluginUserOverrides
+): Promise<{ overrides: PluginUserOverrides; publish: () => void }> {
   let stored: PluginUserOverrides = EMPTY
   const result = await updatePluginUserOverrides(pluginId, (current) => {
     const next = normalizePluginUserOverrides({
@@ -146,9 +160,13 @@ export async function writePluginUserOverrides(
   if (result === null) {
     throw new PluginSettingsError("not-installed", pluginId, `Plugin ${pluginId} is not installed`)
   }
-  cache.set(pluginId, stored)
-  notify(pluginId, stored)
-  return stored
+  return {
+    overrides: stored,
+    publish: () => {
+      cache.set(pluginId, stored)
+      notify(pluginId, stored)
+    },
+  }
 }
 
 /** Hear every override change, from any plugin. Returns the unsubscribe. */

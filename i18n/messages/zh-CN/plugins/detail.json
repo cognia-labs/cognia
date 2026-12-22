@@ -83,6 +83,7 @@
     "stopping": "正在停止",
     "waiting": "正在等待服务"
   },
+  "restartRequired": "已安装的插件包发生变更，但新包未能启动：{message}。请关闭后重新开启插件，或重启其所在主机。",
   "logs": {
     "aria": "插件运行时日志条目",
     "clear": "清空",

@@ -34,10 +34,9 @@ import { recordHotReloadEvent } from "@/stores/plugin-runtime/hot-reload-history
 interface InstallPayload {
   plugin_id: string
   /**
-   * Which driver installed it. The in-app "Load unpacked" flow
-   * (`plugin_install_from_directory`) and the loopback CLI bridge both emit
-   * `cli-bridge:plugin-installed`, so without this the panel would credit the
-   * CLI for a drag-and-drop install.
+   * Which driver installed it. The in-app installers and the loopback CLI
+   * bridge all emit `cli-bridge:plugin-installed`, so without this the panel
+   * would credit the CLI for a drag-and-drop install.
    */
   source?: string
 }
@@ -59,10 +58,11 @@ const DEV_SESSION_EVENT = "cli-bridge:plugin-dev-session"
 const CLI_SOURCE = "cli"
 const APP_SOURCE = "app"
 
-/** `plugin_install_from_directory` is the in-app "Load unpacked" flow. */
-function installSource(payload: InstallPayload): string {
-  return payload.source === "load-unpacked" ? APP_SOURCE : CLI_SOURCE
-}
+/**
+ * "Load unpacked" (`plugin_install_from_directory`) and a cogpack's embedded
+ * members (`plugin_install_from_files`), both installed by this app.
+ */
+const APP_INSTALLS: ReadonlySet<string | undefined> = new Set(["load-unpacked", "cogpack"])
 
 /**
  * Mount once at the app root (next to the other plugin runtime mounts).
@@ -86,13 +86,14 @@ export function useCliBridgeEvents(): void {
           loggers.plugin.info(`[cli-bridge] install event for ${id}`)
           recordHotReloadEvent({
             pluginId: id,
-            source: installSource(event.payload),
+            source: APP_INSTALLS.has(event.payload.source) ? APP_SOURCE : CLI_SOURCE,
             kind: "install",
             status: "success",
             timestamp: Date.now(),
           })
-          // Load unpacked owns discovery inside its replacement transaction.
-          if (event.payload.source !== "load-unpacked") void refreshManagerScan()
+          // The app's own installs run discovery inside their replacement
+          // transaction, once however many packages it holds.
+          if (!APP_INSTALLS.has(event.payload.source)) void refreshManagerScan()
         })
         const unUninstall = await listen<UninstallPayload>(UNINSTALL_EVENT, (event) => {
           const id = event.payload?.plugin_id

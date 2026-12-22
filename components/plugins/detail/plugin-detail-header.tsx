@@ -118,6 +118,7 @@ export function PluginDetailHeader({ plugin, onClose, reserveCloseCorner }: Prop
   // Name and description in the user's language (manifest nameKey / descriptionKey).
   const { name: displayName, description } = useLocalizedPluginText(plugin)
   const lifecycleActual = plugin.lifecycle?.actual
+  const restartRequired = plugin.lifecycle?.restartRequired
   // Logs belong to the log panel. Every runtime has a channel now, so an
   // unrecognised stored type is the only reason the item is missing.
   const logSources = isPluginType(plugin.type) ? logSourcesFor(plugin.type) : null
@@ -199,7 +200,10 @@ export function PluginDetailHeader({ plugin, onClose, reserveCloseCorner }: Prop
           loading={isLoading}
           lifecycle={plugin.lifecycle}
         />
-        {lifecycleActual && lifecycleActual !== "active" && lifecycleActual !== "inactive" && (
+        {lifecycleActual &&
+          lifecycleActual !== "active" &&
+          lifecycleActual !== "inactive" &&
+          !(restartRequired && lifecycleActual === "error") && (
           <Badge variant={lifecycleActual === "dirty" ? "destructive" : "secondary"}>
             {t(`lifecycle.${lifecycleActual}`)}
           </Badge>
@@ -223,6 +227,15 @@ export function PluginDetailHeader({ plugin, onClose, reserveCloseCorner }: Prop
         <PluginRuntimeWarnings plugin={plugin} />
         <PluginPythonEnvironmentBadge plugin={plugin} />
       </div>
+
+      {restartRequired ? (
+        <p
+          className="text-xs break-words text-destructive"
+          data-testid="plugin-detail-restart-required"
+        >
+          {t("restartRequired", { message: restartRequired.message })}
+        </p>
+      ) : null}
 
       {diagnostics.length > 0 && <DiagnosticsSummary entries={diagnostics} />}
       <PluginRuntimeSupportSection manifest={plugin.manifest as unknown as PluginManifest} />

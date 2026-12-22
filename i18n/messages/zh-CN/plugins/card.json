@@ -24,6 +24,7 @@
     "error": "异常",
     "loading": "加载中…",
     "onDemand": "按需运行",
+    "restartRequired": "需要重启",
     "suspended": "已休眠",
     "waiting": "等待服务"
   },

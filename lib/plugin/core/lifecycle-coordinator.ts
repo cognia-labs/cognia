@@ -40,6 +40,16 @@ export interface PluginGraphReservation {
   token: number
 }
 
+/** Options of a lifecycle call one multi-plugin operation makes. */
+export interface PluginGraphOperationOptions {
+  /**
+   * The reservations the calling operation holds. The plugins behind them were
+   * stopped by that operation, so it may start their dependents again, and a
+   * dependent it holds does not keep a provider running by intent alone.
+   */
+  reservations?: readonly PluginGraphReservation[]
+}
+
 export interface PluginIntentPauseSnapshot {
   intent: PluginIntent
   resume: boolean
@@ -93,8 +103,8 @@ export class PluginProviderDrainingError extends Error {
 export class PluginLifecycleCoordinator {
   private readonly leases = new Map<string, PluginActivationLease>()
   private readonly generations = new Map<string, number>()
-  private readonly drainingProviders = new Map<string, PluginGraphReservation>()
-  private readonly reservationDepth = new Map<string, number>()
+  /** Per provider, every reservation still held on it, by token. */
+  private readonly drainingProviders = new Map<string, Map<number, PluginGraphReservation>>()
   private readonly diagnosticSnapshots = new Map<string, PluginLifecycleCoordinatorSnapshot>()
   private readonly snapshotListeners = new Set<SnapshotListener>()
   private readonly intentQueues = new Map<string, Promise<void>>()
@@ -295,36 +305,29 @@ export class PluginLifecycleCoordinator {
     return this.leases.get(pluginId)
   }
 
+  /**
+   * Hold `pluginId`'s runtime graph for one operation. One manager's operations
+   * may nest; another manager is refused. Every call returns its own
+   * reservation, so an operation can be told apart from the others that hold
+   * the same plugin.
+   */
   reserveProviderDrain(managerId: string, pluginId: string): PluginGraphReservation {
-    const current = this.drainingProviders.get(pluginId)
-    if (current) {
-      if (current.managerId !== managerId) throw new PluginProviderDrainingError(pluginId)
-      this.reservationDepth.set(pluginId, (this.reservationDepth.get(pluginId) ?? 1) + 1)
-      return current
+    const held = this.drainingProviders.get(pluginId) ?? new Map<number, PluginGraphReservation>()
+    for (const other of held.values()) {
+      if (other.managerId !== managerId) throw new PluginProviderDrainingError(pluginId)
     }
     this.reservationSequence += 1
     const reservation = { managerId, pluginId, token: this.reservationSequence }
-    this.drainingProviders.set(pluginId, reservation)
-    this.reservationDepth.set(pluginId, 1)
+    held.set(reservation.token, reservation)
+    this.drainingProviders.set(pluginId, held)
     return reservation
   }
 
   releaseProviderDrain(reservation: PluginGraphReservation): boolean {
-    const current = this.drainingProviders.get(reservation.pluginId)
-    if (
-      !current ||
-      current.managerId !== reservation.managerId ||
-      current.token !== reservation.token
-    ) {
-      return false
-    }
-    const depth = this.reservationDepth.get(reservation.pluginId) ?? 1
-    if (depth > 1) {
-      this.reservationDepth.set(reservation.pluginId, depth - 1)
-      return true
-    }
-    this.reservationDepth.delete(reservation.pluginId)
-    this.drainingProviders.delete(reservation.pluginId)
+    const held = this.drainingProviders.get(reservation.pluginId)
+    if (held?.get(reservation.token)?.managerId !== reservation.managerId) return false
+    held.delete(reservation.token)
+    if (held.size === 0) this.drainingProviders.delete(reservation.pluginId)
     return true
   }
 
@@ -332,9 +335,28 @@ export class PluginLifecycleCoordinator {
     return this.drainingProviders.has(pluginId)
   }
 
-  assertProvidersAccepting(pluginIds: Iterable<string>): void {
+  /** Whether one of `reservations` is a live hold on `pluginId`. */
+  holdsProvider(pluginId: string, reservations: readonly PluginGraphReservation[]): boolean {
+    const held = this.drainingProviders.get(pluginId)
+    return reservations.some(
+      (own) => own.pluginId === pluginId && held?.get(own.token)?.managerId === own.managerId
+    )
+  }
+
+  /**
+   * Refuse a dependent while any of its providers is draining. `own` is what
+   * the asking operation holds itself: it stopped those providers and is
+   * bringing them back, so only a hold by someone else refuses it.
+   */
+  assertProvidersAccepting(
+    pluginIds: Iterable<string>,
+    own: readonly PluginGraphReservation[] = []
+  ): void {
+    const ownTokens = new Set(own.map((reservation) => reservation.token))
     for (const pluginId of pluginIds) {
-      if (this.isProviderDraining(pluginId)) throw new PluginProviderDrainingError(pluginId)
+      for (const token of this.drainingProviders.get(pluginId)?.keys() ?? []) {
+        if (!ownTokens.has(token)) throw new PluginProviderDrainingError(pluginId)
+      }
     }
   }
 

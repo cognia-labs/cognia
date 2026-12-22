@@ -124,12 +124,10 @@ jest.mock("@/lib/plugin/core/set-plugin-enabled-for-host", () => ({
 // about. `visiblePluginSections` covers the desktop answer as a pure function.
 
 const mockDevtoolsGate = jest.fn(() => false)
-const mockRefresh = jest.fn(async () => {})
 const mockSync = jest.fn(async () => {})
 jest.mock("@/hooks/plugins", () => ({
   PluginsViewProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useDevtoolsGate: () => mockDevtoolsGate(),
-  usePluginMarketplace: () => ({ refresh: mockRefresh }),
   usePluginRegistrySync: () => ({ syncing: false, sync: mockSync }),
   usePluginRow: (id: string) =>
     id ? { state: "ready", row: { id, name: `Plugin ${id}` } } : { state: "not-found" },
@@ -211,6 +209,36 @@ describe("PluginsMobileBody", () => {
     usePluginsStore.setState({ detailPluginId: "web-tools" })
     render(<PluginsMobileBody />)
     expect(screen.queryByTestId("stub-detail-pane")).toBeNull()
+  })
+
+  // The kept id made every request for that same plugin look like no change.
+  it("opens the kept selection when it is asked for again after coming back", () => {
+    const first = render(<PluginsMobileBody />)
+    act(() => usePluginsStore.getState().openDetail("web-tools"))
+    first.unmount()
+    expect(usePluginsStore.getState().detailPluginId).toBe("web-tools")
+
+    render(<PluginsMobileBody />)
+    expect(screen.queryByTestId("stub-detail-pane")).toBeNull()
+    act(() => usePluginsStore.getState().openDetail("web-tools"))
+    expect(screen.getByTestId("stub-detail-pane")).toBeInTheDocument()
+  })
+
+  it("opens for a deep link to the kept selection, every time it is followed", () => {
+    usePluginsStore.setState({ detailPluginId: "web-tools" })
+    mockSearch = new URLSearchParams("plugin=web-tools")
+    const { rerender } = render(<PluginsMobileBody />)
+    expect(screen.getByTestId("stub-detail-pane")).toBeInTheDocument()
+
+    // The link is spent, and the drawer closes without losing the selection.
+    mockSearch = new URLSearchParams()
+    act(() => usePluginsStore.getState().setDetailOpen(false))
+    rerender(<PluginsMobileBody />)
+    expect(screen.queryByTestId("stub-detail-pane")).toBeNull()
+
+    mockSearch = new URLSearchParams("plugin=web-tools")
+    rerender(<PluginsMobileBody />)
+    expect(screen.getByTestId("stub-detail-pane")).toBeInTheDocument()
   })
 
   it("clears the selection on close so the same row can be reopened", () => {

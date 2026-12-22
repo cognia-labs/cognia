@@ -78,10 +78,12 @@ jest.mock("@/stores/plugin-runtime", () => ({
 
 // What the rollback does to the plugin's data (ADR-0258).
 const mockDescribeDataRollback = jest.fn()
+const mockAssertDataRollbackReady = jest.fn()
 const mockRestoreDataSnapshot = jest.fn()
 jest.mock("../dexie/data-rollback", () => ({
   ...jest.requireActual("../dexie/data-rollback"),
   describePluginDataRollback: (...args: unknown[]) => mockDescribeDataRollback(...args),
+  assertPluginDataRollbackReady: (...args: unknown[]) => mockAssertDataRollbackReady(...args),
 }))
 jest.mock("../dexie/bridge", () => ({
   restorePluginDataSnapshot: (...args: unknown[]) => mockRestoreDataSnapshot(...args),
@@ -155,6 +157,7 @@ describe("PluginRollbackManager", () => {
     mockInvoke.mockResolvedValue(null)
     mockDescribeDataRollback.mockReset().mockResolvedValue({ kind: "none" })
     mockRestoreDataSnapshot.mockReset().mockResolvedValue({ dataVersion: 1, rows: 2 })
+    mockAssertDataRollbackReady.mockReset().mockResolvedValue(undefined)
     for (const mock of Object.values(mockManager)) mock.mockReset()
     mockManager.reservePluginRuntimeGraph.mockReturnValue({ pluginId: "plugin-a" })
     mockManager.hasUnresolvedActivationResources.mockReturnValue(false)
@@ -194,7 +197,7 @@ describe("PluginRollbackManager", () => {
     })
     const result = await manager.restoreBackup("selected")
     expect(result).toMatchObject({ success: true, requiresRestart: false })
-    expect(mockRestore).toHaveBeenCalledWith("selected", mockManager)
+    expect(mockRestore).toHaveBeenCalledWith("selected", mockManager, "1.0.0")
     expect(mockRestoreToVersion).not.toHaveBeenCalled()
     expect(mockCreateBackup).toHaveBeenCalledWith(
       "plugin-a",
@@ -294,7 +297,7 @@ describe("PluginRollbackManager", () => {
       "plugin-a",
       expect.objectContaining({ preserveBackupId: "copy-4" })
     )
-    expect(mockRestore).toHaveBeenCalledWith("copy-4", mockManager)
+    expect(mockRestore).toHaveBeenCalledWith("copy-4", mockManager, "1.0.0")
   })
 
   it.each([
@@ -410,7 +413,7 @@ describe("PluginRollbackManager", () => {
       expect(mockInstallPlugin).not.toHaveBeenCalled()
       mockManager.hasUnresolvedActivationResources.mockReturnValue(false)
       expect(await manager.rollback("plugin-a", "1.0.0")).toMatchObject({ success: true })
-      expect(mockRestore).toHaveBeenCalledWith("old-backup", mockManager)
+      expect(mockRestore).toHaveBeenCalledWith("old-backup", mockManager, "1.0.0")
       expect(mockCreateBackup).toHaveBeenCalledWith(
         "plugin-a",
         expect.objectContaining({ preserveBackupId: "old-backup" })
@@ -549,7 +552,7 @@ describe("PluginRollbackManager", () => {
         success: true,
         dataRestored: true,
       })
-      expect(mockRestore).toHaveBeenCalledWith("old", mockManager)
+      expect(mockRestore).toHaveBeenCalledWith("old", mockManager, "1.0.0")
     })
 
     it("does not manufacture the target version when scanning fails", async () => {
@@ -695,6 +698,7 @@ describe("PluginRollbackManager", () => {
       let disk = VERSIONS.from
       let recorded = VERSIONS.from
       let dataVersion = 2
+      const controller = new AbortController()
       const project = () => void (plugin.manifest.version = disk)
       mockCreateBackup.mockResolvedValue({ success: true, backup: { id: "safety" } })
       mockReadOrigin.mockResolvedValue({
@@ -708,12 +712,26 @@ describe("PluginRollbackManager", () => {
       // The registry install records its own origin, as the marketplace does.
       mockInstallPlugin.mockImplementation(async () => {
         if (scenario.fault === "before-commit") return { success: false, error: "network down" }
+        if (scenario.fault === "cancel") {
+          // The manager checks the signal just before its commit and reports it.
+          controller.abort(new Error("cancelled by the user"))
+          return { success: false, error: "cancelled by the user" }
+        }
         disk = VERSIONS.to
         recorded = VERSIONS.to
         return { success: true }
       })
       mockRestore.mockImplementation(async (id: string) => {
         if (id === "safety") disk = VERSIONS.from
+        // The archive holds another version; the Host refuses it before its swap.
+        if (id === "mislabelled") {
+          return {
+            success: false,
+            refused: true,
+            error: "PLUGIN_BACKUP_IDENTITY_MISMATCH: the backup holds version 0.9.0",
+            requiresRestart: false,
+          }
+        }
         return { success: true, requiresRestart: false }
       })
       mockManager.scanPlugins.mockImplementation(async () => project())
@@ -730,11 +748,18 @@ describe("PluginRollbackManager", () => {
         mockManager.loadPlugin.mockImplementationOnce(fail)
       }
 
+      if (scenario.fault === "identity") {
+        mockGetBackups.mockReturnValue([
+          { id: "mislabelled", pluginId: "plugin-a", version: VERSIONS.to },
+        ])
+      }
+
       const result = await manager.rollback("plugin-a", VERSIONS.to, {
         confirmedDataSnapshot: "s1",
+        signal: controller.signal,
       })
       return {
-        outcome: result.success ? "succeeded" : "failed",
+        outcome: result.success ? "succeeded" : result.cancelled ? "cancelled" : "failed",
         restartRequired: result.requiresRestart,
         packageVersion: disk,
         recordedVersion: recorded,
@@ -745,6 +770,44 @@ describe("PluginRollbackManager", () => {
 
     it.each(scenariosFor("desktop-rollback"))("$id", async (scenario) => {
       expect(contractViolations(scenario, VERSIONS, await run(scenario))).toEqual([])
+    })
+
+    it("asks the Host to restore exactly the version the user chose (I10)", async () => {
+      mockGetBackups.mockReturnValue([{ id: "old", pluginId: "plugin-a", version: "1.0.0" }])
+      await manager.restoreBackup("old")
+      expect(mockRestore).toHaveBeenCalledWith("old", mockManager, "1.0.0")
+    })
+
+    it("cancels a backup restore after the plugin stopped, before the restore starts (I10)", async () => {
+      const plugin = storeState.plugins["plugin-a"]
+      plugin.status = "enabled"
+      mockGetBackups.mockReturnValue([{ id: "old", pluginId: "plugin-a", version: "1.0.0" }])
+      const controller = new AbortController()
+      mockManager.getPluginLifecycleState.mockImplementationOnce(async () => {
+        controller.abort(new Error("cancelled by the user"))
+        return { actual: "inactive" }
+      })
+      expect(await manager.restoreBackup("old", { signal: controller.signal })).toMatchObject({
+        success: false,
+        cancelled: true,
+        requiresRestart: false,
+        rollback: { attempted: true, succeeded: true },
+      })
+      expect(mockRestore).not.toHaveBeenCalled()
+      expect(plugin.status).toBe("enabled")
+    })
+
+    it("does not call a rollback cancelled once the package was replaced (I10)", async () => {
+      mockGetBackups.mockReturnValue([{ id: "old", pluginId: "plugin-a", version: "1.0.0" }])
+      mockCreateBackup.mockResolvedValue({ success: true, backup: { id: "safety" } })
+      const controller = new AbortController()
+      mockRestore.mockImplementationOnce(async () => {
+        controller.abort()
+        return { success: false, error: "disk full", requiresRestart: false }
+      })
+      const result = await manager.restoreBackup("old", { signal: controller.signal })
+      expect(result).toMatchObject({ success: false, error: "Restore failed: disk full" })
+      expect(result).not.toHaveProperty("cancelled")
     })
   })
 })

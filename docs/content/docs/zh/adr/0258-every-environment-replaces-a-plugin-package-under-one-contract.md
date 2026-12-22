@@ -84,13 +84,13 @@ description: "覆盖安装、更新和回滚插件是同一个操作：替换已
 
 | 环境 | 身份 | 取消 | 运行时状态 | 对齐 | 恢复 | 运行用例 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 桌面端注册表更新（`updater.ts`） | 是 | **否**：`installUpdate` 不接收取消信号 | 是 | 是 | 旧包回来，运行时已停止，要求重启 | `updater.test.ts` |
-| 桌面端回滚（`rollback.ts`） | **否**：包变更之后才检查安装的版本 | **否**：不接收取消信号 | 是 | 是，包括数据 | 安全快照恢复旧包，运行时已停止，要求重启 | `rollback.test.ts` |
+| 桌面端注册表更新（`updater.ts`） | 是 | 是：`cancelUpdate`，最后一次检查在写入恢复标记之前 | 是 | 是 | 旧包回来，运行时已停止，要求重启 | `updater.test.ts` |
+| 桌面端回滚（`rollback.ts`） | 是：备份里是其他版本时，Host 在替换之前拒绝；注册表版本在暂存时验证 | 是：`RollbackOptions.signal`，最后一次检查在恢复或安装提交之前 | 是 | 是，包括数据 | 安全快照恢复旧包，运行时已停止，要求重启 | `rollback.test.ts` |
 | CLI 更新（`plugin-controller.ts`） | 是 | 是 | 是 | 是 | 新包保留，运行时已停止，要求重启 | `plugin-lifecycle.integration.test.ts` |
-| VS Code 扩展安装 | 是 | **否**：取消即不提交已暂存的依赖图 | 是 | 是 | 旧包、数据库行、条目和来源恢复，运行时回到原状态 | `install-vscode-extension.test.ts` |
-| 无头 Host 对齐（`plugin-runtime-adapter.ts`） | 不适用：变更包的命令已经检查过 | 不适用：事件到达之前包已变更 | 是；意图为停用的插件保持停止 | 是；Host 自己的处理已应用的变更，其事件会被跳过 | 无：失败只记录日志 | `plugin-runtime-adapter.test.ts` |
+| VS Code 扩展安装 | 是 | 是：`signal`，最后一次检查在宿主解包之前；已暂存的下载不提交即丢弃 | 是 | 是 | 旧包、数据库行、条目和来源恢复，运行时回到原状态 | `install-vscode-extension.test.ts` |
+| 无头 Host 对齐（`plugin-runtime-adapter.ts`） | 不适用：变更包的命令已经检查过 | 不适用：事件到达之前包已变更 | 是；意图为停用的插件保持停止 | 是；Host 自己的处理已应用的变更，其事件会被跳过 | 新包保留，运行时已停止，记录 `restartRequired` | `plugin-runtime-adapter.test.ts` |
 | 设备请求 Host 做的包变更（`host-package-change.ts`） | 是：暂存的更新只按审核过的 `expectedVersion` 提交，替换之前在 Rust 中再查一次；manifest 安装只认它自己的 id；GitHub 安装先暂存 | **否**：Host 接受请求之后没有取消点 | 是 | 是 | 新包保留，运行时已停止，返回 `plugin_restart_required` | `host-package-change.test.ts` |
-| 桌面端本地文件：加载未打包插件和 cogpack 内嵌成员（`replaceLocalPluginPackage`） | 是：宿主拒绝清单指向其他插件或审核后已变更的目录或文件树，也拒绝其他插件的回执 | **否**：不接收取消信号；用户在审核中取消 | 是 | 是：运行时恢复之前，发现必须登记新版本 | 写入被拒时恢复原运行时；文件变更后失败则保留新文件，运行时已停止，返回 `plugin_restart_required` | `plugin-tree.test.ts`、`install-from-directory.test.ts` |
+| 桌面端本地文件：加载未打包插件和 cogpack 内嵌成员（`replaceLocalPluginPackages`） | 是：宿主拒绝清单指向其他插件或审核后已变更的目录或文件树，也拒绝其他插件的回执 | **否**：不接收取消信号；用户在审核中取消 | 是 | 是：运行时恢复之前，发现必须登记新版本 | 写入被拒时恢复原运行时；文件变更后失败则保留新文件，运行时已停止，返回 `plugin_restart_required` | `plugin-tree.test.ts`、`install-from-directory.test.ts` |
 | 迁移到 Host 的 cogpack（`transfer-install.ts`） | 是：manifest 哈希和成员清单，外加 Host 自己的签名与策略检查 | — | 是，包括 Host 上已在运行的成员 | 是 | 无法启动的成员报告为未安装 | `transfer-install.test.ts` |
 | 配对客户端 | 用审核过的 id 和版本核对 Host 的回复（`plugin-transfer.ts`） | — | 由 Host 负责 | Host 回复之前为“已排队”，之后从 Host 读回插件行 | 由 Host 负责 | `plugin-transfer.test.ts`、`mirrored-toggle-receipt.test.ts` |
 | Capacitor 镜像 | 只读：不安装、不更新、不回滚、不卸载 | — | 不运行插件 | Host 回复之前为“已排队”，之后从 Host 读回插件行 | — | `set-plugin-enabled-for-host.test.ts`、`uninstall-plugin.test.ts` |
@@ -98,7 +98,8 @@ description: "覆盖安装、更新和回滚插件是同一个操作：替换已
 ## 影响
 
 - 新的会替换包的环境，或新的失败方式，都先在 `contract.ts` 里加一个场景或缺口。代码评审因此看到的是契约变更，而不是一处本地修复。
-- 缺口都是显式的：桌面端更新、回滚和 VS Code 提交都没有取消点，回滚要等包变更之后才检查安装的版本。补齐的办法是在提交之前加上对应的检查或取消点，然后删除缺口条目。
+- 缺口都是显式的。剩下的有：设备请求 Host 做的包变更，在 Host 接受之后不能取消，因为该请求没有取消消息；本地文件在审核中取消，写入过程中不能取消；无头 Host 的协调在提交之后才开始，提交之前没有可检查、可失败或可取消的步骤。补齐的办法是在提交之前加上对应的检查或取消点，然后删除缺口条目。
+- 新包保留而运行时无法恢复时，无论由谁执行，共用的替换流程都会在插件的生命周期记录中写入 `restartRequired`。插件页面会显示它，配对客户端随插件行收到它，`plugin_list` 报告状态 `restart_required`。插件重新运行、被关闭或所在 Host 重启之后，该状态清除。
 - 插件数据纳入契约（方案 P1）。数据迁移之前，插件的行会在同一事务中复制成一份快照。更新失败和崩溃恢复会用这份快照撤销该次更新所做的迁移。显式回滚要在用户确认之后才恢复快照。快照放不下时，用户在不留快照继续和取消升级之间选择；没有人可问的无头 Host 不留快照继续。无论哪种情况，插件页面都会标出哪个数据版本没有快照。
 - 无头 Host 和配对客户端最后对齐（方案 P5），“尚未运行用例的环境”清单随之删除。配对设备或远程 API 调用方请求 Host 做的包变更，不再先在 Rust 中执行。除 Host 自己的 service principal 之外，RPC arm 把所有调用方都交给 Host 的插件管理器，桌面端和无头 Host 都一样。插件管理器先停下运行时，再以 service principal 的身份回调原生命令，最后恢复运行时。因此桌面端 Host 会立即应用这类变更，而不是等到下次重新加载。
 - 剩下的问题：Host 没有亲自做的变更，无头对齐仍然只能在包变更之后才停下插件，因为事件在提交之后才到达。设备请求的 GitHub 安装只绑定它给出的仓库和 ref。设备如果要绑定审核过的版本，应当用 `deferCommit` 暂存安装，再带上 `expectedVersion` 提交。

@@ -78,6 +78,7 @@
     "formLocked": "请先修正 JSON，再切回表单。",
     "global": "全局",
     "globalHint": "插件自身的设置，在没有工作区 Cogset 覆盖时使用。",
+    "globalMirrored": "此设备镜像自主机。插件使用主机上的设置运行，请在主机上修改。",
     "globalWritesThrough": "{name} 正在应用，在这里保存也会记录到该 Cogset。",
     "inherited": "{name} 还没有为此插件单独设置，当前继承全局设置；在这里保存后它将拥有自己的设置。",
     "json": "JSON",

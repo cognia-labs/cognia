@@ -95,7 +95,7 @@
     "notebook:execute": "运行笔记本单元格和笔记本内核",
     "notification": "显示系统通知",
     "perf:read": "读取性能仪表盘快照和实时采样流",
-    "pet:read": "读取桌宠的状态并订阅其变化",
+    "pet:read": "读取桌宠的公开状态并订阅其事件",
     "pet:deliver": "在桌宠对话里留言",
     "plan:read": "读取你的 Agent 计划及其步骤和进度",
     "plan:write": "创建、编辑、批准、运行、暂停和重新规划 Agent 计划（计划可以派发队友、工具和子工作流）",
@@ -137,7 +137,7 @@
     "vector:write": "向向量库添加内容或从中删除内容",
     "workflow:read": "读取工作流元数据和选区",
     "knowledge:read": "读取当前 Agent 运行已授权知识库中的原文",
-    "backup:destination": "提供加密备份目的地"
+    "backup:destination": "通过 Host 连接提供加密备份目的地"
   },
   "emptyAll": "尚未安装任何插件。",
   "groups": {

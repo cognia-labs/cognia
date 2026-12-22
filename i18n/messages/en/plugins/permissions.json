@@ -95,7 +95,7 @@
     "notebook:execute": "Execute notebook cells and notebook kernels",
     "notification": "Show system notifications",
     "perf:read": "Read performance dashboard snapshots and the live sample stream",
-    "pet:read": "Read the desktop pet's state and subscribe to its changes",
+    "pet:read": "Read the desktop pet's public state and subscribe to its events",
     "pet:deliver": "Leave messages in the desktop pet's conversation",
     "plan:read": "Read your agent plans, their steps, and their progress",
     "plan:write": "Create, edit, approve, run, pause, and replan agent plans (a plan can dispatch teammates, tools, and sub-workflows)",
@@ -136,8 +136,8 @@
     "vector:read": "Search the vector store",
     "vector:write": "Add to and delete from the vector store",
     "workflow:read": "Read workflow metadata and selection",
-    "knowledge:read": "Read original documents authorized for the active Agent run",
-    "backup:destination": "Offer an encrypted backup destination"
+    "knowledge:read": "Read original documents in the libraries authorized for an active Agent run",
+    "backup:destination": "Offer an encrypted backup destination through Host connections"
   },
   "emptyAll": "No plugins are installed yet.",
   "groups": {

@@ -471,6 +471,55 @@ describe("plugin_install_from_github", () => {
     expect(takeExpectedRuntimeEvent("demo")).toBe(false)
   })
 
+  it.each([
+    [
+      "the runtime does not stop",
+      /worker still busy/,
+      (h: ReturnType<typeof githubInstall>) =>
+        h.manager.unloadPlugin.mockRejectedValueOnce(new Error("worker still busy")),
+    ],
+    [
+      "another operation holds the plugin",
+      /demo is draining/,
+      (h: ReturnType<typeof githubInstall>) =>
+        h.manager.reservePluginRuntimeGraph.mockImplementationOnce(() => {
+          throw new Error("Plugin dependency demo is draining")
+        }),
+    ],
+    [
+      "the stopped runtime stays dirty",
+      /live or unresolved runtime resources/,
+      (h: ReturnType<typeof githubInstall>) =>
+        Object.assign(h.manager, { hasUnresolvedActivationResources: () => true }),
+    ],
+  ])("discards what it staged when %s (I08)", async (_name, message, arrange) => {
+    const h = githubInstall()
+    arrange(h)
+    await expect(h.install()).rejects.toThrow(message)
+    expect(h.native).toHaveBeenLastCalledWith("plugin_discard_staged_update", {
+      pluginId: "demo",
+      transactionId: TX,
+    })
+    expect(h.world.events).not.toContain("native:plugin_commit_staged_update")
+    expect(h.world.disk).toBe("1.0.0")
+  })
+
+  it("says so when what it staged cannot be discarded either (I08)", async () => {
+    const h = githubInstall({ fail: { discard: "transaction dir busy" } })
+    h.manager.unloadPlugin.mockRejectedValueOnce(new Error("worker still busy"))
+    await expect(h.install()).rejects.toThrow(
+      "worker still busy; discarding the staged install also failed: transaction dir busy"
+    )
+  })
+
+  it("leaves a committed install alone when it cannot start (I08)", async () => {
+    const h = githubInstall()
+    h.manager.enablePlugin.mockRejectedValueOnce(new Error("activation failed"))
+    await expect(h.install()).rejects.toThrow(/^plugin_restart_required/)
+    expect(h.world.events).not.toContain("native:plugin_discard_staged_update")
+    expect(h.world.disk).toBe("2.0.0")
+  })
+
   it("passes a staging-only request straight through", async () => {
     const { deps, world } = host({ status: "enabled" })
     await applyHostPackageChange(

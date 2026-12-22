@@ -633,6 +633,19 @@ describe("PluginPanel detail sheet (overlay tier)", () => {
     expect(sheet()).toHaveAttribute("data-sheet-open", "false")
   })
 
+  it("opens the kept selection when its name is clicked again after coming back", async () => {
+    const user = userEvent.setup()
+    const first = render(<PluginPanel />, { wrapper: TooltipProvider })
+    await user.click(screen.getByTestId("plugin-library-row-plugin_x"))
+    first.unmount()
+    expect(usePluginsStore.getState().detailPluginId).toBe("plugin_x")
+
+    render(<PluginPanel />, { wrapper: TooltipProvider })
+    expect(sheet()).toHaveAttribute("data-sheet-open", "false")
+    await user.click(screen.getByTestId("plugin-library-row-plugin_x"))
+    expect(sheet()).toHaveAttribute("data-sheet-open", "true")
+  })
+
   it("lets the pane's own trigger reopen the sheet on a surviving selection", async () => {
     const user = userEvent.setup()
     usePluginsStore.setState({ detailPluginId: "plugin_x" })

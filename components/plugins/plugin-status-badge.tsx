@@ -31,7 +31,7 @@ export interface PluginStatusPillProps {
    * without this the pill called that running plugin "Disabled" while the
    * detail overview beside it said "Running".
    */
-  lifecycle?: Pick<NonNullable<PluginRow["lifecycle"]>, "intent" | "actual">
+  lifecycle?: Pick<NonNullable<PluginRow["lifecycle"]>, "intent" | "actual" | "restartRequired">
   className?: string
 }
 
@@ -43,6 +43,19 @@ export function PluginStatusPill({
   className,
 }: PluginStatusPillProps) {
   const t = useTranslations("plugins.card.status")
+  // Its package changed underneath it and the new one did not start: what the
+  // reader has to do matters more than how the attempt failed.
+  if (lifecycle?.restartRequired) {
+    return (
+      <Badge
+        variant="destructive"
+        className={cn("text-xs", className)}
+        data-status="restart-required"
+      >
+        {t("restartRequired")}
+      </Badge>
+    )
+  }
   // A failed activation is recorded on the lifecycle; `status` is written at
   // discovery and only says "error" for legacy and mirrored rows. Either is
   // an error to the reader. (`dirty` keeps its own lifecycle badge.)

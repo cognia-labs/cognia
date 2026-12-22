@@ -78,6 +78,7 @@
     "formLocked": "Fix the JSON before switching back to the form.",
     "global": "Global",
     "globalHint": "The plugin's own settings, used wherever no workspace cogset sets them.",
+    "globalMirrored": "This device mirrors a host. The plugin runs with the host's settings, so change them on the host.",
     "globalWritesThrough": "{name} is applied, so a save here is also recorded on that cogset.",
     "inherited": "{name} has no settings of its own for this plugin yet and inherits the global ones; saving here gives it its own.",
     "json": "JSON",

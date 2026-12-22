@@ -14,9 +14,4 @@ export {
   selectAllPluginModes,
 } from "./plugin-store"
 
-export {
-  usePluginMarketplaceStore,
-  selectFavoriteCount,
-  selectIsInstalling,
-  selectInstallStage,
-} from "./plugin-marketplace-store"
+export { usePluginMarketplaceStore } from "./plugin-marketplace-store"

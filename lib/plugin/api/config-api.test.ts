@@ -26,6 +26,7 @@ jest.mock("@/stores/plugin-runtime", () => ({
 jest.mock("@/lib/db/plugins", () => ({
   setPluginConfig: jest.fn(async () => undefined),
   getPlugin: jest.fn(async () => undefined),
+  pluginSettingsTransaction: (work: () => Promise<unknown>) => work(),
 }))
 
 import { usePluginStore } from "@/stores/plugin-runtime"

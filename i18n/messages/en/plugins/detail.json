@@ -83,6 +83,7 @@
     "stopping": "Stopping",
     "waiting": "Waiting for service"
   },
+  "restartRequired": "The installed package changed, but it could not be started: {message}. Switch the plugin off and on again, or restart its host.",
   "logs": {
     "aria": "Plugin runtime log entries",
     "clear": "Clear",

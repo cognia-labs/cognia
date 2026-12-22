@@ -1,6 +1,7 @@
 {
   "canNotRollback": "No prior version of this plugin can be rolled back to.",
   "cancel": "Cancel",
+  "cancelling": "Cancelling…",
   "close": "Close",
   "confirmAction": "Roll back",
   "confirmBody": "{name} goes from v{from} back to v{to}. The installed version is replaced and the plugin restarts on the older one.",

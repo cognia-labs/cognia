@@ -58,6 +58,42 @@ async function confirmRollback() {
 }
 
 describe("PluginRollbackDialog", () => {
+  it("cancels a running rollback and stays open without an error (I10)", async () => {
+    const onClose = jest.fn()
+    let signal: AbortSignal | undefined
+    __resetPluginRollbackClientForTests({
+      getRollbackInfo: async () => sampleInfo,
+      rollback: (_id, _version, options) =>
+        new Promise((resolve) => {
+          signal = options.signal
+          signal!.addEventListener("abort", () =>
+            resolve({
+              success: false,
+              cancelled: true,
+              pluginId: "alpha",
+              fromVersion: "1.2.0",
+              toVersion: "1.0.0",
+              duration: 0,
+              error: "Rollback cancelled",
+              dataRestored: false,
+              requiresRestart: false,
+            })
+          )
+        }),
+    })
+    render(<PluginRollbackDialog open pluginId="alpha" onClose={onClose} />)
+    fireEvent.click(await screen.findByRole("button", { name: /rollbackAria/ }))
+    await confirmRollback()
+    const cancel = screen.getByRole("button", { name: "cancel" })
+    await act(async () => {
+      fireEvent.click(cancel)
+    })
+    expect(signal?.aborted).toBe(true)
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.queryByRole("button", { name: "cancel" })).toBeNull()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it("shows empty hint when there are no snapshots", async () => {
     __resetPluginRollbackClientForTests({
       getRollbackInfo: async () => ({
@@ -101,7 +137,10 @@ describe("PluginRollbackDialog", () => {
     // Rolling back replaces the installed version, so it asks first.
     expect(rollback).not.toHaveBeenCalled()
     await confirmRollback()
-    expect(rollback).toHaveBeenCalledWith("alpha", "1.0.0", { backupId: "selected" })
+    expect(rollback).toHaveBeenCalledWith("alpha", "1.0.0", {
+      backupId: "selected",
+      signal: expect.any(AbortSignal),
+    })
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -144,6 +183,7 @@ describe("PluginRollbackDialog", () => {
     expect(rollback).toHaveBeenCalledWith("alpha", "1.0.0", {
       backupId: "selected",
       confirmedDataSnapshot: "snap-1",
+      signal: expect.any(AbortSignal),
     })
   })
 

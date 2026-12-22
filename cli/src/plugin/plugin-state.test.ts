@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process"
 import nodeFs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { buildSync } from "esbuild"
+import { buildSync, type Loader } from "esbuild"
 import { fileLockPath, FileLockLostError, withCliFileLockSync } from "./file-lock"
 import {
   pluginStatePath,
@@ -16,6 +16,9 @@ import {
   setPluginDisabled,
   type PluginStateFs,
 } from "./plugin-state"
+
+// esbuild gives `.module.css` its own default loader, so `.css` alone misses it.
+const BUNDLE_LOADER: Record<string, Loader> = { ".css": "empty", ".module.css": "empty" }
 
 function memFs(seed: Record<string, string> = {}): PluginStateFs {
   const files = { ...seed }
@@ -141,7 +144,9 @@ describe("durable auth provider ownership", () => {
         `,
         },
         bundle: true,
-        loader: { ".css": "empty" },
+        loader: BUNDLE_LOADER,
+        // Lazy, never reached here, and it pulls in the whole app.
+        external: ["./connection-manager"],
         write: false,
         platform: "node",
         format: "cjs",
@@ -265,7 +270,9 @@ describe("durable auth provider ownership", () => {
           `,
         },
         bundle: true,
-        loader: { ".css": "empty" },
+        loader: BUNDLE_LOADER,
+        // Only lazy paths lead to the UI, and none of them runs here.
+        external: ["@/components/*"],
         write: false,
         platform: "node",
         format: "cjs",

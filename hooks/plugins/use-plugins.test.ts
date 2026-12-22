@@ -375,6 +375,17 @@ describe("status meaning: enabled / disabled / error", () => {
     expect(pluginRowMatchesStatus(on, "all")).toBe(true)
   })
 
+  it("a plugin that needs a restart needs attention (I11)", () => {
+    const stopped = lifecycle("inactive")
+    expect(
+      isPluginRowErrored({
+        status: "installed",
+        lifecycle: { ...stopped, restartRequired: { at: 1, message: "x", hostEpoch: "e" } },
+      })
+    ).toBe(true)
+    expect(isPluginRowErrored({ status: "installed", lifecycle: stopped })).toBe(false)
+  })
+
   it("an active lifecycle is not an error", () => {
     expect(isPluginRowErrored({ status: "installed", lifecycle: lifecycle("active") })).toBe(false)
     expect(isPluginRowErrored({ status: "installed" })).toBe(false)

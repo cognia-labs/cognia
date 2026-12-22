@@ -144,6 +144,7 @@ import {
 import { PythonDependenciesNotReadyError } from "@/lib/plugin/python/dependencies-not-ready"
 import { PluginActivationConflictError, PluginLifecycleCoordinator } from "./lifecycle-coordinator"
 import { InMemoryPluginLifecycleStateAdapter, type PluginDirtyDiagnostic } from "./lifecycle-state"
+import { packageOwnerOf, replacePluginPackages } from "@/lib/plugin/lifecycle/replace-package"
 import {
   __resetPythonLogBufferForTesting,
   clearPythonLogs,
@@ -2319,6 +2320,46 @@ describe("PluginManager", () => {
       expect(enable.mock.invocationCallOrder[0]).toBeLessThan(
         mockInvoke.mock.invocationCallOrder.at(-1)!
       )
+    })
+
+    it("cancels a registry install once the old runtime stopped, before the commit (I10)", async () => {
+      const { store, manager, old } = setup(true)
+      old.status = "enabled"
+      const controller = new AbortController()
+      jest.spyOn(manager, "disablePlugin").mockImplementation(async () => {
+        store.plugins[manifest.id].status = "disabled"
+      })
+      jest.spyOn(manager, "unloadPlugin").mockImplementation(async () => {
+        store.plugins[manifest.id].status = "installed"
+        controller.abort(new Error("cancelled by the user"))
+      })
+      const enable = jest.spyOn(manager, "enablePlugin").mockImplementation(async () => {
+        store.plugins[manifest.id].status = "enabled"
+      })
+      await expect(
+        manager.installPluginFromRegistry(
+          async () => ({
+            pluginId: manifest.id,
+            version: manifest.version,
+            manifest,
+            stagedPath: "/staging/registry",
+            transactionId: "registry-cancelled",
+            sizeBytes: 10,
+          }),
+          undefined,
+          { signal: controller.signal }
+        )
+      ).rejects.toThrow("cancelled by the user")
+      expect(mockInvoke).not.toHaveBeenCalledWith("plugin_commit_staged_update", expect.anything())
+      expect(mockInvoke).toHaveBeenCalledWith("plugin_discard_staged_update", {
+        pluginId: manifest.id,
+        transactionId: "registry-cancelled",
+      })
+      expect(enable).toHaveBeenCalled()
+      expect(store.plugins[manifest.id]).toMatchObject({
+        status: "enabled",
+        manifest: { version: old.manifest.version },
+      })
     })
 
     it("rolls a registry package back if its persisted configuration row cannot be created", async () => {
@@ -8010,6 +8051,53 @@ describe("PluginManager", () => {
       })
     })
 
+    it("aborting a Python tool cancels that one native call and settles the caller", async () => {
+      const plugin = createTypedPlugin("py-plugin", "python")
+      const store = createLoadStore(plugin)
+      mockGetState.mockReturnValue(store)
+      const toolCalls: Array<Record<string, unknown>> = []
+      let reachedHost = () => {}
+      const running = new Promise<void>((resolve) => (reachedHost = resolve))
+      mockInvoke.mockImplementation(async (cmd, rawArgs) => {
+        const args = rawArgs as Record<string, unknown> | undefined
+        if (cmd === "plugin_python_load") {
+          return { tool_count: 1, hook_count: 0, generation: "python-gen-1" }
+        }
+        if (cmd === "plugin_python_get_tools") {
+          return [{ name: "slow", description: "", parameters: {} }]
+        }
+        if (cmd === "plugin_python_call_tool" && args) {
+          toolCalls.push(args)
+          reachedHost()
+          const { cancel } = args.execution as { cancel?: boolean }
+          return cancel ? null : new Promise(() => {})
+        }
+        return undefined
+      })
+      const manager = new PluginManager({ pluginDirectory: "/plugins", enablePython: true })
+      await manager.loadPythonPlugin("py-plugin")
+      const tool = (store.registerPluginTool as jest.Mock).mock
+        .calls[0][1] as import("@cognia/plugin-contract/types/plugin").PluginTool
+
+      const controller = new AbortController()
+      const call = tool.execute({ x: 1 }, { config: {}, signal: controller.signal })
+      await running
+      controller.abort(new Error("stopped by the user"))
+      await expect(call).rejects.toThrow("stopped by the user")
+
+      const address = {
+        pluginId: "py-plugin",
+        generation: "python-gen-1",
+        toolName: "slow",
+        args: { x: 1 },
+      }
+      const { id } = toolCalls[0].execution as { id: string }
+      expect(toolCalls).toEqual([
+        { ...address, execution: { id } },
+        { ...address, execution: { id, cancel: true } },
+      ])
+    })
+
     it("loadPythonPlugin registers declared @hook handlers as call_hook RPCs", async () => {
       const plugin = createTypedPlugin("py-plugin", "python")
       // onMessageSend is a chat-interception hook — the W3.2 gate requires
@@ -9604,6 +9692,8 @@ describe("PluginManager", () => {
         nodeHostInvoker: hostInvoker as never,
         nodeHostSubscriber: hostSubscriber,
       })
+      // The loader hands it to Node plugins, whose idle sleep depends on it.
+      expect(manager).toHaveProperty("loader.nodeHostSubscriber", hostSubscriber)
       await (
         manager as unknown as { initializePythonRuntime: () => Promise<void> }
       ).initializePythonRuntime()
@@ -10778,6 +10868,169 @@ describe("PluginManager", () => {
       if (mode === "conflict")
         expect(order.filter((item) => item.startsWith("enable:upgrade-consumer"))).toHaveLength(0)
       if (mode === "rollback") expect(order.at(-1)).toBe("enable:upgrade-consumer:1.0.0")
+    })
+
+    /** A manager over an in-memory store whose plugins only record their activation. */
+    const graphManager = (
+      plugins: Plugin[],
+      lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+    ) => {
+      const base = createServiceStore(plugins)
+      const store = Object.assign(base, {
+        unloadPlugin: jest.fn(async (id: string) => {
+          store.plugins[id] = { ...store.plugins[id], status: "installed" }
+        }),
+      })
+      mockGetState.mockReturnValue(store)
+      const manager = new PluginManager({
+        pluginDirectory: "/plugins",
+        lifecycleStateAdapter,
+      })
+      const activated: string[] = []
+      const loaded = new Set<string>()
+      const internals = manager as unknown as {
+        loader: { load: jest.Mock; isLoaded: (id: string) => boolean; unload: jest.Mock }
+        registerPluginContributions: () => Promise<void>
+        unregisterPluginContributions: (id: string) => Promise<void>
+      }
+      internals.loader.load = jest.fn(async (plugin: Plugin) => {
+        loaded.add(plugin.manifest.id)
+        return {
+          manifest: plugin.manifest,
+          activate: () => void activated.push(`${plugin.manifest.id}@${plugin.manifest.version}`),
+        }
+      })
+      internals.loader.isLoaded = (id) => loaded.has(id)
+      internals.loader.unload = jest.fn(async (id: string) => void loaded.delete(id))
+      jest.spyOn(internals, "registerPluginContributions").mockResolvedValue(undefined)
+      jest
+        .spyOn(internals, "unregisterPluginContributions")
+        .mockImplementation(
+          async (id) => void (await manager.getPluginDisposableScope(id).dispose())
+        )
+      return { manager, store, activated }
+    }
+    const replaceMembers = (
+      { manager, store }: ReturnType<typeof graphManager>,
+      next: Plugin[],
+      commit: () => Promise<void> = async () => undefined
+    ) =>
+      replacePluginPackages(packageOwnerOf(manager), {
+        pluginIds: next.map((plugin) => plugin.manifest.id),
+        commit,
+        register: async (id) => {
+          store.plugins[id] = next.find((plugin) => plugin.manifest.id === id)!
+        },
+        whenNew: "enabled",
+        reason: "transfer",
+      })
+
+    it("replaces a running base and brings up the new addon that needs it (I06)", async () => {
+      const graph = graphManager([createServicePlugin("base")])
+      await graph.manager.enablePlugin("base")
+      graph.activated.length = 0
+
+      const outcome = await replaceMembers(graph, [
+        createServicePlugin("addon", { dependencies: { base: "^2.0.0" } }),
+        createServicePlugin("base", { version: "2.0.0" }),
+      ])
+
+      expect(outcome.failures).toEqual([])
+      expect(outcome.runtime).toEqual({ base: "enabled", addon: "enabled" })
+      expect(graph.activated).toEqual(["base@2.0.0", "addon@1.0.0"])
+    })
+
+    it("replaces a base with the addon a person switched on, while an outsider waits (I06)", async () => {
+      const outsider = createServicePlugin("outsider", { dependencies: { base: "*" } })
+      const graph = graphManager([
+        createServicePlugin("base"),
+        createServicePlugin("addon", { dependencies: { base: "*" } }),
+        outsider,
+      ])
+      // Durable intent `enabled` outlives the stop, and must not hold the base up.
+      await graph.manager.setPluginIntent("addon", "enabled")
+      graph.activated.length = 0
+      let refused: unknown
+
+      const outcome = await replaceMembers(
+        graph,
+        [
+          createServicePlugin("base", { version: "2.0.0" }),
+          createServicePlugin("addon", { version: "2.0.0", dependencies: { base: "^2.0.0" } }),
+        ],
+        async () => {
+          refused = await graph.manager.enablePlugin("outsider").catch((error: unknown) => error)
+        }
+      )
+
+      expect(String(refused)).toContain("base is draining")
+      expect(outcome.failures).toEqual([])
+      expect(graph.activated).toEqual(["base@2.0.0", "addon@2.0.0"])
+      // Once the operation is over the outsider may start.
+      await graph.manager.enablePlugin("outsider")
+      expect(graph.activated.at(-1)).toBe("outsider@1.0.0")
+    })
+
+    const ledger = () =>
+      mockInvoke.mock.calls
+        .filter(([command]) => command === "plugin_set_status")
+        .map(([, args]) => (args as { status: string }).status)
+
+    it("asks for a restart after a replacement that cannot start, until the plugin runs (I11)", async () => {
+      const graph = graphManager([createServicePlugin("base")])
+      const { manager } = graph
+      await manager.enablePlugin("base")
+      const next = createServicePlugin("base", { version: "2.0.0" })
+      const { loader } = manager as unknown as { loader: { load: jest.Mock } }
+      let broken = true
+      const load = loader.load.getMockImplementation()!
+      loader.load.mockImplementation(async (plugin: Plugin) => ({
+        ...(await load(plugin)),
+        activate: () => {
+          if (broken) throw new Error("v2 does not start")
+        },
+      }))
+
+      const outcome = await replaceMembers(graph, [next])
+
+      expect(outcome.failures).toHaveLength(1)
+      expect(await manager.getPluginLifecycleState("base")).toMatchObject({
+        restartRequired: { message: expect.stringContaining("v2 does not start") },
+      })
+      expect(ledger().at(-1)).toBe("restart_required")
+
+      // A person retries it and it runs: every surface goes back to normal.
+      broken = false
+      await manager.enablePlugin("base")
+      expect(await manager.getPluginLifecycleState("base")).not.toHaveProperty("restartRequired")
+      expect(ledger().at(-1)).toBe("enabled")
+    })
+
+    it("drops the restart request when the plugin is switched off or its Host restarted (I11)", async () => {
+      const { manager } = graphManager([createServicePlugin("base")])
+      await manager.setRestartRequired("base", "v2 does not start")
+      expect(ledger().at(-1)).toBe("restart_required")
+      await manager.setPluginIntent("base", "disabled")
+      expect(await manager.getPluginLifecycleState("base")).not.toHaveProperty("restartRequired")
+      expect(ledger().at(-1)).not.toBe("restart_required")
+
+      const stored = new InMemoryPluginLifecycleStateAdapter()
+      await stored.write("base", 0, {
+        restartRequired: { at: 1, message: "v2 does not start", hostEpoch: "an-earlier-host" },
+      })
+      const restarted = graphManager([createServicePlugin("base")], stored)
+      await restarted.manager.syncRuntimeState()
+      expect(await stored.read("base")).not.toHaveProperty("restartRequired")
+      expect(ledger().at(-1)).toBe("installed")
+    })
+
+    it("tells the CLI about a package that never registered (I11)", async () => {
+      const { manager } = graphManager([])
+      await manager.setRestartRequired("missing", "the manifest is missing")
+      expect(mockInvoke).toHaveBeenCalledWith("plugin_set_status", {
+        pluginId: "missing",
+        status: "restart_required",
+      })
     })
 
     it("tears down required consumers before a draining provider", async () => {

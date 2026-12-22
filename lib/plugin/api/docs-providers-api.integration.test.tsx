@@ -33,7 +33,10 @@ import { authConnectionIdentityKey } from "@/lib/db/auth-connections"
 import messages from "@/i18n/messages/en.json"
 
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => "web" }))
-jest.mock("@/hooks/use-host-profile", () => ({ useHostProfile: () => "web-standalone" }))
+jest.mock("@/hooks/use-host-profile", () => ({
+  useHostProfile: () => "web-standalone",
+  useRemoteHostActive: () => false,
+}))
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
   detectPlatform: () => "web",

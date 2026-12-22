@@ -12,6 +12,17 @@ describe("plugin lifecycle state", () => {
     expect(deriveLegacyPluginIntent({ enabled: false, status: "installed" })).toBe("auto")
   })
 
+  it("removes a field that is patched to undefined", async () => {
+    const adapter = new InMemoryPluginLifecycleStateAdapter()
+    await adapter.write("demo", 0, {
+      lastError: "x",
+      restartRequired: { at: 1, message: "x", hostEpoch: "e" },
+    })
+    const cleared = await adapter.write("demo", 1, { restartRequired: undefined })
+    expect(cleared).not.toHaveProperty("restartRequired")
+    expect(cleared.lastError).toBe("x")
+  })
+
   it("rejects a stale compare-and-set write", async () => {
     const adapter = new InMemoryPluginLifecycleStateAdapter()
     const initial = await adapter.read("example")

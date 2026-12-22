@@ -53,5 +53,10 @@ export {
   type RequestGrantArgs,
   type RequestGrantResult,
 } from "./use-wasm-capability-grant"
+export {
+  refreshPluginCatalogs,
+  type CatalogOutcome,
+  type CatalogRefreshReport,
+} from "./refresh-plugin-catalogs"
 export { usePluginRegistrySync, type PluginRegistrySync } from "./use-plugin-registry-sync"
 export { usePluginRuntimeProfile } from "./use-plugin-runtime-profile"

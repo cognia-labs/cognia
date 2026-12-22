@@ -26,6 +26,9 @@ jest.mock("@/lib/plugin/core/set-plugin-enabled-for-host", () => ({
     setPluginEnabledForHostMock(id, enabled),
   isMirroredPluginClient: () => mockMirrored(),
 }))
+jest.mock("@/lib/plugin/core/mirrored-client", () => ({
+  isMirroredPluginClient: () => mockMirrored(),
+}))
 
 const mockProfile = jest.fn(() => "tauri")
 jest.mock("@/hooks/plugins/use-plugin-runtime-profile", () => ({
@@ -286,6 +289,33 @@ describe("PluginDetailHeader", () => {
     expect(screen.getByText("lifecycle.dirty")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("plugin-detail-retry-cleanup"))
     await waitFor(() => expect(recoverPluginRuntimeMock).toHaveBeenCalledWith("alpha"))
+  })
+
+  it("says why the replaced package needs a restart, until it runs (I11)", () => {
+    const lifecycle = {
+      intent: "enabled" as const,
+      actual: "error" as const,
+      revision: 3,
+      updatedAt: 1,
+    }
+    const { rerender } = render(
+      <PluginDetailHeader
+        plugin={makePlugin({
+          lifecycle: {
+            ...lifecycle,
+            restartRequired: { at: 1, message: "v2 does not start", hostEpoch: "e" },
+          },
+        })}
+      />
+    )
+    expect(screen.getByTestId("plugin-detail-restart-required")).toHaveTextContent(
+      "v2 does not start"
+    )
+    expect(screen.queryByText("lifecycle.error")).toBeNull()
+    rerender(
+      <PluginDetailHeader plugin={makePlugin({ lifecycle: { ...lifecycle, actual: "active" } })} />
+    )
+    expect(screen.queryByTestId("plugin-detail-restart-required")).toBeNull()
   })
 
   it("hides the diagnostics summary when none are recorded", () => {

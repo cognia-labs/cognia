@@ -60,6 +60,7 @@ export interface HostManager {
   releasePluginRuntimeGraph: (reservation: PluginGraphReservation) => void
   getPluginLifecycleState?: (id: string) => Promise<{ intent?: string; actual?: string }>
   isRuntimeStopped?: (id: string) => Promise<boolean>
+  setRestartRequired?: (id: string, message?: string) => Promise<void>
   list: () => Array<{
     id: string
     name: string
@@ -220,6 +221,7 @@ function hostPackageOwner(manager: HostManager): PackageReplacementOwner {
   return {
     statusOf: (id) => manager.list().find((plugin) => plugin.id === id)?.status,
     ...(manager.isRuntimeStopped ? { isRuntimeStopped: manager.isRuntimeStopped } : {}),
+    setRestartRequired: async (...args) => manager.setRestartRequired?.(...args),
     enablePlugin: (id, reason) => manager.enablePlugin(id, reason),
     disablePlugin: (id, reason) => manager.disablePlugin(id, reason),
     suspendPlugin: (id, reason) => manager.suspendPlugin(id, reason),

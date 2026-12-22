@@ -21,7 +21,11 @@ import { dispatchPluginError } from "@/lib/plugin/error-bus"
 import { isTauri } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
-import { packageOwnerOf, replacePluginPackage } from "@/lib/plugin/lifecycle/replace-package"
+import {
+  packageOwnerOf,
+  replacePluginPackages,
+  type PackageReplacementOutcome,
+} from "@/lib/plugin/lifecycle/replace-package"
 import { runtimeResumeStateOf } from "@/lib/plugin/lifecycle/runtime-state"
 import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import { forgetUnpackedSource, recordUnpackedSource } from "./unpacked-sources"
@@ -76,8 +80,6 @@ export interface InstallFromDirectoryOptions {
 export interface ReplaceLocalPluginPackageInput<T> {
   pluginId: string
   version: string
-  /** Names the replacement in lifecycle reasons. */
-  reason: string
   /** Recorded once the files are on disk, before discovery reads them. */
   origin: PluginInstallOrigin
   viaCogpack?: CogpackProvenance
@@ -90,43 +92,71 @@ export interface ReplaceLocalPluginPackageInput<T> {
   commit: () => Promise<T>
 }
 
+/** What became of one package: the host's receipt, or why it did not install. */
+export type LocalPackageOutcome<T> =
+  { pluginId: string; result: T } | { pluginId: string; error: unknown }
+
 /**
- * Replace a plugin's package with files the host writes from this machine,
- * the way ADR-0258 says: stop what runs, commit, register the manifest now on
- * disk, and bring the plugin back to the state it was in. Shared by "Load
+ * Replace plugins' packages with files the host writes from this machine, the
+ * way ADR-0258 says: stop what runs, commit, register the manifests now on
+ * disk, and bring each plugin back to the state it was in. Shared by "Load
  * unpacked" and a cogpack's embedded members.
  *
- * Success means discovery registered `pluginId@version` and the runtime came
- * back in its earlier state. A failure after the files are on disk throws
- * `plugin_restart_required`, never a success over an old runtime.
+ * Several packages are one replacement: discovery reads the plugin directory
+ * once, after the last package is written and before anything starts, however
+ * many there are. Each still has its own outcome. A package the host refuses
+ * leaves that plugin's old one running and the others go on.
+ *
+ * A receipt means discovery registered `pluginId@version` and the runtime came
+ * back in its earlier state. A failure after the files are on disk is
+ * `plugin_restart_required`, never a receipt over an old runtime.
  */
-export async function replaceLocalPluginPackage<T>(
-  input: ReplaceLocalPluginPackageInput<T>
-): Promise<T> {
-  const { pluginId, version } = input
+export async function replaceLocalPluginPackages<T>(
+  inputs: readonly ReplaceLocalPluginPackageInput<T>[],
+  /** Names the replacement in lifecycle reasons. */
+  reason: string
+): Promise<LocalPackageOutcome<T>[]> {
+  if (inputs.length === 0) return []
   const { getPluginManager } = await import("@/lib/plugin/core/manager")
   const manager = getPluginManager()
-  let committed = false
+  const byId = new Map(inputs.map((input) => [input.pluginId, input]))
+  const refused = new Map<string, unknown>()
+  let committing = false
+  let discovery: ReturnType<typeof manager.scanPlugins> | undefined
+
+  const discover = async (written: ReadonlyMap<string, T>) => {
+    // Discovery reads the origins, so every one is recorded before it.
+    for (const pluginId of written.keys()) {
+      const { version, origin, viaCogpack, sourceDir } = byId.get(pluginId)!
+      await recordInstallOrigin({ pluginId, version, origin, viaCogpack })
+      if (sourceDir && origin.kind === "local" && origin.via === "directory")
+        recordUnpackedSource(pluginId, sourceDir)
+      else forgetUnpackedSource(pluginId)
+    }
+    return manager.scanPlugins()
+  }
+
+  let replacement: PackageReplacementOutcome<Map<string, T>>
   try {
-    const { result, runtime } = await replacePluginPackage(packageOwnerOf(manager), {
-      pluginId,
-      reason: input.reason,
+    replacement = await replacePluginPackages(packageOwnerOf(manager), {
+      pluginIds: [...byId.keys()],
+      reason,
       commit: async () => {
-        const result = await input.commit()
-        committed = true
-        return result
+        committing = true
+        const written = new Map<string, T>()
+        for (const input of inputs) {
+          try {
+            written.set(input.pluginId, await input.commit())
+          } catch (error) {
+            refused.set(input.pluginId, error)
+          }
+        }
+        return written
       },
-      register: async () => {
-        await recordInstallOrigin({
-          pluginId,
-          version,
-          origin: input.origin,
-          viaCogpack: input.viaCogpack,
-        })
-        if (input.sourceDir && input.origin.kind === "local" && input.origin.via === "directory")
-          recordUnpackedSource(pluginId, input.sourceDir)
-        else forgetUnpackedSource(pluginId)
-        const discovered = await manager.scanPlugins()
+      replaced: (written) => [...written.keys()],
+      register: async (pluginId, written) => {
+        const { version } = byId.get(pluginId)!
+        const discovered = await (discovery ??= discover(written))
         if (
           !discovered.some(
             (row) => row.manifest.id === pluginId && row.manifest.version === version
@@ -137,21 +167,52 @@ export async function replaceLocalPluginPackage<T>(
         }
       },
     })
-    const installed = manager.getPlugin(pluginId)
-    if (
-      installed?.manifest.version !== version ||
-      runtimeResumeStateOf(installed.status) !== runtime
-    ) {
-      throw new Error(`The runtime did not resume ${pluginId}@${version} in state ${runtime}`)
-    }
-    return result
   } catch (error) {
-    if (!committed) throw error
-    throw new Error(
-      `plugin_restart_required: installed ${pluginId}@${version}, but runtime verification failed: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error }
-    )
+    // One plugin that would not stop holds the whole replacement back before
+    // anything is written. Alone, it fails alone. An AggregateError says the
+    // old runtimes did not all come back, so there is no state to start from.
+    if (inputs.length === 1 || committing || error instanceof AggregateError)
+      return inputs.map(({ pluginId }) => ({ pluginId, error }))
+    const outcomes: LocalPackageOutcome<T>[] = []
+    for (const input of inputs)
+      outcomes.push(...(await replaceLocalPluginPackages([input], reason)))
+    return outcomes
   }
+
+  const failures = new Map(replacement.failures.map((entry) => [entry.pluginId, entry.error]))
+  return inputs.map(({ pluginId, version }) => {
+    const failure = failures.get(pluginId)
+    if (refused.has(pluginId)) {
+      const error = refused.get(pluginId)
+      if (!failure) return { pluginId, error }
+      return {
+        pluginId,
+        error: new AggregateError(
+          [error, failure],
+          `${messageOf(error)}; restoring the previous runtime also failed: ${messageOf(failure)}`
+        ),
+      }
+    }
+    const installed = manager.getPlugin(pluginId)
+    const runtime = replacement.runtime[pluginId]
+    const problem =
+      failure ??
+      (installed?.manifest.version !== version || runtimeResumeStateOf(installed.status) !== runtime
+        ? new Error(`The runtime did not resume ${pluginId}@${version} in state ${runtime}`)
+        : undefined)
+    if (!problem) return { pluginId, result: replacement.result.get(pluginId)! }
+    return {
+      pluginId,
+      error: new Error(
+        `plugin_restart_required: installed ${pluginId}@${version}, but runtime verification failed: ${messageOf(problem)}`,
+        { cause: problem }
+      ),
+    }
+  })
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /**
@@ -195,10 +256,9 @@ export async function installPluginFromDirectory(
     ) {
       throw new Error("The directory no longer matches the reviewed plugin")
     }
-    const receipt = await replaceLocalPluginPackage({
+    const input: ReplaceLocalPluginPackageInput<InstallFromDirectoryReceipt> = {
       pluginId,
       version,
-      reason: "load-unpacked",
       origin: options.origin ?? { kind: "local", via: "directory" },
       viaCogpack: options.viaCogpack,
       sourceDir,
@@ -218,11 +278,13 @@ export async function installPluginFromDirectory(
           )
         return installed
       },
-    })
+    }
+    const [outcome] = await replaceLocalPluginPackages([input], "load-unpacked")
+    if ("error" in outcome) throw outcome.error
     loggers.plugin.info(`[local-install] installed ${pluginId} from ${sourceDir}`)
-    return { pluginId, warnings: receipt.warnings ?? [] }
+    return { pluginId, warnings: outcome.result.warnings ?? [] }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
+    const message = messageOf(err)
     dispatchPluginError({
       pluginId: sourceDir,
       pluginName: options.pluginName,

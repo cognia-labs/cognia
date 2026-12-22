@@ -39318,19 +39318,46 @@
       "title": "Approved binaries"
     },
     "audit": {
+      "actions": {
+        "check": "Check",
+        "deny": "Deny",
+        "grant": "Grant",
+        "request": "Request",
+        "revoke": "Revoke"
+      },
       "colAction": "Action",
       "colPermission": "Permission",
       "colPlugin": "Plugin",
       "colReason": "Reason",
       "colTime": "Time",
-      "description": "Recent grant/deny/revoke decisions across all plugins. The buffer holds the last 200 entries — older events are dropped.",
+      "description": "Every permission check, request, grant, denial and revocation by your plugins over the last {days} days, newest first.",
       "empty": "No audit events yet.",
+      "emptyFiltered": "No audit events match these filters.",
+      "exportComplete": "No entry from that period is known to be missing.",
       "exportCsv": "Export CSV",
+      "exportDropped": "{count, plural, one {# matching entry was} other {# matching entries were}} lost before being saved.",
+      "exportFailed": "Couldn't export the audit log.",
       "exportFilename": "plugin-audit-log.csv",
+      "exportMemory": "The saved audit log couldn't be read, so the file has only this session's most recent entries.",
+      "exportNoRange": "Exported {count, plural, one {# entry} other {# entries}}.",
+      "exportPending": "{count, plural, one {# matching entry isn't} other {# matching entries aren't}} saved yet, so the file doesn't have {count, plural, one {it} other {them}}. Export again later to include {count, plural, one {it} other {them}}.",
+      "exportRange": "Exported {count, plural, one {# entry} other {# entries}}, covering {from} to {to}. The file's first row records this.",
+      "exportRemoved": "{count, plural, one {# entry was} other {# entries were}} deleted while the file was being written.",
+      "filterActionAll": "All actions",
+      "filterActionLabel": "Action",
       "filterPermissionAll": "All permissions",
       "filterPermissionLabel": "Permission",
       "filterPluginAll": "All plugins",
       "filterPluginLabel": "Plugin",
+      "filterRangeLabel": "Time",
+      "loading": "Loading the audit log…",
+      "memoryNote": "The saved audit log can't be read right now, so this shows only this session's most recent entries.",
+      "ranges": {
+        "all": "Last {days} days",
+        "day": "Last 24 hours",
+        "month": "Last 30 days",
+        "week": "Last 7 days"
+      },
       "showMore": "Show more ({shown} / {total})",
       "title": "Audit log"
     },
@@ -39534,6 +39561,7 @@
         "error": "Error",
         "loading": "Loading…",
         "onDemand": "On demand",
+        "restartRequired": "Restart required",
         "suspended": "Suspended",
         "waiting": "Waiting for service"
       },
@@ -39992,6 +40020,7 @@
       "reason": {
         "blocked": "Cannot run on this device",
         "config-failed": "Settings could not be applied",
+        "dependency-config-failed": "Needs {dependency}, whose settings could not be applied",
         "dependency-cycle": "Its dependencies form a loop: {cycle}",
         "dependency-disabled": "Needs {dependency}, which cannot run on this device",
         "dependency-missing": "Needs {dependency}{constraint, select, any {} other { {constraint}}}, which is not installed",
@@ -40141,6 +40170,7 @@
         "formLocked": "Fix the JSON before switching back to the form.",
         "global": "Global",
         "globalHint": "The plugin's own settings, used wherever no workspace cogset sets them.",
+        "globalMirrored": "This device mirrors a host. The plugin runs with the host's settings, so change them on the host.",
         "globalWritesThrough": "{name} is applied, so a save here is also recorded on that cogset.",
         "inherited": "{name} has no settings of its own for this plugin yet and inherits the global ones; saving here gives it its own.",
         "json": "JSON",
@@ -40624,6 +40654,7 @@
       "rawManifest": "View raw manifest",
       "rawManifestTitle": "Raw manifest",
       "readme": "README",
+      "restartRequired": "The installed package changed, but it could not be started: {message}. Switch the plugin off and on again, or restart its host.",
       "rollback": "Rollback…",
       "rollbackAria": "Rollback {name}",
       "runtimeContributions": "Runtime contributions",
@@ -41125,9 +41156,17 @@
       "originLabel": "Source"
     },
     "discovery": {
+      "hiddenCount": "{count, plural, =1 {1 suggestion hidden} other {# suggestions hidden}}",
       "install": "Install",
       "installing": "Installing…",
-      "title": "Featured plugins"
+      "notInterested": "Not interested in {name}",
+      "notInterestedDone": "{name} won't be suggested again.",
+      "recommendedPrivacy": "Worked out on this device from the plugins you use. Nothing is sent.",
+      "recommendedReason": "Provides {capability}, like {plugin}, which ran {count} times in the last 30 days.",
+      "recommendedTitle": "Suggested from your usage",
+      "showHidden": "Show again",
+      "title": "Featured plugins",
+      "undo": "Undo"
     },
     "enableFailure": {
       "description": "{pluginName} failed to enable: {errorMessage}",
@@ -41357,6 +41396,26 @@
       "emptySearch": "No plugins match “{query}”.",
       "emptySection": "Nothing in this section yet.",
       "error": "Marketplace error: {message}",
+      "favorites": {
+        "checking": "Checking its source…",
+        "emptyHint": "Select the star on a plugin to keep it here.",
+        "emptySource": "None of your favorites match the source and ranking you chose.",
+        "emptyTitle": "No favorites yet",
+        "show": "Favorites",
+        "showAll": "Show all plugins",
+        "source": {
+          "builtin": "Built-in",
+          "openvsx": "Open VSX",
+          "registry": "Cognia registry"
+        },
+        "toggle": "Favorite {name}",
+        "unavailable": "Unavailable",
+        "unavailableHint": "Its source no longer lists this plugin.",
+        "unreachable": "Couldn't check",
+        "unreachableHint": "Its source can't be reached right now. Refresh to try again.",
+        "unsupported": "Can't run here",
+        "unsupportedHint": "VS Code extensions run in the desktop app only."
+      },
       "installCancelled": {
         "config": "Install cancelled at the configuration step.",
         "conflict": "Install cancelled at the conflict-review step.",
@@ -41621,7 +41680,7 @@
         "automation:screenshot": "Capture screenshots of your desktop",
         "automation:type": "Type text and send keyboard input to your desktop",
         "automation:window": "Focus, close, minimize, maximize, or resize desktop windows",
-        "backup:destination": "Offer an encrypted backup destination",
+        "backup:destination": "Offer an encrypted backup destination through Host connections",
         "backup:read": "Build and read encrypted backups and the backup history",
         "backup:write": "Restore a backup, overwriting your local data",
         "builtin-skills:invoke": "Invoke manifest-allowlisted built-in skills through the host policy gate",
@@ -41669,7 +41728,7 @@
         "ipc:expose": "Expose RPC methods that other plugins can invoke over IPC",
         "issue:read": "Read your issue tracker: issues, their activity trail, cycles and projects",
         "issue:write": "Create, edit, move, assign, label and comment on issues, and register an external sync source",
-        "knowledge:read": "Read original documents authorized for the active Agent run",
+        "knowledge:read": "Read original documents in the libraries authorized for an active Agent run",
         "logs:read": "Read this app's local logs, their statistics, and transport health",
         "media:image:read": "Read image media assets",
         "media:image:write": "Write image media assets",
@@ -41689,7 +41748,7 @@
         "notification": "Show system notifications",
         "perf:read": "Read performance dashboard snapshots and the live sample stream",
         "pet:deliver": "Leave messages in the desktop pet's conversation",
-        "pet:read": "Read the desktop pet's state and subscribe to its changes",
+        "pet:read": "Read the desktop pet's public state and subscribe to its events",
         "plan:read": "Read your agent plans, their steps, and their progress",
         "plan:write": "Create, edit, approve, run, pause, and replan agent plans (a plan can dispatch teammates, tools, and sub-workflows)",
         "process:spawn": "Spawn child processes",
@@ -41974,6 +42033,7 @@
     "rollback": {
       "canNotRollback": "No prior version of this plugin can be rolled back to.",
       "cancel": "Cancel",
+      "cancelling": "Cancelling…",
       "close": "Close",
       "confirmAction": "Roll back",
       "confirmBody": "{name} goes from v{from} back to v{to}. The installed version is replaced and the plugin restarts on the older one.",
@@ -42229,9 +42289,12 @@
       "moreActions": "More plugin actions",
       "syncDone": "Registry synced — {count, plural, =0 {no updates available} one {# update available} other {# updates available}}",
       "syncFailed": "Registry sync failed: {message}",
+      "syncFailedCatalogs": "Could not refresh: {names}.",
+      "syncPartial": "Registry partly synced — {count, plural, =0 {no updates found} one {# update found} other {# updates found}}",
       "syncRegistry": "Sync registry",
       "syncRegistryAria": "Refresh marketplace registry and check installed plugins for updates",
       "syncRegistryHint": "Refresh the marketplace catalog and mark installed plugins that have updates.",
+      "syncUncheckedPlugins": "{count, plural, one {# plugin was not checked.} other {# plugins were not checked.}}",
       "syncing": "Syncing registry…"
     },
     "triggers": {
@@ -42275,6 +42338,8 @@
     },
     "update": {
       "availableCount": "{count} available",
+      "cancel": "Cancel",
+      "cancelling": "Cancelling…",
       "checkFailed": "Could not check for updates for {plugins}. Try again later.",
       "checking": "Checking…",
       "close": "Close",
@@ -42423,6 +42488,7 @@
     },
     "vsixInstall": {
       "cancel": "Cancel",
+      "cancelling": "Cancelling…",
       "choose": "Choose .vsix file",
       "description": "Pick a VSCode extension (.vsix) to review what it registers before installing.",
       "hint": "Only .vsix packages are supported.",

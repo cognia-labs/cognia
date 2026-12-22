@@ -45,7 +45,7 @@ const mockManager = {
   disablePlugin: jest.fn(),
   enablePlugin: jest.fn(),
   unloadPlugin: jest.fn(),
-  reservePluginRuntimeGraph: jest.fn(),
+  reservePluginRuntimeGraph: jest.fn((pluginId: string) => ({ pluginId })),
   releasePluginRuntimeGraph: jest.fn(),
   withPluginPackageMutation: jest.fn((_id: string, run: () => Promise<unknown>) => run()),
   scanPlugins: jest.fn(),

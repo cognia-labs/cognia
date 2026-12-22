@@ -24,6 +24,7 @@
     "error": "Error",
     "loading": "Loading…",
     "onDemand": "On demand",
+    "restartRequired": "Restart required",
     "suspended": "Suspended",
     "waiting": "Waiting for service"
   },

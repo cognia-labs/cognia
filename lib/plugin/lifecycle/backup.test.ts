@@ -218,6 +218,43 @@ describe("PluginBackupManager", () => {
     })
   })
 
+  describe("restoring a chosen version (I10)", () => {
+    const created = {
+      backupId: "plugin-a-20260728T120000",
+      pluginId: "plugin-a",
+      createdAt: new Date().toISOString(),
+      label: "pre-update",
+      sizeBytes: 1024,
+      path: "/backups/plugin-a-20260728T120000.tar.gz",
+    }
+
+    it("sends the version for the Host to check and reports its refusal as untouched", async () => {
+      mockInvoke
+        .mockResolvedValueOnce(created)
+        .mockRejectedValueOnce(
+          new Error(
+            "invalid argument: PLUGIN_BACKUP_IDENTITY_MISMATCH: the backup holds version 0.9.0, not version 1.0.0"
+          )
+        )
+      const { backup } = await manager.createBackup("plugin-a", { reason: "pre-update" })
+      expect(await manager.restore(backup!.id, undefined, "1.0.0")).toMatchObject({
+        success: false,
+        refused: true,
+      })
+      expect(mockInvoke).toHaveBeenLastCalledWith("plugin_backup_restore", {
+        pluginId: "plugin-a",
+        backupId: created.backupId,
+        expectedVersion: "1.0.0",
+      })
+    })
+
+    it("does not claim an untouched package for any other failure", async () => {
+      mockInvoke.mockResolvedValueOnce(created).mockRejectedValueOnce(new Error("disk full"))
+      const { backup } = await manager.createBackup("plugin-a", { reason: "pre-update" })
+      expect(await manager.restore(backup!.id, undefined, "1.0.0")).not.toHaveProperty("refused")
+    })
+  })
+
   describe("durable update recovery", () => {
     const key = "plugin:backup:index:~/.cognia/backups/plugins"
     let previous: PropertyDescriptor | undefined

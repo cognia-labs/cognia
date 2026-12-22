@@ -5722,18 +5722,18 @@
       ]
     },
     {
-      "key": "lib/plugin/core/manager.ts::invokeNativeHost>dispatch::network::58002fcd8a8a:1",
+      "key": "lib/plugin/core/manager.ts::invokeNativeHost>send::network::a280910dd059:1",
       "file": "lib/plugin/core/manager.ts",
-      "owner": "invokeNativeHost>dispatch",
+      "owner": "invokeNativeHost>send",
       "kind": "network",
       "primitive": "invoke",
-      "line": 1135,
+      "line": 1339,
       "lexicalGate": null,
       "classification": "tool-gated",
       "authority": "lib/plugin/core/manager.ts#invokeNativeHost",
       "reason": "Python execution commands now capture pluginExecutionContext before dynamic imports and enter runPersonalEgressOperation before withPluginExecutionContext/dispatch. Lifecycle/status/cancel paths stay unchanged.",
       "basis": [
-        "lib/plugin/core/manager.ts#invokeNativeHost>dispatch",
+        "lib/plugin/core/manager.ts#invokeNativeHost>send",
         "lib/plugin/core/invocation-identity.ts#pluginExecutionContext"
       ],
       "entry": "lib/plugin/core/manager.ts#invokeNativeHost"
@@ -5894,18 +5894,18 @@
       ]
     },
     {
-      "key": "lib/plugin/package/marketplace.ts::searchPluginsStrict::network::9d650cfe8fb7:1",
+      "key": "lib/plugin/package/marketplace.ts::fetchSearch::network::9d650cfe8fb7:1",
       "file": "lib/plugin/package/marketplace.ts",
-      "owner": "searchPluginsStrict",
+      "owner": "fetchSearch",
       "kind": "network",
       "primitive": "proxyFetch",
-      "line": 530,
+      "line": 558,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "lib/plugin/package/marketplace.ts#searchPluginsStrict; hooks/plugins/use-plugin-marketplace.ts#usePluginMarketplace; lib/plugin/core/manager.ts#installPlugin; cli/src/plugin/install.ts#installFromGithubRef",
+      "authority": "lib/plugin/package/marketplace.ts#fetchSearch; hooks/plugins/use-plugin-marketplace.ts#usePluginMarketplace; lib/plugin/core/manager.ts#installPlugin; cli/src/plugin/install.ts#installFromGithubRef",
       "reason": "Plugin marketplace/install/update metadata and package retrieval; reviewed callers are marketplace stores/UI, install flow, and plugin manager package preparation, not execution of run tool arguments.",
       "basis": [
-        "lib/plugin/package/marketplace.ts#searchPluginsStrict",
+        "lib/plugin/package/marketplace.ts#fetchSearch",
         "hooks/plugins/use-plugin-marketplace.ts#usePluginMarketplace",
         "lib/plugin/core/manager.ts#installPlugin",
         "cli/src/plugin/install.ts#installFromGithubRef"

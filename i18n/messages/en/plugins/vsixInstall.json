@@ -1,5 +1,6 @@
 {
   "cancel": "Cancel",
+  "cancelling": "Cancelling…",
   "choose": "Choose .vsix file",
   "description": "Pick a VSCode extension (.vsix) to review what it registers before installing.",
   "hint": "Only .vsix packages are supported.",

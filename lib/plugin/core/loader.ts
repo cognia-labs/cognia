@@ -25,7 +25,9 @@ import {
   launchPluginJs,
   type LaunchPluginJsResult,
   type PluginJsHostInvoker,
+  type PluginJsHostSubscriber,
 } from "../launcher/launchPluginJs"
+import { subscribePluginHostState } from "../launcher/host-state"
 import { resolvePluginPath, normalizePluginRelativePath } from "./plugin-path"
 import { effectivePluginNetworkAccess } from "./plugin-user-overrides"
 import {
@@ -162,6 +164,8 @@ export interface PluginLoaderOptions {
   builtinAssetFetcher?: typeof fetch
   /** Host-neutral native lifecycle transport used by Node-target plugins. */
   nodeHostInvoker?: PluginJsHostInvoker
+  /** Event subscription of the same host; lets idle Node plugins sleep. */
+  nodeHostSubscriber?: PluginJsHostSubscriber
 }
 
 function normalizeDynamicChunkExports(raw: unknown): Record<string, unknown> {
@@ -186,12 +190,14 @@ export class PluginLoader {
   private readonly frontendImporter?: PluginLoaderOptions["frontendImporter"]
   private readonly builtinAssetFetcher?: typeof fetch
   private readonly nodeHostInvoker?: PluginJsHostInvoker
+  private readonly nodeHostSubscriber?: PluginJsHostSubscriber
 
   constructor(options: PluginLoaderOptions = {}) {
     this.teardownTimeoutMs = options.teardownTimeoutMs ?? DEFAULT_TEARDOWN_TIMEOUT_MS
     this.frontendImporter = options.frontendImporter
     this.builtinAssetFetcher = options.builtinAssetFetcher
     this.nodeHostInvoker = options.nodeHostInvoker
+    this.nodeHostSubscriber = options.nodeHostSubscriber
   }
 
   /**
@@ -390,6 +396,8 @@ export class PluginLoader {
           cwd: pluginPath,
           scope,
           hostInvoker: this.nodeHostInvoker,
+          hostSubscriber: this.nodeHostSubscriber,
+          subscribeHostState: (onChange) => subscribePluginHostState(manifest.id, onChange),
           context,
           manifest,
         })

@@ -13,7 +13,7 @@
 // This dialog surfaces the candidates so the user knows what they are
 // agreeing to before installing.
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   AlertTriangleIcon,
@@ -49,12 +49,13 @@ type Stage =
   | { kind: "idle" }
   | { kind: "parsing" }
   | { kind: "ready"; prepared: PreparedVscodeExtension }
-  | { kind: "installing"; prepared: PreparedVscodeExtension }
+  | { kind: "installing"; prepared: PreparedVscodeExtension; cancelling: boolean }
   | { kind: "error"; message: string }
 
 export function PluginVsixInstallDialog({ open, onOpenChange }: Props) {
   const t = useTranslations("plugins.vsixInstall")
   const [stage, setStage] = useState<Stage>({ kind: "idle" })
+  const installing = useRef<AbortController | null>(null)
 
   const reset = () => setStage({ kind: "idle" })
 
@@ -89,12 +90,19 @@ export function PluginVsixInstallDialog({ open, onOpenChange }: Props) {
   const handleInstall = async () => {
     if (stage.kind !== "ready") return
     const { prepared } = stage
-    setStage({ kind: "installing", prepared })
+    const controller = new AbortController()
+    installing.current = controller
+    setStage({ kind: "installing", prepared, cancelling: false })
     try {
-      await commitVscodeExtension(prepared)
+      await commitVscodeExtension(prepared, { signal: controller.signal })
       onOpenChange(false)
       reset()
     } catch (err) {
+      if (controller.signal.aborted && err === controller.signal.reason) {
+        // Nothing was replaced; the review is still the one the user read.
+        setStage({ kind: "ready", prepared })
+        return
+      }
       loggers.plugin.error("VSIX install failed", err, {
         extension: prepared.adapted.manifest.id,
       })
@@ -103,6 +111,13 @@ export function PluginVsixInstallDialog({ open, onOpenChange }: Props) {
         message: err instanceof Error ? err.message : String(err),
       })
     }
+  }
+
+  const cancelInstall = () => {
+    installing.current?.abort(new Error("VSIX install cancelled"))
+    setStage((current) =>
+      current.kind === "installing" ? { ...current, cancelling: true } : current
+    )
   }
 
   const handleClose = (next: boolean) => {
@@ -167,10 +182,10 @@ export function PluginVsixInstallDialog({ open, onOpenChange }: Props) {
         <DialogFooter className="shrink-0">
           <Button
             variant="outline"
-            onClick={() => handleClose(false)}
-            disabled={stage.kind === "installing"}
+            onClick={() => (stage.kind === "installing" ? cancelInstall() : handleClose(false))}
+            disabled={stage.kind === "installing" && stage.cancelling}
           >
-            {t("cancel")}
+            {stage.kind === "installing" && stage.cancelling ? t("cancelling") : t("cancel")}
           </Button>
           {(stage.kind === "ready" || stage.kind === "installing") && (
             <Button onClick={() => void handleInstall()} disabled={stage.kind === "installing"}>

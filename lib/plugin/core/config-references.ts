@@ -21,7 +21,7 @@
  * environment values. Neither is persisted. The manager fills both before a
  * plugin activates (`primePluginConfigReferences`), and every save through
  * `applyPluginConfig` keeps the keychain cache current
- * (`externalizePluginConfigSecrets`).
+ * (`stagePluginConfigSecrets`).
  *
  * Builds without a keychain (web, mobile, the CLI) keep secrets in the saved
  * config as before, and report `getPluginSecretStorage() === "config"` so the
@@ -368,56 +368,107 @@ function storeUnavailable(pluginId: string, field: string, cause: unknown): Plug
   )
 }
 
+/** Keychain changes made for one config save that has not landed yet. */
+export interface StagedPluginConfigSecrets {
+  /** The config to save: `$KEYCHAIN` in place of every secret it now holds. */
+  config: Record<string, unknown>
+  /** The config was saved: the plugin's reads resolve to the new secrets from here on. */
+  commit(): void
+  /** The save failed: put the previous secrets back in the keychain. */
+  rollback(): Promise<void>
+}
+
 /**
  * The write half of `applyPluginConfig`: move each secret field's value into
  * the keychain and return the config to save, which holds `$KEYCHAIN` in its
  * place. A `$KEYCHAIN` value means "keep what is stored". An `$ENV:` reference,
  * an empty string or an absent field removes the keychain copy (an empty
  * string is also dropped from the config), so no secret is ever stored twice.
- * Throws `secret-store-unavailable` before anything is saved when the
- * keychain refuses. Identity where secrets stay in the config.
+ *
+ * The keychain cannot join the database transaction the config lands in, so
+ * each entry's previous value is read first and the caller settles the change
+ * with `commit` or `rollback`. A keychain that refuses any step undoes the
+ * earlier ones and throws `secret-store-unavailable`. Until `commit` the
+ * running plugin keeps reading the previous secrets. Identity where secrets
+ * stay in the config.
  */
-export async function externalizePluginConfigSecrets(
+export async function stagePluginConfigSecrets(
   pluginId: string,
   manifest: unknown,
   config: Record<string, unknown>
-): Promise<Record<string, unknown>> {
-  if (getPluginSecretStorage() !== "keychain") return config
-  const fields = listSecretConfigFields(manifest)
-  if (fields.length === 0) return config
+): Promise<StagedPluginConfigSecrets> {
+  const fields = getPluginSecretStorage() === "keychain" ? listSecretConfigFields(manifest) : []
   const next: Record<string, unknown> = { ...config }
+  const changes: Array<{
+    ref: PluginConfigSecretRef
+    value: string | null
+    previous: string | null
+  }> = []
   let changed = false
+
+  const rollback = async () => {
+    for (const { ref, previous } of changes.splice(0).reverse()) {
+      try {
+        if (previous === null) await secretBackend.remove(ref)
+        else await secretBackend.write(ref, previous)
+      } catch (error) {
+        // What the entry holds is unknown now, so a cached value must not
+        // stand in for it: the next read asks the keychain again.
+        secretCache.delete(secretCacheKey(ref))
+        loggers.manager.error(`[plugin:${pluginId}] keychain rollback of "${ref.field}" failed`, {
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+  }
+
   for (const field of fields) {
     const value = config[field]
     if (value === PLUGIN_CONFIG_KEYCHAIN_REFERENCE) continue
     if (value !== undefined && typeof value !== "string") continue
     const ref = secretRef(pluginId, field)
-    if (typeof value === "string" && value.length > 0 && !parsePluginConfigEnvReference(value)) {
-      try {
-        await secretBackend.write(ref, value)
-      } catch (error) {
-        throw storeUnavailable(pluginId, field, error)
-      }
-      secretCache.set(secretCacheKey(ref), { state: "set", value })
-      next[field] = PLUGIN_CONFIG_KEYCHAIN_REFERENCE
-      changed = true
-      continue
-    }
-    if (value === "") {
-      delete next[field]
-      changed = true
-    }
-    if (secretCache.get(secretCacheKey(ref))?.state === "missing") continue
+    const secret = value && !parsePluginConfigEnvReference(value) ? value : null
+    if (secret !== null) next[field] = PLUGIN_CONFIG_KEYCHAIN_REFERENCE
+    else if (value === "") delete next[field]
+    if (secret !== null || value === "") changed = true
+    if (secret === null && secretCache.get(secretCacheKey(ref))?.state === "missing") continue
     try {
-      await secretBackend.remove(ref)
+      const previous = (await secretBackend.read(ref)) || null
+      // Recorded before the call: a write that reports failure may have landed.
+      changes.push({ ref, value: secret, previous })
+      if (secret === null) await secretBackend.remove(ref)
+      else await secretBackend.write(ref, secret)
     } catch (error) {
+      await rollback()
       throw storeUnavailable(pluginId, field, error)
     }
-    secretCache.set(secretCacheKey(ref), { state: "missing" })
-    changed = true
   }
-  if (changed) bump()
-  return next
+
+  return {
+    config: changed ? next : config,
+    commit: () => {
+      if (changes.length === 0) return
+      for (const { ref, value } of changes.splice(0)) {
+        secretCache.set(
+          secretCacheKey(ref),
+          value === null ? { state: "missing" } : { state: "set", value }
+        )
+      }
+      bump()
+    },
+    rollback,
+  }
+}
+
+/** {@link stagePluginConfigSecrets} for a config whose save is not awaited here. */
+export async function externalizePluginConfigSecrets(
+  pluginId: string,
+  manifest: unknown,
+  config: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const staged = await stagePluginConfigSecrets(pluginId, manifest, config)
+  staged.commit()
+  return staged.config
 }
 
 /**
@@ -477,6 +528,24 @@ export async function migratePluginConfigSecrets(
   }
   if (changed) bump()
   return { config, changed }
+}
+
+/**
+ * The row could not take the config {@link migratePluginConfigSecrets} built:
+ * put back the keychain entries it emptied, since `before` still points there.
+ */
+export async function undoPluginConfigMigration(
+  pluginId: string,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>
+): Promise<void> {
+  for (const [field, value] of Object.entries(after)) {
+    if (before[field] !== PLUGIN_CONFIG_KEYCHAIN_REFERENCE || typeof value !== "string") continue
+    if (value === PLUGIN_CONFIG_KEYCHAIN_REFERENCE) continue
+    const ref = secretRef(pluginId, field)
+    await secretBackend.write(ref, value)
+    secretCache.set(secretCacheKey(ref), { state: "set", value })
+  }
 }
 
 /**

@@ -13,18 +13,33 @@ export interface PluginDirtyDiagnostic {
   labels?: string[]
 }
 
+/**
+ * The package on disk was replaced and its runtime could not come back, so it
+ * was left stopped (ADR-0258). Cleared once the plugin runs again, is switched
+ * off, or the Host that recorded it has restarted.
+ */
+export interface PluginRestartRequired {
+  at: number
+  message: string
+  hostEpoch: string
+}
+
 export interface PluginLifecycleRecord {
   intent: PluginIntent
   actual: PluginActualState
   revision: number
   generation?: number
   dirty?: PluginDirtyDiagnostic
+  restartRequired?: PluginRestartRequired
   lastError?: string
   updatedAt: number
 }
 
 export type PluginLifecyclePatch = Partial<
-  Pick<PluginLifecycleRecord, "intent" | "actual" | "generation" | "dirty" | "lastError">
+  Pick<
+    PluginLifecycleRecord,
+    "intent" | "actual" | "generation" | "dirty" | "restartRequired" | "lastError"
+  >
 >
 
 export interface PluginLifecycleStateAdapter {
@@ -62,6 +77,13 @@ function initialRecord(): PluginLifecycleRecord {
   }
 }
 
+/** A field patched to `undefined` is removed, so the stored row does not keep the key. */
+function dropClearedFields(next: PluginLifecycleRecord, patch: PluginLifecyclePatch): void {
+  for (const field of ["dirty", "restartRequired", "lastError"] as const) {
+    if (field in patch && patch[field] === undefined) delete next[field]
+  }
+}
+
 export class InMemoryPluginLifecycleStateAdapter implements PluginLifecycleStateAdapter {
   private readonly records = new Map<string, PluginLifecycleRecord>()
 
@@ -84,8 +106,7 @@ export class InMemoryPluginLifecycleStateAdapter implements PluginLifecycleState
       revision: current.revision + 1,
       updatedAt: Date.now(),
     }
-    if (patch.dirty === undefined && "dirty" in patch) delete next.dirty
-    if (patch.lastError === undefined && "lastError" in patch) delete next.lastError
+    dropClearedFields(next, patch)
     this.records.set(pluginId, next)
     return next
   }
@@ -145,8 +166,7 @@ export function createPersistentPluginLifecycleStateAdapter(deps: {
         revision: current.revision + 1,
         updatedAt: Date.now(),
       }
-      if (patch.dirty === undefined && "dirty" in patch) delete next.dirty
-      if (patch.lastError === undefined && "lastError" in patch) delete next.lastError
+      dropClearedFields(next, patch)
       if (deps.compareAndWriteLifecycle) {
         const written = await deps.compareAndWriteLifecycle(pluginId, expectedRevision, next)
         if (!written) {

@@ -280,6 +280,29 @@ describe("PluginLifecycleCoordinator", () => {
     expect(coordinator.releaseProviderDrain(second)).toBe(true)
   })
 
+  it("tells an operation's own hold from everybody else's on the same provider", () => {
+    const coordinator = new PluginLifecycleCoordinator()
+    const own = coordinator.reserveProviderDrain("manager-a", "provider")
+    expect(() => coordinator.assertProvidersAccepting(["provider"], [own])).not.toThrow()
+    expect(() => coordinator.assertProvidersAccepting(["provider"])).toThrow("draining")
+    expect(coordinator.holdsProvider("provider", [own])).toBe(true)
+
+    // A second operation of the same manager may hold it too, and then both wait.
+    const other = coordinator.reserveProviderDrain("manager-a", "provider")
+    expect(() => coordinator.assertProvidersAccepting(["provider"], [own])).toThrow("draining")
+    expect(coordinator.releaseProviderDrain(own)).toBe(true)
+    // Releasing twice never gives up the other operation's hold.
+    expect(coordinator.releaseProviderDrain(own)).toBe(false)
+    expect(coordinator.holdsProvider("provider", [own])).toBe(false)
+    expect(coordinator.isProviderDraining("provider")).toBe(true)
+    coordinator.releaseProviderDrain(other)
+    expect(coordinator.isProviderDraining("provider")).toBe(false)
+
+    const foreign = coordinator.reserveProviderDrain("manager-b", "provider")
+    expect(() => coordinator.reserveProviderDrain("manager-a", "provider")).toThrow("draining")
+    coordinator.releaseProviderDrain(foreign)
+  })
+
   it("publishes redacted lifecycle snapshots to subscribers", () => {
     const coordinator = new PluginLifecycleCoordinator()
     const seen: string[][] = []

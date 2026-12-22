@@ -160,7 +160,7 @@ function isUnchanged(next: PluginRow, existing: PluginRow | undefined): boolean 
  * fail installs that used to succeed, over a comparison whose only job is to
  * skip work.
  */
-function stableStringify(value: unknown): string | null {
+export function stableStringify(value: unknown): string | null {
   try {
     return JSON.stringify(value, (_key, val) => {
       if (val && typeof val === "object" && !Array.isArray(val)) {
@@ -327,6 +327,16 @@ export async function setPluginError(id: string, error: string | undefined): Pro
 
 export async function setPluginConfig(id: string, config: Record<string, unknown>): Promise<void> {
   await updatePlugin(id, { config })
+}
+
+/**
+ * Run `work` as one change to the places a plugin's settings are stored: its
+ * row (config, overrides) and the cogsets that carry its config. `work` may
+ * await only the database; it lands whole or not at all.
+ */
+export async function pluginSettingsTransaction<T>(work: () => Promise<T>): Promise<T> {
+  const db = getDb()
+  return db.transaction("rw", [db.plugins, db.pluginCogsets], work)
 }
 
 /**

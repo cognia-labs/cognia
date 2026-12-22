@@ -7,13 +7,21 @@
  * host command that puts plugin files on disk is invoked from a known module,
  * and each of those modules records an origin (or hands the install to one
  * that does). A new command, or a new caller of an existing one, fails here
- * until it is added — with its recording — to the table below.
+ * until it is added, with its recording, to the table below.
+ *
+ * Only calls count. Command names in type tables, allow lists and `case`
+ * labels move no files, so they are read from the syntax tree and ignored.
  */
 
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { join, relative } from "node:path"
+import ts from "typescript"
 
 const ROOT = join(__dirname, "..", "..", "..")
+
+const LOCAL_REPLACEMENT = "lib/plugin/local/install-from-directory.ts"
+const MANAGER = "lib/plugin/core/manager.ts"
+const VSCODE_INSTALL = "lib/plugin/vscode-shim/install-vscode-extension.ts"
 
 /**
  * Host install command → the modules allowed to invoke it, and the module that
@@ -21,51 +29,46 @@ const ROOT = join(__dirname, "..", "..", "..")
  * (`deferCommit`) is recorded by the manager method that commits it.
  */
 const INSTALL_COMMANDS: Record<string, Record<string, string>> = {
-  plugin_install: {
-    "lib/plugin/core/manager.ts": "lib/plugin/core/manager.ts",
-    "lib/plugin/package/marketplace.ts": "lib/plugin/package/marketplace.ts",
-  },
-  plugin_download_version: {
-    "lib/plugin/package/marketplace.ts": "lib/plugin/package/marketplace.ts",
-  },
   plugin_install_from_github: {
-    "lib/plugin/core/manager.ts": "lib/plugin/core/manager.ts",
+    [MANAGER]: MANAGER,
+    // The Host's side of a paired device's install: that device's manager
+    // records the origin and forwards the record to this Host.
+    "lib/plugin/lifecycle/host-package-change.ts": MANAGER,
+  },
+  plugin_stage_from_directory: { [MANAGER]: MANAGER },
+  plugin_stage_version: {
+    "lib/plugin/package/marketplace.ts": "lib/plugin/package/marketplace.ts",
   },
   plugin_install_from_directory: {
-    "lib/plugin/local/install-from-directory.ts": "lib/plugin/local/install-from-directory.ts",
+    [LOCAL_REPLACEMENT]: LOCAL_REPLACEMENT,
     "lib/plugin/distribution/seed-bundled-plugins.ts":
       "lib/plugin/distribution/seed-bundled-plugins.ts",
   },
   plugin_wasm_install_from_git: {
     "lib/plugin/package/git-installer.ts": "lib/plugin/package/git-installer.ts",
   },
-  plugin_wasm_install_from_url: {
-    "lib/plugin/package/http-installer.ts": "lib/plugin/core/manager.ts",
+  plugin_wasm_install_from_url: { "lib/plugin/package/http-installer.ts": MANAGER },
+  plugin_bundle_install_from_url: { "lib/plugin/package/http-installer.ts": MANAGER },
+  plugin_wasm_install_from_file: { "lib/plugin/package/local-installer.ts": MANAGER },
+  plugin_bundle_install_from_file: { "lib/plugin/package/local-installer.ts": MANAGER },
+  // The members' origins go through the shared local replacement.
+  plugin_install_from_files: { "lib/plugin/cogpack/plugin-tree.ts": LOCAL_REPLACEMENT },
+  plugin_cogpack_install_staged: {
+    "lib/plugin/cogpack/transfer-install.ts": "lib/plugin/cogpack/transfer-install.ts",
   },
-  plugin_wasm_install_from_file: {
-    "lib/plugin/package/local-installer.ts": "lib/plugin/core/manager.ts",
+  // Sent to the Host a moved item lands on, which records in the same module.
+  plugin_cogpack_transfer_install: {
+    "lib/remote-host/migration/plugin-transfer.ts": "lib/plugin/cogpack/transfer-install.ts",
   },
-  plugin_install_from_files: {
-    "lib/plugin/cogpack/plugin-tree.ts": "lib/plugin/cogpack/plugin-tree.ts",
-  },
-  plugin_vscode_install_vsix: {
-    "lib/plugin/vscode-shim/install-vscode-extension.ts":
-      "lib/plugin/vscode-shim/install-vscode-extension.ts",
-  },
-  plugin_vscode_install_vsix_from_path: {
-    "lib/plugin/vscode-shim/install-vscode-extension.ts":
-      "lib/plugin/vscode-shim/install-vscode-extension.ts",
-  },
+  plugin_vscode_install_vsix: { [VSCODE_INSTALL]: VSCODE_INSTALL },
+  plugin_vscode_install_vsix_from_path: { [VSCODE_INSTALL]: VSCODE_INSTALL },
 }
 
-/** Paths that are not install call sites even though they mention a command name. */
-const NOT_CALL_SITES = new Set([
-  // Generated command catalog for the CLI client.
-  "cli/src/api/generated/command-index.ts",
-  // Switches on an Agent SDK message subtype that happens to share the
-  // `plugin_install` spelling; it never invokes the host.
-  "lib/chat/sdk-message-adapter.ts",
-])
+/**
+ * A host command that puts plugin files on disk, by the names those commands
+ * use. The Python ones install the interpreter tooling, not a plugin.
+ */
+const INSTALL_COMMAND = /^plugin_(?!python_)(?:stage|(?:[a-z]+_)*install)(?:_[a-z_]+)?$/
 
 /** Plugin rows written without any host command at all. */
 const ROW_ONLY_INSTALLS = ["components/plugins/dialogs/plugin-import-dialog.tsx"]
@@ -88,17 +91,57 @@ const files = ["lib", "components", "hooks", "stores", "cli/src"].flatMap((dir) 
   }))
 )
 
-function callers(command: string): string[] {
-  const literal = `"${command}"`
-  return files
-    .filter((file) => !NOT_CALL_SITES.has(file.path) && file.text.includes(literal))
-    .map((file) => file.path)
-    .sort()
+/** The command a string literal sends: one passed to a call, or a parameter's default. */
+function sentCommand(node: ts.Node): string | undefined {
+  if (!ts.isStringLiteral(node) || !INSTALL_COMMAND.test(node.text)) return undefined
+  const { parent } = node
+  const sent =
+    (ts.isCallExpression(parent) && parent.arguments.includes(node)) ||
+    (ts.isParameter(parent) && parent.initializer === node)
+  return sent ? node.text : undefined
+}
+
+function installCallSites(path: string, text: string): string[] {
+  const found = new Set<string>()
+  const visit = (node: ts.Node): void => {
+    const command = sentCommand(node)
+    if (command) found.add(command)
+    ts.forEachChild(node, visit)
+  }
+  visit(ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true))
+  return [...found]
+}
+
+/** command → modules that send it, read from the source tree. */
+const callers: Record<string, string[]> = {}
+for (const file of files) {
+  if (!/"plugin_[a-z_]*(?:install|stage)/.test(file.text)) continue
+  for (const command of installCallSites(file.path, file.text)) {
+    ;(callers[command] ??= []).push(file.path)
+  }
 }
 
 describe("install origin coverage", () => {
+  it("no install command is sent that the table does not know", () => {
+    expect(Object.keys(callers).sort()).toEqual(Object.keys(INSTALL_COMMANDS).sort())
+  })
+
   it.each(Object.keys(INSTALL_COMMANDS))("%s is only invoked from known modules", (command) => {
-    expect(callers(command)).toEqual(Object.keys(INSTALL_COMMANDS[command]).sort())
+    expect((callers[command] ?? []).sort()).toEqual(Object.keys(INSTALL_COMMANDS[command]).sort())
+  })
+
+  it("counts calls and defaults, not type tables, lists or case labels", () => {
+    const sites = (text: string) => installCallSites("probe.ts", text)
+    expect(sites('invoke<T>("plugin_install", {})')).toEqual(["plugin_install"])
+    expect(sites('packages.native("plugin_vscode_install_vsix", {})')).toEqual([
+      "plugin_vscode_install_vsix",
+    ])
+    expect(sites('function f(command = "plugin_wasm_install_from_url") {}')).toEqual([
+      "plugin_wasm_install_from_url",
+    ])
+    expect(sites('type C = "plugin_install" | "other"')).toEqual([])
+    expect(sites('const COMMANDS = new Set(["plugin_install"])')).toEqual([])
+    expect(sites('switch (c) { case "plugin_install": break }')).toEqual([])
   })
 
   it("every module that records an origin for an install actually does", () => {
