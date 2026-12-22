@@ -435,6 +435,7 @@ pub async fn plugin_load_vscode_for_state(
     manifest_json: String,
     plugin_path: String,
 ) -> Result<VscodeLoadResult, VscodeCommandError> {
+    let _turn = state.load_turn(&plugin_id).await;
     if let Some(sidecar) = state.sidecars.read().get(&plugin_id) {
         return Ok(VscodeLoadResult {
             generation: sidecar.generation.clone(),
@@ -554,41 +555,29 @@ pub async fn plugin_load_vscode_for_state(
     }
 
     let sidecar = Arc::new(sidecar);
-    let (published_generation, inserted) = {
-        let mut sidecars = state.sidecars.write();
-        if let Some(existing) = sidecars.get(&plugin_id) {
-            (existing.generation.clone(), false)
-        } else {
-            sidecars.insert(plugin_id, Arc::clone(&sidecar));
-            (generation, true)
+    state
+        .sidecars
+        .write()
+        .insert(plugin_id, Arc::clone(&sidecar));
+    // A crashed host leaves the table, so the renderer's restart spawns a
+    // fresh one instead of addressing a dead process.
+    let sidecars = Arc::clone(&state.sidecars);
+    let runtimes = Arc::clone(&state.runtimes);
+    tokio::spawn(async move {
+        let exit = sidecar.exited().await;
+        if exit.intentional {
+            return;
         }
-    };
-    if !inserted {
-        sidecar.kill().await;
-    } else {
-        // A crashed host leaves the table, so the renderer's restart spawns a
-        // fresh one instead of addressing a dead process.
-        let sidecars = Arc::clone(&state.sidecars);
-        let runtimes = Arc::clone(&state.runtimes);
-        let watched = Arc::clone(&sidecar);
-        tokio::spawn(async move {
-            let exit = watched.exited().await;
-            if exit.intentional {
-                return;
-            }
-            let mut table = sidecars.write();
-            if table
-                .get(&watched.extension_id)
-                .is_some_and(|current| current.generation == watched.generation)
-            {
-                table.remove(&watched.extension_id);
-                runtimes.write().remove(&watched.extension_id);
-            }
-        });
-    }
-    Ok(VscodeLoadResult {
-        generation: published_generation,
-    })
+        let mut table = sidecars.write();
+        if table
+            .get(&sidecar.extension_id)
+            .is_some_and(|current| current.generation == sidecar.generation)
+        {
+            table.remove(&sidecar.extension_id);
+            runtimes.write().remove(&sidecar.extension_id);
+        }
+    });
+    Ok(VscodeLoadResult { generation })
 }
 
 /// Fixed sidecar key for the system LSP host. MUST equal the renderer's
@@ -1082,16 +1071,27 @@ pub async fn plugin_unload_vscode(
     plugin_unload_vscode_generation_for_state(state.inner(), plugin_id, generation).await
 }
 
+/// End whatever host an extension has, including one still loading.
 pub async fn plugin_unload_vscode_for_state(
     state: &VscodeExtensionState,
     plugin_id: String,
 ) -> Result<(), VscodeCommandError> {
-    let generation = current_generation(state, &plugin_id)?;
-    plugin_unload_vscode_generation_for_state(state, plugin_id, generation).await
+    let _turn = state.load_turn(&plugin_id).await;
+    match current_generation(state, &plugin_id) {
+        Ok(generation) => {
+            plugin_unload_vscode_generation_for_state(state, plugin_id, generation).await
+        }
+        // The load failed, or its host has ended.
+        Err(_) => Ok(()),
+    }
 }
 
+/// Every extension with a host, running or still loading.
 pub fn plugin_vscode_list_for_state(state: &VscodeExtensionState) -> Vec<String> {
-    state.sidecars.read().keys().cloned().collect()
+    let mut ids: std::collections::BTreeSet<String> =
+        state.taken_load_turns().into_iter().collect();
+    ids.extend(state.sidecars.read().keys().cloned());
+    ids.into_iter().collect()
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1099,41 +1099,43 @@ pub fn plugin_vscode_list_for_state(state: &VscodeExtensionState) -> Vec<String>
 pub async fn plugin_vscode_uninstall(
     plugin_id: String,
     state: State<'_, VscodeExtensionState>,
+    runtime: State<'_, PluginRuntimeState>,
 ) -> Result<(), VscodeCommandError> {
-    plugin_vscode_uninstall_for_state(state.inner(), plugin_id).await
+    plugin_vscode_uninstall_for_state(state.inner(), runtime.inner(), plugin_id).await
 }
 
-/// Remove a VS Code extension: stop its host, then delete its install
-/// (`vscode-extensions/<id>`) and its state (`vscode-extension-state/<id>`).
-/// The plugin-runtime uninstall removes the plugin record; this is the part
-/// only the VS Code host knows about.
+/// Remove a VS Code extension: stop its host, then delete its files and its
+/// state (`vscode-extension-state/<id>`). The files are in one of the two roots
+/// a load accepts: `vscode-extensions/<id>` for a `.vsix`, the plugins root
+/// otherwise. The plugin-runtime uninstall removes the plugin record.
 pub async fn plugin_vscode_uninstall_for_state(
     state: &VscodeExtensionState,
+    runtime: &PluginRuntimeState,
     plugin_id: String,
 ) -> Result<(), VscodeCommandError> {
     crate::validate_plugin_id_path_component(&plugin_id)
         .map_err(|error| VscodeCommandError::new("bad_plugin_id", error.to_string()))?;
-    let install = state.extension_dir(&plugin_id);
-    let state_dir = state.state_dir(&plugin_id);
-    // Held across the deletion: no write of an ended activation is pending
-    // before it, and no new activation opens the state during it.
-    let lease = loop {
-        while let Ok(generation) = current_generation(state, &plugin_id) {
-            // An unload that fails has still killed that generation, or found
-            // a newer one, which the next round unloads.
-            let _ = plugin_unload_vscode_generation_for_state(state, plugin_id.clone(), generation)
-                .await;
-        }
-        let lease = state.state_lease(&plugin_id, STATE_LEASE_TIMEOUT).await;
-        // A generation loaded during the wait goes first, and may be what
-        // keeps the state.
-        if current_generation(state, &plugin_id).is_err() {
-            break lease.map_err(|_| state_busy(&plugin_id))?;
-        }
-    };
+    let dirs = [
+        state.extension_dir(&plugin_id),
+        runtime.plugin_dir(&plugin_id),
+        state.state_dir(&plugin_id),
+    ];
+    // Both held across the deletion. With the turn, a load in progress has
+    // published its host, which ends here, and a later load finds no files.
+    // With the lease, no write of an ended activation is pending.
+    let turn = state.load_turn(&plugin_id).await;
+    if let Ok(generation) = current_generation(state, &plugin_id) {
+        // An unload that fails has still killed the host.
+        let _ =
+            plugin_unload_vscode_generation_for_state(state, plugin_id.clone(), generation).await;
+    }
+    let lease = state
+        .state_lease(&plugin_id, STATE_LEASE_TIMEOUT)
+        .await
+        .map_err(|_| state_busy(&plugin_id))?;
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        let _lease = lease;
-        for dir in [install, state_dir] {
+        let _held = (turn, lease);
+        for dir in dirs {
             match std::fs::symlink_metadata(&dir) {
                 Ok(metadata) if metadata.file_type().is_symlink() => std::fs::remove_file(&dir)?,
                 Ok(_) => std::fs::remove_dir_all(&dir)?,
@@ -1563,8 +1565,10 @@ rl.on("line", (line) => {
     return;
   }
   const reply = () => send({ id: request.id, result: { ok: true } });
-  const hold = process.env.COGNIA_VSCODE_EXTENSION_PATH + "/hold-unload";
-  if (request.method !== "extension:unload" || !fs.existsSync(hold)) return reply();
+  const held = { "extension:load": "/hold-load", "extension:unload": "/hold-unload" }[request.method];
+  const hold = process.env.COGNIA_VSCODE_EXTENSION_PATH + held;
+  if (!held || !fs.existsSync(hold)) return reply();
+  fs.writeFileSync(hold, "seen");
   const timer = setInterval(() => {
     if (fs.existsSync(hold)) return;
     clearInterval(timer);
@@ -1574,7 +1578,7 @@ rl.on("line", (line) => {
 "#;
 
     async fn wait_until(mut check: impl FnMut() -> bool) {
-        for _ in 0..200 {
+        for _ in 0..1000 {
             if check() {
                 return;
             }
@@ -1696,7 +1700,7 @@ rl.on("line", (line) => {
         .await;
 
         // Uninstall removes the install and the state, and stops the host.
-        plugin_vscode_uninstall_for_state(&state, plugin_id.to_string())
+        plugin_vscode_uninstall_for_state(&state, &runtime, plugin_id.to_string())
             .await
             .unwrap();
         assert!(!install_dir.exists());
@@ -1752,14 +1756,23 @@ rl.on("line", (line) => {
 
         async fn load(&self) -> String {
             let install = self.state.extension_dir(Self::ID);
-            std::fs::create_dir_all(install.join("out")).unwrap();
-            std::fs::write(install.join("out/extension.js"), "module.exports = {};").unwrap();
+            Self::install(&install);
+            self.try_load(&install).await.unwrap().generation
+        }
+
+        fn install(dir: &Path) {
+            std::fs::create_dir_all(dir.join("out")).unwrap();
+            std::fs::write(dir.join("out/extension.js"), "module.exports = {};").unwrap();
+        }
+
+        /// Load whatever is installed at `install` now.
+        async fn try_load(&self, install: &Path) -> Result<VscodeLoadResult, VscodeCommandError> {
             let manifest = serde_json::json!({
                 "id": Self::ID,
                 "vscodeMain": "out/extension.js",
                 "vscodeExtension": { "bundleFormat": "cjs" },
             });
-            let loaded = plugin_load_vscode_for_state(
+            plugin_load_vscode_for_state(
                 &self.state,
                 &self.runtime,
                 Self::ID.to_string(),
@@ -1767,8 +1780,19 @@ rl.on("line", (line) => {
                 install.to_string_lossy().to_string(),
             )
             .await
-            .unwrap();
-            loaded.generation
+        }
+
+        /// Make the host hold its reply to the next `request` (`load`,
+        /// `unload`) until the returned file is gone. It then says `seen`.
+        fn hold(install: &Path, request: &str) -> PathBuf {
+            let hold = install.join(format!("hold-{request}"));
+            std::fs::write(&hold, "").unwrap();
+            hold
+        }
+
+        async fn uninstall(&self) -> Result<(), VscodeCommandError> {
+            plugin_vscode_uninstall_for_state(&self.state, &self.runtime, Self::ID.to_string())
+                .await
         }
 
         fn memento(&self) -> PathBuf {
@@ -1827,8 +1851,9 @@ rl.on("line", (line) => {
         recorder.start().await;
         let uninstall = {
             let state = Arc::clone(&recorder.state);
+            let runtime = recorder.runtime.clone();
             tokio::spawn(async move {
-                plugin_vscode_uninstall_for_state(&state, Recorder::ID.to_string()).await
+                plugin_vscode_uninstall_for_state(&state, &runtime, Recorder::ID.to_string()).await
             })
         };
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
@@ -1872,41 +1897,112 @@ rl.on("line", (line) => {
         wait_until(|| recorder.seen() == Some(serde_json::json!({ "seen": 3 }))).await;
     }
 
-    /// A generation that starts while an uninstall is still unloading the
-    /// previous one is next in line for the state. The uninstall ends it too.
+    fn seen_by_host(hold: &Path) -> bool {
+        std::fs::read(hold).is_ok_and(|bytes| bytes == b"seen")
+    }
+
+    /// A load that has already checked the files when the uninstall deletes
+    /// them must not leave a host of the removed extension behind.
     #[cfg(unix)]
     #[tokio::test]
-    async fn an_uninstall_ends_a_generation_that_started_during_it() {
+    async fn an_uninstall_ends_a_load_it_finds_in_progress() {
         let recorder = Recorder::new();
-        let first = recorder.start().await;
-        let hold = recorder
-            .state
-            .extension_dir(Recorder::ID)
-            .join("hold-unload");
-        std::fs::write(&hold, "").unwrap();
-        let uninstall =
-            plugin_vscode_uninstall_for_state(&recorder.state, Recorder::ID.to_string());
-        let replace = async {
-            wait_until(|| recorder.state.sidecars.read().is_empty()).await;
-            let second = recorder.load().await;
-            assert_ne!(first, second);
-            let mut activating = std::pin::pin!(recorder.activate(&second));
-            let waiting = tokio::time::timeout(Duration::from_millis(200), activating.as_mut());
-            assert!(waiting.await.is_err(), "the first generation has the state");
-            std::fs::remove_file(&hold).unwrap();
-            // Active for a moment or never: the uninstall decides.
-            let _ = activating.await;
+        // Either install root: a `.vsix` unpacks into the first, an ordinary
+        // plugin install into the second.
+        for install in [
+            recorder.state.extension_dir(Recorder::ID),
+            recorder.runtime.plugin_dir(Recorder::ID),
+        ] {
+            Recorder::install(&install);
+            let hold = Recorder::hold(&install, "load");
+            let uninstall = async {
+                wait_until(|| seen_by_host(&hold)).await;
+                recorder.uninstall().await
+            };
+            let release = async {
+                wait_until(|| seen_by_host(&hold)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let _ = std::fs::remove_file(&hold);
+            };
+            let (_, uninstalled, ()) =
+                tokio::join!(recorder.try_load(&install), uninstall, release);
+            uninstalled.unwrap();
+            assert!(recorder.state.sidecars.read().is_empty());
+            assert!(!install.exists());
+        }
+    }
+
+    /// A load that arrives during an uninstall waits for it and then finds no
+    /// files, wherever the extension was installed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_load_during_an_uninstall_waits_and_is_refused() {
+        let recorder = Recorder::new();
+        for install in [
+            recorder.state.extension_dir(Recorder::ID),
+            recorder.runtime.plugin_dir(Recorder::ID),
+        ] {
+            Recorder::install(&install);
+            recorder.try_load(&install).await.unwrap();
+            let hold = Recorder::hold(&install, "unload");
+            let load = async {
+                wait_until(|| seen_by_host(&hold)).await;
+                let mut load = std::pin::pin!(recorder.try_load(&install));
+                let early = tokio::time::timeout(Duration::from_millis(200), load.as_mut()).await;
+                std::fs::remove_file(&hold).unwrap();
+                match early {
+                    Ok(loaded) => loaded,
+                    Err(_) => load.await,
+                }
+            };
+            let (uninstalled, loaded) = tokio::join!(recorder.uninstall(), load);
+            uninstalled.unwrap();
+            assert_eq!(
+                loaded.err().map(|error| error.code),
+                Some("unsafe_main".into())
+            );
+            assert!(recorder.state.sidecars.read().is_empty());
+            assert!(!install.exists());
+        }
+    }
+
+    /// Loads of one extension take turns, so the later one finds the host the
+    /// earlier one started.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_loads_share_one_host() {
+        let recorder = Recorder::new();
+        let install = recorder.state.extension_dir(Recorder::ID);
+        Recorder::install(&install);
+        let (first, second) =
+            tokio::join!(recorder.try_load(&install), recorder.try_load(&install));
+        assert_eq!(first.unwrap().generation, second.unwrap().generation);
+    }
+
+    /// The next account must not inherit a host that was still loading when
+    /// the previous one was torn down.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_account_teardown_ends_a_load_in_progress() {
+        let recorder = Recorder::new();
+        let install = recorder.state.extension_dir(Recorder::ID);
+        Recorder::install(&install);
+        let hold = Recorder::hold(&install, "load");
+        let python = crate::python::PythonRuntimeState::new(recorder._temp.path().join("python"));
+        let wasm = crate::wasm::WasmPluginState::default();
+        let teardown = async {
+            wait_until(|| seen_by_host(&hold)).await;
+            crate::teardown_account_runtimes(&recorder.runtime, &python, &wasm, &recorder.state)
+                .await
         };
-        let (uninstalled, ()) = tokio::join!(
-            tokio::time::timeout(Duration::from_secs(8), uninstall),
-            replace
-        );
-        uninstalled
-            .expect("the uninstall waited for the new generation's process")
-            .unwrap();
+        let release = async {
+            wait_until(|| seen_by_host(&hold)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            std::fs::remove_file(&hold).unwrap();
+        };
+        let (_, torn_down, ()) = tokio::join!(recorder.try_load(&install), teardown, release);
+        torn_down.unwrap();
         assert!(recorder.state.sidecars.read().is_empty());
-        assert!(!recorder.state.state_dir(Recorder::ID).exists());
-        assert!(!recorder.state.extension_dir(Recorder::ID).exists());
     }
 
     /// Minimal valid `.vsix` for the staged-install path.

@@ -1557,6 +1557,7 @@ pub(super) async fn dispatch(
             let plugin_id: String = required_aliased(&args, "plugin_id", "pluginId")?;
             cognia_plugin_runtime::vscode::commands::plugin_vscode_uninstall_for_state(
                 services.vscode_plugins.as_ref(),
+                services.plugin_runtime.as_ref(),
                 plugin_id,
             )
             .await

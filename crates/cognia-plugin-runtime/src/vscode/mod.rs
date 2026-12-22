@@ -132,6 +132,8 @@ pub struct VscodeExtensionState {
     staged_downloads: RwLock<HashMap<PathBuf, StagedDownload>>,
     /// One lock per extension's state directory; see [`Self::state_lease`].
     state_leases: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// One lock per extension; see [`Self::load_turn`].
+    load_turns: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 type DeviceLspSlot = Arc<tokio::sync::Mutex<Option<DeviceLspHost>>>;
@@ -171,6 +173,7 @@ impl VscodeExtensionState {
             event_sink: RwLock::new(None),
             staged_downloads: RwLock::new(HashMap::new()),
             state_leases: parking_lot::Mutex::new(HashMap::new()),
+            load_turns: parking_lot::Mutex::new(HashMap::new()),
         }
     }
 
@@ -190,6 +193,30 @@ impl VscodeExtensionState {
                 .or_default(),
         );
         tokio::time::timeout(wait, lease.lock_owned()).await
+    }
+
+    /// Wait for the turn to change which host runs an extension. A load holds it
+    /// from checking the files until its host is in `sidecars`; whoever removes
+    /// the files or ends every host holds it too, so no host appears behind it.
+    /// Take it before [`Self::state_lease`].
+    pub async fn load_turn(&self, extension_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = Arc::clone(
+            self.load_turns
+                .lock()
+                .entry(extension_id.to_string())
+                .or_default(),
+        );
+        turn.lock_owned().await
+    }
+
+    /// Extensions whose turn is taken now: their host may not be in `sidecars` yet.
+    pub(crate) fn taken_load_turns(&self) -> Vec<String> {
+        self.load_turns
+            .lock()
+            .iter()
+            .filter(|(_, turn)| turn.try_lock().is_err())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Remember what the download verified about a file it staged.
