@@ -33473,7 +33473,8 @@
             "required": [
               "ok",
               "sharedLinks",
-              "liveGrants"
+              "liveGrants",
+              "unchecked"
             ],
             "properties": {
               "ok": {
@@ -33488,7 +33489,6 @@
                     "title",
                     "kind",
                     "createdAt",
-                    "expiresAt",
                     "url"
                   ],
                   "properties": {
@@ -33512,6 +33512,16 @@
                     }
                   },
                   "additionalProperties": false
+                }
+              },
+              "unchecked": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "share-links",
+                    "live-grants"
+                  ]
                 }
               },
               "liveGrants": {
@@ -119025,6 +119035,88 @@
       "outputTyped": true
     },
     {
+      "name": "workspace_trust_status_list",
+      "category": "system",
+      "resource": "workspace",
+      "target": "host-admin",
+      "operation": "read",
+      "capability": "host.admin",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "workspace_trust_status_list (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "maxItems": 256,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Folders on the Host; the answers come back in this order."
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "Each folder's standing, in the order asked.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "x-cognia-wire-source": "cognia_hooks::trust::TrustStatus",
+          "description": "Whether project content may run in a folder on this Host, and which trust entry decides it (ADR-0040, 2026-11-24 amendment).",
+          "required": [
+            "path",
+            "canonical",
+            "root",
+            "enforce",
+            "restricted"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "canonical": {
+              "type": "string",
+              "description": "The folder's real path."
+            },
+            "root": {
+              "type": "string",
+              "description": "The folder a grant records: its main repository root, else the folder itself."
+            },
+            "matched": {
+              "type": "string",
+              "description": "The trust entry that covers the folder."
+            },
+            "grant": {
+              "type": "string",
+              "description": "That entry's grant id; approvals made inside the folder are bound to it."
+            },
+            "enforce": {
+              "type": "boolean"
+            },
+            "restricted": {
+              "type": "boolean"
+            },
+            "error": {
+              "type": "string",
+              "description": "Why the trust file cannot be used; every folder is restricted until it is fixed."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "outputTyped": true
+    },
+    {
       "name": "write_agent_config",
       "category": "development",
       "resource": "agent-config",
@@ -119170,5 +119262,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "9487cd9763fff87152e08ce2750ceeb049a481f8040e14892c98c4445db459de"
+  "catalogHash": "aab2805e57f36bb822fc3405fef6c655d03e3e7978f9108d5394ac05a420a0c8"
 }

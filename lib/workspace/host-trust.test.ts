@@ -6,7 +6,13 @@ jest.mock("@/lib/tauri/host-admin-target", () => ({
     targets.push(target)
     return call(...args)
   },
+  hostAdminTransport: (target: string) => {
+    targets.push(target)
+    return mockHost
+  },
 }))
+let mockHost: { call: (...args: unknown[]) => unknown }
+const newHost = () => ({ call: (...args: unknown[]) => call(...args) })
 const routingListeners = new Set<(remote: unknown) => void>()
 jest.mock("@/lib/tauri/transport-routing", () => ({
   subscribeActiveRemoteTransport: (listener: (remote: unknown) => void) => {
@@ -16,6 +22,7 @@ jest.mock("@/lib/tauri/transport-routing", () => ({
 }))
 
 import {
+  HOST_TRUST_LIST_MAX,
   HOST_TRUST_WATCH_MS,
   checkHostTrustNow,
   hostTrustVersion,
@@ -32,6 +39,7 @@ import {
 beforeEach(() => {
   call.mockReset()
   targets.length = 0
+  mockHost = newHost()
 })
 
 const status = (restricted: boolean) => ({
@@ -71,6 +79,71 @@ describe("host trust", () => {
     await expect(isHostTrusted("/repo/src")).resolves.toBe(false)
     await expect(isHostTrusted("  ")).resolves.toBe(false)
     expect(call).toHaveBeenCalledTimes(3)
+  })
+
+  it("asks about every folder of one tick in one call, each answered for itself", async () => {
+    call.mockImplementation(async (_name, { paths }: { paths: string[] }) =>
+      paths.map((path) => ({ ...status(path === "/b"), path }))
+    )
+    const answers = await Promise.all(["/a", "/b", "/a", "/c"].map((path) => isHostTrusted(path)))
+    expect(answers).toEqual([true, false, true, true])
+    expect(call.mock.calls).toEqual([
+      ["workspace_trust_status_list", { paths: ["/a", "/b", "/c"] }],
+    ])
+  })
+
+  it("splits a tick with more folders than one call takes", async () => {
+    call.mockImplementation(async (name, args: { paths: string[]; path: string }) =>
+      name === "workspace_trust_status"
+        ? { ...status(false), path: args.path }
+        : args.paths.map((path) => ({ ...status(false), path }))
+    )
+    const paths = Array.from({ length: HOST_TRUST_LIST_MAX + 1 }, (_, i) => `/w${i}`)
+    const answers = await Promise.all(paths.map((path) => getHostTrustStatus(path)))
+    expect(answers.map((answer) => answer.path)).toEqual(paths)
+    expect(call).toHaveBeenCalledTimes(2)
+  })
+
+  it("asks an older Host folder by folder, and remembers it", async () => {
+    call.mockImplementation(async (name, args: { path: string }) => {
+      if (name !== "workspace_trust_status") {
+        throw Object.assign(new Error("unknown command"), { code: "unknown_command" })
+      }
+      return { ...status(args.path === "/b"), path: args.path }
+    })
+    const ask = () => Promise.all([isHostTrusted("/a"), isHostTrusted("/b")])
+    await expect(ask()).resolves.toEqual([true, false])
+    expect(call).toHaveBeenCalledTimes(3)
+    await expect(ask()).resolves.toEqual([true, false])
+    expect(call).toHaveBeenCalledTimes(5)
+  })
+
+  it("reads every folder of a failed or short answer as restricted", async () => {
+    call.mockRejectedValueOnce(new Error("host.admin capability required"))
+    const refused = await Promise.all([getHostTrustStatus("/a"), getHostTrustStatus("/b")])
+    expect(refused.map(({ restricted, error }) => [restricted, error])).toEqual([
+      [true, "host.admin capability required"],
+      [true, "host.admin capability required"],
+    ])
+    expect(call).toHaveBeenCalledTimes(1)
+
+    call.mockResolvedValueOnce([{ ...status(false), path: "/a" }])
+    await expect(Promise.all([isHostTrusted("/a"), isHostTrusted("/b")])).resolves.toEqual([
+      true,
+      false,
+    ])
+  })
+
+  it("keeps each question on the Host that was selected when it was asked", async () => {
+    const first = { call: jest.fn(async () => ({ ...status(false), path: "/a" })) }
+    const second = { call: jest.fn(async () => ({ ...status(true), path: "/a" })) }
+    mockHost = first
+    const a = isHostTrusted("/a")
+    mockHost = second
+    const b = isHostTrusted("/a")
+    await expect(Promise.all([a, b])).resolves.toEqual([true, false])
+    expect(first.call).toHaveBeenCalledTimes(1)
+    expect(second.call).toHaveBeenCalledTimes(1)
   })
 
   it("grants, revokes, lists and switches enforcement through the Host commands", async () => {

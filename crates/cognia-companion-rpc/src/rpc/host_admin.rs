@@ -43,6 +43,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "host_runtime_status",
     "host_runtime_restart",
     "workspace_trust_status",
+    "workspace_trust_status_list",
     "workspace_trust_get",
     "workspace_trust_grant",
     "workspace_trust_revoke",
@@ -463,6 +464,14 @@ pub(super) async fn dispatch(
         "workspace_trust_status" => {
             let path = trust_path(&args)?;
             cognia_hooks::commands::workspace_trust_status(path)
+                .await
+                .map_err(trust_refused)
+                .and_then(to_json)
+        }
+
+        "workspace_trust_status_list" => {
+            let paths = trust_paths(&args)?;
+            cognia_hooks::commands::workspace_trust_status_list(paths)
                 .await
                 .map_err(trust_refused)
                 .and_then(to_json)
@@ -905,6 +914,19 @@ fn trust_path(args: &Value) -> Result<String, (StatusCode, Json<RpcError>)> {
     Ok(path)
 }
 
+/// The folders a trust list asks about, each named, within the call's limit.
+fn trust_paths(args: &Value) -> Result<Vec<String>, (StatusCode, Json<RpcError>)> {
+    let paths: Vec<String> = required(args, "paths")?;
+    let max = cognia_hooks::commands::TRUST_STATUS_LIST_MAX;
+    if paths.len() > max {
+        return Err(RpcError::malformed(format!("paths may name at most {max} folders")));
+    }
+    if paths.iter().any(|path| path.trim().is_empty()) {
+        return Err(RpcError::malformed("every path must name a folder".into()));
+    }
+    Ok(paths)
+}
+
 /// No cognia home, an unusable file (which refuses writes so it can't be
 /// overwritten) or a failed write: the Host's state, not the request's.
 fn trust_refused(message: String) -> (StatusCode, Json<RpcError>) {
@@ -948,6 +970,16 @@ mod tests {
             assert_eq!(err.0, StatusCode::BAD_REQUEST);
         }
         assert_eq!(trust_path(&json!({ "path": "/repo" })).unwrap(), "/repo");
+        for args in [
+            json!({}),
+            json!({ "paths": "/repo" }),
+            json!({ "paths": ["/repo", " "] }),
+            json!({ "paths": vec!["/repo"; 257] }),
+        ] {
+            let err = trust_paths(&args).expect_err("not a list of folders");
+            assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(trust_paths(&json!({ "paths": ["/a", "/b"] })).unwrap(), ["/a", "/b"]);
     }
 
     /// A desktop has no brain, so the runtime arms say a headless host is

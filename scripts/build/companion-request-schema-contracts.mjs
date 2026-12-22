@@ -866,6 +866,12 @@ const schemas = {
   workspace_trust_status: z.object({
     path: z.string().min(1).describe("A folder on the Host."),
   }),
+  workspace_trust_status_list: z.object({
+    paths: z
+      .array(z.string().min(1))
+      .max(256)
+      .describe("Folders on the Host; the answers come back in this order."),
+  }),
   workspace_trust_get: emptyRequest,
   workspace_trust_grant: z.object({
     path: z.string().min(1).describe("A folder on the Host; its repository root is recorded."),

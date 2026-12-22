@@ -1434,6 +1434,7 @@ commands.allow = [
   "workspace_trust_revoke",
   "workspace_trust_set_enforce",
   "workspace_trust_status",
+  "workspace_trust_status_list",
   "write_agent_config",
   "write_claude_settings_env",
   "write_cli_home_file",

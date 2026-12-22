@@ -291,8 +291,8 @@ describe("WorkspacePickerList — shared with you", () => {
     const onSwitched = jest.fn()
     render(<Harness onSwitched={onSwitched} />)
 
-    const group = screen.getByTestId("workspace-shared-group")
-    expect(group).toHaveTextContent("sharedHeading")
+    const heading = screen.getByTestId("workspace-shared-heading")
+    expect(heading).toHaveTextContent("sharedHeading")
     const row = screen.getByTestId("workspace-shared-ws-v")
     expect(row).toHaveAttribute("href", "/workspace/shared?org=org_a&id=ws-v")
     expect(row).toHaveTextContent("sharedHint")
@@ -364,7 +364,7 @@ describe("WorkspacePickerList — shared with you", () => {
         }}
       />
     )
-    expect(screen.queryByTestId("workspace-shared-group")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-shared-heading")).not.toBeInTheDocument()
   })
 })
 
@@ -556,5 +556,46 @@ describe("WorkspacePickerList — paired client (F13)", () => {
     expect(screen.queryByTestId("workspace-switcher-adopt")).not.toBeInTheDocument()
     expect(screen.queryByTestId("workspace-pin-p0")).not.toBeInTheDocument()
     expect(screen.getByTestId("workspace-switcher-manage")).toBeInTheDocument()
+  })
+})
+
+describe("WorkspacePickerList — many workspaces", () => {
+  const rowHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!
+
+  beforeEach(() => {
+    // jsdom lays nothing out: give the scroller and each row a height.
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset.slot === "scroll-area-viewport" ? 320 : 0
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get: () => 54,
+    })
+  })
+  afterEach(() => {
+    delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", rowHeight)
+  })
+
+  const mounted = () => screen.getAllByText(/^Workspace \d+$/).length
+
+  it("mounts only the rows in view, and search still reaches the rest", () => {
+    seed(400)
+    render(<Harness />)
+    expect(mounted()).toBeLessThan(40)
+
+    fireEvent.change(screen.getByTestId("workspace-switcher-search"), {
+      target: { value: "Workspace 399" },
+    })
+    expect(screen.getByText("Workspace 399")).toBeInTheDocument()
+  })
+
+  it("mounts every row of a list short enough to need no window", () => {
+    seed(20)
+    render(<Harness />)
+    expect(mounted()).toBeGreaterThanOrEqual(20)
   })
 })

@@ -32148,6 +32148,23 @@
       "longRunning": false,
       "inputSchema": "#/components/schemas/RpcArgs",
       "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
+      "name": "workspace_trust_status_list",
+      "resource": "workspace.trust",
+      "verb": "status_list",
+      "arm": "workspace_trust_status_list",
+      "target": "host-admin",
+      "operation": "read",
+      "capability": "host.admin",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "transports": ["http", "websocket", "webrtc"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
     }
   ]
 }

@@ -732,6 +732,7 @@ pub fn run() {
             hooks::commands::run_agent_hook,
             hooks::commands::managed_hook_events,
             hooks::commands::workspace_trust_status,
+            hooks::commands::workspace_trust_status_list,
             hooks::commands::workspace_trust_get,
             hooks::commands::workspace_trust_grant,
             hooks::commands::workspace_trust_revoke,

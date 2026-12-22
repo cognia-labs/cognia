@@ -762,6 +762,7 @@ mod tests {
         ("recovery_startup_status", OutputShape::Declared(RootType::Object)),
         ("host_runtime_restart", OutputShape::Declared(RootType::Object)),
         ("workspace_trust_status", OutputShape::Declared(RootType::Object)),
+        ("workspace_trust_status_list", OutputShape::Declared(RootType::Array)),
         ("workspace_trust_get", OutputShape::Declared(RootType::Object)),
         ("workspace_trust_grant", OutputShape::Declared(RootType::Object)),
         ("workspace_trust_revoke", OutputShape::Declared(RootType::Object)),

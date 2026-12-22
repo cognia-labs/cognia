@@ -15,8 +15,9 @@
  * never assumed on this side; the sidecar's per-call gate is the enforcement,
  * and these answers only decide what the UI offers and what a send declares.
  */
-import { callHostAdmin } from "@/lib/tauri/host-admin-target"
+import { callHostAdmin, hostAdminTransport } from "@/lib/tauri/host-admin-target"
 import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
+import type { Transport } from "@/lib/tauri/transport-types"
 
 /** What the Host says about one folder (`cognia_hooks::trust::TrustStatus`). */
 export interface HostTrustStatus {
@@ -73,20 +74,97 @@ function hostCall<T>(name: string, args: Record<string, unknown>): Promise<T> {
   return callHostAdmin<T>("execution", name, args)
 }
 
-/** The Host's verdict for `path`; an unanswered question is restricted. */
-export async function getHostTrustStatus(path: string): Promise<HostTrustStatus> {
+function unanswered(path: string, error: unknown): HostTrustStatus {
+  return {
+    path,
+    canonical: path,
+    root: path,
+    enforce: true,
+    restricted: true,
+    error: message(error),
+  }
+}
+
+/** The most folders one `workspace_trust_status_list` call takes (`TRUST_STATUS_LIST_MAX`). */
+export const HOST_TRUST_LIST_MAX = 256
+
+/** Hosts found to predate `workspace_trust_status_list`; asked folder by folder. */
+const hostsWithoutStatusList = new WeakSet<Transport>()
+
+async function askOne(host: Transport, path: string): Promise<HostTrustStatus> {
   try {
-    return await hostCall<HostTrustStatus>("workspace_trust_status", { path })
+    return await host.call<HostTrustStatus>("workspace_trust_status", { path })
   } catch (error) {
-    return {
-      path,
-      canonical: path,
-      root: path,
-      enforce: true,
-      restricted: true,
-      error: message(error),
+    return unanswered(path, error)
+  }
+}
+
+/** One verdict per path, in order. Never rejects. */
+async function askMany(host: Transport, paths: readonly string[]): Promise<HostTrustStatus[]> {
+  if (paths.length > 1 && !hostsWithoutStatusList.has(host)) {
+    try {
+      const listed = await host.call<HostTrustStatus[]>("workspace_trust_status_list", {
+        paths: [...paths],
+      })
+      return paths.map((path, index) =>
+        listed[index]?.path === path
+          ? listed[index]
+          : unanswered(path, "the Host did not answer for this folder")
+      )
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code !== "unknown_command") {
+        return paths.map((path) => unanswered(path, error))
+      }
+      hostsWithoutStatusList.add(host)
     }
   }
+  return Promise.all(paths.map((path) => askOne(host, path)))
+}
+
+interface StatusQuestion {
+  answer: Promise<HostTrustStatus>
+  settle: (status: HostTrustStatus) => void
+}
+
+/** Folders asked about in this tick, by the Host each question is for. */
+const questions = new Map<Transport, Map<string, StatusQuestion>>()
+
+function askQuestions(host: Transport): void {
+  const asked = [...(questions.get(host) ?? new Map<string, StatusQuestion>())]
+  questions.delete(host)
+  for (let start = 0; start < asked.length; start += HOST_TRUST_LIST_MAX) {
+    const part = asked.slice(start, start + HOST_TRUST_LIST_MAX)
+    void askMany(
+      host,
+      part.map(([path]) => path)
+    ).then((statuses) => part.forEach(([, question], index) => question.settle(statuses[index]!)))
+  }
+}
+
+/**
+ * The Host's verdict for `path`; an unanswered question is restricted.
+ *
+ * Questions asked in the same tick go to the Host as one: a view of many
+ * workspaces asks about every root at once, and one call per root made opening
+ * it cost a round trip each.
+ */
+export function getHostTrustStatus(path: string): Promise<HostTrustStatus> {
+  // Resolved now: the Host selected when the question was asked answers it.
+  const host = hostAdminTransport("execution")
+  let batch = questions.get(host)
+  if (!batch) {
+    batch = new Map()
+    questions.set(host, batch)
+    queueMicrotask(() => askQuestions(host))
+  }
+  const pending = batch.get(path)
+  if (pending) return pending.answer
+  let settle!: StatusQuestion["settle"]
+  const answer = new Promise<HostTrustStatus>((resolve) => {
+    settle = resolve
+  })
+  batch.set(path, { answer, settle })
+  return answer
 }
 
 /** Whether the Host lets project content run in `path`. */

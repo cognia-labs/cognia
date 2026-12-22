@@ -28,6 +28,7 @@
  */
 
 import {
+  Fragment,
   useEffect,
   useMemo,
   useState,
@@ -36,6 +37,7 @@ import {
   type ReactElement,
 } from "react"
 import Link from "next/link"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslations } from "next-intl"
 import {
   CheckIcon,
@@ -94,6 +96,72 @@ import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 const LARGE_THRESHOLD = 8
 
 const NO_SHARED: SharedWorkspaceEntry[] = []
+
+/** Above this many rows only those in view are mounted. */
+const WINDOW_THRESHOLD = 60
+/** Height the first frame windows against, before the list is measured. */
+const ASSUMED_LIST_HEIGHT = 320
+
+/** One line of the list: a heading or a workspace. */
+interface PickerLine {
+  key: string
+  heading?: boolean
+  render: () => ReactElement
+}
+
+/**
+ * The windowed form of a long list. Its own component because `useVirtualizer`
+ * opts whatever calls it out of React Compiler memoization.
+ *
+ * With no layout (jsdom, or a container that is not displayed) the list
+ * measures 0 tall and a window would hold nothing, so it renders every row.
+ */
+function WindowedLines({ lines, rowHeight }: { lines: PickerLine[]; rowHeight: number }) {
+  const listRef = useRef<HTMLDivElement>(null)
+  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns non-memoizable functions by design; isolated in this component
+  const virtualizer = useVirtualizer({
+    count: lines.length,
+    getScrollElement: () =>
+      listRef.current?.closest<HTMLElement>("[data-slot=scroll-area-viewport]") ?? null,
+    estimateSize: (index) => (lines[index]?.heading ? 22 : rowHeight),
+    getItemKey: (index) => lines[index]?.key ?? index,
+    overscan: 6,
+    gap: 2,
+    initialRect: { width: 0, height: ASSUMED_LIST_HEIGHT },
+  })
+  if ((virtualizer.scrollRect?.height ?? ASSUMED_LIST_HEIGHT) <= 0) {
+    return (
+      <div ref={listRef} className="flex flex-col gap-0.5">
+        {lines.map((line) => (
+          <div key={line.key}>{line.render()}</div>
+        ))}
+      </div>
+    )
+  }
+  return (
+    <div
+      ref={listRef}
+      className="relative w-full"
+      style={{ height: virtualizer.getTotalSize() }}
+      data-windowed="true"
+    >
+      {virtualizer.getVirtualItems().map((item) => {
+        const line = lines[item.index]
+        return line ? (
+          <div
+            key={item.key}
+            ref={virtualizer.measureElement}
+            data-index={item.index}
+            className="absolute inset-x-0 top-0"
+            style={{ transform: `translateY(${item.start}px)` }}
+          >
+            {line.render()}
+          </div>
+        ) : null
+      })}
+    </div>
+  )
+}
 
 /**
  * What the footer can do. {@link useWorkspacePickerRequests} for a switcher,
@@ -490,6 +558,62 @@ export function WorkspacePickerList({
     </Link>
   )
 
+  const heading = (key: string, label: string, className: string, testId?: string): PickerLine => ({
+    key,
+    heading: true,
+    render: () => (
+      <div
+        data-testid={testId}
+        className={cn(
+          "px-2 text-[10px] font-medium tracking-wide text-muted-foreground uppercase",
+          className
+        )}
+      >
+        {label}
+      </div>
+    ),
+  })
+  const rows = (projects: readonly PickerRow[], keyPrefix = ""): PickerLine[] =>
+    projects.map((project) => ({
+      key: `${keyPrefix}${project.id}`,
+      render: () => renderRow(project, keyPrefix),
+    }))
+
+  const lines: PickerLine[] = []
+  if (showPinned) {
+    lines.push(heading("heading-pinned", t("pinnedHeading"), "pt-1"), ...rows(pinned, "pinned-"))
+  }
+  if (showRecent) {
+    lines.push(
+      heading("heading-recent", t("recentHeading"), "pt-1"),
+      ...rows(recent, "recent-"),
+      heading("heading-all", t("allHeading"), "mt-1")
+    )
+  }
+  lines.push(...rows(filtered))
+  if (filtered.length === 0 && sharedFiltered.length === 0) {
+    lines.push({
+      key: "nothing",
+      render: () =>
+        trimmed ? (
+          <div className="px-2 py-6 text-center text-sm text-muted-foreground">
+            {t("noMatches")}
+          </div>
+        ) : (
+          <div className="px-2 py-1.5 text-sm text-muted-foreground">{t("empty")}</div>
+        ),
+    })
+  }
+  if (sharedFiltered.length > 0) {
+    lines.push(
+      heading("heading-shared", t("sharedHeading"), "mt-1 pt-1", "workspace-shared-heading"),
+      ...sharedFiltered.map((entry) => ({
+        key: `shared-${entry.orgId}-${entry.id}`,
+        render: () => renderSharedRow(entry),
+      }))
+    )
+  }
+
   const footerButton = (
     key: string,
     icon: ReactElement,
@@ -560,50 +684,15 @@ export function WorkspacePickerList({
           roomy ? "max-h-[60vh]" : "max-h-[min(20rem,50vh)]"
         )}
       >
-        <div className="flex flex-col gap-0.5">
-          {visible.length === 0 && !trimmed ? (
-            shared.length === 0 ? (
-              <div className="px-2 py-1.5 text-sm text-muted-foreground">{t("empty")}</div>
-            ) : null
-          ) : trimmed && filtered.length === 0 ? (
-            sharedFiltered.length === 0 ? (
-              <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-                {t("noMatches")}
-              </div>
-            ) : null
-          ) : (
-            <>
-              {showPinned && (
-                <>
-                  <div className="px-2 pt-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
-                    {t("pinnedHeading")}
-                  </div>
-                  {pinned.map((project) => renderRow(project, "pinned-"))}
-                </>
-              )}
-              {showRecent && (
-                <>
-                  <div className="px-2 pt-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
-                    {t("recentHeading")}
-                  </div>
-                  {recent.map((p) => renderRow(p, "recent-"))}
-                  <div className="mt-1 px-2 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
-                    {t("allHeading")}
-                  </div>
-                </>
-              )}
-              {(trimmed ? filtered : visible).map((p) => renderRow(p))}
-            </>
-          )}
-          {sharedFiltered.length > 0 ? (
-            <div className="flex flex-col gap-0.5" data-testid="workspace-shared-group">
-              <div className="mt-1 px-2 pt-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
-                {t("sharedHeading")}
-              </div>
-              {sharedFiltered.map(renderSharedRow)}
-            </div>
-          ) : null}
-        </div>
+        {lines.length > WINDOW_THRESHOLD ? (
+          <WindowedLines lines={lines} rowHeight={roomy ? 58 : 54} />
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            {lines.map((line) => (
+              <Fragment key={line.key}>{line.render()}</Fragment>
+            ))}
+          </div>
+        )}
       </ScrollArea>
 
       {actions && (

@@ -325,9 +325,9 @@ batches; this section records the contract those batches build to.
   rules for Rust `cognia_hooks::trust` and the CLI alike. `enforce` replaces the
   `workspaceTrust.enabled` app setting: every runner reads it, and Settings writes it through a Host
   command. `promptOnSwitch` stays an app setting, and the chat trust gate now honours it. The
-  renderer asks through `workspace_trust_{status,get,grant,revoke,set_enforce}`, sent explicitly to
+  renderer asks through `workspace_trust_{status,status_list,get,grant,revoke,set_enforce}`, sent explicitly to
   the Host the work runs on (`callHostAdmin("execution", …)`: the selected remote Host, else this
-  desktop), since the routing transport refuses an ambiguous host-admin call. All five sit on the
+  desktop), since the routing transport refuses an ambiguous host-admin call. All six sit on the
   host-admin plane and need `host.admin`, so a paired owner device
   reads and grants the trust of the Host it drives. A Host that cannot answer reads as restricted:
   a plain browser, or a device without owner standing. A multi-user Host keeps the one file:

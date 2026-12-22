@@ -3,7 +3,7 @@ info:
   title: Cognia Headless Service Event and Bridge API
   version: "4"
   description: Generated WebSocket contract for the existing Headless event stream and Brain data-plane bridge.
-  x-cognia-catalog-hash: 9487cd9763fff87152e08ce2750ceeb049a481f8040e14892c98c4445db459de
+  x-cognia-catalog-hash: aab2805e57f36bb822fc3405fef6c655d03e3e7978f9108d5394ac05a420a0c8
 servers:
   loopback:
     host: 127.0.0.1:{port}
@@ -285,7 +285,7 @@ components:
               type: string
           catalogHash:
             type: string
-            const: 9487cd9763fff87152e08ce2750ceeb049a481f8040e14892c98c4445db459de
+            const: aab2805e57f36bb822fc3405fef6c655d03e3e7978f9108d5394ac05a420a0c8
           contractVersion:
             type: integer
             const: 4
@@ -318,7 +318,7 @@ components:
             type: string
           catalogHash:
             type: string
-            const: 9487cd9763fff87152e08ce2750ceeb049a481f8040e14892c98c4445db459de
+            const: aab2805e57f36bb822fc3405fef6c655d03e3e7978f9108d5394ac05a420a0c8
           contractVersion:
             type: integer
             const: 4
@@ -354,7 +354,7 @@ components:
             const: 3
           catalogHash:
             type: string
-            const: 9487cd9763fff87152e08ce2750ceeb049a481f8040e14892c98c4445db459de
+            const: aab2805e57f36bb822fc3405fef6c655d03e3e7978f9108d5394ac05a420a0c8
           contractVersion:
             type: integer
             const: 4

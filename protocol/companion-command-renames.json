@@ -4427,6 +4427,9 @@
     "workspace_trust_status": {
       "to": "workspace.trust.status"
     },
+    "workspace_trust_status_list": {
+      "to": "workspace.trust.status_list"
+    },
     "write_agent_config": {
       "to": "agent.config.write"
     },

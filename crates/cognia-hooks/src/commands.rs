@@ -183,6 +183,22 @@ pub async fn workspace_trust_status(path: String) -> Result<TrustStatus, String>
     on_host_store(move |store| Ok(store.status(&path))).await
 }
 
+/// The most folders one [`workspace_trust_status_list`] call answers for.
+pub const TRUST_STATUS_LIST_MAX: usize = 256;
+
+/// [`workspace_trust_status`] for many folders at once, in the order asked: a
+/// list of workspaces asks one question instead of one per folder.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn workspace_trust_status_list(paths: Vec<String>) -> Result<Vec<TrustStatus>, String> {
+    if paths.len() > TRUST_STATUS_LIST_MAX {
+        return Err(format!("at most {TRUST_STATUS_LIST_MAX} folders per call"));
+    }
+    for path in &paths {
+        require_path(path)?;
+    }
+    on_host_store(move |store| Ok(paths.iter().map(|path| store.status(path)).collect())).await
+}
+
 /// The whole trust file: where it lives, the switch, every trusted folder.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn workspace_trust_get() -> Result<TrustListing, String> {
@@ -269,6 +285,26 @@ mod tests {
             workspace_trust_revoke(" ".into()).await.map(|_| ()),
         ] {
             assert_eq!(result.unwrap_err(), "a folder path is required");
+        }
+        assert_eq!(
+            workspace_trust_status_list(vec!["/repo".into(), " ".into()]).await.unwrap_err(),
+            "a folder path is required"
+        );
+        assert_eq!(
+            workspace_trust_status_list(vec!["/repo".into(); TRUST_STATUS_LIST_MAX + 1])
+                .await
+                .unwrap_err(),
+            "at most 256 folders per call"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_of_folders_gets_each_folders_own_answer_in_order() {
+        let paths = vec!["/nowhere/b".to_string(), "/nowhere/a".into(), "/nowhere/b".into()];
+        let listed = workspace_trust_status_list(paths.clone()).await.unwrap();
+        assert_eq!(listed.iter().map(|status| status.path.clone()).collect::<Vec<_>>(), paths);
+        for status in listed {
+            assert_eq!(workspace_trust_status(status.path.clone()).await.unwrap(), status);
         }
     }
 

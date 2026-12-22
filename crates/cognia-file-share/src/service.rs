@@ -449,7 +449,7 @@ impl FileShareService {
         self.maintain_now().await;
         let store = active.store.clone();
         let sessions_with_grants =
-            tokio::task::spawn_blocking(move || store.sessions_with_open_grants())
+            tokio::task::spawn_blocking(move || store.served_sessions())
                 .await
                 .map_err(|error| FileShareError::store(format!("sync worker failed: {error}")))??;
         Ok(SyncReport {
@@ -490,14 +490,14 @@ impl FileShareService {
         Ok(true)
     }
 
-    /// Pull every conversation that still has a grant to serve or resume.
-    async fn pull_sessions_with_grants(self: &Arc<Self>) {
+    /// Pull every conversation this host still serves ([`Store::served_sessions`]).
+    pub(crate) async fn pull_served_sessions(self: &Arc<Self>) {
         let Ok(active) = self.active() else {
             return;
         };
         let store = active.store.clone();
         let Ok(Ok(sessions)) =
-            tokio::task::spawn_blocking(move || store.sessions_with_open_grants()).await
+            tokio::task::spawn_blocking(move || store.served_sessions()).await
         else {
             return;
         };
@@ -983,7 +983,7 @@ impl FileShareService {
                 let Some(service) = service.upgrade() else {
                     return;
                 };
-                service.pull_sessions_with_grants().await;
+                service.pull_served_sessions().await;
                 service.maintain_now().await;
             }
         });
@@ -1277,7 +1277,7 @@ impl FileShareService {
             tokio::task::spawn_blocking(move || {
                 (
                     store.list_grants(None).unwrap_or_default(),
-                    store.sessions_with_open_grants().unwrap_or_default(),
+                    store.served_sessions().unwrap_or_default(),
                     store.pending_provider_ops().unwrap_or(0),
                 )
             })

@@ -14400,7 +14400,7 @@
       "oneOf": [
         {
           "type": "object",
-          "required": ["ok", "sharedLinks", "liveGrants"],
+          "required": ["ok", "sharedLinks", "liveGrants", "unchecked"],
           "properties": {
             "ok": {
               "const": true
@@ -14409,7 +14409,7 @@
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["code", "title", "kind", "createdAt", "expiresAt", "url"],
+                "required": ["code", "title", "kind", "createdAt", "url"],
                 "properties": {
                   "code": { "type": "string" },
                   "title": { "type": "string" },
@@ -14420,6 +14420,10 @@
                 },
                 "additionalProperties": false
               }
+            },
+            "unchecked": {
+              "type": "array",
+              "items": { "type": "string", "enum": ["share-links", "live-grants"] }
             },
             "liveGrants": {
               "type": "array",
@@ -17522,6 +17526,11 @@
     },
     "workspace_trust_status": {
       "$ref": "#/$defs/WorkspaceTrustStatus"
+    },
+    "workspace_trust_status_list": {
+      "description": "Each folder's standing, in the order asked.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/WorkspaceTrustStatus" }
     },
     "workspace_trust_get": {
       "$ref": "#/$defs/WorkspaceTrustListing"

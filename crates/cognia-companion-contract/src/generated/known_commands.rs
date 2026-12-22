@@ -18,7 +18,7 @@ use super::{
 pub const CONTRACT_VERSION: u32 = 4;
 
 /// The sha256 of the Headless command catalog rendered from this contract.
-pub const CATALOG_HASH: &str = "9487cd9763fff87152e08ce2750ceeb049a481f8040e14892c98c4445db459de";
+pub const CATALOG_HASH: &str = "aab2805e57f36bb822fc3405fef6c655d03e3e7978f9108d5394ac05a420a0c8";
 
 /// Every command in the contract, in contract order.
 #[rustfmt::skip]
@@ -1914,4 +1914,5 @@ pub static WIRE_COMMANDS: &[WireCommand] = &[
     WireCommand { name: "workspace_trust_revoke", arm: "workspace_trust_revoke", resource: "workspace.trust", verb: "revoke", target: CommandTarget::HostAdmin, operation: CommandOperation::Write, capability: "host.admin", risk: CommandRisk::High, approval: CommandApproval::None, idempotency: CommandIdempotency::Required, transports: &[CommandTransport::Http, CommandTransport::Websocket, CommandTransport::Webrtc], input_schema: "#/components/schemas/RpcArgs", output_schema: "#/components/schemas/RpcResult", pagination: CommandPagination::None, long_running: false },
     WireCommand { name: "workspace_trust_set_enforce", arm: "workspace_trust_set_enforce", resource: "workspace.trust", verb: "set_enforce", target: CommandTarget::HostAdmin, operation: CommandOperation::Write, capability: "host.admin", risk: CommandRisk::High, approval: CommandApproval::None, idempotency: CommandIdempotency::Required, transports: &[CommandTransport::Http, CommandTransport::Websocket, CommandTransport::Webrtc], input_schema: "#/components/schemas/RpcArgs", output_schema: "#/components/schemas/RpcResult", pagination: CommandPagination::None, long_running: false },
     WireCommand { name: "workspace_trust_status", arm: "workspace_trust_status", resource: "workspace.trust", verb: "status", target: CommandTarget::HostAdmin, operation: CommandOperation::Read, capability: "host.admin", risk: CommandRisk::Low, approval: CommandApproval::None, idempotency: CommandIdempotency::Structural, transports: &[CommandTransport::Http, CommandTransport::Websocket, CommandTransport::Webrtc], input_schema: "#/components/schemas/RpcArgs", output_schema: "#/components/schemas/RpcResult", pagination: CommandPagination::None, long_running: false },
+    WireCommand { name: "workspace_trust_status_list", arm: "workspace_trust_status_list", resource: "workspace.trust", verb: "status_list", target: CommandTarget::HostAdmin, operation: CommandOperation::Read, capability: "host.admin", risk: CommandRisk::Low, approval: CommandApproval::None, idempotency: CommandIdempotency::Structural, transports: &[CommandTransport::Http, CommandTransport::Websocket, CommandTransport::Webrtc], input_schema: "#/components/schemas/RpcArgs", output_schema: "#/components/schemas/RpcResult", pagination: CommandPagination::None, long_running: false },
 ];

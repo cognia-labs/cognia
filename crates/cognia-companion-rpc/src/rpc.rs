@@ -411,6 +411,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "recovery_startup_status",
     // ADR-0040 (2026-11-24, T04) — the Host trust file every runner reads.
     "workspace_trust_status",
+    "workspace_trust_status_list",
     "workspace_trust_get",
     "workspace_trust_grant",
     "workspace_trust_revoke",
@@ -1932,6 +1933,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     // ADR-0040 T04: the trust file as it is now; a revocation must not be
     // answered from a cached read.
     "workspace_trust_status",
+    "workspace_trust_status_list",
     "workspace_trust_get",
     // Runtime environments — every read is a projection of stored state.
     "sandbox_preview_context",

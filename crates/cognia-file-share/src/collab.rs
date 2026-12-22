@@ -1966,6 +1966,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_registration_without_grants_still_ends_when_its_conversation_is_deleted() {
+        struct Gone;
+        #[async_trait::async_trait]
+        impl crate::mounts::MountSource for Gone {
+            async fn session_mounts(&self, session_id: &str) -> Result<crate::mounts::SessionMountsInput, String> {
+                Ok(crate::mounts::SessionMountsInput {
+                    session_id: session_id.into(),
+                    state: SessionState::Deleted,
+                    mounts: vec![],
+                    assets: vec![],
+                })
+            }
+        }
+
+        let (fake, url) = serve_fake().await;
+        let (service, _dir, _root) = service("idle", vec![Permission::Read]);
+        service.set_collab_host("s1", Some(input(&url)), "owner").await.unwrap();
+        // The last grant ended before the conversation did.
+        service.create_grant(members_request(&[Permission::Read]), "owner").await.unwrap();
+        let (store, _) = service.context().unwrap();
+        for grant in store.list_grants(Some("s1")).unwrap() {
+            service.revoke_grant(&grant.id, "owner").await.unwrap();
+        }
+        let status = service.status().await;
+        assert_eq!(status.active_grants, 0);
+        assert_eq!(status.sessions_with_grants, vec!["s1"], "the app keeps telling its state");
+
+        // The deletion was not pushed (the app was closed); the pull hears it.
+        service.set_mount_source(Arc::new(Gone));
+        service.pull_served_sessions().await;
+        sync(&service).await;
+        assert!(fake.unregistered.load(Ordering::SeqCst));
+        assert!(store.collab_host("s1").unwrap().is_none());
+        assert!(!service.collab.is_running("s1"));
+        assert!(store.served_sessions().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_new_registration_replaces_the_old_and_its_grants() {
         let (_fake, url) = serve_fake().await;
         let (service, _dir, _root) = service("replace", vec![Permission::Read]);

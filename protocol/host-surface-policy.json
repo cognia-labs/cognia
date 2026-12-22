@@ -1095,6 +1095,10 @@
       "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
     },
     {
+      "arm": "workspace_trust_status_list",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
       "arm": "ssh_host_profiles_list",
       "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
     },

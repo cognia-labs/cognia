@@ -554,12 +554,22 @@ impl Store {
         Ok(grants)
     }
 
-    /// Conversations that have a grant which can still be served or resumed.
-    pub fn sessions_with_open_grants(&self) -> FileShareResult<Vec<String>> {
+    /// Conversations this host still has something of: a grant which can be
+    /// served or resumed, or a registration as a shared conversation's file
+    /// host. A registration outlives its grants (it is made before the first
+    /// and kept after the last), so its conversation has to be followed too,
+    /// or its deletion would never be heard and the registration never end.
+    /// Once a registered conversation is known to be deleted, unregistering
+    /// it is all that is left to do and needs no mount table.
+    pub fn served_sessions(&self) -> FileShareResult<Vec<String>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT session_id FROM file_grants \
-             WHERE status IN ('active','suspended','stale') ORDER BY session_id",
+            "SELECT session_id FROM file_grants \
+             WHERE status IN ('active','suspended','stale') \
+             UNION \
+             SELECT session_id FROM file_collab_hosts WHERE session_id NOT IN \
+             (SELECT session_id FROM file_space_sessions WHERE state = 'deleted') \
+             ORDER BY session_id",
         )?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1427,7 +1437,7 @@ pub(crate) mod tests {
             .is_empty());
         assert_eq!(store.list_grants(None).unwrap().len(), 1);
         assert!(store.list_grants(Some("s2")).unwrap().is_empty());
-        assert_eq!(store.sessions_with_open_grants().unwrap(), vec!["s1"]);
+        assert_eq!(store.served_sessions().unwrap(), vec!["s1"]);
         let credential = store.credential_by_username("cg-aaaa").unwrap().unwrap();
         assert_eq!(credential.view.grant_id, "fg_1");
         assert!(store.username_taken("cg-aaaa").unwrap());
@@ -1450,7 +1460,7 @@ pub(crate) mod tests {
         assert!(!store
             .set_grant_status("fg_1", GrantStatus::Active, None, 400)
             .unwrap());
-        assert!(store.sessions_with_open_grants().unwrap().is_empty());
+        assert!(store.served_sessions().unwrap().is_empty());
     }
 
     #[test]
@@ -1542,6 +1552,10 @@ pub(crate) mod tests {
         };
         store.put_collab_host(&host).unwrap();
         assert_eq!(store.collab_host("s1").unwrap(), Some(host.clone()));
+        assert_eq!(store.served_sessions().unwrap(), vec!["s1"], "served without any grant");
+        store.replace_session_mounts("s1", SessionState::Deleted, &[], &[], 2).unwrap();
+        assert!(store.served_sessions().unwrap().is_empty(), "nothing left to follow");
+        store.replace_session_mounts("s1", SessionState::Active, &[], &[], 3).unwrap();
         let moved = CollabHostRecord {
             collab_session_id: "ses_2".into(),
             updated_at: 20,
