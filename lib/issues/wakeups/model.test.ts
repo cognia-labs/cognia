@@ -7,6 +7,7 @@ import type {
 } from "@cognia/plugin-contract/types/issues/index"
 import { ISSUE_WAKEUP_MAX_DEFERRED } from "@cognia/plugin-contract/types/issues/index"
 import type { ScheduledTask } from "@/types/scheduler"
+import { wakeupTrailActor } from "./actor"
 import {
   ISSUE_WAKEUP_DEFAULT_MAX_FIRES,
   ISSUE_WAKEUP_RATE_LIMIT_PER_HOUR,
@@ -23,6 +24,8 @@ import {
   evidenceFromActivity,
   isOverWakeupRate,
   isPeriodicWakeup,
+  isReleaseMoment,
+  isSameWakeupInput,
   isWakeupLoop,
   matchesWakeup,
   readActivityData,
@@ -31,6 +34,7 @@ import {
   summarizeIssueEventPayload,
   summarizeWakeupCues,
   summariseWakeup,
+  withoutInputs,
   type BarrierChild,
   type IssueWakeupSpec,
   effectiveWakeupInstruction,
@@ -364,6 +368,39 @@ describe("runaway protection", () => {
     expect(held).toHaveLength(ISSUE_WAKEUP_MAX_DEFERRED)
     expect(held[0]!.ts).toBe(3)
   })
+
+  it("knows an input by its trail entry, and one without an entry by content", () => {
+    const input = (over: Partial<IssueWakeupEvidence>): IssueWakeupEvidence => ({
+      kind: "commented",
+      subjectId: "i1",
+      ts: 1,
+      summary: "s",
+      chain: [],
+      ...over,
+    })
+    const x = input({ eventId: "x" })
+    const y = input({ eventId: "y" })
+    expect(appendDeferred([x], { ...x, summary: "s — with the barrier" })).toEqual([x])
+    expect(withoutInputs([x, y], [x])).toEqual([y])
+    expect(isSameWakeupInput(input({}), input({}))).toBe(true)
+    expect(isSameWakeupInput(input({}), input({ ts: 2 }))).toBe(false)
+    expect(isSameWakeupInput(input({}), x)).toBe(false)
+  })
+})
+
+describe("isReleaseMoment", () => {
+  const moment = (over: Record<string, unknown>) =>
+    isReleaseMoment(readActivityData({ issueId: "i1", ...over })!)
+
+  it("is a run settling, triage accepted, or backlog left, on the issue itself", () => {
+    expect(moment({ kind: "run_failed" })).toBe(true)
+    expect(moment({ kind: "triage_changed", triageTo: null })).toBe(true)
+    expect(moment({ kind: "status_changed", from: "backlog", to: "todo" })).toBe(true)
+    expect(moment({ kind: "triage_changed", triageTo: "pending" })).toBe(false)
+    expect(moment({ kind: "status_changed", from: "todo", to: "in_progress" })).toBe(false)
+    expect(moment({ kind: "commented" })).toBe(false)
+    expect(moment({ kind: "run_failed", subjectId: "child" })).toBe(false)
+  })
 })
 
 describe("attributeIssueEvent", () => {
@@ -422,6 +459,34 @@ describe("attributeIssueEvent", () => {
   it("never attributes a person", () => {
     const comment = event({ kind: "commented", commentId: "c", body: "b", by: { kind: "human" } })
     expect(attributeIssueEvent(comment, [run({})], { kind: "human" })).toBeUndefined()
+  })
+
+  it("does not take a person's verdict on a run for that run's own echo (R03)", () => {
+    const verdict = event({
+      kind: "deliverable_accepted",
+      label: "patch",
+      runId: "r1",
+      deliveryId: "d1",
+      digest: "x",
+      by: { kind: "human" },
+    })
+    expect(attributeIssueEvent(verdict, [run({ id: "r1" })], undefined)).toBeUndefined()
+  })
+
+  it("attributes what a rule's dispatch did to the run it started (R02)", () => {
+    const mine = { taskId: "wk1", chain: ["wk1"], statusBefore: "todo", periodic: false } as const
+    const runs = [
+      run({ id: "r2", wakeup: { ...mine, chain: ["wk1"] } }),
+      run({ id: "r1", status: "succeeded", wakeup: { ...mine, chain: ["wk1"] } }),
+    ]
+    const moved = event({
+      kind: "status_changed",
+      from: "todo",
+      to: "in_progress",
+      by: wakeupTrailActor("wk1"),
+    })
+    expect(attributeIssueEvent(moved, runs, undefined)?.id).toBe("r2")
+    expect(attributeIssueEvent(moved, [], undefined)).toBeUndefined()
   })
 })
 

@@ -70,6 +70,8 @@ function deps(over: Partial<IssueWakeupBridgeDeps> = {}) {
   const published: Array<{ data: IssueActivityEventData; source: string }> = []
   const paused: string[] = []
   const ensured: string[] = []
+  const released: string[] = []
+  const relayed: string[] = []
   const all: IssueWakeupBridgeDeps = {
     listenedSources: async () => new Set(["issue:c1", "issue:parent"]),
     publish: async (data, source) => void published.push({ data, source }),
@@ -77,10 +79,14 @@ function deps(over: Partial<IssueWakeupBridgeDeps> = {}) {
     listRuns: async () => [run()],
     pauseWakeupsForIssue: async (id) => void paused.push(id),
     ensureChildrenDoneWakeup: async (id) => void ensured.push(id),
+    releaseHeld: async (id) => void released.push(id),
+    releaseAllHeld: async () => {},
+    listUnrelayed: async () => [],
+    markRelayed: async (ids) => void relayed.push(...ids),
     onError: () => {},
     ...over,
   }
-  return { deps: all, published, paused, ensured }
+  return { deps: all, published, paused, ensured, released, relayed }
 }
 
 describe("buildActivityData", () => {
@@ -393,4 +399,128 @@ describe("installIssueWakeupBridge", () => {
     expect(errors).toHaveLength(1)
     expect(harness.published.map((entry) => entry.data.eventId)).toEqual(["b"])
   })
+})
+
+describe("entries a bridge never got to (D12)", () => {
+  const flush = async () => {
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  it("replays what a torn-down bridge left, once, and marks it relayed", async () => {
+    const pending = new Map<string, IssueEvent>()
+    let unblock = () => {}
+    const blocked = new Promise<void>((resolve) => {
+      unblock = resolve
+    })
+    const published: string[] = []
+    const over: Partial<IssueWakeupBridgeDeps> = {
+      listenedSources: async () => new Set(["issue:c1"]),
+      listUnrelayed: async () => [...pending.values()],
+      markRelayed: async (ids) => ids.forEach((id) => pending.delete(id)),
+    }
+    const append = (id: string) => {
+      const event = statusEvent({ id })
+      pending.set(id, event)
+      emitIssueEvent(event)
+    }
+    const first = installIssueWakeupBridge({
+      deps: deps({
+        ...over,
+        publish: async (data) => {
+          published.push(data.eventId!)
+          await blocked
+        },
+      }).deps,
+    })
+    await flush()
+    append("a")
+    append("b")
+    await flush()
+    first()
+    unblock()
+    await flush()
+    // "a" was handed over, "b" was still queued when the bridge went away.
+    expect(published).toEqual(["a"])
+    expect([...pending.keys()]).toEqual(["b"])
+
+    const second = installIssueWakeupBridge({
+      deps: deps({ ...over, publish: async (data) => void published.push(data.eventId!) }).deps,
+    })
+    append("c")
+    await flush()
+    second()
+    expect([...published].sort()).toEqual(["a", "b", "c"])
+    expect(pending.size).toBe(0)
+  })
+
+  it("replays again when installed again, without queueing an entry twice", async () => {
+    let gate = () => {}
+    const slow = new Promise<void>((resolve) => {
+      gate = resolve
+    })
+    const harness = deps({
+      listenedSources: async () => new Set(["issue:c1"]),
+      listUnrelayed: async () => [statusEvent({ id: "a" })],
+    })
+    const publish = harness.deps.publish
+    const releaseAllHeld = jest.fn(async () => {})
+    const dispose = installIssueWakeupBridge({
+      deps: {
+        ...harness.deps,
+        releaseAllHeld,
+        publish: async (data, source) => {
+          await publish(data, source)
+          await slow
+        },
+      },
+    })
+    await flush()
+    installIssueWakeupBridge()
+    await flush()
+    gate()
+    await flush()
+    dispose()
+    expect(harness.published).toHaveLength(1)
+    expect(harness.relayed).toEqual(["a"])
+    expect(releaseAllHeld).toHaveBeenCalledTimes(2)
+  })
+
+  it("leaves an entry whose relay failed marked for the next install", async () => {
+    const harness = deps({
+      listenedSources: async () => new Set(["issue:c1"]),
+      listUnrelayed: async () => [statusEvent({ id: "a" })],
+      publish: async () => {
+        throw new Error("closed")
+      },
+    })
+    const dispose = installIssueWakeupBridge({ deps: harness.deps })
+    await flush()
+    dispose()
+    expect(harness.relayed).toEqual([])
+  })
+
+  it("does not stop the rules of an issue reopened since the replayed entry", async () => {
+    const harness = deps({ getIssue: async () => issue({ status: "todo" }) })
+    await relayIssueEvent(statusEvent(), harness.deps, { replayed: true })
+    expect(harness.paused).toEqual([])
+    await relayIssueEvent(statusEvent(), harness.deps)
+    expect(harness.paused).toEqual(["c1"])
+  })
+})
+
+it("asks for the issue's other rules when it is free again, whoever listens (D13)", async () => {
+  const harness = deps({ listenedSources: async () => new Set() })
+  await relayIssueEvent(
+    {
+      id: "s1",
+      issueId: "c1",
+      kind: "run_succeeded",
+      ts: 1,
+      payload: { kind: "run_succeeded", runId: "r1", adapterId: "x" },
+    },
+    harness.deps
+  )
+  expect(harness.released).toEqual(["c1"])
+  await relayIssueEvent(statusEvent(), harness.deps)
+  expect(harness.released).toEqual(["c1"])
 })

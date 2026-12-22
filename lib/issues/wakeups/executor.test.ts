@@ -19,7 +19,7 @@ import type { IssueActor, IssueWakeupEvidence } from "@cognia/plugin-contract/ty
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"
-import { createIssue, getIssue } from "@/lib/db/issues"
+import { createIssue, getIssue, moveIssue } from "@/lib/db/issues"
 import { claimIssueRun, getIssueRun, listIssueRuns } from "@/lib/db/issue-runs"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import {
@@ -41,12 +41,14 @@ import {
   WAKEUP_TIMEOUT_FLAG,
   createIssueWakeupExecutor,
   registerIssueWakeupExecutor,
+  releaseAllHeldIssueWakeups,
+  releaseHeldIssueWakeupsForIssue,
   releaseHeldIssueWakeupsForProject,
   resetIssueWakeupExecutorRegistration,
   wakeOnTimeout,
   type IssueWakeupExecutorDeps,
 } from "./executor"
-import { WAKEUP_BARRIER_KEY, WAKEUP_RELEASE_FLAG } from "./gate"
+import { WAKEUP_BARRIER_KEY, WAKEUP_HELD_FLAG, WAKEUP_RELEASE_FLAG } from "./gate"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
@@ -144,20 +146,34 @@ function harness(task: ScheduledTask, over: Partial<IssueWakeupExecutorDeps> = {
     consumed: [] as string[],
     deferred: [] as IssueWakeupEvidence[][],
   }
+  // The rule's stored row: what a fire takes off it, the next read no longer sees.
+  let row = task
   const deps: Partial<IssueWakeupExecutorDeps> = {
     now: () => 10 * 3_600_000,
-    loadTask: async () => task,
+    loadTask: async () => row,
     priorEventFires: async () => [],
     deleteTask: async (id) => void calls.deleted.push(id),
     pause: async (_id, reason) => void calls.pause.push(reason),
     consume: async (id) => void calls.consumed.push(id),
-    setDeferred: async (_id, deferred) => void calls.deferred.push([...deferred]),
+    updateInputs: async (_id, change) => {
+      const { deferred, ...rest } = row.payload as { deferred?: IssueWakeupEvidence[] }
+      const next = change(deferred ?? [])
+      row = { ...row, payload: next.length > 0 ? { ...rest, deferred: next } : rest }
+      calls.deferred.push(next)
+    },
     steer: async () => false,
     startRun: startIssueRun,
     listRunOptions: listIssueRunOptions,
     ...over,
   }
-  return { execute: createIssueWakeupExecutor(deps), calls }
+  return {
+    execute: createIssueWakeupExecutor(deps),
+    calls,
+    held: () => (row.payload as { deferred?: IssueWakeupEvidence[] }).deferred ?? [],
+    setRow: (change: (now: ScheduledTask) => ScheduledTask) => {
+      row = change(row)
+    },
+  }
 }
 
 const comment = (issueId: string, over: Record<string, unknown> = {}) => ({
@@ -588,6 +604,260 @@ describe("delivering", () => {
       success: false,
       terminalReason: "wakeup-refused",
     })
+  })
+})
+
+describe("delivering exactly once", () => {
+  const input = (issueId: string, eventId: string): IssueWakeupEvidence => ({
+    kind: "commented",
+    subjectId: issueId,
+    eventId,
+    ts: 1,
+    actor: HUMAN,
+    summary: `comment ${eventId}`,
+    chain: [],
+  })
+  const own = (issueId: string, eventId: string) =>
+    comment(issueId, { eventId, summary: `comment ${eventId}` })
+  const HELD = { [WAKEUP_HELD_FLAG]: true }
+  const RELEASE = { [WAKEUP_RELEASE_FLAG]: true }
+
+  it("takes only what it delivered off the rule: an input that arrived meanwhile stays (D10)", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    const task = wakeupTask(issue.id, {}, { deferred: [input(issue.id, "x")] })
+    const h = harness(task, {
+      startRun: async (request) => {
+        h.setRow((now) => ({
+          ...now,
+          payload: { ...now.payload, deferred: [...h.held(), input(issue.id, "y")] },
+        }))
+        return startIssueRun(request)
+      },
+    })
+    const result = await h.execute(fired(task, own(issue.id, "x"), HELD), EXECUTION, SIGNAL)
+    expect(result.output).toMatchObject({ outcome: "run", inputs: 1 })
+    expect(starts[0]!.brief).not.toContain("comment y")
+    expect(h.held().map((held) => held.eventId)).toEqual(["y"])
+  })
+
+  it("does nothing for an input another fire already carried", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    const task = wakeupTask(issue.id, {}, { once: true })
+    const { execute, calls } = harness(task)
+    const late = await execute(fired(task, own(issue.id, "x"), HELD), EXECUTION, SIGNAL)
+    expect(late.output).toEqual({ outcome: "skipped", why: "already-delivered" })
+    const empty = await execute(fired(task, own(issue.id, "x"), RELEASE), EXECUTION, SIGNAL)
+    expect(empty.output).toEqual({ outcome: "skipped", why: "nothing-held" })
+    expect(starts).toEqual([])
+    expect(calls.consumed).toEqual([])
+  })
+
+  it("drops an input the trail says was delivered before a crash (D12)", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    const task = wakeupTask(issue.id, {}, { deferred: [input(issue.id, "x")] })
+    await harness(task).execute(fired(task, own(issue.id, "x"), HELD), EXECUTION, SIGNAL)
+    const trail = await listIssueEvents({ issueId: issue.id })
+    expect(trail.find((e) => e.kind === "wakeup_fired")?.payload).toMatchObject({
+      eventIds: ["x"],
+    })
+    starts.length = 0
+    // The process died before the input was taken off the rule.
+    const replay = harness(task)
+    const again = await replay.execute(
+      { ...task, payload: { ...task.payload, ...RELEASE } },
+      EXECUTION,
+      SIGNAL
+    )
+    expect(again.output).toEqual({ outcome: "skipped", why: "nothing-held" })
+    expect(starts).toEqual([])
+    expect(replay.held()).toEqual([])
+  })
+
+  it("starts nothing and spends nothing once the fire was aborted (D14)", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    const task = wakeupTask(issue.id, {}, { once: true, deferred: [input(issue.id, "x")] })
+    const controller = new AbortController()
+    const h = harness(task, {
+      listRunOptions: async (...args) => {
+        controller.abort("user-cancelled")
+        return listIssueRunOptions(...args)
+      },
+    })
+    const result = await h.execute(
+      fired(task, own(issue.id, "x"), HELD),
+      EXECUTION,
+      controller.signal
+    )
+    expect(result.success).toBe(false)
+    expect(starts).toEqual([])
+    expect(h.calls.consumed).toEqual([])
+    expect(h.held().map((held) => held.eventId)).toEqual(["x"])
+  })
+
+  it("starts nothing when the rule was paused, or removed, while the fire waited (D14)", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    const task = wakeupTask(issue.id, {}, { deferred: [input(issue.id, "x")] })
+    const h = harness(task, {
+      listRunOptions: async (...args) => {
+        h.setRow((now) => ({ ...now, status: "paused" }))
+        return listIssueRunOptions(...args)
+      },
+    })
+    const paused = await h.execute(fired(task, own(issue.id, "x"), HELD), EXECUTION, SIGNAL)
+    expect(paused.output).toEqual({ outcome: "skipped", why: "wakeup-inactive" })
+    const queued = await h.execute(fired(task, own(issue.id, "x"), HELD), EXECUTION, SIGNAL)
+    expect(queued.output).toEqual({ outcome: "skipped", why: "wakeup-inactive" })
+    const gone = harness(task, { loadTask: async () => null })
+    const removed = await gone.execute(fired(task, own(issue.id, "x"), HELD), EXECUTION, SIGNAL)
+    expect(removed.output).toEqual({ outcome: "skipped", why: "wakeup-deleted" })
+    expect(starts).toEqual([])
+  })
+
+  it("does not hand off a stage that was reopened while the input waited (R01)", async () => {
+    registerIssueRunAdapter(engine())
+    const parent = await makeIssue({ assignee: AGENT })
+    const child = await makeIssue({ parentId: parent.id, status: "done" })
+    const task = wakeupTask(
+      parent.id,
+      {},
+      {
+        system: "children-done",
+        condition: { kind: "children-done" },
+        deferred: [{ ...input(child.id, "x"), kind: "child_status_changed" }],
+      }
+    )
+    await moveIssue({ id: child.id, to: "in_progress", by: HUMAN })
+    const h = harness(task)
+    const release = { ...task, payload: { ...task.payload, ...RELEASE } }
+    const result = await h.execute(release, EXECUTION, SIGNAL)
+    expect(result.output).toEqual({ outcome: "skipped", why: "condition-unmet" })
+    expect(starts).toEqual([])
+    expect(h.held()).toEqual([])
+
+    // Finished again: the release says which hand-off it is.
+    await moveIssue({ id: child.id, to: "done", by: HUMAN })
+    const again = harness(task)
+    await again.execute(release, EXECUTION, SIGNAL)
+    expect(starts[0]!.brief).toContain("All sub-issues are finished.")
+  })
+
+  it("keeps a hand-off held while the parent went back to backlog (R01)", async () => {
+    registerIssueRunAdapter(engine())
+    const parent = await makeIssue({ assignee: AGENT, status: "backlog" })
+    const child = await makeIssue({ parentId: parent.id, status: "done" })
+    const deferred = [{ ...input(child.id, "x"), kind: "child_status_changed" as const }]
+    const task = wakeupTask(
+      parent.id,
+      {},
+      { system: "children-done", condition: { kind: "children-done" }, deferred }
+    )
+    const h = harness(task)
+    const result = await h.execute(
+      { ...task, payload: { ...task.payload, ...RELEASE } },
+      EXECUTION,
+      SIGNAL
+    )
+    expect(result.output).toMatchObject({ outcome: "deferred", why: "parent-in-backlog" })
+    expect(h.held()).toHaveLength(1)
+    expect(starts).toEqual([])
+  })
+
+  it("runs under the author's name but leaves the trail to the rule (R02)", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    const task = wakeupTask(issue.id, {}, { author: HUMAN })
+    await harness(task).execute(fired(task, own(issue.id, "x")), EXECUTION, SIGNAL)
+    expect((await listIssueRuns({ issueId: issue.id }))[0]!.by).toEqual(HUMAN)
+    const mine = (await listIssueEvents({ issueId: issue.id })).filter(
+      (e) => e.kind === "run_started" || e.kind === "status_changed"
+    )
+    expect(mine).toHaveLength(2)
+    for (const entry of mine) {
+      expect(entry.payload).toMatchObject({ by: { kind: "agent", id: "wk1" } })
+    }
+  })
+
+  it("does not keep an input whose dispatch failed: its failure would release it again", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    const task = wakeupTask(issue.id, {}, { deferred: [input(issue.id, "x")] })
+    const h = harness(task, {
+      startRun: async () => {
+        throw new Error("engine down")
+      },
+    })
+    await expect(
+      h.execute(fired(task, own(issue.id, "x"), HELD), EXECUTION, SIGNAL)
+    ).rejects.toThrow("engine down")
+    expect(h.held()).toEqual([])
+  })
+})
+
+describe("releasing what the gate cannot (D12, D13)", () => {
+  const held = (issueId: string): IssueWakeupEvidence => ({
+    kind: "status_changed",
+    subjectId: issueId,
+    ts: 1,
+    summary: "status todo → done",
+    chain: [],
+  })
+  const watching = (issueId: string, id: string, source: string, over = {}) =>
+    wakeupTask(
+      issueId,
+      { id, trigger: { type: "event", eventType: "issue:activity", eventSource: source }, ...over },
+      { deferred: [held(issueId)] }
+    )
+
+  it("releases the rules that listen elsewhere, and leaves the issue's own to the gate", async () => {
+    const issue = await makeIssue({ assignee: AGENT })
+    const tasks = [
+      watching(issue.id, "elsewhere", "issue:other"),
+      watching(issue.id, "own", `issue:${issue.id}`),
+    ]
+    const run = jest.fn(async () => undefined)
+    const deps = { listWakeups: async () => tasks, run }
+    await expect(releaseHeldIssueWakeupsForIssue(issue.id, deps)).resolves.toEqual(["elsewhere"])
+    await claimIssueRun({
+      status: "running",
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: "fake",
+      kind: "agent-task",
+      targetId: "t",
+      by: HUMAN,
+    })
+    await expect(releaseHeldIssueWakeupsForIssue(issue.id, deps)).resolves.toEqual([])
+    await expect(releaseHeldIssueWakeupsForIssue("gone", deps)).resolves.toEqual([])
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it("boots out only what an issue can take, and one failing rule stops no other", async () => {
+    const ready = await makeIssue({ assignee: AGENT })
+    const triaged = await makeIssue({ assignee: AGENT, triage: "pending" })
+    const person = await makeIssue({ assignee: HUMAN, triage: "pending" })
+    const tasks = [
+      watching(ready.id, "broken", "issue:x"),
+      watching(ready.id, "ready", `issue:${ready.id}`),
+      watching(triaged.id, "triaged", "issue:x"),
+      watching(person.id, "person", "issue:x"),
+      watching("gone", "gone", "issue:x"),
+    ]
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    await expect(
+      releaseAllHeldIssueWakeups({
+        listAllWakeups: async () => tasks,
+        run: async (id) => {
+          if (id === "broken") throw new Error("runs on another host")
+        },
+      })
+    ).resolves.toEqual(["ready", "person"])
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
   })
 })
 

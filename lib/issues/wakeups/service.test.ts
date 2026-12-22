@@ -36,7 +36,7 @@ import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue } from "@/lib/db/issues"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
-import { CHILDREN_DONE_INSTRUCTION_PROMPT } from "./model"
+import { CHILDREN_DONE_INSTRUCTION_PROMPT, appendDeferred, withoutInputs } from "./model"
 import {
   IssueWakeupWriteError,
   childrenDoneWakeupId,
@@ -44,15 +44,14 @@ import {
   createIssueWakeup,
   deleteWakeupsForIssues,
   ensureChildrenDoneWakeup,
-  holdIssueWakeupInputs,
   listIssueWakeups,
   listWorkspaceIssueWakeups,
   pauseIssueWakeupFor,
   pauseWakeupsForIssue,
   reconcileChildrenDoneWakeups,
   setChildrenDoneInstruction,
-  setIssueWakeupDeferred,
   setIssueWakeupEnabled,
+  updateIssueWakeupInputs,
   withWakeupLock,
 } from "./service"
 
@@ -264,14 +263,33 @@ describe("held inputs", () => {
       chain: [],
     }
     await Promise.all([
-      holdIssueWakeupInputs(task.id, (held) => [...held, evidence]),
-      holdIssueWakeupInputs(task.id, (held) => [...held, { ...evidence, ts: 2 }]),
+      updateIssueWakeupInputs(task.id, (held) => [...held, evidence]),
+      updateIssueWakeupInputs(task.id, (held) => [...held, { ...evidence, ts: 2 }]),
     ])
     const held = (await schedulerDb.getTask(task.id))?.payload as { deferred?: unknown[] }
     expect(held.deferred).toHaveLength(2)
-    await setIssueWakeupDeferred(task.id, [])
+    await updateIssueWakeupInputs(task.id, () => [])
     expect((await schedulerDb.getTask(task.id))?.payload).not.toHaveProperty("deferred")
     expect(mockScheduler.updateTask).not.toHaveBeenCalled()
+  })
+
+  it("takes out what was delivered and keeps what arrived meanwhile (D10)", async () => {
+    const issue = await makeIssue()
+    const task = await addRule(issue.id)
+    const input = (eventId: string) => ({
+      kind: "commented" as const,
+      subjectId: issue.id,
+      eventId,
+      ts: 1,
+      summary: eventId,
+      chain: [],
+    })
+    await updateIssueWakeupInputs(task.id, () => [input("x")])
+    await updateIssueWakeupInputs(task.id, (held) => appendDeferred(held, input("y")))
+    await updateIssueWakeupInputs(task.id, (held) => withoutInputs(held, [input("x")]))
+    expect((await schedulerDb.getTask(task.id))?.payload).toMatchObject({
+      deferred: [{ eventId: "y" }],
+    })
   })
 
   it("runs locked work one at a time per key", async () => {

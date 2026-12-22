@@ -19,6 +19,15 @@
  *     resume them), and ensures the parent's platform rule when an issue
  *     gains a parent.
  *
+ *   - releases what the issue's rules on other sources hold, once the issue
+ *     can take it again (`isReleaseMoment`): the gate only hears the rules
+ *     listening on the source that spoke.
+ *
+ * An entry is stored with a relay mark that is cleared once the scheduler's
+ * rules have taken it. Installing the bridge replays what is still marked, so
+ * an entry that committed just before a restart, a teardown or an account
+ * switch is not lost; the gate and the executor drop one that was delivered.
+ *
  * Entries are handled one at a time, as the bus delivers them. The bus only
  * publishes once the writer's transaction has committed, outside its zone
  * (`lib/db/issue-events.ts`), so the reads below see the committed rows and
@@ -46,6 +55,7 @@ import { onIssueEvent } from "@/lib/issues/event-bus"
 import {
   actorOfPayload,
   attributeIssueEvent,
+  isReleaseMoment,
   isTerminalIssueStatus,
   summarizeIssueEventPayload,
 } from "./model"
@@ -69,6 +79,13 @@ export interface IssueWakeupBridgeDeps {
   listRuns: (issueId: string) => Promise<IssueRun[]>
   pauseWakeupsForIssue: (issueId: string) => Promise<unknown>
   ensureChildrenDoneWakeup: (parentId: string) => Promise<unknown>
+  /** Send out what the issue's rules on other sources hold. */
+  releaseHeld: (issueId: string) => Promise<unknown>
+  /** Send out everything held that its issue can take now. */
+  releaseAllHeld: () => Promise<unknown>
+  /** Committed entries no bridge has handled yet, oldest first. */
+  listUnrelayed: () => Promise<IssueEvent[]>
+  markRelayed: (eventIds: readonly string[]) => Promise<void>
   onError: (error: unknown) => void
 }
 
@@ -101,6 +118,12 @@ function defaultDeps(onError: (error: unknown) => void): IssueWakeupBridgeDeps {
       (await import("./service")).pauseWakeupsForIssue(issueId),
     ensureChildrenDoneWakeup: async (parentId) =>
       (await import("./service")).ensureChildrenDoneWakeup(parentId),
+    releaseHeld: async (issueId) =>
+      (await import("./executor")).releaseHeldIssueWakeupsForIssue(issueId),
+    releaseAllHeld: async () => (await import("./executor")).releaseAllHeldIssueWakeups(),
+    listUnrelayed: async () => (await import("@/lib/db/issue-events")).listUnrelayedIssueEvents(),
+    markRelayed: async (eventIds) =>
+      (await import("@/lib/db/issue-events")).markIssueEventsRelayed(eventIds),
     onError,
   }
 }
@@ -144,16 +167,28 @@ export function buildActivityData(
 /** Handle one trail entry. Exported for tests; the installer queues these. */
 export async function relayIssueEvent(
   event: IssueEvent,
-  deps: IssueWakeupBridgeDeps
+  deps: IssueWakeupBridgeDeps,
+  options: { replayed?: boolean } = {}
 ): Promise<void> {
   if (NOT_PUBLISHED.has(event.kind)) return
   const payload = event.payload
 
-  if (payload.kind === "status_changed" && isTerminalIssueStatus(payload.to)) {
+  const issue = await deps.getIssue(event.issueId)
+  if (
+    payload.kind === "status_changed" &&
+    isTerminalIssueStatus(payload.to) &&
+    // An entry from before a restart must not stop the rules of an issue
+    // someone has reopened since.
+    !(options.replayed && issue && !isTerminalIssueStatus(issue.status))
+  ) {
     await deps.pauseWakeupsForIssue(event.issueId)
   }
 
-  const issue = await deps.getIssue(event.issueId)
+  // Not awaited: a release lasts as long as its delivery does.
+  if (isReleaseMoment(buildActivityData(event, undefined))) {
+    void deps.releaseHeld(event.issueId).catch(deps.onError)
+  }
+
   // Plan Phase 1: an issue that gains a parent gives the parent its
   // children-done rule. `created` covers a child filed with its parent set.
   const newParent =
@@ -228,7 +263,7 @@ export async function relayChildDeparture(
   )
 }
 
-type BridgeItem = { event: IssueEvent } | { departure: ChildDeparture }
+type BridgeItem = { event: IssueEvent; replayed?: boolean } | { departure: ChildDeparture }
 
 let enqueue: ((item: BridgeItem) => void) | null = null
 
@@ -241,41 +276,74 @@ export function relayChildDepartures(departures: readonly ChildDeparture[]): voi
   for (const departure of departures) enqueue?.({ departure })
 }
 
-let installed: (() => void) | null = null
+let installed: { dispose: () => void; replay: () => void } | null = null
 
-/** Subscribe the bus. Idempotent; returns the disposer. */
+/**
+ * Subscribe the bus and replay what no bridge has handled. Idempotent; returns
+ * the disposer. Installing again (an account switch) replays the database that
+ * is active now.
+ */
 export function installIssueWakeupBridge(
   options: { onError?: (error: unknown) => void; deps?: Partial<IssueWakeupBridgeDeps> } = {}
 ): () => void {
-  if (installed) return installed
+  if (installed) {
+    installed.replay()
+    return installed.dispose
+  }
   const onError = options.onError ?? (() => {})
   const deps: IssueWakeupBridgeDeps = { ...defaultDeps(onError), ...options.deps }
   const queue: BridgeItem[] = []
+  /** Entries queued or being handled, so a replay does not queue one twice. */
+  const taken = new Set<string>()
   let draining = false
   let disposed = false
 
   const drain = async () => {
     if (draining) return
     draining = true
+    const handled: string[] = []
     try {
       while (!disposed && queue.length > 0) {
         const item = queue.shift()!
         try {
-          if ("event" in item) await relayIssueEvent(item.event, deps)
-          else await relayChildDeparture(item.departure, deps)
+          if ("event" in item) {
+            await relayIssueEvent(item.event, deps, { replayed: item.replayed === true })
+            handled.push(item.event.id)
+          } else await relayChildDeparture(item.departure, deps)
         } catch (error) {
+          // Still marked, so the next install tries it again.
+          if ("event" in item) taken.delete(item.event.id)
           deps.onError(error)
         }
       }
     } finally {
       draining = false
     }
+    if (handled.length === 0) return
+    try {
+      await deps.markRelayed(handled)
+    } catch (error) {
+      deps.onError(error)
+    }
+    for (const id of handled) taken.delete(id)
   }
 
   const push = (item: BridgeItem) => {
     if (disposed) return
+    if ("event" in item) {
+      if (taken.has(item.event.id)) return
+      taken.add(item.event.id)
+    }
     queue.push(item)
     void drain()
+  }
+  const replay = () => {
+    // What is held already goes out on its own; an entry replayed below that
+    // the gate finds held is left to this release.
+    void deps.releaseAllHeld().catch(deps.onError)
+    void (async () => {
+      for (const event of await deps.listUnrelayed()) push({ event, replayed: true })
+    })().catch(deps.onError)
   }
   const unsubscribe = onIssueEvent((event) => push({ event }))
   enqueue = push
@@ -288,6 +356,7 @@ export function installIssueWakeupBridge(
     if (enqueue === push) enqueue = null
     installed = null
   }
-  installed = dispose
+  installed = { dispose, replay }
+  replay()
   return dispose
 }

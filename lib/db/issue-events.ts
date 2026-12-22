@@ -22,6 +22,20 @@ import { emitIssueEvent } from "@/lib/issues/event-bus"
 import type { IssueEvent, IssueEventPayload } from "@cognia/plugin-contract/types/issues/index"
 import { getDb } from "./schema"
 
+/**
+ * An entry as it is stored. `relayPending` is written with the entry itself,
+ * so an entry whose write committed is relayed to the issue wakeups even when
+ * the process dies, or the bridge is taken down, before it gets to it: the
+ * next bridge replays what is still marked. Only this device's own appends
+ * carry it; a copy sent to another device never does.
+ */
+type StoredIssueEvent = IssueEvent & { relayPending?: 1 }
+
+function withoutRelayMark(row: StoredIssueEvent): IssueEvent {
+  const { relayPending: _relayPending, ...event } = row
+  return event
+}
+
 export interface AppendIssueEventInput {
   issueId: string
   payload: IssueEventPayload
@@ -120,7 +134,8 @@ export async function appendIssueEvent(input: AppendIssueEventInput): Promise<Is
     ts: nextEventTs(input.ts),
     payload: input.payload,
   }
-  await getDb().issueEvents.add(event)
+  const stored: StoredIssueEvent = { ...event, relayPending: 1 }
+  await getDb().issueEvents.add(stored)
   publishAfterCommit([event])
   return event
 }
@@ -139,7 +154,51 @@ export async function listIssueEvents(query: ListIssueEventsQuery): Promise<Issu
     .between([query.issueId, Number.NEGATIVE_INFINITY], [query.issueId, Number.POSITIVE_INFINITY])
 
   const rows = await (query.descending ? collection.reverse() : collection).toArray()
-  return query.limit === undefined ? rows : rows.slice(0, query.limit)
+  return (query.limit === undefined ? rows : rows.slice(0, query.limit)).map(withoutRelayMark)
+}
+
+/**
+ * Entries strictly newer than a per-issue time, oldest first within an issue,
+ * in one indexed query. Lets a sync ask a whole container "what changed since"
+ * without reading any quiet issue's trail.
+ */
+export async function listIssueEventsSince(
+  sinceByIssue: ReadonlyMap<string, number>
+): Promise<IssueEvent[]> {
+  if (sinceByIssue.size === 0) return []
+  const rows = await getDb()
+    .issueEvents.where("[issueId+ts]")
+    .inAnyRange(
+      [...sinceByIssue].map(([issueId, since]) => [
+        [issueId, since],
+        [issueId, Number.POSITIVE_INFINITY],
+      ]),
+      { includeLowers: false, includeUppers: true }
+    )
+    .toArray()
+  return rows.map(withoutRelayMark)
+}
+
+/** Committed entries no wakeup bridge has handled yet, oldest first. */
+export async function listUnrelayedIssueEvents(): Promise<IssueEvent[]> {
+  const rows = await getDb().issueEvents.where("relayPending").equals(1).sortBy("ts")
+  return rows.map(withoutRelayMark)
+}
+
+/** The bridge handled these entries: nothing replays them again. */
+export async function markIssueEventsRelayed(ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return
+  await getDb()
+    .issueEvents.where("id")
+    .anyOf([...ids])
+    .modify((row: StoredIssueEvent) => {
+      delete row.relayPending
+    })
+}
+
+/** Rows as another device may have them: the relay mark is this one's own. */
+export function issueEventsForSync(rows: readonly IssueEvent[]): IssueEvent[] {
+  return rows.map(withoutRelayMark)
 }
 
 /** Just the comments, oldest first — for the comment composer's thread. */

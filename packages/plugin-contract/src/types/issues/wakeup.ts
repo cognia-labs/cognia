@@ -171,8 +171,9 @@ export interface IssueWakeupPayload extends Record<string, unknown> {
    */
   instructionOverride?: string
   /**
-   * Inputs that arrived while an active run could not take them. Delivered
-   * when that run settles, so a fact is held rather than lost. Bounded to
+   * Inputs this rule accepted and has not delivered yet: each one is written
+   * here before its fire starts and leaves with its delivery. One the issue
+   * cannot take (an active run, triage) waits here. Bounded to
    * {@link ISSUE_WAKEUP_MAX_DEFERRED}, oldest dropped first.
    */
   deferred?: IssueWakeupEvidence[]

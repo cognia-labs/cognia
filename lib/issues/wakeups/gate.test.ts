@@ -10,7 +10,13 @@ import { createIssue } from "@/lib/db/issues"
 import { claimIssueRun } from "@/lib/db/issue-runs"
 import { registerIssueRunAdapter, resetIssueRunRegistry } from "@/lib/issues/run/registry"
 import type { IssueRunAdapter } from "@/lib/issues/run/types"
-import { WAKEUP_BARRIER_KEY, WAKEUP_RELEASE_FLAG, createIssueWakeupFireGate } from "./gate"
+import {
+  WAKEUP_BARRIER_KEY,
+  WAKEUP_HELD_FLAG,
+  WAKEUP_RELEASE_FLAG,
+  createIssueWakeupFireGate,
+  wakeupConditionNow,
+} from "./gate"
 import { CHILDREN_DONE_KINDS } from "./model"
 
 const dbFixture = createDbTestFixture()
@@ -53,6 +59,9 @@ function rule(issueId: string, payload: Record<string, unknown> = {}): Scheduled
     updatedAt: new Date(0),
   }
 }
+
+/** A fire whose input was written to the rule before it was let through. */
+const ACCEPTED = { fire: true, payload: { [WAKEUP_HELD_FLAG]: true } }
 
 const event = (data: Record<string, unknown>) => ({ type: "issue:activity", data })
 const activity = (issueId: string, over: Record<string, unknown> = {}) => ({
@@ -105,7 +114,7 @@ it("fires on a matching event", async () => {
   const { gate } = setup()
   await expect(
     gate(rule(issue.id, { match: { kinds: ["commented"] } }), event(activity(issue.id)))
-  ).resolves.toEqual({ fire: true })
+  ).resolves.toEqual(ACCEPTED)
 })
 
 it("never fires on its own run's echo", async () => {
@@ -151,7 +160,10 @@ describe("children-done", () => {
     const { gate } = setup()
     await expect(
       gate(children(parent.id), childMoved(parent.id, b.id, "in_review", "canceled"))
-    ).resolves.toEqual({ fire: true, payload: { [WAKEUP_BARRIER_KEY]: { kind: "all" } } })
+    ).resolves.toEqual({
+      fire: true,
+      payload: { [WAKEUP_HELD_FLAG]: true, [WAKEUP_BARRIER_KEY]: { kind: "all" } },
+    })
   })
 
   it("fires when the last unfinished child leaves and the rest are done (audit A12)", async () => {
@@ -163,7 +175,7 @@ describe("children-done", () => {
       event(activity(parent.id, { kind: "child_removed", subjectId: "gone", from, ...over }))
     await expect(gate(platform, left("todo"))).resolves.toEqual({
       fire: true,
-      payload: { [WAKEUP_BARRIER_KEY]: { kind: "all" } },
+      payload: { [WAKEUP_HELD_FLAG]: true, [WAKEUP_BARRIER_KEY]: { kind: "all" } },
     })
     // A finished child leaving changes nothing the parent waits on.
     await expect(gate(platform, left("done"))).resolves.toMatchObject({
@@ -209,7 +221,7 @@ describe("children-done", () => {
       gate(platform, childMoved(parent.id, first.id, "in_review", "done"))
     ).resolves.toEqual({
       fire: true,
-      payload: { [WAKEUP_BARRIER_KEY]: { kind: "stage", stage: 1 } },
+      payload: { [WAKEUP_HELD_FLAG]: true, [WAKEUP_BARRIER_KEY]: { kind: "stage", stage: 1 } },
     })
     // An author's rule without a stage waits for everything.
     await expect(
@@ -234,7 +246,7 @@ describe("children-done", () => {
     )
     await expect(gate(stageOne, stageMove)).resolves.toEqual({
       fire: true,
-      payload: { [WAKEUP_BARRIER_KEY]: { kind: "stage", stage: 1 } },
+      payload: { [WAKEUP_HELD_FLAG]: true, [WAKEUP_BARRIER_KEY]: { kind: "stage", stage: 1 } },
     })
     // The same move reported from an unstaged start does not change stage 1.
     const fromUnstaged = event(
@@ -298,7 +310,7 @@ it("fires an issue-finished rule only when the watched issue finished", async ()
   })
   const { gate } = setup()
   const data = activity(watched.id, { kind: "status_changed", to: "done" })
-  await expect(gate(task, event(data))).resolves.toEqual({ fire: true })
+  await expect(gate(task, event(data))).resolves.toEqual(ACCEPTED)
   await expect(gate(task, event({ ...data, to: "in_review" }))).resolves.toMatchObject({
     fire: false,
   })
@@ -317,7 +329,7 @@ it("fires a pr-merged rule only on a merge the issue's refs confirm", async () =
   // The event says merged but the ref does not (yet): no fire.
   await expect(gate(task, merged)).resolves.toMatchObject({ fire: false })
   await recordIssuePullRequestState(issue.id, "a/b#1", "merged", HUMAN)
-  await expect(gate(task, merged)).resolves.toEqual({ fire: true })
+  await expect(gate(task, merged)).resolves.toEqual(ACCEPTED)
   await expect(
     gate(task, event(activity(issue.id, { kind: "pr_state_changed", prTo: "closed" })))
   ).resolves.toMatchObject({ fire: false })
@@ -341,7 +353,7 @@ it("fires a pr-checks rule only on the outcome it waits for, on a PR still open"
   // The event says passing but the ref does not (yet): no fire.
   await expect(gate(anyResult, passed)).resolves.toMatchObject({ fire: false })
   await recordIssuePullRequestChecks(issue.id, "a/b#1", "passing", HUMAN)
-  await expect(gate(anyResult, passed)).resolves.toEqual({ fire: true })
+  await expect(gate(anyResult, passed)).resolves.toEqual(ACCEPTED)
   await expect(gate(failingOnly, passed)).resolves.toMatchObject({ fire: false })
   // Checks that only started are not an answer.
   await expect(
@@ -349,7 +361,7 @@ it("fires a pr-checks rule only on the outcome it waits for, on a PR still open"
   ).resolves.toMatchObject({ fire: false })
   await recordIssuePullRequestChecks(issue.id, "a/b#1", "failing", HUMAN)
   const failed = event(activity(issue.id, { kind: "pr_checks_changed", ciTo: "failing" }))
-  await expect(gate(failingOnly, failed)).resolves.toEqual({ fire: true })
+  await expect(gate(failingOnly, failed)).resolves.toEqual(ACCEPTED)
   // A PR merged meanwhile: its last CI is history.
   await recordIssuePullRequestState(issue.id, "a/b#1", "merged", HUMAN)
   await expect(gate(failingOnly, failed)).resolves.toMatchObject({ fire: false })
@@ -361,8 +373,9 @@ describe("an active run on the issue", () => {
     const issue = await makeIssue()
     await activeRun(issue.id)
     const { gate, held } = setup()
-    await expect(gate(rule(issue.id), event(activity(issue.id)))).resolves.toEqual({ fire: true })
-    expect(held).toEqual([])
+    await expect(gate(rule(issue.id), event(activity(issue.id)))).resolves.toEqual(ACCEPTED)
+    // Written to the rule first: it survives until it is delivered.
+    expect(held).toEqual([[expect.objectContaining({ kind: "commented" })]])
   })
 
   it("holds the input instead of firing when the run cannot take it", async () => {
@@ -447,4 +460,53 @@ it("releases held inputs when the blocking run settles, even its own", async () 
     fire: true,
     payload: { [WAKEUP_RELEASE_FLAG]: true },
   })
+})
+
+it("does not fire again for an input the rule already holds (D12)", async () => {
+  const issue = await makeIssue()
+  const deferred: IssueWakeupEvidence[] = [
+    { kind: "commented", subjectId: issue.id, eventId: "e1", ts: 1, summary: "x", chain: [] },
+  ]
+  let held: IssueWakeupEvidence[] = deferred
+  const gate = createIssueWakeupFireGate({
+    hold: async (_taskId, change) => {
+      held = change(held)
+    },
+  })
+  await expect(
+    gate(rule(issue.id, { deferred }), event(activity(issue.id, { eventId: "e1" })))
+  ).resolves.toEqual({ fire: false, reason: "already-held" })
+  expect(held).toEqual(deferred)
+})
+
+it("sends a matching settle event out with what it releases", async () => {
+  const issue = await makeIssue()
+  const deferred: IssueWakeupEvidence[] = [
+    { kind: "commented", subjectId: issue.id, ts: 0, summary: "held", chain: [] },
+  ]
+  const { gate, held } = setup()
+  const task = rule(issue.id, { deferred, match: { kinds: ["commented", "run_failed"] } })
+  await expect(
+    gate(task, event(activity(issue.id, { kind: "run_failed", eventId: "e2" })))
+  ).resolves.toEqual({ fire: true, payload: { [WAKEUP_RELEASE_FLAG]: true } })
+  expect(held).toEqual([[expect.objectContaining({ kind: "run_failed", eventId: "e2" })]])
+})
+
+it("answers a condition from the state now, without an event (R01)", async () => {
+  const { getDb } = await import("@/lib/db/schema")
+  const parent = await makeIssue()
+  const child = await makeIssue({ parentId: parent.id, status: "done" })
+  const payload = (condition: Record<string, unknown>) =>
+    rule(parent.id, { condition }).payload as Parameters<typeof wakeupConditionNow>[0]
+  await expect(wakeupConditionNow(payload({ kind: "children-done" }))).resolves.toEqual({
+    holds: true,
+    barrier: { kind: "all" },
+  })
+  const finished = payload({ kind: "issue-finished", issueId: child.id })
+  await expect(wakeupConditionNow(finished)).resolves.toEqual({ holds: true })
+  await getDb().issues.update(child.id, { status: "todo", statusCategory: "unstarted" })
+  await expect(wakeupConditionNow(payload({ kind: "children-done" }))).resolves.toEqual({
+    holds: false,
+  })
+  await expect(wakeupConditionNow(finished)).resolves.toEqual({ holds: false })
 })

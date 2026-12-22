@@ -447,7 +447,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 284
+export const CURRENT_SCHEMA_VERSION = 285
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -936,7 +936,9 @@ const SCHEMA_V240: Record<string, string | null> = {
   issueProjects: "&id, projectId, &key, status, updatedAt",
   issueCycles:
     "&id, projectId, issueProjectId, kind, status, startsAt, endsAt, updatedAt, *externalKeys",
-  issueEvents: "&id, issueId, [issueId+ts], kind, ts",
+  // `relayPending` (v285) is on an entry only until its wakeup bridge handled
+  // it (`lib/db/issue-events.ts`), so the index stays as small as the backlog.
+  issueEvents: "&id, issueId, [issueId+ts], kind, ts, relayPending",
   issueCounters: "&scopeId",
   labels: "&id, scope, [scope+name], name, builtin, sortOrder, updatedAt",
   githubIssueMirror:

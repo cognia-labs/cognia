@@ -98,6 +98,16 @@ describe("readDexieDelta", () => {
     expect(delta.rows[0]).not.toHaveProperty("hostBinding")
     expect((await getDb().sessions.get("bound-session"))?.hostBinding).toEqual(hostBinding)
   })
+
+  it("keeps the wakeup relay mark of an issue trail entry on this device", async () => {
+    await getDb()
+      .table("issueEvents")
+      .put({ id: "e1", issueId: "i1", kind: "created", ts: 5, payload: {}, relayPending: 1 })
+    const delta = await readDexieDelta("issueEvents", 0)
+    expect(delta.rows).toEqual([expect.objectContaining({ id: "e1", issueId: "i1" })])
+    expect(delta.rows[0]).not.toHaveProperty("relayPending")
+  })
+
   it("carries pending provider correlation in the body-free outbound status projection", () => {
     const pendingReceipt = { id: "audit", acceptedAt: 1 }
     const result = projectOutboundJobRow({

@@ -3,6 +3,7 @@
  */
 
 import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
+import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { createIssueProject, deleteIssueProject } from "./issue-projects"
 import { createIssue, deleteIssue, getIssue, holdIssueCompletion } from "./issues"
@@ -177,6 +178,10 @@ describe("claimIssueRun", () => {
       wakeup,
     })
     expect((await getIssueRun(run.id))!.wakeup).toEqual(wakeup)
+    // The row keeps whose authority it runs under; the trail says who acted.
+    expect((await getIssueRun(run.id))!.by).toEqual(HUMAN)
+    const started = (await listIssueEvents({ issueId })).find((e) => e.kind === "run_started")
+    expect(started!.payload).toMatchObject({ by: { kind: "agent", id: "wk1" } })
   })
 
   it("writes an unbound queued claim and appends run_started in one go", async () => {
@@ -356,6 +361,30 @@ describe("listIssueRuns", () => {
     expect((await listIssueRuns({ status: "running" })).map((r) => r.id)).toEqual([c.id])
     expect((await listIssueRuns({ activeOnly: true })).map((r) => r.id)).toEqual([c.id, b.id])
     expect(await listIssueRuns()).toHaveLength(3)
+  })
+
+  it("reads only the active rows for activeOnly, however long the history", async () => {
+    for (let i = 0; i < 5; i++) {
+      await settleIssueRun((await start({ now: i })).id, { status: "succeeded" })
+    }
+    const active = await start({ now: 9 })
+    const reads: string[] = []
+    const onRead = (row: { id: string }) => {
+      reads.push(row.id)
+      return row
+    }
+    const table = getDb().issueRuns
+    table.hook("reading", onRead as never)
+    try {
+      for (const query of [{}, { projectId: "w1" }, { issueId }]) {
+        reads.length = 0
+        const rows = await listIssueRuns({ ...query, activeOnly: true })
+        expect(rows.map((row) => row.id)).toEqual([active.id])
+        expect(new Set(reads)).toEqual(new Set([active.id]))
+      }
+    } finally {
+      table.hook("reading").unsubscribe(onRead as never)
+    }
   })
 })
 

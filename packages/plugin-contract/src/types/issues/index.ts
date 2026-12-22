@@ -720,6 +720,8 @@ export type IssueEventPayload =
       instruction: string
       /** How many inputs this fire carried. */
       inputs: number
+      /** The trail entries among them, so a replayed one is not delivered twice. */
+      eventIds?: string[]
       /** The rule's deadline passed before its condition held (`onTimeout: "wake"`). */
       timedOut?: true
     }

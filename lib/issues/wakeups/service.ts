@@ -18,7 +18,6 @@
 
 import type {
   Issue,
-  IssueActor,
   IssueWakeupEvidence,
   IssueWakeupPauseReason,
 } from "@cognia/plugin-contract/types/issues/index"
@@ -35,6 +34,7 @@ import { isGithubImportBinding } from "@/lib/issues/sync/bindings"
 import { getDb } from "@/lib/db/schema"
 import { uniqueIndexKeys } from "@/lib/db/unique-keys"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
+import { SYSTEM_WAKEUP_ACTOR } from "./actor"
 import {
   CHILDREN_DONE_INSTRUCTION_PROMPT,
   CHILDREN_DONE_KINDS,
@@ -323,35 +323,24 @@ export async function consumeIssueWakeup(taskId: string): Promise<void> {
   await (await scheduler()).updateTask(taskId, { status: "expired" })
 }
 
-/** Replace the held inputs (empty clears them). Never re-arms the task. */
-export async function setIssueWakeupDeferred(
+/**
+ * Change what a rule holds, under the rule's lock. `change` gets what is held
+ * NOW and answers the new list (empty clears it), so a delivery takes out
+ * exactly the inputs it carried and never one that arrived while it ran.
+ * Never re-arms the task.
+ */
+export async function updateIssueWakeupInputs(
   taskId: string,
-  deferred: readonly IssueWakeupEvidence[]
+  change: (held: readonly IssueWakeupEvidence[]) => IssueWakeupEvidence[]
 ): Promise<void> {
   const table = await schedulerTable()
   await withWakeupLock(taskId, async () => {
     await table.mutateTask(taskId, (latest) => {
       const payload = readWakeupPayload(latest.payload)
       if (!payload) return null
-      const next = { ...payload }
-      if (deferred.length > 0) next.deferred = [...deferred]
-      else delete next.deferred
-      return { payload: next }
-    })
-  })
-}
-
-/** Add inputs to what a rule holds, under the rule's lock. */
-export async function holdIssueWakeupInputs(
-  taskId: string,
-  append: (held: readonly IssueWakeupEvidence[]) => IssueWakeupEvidence[]
-): Promise<void> {
-  const table = await schedulerTable()
-  await withWakeupLock(taskId, async () => {
-    await table.mutateTask(taskId, (latest) => {
-      const payload = readWakeupPayload(latest.payload)
-      if (!payload) return null
-      return { payload: { ...payload, deferred: append(payload.deferred ?? []) } }
+      const { deferred, ...rest } = payload
+      const next = change(deferred ?? [])
+      return { payload: next.length > 0 ? { ...rest, deferred: next } : rest }
     })
   })
 }
@@ -399,9 +388,6 @@ export function cascadeDeleteIssueWakeups(issueIds: readonly string[]): void {
 export function childrenDoneWakeupId(parentId: string): string {
   return `issue-wakeup::children-done::${parentId}`
 }
-
-/** The actor a platform-owned rule acts as. An id-less agent, never a person. */
-export const SYSTEM_WAKEUP_ACTOR: IssueActor = { kind: "agent", label: "issue-wakeup" }
 
 /**
  * Make sure a parent has its children-done rule. Idempotent. Skipped for a

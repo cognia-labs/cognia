@@ -42,6 +42,7 @@ import {
 } from "@/lib/db/issues"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import { getDb } from "@/lib/db/schema"
+import { wakeupTrailActor } from "@/lib/issues/wakeups/actor"
 import { openBlockers } from "@/lib/issues/planning-hints"
 import { linkRunPullRequests, type LinkRunPullRequestsDeps } from "@/lib/issues/pull-requests"
 import { getIssueProject, isIssueProjectOpen } from "@/lib/db/issue-projects"
@@ -444,7 +445,12 @@ export async function startIssueRun(
     throw error
   }
 
-  const accepted = await acceptIssueRunDispatch(claim.id, dispatch, input.by, input.origin)
+  const accepted = await acceptIssueRunDispatch(
+    claim.id,
+    dispatch,
+    input.wakeup ? wakeupTrailActor(input.wakeup.taskId) : input.by,
+    input.origin
+  )
   if (accepted.outcome === "bound") return accepted.run
   if (accepted.outcome === "stop") {
     // The claim still holds the lock: it is released only once the engine

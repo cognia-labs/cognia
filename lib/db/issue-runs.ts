@@ -37,6 +37,7 @@ import type {
 import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 import { getDb } from "./schema"
 import { appendIssueEvent } from "./issue-events"
+import { wakeupTrailActor } from "@/lib/issues/wakeups/actor"
 import { deliveryDigest, sameIssueArtifact } from "@/lib/issues/deliverables"
 
 function newIssueRunId(): string {
@@ -160,7 +161,12 @@ export async function claimIssueRun(input: ClaimIssueRunInput): Promise<IssueRun
     await db.issueRuns.add(row)
     await appendIssueEvent({
       issueId: input.issueId,
-      payload: { kind: "run_started", runId: row.id, adapterId: input.adapterId, by: input.by },
+      payload: {
+        kind: "run_started",
+        runId: row.id,
+        adapterId: input.adapterId,
+        by: input.wakeup ? wakeupTrailActor(input.wakeup.taskId) : input.by,
+      },
     })
   })
   return row

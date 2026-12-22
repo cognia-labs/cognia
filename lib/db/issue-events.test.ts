@@ -9,6 +9,9 @@ import { getDb } from "./schema"
 import {
   __resetIssueEventClockForTesting,
   appendIssueEvent,
+  issueEventsForSync,
+  markIssueEventsRelayed,
+  listUnrelayedIssueEvents,
   deleteIssueEvents,
   deleteIssueEventsForIssues,
   listIssueComments,
@@ -189,6 +192,35 @@ describe("listIssueEvents", () => {
   it("never leaks another issue's events", async () => {
     expect(await listIssueEvents({ issueId: "i2" })).toHaveLength(1)
     expect(await listIssueEvents({ issueId: "missing" })).toEqual([])
+  })
+})
+
+describe("entries waiting for the wakeup bridge", () => {
+  const append = (issueId: string) =>
+    appendIssueEvent({ issueId, payload: { kind: "created", by: HUMAN } })
+
+  it("keeps a committed entry until it is marked relayed, and forgets an aborted one", async () => {
+    const a = await append("i1")
+    const b = await append("i2")
+    await expect(
+      getDb().transaction("rw", getDb().issueEvents, async () => {
+        await append("i3")
+        throw new Error("abort")
+      })
+    ).rejects.toThrow("abort")
+    expect(await listUnrelayedIssueEvents()).toEqual([a, b])
+    await markIssueEventsRelayed([a.id])
+    expect(await listUnrelayedIssueEvents()).toEqual([b])
+    await markIssueEventsRelayed([])
+    expect(await listIssueEvents({ issueId: "i1" })).toEqual([a])
+  })
+
+  it("keeps the mark to this device", async () => {
+    const event = await append("i1")
+    expect(await listIssueEvents({ issueId: "i1" })).toEqual([event])
+    const stored = await getDb().issueEvents.toArray()
+    expect(stored[0]).toHaveProperty("relayPending", 1)
+    expect(issueEventsForSync(stored)).toEqual([event])
   })
 })
 

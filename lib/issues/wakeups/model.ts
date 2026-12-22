@@ -595,18 +595,25 @@ export function runIdOfPayload(payload: IssueEventPayload): string | undefined {
  *   3. An agent/team actor acting on the issue while a run for that assignee
  *      is active: the only thing on the issue that agent can be is the run.
  *
- * A human actor is never attributed: a person in between is what resets a
- * wakeup chain.
+ * A human actor is never attributed, not even when the entry names a run (a
+ * person accepting what the run delivered): a person in between is what resets
+ * a wakeup chain.
  */
 export function attributeIssueEvent(
   event: Pick<IssueEvent, "payload">,
   runs: readonly IssueRun[],
   assignee: IssueActor | undefined
 ): IssueRun | undefined {
+  const actor = actorOfPayload(event.payload)
+  if (actor?.kind === "human") return undefined
   const named = runIdOfPayload(event.payload)
   if (named) return runs.find((run) => run.id === named)
-  const actor = actorOfPayload(event.payload)
-  if (!actor || actor.kind === "human" || !actor.id) return undefined
+  if (!actor?.id) return undefined
+  // What a wakeup's own dispatch did (`wakeupTrailActor`).
+  const byRule = runs.filter((run) => run.wakeup?.taskId === actor.id)
+  if (byRule.length > 0) {
+    return byRule.find((run) => isActiveIssueRunStatus(run.status)) ?? byRule[0]
+  }
   const byTarget = runs.filter((run) => run.targetId === actor.id)
   const activeByTarget = byTarget.find((run) => isActiveIssueRunStatus(run.status))
   if (activeByTarget ?? byTarget[0]) return activeByTarget ?? byTarget[0]
@@ -614,6 +621,26 @@ export function attributeIssueEvent(
     return runs.find((run) => isActiveIssueRunStatus(run.status))
   }
   return undefined
+}
+
+/** Trail kinds that end a run — the moments held inputs may go out. */
+const RUN_SETTLE_KINDS: ReadonlySet<string> = new Set([
+  "run_succeeded",
+  "run_failed",
+  "run_cancelled",
+  "run_checked_in",
+])
+
+/**
+ * Something on the issue's own trail that can end what held inputs back: a run
+ * settled (whatever the settle and whoever's run it was), the issue left
+ * triage, or it left backlog.
+ */
+export function isReleaseMoment(data: IssueActivityEventData): boolean {
+  if (data.subjectId !== data.issueId) return false
+  if (RUN_SETTLE_KINDS.has(data.kind)) return true
+  if (data.kind === "triage_changed") return data.triageTo === null
+  return data.kind === "status_changed" && data.from === "backlog" && data.to !== "backlog"
 }
 
 /** Activity data → one piece of evidence. */
@@ -629,11 +656,30 @@ export function evidenceFromActivity(data: IssueActivityEventData): IssueWakeupE
   }
 }
 
-/** Append evidence to a held list, dropping the oldest past the bound. */
+/** Is this the same input? By its trail entry; one without (a deleted child) by content. */
+export function isSameWakeupInput(a: IssueWakeupEvidence, b: IssueWakeupEvidence): boolean {
+  if (a.kind !== b.kind || a.subjectId !== b.subjectId) return false
+  if (a.eventId || b.eventId) return a.eventId === b.eventId
+  return a.ts === b.ts && a.summary === b.summary
+}
+
+/** The held inputs without `taken`. Whatever arrived meanwhile stays. */
+export function withoutInputs(
+  held: readonly IssueWakeupEvidence[],
+  taken: readonly IssueWakeupEvidence[]
+): IssueWakeupEvidence[] {
+  return held.filter((input) => !taken.some((other) => isSameWakeupInput(input, other)))
+}
+
+/**
+ * Append evidence to a held list, dropping the oldest past the bound. An
+ * input already held is not held twice.
+ */
 export function appendDeferred(
   deferred: readonly IssueWakeupEvidence[] | undefined,
   evidence: IssueWakeupEvidence
 ): IssueWakeupEvidence[] {
+  if (deferred?.some((input) => isSameWakeupInput(input, evidence))) return [...deferred]
   const next = [...(deferred ?? []), evidence]
   return next.length > ISSUE_WAKEUP_MAX_DEFERRED ? next.slice(-ISSUE_WAKEUP_MAX_DEFERRED) : next
 }

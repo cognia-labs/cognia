@@ -6570,3 +6570,29 @@ it("v284 adds the acknowledgements of finished work", async () => {
     await Dexie.delete(name)
   }
 })
+
+it("v285 indexes the trail entries the wakeup bridge has not handled", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(285)
+  const name = "issue-events-relay-v285"
+  const previous = new Dexie(name)
+  previous.version(284).stores({
+    ...CURRENT_SCHEMA,
+    issueEvents: CURRENT_SCHEMA.issueEvents!.replace(", relayPending", ""),
+  })
+  await previous.open()
+  const event = { issueId: "i1", kind: "created", ts: 1, payload: { kind: "created" } }
+  await previous.table("issueEvents").put({ ...event, id: "old" })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    // An entry from before the mark existed was relayed long ago.
+    expect(await current.issueEvents.where("relayPending").equals(1).count()).toBe(0)
+    await current.table("issueEvents").put({ ...event, id: "new", relayPending: 1 })
+    expect(await current.issueEvents.where("relayPending").equals(1).primaryKeys()).toEqual(["new"])
+    expect(await current.issueEvents.count()).toBe(2)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})

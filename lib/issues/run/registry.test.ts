@@ -269,6 +269,7 @@ describe("triage", () => {
     expect(isNamedRunOrigin("im")).toBe(false)
     expect(isNamedRunOrigin("wakeup")).toBe(false)
     expect(isNamedRunOrigin("plugin")).toBe(false)
+    expect(isNamedRunOrigin("agent")).toBe(false)
   })
 })
 

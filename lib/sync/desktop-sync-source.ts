@@ -1198,7 +1198,8 @@ async function readLabelsDelta(since: number): Promise<SyncDelta<unknown>> {
  * would end up persisted on a type that has no such field.
  */
 async function readIssueEventsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().issueEvents.where("ts").above(since).toArray()
+  const { issueEventsForSync } = await import("@/lib/db/issue-events")
+  const rows = issueEventsForSync(await getDb().issueEvents.where("ts").above(since).toArray())
   return finalizeDelta("issueEvents", rows as UpdatedAtRow[], since, false, (row) =>
     Number((row as { ts?: number }).ts ?? 0)
   )
