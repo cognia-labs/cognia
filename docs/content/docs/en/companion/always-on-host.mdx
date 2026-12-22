@@ -22,13 +22,6 @@ There are several ways to run one:
 Either way, phones and desktops pair over Cognia's encrypted relay, so the machine can
 sit behind a home router with no public domain and no open port.
 
-<Callout title="Status">
-  This page covers installing, pairing and keeping the host's data safe. Moving existing bots,
-  schedules and connectors from the desktop to the host, per-item ownership and container-per-task
-  execution are being built (ADR-0224 phase A); until then, create what should run around the clock
-  directly on the host.
-</Callout>
-
 ## Linux with Docker Compose
 
 ```bash
@@ -374,7 +367,9 @@ Two kinds of run stay on the host. A chat that belongs to no project has no work
 for a container to mount, so its sandboxed tools are refused and an external agent runs
 in the agent sandbox on the host. A project can also opt out: on the project's workspace page,
 open the **Environments** tab, then the environment's runtime settings, and turn on
-**Run as host processes on an always-on host**. Other devices ignore that switch.
+**Run as host processes on an always-on host**. Other devices ignore that switch. It cannot be
+combined with a minimum isolation tier or a sandbox requirement: the pair is not saved, and an
+external agent run whose project already has both is refused.
 
 A host without the sandbox pool has no runtime environment containers to offer, and a
 conversation's Bash, Edit and Write are refused there. Where its external agents run
