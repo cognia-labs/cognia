@@ -19,6 +19,7 @@ jest.mock("@/stores/project/project-store", () => ({
     projects.find((project) => project.id !== excludeId && !project.isArchived) ?? null,
 }))
 
+import { WorkspaceAppsUnconfirmedError } from "@/lib/db/project-scope"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { IssueRunActiveError } from "@/lib/db/issue-runs"
@@ -177,6 +178,9 @@ describe("host-state-project-writes", () => {
     expect(hostProjectIntentRejection(new IssueRunActiveError("i", "r"))).toMatchObject({
       code: "workspace_issue_run_active",
     })
+    expect(
+      hostProjectIntentRejection(new WorkspaceAppsUnconfirmedError("p", ["app-1"]))
+    ).toMatchObject({ code: "workspace_apps_unconfirmed" })
     expect(hostProjectIntentRejection(new WorkspaceRemovalInProgressError("p"))).toMatchObject({
       code: "workspace_removal_in_progress",
     })

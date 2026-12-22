@@ -37,6 +37,11 @@
  * and never interrupts the rest. A task that vanished between the plan
  * and the write is reported as such, not counted as settled.
  *
+ * The plan is shown and kept (a removal can be resumed days later), so it says
+ * what was going to happen, never what may still be written. Each write is
+ * decided from the task as it is now: one pointed at another workspace or
+ * another conversation meanwhile is left running where it was sent.
+ *
  * The writes go through `TaskScheduler.updateTask`, the path the task detail
  * panel uses, so `null` means "unbind" exactly the way it does there, and the
  * payload is merged, so only the named fields change.
@@ -68,6 +73,8 @@ export type ScheduleRebindOutcome =
   | "remote"
   /** Gone before it could be written. */
   | "missing"
+  /** Pointed somewhere else since the plan was made; its new target is left alone. */
+  | "retargeted"
 
 export interface ScheduleRebindResult extends ScheduleRebindStep {
   outcome: ScheduleRebindOutcome
@@ -80,6 +87,8 @@ export interface RebindWorkspaceSchedulesDeps {
     taskId: string,
     input: Pick<UpdateScheduledTaskInput, "projectId" | "payload" | "status">
   ) => Promise<unknown>
+  /** Whether a conversation is still there once the contents are settled. */
+  sessionExists: (sessionId: string) => Promise<boolean>
 }
 
 function payloadOf(task: RebindableTask): {
@@ -95,14 +104,16 @@ function bindingNames(task: RebindableTask, projectId: string): boolean {
 }
 
 async function defaultDeps(): Promise<RebindWorkspaceSchedulesDeps> {
-  const [{ schedulerDb }, { getTaskScheduler }] = await Promise.all([
+  const [{ schedulerDb }, { getTaskScheduler }, { getDb }] = await Promise.all([
     import("@/lib/scheduler/scheduler-db"),
     import("@/lib/scheduler/task-scheduler"),
+    import("@/lib/db/schema"),
   ])
   return {
     listTasks: () => schedulerDb.getAllTasks(),
     getTask: (taskId) => schedulerDb.getTask(taskId),
     updateTask: (taskId, input) => getTaskScheduler().updateTask(taskId, input),
+    sessionExists: async (sessionId) => (await getDb().sessions.get(sessionId)) !== undefined,
   }
 }
 
@@ -158,15 +169,22 @@ function scheduleSteps(
   return steps
 }
 
+/**
+ * The write a task still needs, from what it names now. Empty when it no longer
+ * names the workspace or, for a pause, when the conversation it posts into is
+ * one the removal did not delete.
+ */
 function updateFor(
   step: ScheduleRebindStep,
   task: RebindableTask,
   fromProjectId: string,
-  toProjectId: string | null
+  toProjectId: string | null,
+  conversationGone: boolean
 ): Pick<UpdateScheduledTaskInput, "projectId" | "payload" | "status"> {
   const payload: Record<string, unknown> = {}
   if (bindingNames(task, fromProjectId)) payload.executionContext = undefined
-  if (step.action === "pause") payload.sessionId = undefined
+  const pause = step.action === "pause" && conversationGone
+  if (pause) payload.sessionId = undefined
   const owned = task.projectId === fromProjectId
   return {
     ...(owned ? { projectId: step.action === "move" ? toProjectId : null } : {}),
@@ -174,8 +192,25 @@ function updateFor(
       ? { payload: payload as UpdateScheduledTaskInput["payload"] }
       : {}),
     // Only a running schedule is paused: a disabled or expired one stays so.
-    ...(step.action === "pause" && task.status === "active" ? { status: "paused" as const } : {}),
+    ...(pause && task.status === "active" ? { status: "paused" as const } : {}),
   }
+}
+
+/** Whether the task was sent somewhere the plan did not intend. */
+function wasRetargeted(
+  step: ScheduleRebindStep,
+  task: RebindableTask,
+  fromProjectId: string,
+  toProjectId: string | null,
+  conversationGone: boolean
+): boolean {
+  if (step.action === "pause") {
+    return typeof payloadOf(task).sessionId === "string" && !conversationGone
+  }
+  if (step.action === "clear-binding") return false
+  const landing = step.action === "move" ? toProjectId : null
+  const projectId = task.projectId ?? null
+  return projectId !== fromProjectId && projectId !== landing
 }
 
 /**
@@ -191,7 +226,7 @@ export async function applyWorkspaceScheduleRebind(
   toProjectId: string | null,
   deps?: RebindWorkspaceSchedulesDeps
 ): Promise<ScheduleRebindResult[]> {
-  const { getTask, updateTask } = deps ?? (await defaultDeps())
+  const { getTask, updateTask, sessionExists } = deps ?? (await defaultDeps())
   const results: ScheduleRebindResult[] = []
   for (const step of steps) {
     const task = await getTask(step.taskId)
@@ -203,7 +238,10 @@ export async function applyWorkspaceScheduleRebind(
       results.push({ ...step, remote: true, outcome: "remote" })
       continue
     }
-    const input = updateFor(step, task, fromProjectId, toProjectId)
+    const sessionId = payloadOf(task).sessionId
+    const conversationGone = typeof sessionId === "string" && !(await sessionExists(sessionId))
+    const target = [step, task, fromProjectId, toProjectId, conversationGone] as const
+    const input = updateFor(...target)
     if (Object.keys(input).length > 0) {
       const updated = await updateTask(step.taskId, input)
       if (!updated) {
@@ -217,7 +255,7 @@ export async function applyWorkspaceScheduleRebind(
         throw new Error(`Schedule ${step.taskId} changed while the workspace was being removed`)
       }
     }
-    results.push({ ...step, outcome: "settled" })
+    results.push({ ...step, outcome: wasRetargeted(...target) ? "retargeted" : "settled" })
   }
   return results
 }

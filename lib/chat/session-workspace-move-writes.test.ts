@@ -10,6 +10,9 @@ jest.mock("@/lib/db/sessions", () => ({ updateSession: (...a: unknown[]) => upda
 const restamp = jest.fn(async (..._a: unknown[]) => undefined)
 jest.mock("@/lib/db/project-scope", () => ({
   restampSessionOwnedRows: (...a: unknown[]) => restamp(...a),
+  // The write's atomicity is pinned on a real database, in
+  // `session-workspace-move-writes.persist.test.ts`.
+  sessionOwnedRowTables: () => [],
 }))
 
 // null = no Host takes the session (unpaired, or the Host has no snapshot yet).
@@ -23,6 +26,7 @@ const folderRows = new Map<string, { id: string; projectId?: string }>()
 let projectRows: Map<string, Project> | null = null
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
+    transaction: async (...args: unknown[]) => (args.at(-1) as () => Promise<unknown>)(),
     sessions: { get: async (id: string) => sessionRows.get(id) },
     sessionFolders: { get: async (id: string) => folderRows.get(id) },
     ...(projectRows ? { projects: { get: async (id: string) => projectRows?.get(id) } } : {}),
@@ -105,7 +109,7 @@ describe("moveSessionWorkspaceRouted", () => {
     expect(rosters()).toEqual({ "project-a": [], "project-b": ["s1"] })
     // The conversation's own rows follow it, so deleting the workspace it
     // left keeps its history (F10).
-    expect(restamp).toHaveBeenCalledWith("s1", "project-b")
+    expect(restamp.mock.calls[0]?.slice(0, 2)).toEqual(["s1", "project-b"])
   })
 
   it("re-files an SSH conversation without re-pointing it, from the row and not the caller's copy (W02)", async () => {

@@ -20,7 +20,8 @@ function task(overrides: Partial<Task> & { id: string }): Task {
   return { name: overrides.id, status: "active", ...overrides } as Task
 }
 
-function deps(tasks: Task[]) {
+/** `kept` are the conversations still there; every other id was deleted. */
+function deps(tasks: Task[], kept: string[] = []) {
   const rows = new Map(tasks.map((t) => [t.id, t]))
   const updateTask = jest.fn<
     Promise<unknown>,
@@ -31,6 +32,7 @@ function deps(tasks: Task[]) {
     listTasks: jest.fn(async () => [...rows.values()]),
     getTask: jest.fn(async (taskId: string) => rows.get(taskId)),
     updateTask,
+    sessionExists: jest.fn(async (id: string) => kept.includes(id)),
   } satisfies RebindWorkspaceSchedulesDeps & { rows: Map<string, Task> }
 }
 
@@ -174,5 +176,40 @@ describe("applyWorkspaceScheduleRebind", () => {
     await expect(
       applyWorkspaceScheduleRebind([step("a", "move")], "p_gone", "project-default", d)
     ).rejects.toThrow("scheduler db closed")
+  })
+
+  it("leaves a schedule running that was pointed at a surviving conversation since (W03)", async () => {
+    const d = deps(
+      [task({ id: "a", projectId: "p2", payload: { sessionId: "s2" } as never })],
+      ["s2"]
+    )
+    await expect(
+      applyWorkspaceScheduleRebind([step("a", "pause")], "p_gone", null, d)
+    ).resolves.toEqual([{ ...step("a", "pause"), outcome: "retargeted" }])
+    expect(d.updateTask).not.toHaveBeenCalled()
+  })
+
+  it("still unbinds a retargeted schedule the removed workspace owns", async () => {
+    const d = deps(
+      [task({ id: "a", projectId: "p_gone", payload: { sessionId: "s2" } as never })],
+      ["s2"]
+    )
+    await applyWorkspaceScheduleRebind([step("a", "pause")], "p_gone", null, d)
+    expect(d.updateTask).toHaveBeenCalledWith("a", { projectId: null })
+  })
+
+  it("reports a schedule moved to another workspace since, and a finished retry as settled", async () => {
+    const d = deps([
+      task({ id: "elsewhere", projectId: "p2" }),
+      task({ id: "done", projectId: "project-default" }),
+    ])
+    const results = await applyWorkspaceScheduleRebind(
+      [step("elsewhere", "move"), step("done", "move")],
+      "p_gone",
+      "project-default",
+      d
+    )
+    expect(results.map((r) => r.outcome)).toEqual(["retargeted", "settled"])
+    expect(d.updateTask).not.toHaveBeenCalled()
   })
 })

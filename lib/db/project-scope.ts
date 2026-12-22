@@ -322,6 +322,51 @@ async function partitionSessionOwnedRows(
   return { owned: [...owned], elsewhere }
 }
 
+/**
+ * "Delete data" would uninstall apps nobody confirmed for this device. Refused
+ * at admission, before anything is moved or deleted. A paired client cannot
+ * confirm them for its Host: the list and the uninstall are the Host's.
+ */
+export class WorkspaceAppsUnconfirmedError extends Error {
+  readonly code = "workspace_apps_unconfirmed"
+
+  constructor(
+    readonly projectId: string,
+    readonly installIds: readonly string[]
+  ) {
+    super(`Workspace ${projectId} has installed apps that were not confirmed for removal`)
+    this.name = "WorkspaceAppsUnconfirmedError"
+  }
+}
+
+function assertAppsConfirmed(
+  projectId: string,
+  installs: readonly { installId: string }[],
+  confirmedInstallIds: readonly string[]
+): void {
+  const confirmed = new Set(confirmedInstallIds)
+  const missing = installs.filter((install) => !confirmed.has(install.installId))
+  if (missing.length > 0) {
+    throw new WorkspaceAppsUnconfirmedError(
+      projectId,
+      missing.map((install) => install.installId)
+    )
+  }
+}
+
+/** The removal's admission: throws unless every app "delete data" uninstalls was confirmed. */
+export async function assertWorkspaceAppsConfirmed(
+  projectId: string,
+  sessionIds: readonly string[],
+  confirmedInstallIds: readonly string[]
+): Promise<void> {
+  assertAppsConfirmed(
+    projectId,
+    await workspaceAppInstalls(projectId, sessionIds),
+    confirmedInstallIds
+  )
+}
+
 /** Preview and commit use the cascade's exact ownership, including moved conversations. */
 export async function workspaceAppInstalls(projectId: string, sessionIds: readonly string[]) {
   const db = getDb()
@@ -445,13 +490,7 @@ export async function detachProjectContents(
           .where("projectId")
           .equals(projectId)
           .modify((row: Record<string, unknown>) => {
-            row.projectId = fallback.id
-            const context = row.executionContext as ChatSession["executionContext"]
-            if (context?.workspaceBinding?.kind === "ssh") {
-              row.executionContext = { ...context, projectId: fallback.id }
-            } else {
-              delete row.executionContext
-            }
+            rehomeRemovedSession(row as Partial<ChatSession>, fallback.id)
             stampOrganizationalWrite(row as { lastMessageAt?: number; updatedAt: number }, now)
           })
         continue
@@ -479,6 +518,21 @@ export async function detachProjectContents(
     await settle?.()
   })
   return fallback.id
+}
+
+/**
+ * Put a conversation of a removed workspace into `landingId`: its binding goes
+ * unless it runs in a folder on an SSH machine. Shared by the removal and by a
+ * conversation created for the workspace after its contents had moved.
+ */
+export function rehomeRemovedSession(row: Partial<ChatSession>, landingId: string): void {
+  row.projectId = landingId
+  const context = row.executionContext
+  if (context?.workspaceBinding?.kind === "ssh") {
+    row.executionContext = { ...context, projectId: landingId }
+  } else {
+    delete row.executionContext
+  }
 }
 
 /**
@@ -554,10 +608,7 @@ export async function deleteProjectCascade(
     sessionsBeforeCleanup.map((s) => s.id)
   )
   if (installs.length) {
-    const confirmed = new Set(confirmedInstallIds)
-    if (installs.some((install) => !confirmed.has(install.installId))) {
-      throw new Error("Review installed apps before deleting this workspace.")
-    }
+    assertAppsConfirmed(projectId, installs, confirmedInstallIds)
     if (!uninstallForDeletion)
       throw new Error("Installed apps cannot be uninstalled on this device.")
     await uninstallForDeletion(installs.map((install) => install.installId))

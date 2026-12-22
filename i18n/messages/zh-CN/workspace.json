@@ -281,7 +281,10 @@
     "deleteInProgress": "此工作区正在移除中。",
     "removalIncompleteToast": "工作区未完全移除。可在其设置中查看剩余步骤并重试。",
     "removedRemoteSchedules": "{count, plural, other {# 个定时任务}}在另一台 Host 上运行，保持原样。",
+    "deleteHostApps": "由此工作区产物安装在 Host 上的应用只能在 Host 上卸载。如果有，Host 会拒绝“{action}”，不会有任何改动。",
+    "deleteAppsChanged": "将被卸载的应用已变化，请查看列表后重新确认。",
     "removedMissingSchedules": "{count, plural, other {# 个定时任务}}已不存在。",
+    "removedRetargetedSchedules": "{count, plural, other {# 个定时任务}}期间已改投其他位置，保持不变。",
     "removalIncomplete": {
       "titleDetach": "移除此工作区（保留对话）未完成",
       "titleDelete": "移除此工作区并删除全部内容未完成",

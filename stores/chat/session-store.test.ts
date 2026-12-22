@@ -71,10 +71,8 @@ jest.mock("@/lib/automation/client", () => ({
 jest.mock("@/lib/tauri", () => ({ isTauri: () => false }))
 
 /**
- * A workspace move is three writes, so the store reaches the project store, the
- * move planner and the execution broker. Faked down to what the move reads and
- * asserts on, so a suite can prove the roster moved without a Dexie project
- * table behind it.
+ * Unlinking reaches the project store and the execution broker. Faked down to
+ * what it reads and asserts on.
  */
 const projectState: {
   projects: Array<{ id: string; roots: unknown[] }>
@@ -101,6 +99,13 @@ jest.mock("@/stores/project/project-store", () => ({
 }))
 
 let sessionRunning = false
+const moveRoutedMock = jest.fn(
+  async (..._args: unknown[]): Promise<{ status: string; reason?: string }> => ({ status: "moved" })
+)
+jest.mock("@/lib/chat/session-workspace-move-writes", () => ({
+  moveSessionWorkspaceRouted: (...args: unknown[]) => moveRoutedMock(...args),
+}))
+
 jest.mock("@/lib/execution/broker", () => ({
   getExecutionBroker: () => ({ hasActiveSession: () => sessionRunning }),
 }))
@@ -240,60 +245,49 @@ describe("plugin session store reasoning updates", () => {
   })
 
   /**
-   * `projectId` has had its own column since the workspace-isolation bump. It
-   * used to be packed into `scratchpad`, which nothing read back (so the link
-   * never survived a reload) and which an imported session uses for its notes.
+   * A plugin's move is the move every surface makes (W07): one planner, one
+   * transaction, one hand-off to a Host. Pinned end to end in
+   * `lib/chat/session-workspace-move-writes.persist.test.ts`.
    */
-  it("writes projectId to its own column instead of the scratchpad blob", async () => {
-    await useSessionStore.getState().updateSession("session-1", { projectId: "proj-9" })
+  it("moves a conversation through the shared writer, with the patch it came with", async () => {
+    await useSessionStore
+      .getState()
+      .updateSession("session-1", { projectId: "proj-9", title: "Moved" })
 
-    expect(updateSessionMock.mock.calls[0][1]).toMatchObject({ projectId: "proj-9" })
-    expect(updateSessionMock.mock.calls[0][1]).not.toHaveProperty("scratchpad")
+    expect(moveRoutedMock).toHaveBeenCalledWith("session-1", "proj-9", { title: "Moved" })
+    expect(updateSessionMock).not.toHaveBeenCalled()
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({
+      projectId: "proj-9",
+      title: "Moved",
+    })
   })
 
-  /**
-   * The column is only part of the answer. The roster on `Project.sessionIds`
-   * and the session's own `executionContext` name the workspace too, so a
-   * column-only write left the conversation listed under the workspace it had
-   * left and still RUNNING in that workspace's directory.
-   */
-  it("moves the roster and rebuilds the execution context, not just the column", async () => {
-    await useSessionStore.getState().updateSession("session-1", { projectId: "proj-9" })
-
-    expect(updateSessionMock.mock.calls[0][1]).toHaveProperty("executionContext")
-    expect(projectState.linked).toEqual([["proj-9", "session-1"]])
-  })
-
-  it("unlinks the previous workspace when the conversation moves out of one", async () => {
+  it("rejects a refused move and puts the workspace back", async () => {
+    moveRoutedMock.mockResolvedValueOnce({ status: "refused", reason: "session-archived" })
     useSessionStore.setState({
       sessions: [{ ...useSessionStore.getState().sessions[0], projectId: "proj-1" }],
     })
 
-    await useSessionStore.getState().updateSession("session-1", { projectId: "proj-9" })
-
-    expect(projectState.unlinked).toEqual([["proj-1", "session-1"]])
-    expect(projectState.linked).toEqual([["proj-9", "session-1"]])
-  })
-
-  /**
-   * The turn in flight holds a lease against the old workspace, so re-pointing
-   * underneath it would settle its patches into a directory nobody is watching.
-   * The in-app move refuses this, and a plugin must not be the shorter way in.
-   */
-  it("refuses to move a conversation that is running", async () => {
-    sessionRunning = true
-
     await expect(
       useSessionStore.getState().updateSession("session-1", { projectId: "proj-9" })
-    ).rejects.toThrow(/session-running/)
-    expect(projectState.linked).toEqual([])
+    ).rejects.toThrow(/session-archived/)
+    expect(useSessionStore.getState().sessions[0].projectId).toBe("proj-1")
   })
 
-  it("refuses a destination workspace that does not exist", async () => {
-    await expect(
-      useSessionStore.getState().updateSession("session-1", { projectId: "nope" })
-    ).rejects.toThrow(/unknown-workspace/)
-    expect(updateSessionMock).not.toHaveBeenCalled()
+  it("keeps the old workspace until a Host that took the move confirms it", async () => {
+    moveRoutedMock.mockResolvedValueOnce({ status: "sent-to-host" })
+    useSessionStore.setState({
+      sessions: [{ ...useSessionStore.getState().sessions[0], projectId: "proj-1" }],
+    })
+
+    await useSessionStore
+      .getState()
+      .updateSession("session-1", { projectId: "proj-9", title: "Moved" })
+
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({
+      projectId: "proj-1",
+      title: "Moved",
+    })
   })
 
   it("can clear the workspace link, not just set it", async () => {
@@ -352,19 +346,6 @@ describe("plugin session store reasoning updates", () => {
       useSessionStore.getState().updateSession("session-1", { projectId: undefined })
     ).rejects.toThrow(/session-locked/)
     expect(updateSessionMock).not.toHaveBeenCalled()
-  })
-
-  /**
-   * The roster half of the move persists through the project store's own
-   * `persist()`, which is gated on `loaded` and silently writes nothing before
-   * the boot initializer has hydrated. Awaiting `load()` is what stops a
-   * resolved promise describing a column that moved and two rosters that did
-   * not.
-   */
-  it("hydrates the project store before writing either half of the move", async () => {
-    await useSessionStore.getState().updateSession("session-1", { projectId: "proj-9" })
-
-    expect(projectState.loads).toBeGreaterThan(0)
   })
 
   /**

@@ -1416,6 +1416,32 @@ describe("createSession — default preset auto-apply", () => {
   })
 })
 
+describe("createSession in a workspace being removed (W08)", () => {
+  const removing = (done: string[]) =>
+    ({
+      id: "leaving",
+      metadata: { "cognia:removal": { mode: "detach", startedAt: 1, done, schedules: [] } },
+    }) as never
+
+  it("lands where the contents went once they have moved, without the old folder", async () => {
+    await getDb().projects.put(removing(["contents"]))
+    const row = await createSession({
+      projectId: "leaving",
+      executionContext: { location: "local", projectId: "leaving", projectRoot: "/old" } as never,
+    })
+    const stored = await getSession(row.id)
+    expect(stored?.projectId).toBe("project-default")
+    expect(stored?.executionContext).toBeUndefined()
+    expect(row.projectId).toBe("project-default")
+  })
+
+  it("stays in the workspace until its contents have moved", async () => {
+    await getDb().projects.put(removing([]))
+    const row = await createSession({ projectId: "leaving" })
+    expect((await getSession(row.id))?.projectId).toBe("leaving")
+  })
+})
+
 describe("updateSession + listSessions", () => {
   it("checks the move destination again in the session write transaction", async () => {
     const db = getDb()

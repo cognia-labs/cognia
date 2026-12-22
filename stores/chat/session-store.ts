@@ -404,19 +404,13 @@ function rollbackFields(
 /**
  * The workspace half of a plugin's `updateSession`.
  *
- * Attribution is three writes, not one. `components/chat/session-workspace-move.tsx`
- * performs all three: the `projectId` column, an `executionContext` rebuilt
- * against the destination's root, and the `Project.sessionIds` roster on both
- * sides, which is also what fires `sessionLinked`. Writing the column alone
- * left the conversation listed under the workspace it had left, its counts
- * wrong on both sides, and still RUNNING in the old workspace's directory,
- * which is the exact mis-attribution `planSessionMove` exists to prevent.
- *
- * So it reuses that planner rather than open-coding a second, shorter move that
- * only plugins can reach, and inherits its refusals with it: a running
- * conversation holds a turn lease against the old workspace, and a handed-off
- * one is read-only by contract (ADR-0103). A refusal rejects, which is what the
- * returned promise is for.
+ * A move is the one every surface makes (`moveSessionWorkspaceRouted`): the
+ * same planner over the stored row, so an archived, running or handed-off
+ * conversation is refused and a folder of the old workspace is dropped; the
+ * same transaction, so its messages and artifacts follow; the same hand-off to
+ * a Host that owns the row. A refusal rejects, which is what the returned
+ * promise is for. Answers whether the row changed here: `false` when a Host
+ * took the move and will confirm it through sync.
  *
  * Imported lazily so a store the plugin API constructs for every plugin context
  * does not pull the project store, the planner and the execution broker into
@@ -427,59 +421,40 @@ async function moveSessionWorkspace(
   previous: Session | undefined,
   targetId: string | undefined,
   dbPatch: Parameters<typeof dbUpdateSession>[1]
-): Promise<void> {
-  const { useProjectStore } = await import("@/stores/project/project-store")
-  // Awaited, not assumed. `project-store`'s own `persist()` is gated on
-  // `loaded`, so a roster write issued before the boot initializer has hydrated
-  // silently reaches no row: the session's `projectId` column would name the
-  // new workspace while both rosters still described the old one. `load()`
-  // guards on its own flag, so this costs nothing once it has run.
-  await useProjectStore.getState().load()
-  const store = useProjectStore.getState()
-
-  const [{ planSessionMove }, { getExecutionBroker }] = await Promise.all([
-    import("@/lib/chat/move-session-workspace"),
-    import("@/lib/execution/broker"),
-  ])
-  // The same two refusals for both directions. Unlinking has no destination to
-  // plan against, but a running turn holds its lease and a handed-off row is
-  // read-only whichever way attribution is moving, and detaching mid-turn is
-  // the very mis-attribution this function routes through the planner to
-  // prevent. `assertSessionWritable` catches only the handoff, and only as a
-  // "metadata" write.
-  if (!targetId) {
-    if (previous?.handoffLock) throw new Error("session workspace move refused: session-locked")
-    if (getExecutionBroker().hasActiveSession(id)) {
-      throw new Error("session workspace move refused: session-running")
+): Promise<boolean> {
+  if (targetId) {
+    const { moveSessionWorkspaceRouted } = await import("@/lib/chat/session-workspace-move-writes")
+    const { projectId: _projectId, ...extras } = dbPatch
+    const result = await moveSessionWorkspaceRouted(id, targetId, extras)
+    if (result.status === "refused") {
+      throw new Error(`session workspace move refused: ${result.reason}`)
     }
-    // The old context named the workspace the conversation has just left, so
-    // leaving it in place would keep the next turn running in that directory
-    // under a row that belongs to no workspace at all. Cleared rather than
-    // rebuilt: there is no destination to rebuild it against.
-    await dbUpdateSession(id, { ...dbPatch, executionContext: undefined })
-    if (previous?.projectId) store.removeSessionFromProject(previous.projectId, id)
-    return
+    return result.status === "moved"
   }
 
-  const plan = planSessionMove({
-    session: {
-      id,
-      projectId: previous?.projectId,
-      executionContext: previous?.executionContext,
-      handoffLock: previous?.handoffLock,
-    },
-    target: store.projects.find((project) => project.id === targetId) ?? null,
-    // The broker rather than a store slice, for the reason the UI path states:
-    // a conversation with no open pane keeps streaming into Dexie, so a
-    // store-only check would call a running background turn idle.
-    running: getExecutionBroker().hasActiveSession(id),
-    now: Date.now(),
-  })
-  if (!plan.ok) throw new Error(`session workspace move refused: ${plan.reason}`)
-
-  await dbUpdateSession(id, { ...dbPatch, executionContext: plan.executionContext })
-  if (plan.previousProjectId) store.removeSessionFromProject(plan.previousProjectId, id)
-  store.addSessionToProject(plan.projectId, id)
+  const [{ useProjectStore }, { getExecutionBroker }] = await Promise.all([
+    import("@/stores/project/project-store"),
+    import("@/lib/execution/broker"),
+  ])
+  // Awaited, not assumed. `project-store`'s own `persist()` is gated on
+  // `loaded`, so a roster write issued before the boot initializer has hydrated
+  // silently reaches no row.
+  await useProjectStore.getState().load()
+  // Unlinking has no destination to plan against, but a running turn holds its
+  // lease and a handed-off row is read-only whichever way attribution moves.
+  if (previous?.handoffLock) throw new Error("session workspace move refused: session-locked")
+  if (getExecutionBroker().hasActiveSession(id)) {
+    throw new Error("session workspace move refused: session-running")
+  }
+  // The old context named the workspace the conversation has just left, so
+  // leaving it in place would keep the next turn running in that directory
+  // under a row that belongs to no workspace at all. Cleared rather than
+  // rebuilt: there is no destination to rebuild it against.
+  await dbUpdateSession(id, { ...dbPatch, executionContext: undefined })
+  if (previous?.projectId) {
+    useProjectStore.getState().removeSessionFromProject(previous.projectId, id)
+  }
+  return true
 }
 
 export const useSessionStore = create<SessionStoreState>((set, get) => ({
@@ -608,11 +583,14 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     // a row it was handed as `undefined`. Left alone, this promise resolved for
     // a conversation the user had already deleted, which is the "saved vs
     // silently lost" ambiguity returning the promise at all was meant to end.
-    const write = assertSessionExists(id).then(() =>
-      moving
-        ? moveSessionWorkspace(id, previous, patch.projectId, dbPatch)
-        : dbUpdateSession(id, dbPatch)
-    )
+    const write = assertSessionExists(id).then(async () => {
+      if (!moving) return dbUpdateSession(id, dbPatch)
+      const here = await moveSessionWorkspace(id, previous, patch.projectId, dbPatch)
+      // The Host has the move now; the row keeps its workspace until sync says so.
+      if (!here && previous && applied) {
+        rollbackFields(set, id, { projectId: patch.projectId }, applied, previous)
+      }
+    })
     return write.catch((err) => {
       if (previous && applied) rollbackFields(set, id, dbPatch, applied, previous)
       throw err

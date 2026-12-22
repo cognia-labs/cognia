@@ -27,7 +27,7 @@ import {
   type MoveSessionRefusal,
 } from "@/lib/chat/move-session-workspace"
 import { enqueueHostStateIntentIfAvailable } from "@/lib/db/mobile-outbound-queue"
-import { restampSessionOwnedRows } from "@/lib/db/project-scope"
+import { restampSessionOwnedRows, sessionOwnedRowTables } from "@/lib/db/project-scope"
 import { getDb } from "@/lib/db/schema"
 import { updateSession } from "@/lib/db/sessions"
 import { getExecutionBroker } from "@/lib/execution/broker"
@@ -120,24 +120,36 @@ async function planOnThisDevice(
   return { plan, store }
 }
 
+/** What a caller changes on the row in the same write as the move. */
+export type SessionMoveExtras = Omit<Parameters<typeof updateSession>[1], "projectId">
+
 /**
- * The writes a move is: the row, its rebuilt context, the conversation's own
- * rows (messages, goals, plans, artifacts…) re-stamped with the new workspace
- * so workspace-scoped reads and a later delete of the old workspace follow it
- *, and both rosters.
+ * The writes a move is: the row, its rebuilt context, and the conversation's
+ * own rows (messages, goals, plans, artifacts…) re-stamped with the new
+ * workspace, so workspace-scoped reads and a later delete of the old workspace
+ * follow it. One transaction, as the Host's applier does it
+ * (`lib/sync/host-state-store.ts`): a move that stopped between them left a
+ * conversation in one workspace and its contents in another, and a retry was
+ * refused as "same workspace" (W06). Both rosters follow once it committed;
+ * they are the project store's to write.
  */
 async function writePlannedMove(
   sessionId: string,
   plan: Extract<MoveSessionPlan, { ok: true }>,
-  store: ProjectStoreState
+  store: ProjectStoreState,
+  extras: SessionMoveExtras = {}
 ): Promise<void> {
-  await updateSession(sessionId, {
-    projectId: plan.projectId,
-    executionContext: plan.executionContext,
-    // A folder of the old workspace cannot hold it any more.
-    ...(plan.clearFolder ? { folderId: undefined } : {}),
+  const db = getDb()
+  await db.transaction("rw", [db.sessions, db.projects, ...sessionOwnedRowTables(db)], async () => {
+    await updateSession(sessionId, {
+      ...extras,
+      projectId: plan.projectId,
+      executionContext: plan.executionContext,
+      // A folder of the old workspace cannot hold it any more.
+      ...(plan.clearFolder ? { folderId: undefined } : {}),
+    })
+    await restampSessionOwnedRows(sessionId, plan.projectId, Date.now(), db)
   })
-  await restampSessionOwnedRows(sessionId, plan.projectId)
   if (plan.previousProjectId) store.removeSessionFromProject(plan.previousProjectId, sessionId)
   store.addSessionToProject(plan.projectId, sessionId)
 }
@@ -145,10 +157,13 @@ async function writePlannedMove(
 /**
  * Move a conversation to workspace `targetId`: refuse early, else hand it to the
  * Host when one takes it, else write it here. A failed local write throws.
+ * `extras` are the caller's other changes to the row; the intent carries the
+ * move alone, so they are written here when a Host takes it.
  */
 export async function moveSessionWorkspaceRouted(
   sessionId: string,
-  targetId: string
+  targetId: string,
+  extras: SessionMoveExtras = {}
 ): Promise<SessionWorkspaceMoveResult> {
   const session = await readMovedSession(sessionId)
   const { plan, store } = await planOnThisDevice(session, targetId)
@@ -157,8 +172,11 @@ export async function moveSessionWorkspaceRouted(
     sessionId: session.id,
     action: { kind: "session.workspace", projectId: targetId },
   })
-  if (queued) return { status: "sent-to-host" }
-  await writePlannedMove(session.id, plan, store)
+  if (queued) {
+    if (Object.keys(extras).length > 0) await updateSession(session.id, extras)
+    return { status: "sent-to-host" }
+  }
+  await writePlannedMove(session.id, plan, store, extras)
   return { status: "moved" }
 }
 

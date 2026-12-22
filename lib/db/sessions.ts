@@ -26,7 +26,8 @@ import { clearTemporarySessionAssets } from "./session-assets"
 import { clearDraft } from "./chat-drafts"
 import { recordTombstones } from "./tombstones"
 import { deletePlansForSessionsInTransaction } from "./plans"
-import { resolveScopeProjectId } from "./project-scope"
+import { DEFAULT_PROJECT_ID, rehomeRemovedSession, resolveScopeProjectId } from "./project-scope"
+import { projectContentsRemoved } from "./projects"
 import { getSettings } from "./settings"
 import { thinkingLevelPatch } from "@/lib/ai/thinking-level"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
@@ -499,9 +500,21 @@ export async function createSession(
   scope?.assertActive()
   // A host-derived identity is insert-only: concurrent creators must never
   // overwrite the winner's transcript/runtime fields or publish another create.
-  const table = (scope?.db ?? getDb()).sessions
-  if (creation) await table.add(session)
-  else await table.put(session)
+  const db = scope?.db ?? getDb()
+  const write = () => (creation ? db.sessions.add(session) : db.sessions.put(session))
+  if (canJoinProjects(db)) {
+    await db.transaction("rw", [db.sessions, db.projects], async () => {
+      // A removal that moved this workspace's contents and then stopped keeps
+      // the row until it is retried, and the retry does not look at contents
+      // again. Read under the same lock that records the move, so a
+      // conversation asked for by its old id lands where the others went (W08).
+      const owner = await db.projects.get(projectId)
+      if (projectContentsRemoved(owner)) {
+        rehomeRemovedSession(session, DEFAULT_PROJECT_ID)
+      }
+      await write()
+    })
+  } else await write()
   scope?.assertActive()
   publishChatLifecycleEvent(
     { type: "session-created", sessionId: session.id },
@@ -517,6 +530,14 @@ export async function createSession(
   return session
 }
 
+/** Whether a session write may read `projects`: no, inside a transaction that does not hold it. */
+function canJoinProjects(db: ReturnType<typeof getDb>): boolean {
+  return Boolean(
+    db.projects &&
+    (!Dexie.currentTransaction || Dexie.currentTransaction.storeNames.includes("projects"))
+  )
+}
+
 export async function updateSession(
   id: string,
   patch: Partial<Omit<ChatSession, "id" | "createdAt" | "workingSet">>
@@ -527,10 +548,7 @@ export async function updateSession(
   await withDbReopenRetry(async () => {
     const db = getDb()
     let previous: ChatSession | undefined
-    const canReadProjects = Boolean(
-      db.projects &&
-      (!Dexie.currentTransaction || Dexie.currentTransaction.storeNames.includes("projects"))
-    )
+    const canReadProjects = canJoinProjects(db)
     const tables = canReadProjects ? [db.sessions, db.projects] : [db.sessions]
     await db.transaction("rw", tables, async () => {
       previous = await db.sessions.get(id)

@@ -27,6 +27,7 @@ import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { IssueRunActiveError } from "@/lib/db/issue-runs"
+import { WorkspaceAppsUnconfirmedError } from "@/lib/db/project-scope"
 import { getDb } from "@/lib/db/schema"
 import { normalizeRoots } from "@/lib/workspace/roots"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
@@ -194,6 +195,12 @@ export function hostProjectIntentRejection(error: unknown): HostProjectRejection
     return {
       code: "workspace_issue_run_active",
       message: "An agent is still working on an issue in the workspace.",
+    }
+  }
+  if (error instanceof WorkspaceAppsUnconfirmedError) {
+    return {
+      code: error.code,
+      message: "Apps made in the workspace are installed on this Host. Delete it there.",
     }
   }
   if (error instanceof WorkspaceRemovalInProgressError) {

@@ -351,3 +351,43 @@ describe("mutations persist (only after load)", () => {
     expect(await loadActiveProjectId()).toBe(p.id)
   })
 })
+
+describe("a removal that stopped after its contents moved (W08)", () => {
+  it("files a conversation asked for by the old id where the others went", async () => {
+    const { applyWorkspaceScheduleRebind } = jest.requireMock(
+      "@/lib/workspace/rebind-workspace-schedules"
+    ) as { applyWorkspaceScheduleRebind: jest.Mock }
+    const { createSession } = await import("@/lib/db/sessions")
+    await useProjectStore.getState().load()
+    const doomed = useProjectStore.getState().createProject({ name: "Doomed" })
+    await waitForCondition(async () => expect(await getDb().projects.get(doomed.id)).toBeDefined())
+    applyWorkspaceScheduleRebind.mockRejectedValueOnce(new Error("scheduler busy"))
+    await expect(useProjectStore.getState().deleteProject(doomed.id)).rejects.toThrow()
+
+    const late = await createSession({
+      title: "Late",
+      projectId: doomed.id,
+      executionContext: { projectId: doomed.id, location: "local", projectRoot: "/x" } as never,
+    })
+    const row = await getDb().sessions.get(late.id)
+    expect(row?.projectId).toBe(DEFAULT_PROJECT_ID)
+    expect(row?.executionContext).toBeUndefined()
+    expect(late.projectId).toBe(DEFAULT_PROJECT_ID)
+
+    await useProjectStore.getState().deleteProject(doomed.id)
+    expect(await getDb().sessions.where("projectId").equals(doomed.id).count()).toBe(0)
+  })
+})
+
+it("refuses to delete data over an unconfirmed installed app before touching the workspace (W05)", async () => {
+  await useProjectStore.getState().load()
+  const kept = useProjectStore.getState().createProject({ name: "Has app" })
+  await waitForCondition(async () => expect(await getDb().projects.get(kept.id)).toBeDefined())
+  await getDb().artifacts.put({ id: "art", projectId: kept.id, updatedAt: 1 } as never)
+  await getDb().artifactAppInstalls.put({ installId: "app-1", artifactId: "art" } as never)
+
+  await expect(
+    useProjectStore.getState().deleteProject(kept.id, "delete-data")
+  ).rejects.toMatchObject({ code: "workspace_apps_unconfirmed", installIds: ["app-1"] })
+  expect((await getDb().projects.get(kept.id))?.metadata).toBeUndefined()
+})

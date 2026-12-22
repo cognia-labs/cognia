@@ -40,6 +40,7 @@ import {
   releaseProjectRemoval,
 } from "@/lib/db/projects"
 import {
+  assertWorkspaceAppsConfirmed,
   deleteProjectCascade,
   detachProjectContents,
   ensureDefaultProject,
@@ -357,12 +358,20 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       }
       if (sessions.some((s) => s.handoffLock)) throw new WorkspaceBusyError(id, "session-locked")
 
+      const contentsSettled = readRemovalMarker(project)?.done.includes("contents") ?? false
+      if (requestedMode === "delete-data" && !contentsSettled) {
+        await assertWorkspaceAppsConfirmed(
+          id,
+          sessions.map((s) => s.id),
+          confirmedInstallIds
+        )
+      }
+
       // Pre-compute the schedule plan outside the Dexie transaction (it reads
       // the scheduler store) only when contents are not already settled; if a
       // persisted retry already settled `contents`, the atomic claim below
       // preserves that attempt's mode and schedule plan.
-      const memorySettled = readRemovalMarker(project)?.done.includes("contents") ?? false
-      const plannedSchedules = memorySettled
+      const plannedSchedules = contentsSettled
         ? []
         : await planWorkspaceScheduleRebind(
             id,

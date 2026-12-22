@@ -75,11 +75,13 @@ jest.mock("@/lib/db/issue-projects", () => ({
     assertNoActiveIssueRunsInWorkspace(...args),
 }))
 
+const assertWorkspaceAppsConfirmed = jest.fn(async (..._args: unknown[]) => undefined)
 const retryProjectCleanup = jest.fn()
 jest.mock("@/lib/db/project-scope", () => ({
   ensureDefaultProject: (...args: unknown[]) => ensureDefaultProject(...args),
   deleteProjectCascade: (...args: unknown[]) => deleteProjectCascade(...args),
   detachProjectContents: (...args: unknown[]) => detachProjectContents(...args),
+  assertWorkspaceAppsConfirmed: (...args: unknown[]) => assertWorkspaceAppsConfirmed(...args),
   retryProjectCleanup: (...args: unknown[]) => retryProjectCleanup(...args),
 }))
 

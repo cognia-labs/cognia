@@ -5,8 +5,15 @@ import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 jest.mock("next-intl", () => ({ useTranslations: () => (k: string) => k }))
 jest.mock("@/lib/db/project-scope", () => ({
   restampSessionOwnedRows: jest.fn(async () => undefined),
+  sessionOwnedRowTables: () => [],
 }))
-jest.mock("@/lib/db/schema", () => ({ getDb: () => ({}) }))
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({
+    sessions: { get: async () => ({ id: "s1", projectId: "project-a" }) },
+    transaction: async (_mode: string, _tables: unknown[], write: () => Promise<unknown>) =>
+      write(),
+  }),
+}))
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({
   enqueueHostStateIntentIfAvailable: async () => null,
 }))

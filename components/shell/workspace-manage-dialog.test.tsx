@@ -83,9 +83,23 @@ jest.mock("sonner", () => ({
   },
 }))
 
-jest.mock("@cognia/logging", () => ({
-  loggers: { shell: { info: jest.fn(), warn: jest.fn(), error: jest.fn() } },
-}))
+jest.mock("@cognia/logging", () => {
+  // Modules in the import graph derive child loggers at load time, so the whole
+  // logger contract is kept and only the output is silenced.
+  const actual = jest.requireActual("@cognia/logging")
+  const logger = (): Record<string, unknown> => ({
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+    child: () => logger(),
+  })
+  return {
+    ...actual,
+    loggers: Object.fromEntries(Object.keys(actual.loggers).map((name) => [name, logger()])),
+    createLogger: logger,
+  }
+})
 
 // Keep the store off Dexie — persistence is exercised in the store's own tests.
 jest.mock("@/lib/db/projects", () => ({
@@ -94,6 +108,12 @@ jest.mock("@/lib/db/projects", () => ({
   putProject: jest.fn(async () => undefined),
   deleteProjectRow: jest.fn(async () => undefined),
   persistActiveProjectId: jest.fn(async () => undefined),
+  claimProjectRemovalLease: jest.fn(
+    async (_id: string, build: (row: unknown) => unknown, row: object) => (build(row), row)
+  ),
+  advanceProjectRemoval: jest.fn(async (row: unknown) => row),
+  assertProjectRemovalCurrent: jest.fn(async () => undefined),
+  releaseProjectRemoval: jest.fn(async () => undefined),
 }))
 
 // Port release is a native operation. Its ordering and failure propagation
@@ -118,6 +138,7 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 // The removal's data steps are pinned in `lib/db/project-scope.test.ts` and
 // the store's own suite; here only what the dialog does with them.
 jest.mock("@/lib/db/project-scope", () => ({
+  WorkspaceAppsUnconfirmedError: class extends Error {},
   ensureDefaultProject: jest.fn(async () => ({
     id: "project-default",
     name: "Default",
@@ -130,8 +151,22 @@ jest.mock("@/lib/db/project-scope", () => ({
     updatedAt: new Date(0),
     lastAccessedAt: new Date(0),
   })),
-  detachProjectContents: jest.fn(async () => "project-default"),
-  deleteProjectCascade: jest.fn(async () => ({ residue: [] })),
+  detachProjectContents: jest.fn(async (_id: string, settle: () => Promise<void>) => {
+    await settle()
+    return "project-default"
+  }),
+  deleteProjectCascade: jest.fn(
+    async (
+      _id: string,
+      _confirmed: unknown,
+      _uninstall: unknown,
+      settle: (owed: string[]) => Promise<void>
+    ) => {
+      await settle([])
+      return { residue: [] }
+    }
+  ),
+  assertWorkspaceAppsConfirmed: jest.fn(async () => undefined),
   retryProjectCleanup: jest.fn(async () => []),
 }))
 const planSchedulesMock = jest.fn(async (..._a: unknown[]): Promise<unknown[]> => [])

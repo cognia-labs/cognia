@@ -65,7 +65,7 @@ import { WORKSPACE_INSTRUCTIONS_MAX_CHARS } from "@/lib/workspace/workspace-inst
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { listWorkspaceSessions } from "@/lib/db/sessions"
 import { IssueRunActiveError } from "@/lib/db/issue-runs"
-import type { ProjectRemovalMode } from "@/lib/db/project-scope"
+import { WorkspaceAppsUnconfirmedError, type ProjectRemovalMode } from "@/lib/db/project-scope"
 import {
   previewWorkspaceSchedules,
   type ScheduleRebindStep,
@@ -623,9 +623,11 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       const results = outcome.summary?.schedules ?? []
       const remote = results.filter((r) => r.outcome === "remote").length
       const missing = results.filter((r) => r.outcome === "missing").length
+      const retargeted = results.filter((r) => r.outcome === "retargeted").length
       const notes = [
         remote > 0 ? t("removedRemoteSchedules", { count: remote }) : null,
         missing > 0 ? t("removedMissingSchedules", { count: missing }) : null,
+        retargeted > 0 ? t("removedRetargetedSchedules", { count: retargeted }) : null,
       ].filter((note): note is string => note !== null)
       const done = t((outcome.summary?.mode ?? mode) === "detach" ? "detached" : "deleted")
       if (notes.length > 0) toast.success(done, { description: notes.join(" ") })
@@ -637,6 +639,11 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       }
       if (err instanceof WorkspaceBusyError) {
         toast.error(t(err.reason === "session-running" ? "deleteRunning" : "deleteLocked"))
+        return
+      }
+      if (err instanceof WorkspaceAppsUnconfirmedError) {
+        // Installed since the confirm was read; the notice lists it now.
+        toast.error(t("deleteAppsChanged"))
         return
       }
       if (err instanceof WorkspaceRemovalInProgressError) {
@@ -1368,6 +1375,14 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                             installs={installedAppsAffected}
                             variant="inline"
                           />
+                          {pairedClient ? (
+                            <span
+                              className="text-xs text-muted-foreground"
+                              data-testid="workspace-delete-host-apps"
+                            >
+                              {t("deleteHostApps", { action: t("confirmDelete") })}
+                            </span>
+                          ) : null}
                           {schedulePlans ? <RemovalSchedulesNotice plans={schedulePlans} /> : null}
                         </div>
                       ) : (

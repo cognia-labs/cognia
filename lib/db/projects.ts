@@ -187,3 +187,8 @@ export async function findWorkspaceIdForPath(
     return null
   }
 }
+
+/** Whether a removal that has not finished already moved or deleted this workspace's contents. */
+export function projectContentsRemoved(project: Project | undefined): boolean {
+  return readRemovalMarker(project)?.done.includes("contents") ?? false
+}

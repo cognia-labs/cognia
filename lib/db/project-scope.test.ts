@@ -27,6 +27,8 @@ import { commitTranscriptIndexPage } from "./chat-transcript-index"
 import { enqueueOutbound } from "./outbound-jobs"
 
 import {
+  assertWorkspaceAppsConfirmed,
+  WorkspaceAppsUnconfirmedError,
   deleteProjectCascade,
   detachProjectContents,
   ensureDefaultProject,
@@ -159,7 +161,13 @@ describe("project-scope helper", () => {
         sessionId: "missing",
         projectId: "A",
       } as never)
-      await expect(deleteProjectCascade("A")).rejects.toThrow(/installed/i)
+      // The admission check names the same apps the cascade would refuse for (W05).
+      await expect(assertWorkspaceAppsConfirmed("A", [], [])).rejects.toMatchObject({
+        code: "workspace_apps_unconfirmed",
+        installIds: ["inst"],
+      })
+      await expect(assertWorkspaceAppsConfirmed("A", [], ["inst"])).resolves.toBeUndefined()
+      await expect(deleteProjectCascade("A")).rejects.toBeInstanceOf(WorkspaceAppsUnconfirmedError)
       expect(await db.artifacts.get("art")).toBeDefined()
       expect(await db.artifactAppInstalls.get("inst")).toBeDefined()
       await expect(deleteProjectCascade("A", ["inst"])).rejects.toThrow(/cannot be uninstalled/)

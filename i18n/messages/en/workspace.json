@@ -281,7 +281,10 @@
     "deleteInProgress": "This workspace is already being removed.",
     "removalIncompleteToast": "The workspace was not fully removed. Its settings show what is left; retry from there.",
     "removedRemoteSchedules": "{count, plural, one {# schedule runs} other {# schedules run}} on another Host and stayed as it was.",
+    "deleteHostApps": "Apps installed on the Host from this workspace can only be uninstalled there. If there are any, the Host refuses “{action}” and nothing changes.",
+    "deleteAppsChanged": "The apps this would uninstall have changed. Review the list and confirm again.",
     "removedMissingSchedules": "{count, plural, one {# schedule was} other {# schedules were}} already gone.",
+    "removedRetargetedSchedules": "{count, plural, one {# schedule was} other {# schedules were}} pointed elsewhere meanwhile and left as they are.",
     "removalIncomplete": {
       "titleDetach": "Removing this workspace (keeping its conversations) didn't finish",
       "titleDelete": "Removing this workspace and deleting its contents didn't finish",

@@ -23,6 +23,7 @@ jest.mock("@/lib/db/mobile-outbound-queue", () => ({
 
 jest.mock("@/lib/db/project-scope", () => ({
   restampSessionOwnedRows: jest.fn(async () => undefined),
+  sessionOwnedRowTables: () => [],
 }))
 // This suite only needs the folder lookup. Keep the schema graph out of the fake DB.
 const folderRows = new Map<string, { id: string; projectId?: string }>()
@@ -31,6 +32,8 @@ jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     sessions: { get: async (id: string) => sessionRows.get(id) },
     sessionFolders: { get: async (id: string) => folderRows.get(id) },
+    transaction: async (_mode: string, _tables: unknown[], write: () => Promise<unknown>) =>
+      write(),
   }),
 }))
 
