@@ -134,7 +134,12 @@ export default defineHostModule({
   builtinSeeds: { load: () => import("./definition/seed") },
   // The Workflow Copilot a conversation in the editor runs as, which the send
   // resolver asks for by the session kind.
-  provides: [{ port: "workflow-editor-session", load: () => import("./ports/editor-session") }],
+  // The `wf_*` tools of a remote workflow lease read and propose through the
+  // second port; the plugin tool bridge keeps the lease.
+  provides: [
+    { port: "workflow-editor-session", load: () => import("./ports/editor-session") },
+    { port: "remote-workflow-tools", load: () => import("./ports/remote-workflow-tools") },
+  ],
   // The AI nodes' prompts and the editor Copilot's identity, quick actions and
   // slash-command turns.
   prompts: () => import("./prompts"),

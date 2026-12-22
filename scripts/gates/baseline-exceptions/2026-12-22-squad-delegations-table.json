@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/modules-baseline.json",
+  "measure": "size:tables",
+  "allowGrowth": 1,
+  "owner": "lib/squads",
+  "repaymentPhase": "3",
+  "reason": "Durable Squad delegation adds squadDelegations, one row per delegated child run, so a delegation survives a restart and is settled once. The squads module claims it in its manifest, so size.unclaimedTables does not rise. No removal is planned yet: phase 3 decides whether the delegation history can be read from the run ledger instead."
+}

@@ -1,4 +1,5 @@
 import { workflowManifest, runWorkspaceTool, workflowPermissionTool } from "./remote-workflow-tools"
+import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
 import { useProposalStore } from "@/lib/workflow/editor/proposal-store"
 
 const graph = JSON.stringify({
@@ -34,7 +35,10 @@ const draft = {
   summary: "Rename",
   ops: [{ type: "configure_node", nodeId: "entry", patch: { label: "Proposed" } }],
 }
-afterEach(() => useProposalStore.getState().clearProposalsFor("private"))
+afterEach(() => {
+  useProposalStore.getState().clearProposalsFor("private")
+  __resetPortsForTesting()
+})
 
 it("stages against a fresh private editor without a registered plugin tool or local canvas", async () => {
   const lease = setup(true)
@@ -97,4 +101,11 @@ it("verifies exact tool names, workflow targets and argument schemas before a pe
   expect(workflowPermissionTool(setup(false), write, draft)).toBeUndefined()
   expect(workflowPermissionTool(setup(true), write, {})).toBeUndefined()
   expect(workflowPermissionTool(setup(true), write, draft)).toBe("wf_propose_batch")
+})
+
+it("refuses the call before reading when no module provides the graph half", async () => {
+  const lease = setup(false)
+  __setPortForTesting("remote-workflow-tools", null)
+  await expect(runWorkspaceTool(lease, "wf_read_graph", {}, "run")).rejects.toThrow("not available")
+  expect(lease.read).not.toHaveBeenCalled()
 })

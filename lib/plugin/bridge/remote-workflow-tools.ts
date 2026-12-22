@@ -1,4 +1,6 @@
 import { z } from "zod"
+
+import { loadPort } from "@/lib/modules/ports"
 import type { remoteWorkflowSession } from "@/lib/task-workspace/remote-workflow"
 import type { PluginToolManifestEntry } from "./sidecar-tools-bridge"
 
@@ -78,71 +80,23 @@ export async function runWorkspaceTool(
   const { workflowId: requested } = tools.find(([tool]) => tool === name)![2].parse(args)
   if (requested !== undefined && requested !== workflowId)
     throw new Error("Workflow target mismatch")
-  const content = await lease.read(runId, workflowId, signal)
-  const { createRemoteWorkflowEditor } = await import("../api/workflow-author-api")
-  const editor = await createRemoteWorkflowEditor(workflowId, content)
-  const state = editor.getState()
-  lease.assertLive()
-  signal?.throwIfAborted()
-  if (name === "wf_read_graph") {
-    const { id, name, description, tags } = state.baseWorkflow
-    return {
-      ok: true,
-      workflowId,
-      envelope: { id, name, description, tags },
-      viewport: state.viewport,
-      nodes: state.nodes.map(({ id, position, data }) => ({
-        id,
-        position,
-        kind: data.kind,
-        label: data.label,
-        params: data.params,
-        disabled: data.disabled,
-        notes: data.notes,
-        authoredBy: data.authoredBy,
-      })),
-      edges: state.toWorkflow().edges,
-    }
-  }
-  const { workflowEditorRevision } = await import("@/lib/workflow/editor/editor-revision")
-  const { coerceProposalOp } = await import("@/lib/workflow/editor/proposal-schema")
-  const { useProposalStore } = await import("@/lib/workflow/editor/proposal-store")
-  const baseRevision = workflowEditorRevision(state)
-  let draft
-  if (name === "wf_apply_template") {
-    const input = template.parse(args)
-    const { materializeCopilotTemplate } = await import("@/lib/workflow/copilot-templates")
-    const { templateToProposalOps } = await import("@cognia/plugin-sdk/api/workflow-editor")
-    const result = materializeCopilotTemplate(input.templateId, input.slots ?? {})
-    if (!result.ok) throw new Error("Invalid workflow template")
-    const { ops } = templateToProposalOps(
-      result.workflow,
-      {
-        nodeIds: new Set(state.nodes.map((n) => n.id)),
-        edgeIds: new Set(state.edges.map((e) => e.id)),
-      },
-      () => crypto.randomUUID().slice(0, 8)
-    )
-    draft = { summary: input.summary ?? input.templateId, ops }
-  } else draft = batch.parse(args)
-  const ops = draft.ops.map((op, i) => {
-    const parsed = coerceProposalOp(op, i)
-    if (typeof parsed === "string") throw new Error("Invalid workflow operation")
-    return parsed
-  })
-  const validation = state.applyProposalOps(ops, baseRevision)
-  if (!ops.length || validation.stale || validation.firstError || validation.applied !== ops.length)
-    throw new Error("Invalid remote proposal")
-  await lease.check()
-  lease.assertLive()
-  signal?.throwIfAborted()
-  const proposalId = crypto.randomUUID()
-  useProposalStore.getState().openProposal(proposalKey, {
-    proposalId,
+  const provider = await loadPort("remote-workflow-tools")
+  if (!provider) throw new Error("The workflow module is not available on this host")
+  const graph = {
     workflowId,
-    summary: draft.summary,
-    ops,
-    baseRevision,
-  })
-  return { ok: true, workflowId, proposalId, baseRevision, opCount: ops.length }
+    proposalKey,
+    content: await lease.read(runId, workflowId, signal),
+    assertLive: () => {
+      lease.assertLive()
+      signal?.throwIfAborted()
+    },
+    recheck: () => lease.check(),
+  }
+  if (name === "wf_read_graph") return provider.run({ ...graph, tool: name })
+  if (name === "wf_apply_template") {
+    const { templateId, slots, summary } = template.parse(args)
+    return provider.run({ ...graph, tool: name, templateId, slots, summary })
+  }
+  const { summary: title, ops } = batch.parse(args)
+  return provider.run({ ...graph, tool: "wf_propose_batch", summary: title, ops })
 }

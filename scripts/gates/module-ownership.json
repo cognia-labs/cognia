@@ -1769,6 +1769,11 @@
       "why": "Single-user data file (ADR-0250 M2): only `skills` imports it."
     },
     {
+      "prefix": "lib/db/sqlite-indexeddb/auto.ts",
+      "owner": "plugin",
+      "why": "Single-user data file (ADR-0250 M2): installs the engine on import for tests; besides suites and the Jest mapping, only the plugin-owned `lib/db/test-fixture.ts` imports it."
+    },
+    {
       "prefix": "lib/db/test-fixture.ts",
       "owner": "plugin",
       "why": "Single-user data file (ADR-0250 M2): the plugin test harness (`lib/plugin/api/testing.ts`) is its only non-test user."
