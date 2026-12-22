@@ -1142,7 +1142,8 @@
     "retryChainActive": "已跳过：存在进行中的重试链",
     "retryScheduled": "失败：已安排重试",
     "schedulerStopped": "已取消：调度器已停止",
-    "userCancelled": "用户已取消"
+    "userCancelled": "用户已取消",
+    "contactLost": "已跳过：与移出它的设备失联"
   },
   "testChannel": "测试",
   "testFailed": "测试失败",

@@ -36,6 +36,7 @@ import { isTaskExecutionPhaseName } from "@cognia/plugin-contract/types/schedule
 import type { DBScheduledTask, DBTaskExecution } from "@/lib/db/scheduled-task-types"
 import { activeDatabaseEpoch, activeDatabaseName, getDb } from "@/lib/db/schema"
 import { parseStoredItemOwner } from "@/lib/placement/ownership"
+import { parseStoredContactLease } from "./contact-lease"
 import { acceptsWorkspaceMove } from "@/lib/workspace/workspace-removal"
 import { loggers } from "@cognia/logging"
 import {
@@ -1570,6 +1571,7 @@ function serializeTask(task: ScheduledTask): DBScheduledTask {
       : undefined,
     owner: task.owner ? JSON.stringify(task.owner) : undefined,
     provenance: task.provenance ? JSON.stringify(task.provenance) : undefined,
+    contactLease: task.contactLease ? JSON.stringify(task.contactLease) : undefined,
     onSuccessTaskIds: task.onSuccessTaskIds ? JSON.stringify(task.onSuccessTaskIds) : undefined,
     onFailureTaskIds: task.onFailureTaskIds ? JSON.stringify(task.onFailureTaskIds) : undefined,
     consecutiveFailures: task.consecutiveFailures,
@@ -1655,6 +1657,7 @@ function deserializeTask(dbTask: DBScheduledTask): ScheduledTask {
     promotion: dbTask.promotion ? deserializePromotion(dbTask.promotion) : undefined,
     owner: parseStoredItemOwner(dbTask.owner),
     provenance: dbTask.provenance ? deserializeProvenance(dbTask.provenance) : undefined,
+    contactLease: parseStoredContactLease(dbTask.contactLease),
     onSuccessTaskIds: dbTask.onSuccessTaskIds ? JSON.parse(dbTask.onSuccessTaskIds) : undefined,
     onFailureTaskIds: dbTask.onFailureTaskIds ? JSON.parse(dbTask.onFailureTaskIds) : undefined,
     consecutiveFailures: dbTask.consecutiveFailures,

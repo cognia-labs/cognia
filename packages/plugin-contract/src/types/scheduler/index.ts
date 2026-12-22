@@ -196,6 +196,10 @@ export type TaskExecutionTerminalReason =
   // (ADR-0224): something asked this machine to run it anyway, and it did not.
   // The host that owns it runs it; recorded so the refusal is visible.
   | "owned-elsewhere"
+  // The device this task was moved here from has not been in contact for the
+  // time its owner allowed (ADR-0275). A skipped start; runs resume by
+  // themselves once contact is back.
+  | "contact-lost"
   // The workspace the run belongs to (the task's, its pinned execution
   // context's, or its conversation's) is archived. Recorded as a skipped
   // start, never a failure, so it counts toward no auto-pause and the task
@@ -854,6 +858,12 @@ export interface ScheduledTaskPromotion {
  */
 export type ScheduledTaskProvenance = import("../placement/item-owner").ItemProvenance
 
+export interface ScheduledTaskContactLease {
+  windowMs: number
+  /** Epoch ms on the host's own clock. */
+  renewedAt: number
+}
+
 export interface ScheduledTask {
   id: string
   name: string
@@ -899,6 +909,11 @@ export interface ScheduledTask {
   owner?: import("../placement/item-owner").ItemOwner
   /** Set when the task arrived from elsewhere instead of being authored here. */
   provenance?: ScheduledTaskProvenance
+  /**
+   * On a host, for a task moved to it: starts nothing once the device it came
+   * from has not renewed this for `windowMs` (ADR-0275).
+   */
+  contactLease?: ScheduledTaskContactLease
   /** Forward chain: tasks fired (fire-and-forget) after a successful run. */
   onSuccessTaskIds?: string[]
   /** Forward chain: tasks fired (fire-and-forget) after a terminal failure. */

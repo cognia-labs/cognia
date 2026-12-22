@@ -18206,6 +18206,17 @@
         "continue": "I approved it, continue",
         "title": "{host} is waiting for approval"
       },
+      "contactGuard": {
+        "after": "{hours, plural, one {Pause after # hour} other {Pause after # hours}}",
+        "aria": "When to pause “{label}” if {host} is out of contact with this device",
+        "failed": "Not confirmed by {host}: {error}",
+        "hint": "A paused task starts again by itself once this device is back in contact. Being switched off or offline counts as out of contact.",
+        "label": "If out of contact",
+        "off": "Keep running",
+        "pending": "Waiting for {host} to confirm.",
+        "saved": "Saved for “{label}”.",
+        "unsupported": "{host} is too old for this. Update it first."
+      },
       "description": "Scheduled tasks, Bots and connections {host} runs for this device. Each one moved there is kept here as a placeholder that does not run.",
       "direction": {
         "move": "Moving",
@@ -18306,6 +18317,8 @@
         "anyway": "Take back anyway",
         "awaitingHost": "“{label}” runs on this device again. {host} still has its copy; it is removed the next time {host} can be reached.",
         "keepOnHost": "Leave it on the host",
+        "stoppedBody": "You can take “{label}” back without {host}. {host} has been out of contact long enough that its copy has stopped starting, so the task will not run twice. A run that had already started may still be finishing.",
+        "stopsAtBody": "{host} stops starting “{label}” at {when} if it stays out of contact. Take it back after that and it does not run twice. If you take it back now, it may run in both places until then.",
         "unreachableBody": "You can take “{label}” back without {host}. It runs on this device from now on, but {host} keeps running its copy until it can be told to stop, so for a while it may run in both places.",
         "unreachableTitle": "{host} cannot be reached"
       },
@@ -49678,6 +49691,7 @@
       "catchupWindowExpired": "Skipped: missed slot outside catch-up window",
       "concurrencyBlocked": "Skipped: host concurrency limit reached",
       "conditionMet": "Paused: monitor stop condition satisfied",
+      "contactLost": "Skipped: out of contact with the device it was moved from",
       "deprecatedType": "Skipped: deprecated task type",
       "ended": "Stopped: schedule end time reached",
       "executionError": "Execution error",

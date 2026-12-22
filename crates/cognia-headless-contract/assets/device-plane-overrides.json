@@ -9011,6 +9011,14 @@
                       },
                       "additionalProperties": {},
                       "example": {}
+                    },
+                    "contactLease": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {},
+                      "example": {}
                     }
                   },
                   "required": [

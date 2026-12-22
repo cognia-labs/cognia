@@ -7637,12 +7637,31 @@
                 },
                 "movedAt": {
                   "type": "number"
+                },
+                "contactGuard": {
+                  "type": "object",
+                  "properties": {
+                    "windowMs": { "type": "number" },
+                    "sentAt": { "type": "number" },
+                    "state": { "enum": ["pending", "active", "clearing"] }
+                  },
+                  "required": ["windowMs", "sentAt", "state"],
+                  "additionalProperties": false
                 }
               },
               "required": ["kind", "hostId", "hostLabel", "remoteItemId", "operationId", "movedAt"],
               "additionalProperties": false
             }
           ]
+        },
+        "contactLease": {
+          "type": "object",
+          "properties": {
+            "windowMs": { "type": "number" },
+            "renewedAt": { "type": "number" }
+          },
+          "required": ["windowMs", "renewedAt"],
+          "additionalProperties": false
         },
         "provenance": {
           "type": "object",
@@ -21768,6 +21787,9 @@
       "$ref": "#/$defs/BooleanResult"
     },
     "scheduled_task_resume": {
+      "$ref": "#/$defs/BooleanResult"
+    },
+    "scheduled_task_contact_lease": {
       "$ref": "#/$defs/BooleanResult"
     },
     "scheduled_task_run_now": {

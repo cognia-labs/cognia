@@ -1103,6 +1103,7 @@
             "pending_confirmation": {}
           }
         },
+        "task_contact_lease": {},
         "task": {
           "children": {
             "event": {},

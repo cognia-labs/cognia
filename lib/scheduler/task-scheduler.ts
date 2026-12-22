@@ -33,6 +33,7 @@ import {
   isDeprecatedTaskType,
 } from "./host-support"
 import { decideConcurrencyAdmission, resolveConcurrencyLimit } from "./concurrency-limit"
+import { CONTACT_LOST_TERMINAL_REASON, contactLeaseLapsed } from "./contact-lease"
 import {
   archivedWorkspaceOfTask,
   archivedWorkspaceSkipMessage,
@@ -120,7 +121,11 @@ import {
   isOwnedElsewhere,
   resolveItemTimingAuthority,
 } from "@/lib/placement/ownership"
-import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
+import type {
+  ItemContactGuard,
+  ItemOwner,
+  ItemOwnerRemoteHost,
+} from "@cognia/plugin-contract/types/placement/item-owner"
 import {
   payloadWithTrustedProvenance,
   withoutScheduleProvenance,
@@ -3028,6 +3033,49 @@ class TaskSchedulerImpl {
   }
 
   /**
+   * Set, renew or clear (`null`) the contact lease of a task a device moved
+   * here (ADR-0275). Only the move that brought it may; `false` when this host
+   * holds no such task. Not an edit: nothing is rearmed or announced.
+   */
+  async setContactLease(
+    taskId: string,
+    operationId: string,
+    windowMs: number | null
+  ): Promise<boolean> {
+    const updated = await schedulerDb.mutateTask(taskId, (current) => {
+      const { provenance } = current
+      if (provenance?.kind !== "migration" || provenance.operationId !== operationId) return null
+      return {
+        contactLease: windowMs === null ? undefined : { windowMs, renewedAt: Date.now() },
+        updatedAt: current.updatedAt,
+      }
+    })
+    return updated !== null
+  }
+
+  /**
+   * Change what this device knows of that lease on its placeholder, in one
+   * transaction with the check that the move still stands. Answers the owner
+   * as written, or `null` when the task is no longer the host's.
+   */
+  async updateContactGuard(
+    taskId: string,
+    operationId: string,
+    change: (guard: ItemContactGuard | undefined) => ItemContactGuard | undefined
+  ): Promise<ItemOwnerRemoteHost | null> {
+    const updated = await schedulerDb.mutateTask(taskId, (current) => {
+      if (!isOwnedElsewhere(current.owner) || current.owner.operationId !== operationId) return null
+      const { contactGuard, ...owner } = current.owner
+      const next = change(contactGuard)
+      return {
+        owner: next ? { ...owner, contactGuard: next } : owner,
+        updatedAt: current.updatedAt,
+      }
+    })
+    return isOwnedElsewhere(updated?.owner) ? updated.owner : null
+  }
+
+  /**
    * Record who runs a task (ADR-0224) and bring its local arming in line.
    *
    * The one writer of `owner`. `updateTask` refuses a placeholder, so this is
@@ -4113,6 +4161,27 @@ class TaskSchedulerImpl {
         },
         db
       )
+    }
+    // A task moved here pauses while its device is out of contact (ADR-0275).
+    // Read again: a start armed earlier holds the lease as it was then. A
+    // person asking for this run on this host is contact enough.
+    if (triggerSource !== "run-now") {
+      const { contactLease } = (await db.getTask(task.id)) ?? task
+      if (contactLeaseLapsed(contactLease, Date.now())) {
+        log.warn(`Not running ${task.name}: its device has been out of contact too long`)
+        return this.createSkippedExecution(
+          task,
+          {
+            id: executionId,
+            triggerSource,
+            scheduledFor: context.scheduledFor,
+            terminalReason: CONTACT_LOST_TERMINAL_REASON,
+            message: "Skipped: the device this task was moved from has been out of contact",
+            retryAttempt,
+          },
+          db
+        )
+      }
     }
     // An archived workspace starts no new run, whichever path asked.
     // Skipped, not failed: a failure counts toward auto-pause, and restoring
@@ -6618,6 +6687,7 @@ class TaskSchedulerImpl {
           promotion: _promotion,
           owner: _owner,
           humanRevision: _humanRevision,
+          contactLease: _contactLease,
           ...portable
         } = task
         const isMigration = options.provenance?.kind === "migration"

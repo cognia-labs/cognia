@@ -1142,7 +1142,8 @@
     "retryChainActive": "Skipped: retry chain active",
     "retryScheduled": "Failed: retry scheduled",
     "schedulerStopped": "Cancelled: scheduler stopped",
-    "userCancelled": "Cancelled by user"
+    "userCancelled": "Cancelled by user",
+    "contactLost": "Skipped: out of contact with the device it was moved from"
   },
   "testChannel": "Test",
   "testFailed": "Test failed",

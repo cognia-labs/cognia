@@ -5,6 +5,7 @@ import type {
   TaskFilter,
   UpdateScheduledTaskInput,
 } from "@/types/scheduler"
+import { isContactWindow } from "./contact-lease"
 import { schedulerDb, type TaskRunCounts } from "./scheduler-db"
 import { getTaskScheduler } from "./task-scheduler"
 
@@ -17,6 +18,7 @@ const COMMANDS = new Set([
   "scheduled_task_delete",
   "scheduled_task_pause",
   "scheduled_task_resume",
+  "scheduled_task_contact_lease",
   "scheduled_task_run_now",
   "scheduled_task_cancel_run",
   "scheduled_task_backfill",
@@ -184,6 +186,17 @@ export async function dispatchScheduledTaskRpc(
       return scheduler.pauseTask(stringField(payload, "taskId"))
     case "scheduled_task_resume":
       return scheduler.resumeTask(stringField(payload, "taskId"))
+    case "scheduled_task_contact_lease": {
+      const { windowMs } = payload
+      if (windowMs !== null && !isContactWindow(windowMs)) {
+        throw new Error("windowMs must be null or a supported contact window")
+      }
+      return scheduler.setContactLease(
+        stringField(payload, "taskId"),
+        stringField(payload, "operationId"),
+        windowMs
+      )
+    }
     case "scheduled_task_run_now":
       return scheduler.runTaskNow(stringField(payload, "taskId"), {
         triggerSource:

@@ -16,6 +16,16 @@ jest.mock("@/lib/remote-host/migration/service", () => ({
   moveItems: jest.fn(),
   preflightMigration: jest.fn(),
 }))
+jest.mock("@/lib/remote-host/contact-guard", () => ({
+  ...jest.requireActual("@/lib/remote-host/contact-guard"),
+  setContactGuard: jest.fn(),
+}))
+jest.mock("@/components/ui/native-select", () => ({
+  NativeSelect: ({ wrapperClassName: _w, size: _s, ...props }: Record<string, unknown>) => (
+    <select {...props} />
+  ),
+  NativeSelectOption: (props: Record<string, unknown>) => <option {...props} />,
+}))
 jest.mock("@/lib/remote-host/migration/candidates", () => ({ loadAlwaysOnWork: jest.fn() }))
 
 import type { ItemMigrationRow } from "@/lib/db/item-migrations"
@@ -121,6 +131,69 @@ describe("AlwaysOnSection", () => {
     expect(toastSuccess.mock.calls[0]?.[0]).toContain(
       "removed the next time Mac mini can be reached"
     )
+  })
+
+  describe("pausing while out of contact", () => {
+    const HOUR = 3_600_000
+    const guarded = (sentAt: number, state: "active" | "pending" = "active") => ({
+      ...moved,
+      owner: {
+        kind: "remote-host" as const,
+        hostId: "mini",
+        hostLabel: "Mac mini",
+        remoteItemId: "t1",
+        operationId: "op",
+        movedAt: 1,
+        contactGuard: { windowMs: HOUR, sentAt, state },
+      },
+    })
+    const unreachable = async () => {
+      throw new Error("no route to host")
+    }
+
+    it("is off until chosen, then saves the window and reads again", async () => {
+      const load = jest.fn(async () => work())
+      const setGuard = jest.fn(async () => undefined)
+      renderSection({ load, setGuard })
+      const select = await screen.findByRole("combobox", { name: /Morning digest/ })
+      expect(select).toHaveValue("off")
+      fireEvent.change(select, { target: { value: String(HOUR) } })
+      await waitFor(() => expect(setGuard).toHaveBeenCalledWith("t1", HOUR))
+      await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+      expect(toastSuccess).toHaveBeenCalledWith("Saved for “Morning digest”.")
+    })
+
+    it("names a host that is too old for it", async () => {
+      renderSection({
+        load: async () => work(),
+        setGuard: async () => {
+          throw new Error("contact_guard_unsupported")
+        },
+      })
+      fireEvent.change(await screen.findByRole("combobox"), { target: { value: String(HOUR) } })
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith("Mac mini is too old for this. Update it first.")
+      )
+    })
+
+    it("is not offered for a Bot, which keeps running", async () => {
+      renderSection({
+        load: async () =>
+          work({ movedHere: [{ ref: { kind: "bot-installation", id: "b1" }, label: "Support" }] }),
+      })
+      await screen.findByTestId("always-on-take-back-b1")
+      expect(screen.queryByRole("combobox")).toBeNull()
+    })
+
+    it.each([
+      ["has stopped", () => guarded(Date.now() - 2 * HOUR), "will not run twice"],
+      ["is still to stop", () => guarded(Date.now()), "stops starting “Morning digest” at"],
+      ["never confirmed", () => guarded(1, "pending"), "for a while it may run in both places"],
+    ])("says what taking it back means when the copy %s", async (_case, item, text) => {
+      renderSection({ load: async () => work({ movedHere: [item()] }), requestLease: unreachable })
+      fireEvent.click(await screen.findByTestId("always-on-take-back-t1"))
+      expect(await screen.findByTestId("always-on-unreachable")).toHaveTextContent(text)
+    })
   })
 
   it("resumes an interrupted move, and finishes a take-back waiting on the host", async () => {

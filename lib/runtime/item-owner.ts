@@ -1,5 +1,6 @@
 /** Common persisted and wire representation of per-item ownership (ADR-0224). */
 import type {
+  ItemContactGuard,
   ItemOwner,
   ItemOwnerRemoteHost,
 } from "@cognia/plugin-contract/types/placement/item-owner"
@@ -17,6 +18,15 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isTimestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
+}
+
+/** A malformed guard is dropped: without one, a take-back promises nothing. */
+function parseContactGuard(value: unknown): ItemContactGuard | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const { windowMs, sentAt, state } = value as Record<string, unknown>
+  if (!isTimestamp(windowMs) || !isTimestamp(sentAt)) return undefined
+  if (state !== "pending" && state !== "active" && state !== "clearing") return undefined
+  return { windowMs, sentAt, state }
 }
 
 /**
@@ -44,6 +54,7 @@ export function parseItemOwner(value: unknown): ItemOwner | undefined {
     ) {
       return undefined
     }
+    const contactGuard = parseContactGuard(record.contactGuard)
     return {
       kind: "remote-host",
       hostId: record.hostId,
@@ -51,6 +62,7 @@ export function parseItemOwner(value: unknown): ItemOwner | undefined {
       remoteItemId: record.remoteItemId,
       operationId: record.operationId,
       movedAt: record.movedAt,
+      ...(contactGuard ? { contactGuard } : {}),
     }
   }
   return undefined

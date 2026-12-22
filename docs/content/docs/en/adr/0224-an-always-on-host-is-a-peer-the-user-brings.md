@@ -53,7 +53,7 @@ Migration moves an item to the host in four steps, modelled on the thread handof
 3. **Confirm** that the host created and armed it.
 4. **Fence** the local copy: it stays as a disabled placeholder whose owner is the host. The local runtime ignores it; the UI shows where it runs and offers *take back*.
 
-A guided flow lists every movable item after pairing, flags machine-bound items with the reason, and moves what the user selects. In phase A there is no automatic failover: when the owning host is offline the placeholder says so and the user can take the item back. Automatic failover arrives with leases in phase B.
+A guided flow lists every movable item after pairing, flags machine-bound items with the reason, and moves what the user selects. In phase A there is no automatic failover: when the owning host is offline the placeholder says so and the user can take the item back. Automatic failover arrives with leases in phase B. (Amended 2026-12-22: a scheduled task can be told to pause while out of contact, so that a take-back does not run it twice, [ADR-0275](./0275-a-moved-task-can-pause-while-its-device-is-out-of-contact).)
 
 ### Every trigger has a stable occurrence key
 

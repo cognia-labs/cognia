@@ -45,6 +45,20 @@ export interface ItemOwnerRemoteHost {
   /** The migration that moved it; replaying that operation is a no-op. */
   operationId: string
   movedAt: number
+  /** Set while the host's copy pauses out of contact (ADR-0275). Scheduled tasks only. */
+  contactGuard?: ItemContactGuard
+}
+
+/** What this device knows of the lease the host's copy runs under. */
+export interface ItemContactGuard {
+  windowMs: number
+  /** Epoch ms of the last renewal that may have left for the host, on this device's clock. */
+  sentAt: number
+  /**
+   * `pending`: asked for, not confirmed, promises nothing. `active`: the host
+   * holds the lease. `clearing`: being turned off, promises nothing again.
+   */
+  state: "pending" | "active" | "clearing"
 }
 
 /** The three kinds of always-on work that carry an owner. */

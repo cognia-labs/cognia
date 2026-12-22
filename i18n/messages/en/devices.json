@@ -715,7 +715,9 @@
       "unreachableTitle": "{host} cannot be reached",
       "unreachableBody": "You can take “{label}” back without {host}. It runs on this device from now on, but {host} keeps running its copy until it can be told to stop, so for a while it may run in both places.",
       "keepOnHost": "Leave it on the host",
-      "anyway": "Take back anyway"
+      "anyway": "Take back anyway",
+      "stoppedBody": "You can take “{label}” back without {host}. {host} has been out of contact long enough that its copy has stopped starting, so the task will not run twice. A run that had already started may still be finishing.",
+      "stopsAtBody": "{host} stops starting “{label}” at {when} if it stays out of contact. Take it back after that and it does not run twice. If you take it back now, it may run in both places until then."
     },
     "move": {
       "title": "Move work to {host}",
@@ -812,6 +814,17 @@
       "host": "{host} (always on)",
       "here": "This device",
       "hint": "{host} keeps it running when this device is off. Anything tied to this device stays here, and you see why."
+    },
+    "contactGuard": {
+      "label": "If out of contact",
+      "aria": "When to pause “{label}” if {host} is out of contact with this device",
+      "off": "Keep running",
+      "after": "{hours, plural, one {Pause after # hour} other {Pause after # hours}}",
+      "hint": "A paused task starts again by itself once this device is back in contact. Being switched off or offline counts as out of contact.",
+      "pending": "Waiting for {host} to confirm.",
+      "saved": "Saved for “{label}”.",
+      "failed": "Not confirmed by {host}: {error}",
+      "unsupported": "{host} is too old for this. Update it first."
     }
   },
   "hostSecrets": {

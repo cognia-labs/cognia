@@ -444,6 +444,7 @@ mod tests {
         ("scheduled_task_delete", OutputShape::Scalar(ScalarShape::Bool)),
         ("scheduled_task_pause", OutputShape::Scalar(ScalarShape::Bool)),
         ("scheduled_task_resume", OutputShape::Scalar(ScalarShape::Bool)),
+        ("scheduled_task_contact_lease", OutputShape::Scalar(ScalarShape::Bool)),
         ("scheduled_task_run_now", OutputShape::Declared(RootType::NullableObject)),
         ("scheduled_task_cancel_run", OutputShape::Declared(RootType::Object)),
         ("scheduled_task_backfill", OutputShape::Declared(RootType::Array)),

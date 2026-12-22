@@ -3815,6 +3815,95 @@ describe("TaskScheduler", () => {
       scheduler.stop()
     })
 
+    describe("a moved task whose device is out of contact (ADR-0275)", () => {
+      const HOUR = 3_600_000
+      const provenance = { kind: "migration" as const, at: 1, operationId: "op-1" }
+      const lapsed = () => ({ windowMs: HOUR, renewedAt: Date.now() - 2 * HOUR })
+
+      /** `mutateTask` over one stored row, as the store applies it. */
+      function stored(row: ScheduledTask) {
+        const state = { row }
+        mockSchedulerDb.mutateTask.mockImplementation(async (id, change) => {
+          if (id !== state.row.id) return null
+          const patch = change(state.row, undefined)
+          if (!patch) return null
+          state.row = { ...state.row, ...patch }
+          return state.row
+        })
+        return state
+      }
+      afterEach(() => {
+        ;(mockSchedulerDb.mutateTask as jest.Mock).mockReset()
+      })
+
+      it("skips a scheduled start once the lease has run out", async () => {
+        const executor = jest.fn().mockResolvedValue({ success: true })
+        registerTaskExecutor("test", executor)
+        const task = makePolicyTask({ id: "lapsed", provenance, contactLease: lapsed() })
+        mockSchedulerDb.getTask.mockResolvedValue(task)
+        const run = await scheduler.runTaskNow("lapsed", { triggerSource: "schedule" })
+        expect(run).toMatchObject({ status: "skipped", terminalReason: "contact-lost" })
+        expect(executor).not.toHaveBeenCalled()
+      })
+
+      it("starts when the stored lease was renewed after the start was armed", async () => {
+        const executor = jest.fn().mockResolvedValue({ success: true })
+        registerTaskExecutor("test", executor)
+        const armed = makePolicyTask({ id: "renewed", provenance, contactLease: lapsed() })
+        mockSchedulerDb.getTask.mockResolvedValueOnce(armed).mockResolvedValue({
+          ...armed,
+          contactLease: { windowMs: HOUR, renewedAt: Date.now() },
+        })
+        await scheduler.runTaskNow("renewed", { triggerSource: "schedule" })
+        await jest.advanceTimersByTimeAsync(10)
+        expect(executor).toHaveBeenCalledTimes(1)
+      })
+
+      it("still runs when a person on this host asks", async () => {
+        const executor = jest.fn().mockResolvedValue({ success: true })
+        registerTaskExecutor("test", executor)
+        mockSchedulerDb.getTask.mockResolvedValue(
+          makePolicyTask({ id: "asked", provenance, contactLease: lapsed() })
+        )
+        await scheduler.runTaskNow("asked")
+        await jest.advanceTimersByTimeAsync(10)
+        expect(executor).toHaveBeenCalledTimes(1)
+      })
+
+      it("takes a lease only from the move that brought the task", async () => {
+        const state = stored(makePolicyTask({ id: "t", provenance }))
+        await expect(scheduler.setContactLease("t", "op-other", HOUR)).resolves.toBe(false)
+        await expect(scheduler.setContactLease("gone", "op-1", HOUR)).resolves.toBe(false)
+        expect(state.row.contactLease).toBeUndefined()
+        await expect(scheduler.setContactLease("t", "op-1", HOUR)).resolves.toBe(true)
+        expect(state.row.contactLease).toEqual({ windowMs: HOUR, renewedAt: Date.now() })
+        await expect(scheduler.setContactLease("t", "op-1", null)).resolves.toBe(true)
+        expect(state.row.contactLease).toBeUndefined()
+      })
+
+      it("changes the guard only while the same move stands", async () => {
+        const owner = {
+          kind: "remote-host" as const,
+          hostId: "h",
+          hostLabel: "Mac mini",
+          remoteItemId: "t",
+          operationId: "op-1",
+          movedAt: 1,
+        }
+        const guard = { windowMs: HOUR, sentAt: 1, state: "pending" as const }
+        const state = stored(makePolicyTask({ id: "t", owner }))
+        await expect(scheduler.updateContactGuard("t", "op-2", () => guard)).resolves.toBeNull()
+        await expect(scheduler.updateContactGuard("t", "op-1", () => guard)).resolves.toEqual({
+          ...owner,
+          contactGuard: guard,
+        })
+        await scheduler.updateContactGuard("t", "op-1", () => undefined)
+        expect(state.row.owner).toEqual(owner)
+        state.row = { ...state.row, owner: undefined }
+        await expect(scheduler.updateContactGuard("t", "op-1", () => guard)).resolves.toBeNull()
+      })
+    })
+
     describe("overlap policies", () => {
       it("allow: runs concurrently with a running execution", async () => {
         const { executor, release } = makeBlockingExecutor()

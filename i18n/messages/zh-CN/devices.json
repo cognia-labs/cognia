@@ -715,7 +715,9 @@
       "unreachableTitle": "无法连接 {host}",
       "unreachableBody": "可以在不经过 {host} 的情况下收回“{label}”。它会从现在起在本设备运行，但 {host} 在收到停止通知前会继续运行它的副本，因此一段时间内可能两边都在运行。",
       "keepOnHost": "留在主机上",
-      "anyway": "仍然收回"
+      "anyway": "仍然收回",
+      "stoppedBody": "你可以不经过 {host} 直接收回“{label}”。{host} 失联已足够久，它的副本已不再启动，因此任务不会重复运行。此前已经开始的那次运行可能仍在收尾。",
+      "stopsAtBody": "如果一直失联，{host} 会在 {when} 停止启动“{label}”。在那之后收回，任务不会重复运行。如果现在收回，到那时之前它可能在两边同时运行。"
     },
     "move": {
       "title": "将任务迁移到 {host}",
@@ -812,6 +814,17 @@
       "host": "{host}（常驻）",
       "here": "本设备",
       "hint": "本设备关机时，{host} 会继续运行它。与本设备绑定的内容会留在本设备，并说明原因。"
+    },
+    "contactGuard": {
+      "label": "失联时",
+      "aria": "{host} 与本设备失联多久后暂停“{label}”",
+      "off": "继续运行",
+      "after": "{hours, plural, other {# 小时后暂停}}",
+      "hint": "恢复联系后，暂停的任务会自动继续。本设备关机或离线也算失联。",
+      "pending": "正在等待 {host} 确认。",
+      "saved": "已保存“{label}”的设置。",
+      "failed": "{host} 未确认：{error}",
+      "unsupported": "{host} 的版本太旧，不支持此功能。请先更新它。"
     }
   },
   "hostSecrets": {

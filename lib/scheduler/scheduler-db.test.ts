@@ -703,10 +703,12 @@ describe("SchedulerDatabase", () => {
         movedAt: 5,
       }
       const provenance = { kind: "migration" as const, at: 7, operationId: "op-1" }
-      await schedulerDb.createTask(createMockTask({ id: "owned", owner, provenance }))
+      const contactLease = { windowMs: 3_600_000, renewedAt: 7 }
+      await schedulerDb.createTask(createMockTask({ id: "owned", owner, provenance, contactLease }))
       const back = await schedulerDb.getTask("owned")
       expect(back?.owner).toEqual(owner)
       expect(back?.provenance).toEqual(provenance)
+      expect(back?.contactLease).toEqual(contactLease)
       // A row without either reads back as unpinned and authored here; a
       // damaged blob is dropped rather than stranding the task.
       await schedulerDb.createTask(createMockTask({ id: "plain-owner" }))

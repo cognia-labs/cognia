@@ -13,6 +13,7 @@ const scheduler = {
   importTasks: jest.fn(),
   triggerEventTask: jest.fn(),
   cancelExecution: jest.fn(),
+  setContactLease: jest.fn(),
 }
 jest.mock("./task-scheduler", () => ({ getTaskScheduler: () => scheduler }))
 jest.mock("./scheduler-db", () => {
@@ -212,6 +213,30 @@ it("passes a migration's provenance to the import and drops anything malformed",
   await dispatchScheduledTaskRpc("scheduled_task_import", { data })
   expect(scheduler.importTasks).toHaveBeenLastCalledWith({ version: 1, tasks: [] }, "merge", {
     provenance: undefined,
+  })
+})
+
+describe("scheduled_task_contact_lease", () => {
+  const call = (windowMs?: unknown) =>
+    dispatchScheduledTaskRpc("scheduled_task_contact_lease", {
+      taskId: "t1",
+      operationId: "op-1",
+      windowMs,
+    })
+
+  it("sets, and with null clears, the lease under the move that brought the task", async () => {
+    scheduler.setContactLease.mockResolvedValue(true)
+    await expect(call(3_600_000)).resolves.toBe(true)
+    await expect(call(null)).resolves.toBe(true)
+    expect(scheduler.setContactLease.mock.calls).toEqual([
+      ["t1", "op-1", 3_600_000],
+      ["t1", "op-1", null],
+    ])
+  })
+
+  it.each([undefined, 0, 1_000, Infinity, "3600000"])("refuses the window %p", async (windowMs) => {
+    await expect(call(windowMs)).rejects.toThrow("windowMs")
+    expect(scheduler.setContactLease).not.toHaveBeenCalled()
   })
 })
 

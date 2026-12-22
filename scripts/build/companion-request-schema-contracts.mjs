@@ -316,6 +316,8 @@ const scheduledTask = createScheduledTaskInput.omit({ workspaceResolved: true })
   promotion: z.record(z.string(), z.unknown()).optional(),
   owner: z.record(z.string(), z.unknown()).optional(),
   provenance: z.record(z.string(), z.unknown()).optional(),
+  // Host state of a moved task (ADR-0275); dropped on import with the rest.
+  contactLease: z.record(z.string(), z.unknown()).optional(),
 })
 
 const mediaEffect = z.object({
@@ -1103,6 +1105,11 @@ const schemas = {
   }),
   scheduled_task_pause: z.object({ taskId: z.string().min(1) }),
   scheduled_task_resume: z.object({ taskId: z.string().min(1) }),
+  scheduled_task_contact_lease: z.object({
+    taskId: z.string().min(1),
+    operationId: z.string().min(1),
+    windowMs: z.number().int().positive().nullable(),
+  }),
   scheduled_task_run_now: z.object({
     taskId: z.string().min(1),
     triggerSource: taskTriggerSource.optional(),

@@ -15,6 +15,12 @@ jest.mock("@/lib/remote-host/liveness", () => ({
   startHostLivenessLoop: () => startLoop(),
 }))
 
+const stopRenewing = jest.fn()
+const startRenewing = jest.fn(() => stopRenewing)
+jest.mock("@/lib/remote-host/contact-guard", () => ({
+  startContactGuardLoop: () => startRenewing(),
+}))
+
 import {
   HOST_LIVENESS_LOCK,
   RemoteHostLivenessInitializer,
@@ -31,8 +37,10 @@ it("starts the liveness loop on the desktop under one lock, and stops it on unmo
   await waitFor(() => expect(startLoop).toHaveBeenCalledTimes(1))
   expect(hasCapabilityMock).toHaveBeenCalledWith("always-on")
   expect(acquireLockMock).toHaveBeenCalledWith(HOST_LIVENESS_LOCK, expect.any(AbortSignal))
+  expect(startRenewing).toHaveBeenCalledTimes(1)
   unmount()
   expect(stopLoop).toHaveBeenCalledTimes(1)
+  expect(stopRenewing).toHaveBeenCalledTimes(1)
 })
 
 it("does nothing on a shell without paired hosts to manage", async () => {

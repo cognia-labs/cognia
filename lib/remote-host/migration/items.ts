@@ -546,6 +546,7 @@ export function portableScheduledTask(task: ScheduledTask, status: ScheduledTask
     owner: _owner,
     promotion: _promotion,
     provenance: _provenance,
+    contactLease: _contactLease,
     nextRunAt: _nextRunAt,
     lastTerminalAt: _lastTerminalAt,
     ...rest

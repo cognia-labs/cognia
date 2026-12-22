@@ -9,7 +9,8 @@ import { acquireExclusiveWebLock } from "@/lib/runtime/exclusive-web-lock"
 export const HOST_LIVENESS_LOCK = "cognia-remote-host-liveness"
 
 /**
- * Keep the paired remote hosts' liveness current (ADR-0224).
+ * Keep the paired remote hosts' liveness current (ADR-0224), and renew the
+ * contact leases of the tasks this device moved to them (ADR-0275).
  *
  * Desktop only: `always-on` is the shell that holds paired hosts it is not
  * driving and runs the ADR-0136 timing authority that reads their liveness. A
@@ -28,9 +29,13 @@ export function RemoteHostLivenessInitializer() {
     void (async () => {
       const won = await acquireExclusiveWebLock(HOST_LIVENESS_LOCK, lockAbort.signal)
       if (!won || cancelled) return
-      const { startHostLivenessLoop } = await import("@/lib/remote-host/liveness")
+      const [{ startHostLivenessLoop }, { startContactGuardLoop }] = await Promise.all([
+        import("@/lib/remote-host/liveness"),
+        import("@/lib/remote-host/contact-guard"),
+      ])
       if (cancelled) return
-      stop = startHostLivenessLoop()
+      const stops = [startHostLivenessLoop(), startContactGuardLoop()]
+      stop = () => stops.forEach((end) => end())
     })().catch(() => undefined)
 
     return () => {

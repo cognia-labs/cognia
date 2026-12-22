@@ -18206,6 +18206,17 @@
         "continue": "我已批准，继续",
         "title": "{host} 正在等待批准"
       },
+      "contactGuard": {
+        "after": "{hours, plural, other {# 小时后暂停}}",
+        "aria": "{host} 与本设备失联多久后暂停“{label}”",
+        "failed": "{host} 未确认：{error}",
+        "hint": "恢复联系后，暂停的任务会自动继续。本设备关机或离线也算失联。",
+        "label": "失联时",
+        "off": "继续运行",
+        "pending": "正在等待 {host} 确认。",
+        "saved": "已保存“{label}”的设置。",
+        "unsupported": "{host} 的版本太旧，不支持此功能。请先更新它。"
+      },
       "description": "{host} 为本设备运行的定时任务、Bot 和连接。迁移过去的每一项都会在本设备保留一个不运行的占位。",
       "direction": {
         "move": "迁移中",
@@ -18306,6 +18317,8 @@
         "anyway": "仍然收回",
         "awaitingHost": "“{label}”已重新在本设备运行。{host} 上的副本仍在，会在下次连上 {host} 时删除。",
         "keepOnHost": "留在主机上",
+        "stoppedBody": "你可以不经过 {host} 直接收回“{label}”。{host} 失联已足够久，它的副本已不再启动，因此任务不会重复运行。此前已经开始的那次运行可能仍在收尾。",
+        "stopsAtBody": "如果一直失联，{host} 会在 {when} 停止启动“{label}”。在那之后收回，任务不会重复运行。如果现在收回，到那时之前它可能在两边同时运行。",
         "unreachableBody": "可以在不经过 {host} 的情况下收回“{label}”。它会从现在起在本设备运行，但 {host} 在收到停止通知前会继续运行它的副本，因此一段时间内可能两边都在运行。",
         "unreachableTitle": "无法连接 {host}"
       },
@@ -49678,6 +49691,7 @@
       "catchupWindowExpired": "已跳过：超过补跑迟到窗口",
       "concurrencyBlocked": "已跳过：达到主机并发上限",
       "conditionMet": "已暂停：满足监测停止条件",
+      "contactLost": "已跳过：与移出它的设备失联",
       "deprecatedType": "已跳过：任务类型已弃用",
       "ended": "已停止：已过结束时间",
       "executionError": "执行异常",

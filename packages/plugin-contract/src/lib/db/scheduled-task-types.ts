@@ -49,6 +49,8 @@ export interface DBScheduledTask {
   promotion?: string // JSON serialized ScheduledTaskPromotion (promotedAt as ISO)
   owner?: string // JSON serialized ItemOwner (ADR-0224)
   provenance?: string // JSON serialized ScheduledTaskProvenance
+  /** JSON {@link ScheduledTask.contactLease}; not indexed. */
+  contactLease?: string
   onSuccessTaskIds?: string // JSON serialized string[]
   onFailureTaskIds?: string // JSON serialized string[]
   consecutiveFailures?: number

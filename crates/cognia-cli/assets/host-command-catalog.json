@@ -79000,6 +79000,56 @@
       "outputTyped": true
     },
     {
+      "name": "scheduled_task_contact_lease",
+      "category": "automation",
+      "resource": "scheduled-tasks",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "scheduler.manage",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "scheduled_task_contact_lease (scheduler.manage)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operationId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "windowMs": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "taskId",
+          "operationId",
+          "windowMs"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "boolean"
+      },
+      "outputTyped": true
+    },
+    {
       "name": "scheduled_task_create",
       "category": "automation",
       "resource": "scheduled-tasks",
@@ -79473,6 +79523,30 @@
                   },
                   "movedAt": {
                     "type": "number"
+                  },
+                  "contactGuard": {
+                    "type": "object",
+                    "properties": {
+                      "windowMs": {
+                        "type": "number"
+                      },
+                      "sentAt": {
+                        "type": "number"
+                      },
+                      "state": {
+                        "enum": [
+                          "pending",
+                          "active",
+                          "clearing"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "windowMs",
+                      "sentAt",
+                      "state"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -79486,6 +79560,22 @@
                 "additionalProperties": false
               }
             ]
+          },
+          "contactLease": {
+            "type": "object",
+            "properties": {
+              "windowMs": {
+                "type": "number"
+              },
+              "renewedAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "windowMs",
+              "renewedAt"
+            ],
+            "additionalProperties": false
           },
           "provenance": {
             "type": "object",
@@ -80071,6 +80161,30 @@
                         },
                         "movedAt": {
                           "type": "number"
+                        },
+                        "contactGuard": {
+                          "type": "object",
+                          "properties": {
+                            "windowMs": {
+                              "type": "number"
+                            },
+                            "sentAt": {
+                              "type": "number"
+                            },
+                            "state": {
+                              "enum": [
+                                "pending",
+                                "active",
+                                "clearing"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "windowMs",
+                            "sentAt",
+                            "state"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [
@@ -80084,6 +80198,22 @@
                       "additionalProperties": false
                     }
                   ]
+                },
+                "contactLease": {
+                  "type": "object",
+                  "properties": {
+                    "windowMs": {
+                      "type": "number"
+                    },
+                    "renewedAt": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "windowMs",
+                    "renewedAt"
+                  ],
+                  "additionalProperties": false
                 },
                 "provenance": {
                   "type": "object",
@@ -80553,6 +80683,30 @@
                       },
                       "movedAt": {
                         "type": "number"
+                      },
+                      "contactGuard": {
+                        "type": "object",
+                        "properties": {
+                          "windowMs": {
+                            "type": "number"
+                          },
+                          "sentAt": {
+                            "type": "number"
+                          },
+                          "state": {
+                            "enum": [
+                              "pending",
+                              "active",
+                              "clearing"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "windowMs",
+                          "sentAt",
+                          "state"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -80566,6 +80720,22 @@
                     "additionalProperties": false
                   }
                 ]
+              },
+              "contactLease": {
+                "type": "object",
+                "properties": {
+                  "windowMs": {
+                    "type": "number"
+                  },
+                  "renewedAt": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "windowMs",
+                  "renewedAt"
+                ],
+                "additionalProperties": false
               },
               "provenance": {
                 "type": "object",
@@ -81417,6 +81587,14 @@
                       },
                       "additionalProperties": {},
                       "example": {}
+                    },
+                    "contactLease": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {},
+                      "example": {}
                     }
                   },
                   "required": [
@@ -81690,6 +81868,30 @@
                     },
                     "movedAt": {
                       "type": "number"
+                    },
+                    "contactGuard": {
+                      "type": "object",
+                      "properties": {
+                        "windowMs": {
+                          "type": "number"
+                        },
+                        "sentAt": {
+                          "type": "number"
+                        },
+                        "state": {
+                          "enum": [
+                            "pending",
+                            "active",
+                            "clearing"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "windowMs",
+                        "sentAt",
+                        "state"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -81703,6 +81905,22 @@
                   "additionalProperties": false
                 }
               ]
+            },
+            "contactLease": {
+              "type": "object",
+              "properties": {
+                "windowMs": {
+                  "type": "number"
+                },
+                "renewedAt": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "windowMs",
+                "renewedAt"
+              ],
+              "additionalProperties": false
             },
             "provenance": {
               "type": "object",
@@ -82794,6 +83012,30 @@
                     },
                     "movedAt": {
                       "type": "number"
+                    },
+                    "contactGuard": {
+                      "type": "object",
+                      "properties": {
+                        "windowMs": {
+                          "type": "number"
+                        },
+                        "sentAt": {
+                          "type": "number"
+                        },
+                        "state": {
+                          "enum": [
+                            "pending",
+                            "active",
+                            "clearing"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "windowMs",
+                        "sentAt",
+                        "state"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -82807,6 +83049,22 @@
                   "additionalProperties": false
                 }
               ]
+            },
+            "contactLease": {
+              "type": "object",
+              "properties": {
+                "windowMs": {
+                  "type": "number"
+                },
+                "renewedAt": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "windowMs",
+                "renewedAt"
+              ],
+              "additionalProperties": false
             },
             "provenance": {
               "type": "object",
@@ -83591,6 +83849,30 @@
                       },
                       "movedAt": {
                         "type": "number"
+                      },
+                      "contactGuard": {
+                        "type": "object",
+                        "properties": {
+                          "windowMs": {
+                            "type": "number"
+                          },
+                          "sentAt": {
+                            "type": "number"
+                          },
+                          "state": {
+                            "enum": [
+                              "pending",
+                              "active",
+                              "clearing"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "windowMs",
+                          "sentAt",
+                          "state"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -83604,6 +83886,22 @@
                     "additionalProperties": false
                   }
                 ]
+              },
+              "contactLease": {
+                "type": "object",
+                "properties": {
+                  "windowMs": {
+                    "type": "number"
+                  },
+                  "renewedAt": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "windowMs",
+                  "renewedAt"
+                ],
+                "additionalProperties": false
               },
               "provenance": {
                 "type": "object",
@@ -119262,5 +119560,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "aab2805e57f36bb822fc3405fef6c655d03e3e7978f9108d5394ac05a420a0c8"
+  "catalogHash": "eecc0ef902969b8722d7e4b60cfba9bf4fe137e791fdeb5df8a9b7f184eedd5b"
 }

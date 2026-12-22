@@ -224,6 +224,7 @@ describe("portableScheduledTask", () => {
         promotion: { systemTaskId: "s", token: "t", promotedAt: new Date(0) },
         owner: { kind: "this-device", reason: "manual", pinnedAt: 1 },
         endAt: new Date("2031-01-01T00:00:00Z"),
+        contactLease: { windowMs: 3_600_000, renewedAt: 1 },
       }),
       "paused"
     )
@@ -236,7 +237,7 @@ describe("portableScheduledTask", () => {
       lastRunAt: "2029-01-01T09:00:00.000Z",
       runCount: 3,
     })
-    for (const field of ["promotion", "owner", "provenance", "nextRunAt"]) {
+    for (const field of ["promotion", "owner", "provenance", "contactLease", "nextRunAt"]) {
       expect(portable).not.toHaveProperty(field)
     }
   })

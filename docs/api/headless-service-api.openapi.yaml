@@ -171512,6 +171512,186 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/scheduled_task_contact_lease:
+    post:
+      operationId: internalRpcScheduledTaskContactLease
+      tags:
+        - headless-rpc
+      summary: scheduled_task_contact_lease (scheduler.manage)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                taskId:
+                  type: string
+                  minLength: 1
+                operationId:
+                  type: string
+                  minLength: 1
+                windowMs:
+                  anyOf:
+                    - type: integer
+                      exclusiveMinimum: 0
+                      maximum: 9007199254740991
+                    - type: "null"
+              required:
+                - taskId
+                - operationId
+                - windowMs
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: boolean
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/scheduled_task_create:
     post:
       operationId: internalRpcScheduledTaskCreate
@@ -171872,6 +172052,23 @@ paths:
                             type: string
                           movedAt:
                             type: number
+                          contactGuard:
+                            type: object
+                            properties:
+                              windowMs:
+                                type: number
+                              sentAt:
+                                type: number
+                              state:
+                                enum:
+                                  - pending
+                                  - active
+                                  - clearing
+                            required:
+                              - windowMs
+                              - sentAt
+                              - state
+                            additionalProperties: false
                         required:
                           - kind
                           - hostId
@@ -171880,6 +172077,17 @@ paths:
                           - operationId
                           - movedAt
                         additionalProperties: false
+                  contactLease:
+                    type: object
+                    properties:
+                      windowMs:
+                        type: number
+                      renewedAt:
+                        type: number
+                    required:
+                      - windowMs
+                      - renewedAt
+                    additionalProperties: false
                   provenance:
                     type: object
                     properties:
@@ -172750,6 +172958,23 @@ paths:
                                   type: string
                                 movedAt:
                                   type: number
+                                contactGuard:
+                                  type: object
+                                  properties:
+                                    windowMs:
+                                      type: number
+                                    sentAt:
+                                      type: number
+                                    state:
+                                      enum:
+                                        - pending
+                                        - active
+                                        - clearing
+                                  required:
+                                    - windowMs
+                                    - sentAt
+                                    - state
+                                  additionalProperties: false
                               required:
                                 - kind
                                 - hostId
@@ -172758,6 +172983,17 @@ paths:
                                 - operationId
                                 - movedAt
                               additionalProperties: false
+                        contactLease:
+                          type: object
+                          properties:
+                            windowMs:
+                              type: number
+                            renewedAt:
+                              type: number
+                          required:
+                            - windowMs
+                            - renewedAt
+                          additionalProperties: false
                         provenance:
                           type: object
                           properties:
@@ -173247,6 +173483,23 @@ paths:
                                 type: string
                               movedAt:
                                 type: number
+                              contactGuard:
+                                type: object
+                                properties:
+                                  windowMs:
+                                    type: number
+                                  sentAt:
+                                    type: number
+                                  state:
+                                    enum:
+                                      - pending
+                                      - active
+                                      - clearing
+                                required:
+                                  - windowMs
+                                  - sentAt
+                                  - state
+                                additionalProperties: false
                             required:
                               - kind
                               - hostId
@@ -173255,6 +173508,17 @@ paths:
                               - operationId
                               - movedAt
                             additionalProperties: false
+                      contactLease:
+                        type: object
+                        properties:
+                          windowMs:
+                            type: number
+                          renewedAt:
+                            type: number
+                        required:
+                          - windowMs
+                          - renewedAt
+                        additionalProperties: false
                       provenance:
                         type: object
                         properties:
@@ -174027,6 +174291,12 @@ paths:
                               type: string
                             additionalProperties: {}
                             example: {}
+                          contactLease:
+                            type: object
+                            propertyNames:
+                              type: string
+                            additionalProperties: {}
+                            example: {}
                         required:
                           - id
                           - name
@@ -174384,6 +174654,23 @@ paths:
                               type: string
                             movedAt:
                               type: number
+                            contactGuard:
+                              type: object
+                              properties:
+                                windowMs:
+                                  type: number
+                                sentAt:
+                                  type: number
+                                state:
+                                  enum:
+                                    - pending
+                                    - active
+                                    - clearing
+                              required:
+                                - windowMs
+                                - sentAt
+                                - state
+                              additionalProperties: false
                           required:
                             - kind
                             - hostId
@@ -174392,6 +174679,17 @@ paths:
                             - operationId
                             - movedAt
                           additionalProperties: false
+                    contactLease:
+                      type: object
+                      properties:
+                        windowMs:
+                          type: number
+                        renewedAt:
+                          type: number
+                      required:
+                        - windowMs
+                        - renewedAt
+                      additionalProperties: false
                     provenance:
                       type: object
                       properties:
@@ -176095,6 +176393,23 @@ paths:
                               type: string
                             movedAt:
                               type: number
+                            contactGuard:
+                              type: object
+                              properties:
+                                windowMs:
+                                  type: number
+                                sentAt:
+                                  type: number
+                                state:
+                                  enum:
+                                    - pending
+                                    - active
+                                    - clearing
+                              required:
+                                - windowMs
+                                - sentAt
+                                - state
+                              additionalProperties: false
                           required:
                             - kind
                             - hostId
@@ -176103,6 +176418,17 @@ paths:
                             - operationId
                             - movedAt
                           additionalProperties: false
+                    contactLease:
+                      type: object
+                      properties:
+                        windowMs:
+                          type: number
+                        renewedAt:
+                          type: number
+                      required:
+                        - windowMs
+                        - renewedAt
+                      additionalProperties: false
                     provenance:
                       type: object
                       properties:
@@ -176816,6 +177142,23 @@ paths:
                                 type: string
                               movedAt:
                                 type: number
+                              contactGuard:
+                                type: object
+                                properties:
+                                  windowMs:
+                                    type: number
+                                  sentAt:
+                                    type: number
+                                  state:
+                                    enum:
+                                      - pending
+                                      - active
+                                      - clearing
+                                required:
+                                  - windowMs
+                                  - sentAt
+                                  - state
+                                additionalProperties: false
                             required:
                               - kind
                               - hostId
@@ -176824,6 +177167,17 @@ paths:
                               - operationId
                               - movedAt
                             additionalProperties: false
+                      contactLease:
+                        type: object
+                        properties:
+                          windowMs:
+                            type: number
+                          renewedAt:
+                            type: number
+                        required:
+                          - windowMs
+                          - renewedAt
+                        additionalProperties: false
                       provenance:
                         type: object
                         properties:
@@ -238864,6 +239218,7 @@ components:
           - scheduled_task_backfill
           - scheduled_task_cancel_run
           - scheduled_task_cleanup
+          - scheduled_task_contact_lease
           - scheduled_task_create
           - scheduled_task_delete
           - scheduled_task_emit_event
@@ -239394,10 +239749,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1039
-  generatedRequestSchemaCount: 1039
+  internalCommandCount: 1040
+  generatedRequestSchemaCount: 1040
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1039
+  contractRequestSchemaCount: 1040
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1039
+  generatedResponseSchemaCount: 1040
   loopbackOnly: true

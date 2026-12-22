@@ -234,6 +234,15 @@ answers, so for a while it may run in both places. A move or take-back that was 
 off (the app closed, the network dropped) is listed under **Stopped partway** with
 **Resume** or **Finish**, and picks up where it stopped.
 
+For a scheduled task that must never run twice, such as one that sends messages, set
+**If out of contact** beside it to pause after 1, 6, 24 or 72 hours. It is off by default.
+The host then stops starting that task once this device has been out of contact that
+long, and starts it again by itself when contact returns. Being switched off or offline
+counts as out of contact. If you take the task back while the host is unreachable, the
+dialog says whether the host's copy has stopped, or when it will. A run already under
+way finishes, and a one-time task due during the pause is skipped. Bots and connections
+have no such setting.
+
 While an always-on host is online, creating a scheduled task, installing a Bot or
 adding a connection asks where it runs, with the host chosen. Keep it on **This
 device** to stay local; otherwise it is created here and moved straight away, and

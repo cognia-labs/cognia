@@ -19,11 +19,13 @@
  *
  * Taking back an item from a host that cannot be reached is possible, but it
  * says what it means first: the host keeps running its copy until it can be
- * told to stop, so for a while the item may run in both places.
+ * told to stop, so for a while the item may run in both places. A scheduled
+ * task can be told in advance to pause while out of contact (ADR-0275); then
+ * the dialog says when the host's copy has stopped.
  */
 
 import { ArrowRightLeftIcon, RotateCcwIcon, ServerIcon, ShieldAlertIcon } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import { useState } from "react"
 import { toast } from "sonner"
 
@@ -40,6 +42,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { contactGuardSafeAt, setContactGuard } from "@/lib/remote-host/contact-guard"
 import { useAlwaysOnWork } from "@/hooks/remote-host/use-always-on-work"
 import { useMigrationLease } from "@/hooks/remote-host/use-migration-lease"
 import type { ItemMigrationRow } from "@/lib/db/item-migrations"
@@ -55,6 +58,7 @@ import type { HostAdminLease } from "@/lib/tauri/admin-lease"
 
 import { DeviceSection } from "../device-section"
 import { MoveWorkDialog, type MoveWorkDialogDeps } from "./move-work-dialog"
+import { ContactGuardSelect } from "./contact-guard-select"
 import { useMigrationText } from "./migration-text"
 
 export interface AlwaysOnSectionDeps {
@@ -63,6 +67,7 @@ export interface AlwaysOnSectionDeps {
   takeBack?: typeof takeBackItem
   resume?: typeof resumeMove
   finish?: typeof finishPendingTakeBack
+  setGuard?: typeof setContactGuard
   dialog?: MoveWorkDialogDeps
 }
 
@@ -79,6 +84,7 @@ export function AlwaysOnSection({
 }) {
   const t = useTranslations("devices.alwaysOn")
   const text = useMigrationText()
+  const format = useFormatter()
   const hostId = row.hostId ?? null
   const host = row.label
   const { work, error, reload } = useAlwaysOnWork(hostId, deps.load ? { load: deps.load } : {})
@@ -92,7 +98,13 @@ export function AlwaysOnSection({
   /** The action waiting on a person at the host. */
   const [awaiting, setAwaiting] = useState<{ key: string; run: () => Promise<void> } | null>(null)
   /** A take-back the host could not be asked about, waiting on the user's word. */
-  const [unreachable, setUnreachable] = useState<{ item: AlwaysOnItem; error: string } | null>(null)
+  const [unreachable, setUnreachable] = useState<{
+    item: AlwaysOnItem
+    error: string
+    /** When the host's copy has certainly stopped, if it was told to; see `contactGuardSafeAt`. */
+    safeAt: number | null
+    askedAt: number
+  } | null>(null)
 
   const report = (label: string, outcome: MigrationOutcome) => {
     if (outcome.ok && outcome.state === "awaiting-host") {
@@ -141,7 +153,13 @@ export function AlwaysOnSection({
     withLease(
       `${item.ref.kind}:${item.ref.id}`,
       async (adminLease) => report(item.label, await takeBack(item.ref, { adminLease })),
-      (error) => setUnreachable({ item, error })
+      (error) =>
+        setUnreachable({
+          item,
+          error,
+          safeAt: contactGuardSafeAt(item.owner),
+          askedAt: Date.now(),
+        })
     )
 
   const takeBackWithoutHost = async (item: AlwaysOnItem) => {
@@ -151,6 +169,24 @@ export function AlwaysOnSection({
       report(item.label, await takeBack(item.ref, { evenIfHostUnreachable: true }))
     } catch (cause) {
       toast.error(message(cause))
+    } finally {
+      setBusyKey(null)
+      await reload()
+    }
+  }
+
+  const changeGuard = async (item: AlwaysOnItem, windowMs: number | null) => {
+    setBusyKey(`${item.ref.kind}:${item.ref.id}`)
+    try {
+      await (deps.setGuard ?? setContactGuard)(item.ref.id, windowMs)
+      toast.success(t("contactGuard.saved", { label: item.label }))
+    } catch (cause) {
+      const error = message(cause)
+      toast.error(
+        error.startsWith("contact_guard_unsupported")
+          ? t("contactGuard.unsupported", { host })
+          : t("contactGuard.failed", { host, error })
+      )
     } finally {
       setBusyKey(null)
       await reload()
@@ -289,6 +325,17 @@ export function AlwaysOnSection({
                     >
                       {busyKey === key ? t("takingBack") : t("takeBack.action")}
                     </Button>
+                    {item.ref.kind === "scheduled-task" ? (
+                      <ContactGuardSelect
+                        label={item.label}
+                        host={host}
+                        guard={
+                          item.owner?.kind === "remote-host" ? item.owner.contactGuard : undefined
+                        }
+                        disabled={busyKey !== null}
+                        onChange={(windowMs) => void changeGuard(item, windowMs)}
+                      />
+                    ) : null}
                   </li>
                 )
               })}
@@ -334,7 +381,18 @@ export function AlwaysOnSection({
             <AlertDialogDescription className="space-y-2">
               <span className="block break-words">{unreachable?.error}</span>
               <span className="block">
-                {t("takeBack.unreachableBody", { host, label: unreachable?.item.label ?? "" })}
+                {unreachable?.safeAt == null
+                  ? t("takeBack.unreachableBody", { host, label: unreachable?.item.label ?? "" })
+                  : unreachable.safeAt <= unreachable.askedAt
+                    ? t("takeBack.stoppedBody", { host, label: unreachable.item.label })
+                    : t("takeBack.stopsAtBody", {
+                        host,
+                        label: unreachable.item.label,
+                        when: format.dateTime(new Date(unreachable.safeAt), {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        }),
+                      })}
               </span>
             </AlertDialogDescription>
           </AlertDialogHeader>
