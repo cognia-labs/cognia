@@ -1836,3 +1836,41 @@ receipts and operation documents, then destroys the key and metadata; rejoining
 creates a new data generation. Operation reads check the device's current verified
 person and organization standing before reading a partitioned receipt. Legacy
 single-user and non-partitioned receipt keys, storage schema and wire stay unchanged.
+
+## Member desktops on an organization's Host
+
+`compose.member-desktop.yaml` adds the two services beside member desktops
+(ADR-0276). No desktop is offered yet: the provider that uses them is not built,
+and `COGNIA_ORG_MEMBER_DESKTOP_ENABLED` stays off until a Host has qualified.
+
+- **`member-volumes`** keeps one encrypted disk of fixed size per member. It is
+  privileged, because it creates device-mapper devices and mounts filesystems.
+  It has no network, and its socket accepts a volume id from `cognia-server`'s
+  uid and nothing else. Set `COGNIA_MEMBER_VOLUMES_MASTER_KEY_FILE` to a file
+  with the Host's master key. `COGNIA_MEMBER_VOLUMES_DIR` must be on a shared
+  mount, which `/` is under systemd.
+- **`desktop-gateway`** is the only neighbour of each desktop's network. It
+  passes HTTPS to the domains the organization allows (none at first), records
+  each domain with the decision, and lets `cognia-server` reach a desktop's
+  screen.
+
+After `cognia-server rotate-master-key`, seal the disk keys again before the
+service starts with the new key. Until then no disk opens; nothing is lost.
+
+```bash
+docker compose … stop member-volumes
+docker compose … run --rm \
+  -v /path/to/new-master-key:/new-key:ro \
+  -e COGNIA_MEMBER_VOLUMES_NEW_MASTER_KEY_FILE=/new-key \
+  member-volumes rekey
+```
+
+Then point `COGNIA_MEMBER_VOLUMES_MASTER_KEY_FILE` at the new key and start the
+service. An interrupted `rekey` can be repeated.
+
+To check a machine with gVisor and Docker 28 or newer:
+
+```bash
+node scripts/smoke/member-desktop-services.mjs \
+  --volumes-image <image> --gateway-image <image>
+```

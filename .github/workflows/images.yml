@@ -11,6 +11,8 @@ name: Images
 #   ghcr.io/<owner>/cognia-deploy-agent  deploy/docker/Dockerfile.deploy-agent
 #   ghcr.io/<owner>/cognia-ops-controller deploy/docker/Dockerfile.ops-controller
 #   ghcr.io/<owner>/cognia-docker-proxy  deploy/docker/Dockerfile.docker-proxy (ADR-0224 A8)
+#   ghcr.io/<owner>/cognia-member-volumes   deploy/docker/Dockerfile.member-volumes (ADR-0276)
+#   ghcr.io/<owner>/cognia-desktop-gateway  deploy/docker/Dockerfile.desktop-gateway (ADR-0276)
 #   ghcr.io/<owner>/cognia-managed-desktop crates/cognia-automation/src/cua_sandbox/image (ADR-0233)
 #
 # The service images (cognia-signaling, cognia-share, cognia-diagnostics) are
@@ -48,6 +50,8 @@ on:
       - "deploy/docker/Dockerfile.ops-controller"
       - "deploy/docker/Dockerfile.collab-server"
       - "deploy/docker/Dockerfile.docker-proxy"
+      - "deploy/docker/Dockerfile.member-volumes"
+      - "deploy/docker/Dockerfile.desktop-gateway"
       - ".dockerignore"
       # Both app images take first-party plugins only as the pinned release's
       # set, which this action fetches.
@@ -106,6 +110,8 @@ env:
       {"name":"cognia-deploy-agent","context":".","file":"deploy/docker/Dockerfile.deploy-agent","rootCargo":true},
       {"name":"cognia-ops-controller","context":".","file":"deploy/docker/Dockerfile.ops-controller","rootCargo":true},
       {"name":"cognia-docker-proxy","context":".","file":"deploy/docker/Dockerfile.docker-proxy","rootCargo":true},
+      {"name":"cognia-member-volumes","context":".","file":"deploy/docker/Dockerfile.member-volumes","rootCargo":true},
+      {"name":"cognia-desktop-gateway","context":".","file":"deploy/docker/Dockerfile.desktop-gateway","rootCargo":true},
       {"name":"cognia-web","context":".","file":"deploy/compose/Dockerfile.web","pluginArtifacts":true}
     ]
 

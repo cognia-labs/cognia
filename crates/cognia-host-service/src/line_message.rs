@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 /// Write `value` as one line and flush it.
-pub(crate) async fn write_line<W>(writer: &mut W, value: &serde_json::Value) -> Result<(), String>
+pub async fn write_line<W>(writer: &mut W, value: &serde_json::Value) -> Result<(), String>
 where
     W: AsyncWrite + Unpin,
 {
@@ -23,7 +23,7 @@ where
 
 /// Read one line as a JSON value; `None` at a clean end of stream. A line
 /// longer than [`MAX_MESSAGE_BYTES`] or cut before its newline is refused.
-pub(crate) async fn read_line<R>(reader: &mut R) -> Result<Option<serde_json::Value>, String>
+pub async fn read_line<R>(reader: &mut R) -> Result<Option<serde_json::Value>, String>
 where
     R: AsyncBufRead + Unpin,
 {

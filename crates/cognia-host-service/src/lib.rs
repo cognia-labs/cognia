@@ -19,7 +19,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub mod install_home;
-mod line_message;
+pub mod line_message;
+#[cfg(unix)]
+pub mod local_socket;
 pub mod recovery_socket;
 pub mod sd_notify;
 pub mod server;

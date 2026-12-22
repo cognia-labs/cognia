@@ -8,6 +8,16 @@ import { test } from "node:test"
 import { parse } from "yaml"
 import { ESLint } from "eslint"
 
+/** Built from the shared Cargo.lock, so a lock change rebuilds each of them. */
+const ROOT_CARGO_IMAGES = [
+  "cognia-collab",
+  "cognia-deploy-agent",
+  "cognia-ops-controller",
+  "cognia-docker-proxy",
+  "cognia-member-volumes",
+  "cognia-desktop-gateway",
+]
+
 const readWorkflow = (name) =>
   readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8")
 
@@ -1346,6 +1356,8 @@ test("Cargo-only image plans build workspace consumers without unrelated service
       "cognia-deploy-agent",
       "cognia-ops-controller",
       "cognia-docker-proxy",
+      "cognia-member-volumes",
+      "cognia-desktop-gateway",
       "cognia-web",
     ]
   )
@@ -1354,7 +1366,7 @@ test("Cargo-only image plans build workspace consumers without unrelated service
   }
   assert.deepEqual(
     images.filter((image) => image.rootCargo).map((image) => image.name),
-    ["cognia-collab", "cognia-deploy-agent", "cognia-ops-controller", "cognia-docker-proxy"]
+    ROOT_CARGO_IMAGES
   )
   assert.match(plan.run, /images\.filter\(image => image\.rootCargo === true\)/)
   const bundle = jobs["agent-bundle"].steps
@@ -1438,7 +1450,7 @@ test("image planning executes against exact Git trees and preserves full publica
     assert.equal(cargo["cargo-only"], "true")
     assert.deepEqual(
       JSON.parse(cargo["fast-images"]).map((image) => image.name),
-      ["cognia-collab", "cognia-deploy-agent", "cognia-ops-controller", "cognia-docker-proxy"]
+      ROOT_CARGO_IMAGES
     )
     for (const [event, prBase] of [
       ["workflow_dispatch", base],

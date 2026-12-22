@@ -72,6 +72,8 @@
     "cognia-collab-server": "service",
     "cognia-ops-controller": "service",
     "cognia-docker-proxy": "service",
+    "cognia-member-volumes": "service",
+    "cognia-desktop-gateway": "service",
     "cognia-deploy-agent": "service",
     "cognia-host-installer": "service",
     "cognia-sandbox-runner": "service",

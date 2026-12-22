@@ -5,7 +5,7 @@ description: "Amends ADR-0272 and ADR-0233. The first provider for member deskto
 
 # ADR 0276 — A member desktop runs on the organization's own Host first
 
-**Status:** Accepted. Not implemented; plan `docs/plans/2026-12-23-member-desktop-on-host.md`.
+**Status:** Accepted. Usage receipts, the volume service and the desktop gateway are built; no provider uses them yet, so desktops stay off. Plan `docs/plans/2026-12-23-member-desktop-on-host.md`.
 **Date:** 2026-12-23
 **Amends:** [ADR-0272](./0272-multi-user-host-and-cloud-desktop-isolation) (what settles a desktop, who may provide one), [ADR-0233](./0233-a-managed-desktop-accepts-a-delivered-commit) (E2B stays the provider for personal managed desktops)
 
@@ -45,6 +45,8 @@ A check on 2026-12-23 ran that image under gVisor (release-20261019.0, Docker 29
 - Chromium runs without its own sandbox inside the container, so the container is the only boundary around a web page.
 - Installing a Host for desktops needs root once more, for the volume service.
 - Container names do not resolve inside gVisor on these networks, so the gateway is reached by address.
+- The volume keys are sealed under the Host's master key, outside its secret store. After that key is rotated, `cognia-member-volumes rekey` has to seal them again.
+- The gateway stands on every desktop's network, so it refuses to start while its container forwards packets.
 - Not yet known: x86-64, several desktops at once, video-heavy pages, and Docker versions without the isolated gateway mode. Qualification has to answer these before the switch may be turned on.
 
 ## Considered options

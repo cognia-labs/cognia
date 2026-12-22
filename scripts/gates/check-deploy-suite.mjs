@@ -82,6 +82,9 @@ export const ROOT_CONTEXT_RUST_DOCKERFILES = [
   "deploy/docker/Dockerfile.ops-controller",
   // ADR-0224 A8: the always-on host's Docker API proxy.
   "deploy/docker/Dockerfile.docker-proxy",
+  // ADR-0276: member desktops' disks and their gateway.
+  "deploy/docker/Dockerfile.member-volumes",
+  "deploy/docker/Dockerfile.desktop-gateway",
   // ADR-0183: builds the static cognia-sandboxd from the workspace.
   "deploy/bundle/Dockerfile",
 ]
@@ -103,8 +106,10 @@ export const PLUGIN_CONTEXT = "plugin-artifacts"
 
 export const COMPOSE_BASE = "deploy/compose/docker-compose.yml"
 export const COMPOSE_T2 = "deploy/compose/docker-compose.t2.yml"
+/** ADR-0276: the services beside member desktops. */
+export const COMPOSE_MEMBER_DESKTOP = "deploy/compose/compose.member-desktop.yaml"
 /** Compose files whose default images must be published. The CI-only e2e overlay reuses the same images. */
-export const COMPOSE_FILES_WITH_IMAGES = [COMPOSE_BASE, COMPOSE_T2]
+export const COMPOSE_FILES_WITH_IMAGES = [COMPOSE_BASE, COMPOSE_T2, COMPOSE_MEMBER_DESKTOP]
 export const IMAGES_WORKFLOW = ".github/workflows/images.yml"
 export const WORKFLOWS_DIR = ".github/workflows"
 export const INSTANCE_VAR = "COGNIA_INSTANCE"

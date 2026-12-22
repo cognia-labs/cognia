@@ -1,0 +1,37 @@
+# ADR-0276 §6. The only neighbour of a member desktop's isolated network: an
+# allowlist proxy on one side, the way in for the Host's viewer on the other.
+[package]
+name = "cognia-desktop-gateway"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "The gateway beside each member desktop: HTTPS to the organization's allowed domains out, the Host's viewer in, nothing else."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cognia_desktop_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cognia-desktop-gateway"
+path = "src/main.rs"
+
+[dependencies]
+# The filtering proxy: allowlist, one DNS answer, no private address.
+cognia-exec-sandbox = { path = "../cognia-exec-sandbox" }
+# Local socket and line framing shared with the Host's other services.
+cognia-host-service = { path = "../cognia-host-service" }
+cognia-net = { path = "../cognia-net" }
+parking_lot.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

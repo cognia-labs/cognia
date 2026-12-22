@@ -46,6 +46,41 @@ pub enum ProxyEndpoint {
     Unix(std::path::PathBuf),
 }
 
+/// What the proxy decided about one well-formed request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EgressOutcome {
+    /// The name is allowed and has a public address; the dial follows.
+    Allowed,
+    /// The name, the port or the method is not.
+    NotAllowed,
+    /// The name is allowed but resolves to no public address.
+    PrivateAddress,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EgressDecision {
+    pub host: String,
+    pub port: u16,
+    pub outcome: EgressOutcome,
+}
+
+/// Told every decision before it takes effect. Returning `false` means it
+/// could not be recorded, and the request is refused.
+#[derive(Clone)]
+pub struct EgressObserver(Arc<dyn Fn(EgressDecision) -> bool + Send + Sync>);
+
+impl EgressObserver {
+    pub fn new(observe: impl Fn(EgressDecision) -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(observe))
+    }
+}
+
+impl std::fmt::Debug for EgressObserver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EgressObserver")
+    }
+}
+
 /// Resource bounds shared by listeners and the accepted-stream handler.
 #[derive(Clone, Debug)]
 pub struct ProxyPolicy {
@@ -55,6 +90,10 @@ pub struct ProxyPolicy {
     /// them is dialed directly; every other loopback or private target stays
     /// forbidden.
     pub loopback_ports: Vec<u16>,
+    /// When set, only `CONNECT` to one of these ports is admitted, and no
+    /// plain HTTP request at all.
+    pub connect_ports: Option<Vec<u16>>,
+    pub observer: Option<EgressObserver>,
     pub max_concurrent_connections: usize,
     pub header_timeout: Duration,
     pub dns_timeout: Duration,
@@ -69,6 +108,8 @@ impl Default for ProxyPolicy {
         Self {
             allowlist: Vec::new(),
             loopback_ports: Vec::new(),
+            connect_ports: None,
+            observer: None,
             max_concurrent_connections: 128,
             header_timeout: Duration::from_secs(10),
             dns_timeout: Duration::from_secs(5),
@@ -101,6 +142,23 @@ impl ProxyPolicy {
             ));
         }
         Ok(())
+    }
+
+    fn admits_method(&self, request: &Request) -> bool {
+        self.connect_ports
+            .as_ref()
+            .is_none_or(|ports| request.connect && ports.contains(&request.port))
+    }
+
+    /// `false` when the decision could not be recorded.
+    fn observe(&self, request: &Request, outcome: EgressOutcome) -> bool {
+        self.observer.as_ref().is_none_or(|observer| {
+            (observer.0)(EgressDecision {
+                host: request.host.clone(),
+                port: request.port,
+                outcome,
+            })
+        })
     }
 }
 
@@ -928,7 +986,10 @@ where
     let loopback = admitted_loopback(&request.host, request.port, &policy.loopback_ports);
     // Host and URI authorities have been checked for exact canonical equality;
     // they therefore share this allowlist decision and this single DNS result.
-    if loopback.is_none() && !is_host_allowed(&request.host, &policy.allowlist) {
+    if !policy.admits_method(&request)
+        || (loopback.is_none() && !is_host_allowed(&request.host, &policy.allowlist))
+    {
+        policy.observe(&request, EgressOutcome::NotAllowed);
         return reject(&mut client, "403 Forbidden", policy.header_timeout).await;
     }
     let upstream = if let Some(target) = loopback {
@@ -963,7 +1024,11 @@ where
                 .collect(),
         );
         if vetted.is_empty() {
+            policy.observe(&request, EgressOutcome::PrivateAddress);
             return reject(&mut client, "403 Forbidden", policy.header_timeout).await;
+        }
+        if !policy.observe(&request, EgressOutcome::Allowed) {
+            return reject(&mut client, "503 Service Unavailable", policy.header_timeout).await;
         }
         match dial_any(network, &request.host, request.port, &vetted, policy.dial_timeout).await {
             Ok(upstream) => upstream,
@@ -1467,6 +1532,78 @@ mod tests {
             }
             assert!(fake.dials.lock().unwrap().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn connect_ports_refuse_other_ports_and_plain_http() {
+        let fake = Arc::new(FakeNetwork::new(&["93.184.216.34"]));
+        for (request, admitted) in [
+            (&b"CONNECT allowed.test:443 HTTP/1.1\r\n\r\n"[..], true),
+            (&b"CONNECT allowed.test:22 HTTP/1.1\r\n\r\n"[..], false),
+            (
+                &b"GET http://allowed.test:443/ HTTP/1.1\r\nHost: allowed.test:443\r\n\r\n"[..],
+                false,
+            ),
+        ] {
+            let policy = ProxyPolicy {
+                connect_ports: Some(vec![443]),
+                ..policy()
+            };
+            let before = fake.dials.lock().unwrap().len();
+            let upstream = fake.upstream();
+            let (mut client, handler) = spawn_client(policy, &fake);
+            client.write_all(request).await.unwrap();
+            client.shutdown().await.unwrap();
+            drop(upstream);
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).await.unwrap();
+            let _ = handler.await.unwrap();
+            let expected: &[u8] = if admitted { b"HTTP/1.1 200" } else { b"HTTP/1.1 403" };
+            assert!(response.starts_with(expected));
+            let dialed = fake.dials.lock().unwrap().len() - before;
+            assert_eq!(dialed, usize::from(admitted));
+        }
+    }
+
+    #[tokio::test]
+    async fn every_decision_is_observed_and_an_unrecorded_one_is_refused() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = |recorded: bool| {
+            let seen = seen.clone();
+            ProxyPolicy {
+                observer: Some(EgressObserver::new(move |decision| {
+                    seen.lock().unwrap().push((decision.host, decision.outcome));
+                    recorded
+                })),
+                ..policy()
+            }
+        };
+        let ask = |policy: ProxyPolicy, fake: Arc<FakeNetwork>, host: &'static str| async move {
+            let (mut client, handler) = spawn_client(policy, &fake);
+            let request = format!("CONNECT {host}:443 HTTP/1.1\r\n\r\n");
+            client.write_all(request.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).await.unwrap();
+            let _ = handler.await.unwrap();
+            let dialed = !fake.dials.lock().unwrap().is_empty();
+            (response, dialed)
+        };
+        let public = || Arc::new(FakeNetwork::new(&["93.184.216.34"]));
+        ask(record(true), public(), "denied.test").await;
+        let private = Arc::new(FakeNetwork::new(&["10.0.0.1"]));
+        ask(record(true), private, "allowed.test").await;
+        let (response, dialed) = ask(record(false), public(), "allowed.test").await;
+        assert!(response.starts_with(b"HTTP/1.1 503"));
+        assert!(!dialed);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                ("denied.test".to_string(), EgressOutcome::NotAllowed),
+                ("allowed.test".to_string(), EgressOutcome::PrivateAddress),
+                ("allowed.test".to_string(), EgressOutcome::Allowed),
+            ]
+        );
     }
 
     #[tokio::test]

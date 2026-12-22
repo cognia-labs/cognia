@@ -1,0 +1,104 @@
+# The two services beside member desktops on an organization's own Host
+# (ADR-0276): their encrypted disks and their only way in and out.
+#
+#   docker compose \
+#     -f docker-compose.yml \
+#     -f docker-compose.t2.yml \
+#     -f docker-compose.runtime-environment.yml \
+#     -f compose.org-multi-tenant.yaml \
+#     -f compose.member-desktop.yaml \
+#     --profile server up -d --wait
+#
+# These services alone do not offer desktops: COGNIA_ORG_MEMBER_DESKTOP_ENABLED
+# stays off until this Host has qualified (ADR-0276, WP8 of its plan).
+services:
+  # The one privileged container of the deployment, and why: it attaches loop
+  # devices, creates device-mapper devices and mounts filesystems. It has no
+  # network, and its socket takes a volume id and nothing else.
+  member-volumes:
+    profiles: [server]
+    image: ${COGNIA_MEMBER_VOLUMES_IMAGE:-ghcr.io/cognia-labs/cognia-member-volumes:latest}
+    build:
+      context: ../../
+      dockerfile: deploy/docker/Dockerfile.member-volumes
+    privileged: true
+    network_mode: none
+    read_only: true
+    environment:
+      COGNIA_MEMBER_VOLUMES_SOCKET: /run/cognia-member-volumes/service.sock
+      COGNIA_MEMBER_VOLUMES_DIR: ${COGNIA_MEMBER_VOLUMES_DIR:-/var/lib/cognia-member-volumes}
+      COGNIA_MEMBER_VOLUMES_ALLOWED_UIDS: ${COGNIA_MEMBER_VOLUMES_ALLOWED_UIDS:-10001}
+      COGNIA_MEMBER_VOLUME_SIZE_MIB: ${COGNIA_MEMBER_VOLUME_SIZE_MIB:-10240}
+      COGNIA_MEMBER_VOLUMES_RESERVE_MIB: ${COGNIA_MEMBER_VOLUMES_RESERVE_MIB:-10240}
+      COGNIA_MASTER_KEY_FILE: /run/secrets/member_volumes_master_key
+    secrets: [member_volumes_master_key]
+    volumes:
+      # The same path on both sides, shared: the Docker daemon mounts an opened
+      # volume into the desktop from the Host's own mount table.
+      - type: bind
+        source: ${COGNIA_MEMBER_VOLUMES_DIR:-/var/lib/cognia-member-volumes}
+        target: ${COGNIA_MEMBER_VOLUMES_DIR:-/var/lib/cognia-member-volumes}
+        bind:
+          propagation: rshared
+          create_host_path: true
+      - /dev:/dev
+      - cognia_member_volumes_socket:/run/cognia-member-volumes
+    tmpfs:
+      - /run/cryptsetup:size=1m,mode=0700
+      - /tmp:size=16m,noexec,nosuid,nodev
+    cpus: 1.0
+    mem_limit: 512m
+    pids_limit: 64
+    restart: unless-stopped
+
+  # Joins each desktop's isolated network as the desktop is made. Its own
+  # network below is the way out.
+  desktop-gateway:
+    profiles: [server]
+    image: ${COGNIA_DESKTOP_GATEWAY_IMAGE:-ghcr.io/cognia-labs/cognia-desktop-gateway:latest}
+    build:
+      context: ../../
+      dockerfile: deploy/docker/Dockerfile.desktop-gateway
+    environment:
+      COGNIA_DESKTOP_GATEWAY_LISTEN: 0.0.0.0:3128
+      COGNIA_DESKTOP_GATEWAY_SOCKET: /run/cognia-desktop-gateway/control.sock
+      COGNIA_DESKTOP_GATEWAY_ALLOWED_UIDS: ${COGNIA_DESKTOP_GATEWAY_ALLOWED_UIDS:-10001}
+      COGNIA_DESKTOP_GATEWAY_STATE_DIR: /var/lib/cognia-desktop-gateway
+      # Every desktop network is cut from this range. Change it when the
+      # organization's own network already uses it.
+      COGNIA_DESKTOP_SUBNET: ${COGNIA_DESKTOP_SUBNET:-10.213.0.0/16}
+      # An organization behind its own proxy.
+      HTTPS_PROXY: ${COGNIA_DESKTOP_GATEWAY_HTTPS_PROXY:-}
+    networks: [desktop_egress]
+    # Docker forwards packets inside a container by default. The gateway refuses
+    # to start then: a desktop could route around the proxy.
+    sysctls:
+      net.ipv4.ip_forward: "0"
+    volumes:
+      - cognia_desktop_gateway_state:/var/lib/cognia-desktop-gateway
+      - cognia_desktop_gateway_socket:/run/cognia-desktop-gateway
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    cpus: 1.0
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+
+networks:
+  desktop_egress: {}
+
+secrets:
+  # The Host's master key, as a file with 64 hex digits. The volume service
+  # seals each member's disk key under it.
+  member_volumes_master_key:
+    file: ${COGNIA_MEMBER_VOLUMES_MASTER_KEY_FILE:?set COGNIA_MEMBER_VOLUMES_MASTER_KEY_FILE to a file holding the Host master key}
+
+volumes:
+  cognia_member_volumes_socket:
+    name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_member_volumes_socket
+  cognia_desktop_gateway_state:
+    name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_desktop_gateway_state
+  cognia_desktop_gateway_socket:
+    name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_desktop_gateway_socket

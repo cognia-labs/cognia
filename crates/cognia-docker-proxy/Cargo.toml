@@ -16,6 +16,7 @@ name = "cognia-docker-proxy"
 path = "src/main.rs"
 
 [dependencies]
+cognia-host-service = { path = "../cognia-host-service" }
 bytes.workspace = true
 sha2.workspace = true
 hex.workspace = true

@@ -3,56 +3,11 @@
 //! host-updates agent (ADR-0265). Configuration is in
 //! [`cognia_docker_proxy::config`].
 
-use std::path::Path;
-
 use cognia_docker_proxy::config::{Listen, ProxyConfig};
 use cognia_docker_proxy::proxy::Proxy;
 use cognia_docker_proxy::Role;
-use tokio::net::{TcpListener, UnixListener, UnixStream};
-
-/// Enforce `SO_PEERCRED` UID allowlist before accepting any HTTP bytes (ADR-0272 F03).
-fn check_peer_uid(stream: &UnixStream, allowed_uids: &[u32]) -> Result<(), String> {
-    if allowed_uids.is_empty() {
-        return Ok(());
-    }
-    let uid = stream
-        .peer_cred()
-        .map_err(|e| format!("cannot read Unix socket peer credentials: {e}"))?
-        .uid();
-    if !allowed_uids.contains(&uid) {
-        return Err(format!(
-            "refused Docker proxy connection from unauthorized peer uid {uid}"
-        ));
-    }
-    Ok(())
-}
-
-/// Bind the Unix listener, replacing a socket a previous run left behind.
-/// Anything else at the path is refused, never deleted: a misconfigured
-/// `COGNIA_DOCKER_PROXY_LISTEN` must not remove the file it names.
-fn bind_unix(path: &Path, socket_mode: u32) -> Result<UnixListener, String> {
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create socket directory {}: {e}", parent.display()))?;
-    }
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(path)
-            .map_err(|e| format!("cannot replace the stale socket {}: {e}", path.display()))?,
-        Ok(_) => {
-            return Err(format!(
-                "{} exists and is not a socket; refusing to replace it",
-                path.display()
-            ))
-        }
-        Err(_) => {}
-    }
-    let listener =
-        UnixListener::bind(path).map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(socket_mode))
-        .map_err(|e| format!("cannot set permissions on {}: {e}", path.display()))?;
-    Ok(listener)
-}
+use cognia_host_service::local_socket;
+use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> Result<(), String> {
@@ -104,7 +59,7 @@ async fn main() -> Result<(), String> {
             }
         }
         Listen::Unix(path) => {
-            let listener = bind_unix(&path, config.socket_mode)?;
+            let listener = local_socket::bind(&path, config.socket_mode)?;
             let allowed_uids = std::sync::Arc::new(config.allowed_uids.clone());
             tracing::info!(
                 path = %path.display(),
@@ -117,9 +72,12 @@ async fn main() -> Result<(), String> {
                     .accept()
                     .await
                     .map_err(|e| format!("accept failed: {e}"))?;
-                if let Err(reason) = check_peer_uid(&stream, &allowed_uids) {
-                    tracing::warn!(%reason, "rejected unauthorized Unix socket peer");
-                    continue;
+                // No list disables the check, which only a single-user Host may do.
+                if !allowed_uids.is_empty() {
+                    if let Err(reason) = local_socket::check_peer(&stream, &allowed_uids) {
+                        tracing::warn!(%reason, "rejected unauthorized Unix socket peer");
+                        continue;
+                    }
                 }
                 let proxy = proxy.clone();
                 tokio::spawn(async move {
@@ -129,46 +87,5 @@ async fn main() -> Result<(), String> {
                 });
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_stale_socket_is_replaced_and_anything_else_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("proxy.sock");
-        // Fresh path.
-        let first = bind_unix(&path, 0o660).unwrap();
-        drop(first);
-        // The socket file the first listener left behind.
-        assert!(path.exists());
-        bind_unix(&path, 0o660).expect("a stale socket is replaced");
-
-        let file = dir.path().join("not-a-socket");
-        std::fs::write(&file, b"keep me").unwrap();
-        assert!(bind_unix(&file, 0o660).unwrap_err().contains("not a socket"));
-        assert_eq!(std::fs::read(&file).unwrap(), b"keep me");
-    }
-
-    #[tokio::test]
-    async fn unix_peer_uid_check_allows_matching_uid_and_rejects_others() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("peer.sock");
-        let listener = bind_unix(&path, 0o666).unwrap();
-        let client_path = path.clone();
-        let client = tokio::spawn(async move { UnixStream::connect(&client_path).await.unwrap() });
-        let (server_stream, _) = listener.accept().await.unwrap();
-        let _client_stream = client.await.unwrap();
-        let my_uid = server_stream.peer_cred().unwrap().uid();
-
-        assert!(check_peer_uid(&server_stream, &[my_uid]).is_ok());
-        assert!(check_peer_uid(&server_stream, &[]).is_ok());
-        let denied_uid = my_uid.wrapping_add(1);
-        assert!(check_peer_uid(&server_stream, &[denied_uid])
-            .unwrap_err()
-            .contains("unauthorized peer uid"));
     }
 }

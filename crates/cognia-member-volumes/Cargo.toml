@@ -1,0 +1,42 @@
+# ADR-0276 §5. The root service that holds the encrypted disk of each member
+# desktop. It takes a volume id over a Unix socket and nothing else: no path,
+# no size and no command crosses that boundary.
+[package]
+name = "cognia-member-volumes"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Encrypted fixed-size volumes for member desktops: create, open, close and destroy by id, behind a uid-checked Unix socket."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cognia_member_volumes"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cognia-member-volumes"
+path = "src/main.rs"
+
+[dependencies]
+# Local socket and line framing shared with the Host's other services.
+cognia-host-service = { path = "../cognia-host-service" }
+# The Host's master key and its sealed envelope.
+cognia-secrets = { path = "../cognia-secrets" }
+parking_lot.workspace = true
+rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
+zeroize = "1"
+
+[target."cfg(unix)".dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

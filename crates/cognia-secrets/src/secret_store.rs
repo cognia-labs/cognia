@@ -1137,7 +1137,10 @@ pub fn seal_namespace(namespace: &str, plaintext: &[u8]) -> Result<Vec<u8>, Stri
     seal_envelope(&global()?.read().key, namespace, plaintext)
 }
 
-fn seal_envelope(key: &[u8; 32], namespace: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+/// [`seal_namespace`] with an explicit key, for a process that is given the
+/// Host's master key but does not open its secret store (ADR-0276's member
+/// volume service).
+pub fn seal_envelope(key: &[u8; 32], namespace: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
     use aes_gcm::aead::Payload;
     if namespace.is_empty() || namespace.len() > 1024 {
         return Err("secret-store invalid envelope namespace".into());
@@ -1164,7 +1167,8 @@ pub fn open_namespace(namespace: &str, blob: &[u8]) -> Result<Vec<u8>, String> {
     open_envelope(&global()?.read().key, namespace, blob)
 }
 
-fn open_envelope(key: &[u8; 32], namespace: &str, blob: &[u8]) -> Result<Vec<u8>, String> {
+/// [`open_namespace`] with an explicit key; the counterpart of [`seal_envelope`].
+pub fn open_envelope(key: &[u8; 32], namespace: &str, blob: &[u8]) -> Result<Vec<u8>, String> {
     use aes_gcm::aead::Payload;
     if namespace.is_empty() || namespace.len() > 1024 || blob.len() < 28 {
         return Err("secret-store invalid envelope".into());

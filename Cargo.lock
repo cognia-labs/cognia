@@ -2446,6 +2446,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognia-desktop-gateway"
+version = "0.1.0"
+dependencies = [
+ "cognia-exec-sandbox",
+ "cognia-host-service",
+ "cognia-net",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "cognia-desktop-guest"
 version = "0.1.0"
 dependencies = [
@@ -2467,6 +2483,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "cognia-external-agent",
+ "cognia-host-service",
  "hex",
  "http-body-util",
  "hyper",
@@ -2924,6 +2941,24 @@ dependencies = [
  "tokio",
  "uuid",
  "webp",
+]
+
+[[package]]
+name = "cognia-member-volumes"
+version = "0.1.0"
+dependencies = [
+ "cognia-host-service",
+ "cognia-secrets",
+ "libc",
+ "parking_lot",
+ "rand 0.10.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

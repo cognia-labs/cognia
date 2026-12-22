@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1.7
+# The encrypted disks of member desktops (ADR-0276 §5). Tracks the
+# `rust-toolchain.toml` pin: the build runs `--locked` against the shared root
+# Cargo.lock, whose floor is the workspace channel.
+FROM rust:1.99.0-bookworm AS builder
+WORKDIR /src
+COPY . .
+RUN cargo build --locked --release -p cognia-member-volumes
+
+FROM debian:bookworm-slim AS runtime
+# cryptsetup, mkfs.ext4 and e2fsck. mount, umount and fallocate come with
+# Debian's own util-linux packages.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends cryptsetup-bin e2fsprogs \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /src/target/release/cognia-member-volumes /usr/local/bin/cognia-member-volumes
+# No udev answers inside a container; device-mapper makes its own nodes.
+ENV DM_DISABLE_UDEV=1
+# Root and privileged: it attaches loop devices, creates device-mapper devices
+# and mounts filesystems. compose.member-desktop.yaml gives it no network.
+ENTRYPOINT ["/usr/local/bin/cognia-member-volumes"]

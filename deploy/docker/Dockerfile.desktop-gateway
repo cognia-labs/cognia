@@ -1,0 +1,17 @@
+# syntax=docker/dockerfile:1.7
+# The one neighbour of every member desktop's network (ADR-0276 §6). Tracks the
+# `rust-toolchain.toml` pin: the build runs `--locked` against the shared root
+# Cargo.lock, whose floor is the workspace channel.
+FROM rust:1.99.0-bookworm AS builder
+WORKDIR /src
+COPY . .
+RUN cargo build --locked --release -p cognia-desktop-gateway
+
+FROM debian:bookworm-slim AS runtime
+RUN groupadd --gid 10003 cognia-gateway \
+    && useradd --uid 10003 --gid 10003 --no-create-home --shell /usr/sbin/nologin cognia-gateway \
+    && install -d -o 10003 -g 10003 /var/lib/cognia-desktop-gateway /run/cognia-desktop-gateway
+COPY --from=builder /src/target/release/cognia-desktop-gateway /usr/local/bin/cognia-desktop-gateway
+USER 10003:10003
+EXPOSE 3128
+ENTRYPOINT ["/usr/local/bin/cognia-desktop-gateway"]

@@ -5,7 +5,7 @@ description: "修订 ADR-0272 和 ADR-0233。成员桌面的第一个提供方�
 
 # ADR 0276 — 成员桌面先运行在组织自己的 Host 上
 
-**状态：** 已接受。尚未实现；计划见 `docs/plans/2026-12-23-member-desktop-on-host.md`。
+**状态：** 已接受。用量凭证、卷服务和桌面网关已完成；还没有提供方使用它们，桌面仍然关闭。计划见 `docs/plans/2026-12-23-member-desktop-on-host.md`。
 **日期：** 2026-12-23
 **修订：** [ADR-0272](./0272-multi-user-host-and-cloud-desktop-isolation)（什么能结清一台桌面、谁能提供桌面）、[ADR-0233](./0233-a-managed-desktop-accepts-a-delivered-commit)（E2B 仍是个人托管桌面的提供方）
 
@@ -45,6 +45,8 @@ ADR-0272 设计了每名成员专用的桌面，`MemberDesktopPool` 列出了提
 - Chromium 在容器内不启用自带沙箱，因此容器是网页外唯一的边界。
 - 为桌面安装 Host 时，卷服务需要再次使用 root 权限。
 - 在这些网络上，gVisor 内无法解析容器名，因此通过地址访问网关。
+- 卷密钥由 Host 主密钥封装，但不在它的密钥库里。主密钥轮换后，需要用 `cognia-member-volumes rekey` 重新封装。
+- 网关接在每台桌面的网络上，所以它的容器一旦开启报文转发，网关就拒绝启动。
 - 尚不清楚：x86-64、多台桌面同时运行、视频较多的页面，以及不支持隔离网关模式的 Docker 版本。开启开关之前，资格验证必须给出答案。
 
 ## 备选方案
