@@ -110797,6 +110797,21 @@ paths:
                   type: string
                 backupId:
                   type: string
+                execution:
+                  type: object
+                  description: "Names this change so its caller can cancel it: sending the same command again with the same `id` and
+                    `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers
+                    `plugin_change_cancelled`; a cancel that comes later changes nothing."
+                  required:
+                    - id
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 200
+                    cancel:
+                      type: boolean
+                  additionalProperties: false
               additionalProperties: false
       responses:
         "200":
@@ -111961,6 +111976,21 @@ paths:
                 expectedVersion:
                   type: string
                   minLength: 1
+                execution:
+                  type: object
+                  description: "Names this change so its caller can cancel it: sending the same command again with the same `id` and
+                    `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers
+                    `plugin_change_cancelled`; a cancel that comes later changes nothing."
+                  required:
+                    - id
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 200
+                    cancel:
+                      type: boolean
+                  additionalProperties: false
               additionalProperties: false
       responses:
         "200":
@@ -112705,6 +112735,21 @@ paths:
                       type: string
                       description: Plugin manifest JSON. Must parse, declare an `id` equal to `pluginId`, and a non-empty `version`.
                   additionalProperties: false
+                execution:
+                  type: object
+                  description: "Names this change so its caller can cancel it: sending the same command again with the same `id` and
+                    `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers
+                    `plugin_change_cancelled`; a cancel that comes later changes nothing."
+                  required:
+                    - id
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 200
+                    cancel:
+                      type: boolean
+                  additionalProperties: false
               additionalProperties: false
       responses:
         "200":
@@ -112902,6 +112947,18 @@ paths:
                   example: {}
                 deferCommit:
                   type: boolean
+                execution:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 200
+                    cancel:
+                      type: boolean
+                  required:
+                    - id
+                  additionalProperties: false
               required:
                 - repo
               additionalProperties: false

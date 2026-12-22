@@ -14,6 +14,10 @@ import { loggers } from "@cognia/logging"
 
 import { getPlugin } from "@/lib/db/plugins"
 import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
+import {
+  PluginInstallCancelledError,
+  throwIfInstallCancelled,
+} from "@/lib/plugin/lifecycle/install-cancellation"
 import { isTauri } from "@/lib/tauri"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import type {
@@ -51,6 +55,8 @@ export interface CogpackInstallContext {
    * replaces anything. `null` means the user declined; the old package stays.
    */
   reviewStagedWasm?: (staged: StagedWasmReview) => Promise<WasmCapabilityGrantDecision | null>
+  /** Stops the install before its commit, with a `PluginInstallCancelledError`. */
+  signal?: AbortSignal
 }
 
 export interface MemberResolution {
@@ -152,14 +158,14 @@ export async function resolveCogpackMember(
         if (other) return failed("pin-mismatch", other)
         return {
           manifest: preview.manifest,
-          install: async ({ viaCogpack }) => {
+          install: async ({ viaCogpack, signal }) => {
             const { getPluginManager } = await import("@/lib/plugin/core/manager")
             await getPluginManager().installPluginFromGithub(
               `${preview.ref.owner}/${preview.ref.repo}`,
               preview.ref.ref,
               preview.ref.subdir,
               preview.generatedFiles,
-              { viaCogpack }
+              { viaCogpack, signal }
             )
           },
         }
@@ -197,14 +203,16 @@ export async function resolveCogpackMember(
         const checksum = source.checksum ?? published.checksum
         return {
           manifest: staged.manifest,
-          install: async ({ viaCogpack }) => {
+          install: async ({ viaCogpack, signal }) => {
             const result = await marketplace.installPlugin(member.id, source.version, {
               // The review already listed what is missing; nothing is pulled in silently.
               installDependencies: false,
               viaCogpack,
               // Checked again at install: the registry may change in between.
               ...(checksum ? { expectedChecksum: checksum } : {}),
+              signal,
             })
+            if (result.cancelled) throw new PluginInstallCancelledError(result.error)
             if (!result.success) throw new Error(result.error ?? "Registry install failed")
           },
         }
@@ -226,9 +234,12 @@ export async function resolveCogpackMember(
         if (other) return failed("pin-mismatch", other)
         return {
           manifest: preview.manifest,
-          install: async ({ viaCogpack, grantDecision }) => {
+          install: async ({ viaCogpack, grantDecision, signal }) => {
             const { getPluginManager } = await import("@/lib/plugin/core/manager")
-            await getPluginManager().installWasmPluginFromUrl(args, grantDecision, { viaCogpack })
+            await getPluginManager().installWasmPluginFromUrl(args, grantDecision, {
+              viaCogpack,
+              signal,
+            })
           },
         }
       } catch (error) {
@@ -259,6 +270,8 @@ export async function resolveCogpackMember(
           manifest: entry.manifest,
           install: async (context) => {
             viaCogpack = context.viaCogpack
+            // Its downloads happened for the review; the commit follows directly.
+            throwIfInstallCancelled(context.signal)
             await client.installPlugin(member.id, source.version)
           },
         }
@@ -271,7 +284,7 @@ export async function resolveCogpackMember(
     }
     case "git":
       return {
-        install: async ({ viaCogpack, reviewStagedWasm }) => {
+        install: async ({ viaCogpack, reviewStagedWasm, signal }) => {
           // Git cannot be previewed, so the review runs against the staged
           // package: nothing replaces the installed one until it is approved.
           if (!reviewStagedWasm) throw new Error("A git member needs a capability review")
@@ -287,8 +300,11 @@ export async function resolveCogpackMember(
                   ? { authorFingerprint: staged.authorFingerprint }
                   : {}),
               })
-            }
+            },
+            { signal }
           )
+          // `null` covers both: the import was cancelled, or this review was.
+          if (!installed) throwIfInstallCancelled(signal)
           if (!installed) throw new Error("Capability review cancelled")
         },
       }

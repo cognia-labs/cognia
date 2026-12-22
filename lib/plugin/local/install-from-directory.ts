@@ -27,6 +27,11 @@ import {
   type PackageReplacementOutcome,
 } from "@/lib/plugin/lifecycle/replace-package"
 import { runtimeResumeStateOf } from "@/lib/plugin/lifecycle/runtime-state"
+import {
+  installCancellation,
+  PluginInstallCancelledError,
+  throwIfInstallCancelled,
+} from "@/lib/plugin/lifecycle/install-cancellation"
 import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import { forgetUnpackedSource, recordUnpackedSource } from "./unpacked-sources"
 import type {
@@ -75,6 +80,12 @@ export interface InstallFromDirectoryOptions {
    * itself, so it needs none.
    */
   expectedManifest?: PluginManifest
+  /**
+   * Stops the install until the host is asked to write the files; the installed
+   * package and its runtime are then as before, and the call throws
+   * `PluginInstallCancelledError` without raising an error toast.
+   */
+  signal?: AbortSignal
 }
 
 export interface ReplaceLocalPluginPackageInput<T> {
@@ -110,13 +121,20 @@ export type LocalPackageOutcome<T> =
  * A receipt means discovery registered `pluginId@version` and the runtime came
  * back in its earlier state. A failure after the files are on disk is
  * `plugin_restart_required`, never a receipt over an old runtime.
+ *
+ * `signal` is checked before each package is written. Packages written by then
+ * stay and are finished like any other; every other plugin keeps its old
+ * package and runtime, with a `PluginInstallCancelledError` as its outcome.
  */
 export async function replaceLocalPluginPackages<T>(
   inputs: readonly ReplaceLocalPluginPackageInput<T>[],
   /** Names the replacement in lifecycle reasons. */
-  reason: string
+  reason: string,
+  signal?: AbortSignal
 ): Promise<LocalPackageOutcome<T>[]> {
   if (inputs.length === 0) return []
+  const cancelled = installCancellation(signal)
+  if (cancelled) return inputs.map(({ pluginId }) => ({ pluginId, error: cancelled }))
   const { getPluginManager } = await import("@/lib/plugin/core/manager")
   const manager = getPluginManager()
   const byId = new Map(inputs.map((input) => [input.pluginId, input]))
@@ -146,6 +164,7 @@ export async function replaceLocalPluginPackages<T>(
         const written = new Map<string, T>()
         for (const input of inputs) {
           try {
+            throwIfInstallCancelled(signal)
             written.set(input.pluginId, await input.commit())
           } catch (error) {
             refused.set(input.pluginId, error)
@@ -175,7 +194,7 @@ export async function replaceLocalPluginPackages<T>(
       return inputs.map(({ pluginId }) => ({ pluginId, error }))
     const outcomes: LocalPackageOutcome<T>[] = []
     for (const input of inputs)
-      outcomes.push(...(await replaceLocalPluginPackages([input], reason)))
+      outcomes.push(...(await replaceLocalPluginPackages([input], reason, signal)))
     return outcomes
   }
 
@@ -218,7 +237,8 @@ function messageOf(error: unknown): string {
 /**
  * Install the plugin whose `plugin.json` lives at `<sourceDir>/plugin.json`.
  * Returns the receipt on success; on failure, throws *and* dispatches a
- * `plugin:error` event so the central toaster surfaces the failure.
+ * `plugin:error` event so the central toaster surfaces the failure. A cancel
+ * (`options.signal`) only throws.
  *
  * On web (and Capacitor mobile) this is a no-op — the bridge doesn't
  * exist there, and shelling out to a file picker isn't meaningful in a
@@ -241,6 +261,7 @@ export async function installPluginFromDirectory(
     throw new Error(message)
   }
   try {
+    throwIfInstallCancelled(options.signal)
     // Resolve the identity before teardown. The native installer checks the
     // same id and manifest again after staging, including watcher refreshes.
     const overlay = options.generatedFiles?.["plugin.json"]
@@ -279,11 +300,12 @@ export async function installPluginFromDirectory(
         return installed
       },
     }
-    const [outcome] = await replaceLocalPluginPackages([input], "load-unpacked")
+    const [outcome] = await replaceLocalPluginPackages([input], "load-unpacked", options.signal)
     if ("error" in outcome) throw outcome.error
     loggers.plugin.info(`[local-install] installed ${pluginId} from ${sourceDir}`)
     return { pluginId, warnings: outcome.result.warnings ?? [] }
   } catch (err) {
+    if (err instanceof PluginInstallCancelledError) throw err
     const message = messageOf(err)
     dispatchPluginError({
       pluginId: sourceDir,

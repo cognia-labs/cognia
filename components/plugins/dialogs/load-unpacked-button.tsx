@@ -74,14 +74,39 @@ export function useLoadUnpackedFlow(
         sourceDir,
         inspection.native ? undefined : { manifest, generatedFiles: inspection.generatedFiles }
       )
-      const result = await preInstall.install(pluginId, manifest.version, pluginName, client)
-      if (result.status === "installed") {
-        toast.success(t("installSuccess", { name: pluginName }))
-        onInstalled?.(result.pluginId)
-      } else if (result.status === "cancelled") {
-        // Quiet — the user explicitly backed out at a step.
-      } else {
-        setError(result.message)
+      // Every surface that loads a folder shares this toast, so each of them
+      // can cancel between the last review step and the files being written.
+      let progress: string | number | undefined
+      const cancellable: typeof client = {
+        ...client,
+        installPlugin: (...args) => {
+          progress = toast.loading(t("installing", { name: pluginName }), {
+            action: {
+              label: t("cancel"),
+              onClick: (event) => {
+                // Keep the toast: it goes on to say what became of the cancel.
+                event.preventDefault()
+                preInstall.cancelInstall()
+                toast.loading(t("cancelling"), { id: progress, action: undefined })
+              },
+            },
+          })
+          return client.installPlugin(...args)
+        },
+      }
+      try {
+        const result = await preInstall.install(pluginId, manifest.version, pluginName, cancellable)
+        if (result.status === "installed") {
+          toast.success(t("installSuccess", { name: pluginName }))
+          onInstalled?.(result.pluginId)
+        } else if (result.status === "failed") {
+          setError(result.message)
+        } else if (progress !== undefined) {
+          // Backing out at a review step stays quiet.
+          toast.info(t("installCancelled"))
+        }
+      } finally {
+        if (progress !== undefined) toast.dismiss(progress)
       }
     },
     [onInstalled, preInstall, t]

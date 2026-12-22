@@ -79,6 +79,7 @@ let mockActiveManager: unknown = mockManager
 jest.mock("@/lib/plugin/core/manager", () => ({ getPluginManager: () => mockActiveManager }))
 
 import { contractViolations, scenariosFor } from "@/lib/plugin/lifecycle/contract"
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import { runtimeResumeStateOf, type RuntimeResumeState } from "@/lib/plugin/lifecycle/runtime-state"
 
 import {
@@ -90,10 +91,12 @@ import {
 const text = (value: string) => new TextEncoder().encode(value)
 const provenance = { cogpackId: "writer", version: "1.0.0", fingerprint: "f" }
 const files = new Map([["plugin.json", text('{"id":"notes","version":"2.0.0"}')]])
-const install = async () => {
+const install = async (signal?: AbortSignal) => {
   const [outcome] = await installEmbeddedPlugins(
     [{ pluginId: "notes", pluginName: "Notes", version: "2.0.0", files }],
-    provenance
+    provenance,
+    undefined,
+    signal
   )
   if ("error" in outcome) throw outcome.error
   return outcome
@@ -393,6 +396,70 @@ describe("installEmbeddedPlugins, several plugins (P06)", () => {
     expect(h.calls).not.toContain("write:b")
     expect(h.plugins.get("b")).toMatchObject({ status: "enabled", version: "1.0.0" })
   })
+
+  it("keeps what was written before a cancel and puts the rest back", async () => {
+    const h = host({ installed: { a: {}, b: {}, c: { status: "installed" } } })
+    const controller = new AbortController()
+    const outcomes = await installEmbeddedPlugins(
+      ["a", "b", "c", "d"].map(plugin),
+      provenance,
+      (id) => {
+        h.settled.push(id)
+        controller.abort()
+      },
+      controller.signal
+    )
+    const cancelled = expect.any(PluginInstallCancelledError)
+    expect(outcomes).toEqual([
+      { pluginId: "a", warnings: [] },
+      { pluginId: "b", error: cancelled },
+      { pluginId: "c", error: cancelled },
+      { pluginId: "d", error: cancelled },
+    ])
+    expect(h.calls.filter((call) => call.startsWith("write:"))).toEqual(["write:a"])
+    expect(h.settled).toEqual(["a"])
+    expect(h.plugins.get("a")).toMatchObject({ status: "enabled", version: "2.0.0" })
+    expect(h.plugins.get("b")).toMatchObject({ status: "enabled", version: "1.0.0" })
+    expect(h.plugins.get("c")).toMatchObject({ status: "installed", version: "1.0.0" })
+    expect(h.plugins.has("d")).toBe(false)
+    expect(mockRecordInstallOrigin).toHaveBeenCalledTimes(1)
+    expect(mockDispatchPluginError).not.toHaveBeenCalled()
+  })
+
+  it("stops nothing when it was cancelled before it began", async () => {
+    const h = host({ installed: { a: {} } })
+    const [outcome] = await installEmbeddedPlugins(
+      [plugin("a")],
+      provenance,
+      undefined,
+      AbortSignal.abort()
+    )
+    expect(outcome).toEqual({ pluginId: "a", error: expect.any(PluginInstallCancelledError) })
+    expect(h.calls).toEqual([])
+  })
+
+  it("does not try the others one by one after a cancel met a plugin that will not stop", async () => {
+    const h = host({ installed: { a: {}, b: {} }, inUse: ["a"] })
+    const controller = new AbortController()
+    const manager = mockActiveManager as { unloadPlugin: (id: string) => Promise<void> }
+    const unload = manager.unloadPlugin
+    manager.unloadPlugin = async (id) => {
+      controller.abort()
+      await unload(id)
+    }
+    const outcomes = await installEmbeddedPlugins(
+      ["a", "b"].map(plugin),
+      provenance,
+      undefined,
+      controller.signal
+    )
+    expect(outcomes.map((outcome) => "error" in outcome && outcome.error.name)).toEqual([
+      "PluginInstallCancelledError",
+      "PluginInstallCancelledError",
+    ])
+    expect(h.calls.some((call) => call.startsWith("write:"))).toBe(false)
+    expect(h.plugins.get("b")).toMatchObject({ status: "enabled", version: "1.0.0" })
+  })
 })
 
 describe("ADR-0258 contract: local-files", () => {
@@ -425,12 +492,19 @@ describe("ADR-0258 contract: local-files", () => {
           throw new Error("activation failed")
         })
       }
-      let outcome: "succeeded" | "failed" = "succeeded"
+      const controller = new AbortController()
+      if (scenario.fault === "cancel") {
+        mockManager.unloadPlugin.mockImplementationOnce(async () => {
+          world.status = "installed"
+          controller.abort()
+        })
+      }
+      let outcome: "succeeded" | "failed" | "cancelled" = "succeeded"
       let restartRequired = false
       try {
-        await install()
+        await install(controller.signal)
       } catch (error) {
-        outcome = "failed"
+        outcome = error instanceof PluginInstallCancelledError ? "cancelled" : "failed"
         restartRequired = String(error).includes("plugin_restart_required")
       }
       const origin = mockRecordInstallOrigin.mock.calls.at(-1)?.[0] as

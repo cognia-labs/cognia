@@ -1,3 +1,4 @@
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import {
   runMarketplaceInstall,
   resolveConflictingPlugins,
@@ -2074,5 +2075,36 @@ describe("runMarketplaceInstall", () => {
       message: "dependenciesChanged",
     })
     expect(opts.client.installPlugin).not.toHaveBeenCalled()
+  })
+})
+
+describe("cancelling the install itself", () => {
+  it("hands the client the signal and reports its cancel as cancelled", async () => {
+    const opts = makeOpts()
+    const { signal } = new AbortController()
+    const installPlugin = jest.fn(async (..._args: unknown[]) => {
+      throw new PluginInstallCancelledError()
+    })
+    await expect(
+      runMarketplaceInstall({
+        ...opts,
+        installSignal: signal,
+        client: { ...opts.client, installPlugin },
+      })
+    ).resolves.toEqual({ status: "cancelled", stage: "install" })
+    expect(installPlugin.mock.calls[0][2]).toEqual({ signal })
+  })
+
+  it("does not start an install cancelled during the last review step", async () => {
+    const opts = makeOpts()
+    const installPlugin = jest.fn()
+    await expect(
+      runMarketplaceInstall({
+        ...opts,
+        installSignal: AbortSignal.abort(),
+        client: { ...opts.client, installPlugin },
+      })
+    ).resolves.toEqual({ status: "cancelled", stage: "install" })
+    expect(installPlugin).not.toHaveBeenCalled()
   })
 })

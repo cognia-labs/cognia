@@ -175,6 +175,77 @@ export interface InvokeResult {
   waited?: boolean
 }
 
+/**
+ * The abort reason that says a person interrupted the command, as opposed to a
+ * budget running out. Only the former cancels the work on the Host: a slow
+ * change is not one the operator changed their mind about.
+ */
+export const INTERRUPTED = new DOMException("command interrupted", "AbortError")
+
+/** How long an interrupted call waits for the Host to say what became of it. */
+export const CANCEL_GRACE_MS = 15_000
+
+/** Whether the command takes an `execution` a second call can cancel it by. */
+function cancelsByExecution({ entry, body }: InvokeInput): boolean {
+  const execution = schemaProperties(entry.inputSchema).execution as
+    Record<string, unknown> | undefined
+  return (
+    "cancel" in schemaProperties(execution) &&
+    (body.execution as { cancel?: unknown } | undefined)?.cancel !== true
+  )
+}
+
+/**
+ * Run a command that names its `execution`. Interrupting it asks the Host to
+ * cancel and then waits for the call's own answer, because only that says
+ * whether the cancel came before the change was made.
+ */
+async function executeCancellable(
+  input: InvokeInput,
+  options: RequestOptions
+): Promise<CommandOutcome> {
+  const { entry, transport, signal } = input
+  const newId = input.newId ?? randomUUID
+  const execution = {
+    id: (input.body.execution as { id?: string } | undefined)?.id ?? newId(),
+  }
+  const body = { ...input.body, execution }
+  const waiting = new AbortController()
+  let grace: ReturnType<typeof setTimeout> | undefined
+  let cancel: Promise<CommandOutcome> | undefined
+  const onAbort = () => {
+    if (signal?.reason !== INTERRUPTED) return waiting.abort(signal?.reason)
+    grace = setTimeout(() => waiting.abort(), CANCEL_GRACE_MS)
+    cancel = transport.execute(
+      entry.name,
+      { ...body, execution: { ...execution, cancel: true } },
+      {
+        timeoutMs: CANCEL_GRACE_MS,
+        // The cancel is a request of its own, not a replay of the change.
+        ...(options.idempotencyKey ? { idempotencyKey: newId() } : {}),
+      }
+    )
+  }
+  signal?.addEventListener("abort", onAbort, { once: true })
+  try {
+    const outcome = await transport.execute(entry.name, body, {
+      ...options,
+      signal: waiting.signal,
+    })
+    if (!cancel || outcome.ok || outcome.cause !== "timeout") return outcome
+    const cancelled = await cancel
+    return {
+      ...outcome,
+      message: cancelled.ok
+        ? "interrupted: the host was asked to cancel but has not said whether the change was made"
+        : `interrupted, and the host could not be asked to cancel: ${cancelled.message}`,
+    }
+  } finally {
+    clearTimeout(grace)
+    signal?.removeEventListener("abort", onAbort)
+  }
+}
+
 export async function invokeCommand(input: InvokeInput): Promise<InvokeResult> {
   if (input.signal?.aborted)
     return { outcome: { ok: false, cause: "timeout", message: "command stopped before dispatch" } }
@@ -228,7 +299,12 @@ export async function invokeCommand(input: InvokeInput): Promise<InvokeResult> {
       ...options,
       timeoutMs: Math.max(1, Math.min(input.timeoutMs, deadline - now())),
     })
-  let outcome = await execute(input.body)
+  let outcome = cancelsByExecution(input)
+    ? await executeCancellable(input, {
+        ...options,
+        timeoutMs: Math.max(1, Math.min(input.timeoutMs, deadline - now())),
+      })
+    : await execute(input.body)
   let operationId: string | undefined
   let waited: boolean | undefined
   if (outcome.ok && outcome.accepted) {

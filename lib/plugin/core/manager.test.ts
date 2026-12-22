@@ -2362,6 +2362,41 @@ describe("PluginManager", () => {
       })
     })
 
+    it.each(["github", "git", "url"] as const)(
+      "cancels a %s install while it downloads, and drops what was staged (I10)",
+      async (source) => {
+        const { store, manager, old } = setup(true)
+        old.status = "enabled"
+        const controller = new AbortController()
+        const { signal } = controller
+        mockInvoke.mockImplementation(async (command) => {
+          if (!/install/.test(command)) return undefined
+          controller.abort(new Error("cancelled by the user"))
+          return { manifest, path: "/staging/p", transactionId: "cancelled", repo: "acme/p" }
+        })
+        const review = jest.fn()
+        const install =
+          source === "github"
+            ? manager.installPluginFromGithub("acme/p", "a".repeat(40), undefined, {}, { signal })
+            : source === "git"
+              ? manager.installWasmPluginFromGit({ repoUrl: "https://example.com/p.git" }, review, {
+                  signal,
+                })
+              : manager.installWasmPluginFromUrl(
+                  { bundleUrl: "https://example.com/p.zip", expectedBundleSha256: "a".repeat(64) },
+                  decision,
+                  { signal }
+                )
+        if (source === "git") await expect(install).resolves.toBeNull()
+        else await expect(install).rejects.toThrow("cancelled by the user")
+        expect(review).not.toHaveBeenCalled()
+        const commands = mockInvoke.mock.calls.map(([command]) => command)
+        expect(commands).toContain("plugin_discard_staged_update")
+        expect(commands).not.toContain("plugin_commit_staged_update")
+        expect(store.plugins[manifest.id].status).toBe("enabled")
+      }
+    )
+
     it("rolls a registry package back if its persisted configuration row cannot be created", async () => {
       const { store, manager } = setup()
       const { upsertPlugin } = await import("@/lib/db/plugins")

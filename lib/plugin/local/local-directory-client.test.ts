@@ -41,6 +41,15 @@ describe("createLocalDirectoryClient", () => {
     expect(result).toBeNull()
   })
 
+  it("installPlugin hands on the signal that cancels it", async () => {
+    mockPreview.mockResolvedValueOnce({ id: "demo", version: "1.0.0" } as never)
+    const client = createLocalDirectoryClient("C:/plugins/demo")
+    await client.getPlugin("demo")
+    const { signal } = new AbortController()
+    await client.installPlugin("demo", "1.0.0", { signal })
+    expect(mockInstall.mock.lastCall?.[1]?.signal).toBe(signal)
+  })
+
   it("installPlugin binds the install to the reviewed id and manifest (PL02)", async () => {
     const reviewed = {
       id: "demo",

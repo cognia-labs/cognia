@@ -9,6 +9,7 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import { disabledByImportedCogset } from "./effective-plan"
 import {
   applyCogpackImport,
@@ -696,7 +697,8 @@ describe("embedded members (P06)", () => {
     expect(alone.a.deps.installEmbedded).toHaveBeenCalledWith(
       [embedded, { ...embedded, pluginId: "same" }],
       { cogpackId: "deep-writer", version: "2.0.0", fingerprint: plan.inspected.fingerprint },
-      expect.any(Function)
+      expect.any(Function),
+      undefined
     )
     expect(alone.result.installed).toEqual(["fresh"])
     expect(alone.result.failed).toEqual([{ pluginId: "same", message: "in use" }])
@@ -706,6 +708,110 @@ describe("embedded members (P06)", () => {
     expect(mixed.result.installed).toEqual(["fresh", "older"])
     expect(mixed.progress).toEqual([0, 1, 3])
     expect(mixed.a.deps.rescan).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("cancelling an import (ADR-0258)", () => {
+  const choices = {
+    install: new Set(["older", "fresh", "wasm-git"]),
+    secrets: { older: { token: "s3cret" }, fresh: { token: "t" } },
+    trustSigner: true,
+    mode: "new" as const,
+    useNext: new Set<string>(),
+  }
+
+  it("records nothing when nothing was installed", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const a = applyDeps()
+    await expect(
+      applyCogpackImport(plan, choices, { deps: a.deps, signal: AbortSignal.abort() })
+    ).rejects.toBeInstanceOf(PluginInstallCancelledError)
+    expect(installers.older).not.toHaveBeenCalled()
+    expect(a.deps.rescan).not.toHaveBeenCalled()
+    expect(a.deps.applyConfig).not.toHaveBeenCalled()
+    expect(a.deps.trustSigner).not.toHaveBeenCalled()
+    expect([a.created, a.updated, a.installs]).toEqual([[], [], []])
+  })
+
+  it("keeps and records what was installed, and lists the rest as cancelled", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const a = applyDeps()
+    const controller = new AbortController()
+    rowsAfterImport.fresh = row("fresh", "1.0.0", {
+      manifest: { id: "fresh", ...tokenSchema } as PluginRow["manifest"],
+    })
+    installers.fresh.mockImplementationOnce(async ({ signal }) => {
+      expect(signal).toBe(controller.signal)
+      controller.abort()
+    })
+    const result = await applyCogpackImport(plan, choices, {
+      deps: a.deps,
+      signal: controller.signal,
+    })
+    expect(result).toMatchObject({ cancelled: true, installed: ["fresh"], failed: [] })
+    expect(result.missing).toEqual([
+      { pluginId: "older", reason: "cancelled" },
+      { pluginId: "shipped", reason: "builtin-missing" },
+      { pluginId: "wasm-git", reason: "cancelled" },
+    ])
+    expect(installers.older).not.toHaveBeenCalled()
+    // The installed one works as after any import; the one that kept its
+    // earlier version gets no secret meant for the version it did not get.
+    expect(a.deps.applyConfig.mock.calls.map(([id]) => id)).toEqual(["fresh"])
+    expect(result.unappliedSecrets).toEqual([
+      { pluginId: "older", fields: ["token"], reason: "not-installed" },
+    ])
+    expect(a.installs[0]).toMatchObject({ cogsetId: "new-cogset", missing: result.missing })
+    expect(a.deps.trustSigner).not.toHaveBeenCalled()
+  })
+
+  it("is not cancelled by a cancel that came after the last install", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const a = applyDeps()
+    const controller = new AbortController()
+    installers.older.mockImplementationOnce(async () => controller.abort())
+    const result = await applyCogpackImport(
+      plan,
+      { ...choices, install: new Set(["older"]), secrets: {} },
+      { deps: a.deps, signal: controller.signal }
+    )
+    expect(result.cancelled).toBeUndefined()
+    expect(result.cogsetId).toBe("new-cogset")
+  })
+
+  it("tells a cancelled member from a failed one in either kind of install", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const a = applyDeps()
+    installers.older.mockResolvedValueOnce(undefined)
+    installers.fresh.mockRejectedValueOnce(new PluginInstallCancelledError())
+    const result = await applyCogpackImport(plan, choices, { deps: a.deps })
+    expect(result.failed).toEqual([])
+    expect(result.missing).toContainEqual({ pluginId: "fresh", reason: "cancelled" })
+  })
+
+  it("starts no agent package after the cancel", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(AGENT_PACKAGES), planDeps(), {
+      workspaceRoot: "/proj",
+    })
+    const a = applyDeps()
+    const controller = new AbortController()
+    installers.older.mockImplementationOnce(async () => controller.abort())
+    const result = await applyCogpackImport(
+      plan,
+      {
+        ...choices,
+        install: new Set(["older"]),
+        secrets: {},
+        installAgentPackages: new Set(["pi|user|npm:@aliou/pi-guardrails"]),
+      },
+      { deps: a.deps, signal: controller.signal }
+    )
+    expect(a.deps.installPiPackage).not.toHaveBeenCalled()
+    expect(result.cancelled).toBe(true)
+    expect(result.agentPackages).toContainEqual({
+      key: "pi|user|npm:@aliou/pi-guardrails",
+      outcome: "skipped",
+    })
   })
 })
 

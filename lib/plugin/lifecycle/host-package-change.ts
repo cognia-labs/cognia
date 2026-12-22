@@ -31,6 +31,15 @@
  * is rolled back, and one that can be neither confirmed nor rolled back
  * answers `plugin_restart_required:` with the plugin stopped, because the
  * Host's next start restores the previous package.
+ *
+ * The caller may name a replacement with `execution: { id }` and cancel it by
+ * sending the same command again with `execution: { id, cancel: true }`, the
+ * convention plugin calls already use (`cancellable-invoke.ts`). The cancel is
+ * honoured until the native commit is sent: the change then answers
+ * `plugin_change_cancelled:` with the old package in place, its runtime back,
+ * and anything this Host staged for it discarded. A cancel that comes later
+ * changes nothing, and the change answers what became of it. An uninstall
+ * replaces no package and takes no `execution`.
  */
 
 import { z } from "zod"
@@ -38,6 +47,7 @@ import { z } from "zod"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
+import { PluginInstallCancelledError, throwIfInstallCancelled } from "./install-cancellation"
 import {
   packageOwnerOf,
   PluginPackageUnsettledError,
@@ -62,12 +72,19 @@ export function isHostPackageCommand(command: string): command is HostPackageCom
 
 const pluginIdSchema = z.string().min(1).max(200)
 
+/** Names one change, so that its caller can cancel it. */
+const executionSchema = z
+  .object({ id: z.string().min(1).max(200), cancel: z.boolean().optional() })
+  .strict()
+  .optional()
+
 const requestSchemas = {
   plugin_install: z
     .object({
       pluginId: pluginIdSchema,
       source: z.string().min(1),
       payload: z.object({ manifestJson: z.string().min(1) }).strict(),
+      execution: executionSchema,
     })
     .strict(),
   plugin_install_from_github: z
@@ -76,6 +93,7 @@ const requestSchemas = {
       gitRef: z.string().nullish(),
       subdir: z.string().nullish(),
       deferCommit: z.boolean().nullish(),
+      execution: executionSchema,
     })
     .strict(),
   plugin_uninstall: z.object({ pluginId: pluginIdSchema }).strict(),
@@ -84,10 +102,15 @@ const requestSchemas = {
       pluginId: pluginIdSchema,
       transactionId: z.string().uuid(),
       expectedVersion: z.string().min(1),
+      execution: executionSchema,
     })
     .strict(),
   plugin_backup_restore: z
-    .object({ pluginId: pluginIdSchema, backupId: z.string().min(1) })
+    .object({
+      pluginId: pluginIdSchema,
+      backupId: z.string().min(1),
+      execution: executionSchema,
+    })
     .strict(),
 } satisfies Record<HostPackageCommand, z.ZodType>
 
@@ -95,7 +118,10 @@ const requestSchemas = {
 export class HostPackageChangeError extends Error {
   constructor(
     readonly code:
-      "plugin_change_malformed" | "plugin_identity_mismatch" | "plugin_restart_required",
+      | "plugin_change_malformed"
+      | "plugin_change_cancelled"
+      | "plugin_identity_mismatch"
+      | "plugin_restart_required",
     detail: string,
     options?: { cause?: unknown }
   ) {
@@ -165,6 +191,60 @@ export function takeExpectedRuntimeEvent(pluginId: string, now = Date.now()): bo
 /** @internal */
 export function __resetExpectedRuntimeEventsForTests(): void {
   expectedEvents.clear()
+}
+
+// ── Cancelling a change its caller named ────────────────────────────────────
+
+/**
+ * How long a cancel waits for a change that has not started yet: the two are
+ * separate requests, so nothing orders their arrival.
+ */
+const EARLY_CANCEL_TTL_MS = 30_000
+/** Most cancels remembered at once; the oldest goes first. */
+const MAX_EARLY_CANCELS = 256
+const runningChanges = new Map<string, AbortController>()
+/** Cancels that found no running change, by the time they are forgotten. */
+const earlyCancels = new Map<string, number>()
+
+function cancelChange(key: string): void {
+  const running = runningChanges.get(key)
+  if (running) {
+    running.abort()
+    return
+  }
+  const now = Date.now()
+  for (const [early, deadline] of earlyCancels) if (deadline <= now) earlyCancels.delete(early)
+  while (earlyCancels.size >= MAX_EARLY_CANCELS)
+    earlyCancels.delete(earlyCancels.keys().next().value!)
+  earlyCancels.set(key, now + EARLY_CANCEL_TTL_MS)
+}
+
+/** Run `change` with the signal a cancel naming `key` aborts. */
+async function runCancellable<T>(
+  key: string,
+  change: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  if (runningChanges.has(key)) {
+    throw new HostPackageChangeError(
+      "plugin_change_malformed",
+      "execution.id already names a running change"
+    )
+  }
+  const controller = new AbortController()
+  if ((earlyCancels.get(key) ?? 0) > Date.now()) controller.abort()
+  earlyCancels.delete(key)
+  runningChanges.set(key, controller)
+  try {
+    return await change(controller.signal)
+  } finally {
+    runningChanges.delete(key)
+  }
+}
+
+/** @internal */
+export function __resetPackageChangeCancelsForTests(): void {
+  runningChanges.clear()
+  earlyCancels.clear()
 }
 
 // ── Registration on a headless Host ─────────────────────────────────────────
@@ -268,14 +348,17 @@ async function replace<T>(
   owner: PackageReplacementOwner,
   deps: HostPackageChangeDeps,
   pluginId: string,
-  commit: (landed: () => void) => Promise<T>
+  commit: (landed: () => void) => Promise<T>,
+  signal: AbortSignal | undefined
 ): Promise<{ result: T; runtime: RuntimeResumeState }> {
   let cancelExpectation: (() => void) | undefined
   let committed = false
+  throwIfInstallCancelled(signal)
   try {
     return await replacePluginPackage(owner, {
       pluginId,
       commit: async () => {
+        throwIfInstallCancelled(signal)
         cancelExpectation = deps.expectRuntimeEvent?.(pluginId)
         let landed = false
         try {
@@ -321,10 +404,23 @@ interface StagedGithubInstall {
 async function installFromGithub(
   owner: PackageReplacementOwner,
   deps: HostPackageChangeDeps,
-  request: z.infer<(typeof requestSchemas)["plugin_install_from_github"]>
+  request: Omit<z.infer<(typeof requestSchemas)["plugin_install_from_github"]>, "execution">,
+  signal: AbortSignal | undefined
 ): Promise<unknown> {
-  // Staging only: nothing on disk under a plugin changes.
-  if (request.deferCommit) return deps.native("plugin_install_from_github", request)
+  throwIfInstallCancelled(signal)
+  // Staging only: nothing on disk under a plugin changes. The caller learns
+  // of the transaction from the answer, so a cancelled one is discarded here.
+  if (request.deferCommit) {
+    const staged = await deps.native<StagedGithubInstall>("plugin_install_from_github", request)
+    if (signal?.aborted && staged.transactionId) {
+      await deps.native("plugin_discard_staged_update", {
+        pluginId: staged.manifest.id,
+        transactionId: staged.transactionId,
+      })
+      throwIfInstallCancelled(signal)
+    }
+    return staged
+  }
   const staged = await deps.native<StagedGithubInstall>("plugin_install_from_github", {
     ...request,
     deferCommit: true,
@@ -362,7 +458,7 @@ async function installFromGithub(
     if (!version) {
       throw new Error("plugin_install_from_github: the staged manifest has no version")
     }
-    await replace(owner, deps, pluginId, async (landed) => {
+    const commit = async (landed: () => void) => {
       commitReached = true
       try {
         await deps.native("plugin_commit_staged_update", {
@@ -386,7 +482,8 @@ async function installFromGithub(
           { cause: error }
         )
       }
-    })
+    }
+    await replace(owner, deps, pluginId, commit, signal)
   } catch (error) {
     if (commitReached) throw error
     try {
@@ -409,11 +506,46 @@ export async function applyHostPackageChange(
   raw: unknown,
   deps?: HostPackageChangeDeps
 ): Promise<unknown> {
+  const request = parse(command, raw)
+  const execution = "execution" in request ? request.execution : undefined
+  if (!execution) return changePackage(command, raw, undefined, deps)
+  // The RPC layer stamps the authenticated device, so one device cannot cancel
+  // another's change by naming its id.
+  const { callerDeviceId } = raw as { callerDeviceId?: unknown }
+  const key = JSON.stringify([callerDeviceId ?? null, command, execution.id])
+  if (execution.cancel) {
+    cancelChange(key)
+    return null
+  }
+  try {
+    return await runCancellable(key, (signal) => changePackage(command, raw, signal, deps))
+  } catch (error) {
+    if (!(error instanceof PluginInstallCancelledError)) throw error
+    throw new HostPackageChangeError(
+      "plugin_change_cancelled",
+      `${command} was cancelled before anything was replaced`,
+      { cause: error }
+    )
+  }
+}
+
+/** The request without the id its caller cancels it by, which no native command takes. */
+function nativeRequest<T extends { execution?: unknown }>(request: T): Omit<T, "execution"> {
+  const { execution: _execution, ...rest } = request
+  return rest
+}
+
+async function changePackage(
+  command: HostPackageCommand,
+  raw: unknown,
+  signal: AbortSignal | undefined,
+  deps?: HostPackageChangeDeps
+): Promise<unknown> {
   const d = deps ?? (await hostPackageChangeDeps())
   const owner = packageOwnerOf(d.manager)
   switch (command) {
     case "plugin_install": {
-      const request = parse(command, raw)
+      const request = nativeRequest(parse(command, raw))
       let manifest: { id?: unknown; version?: unknown }
       try {
         manifest = JSON.parse(request.payload.manifestJson) as typeof manifest
@@ -429,17 +561,16 @@ export async function applyHostPackageChange(
           `the manifest names ${String(manifest.id)}, not ${request.pluginId}`
         )
       }
-      return (await replace(owner, d, request.pluginId, () => d.native(command, request))).result
+      const commit = () => d.native(command, request)
+      return (await replace(owner, d, request.pluginId, commit, signal)).result
     }
     case "plugin_install_from_github":
-      return installFromGithub(owner, d, parse(command, raw))
-    case "plugin_commit_staged_update": {
-      const request = parse(command, raw)
-      return (await replace(owner, d, request.pluginId, () => d.native(command, request))).result
-    }
+      return installFromGithub(owner, d, nativeRequest(parse(command, raw)), signal)
+    case "plugin_commit_staged_update":
     case "plugin_backup_restore": {
-      const request = parse(command, raw)
-      return (await replace(owner, d, request.pluginId, () => d.native(command, request))).result
+      const request = nativeRequest(parse(command, raw))
+      const commit = () => d.native(command, request)
+      return (await replace(owner, d, request.pluginId, commit, signal)).result
     }
     case "plugin_uninstall": {
       const request = parse(command, raw)

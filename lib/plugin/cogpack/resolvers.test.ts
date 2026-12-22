@@ -36,6 +36,7 @@ jest.mock("@/lib/plugin/vscode-shim/openvsx-install-flow", () => ({
   OpenVsxPinMismatchError: class OpenVsxPinMismatchError extends Error {},
 }))
 
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import type { CogpackMember } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { resolveCogpackMember, type MemberResolution } from "./resolvers"
@@ -155,6 +156,9 @@ describe("resolveCogpackMember", () => {
       { "plugin.json": "{}" },
       { viaCogpack }
     )
+    const { signal } = new AbortController()
+    await installWith(resolution, { viaCogpack, signal })
+    expect(manager.installPluginFromGithub.mock.lastCall?.[4]).toEqual({ viaCogpack, signal })
     fetchGithubPluginPreview.mockRejectedValueOnce(new Error("404"))
     await expect(
       resolveCogpackMember(
@@ -186,6 +190,16 @@ describe("resolveCogpackMember", () => {
       undefined
     )
     await expect(installWith(failing, { viaCogpack })).rejects.toThrow("gone")
+    const { signal } = new AbortController()
+    marketplace.installPlugin.mockResolvedValueOnce({
+      success: false,
+      cancelled: true,
+      error: "stopped",
+    })
+    await expect(installWith(failing, { viaCogpack, signal })).rejects.toBeInstanceOf(
+      PluginInstallCancelledError
+    )
+    expect(marketplace.installPlugin.mock.lastCall?.[2]).toMatchObject({ signal })
     await expect(
       resolveCogpackMember(
         member({ kind: "registry", registryUrl: "https://other", version: "1.2.0" }),
@@ -383,6 +397,11 @@ describe("resolveCogpackMember", () => {
     await installWith(resolution, { viaCogpack })
     expect(deps.viaCogpack).toEqual(viaCogpack)
     expect(openVsx.installPlugin).toHaveBeenCalledWith("x", "1.2.0")
+    openVsx.installPlugin.mockClear()
+    await expect(
+      installWith(resolution, { viaCogpack, signal: AbortSignal.abort() })
+    ).rejects.toBeInstanceOf(PluginInstallCancelledError)
+    expect(openVsx.installPlugin).not.toHaveBeenCalled()
   })
 
   it("reports an Open VSX build other than the pinned one as a pin mismatch", async () => {
@@ -442,12 +461,31 @@ describe("resolveCogpackMember", () => {
       ).resolves.toBeUndefined()
       expect(manager.installWasmPluginFromGit).toHaveBeenCalledWith(
         { repoUrl: "https://g/x.git", commit: SHA, viaCogpack },
-        expect.any(Function)
+        expect.any(Function),
+        { signal: undefined }
       )
       expect(reviewStagedWasm).toHaveBeenCalledWith({
         manifest: { id: "x", version: "1.2.0" },
         authorFingerprint: "fp",
       })
+    })
+
+    it("tells a cancelled import from a declined review", async () => {
+      const controller = new AbortController()
+      manager.installWasmPluginFromGit.mockImplementationOnce(
+        async (_args: unknown, _review: Review, options: { signal?: AbortSignal }) => {
+          expect(options.signal).toBe(controller.signal)
+          controller.abort()
+          return null
+        }
+      )
+      await expect(
+        installWith(await resolveGit(), {
+          viaCogpack,
+          reviewStagedWasm: async () => null,
+          signal: controller.signal,
+        })
+      ).rejects.toBeInstanceOf(PluginInstallCancelledError)
     })
 
     it("fails the member when the user declines, leaving the installed package", async () => {

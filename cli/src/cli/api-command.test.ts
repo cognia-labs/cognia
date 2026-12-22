@@ -755,6 +755,40 @@ describe("file, stream and script boundaries", () => {
       diagnostics: { requestId: "r1", retryAfter: "2", retryable: "true" },
     })
   })
+  it("cancels a package change on the host when interrupted, and reports the host's answer", async () => {
+    // Jest's sandboxed `process` delivers no signals; call the handler instead.
+    let interrupt: () => void = () => {}
+    const once = jest.spyOn(process, "once").mockImplementation((event, handler) => {
+      if (event === "SIGINT") interrupt = handler as () => void
+      return process
+    })
+    const host = transport("internal", [])
+    let settle: (outcome: CommandOutcome) => void = () => {}
+    host.execute = jest.fn(async (_name, body): Promise<CommandOutcome> => {
+      if ((body?.execution as { cancel?: boolean }).cancel) {
+        settle({
+          ok: false,
+          cause: "refused",
+          code: "plugin_change_cancelled",
+          message: "cancelled before anything was replaced",
+        })
+        return { ok: true, result: null }
+      }
+      setTimeout(() => interrupt(), 0)
+      return new Promise<CommandOutcome>((resolve) => {
+        settle = resolve
+      })
+    })
+    const d = deps(host)
+    const code = await run(
+      ["api", "call", "plugin_install_from_github", "--repo", "o/r", "--json"],
+      d
+    )
+    once.mockRestore()
+    expect(code).not.toBe(0)
+    expect(host.execute).toHaveBeenCalledTimes(2)
+    expect(d.out.stderr.join("\n")).toContain("cancelled before anything was replaced")
+  })
   it("cancels live discovery under the total budget before any mutation", async () => {
     const host = transport("internal", [])
     host.request = jest.fn(

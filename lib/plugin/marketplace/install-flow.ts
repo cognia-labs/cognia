@@ -28,6 +28,7 @@ import { pluginServiceRegistry } from "@/lib/plugin/core/service-registry"
 import { ConflictDetector, createPluginRegistration } from "@/lib/plugin/package/conflict-detector"
 import { compareVersions, satisfiesConstraint } from "@/lib/plugin/package/dependency-resolver"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import { reservePluginOwnership } from "@/lib/plugin/registries/createOverlayRegistry"
 
 // =============================================================================
@@ -123,7 +124,10 @@ export interface PreInstallConfigPayload {
 export interface RunMarketplaceInstallOpts {
   pluginId: string
   version?: string
+  /** Ends the review. An install that already started is not affected. */
   signal?: AbortSignal
+  /** Ends the install itself, up to its commit, when `client` can stop one. */
+  installSignal?: AbortSignal
   /** Reviewed active consumers to pause immediately before this commit. */
   pauseBeforeInstall?: string[]
   /**
@@ -215,7 +219,7 @@ export interface RunMarketplaceInstallOpts {
     installPlugin: (
       id: string,
       version?: string,
-      options?: { config?: Record<string, unknown> }
+      options?: { config?: Record<string, unknown>; signal?: AbortSignal }
     ) => Promise<unknown>
   }
 
@@ -914,12 +918,19 @@ async function runReviewedInstall(
   // config write fails we surface it as a failed result — the plugin row
   // exists in Dexie but the user's intent (install + configure) wasn't
   // fully met, so silent degradation is not acceptable here.
-  if (opts.signal?.aborted) return { status: "cancelled", stage: "install" }
+  if (opts.signal?.aborted || opts.installSignal?.aborted)
+    return { status: "cancelled", stage: "install" }
+  const installOptions = {
+    ...(configValue !== undefined && client.supportsTransactionalConfig
+      ? { config: configValue }
+      : {}),
+    ...(opts.installSignal ? { signal: opts.installSignal } : {}),
+  }
   try {
     const result = prepared
       ? await prepared.install(configValue)
-      : configValue !== undefined && client.supportsTransactionalConfig
-        ? await client.installPlugin(pluginId, version, { config: configValue })
+      : Object.keys(installOptions).length > 0
+        ? await client.installPlugin(pluginId, version, installOptions)
         : await client.installPlugin(pluginId, version)
     if (result && typeof result === "object" && "success" in result && result.success === false) {
       throw new Error("error" in result ? String(result.error) : "Plugin installation failed")
@@ -936,6 +947,7 @@ async function runReviewedInstall(
       throw new Error(`installed "${result.pluginId}" instead of the reviewed "${pluginId}"`)
     }
   } catch (err) {
+    if (err instanceof PluginInstallCancelledError) return { status: "cancelled", stage: "install" }
     return {
       status: "failed",
       stage: "install",

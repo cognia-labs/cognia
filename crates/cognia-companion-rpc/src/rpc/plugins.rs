@@ -123,11 +123,19 @@ const PACKAGE_CHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// it stops the plugin's runtime, calls back into this command as the service
 /// principal for the native step, and brings the plugin back to the state it
 /// was in. Only the service principal reaches the native mutation directly.
+///
+/// A request that names an `execution` can be cancelled by its device until
+/// the Host commits it. `callerDeviceId` is the authenticated one, whatever the
+/// payload says, so a cancel reaches only the device's own changes.
 async fn hand_package_change_to_host(
     state: &SharedState,
     name: &str,
-    args: Value,
+    mut args: Value,
+    device_id: &str,
 ) -> Result<Value, (StatusCode, Json<RpcError>)> {
+    if let Value::Object(map) = &mut args {
+        map.insert("callerDeviceId".into(), Value::String(device_id.into()));
+    }
     let bridge = std::sync::Arc::clone(&state.desktop_writes_bridge);
     let transport = cognia_companion::ws_bridge::resolve_bridge_transport(state)
         .map_err(RpcError::service_unavailable)?;
@@ -137,9 +145,21 @@ async fn hand_package_change_to_host(
         .map_err(package_change_error)
 }
 
+/// Whether the service principal sent the cancel half of an `execution`. For it
+/// these commands are the commit itself, which nothing can stop any more, and
+/// running the command because its cancel came would be the opposite.
+fn cancels_execution(args: &Value) -> bool {
+    args.pointer("/execution/cancel").and_then(Value::as_bool) == Some(true)
+}
+
 /// The Host's TypeScript answers a refused change with a stable code prefix.
 fn package_change_error(detail: String) -> (StatusCode, Json<RpcError>) {
-    if detail.contains("plugin_change_malformed") {
+    if detail.starts_with("plugin_change_cancelled") {
+        (
+            StatusCode::CONFLICT,
+            Json(RpcError::new("plugin_change_cancelled", detail)),
+        )
+    } else if detail.contains("plugin_change_malformed") {
         RpcError::malformed(detail)
     } else if detail.contains("plugin_identity_mismatch") {
         RpcError::validation_failed(detail)
@@ -225,7 +245,10 @@ pub(super) async fn dispatch(
         }
         "plugin_install" => {
             if !cognia_companion::jwt::is_service_scope(scope) {
-                return hand_package_change_to_host(state, name, args).await;
+                return hand_package_change_to_host(state, name, args, device_id).await;
+            }
+            if cancels_execution(&args) {
+                return Ok(Value::Null);
             }
             let plugin_id: String = required(&args, "pluginId")?;
             let source: String = required(&args, "source")?;
@@ -268,9 +291,15 @@ pub(super) async fn dispatch(
             let generated_files: Option<std::collections::BTreeMap<String, String>> =
                 optional(&args, "generatedFiles")?;
             let defer_commit: bool = optional(&args, "deferCommit")?.unwrap_or(false);
-            // Staging alone changes no installed package.
-            if !defer_commit && !cognia_companion::jwt::is_service_scope(scope) {
-                return hand_package_change_to_host(state, name, args).await;
+            // Staging alone changes no installed package, so it needs the Host
+            // only for a caller that wants to be able to cancel it.
+            let cancellable = args.get("execution").is_some_and(|value| !value.is_null());
+            if !cognia_companion::jwt::is_service_scope(scope) {
+                if !defer_commit || cancellable {
+                    return hand_package_change_to_host(state, name, args, device_id).await;
+                }
+            } else if cancels_execution(&args) {
+                return Ok(Value::Null);
             }
             if let Some(services) = host.headless() {
                 let result =
@@ -311,7 +340,7 @@ pub(super) async fn dispatch(
         }
         "plugin_uninstall" => {
             if !cognia_companion::jwt::is_service_scope(scope) {
-                return hand_package_change_to_host(state, name, args).await;
+                return hand_package_change_to_host(state, name, args, device_id).await;
             }
             let plugin_id: String = required(&args, "pluginId")?;
             if let Some(services) = host.headless() {
@@ -463,7 +492,10 @@ pub(super) async fn dispatch(
         }
         "plugin_commit_staged_update" => {
             if !cognia_companion::jwt::is_service_scope(scope) {
-                return hand_package_change_to_host(state, name, args).await;
+                return hand_package_change_to_host(state, name, args, device_id).await;
+            }
+            if cancels_execution(&args) {
+                return Ok(Value::Null);
             }
             let plugin_id: String = required(&args, "pluginId")?;
             let transaction_id: String = required(&args, "transactionId")?;
@@ -562,7 +594,10 @@ pub(super) async fn dispatch(
         }
         "plugin_backup_restore" => {
             if !cognia_companion::jwt::is_service_scope(scope) {
-                return hand_package_change_to_host(state, name, args).await;
+                return hand_package_change_to_host(state, name, args, device_id).await;
+            }
+            if cancels_execution(&args) {
+                return Ok(Value::Null);
             }
             let plugin_id: String = required(&args, "pluginId")?;
             let backup_id: String = required(&args, "backupId")?;
@@ -1866,6 +1901,95 @@ fn codeserver_rpc_error(message: String) -> (StatusCode, Json<RpcError>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_cancellable_package_change_reaches_the_host_under_its_real_caller() {
+        use cognia_companion::ws_bridge::{self, test_support};
+
+        let _slot = test_support::lock_slot().await;
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                test_support::clear_socket_for_testing();
+            }
+        }
+        let _cleanup = Cleanup;
+        let state = super::super::tests::test_state();
+        let host = crate::headless::HeadlessServices::stub_for_tests();
+        let mut socket = test_support::install_socket_for_testing(&state);
+        let call = |command: &'static str, args: Value, scope: Option<&'static str>| {
+            dispatch(
+                command,
+                args,
+                &state,
+                &host,
+                "phone",
+                Some("acct"),
+                scope,
+                ExecutionPlane::Network,
+            )
+        };
+
+        // Staging alone skips the Host's TypeScript, unless it can be cancelled.
+        let answer = async {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), socket.recv())
+                .await
+                .expect("the change is handed over")
+                .expect("bridge frame");
+            let axum::extract::ws::Message::Text(text) = frame else {
+                panic!("expected bridge request")
+            };
+            let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+            let request = &frame["payload"];
+            assert_eq!(request["command"], "plugin_install_from_github");
+            assert_eq!(request["payload"]["callerDeviceId"], "phone");
+            assert_eq!(request["payload"]["execution"]["id"], "1");
+            ws_bridge::writes_bridge(&state).resolve(
+                cognia_companion::desktop_writes_bridge::DesktopWriteResponse {
+                    request_id: request["requestId"].as_str().unwrap().to_string(),
+                    result: None,
+                    error: Some("plugin_change_cancelled: nothing was replaced".into()),
+                },
+            );
+        };
+        let (result, ()) = tokio::join!(
+            call(
+                "plugin_install_from_github",
+                serde_json::json!({
+                    "repo": "o/r",
+                    "deferCommit": true,
+                    "execution": { "id": "1" },
+                    "callerDeviceId": "laptop",
+                }),
+                None,
+            ),
+            answer,
+        );
+        let (status, Json(error)) = result.unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(error.code, "plugin_change_cancelled");
+        assert!(!error.retryable);
+
+        // For the service principal the command is the commit: a cancel runs nothing.
+        for command in [
+            "plugin_install",
+            "plugin_install_from_github",
+            "plugin_commit_staged_update",
+            "plugin_backup_restore",
+        ] {
+            let args = serde_json::json!({
+                "repo": "o/r",
+                "pluginId": "demo",
+                "execution": { "id": "1", "cancel": true },
+            });
+            assert_eq!(
+                call(command, args, Some("service")).await.unwrap(),
+                Value::Null,
+                "{command}"
+            );
+        }
+        assert!(socket.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn paired_lsp_routes_diagnostics_and_callbacks_to_only_the_authenticated_device() {

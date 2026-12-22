@@ -37,7 +37,7 @@ import {
   suggestCommands,
   type ApiCommandEntry,
 } from "../api/catalog"
-import { invokeCommand, preflight } from "../api/invoke"
+import { INTERRUPTED, invokeCommand, preflight } from "../api/invoke"
 import { buildRequestBody, parseDataFlag, requestTemplate, validateContract } from "../api/validate"
 import { commandForWire } from "../api/types"
 import { DEVICE_CATALOG_PATH, type HostTransport } from "../api/transport"
@@ -849,7 +849,8 @@ export async function apiCommand(args: ParsedArgs, deps: ApiCommandDeps = {}): P
   const stop = () => controller.abort()
   const timer = setTimeout(stop, budget)
   const signal = deps.signal ? AbortSignal.any([controller.signal, deps.signal]) : controller.signal
-  process.once("SIGINT", stop)
+  const interrupt = () => controller.abort(INTERRUPTED)
+  process.once("SIGINT", interrupt)
   try {
     return await apiCommandImpl(args, output, out, { ...deps, out, signal })
   } catch (error) {
@@ -859,6 +860,6 @@ export async function apiCommand(args: ParsedArgs, deps: ApiCommandDeps = {}): P
     })
   } finally {
     clearTimeout(timer)
-    process.removeListener("SIGINT", stop)
+    process.removeListener("SIGINT", interrupt)
   }
 }

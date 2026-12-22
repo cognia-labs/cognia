@@ -1,11 +1,14 @@
 {
   "cancel": "Cancel",
+  "cancelling": "Cancelling…",
   "conversionBlocked": "This bundle cannot be converted without losing behaviour. The blockers are listed above.",
   "conversionBody": "{source} plugins are not a Cognia format. Cognia can convert this bundle and install the result. Review what carries over before continuing.",
   "conversionTitle": "Convert this plugin?",
   "convertAndInstall": "Convert and install",
   "directoryPickerTitle": "Pick a plugin directory",
+  "installCancelled": "Install cancelled. Nothing was changed.",
   "installSuccess": "{name} installed from disk.",
+  "installing": "Installing {name}…",
   "label": "Load unpacked",
   "tauriRequiredError": "Loading local plugins requires the Cognia desktop app."
 }

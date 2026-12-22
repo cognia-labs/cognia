@@ -21008,7 +21008,14 @@
       "$ref": "#/$defs/NullResult"
     },
     "plugin_commit_staged_update": {
-      "$ref": "#/$defs/LegacyRecord"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LegacyRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "plugin_deactivate_js": {
       "$ref": "#/$defs/NullResult"

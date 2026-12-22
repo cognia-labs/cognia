@@ -47,6 +47,11 @@ import { detectOsFamily } from "@/lib/platform/os"
 import type { InstalledPluginView } from "@/lib/plugin/cogset/plan"
 import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
 import { listSecretConfigFields } from "@/lib/plugin/core/config-secrets"
+import {
+  installCancellation,
+  PluginInstallCancelledError,
+  throwIfInstallCancelled,
+} from "@/lib/plugin/lifecycle/install-cancellation"
 import type {
   PreInstallBinaryPayload,
   PreInstallConflict,
@@ -545,13 +550,18 @@ export interface CogpackImportChoices {
 
 /** Why a member of an imported cogpack is not installed. */
 export type CogpackMissingReason =
-  CogpackUnavailableReason | "install-failed" | "skipped" | "unavailable"
+  | CogpackUnavailableReason
+  | "install-failed"
+  | "skipped"
+  | "unavailable"
+  /** The user cancelled the import before this member was installed. */
+  | "cancelled"
 
 /** What happened to one agent package. */
 export type CogpackAgentPackageOutcome =
   | "installed"
   | "failed"
-  /** An `install` entry the user deselected. */
+  /** An `install` entry the user deselected, or had not been reached when they cancelled. */
   | "skipped"
   | "already-installed"
   | "needs-workspace"
@@ -560,6 +570,12 @@ export type CogpackAgentPackageOutcome =
 
 export interface CogpackImportResult {
   installId: string
+  /**
+   * The user cancelled with some of it installed: the rest is `missing`
+   * (`"cancelled"`), and the signer was not trusted. A cancel before anything
+   * was installed throws instead and records nothing.
+   */
+  cancelled?: true
   /** The cogset created or updated; null for an agent-only cogpack, which creates none. */
   cogsetId: string | null
   installed: string[]
@@ -599,7 +615,8 @@ export interface CogpackImportApplyDeps {
   installEmbedded: (
     plugins: readonly EmbeddedPluginInstall[],
     viaCogpack: CogpackProvenance,
-    onSettled: (pluginId: string) => void
+    onSettled: (pluginId: string) => void,
+    signal?: AbortSignal
   ) => Promise<EmbeddedPluginOutcome[]>
   /** Re-run discovery so installs that land on disk get their rows. */
   rescan: () => Promise<void>
@@ -683,6 +700,12 @@ export async function applyCogpackImport(
     onProgress?: (progress: CogpackImportProgress) => void
     /** Reviews a git member's staged capabilities; without it git members fail. */
     reviewStagedWasm?: (staged: StagedWasmReview) => Promise<WasmCapabilityGrantDecision | null>
+    /**
+     * Cancels what is not installed yet. Installed members stay, and the
+     * import records them as it does after a partial failure. With nothing
+     * installed it throws `PluginInstallCancelledError` and changes nothing.
+     */
+    signal?: AbortSignal
   } = {}
 ): Promise<CogpackImportResult> {
   if (plan.trust.refusedBy) throw new CogpackRefusedError(plan.trust.refusedBy)
@@ -714,6 +737,8 @@ export async function applyCogpackImport(
   options.onProgress?.({ done, total })
   const installed: string[] = []
   const failed: CogpackImportResult["failed"] = []
+  const cancelledIds = new Set<string>()
+  const { signal } = options
   const embedded = toInstall.flatMap(({ install, manifest }) =>
     install && typeof install !== "function"
       ? [
@@ -730,12 +755,19 @@ export async function applyCogpackImport(
       : []
   )
   if (embedded.length > 0) {
-    const outcomes = await d.installEmbedded(embedded, viaCogpack, (pluginId) => {
-      done += 1
-      options.onProgress?.({ done, total, pluginId })
-    })
+    const outcomes = await d.installEmbedded(
+      embedded,
+      viaCogpack,
+      (pluginId) => {
+        done += 1
+        options.onProgress?.({ done, total, pluginId })
+      },
+      signal
+    )
     for (const outcome of outcomes) {
-      if ("error" in outcome)
+      if ("error" in outcome && outcome.error instanceof PluginInstallCancelledError)
+        cancelledIds.add(outcome.pluginId)
+      else if ("error" in outcome)
         failed.push({ pluginId: outcome.pluginId, message: outcome.error.message })
       else installed.push(outcome.pluginId)
     }
@@ -746,16 +778,22 @@ export async function applyCogpackImport(
   for (const member of toInstall) {
     if (typeof member.install !== "function") continue
     try {
+      throwIfInstallCancelled(signal)
       await member.install({
         viaCogpack,
         ...(member.manifest?.type === "wasm"
           ? { grantDecision: d.defaultGrant(member.manifest) }
           : {}),
         ...(options.reviewStagedWasm ? { reviewStagedWasm: options.reviewStagedWasm } : {}),
+        ...(signal ? { signal } : {}),
       })
       installed.push(member.member.id)
       installedByOthers = true
     } catch (error) {
+      if (error instanceof PluginInstallCancelledError) {
+        cancelledIds.add(member.member.id)
+        continue
+      }
       failed.push({
         pluginId: member.member.id,
         message: error instanceof Error ? error.message : String(error),
@@ -769,8 +807,10 @@ export async function applyCogpackImport(
 
   const agentResults: CogpackImportResult["agentPackages"] = []
   const piChosen = new Set(piInstalls.map((item) => item.key))
+  let piCancelled = false
   for (const item of plan.agentPackages) {
-    if (piChosen.has(item.key) && plan.piContext) {
+    if (piChosen.has(item.key) && plan.piContext && signal?.aborted) piCancelled = true
+    else if (piChosen.has(item.key) && plan.piContext) {
       const outcome = await d.installPiPackage(
         { kind: "install", spec: item.entry.source.spec, scope: item.entry.scope },
         plan.piContext
@@ -795,6 +835,14 @@ export async function applyCogpackImport(
             : item.action,
     })
   }
+
+  const cancelled = cancelledIds.size > 0 || piCancelled
+  if (
+    cancelled &&
+    installed.length === 0 &&
+    !agentResults.some((item) => item.outcome === "installed")
+  )
+    throw installCancellation(signal) ?? new PluginInstallCancelledError()
 
   // Secrets go to the plugin, never into the cogset, and only to the version
   // the import leaves in place: one installed now, one already at the
@@ -842,6 +890,8 @@ export async function applyCogpackImport(
       missing.push({ pluginId: id, reason: member.unavailable?.reason ?? "unavailable" })
     } else if (failedIds.has(id)) {
       missing.push({ pluginId: id, reason: "install-failed" })
+    } else if (cancelledIds.has(id)) {
+      missing.push({ pluginId: id, reason: "cancelled" })
     } else if (member.status === "new" && !install.has(id)) {
       missing.push({ pluginId: id, reason: "skipped" })
     }
@@ -895,10 +945,12 @@ export async function applyCogpackImport(
     missing,
     installedAt: d.now(),
   })
-  if (choices.trustSigner && manifest.signature) await d.trustSigner(manifest.signature)
+  if (choices.trustSigner && manifest.signature && !cancelled)
+    await d.trustSigner(manifest.signature)
 
   return {
     installId,
+    ...(cancelled ? { cancelled } : {}),
     cogsetId,
     installed,
     failed,

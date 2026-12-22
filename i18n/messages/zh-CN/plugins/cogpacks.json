@@ -128,6 +128,10 @@
     "disabledOnActivation": "切换到它会关闭：{names}",
     "submit": "导入",
     "cancel": "取消",
+    "cancelling": "正在取消…",
+    "cancelled": "已取消导入，没有安装任何内容。",
+    "cancelledPartly": "已取消导入 {name}，已经装好的内容会保留。",
+    "cancelledTitle": "已取消导入 {name}",
     "installing": "正在安装 {done}/{total}…",
     "done": "已导入{name}",
     "doneWithMissing": "已导入{name}，缺少 {count, plural, other {# 个插件}}",
@@ -140,6 +144,7 @@
     "resultUnappliedSecrets": "未保存的密钥",
     "reason": {
       "install-failed": "安装失败",
+      "cancelled": "已取消",
       "skipped": "已跳过",
       "builtin-missing": "本应用未提供",
       "registry-mismatch": "来自其他插件仓库",

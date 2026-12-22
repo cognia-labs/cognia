@@ -128,6 +128,10 @@
     "disabledOnActivation": "Switching to it turns off: {names}",
     "submit": "Import",
     "cancel": "Cancel",
+    "cancelling": "Cancelling…",
+    "cancelled": "Import cancelled. Nothing was installed.",
+    "cancelledPartly": "Import of {name} was cancelled. What was already installed stays installed.",
+    "cancelledTitle": "Import of {name} was cancelled",
     "installing": "Installing {done} of {total}…",
     "done": "Imported {name}",
     "doneWithMissing": "{name} was imported without {count, plural, =1 {1 plugin} other {# plugins}}",
@@ -140,6 +144,7 @@
     "resultUnappliedSecrets": "Secrets not saved",
     "reason": {
       "install-failed": "Installation failed",
+      "cancelled": "Cancelled",
       "skipped": "Skipped",
       "builtin-missing": "This app does not ship it",
       "registry-mismatch": "From another registry",

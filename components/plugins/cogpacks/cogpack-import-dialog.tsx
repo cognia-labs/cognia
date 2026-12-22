@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { ShieldAlertIcon, ShieldCheckIcon, ShieldQuestionIcon } from "lucide-react"
@@ -25,6 +25,7 @@ import { PermissionListCard } from "@/components/plugins/dialogs/plugin-pre-inst
 import { useWorkspaceRoot } from "@/hooks/plugins/use-workspace-root"
 import { useWasmCapabilityGrant } from "@/hooks/plugins/use-wasm-capability-grant"
 import { packageFormatErrorCode, type PackageFormatErrorCode } from "@/lib/packaging/archive-path"
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import { requestPythonPreparePrompt } from "@/lib/plugin/python/prepare-prompt-requests"
 import { shortFingerprint } from "@/lib/plugin/security/signature"
 import { unmetCogpackDependencies } from "@/lib/plugin/cogpack/dependencies"
@@ -62,7 +63,12 @@ export interface CogpackImportDialogProps {
 type Stage =
   | { kind: "planning" }
   | { kind: "review"; plan: CogpackImportPlan }
-  | { kind: "installing"; plan: CogpackImportPlan; progress: CogpackImportProgress }
+  | {
+      kind: "installing"
+      plan: CogpackImportPlan
+      progress: CogpackImportProgress
+      cancelling: boolean
+    }
   | { kind: "result"; plan: CogpackImportPlan; result: CogpackImportResult }
   | { kind: "error"; fileName: string; code: PackageFormatErrorCode | "unknown"; message: string }
 
@@ -207,6 +213,7 @@ export function CogpackImportDialog({
   const [installAgentPackages, setInstallAgentPackages] = useState<Set<string>>(new Set())
   const [secrets, setSecrets] = useState<Record<string, Record<string, string>>>({})
   const [trustSigner, setTrustSigner] = useState(false)
+  const installing = useRef<AbortController | null>(null)
   const [mode, setMode] = useState<"new" | "update">("new")
   const [useNext, setUseNext] = useState<Set<string>>(new Set())
   // A workspace switch changes the installation target. Discard stale consent
@@ -288,13 +295,23 @@ export function CogpackImportDialog({
       kind: "installing",
       plan: current,
       progress: { done: 0, total: install.size + installAgentPackages.size },
+      cancelling: false,
     })
+    const controller = new AbortController()
+    installing.current = controller
     try {
       const result = await applyCogpackImport(
         current,
         { install, installAgentPackages, secrets: entered, trustSigner, mode, useNext },
         {
-          onProgress: (progress) => setStage({ kind: "installing", plan: current, progress }),
+          signal: controller.signal,
+          onProgress: (progress) =>
+            setStage({
+              kind: "installing",
+              plan: current,
+              progress,
+              cancelling: controller.signal.aborted,
+            }),
           // Git WASM members cannot be previewed: review each one once it is
           // fetched, before it replaces anything. The manager persists the grant.
           reviewStagedWasm: async (staged) =>
@@ -313,7 +330,8 @@ export function CogpackImportDialog({
       // (asked only when the Host says there is something to prepare).
       result.installed.forEach(requestPythonPreparePrompt)
       const name = current.inspected.manifest.name
-      if (result.missing.length > 0)
+      if (result.cancelled) toast.warning(t("cancelledPartly", { name }))
+      else if (result.missing.length > 0)
         toast.warning(t("doneWithMissing", { name, count: result.missing.length }))
       else if (result.unappliedSecrets.length > 0)
         toast.warning(t("doneWithUnappliedSecrets", { name }))
@@ -327,11 +345,18 @@ export function CogpackImportDialog({
       else toast.success(t("done", { name }))
       setStage({ kind: "result", plan: current, result })
     } catch (error) {
-      toast.error(t("failed"), {
-        description: error instanceof Error ? error.message : String(error),
-      })
+      if (error instanceof PluginInstallCancelledError) toast.info(t("cancelled"))
+      else
+        toast.error(t("failed"), {
+          description: error instanceof Error ? error.message : String(error),
+        })
       setStage({ kind: "review", plan: current })
     }
+  }
+
+  const cancelInstall = () => {
+    installing.current?.abort()
+    setStage((now) => (now.kind === "installing" ? { ...now, cancelling: true } : now))
   }
 
   const toggle = (setter: typeof setUseNext, id: string, on: boolean) =>
@@ -363,7 +388,9 @@ export function CogpackImportDialog({
           <DialogHeader className="shrink-0">
             <DialogTitle>
               {stage.kind === "result" && manifest
-                ? t("resultTitle", { name: manifest.name })
+                ? t(stage.result.cancelled ? "cancelledTitle" : "resultTitle", {
+                    name: manifest.name,
+                  })
                 : t("title")}
             </DialogTitle>
             {manifest && (
@@ -749,10 +776,12 @@ export function CogpackImportDialog({
               <>
                 <Button
                   variant="outline"
-                  onClick={() => onOpenChange(false)}
-                  disabled={stage.kind === "installing"}
+                  onClick={() =>
+                    stage.kind === "installing" ? cancelInstall() : onOpenChange(false)
+                  }
+                  disabled={stage.kind === "installing" && stage.cancelling}
                 >
-                  {t("cancel")}
+                  {stage.kind === "installing" && stage.cancelling ? t("cancelling") : t("cancel")}
                 </Button>
                 <Button
                   onClick={() => void submit()}

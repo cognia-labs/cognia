@@ -39808,6 +39808,10 @@
           "warning": "请查看 {name} 中需要处理的 Agent 扩展包。"
         },
         "cancel": "取消",
+        "cancelled": "已取消导入，没有安装任何内容。",
+        "cancelledPartly": "已取消导入 {name}，已经装好的内容会保留。",
+        "cancelledTitle": "已取消导入 {name}",
+        "cancelling": "正在取消…",
         "change": {
           "added": "新增",
           "config-changed": "设置有变化",
@@ -39859,6 +39863,7 @@
         "reading": "正在检查 Cogpack…",
         "reason": {
           "builtin-missing": "本应用未提供",
+          "cancelled": "已取消",
           "desktop-only": "需要桌面端",
           "install-failed": "安装失败",
           "invalid-embedded": "复制的文件无效",
@@ -41381,12 +41386,15 @@
     },
     "loadUnpacked": {
       "cancel": "取消",
+      "cancelling": "正在取消…",
       "conversionBlocked": "这个插件包无法在不丢失行为的前提下转换，阻塞原因列在上方。",
       "conversionBody": "{source} 插件不是 Cognia 的格式。Cognia 可以转换这个插件包并安装转换结果。继续之前请先看看哪些内容能够迁移。",
       "conversionTitle": "要转换这个插件吗？",
       "convertAndInstall": "转换并安装",
       "directoryPickerTitle": "选择插件目录",
+      "installCancelled": "已取消安装，没有改动任何内容。",
       "installSuccess": "{name} 已从本地安装。",
+      "installing": "正在安装 {name}…",
       "label": "加载本地插件目录",
       "tauriRequiredError": "本地插件加载需要在桌面应用中使用。"
     },

@@ -17938,6 +17938,24 @@
         },
         "backupId": {
           "type": "string"
+        },
+        "execution": {
+          "type": "object",
+          "description": "Names this change so its caller can cancel it: sending the same command again with the same `id` and `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers `plugin_change_cancelled`; a cancel that comes later changes nothing.",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "cancel": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -18108,6 +18126,24 @@
         "expectedVersion": {
           "type": "string",
           "minLength": 1
+        },
+        "execution": {
+          "type": "object",
+          "description": "Names this change so its caller can cancel it: sending the same command again with the same `id` and `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers `plugin_change_cancelled`; a cancel that comes later changes nothing.",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "cancel": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -18219,6 +18255,24 @@
             }
           },
           "additionalProperties": false
+        },
+        "execution": {
+          "type": "object",
+          "description": "Names this change so its caller can cancel it: sending the same command again with the same `id` and `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers `plugin_change_cancelled`; a cancel that comes later changes nothing.",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "cancel": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -18243,6 +18297,24 @@
         "deferCommit": {
           "type": "boolean",
           "nullable": true
+        },
+        "execution": {
+          "type": "object",
+          "description": "Names this change so its caller can cancel it: sending the same command again with the same `id` and `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers `plugin_change_cancelled`; a cancel that comes later changes nothing.",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "cancel": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

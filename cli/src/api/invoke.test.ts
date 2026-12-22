@@ -1,5 +1,7 @@
 import { findCommand } from "./catalog"
 import {
+  CANCEL_GRACE_MS,
+  INTERRUPTED,
   LEASE_ISSUING_COMMAND,
   invokeCommand,
   paginationPlan,
@@ -7,7 +9,7 @@ import {
   preflight,
 } from "./invoke"
 import type { CommandOutcome, HostTransport, RequestOptions } from "./transport"
-import type { ApiCommandEntry } from "./types"
+import { commandForWire, type ApiCommandEntry } from "./types"
 
 interface Recorded {
   kind: "execute" | "request"
@@ -468,5 +470,148 @@ describe("Operation documents", () => {
       sleep: async () => undefined,
     })
     expect(outcome).toMatchObject({ ok: false, message: "host returned an invalid operation" })
+  })
+})
+
+describe("interrupting a command that names its execution", () => {
+  const cancellable = entry({
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string" },
+        execution: {
+          type: "object",
+          properties: { id: { type: "string" }, cancel: { type: "boolean" } },
+        },
+      },
+    },
+  })
+
+  /** A Host that answers the change when the test says so, and its cancel at once. */
+  function host(cancelAnswer: CommandOutcome = { ok: true, result: null }) {
+    const calls: Recorded[] = []
+    let settle!: (outcome: CommandOutcome) => void
+    const answer = new Promise<CommandOutcome>((resolve) => {
+      settle = resolve
+    })
+    const hostTransport: HostTransport = {
+      wire: "http",
+      label: "test",
+      async execute(name, body, options) {
+        calls.push({ kind: "execute", name, body, options })
+        if ((body?.execution as { cancel?: boolean } | undefined)?.cancel) return cancelAnswer
+        const stopped = new Promise<CommandOutcome>((resolve) =>
+          options?.signal?.addEventListener("abort", () =>
+            resolve({ ok: false, cause: "timeout", message: "budget" })
+          )
+        )
+        return Promise.race([answer, stopped])
+      },
+      request: async () => ({ ok: true, result: {} }),
+    }
+    return { transport: hostTransport, calls, settle }
+  }
+
+  const run = (h: ReturnType<typeof host>, signal: AbortSignal, body = {}) =>
+    invokeCommand({
+      entry: cancellable,
+      body: { repo: "o/r", ...body },
+      transport: h.transport,
+      timeoutMs: 60_000,
+      signal,
+    })
+
+  it("asks the host to cancel that call and answers what the host says became of it", async () => {
+    const h = host()
+    const controller = new AbortController()
+    const pending = run(h, controller.signal)
+    controller.abort(INTERRUPTED)
+    const [change, cancel] = h.calls
+    const { id } = (change.body as { execution: { id: string } }).execution
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(cancel.body).toEqual({ repo: "o/r", execution: { id, cancel: true } })
+    // Its own request: under the change's key the host would replay the change.
+    expect(cancel.options?.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/)
+    expect(cancel.options?.idempotencyKey).not.toBe(change.options?.idempotencyKey)
+    expect(cancel.options?.signal).toBeUndefined()
+
+    const answered: CommandOutcome = {
+      ok: false,
+      cause: "refused",
+      code: "plugin_change_cancelled",
+      message: "cancelled",
+    }
+    h.settle(answered)
+    await expect(pending).resolves.toEqual({ outcome: answered })
+  })
+
+  it("reports the change as made when the cancel came too late", async () => {
+    const h = host()
+    const controller = new AbortController()
+    const pending = run(h, controller.signal, { execution: { id: "mine" } })
+    controller.abort(INTERRUPTED)
+    expect(h.calls[1].body).toMatchObject({ execution: { id: "mine", cancel: true } })
+    h.settle({ ok: true, result: { version: "2.0.0" } })
+    await expect(pending).resolves.toEqual({ outcome: { ok: true, result: { version: "2.0.0" } } })
+  })
+
+  it("only stops waiting when a budget ran out", async () => {
+    const h = host()
+    const controller = new AbortController()
+    const pending = run(h, controller.signal)
+    controller.abort()
+    await expect(pending).resolves.toMatchObject({
+      outcome: { cause: "timeout", message: "budget" },
+    })
+    expect(h.calls).toHaveLength(1)
+  })
+
+  it.each([
+    [{ ok: true, result: null } as const, /has not said whether the change was made/],
+    [
+      { ok: false, cause: "network", message: "offline" } as const,
+      /could not be asked to cancel: offline/,
+    ],
+  ])("says so when the host never answers the change", async (cancelAnswer, message) => {
+    jest.useFakeTimers()
+    try {
+      const h = host(cancelAnswer)
+      const controller = new AbortController()
+      const pending = run(h, controller.signal)
+      controller.abort(INTERRUPTED)
+      await jest.advanceTimersByTimeAsync(CANCEL_GRACE_MS)
+      const { outcome } = await pending
+      expect(outcome).toMatchObject({ ok: false, cause: "timeout" })
+      expect((outcome as { message: string }).message).toMatch(message)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("sends a cancel the caller wrote as it is, and names nothing it cannot cancel", async () => {
+    const h = transport("http", [])
+    const execution = { id: "mine", cancel: true }
+    await invokeCommand({ entry: cancellable, body: { execution }, transport: h, timeoutMs: 1000 })
+    await invokeCommand({ entry: entry(), body: {}, transport: h, timeoutMs: 1000 })
+    expect(h.calls.map((call) => call.body)).toEqual([{ execution }, {}])
+  })
+
+  it("covers every package change a Host can cancel", () => {
+    for (const name of [
+      "plugin_install",
+      "plugin_install_from_github",
+      "plugin_commit_staged_update",
+      "plugin_backup_restore",
+    ]) {
+      for (const wire of ["http", "internal"] as const) {
+        const { properties } = commandForWire(findCommand(name)!, wire).inputSchema as {
+          properties: Record<string, unknown>
+        }
+        expect(properties.execution).toMatchObject({ properties: { cancel: { type: "boolean" } } })
+      }
+    }
+    expect(commandForWire(findCommand("plugin_uninstall")!, "http").inputSchema).not.toHaveProperty(
+      "properties.execution"
+    )
   })
 })

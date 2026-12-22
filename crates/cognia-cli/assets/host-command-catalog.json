@@ -65034,6 +65034,24 @@
           },
           "backupId": {
             "type": "string"
+          },
+          "execution": {
+            "type": "object",
+            "description": "Names this change so its caller can cancel it: sending the same command again with the same `id` and `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers `plugin_change_cancelled`; a cancel that comes later changes nothing.",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "cancel": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -65460,15 +65478,40 @@
           "expectedVersion": {
             "type": "string",
             "minLength": 1
+          },
+          "execution": {
+            "type": "object",
+            "description": "Names this change so its caller can cancel it: sending the same command again with the same `id` and `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers `plugin_change_cancelled`; a cancel that comes later changes nothing.",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "cancel": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "x-cognia-opaque-reason": "The command serializes an existing domain record whose stable root is an object; property-level compatibility remains owned by that domain.",
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": true,
+            "x-cognia-opaque-reason": "The command serializes an existing domain record whose stable root is an object; property-level compatibility remains owned by that domain."
+          },
+          {
+            "type": "null"
+          }
+        ],
         "x-cognia-schema-owner": "plugin-updates"
       },
       "outputTyped": true
@@ -65772,6 +65815,24 @@
               }
             },
             "additionalProperties": false
+          },
+          "execution": {
+            "type": "object",
+            "description": "Names this change so its caller can cancel it: sending the same command again with the same `id` and `cancel: true` stops it until the Host commits the package (ADR-0258). The cancelled change answers `plugin_change_cancelled`; a cancel that comes later changes nothing.",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "cancel": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -65831,6 +65892,23 @@
           },
           "deferCommit": {
             "type": "boolean"
+          },
+          "execution": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "cancel": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -119662,5 +119740,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "054aee6f76de6b82a23399a11e87d699bffb0ba13091240404e4fc2c81783ede"
+  "catalogHash": "0ab33a94a503a4e0491596ee349f6bfbecd5de72b86da9011a60ee3e3afcfd31"
 }

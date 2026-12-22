@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { usePluginPreInstall } from "./use-plugin-pre-install"
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import type { RunMarketplaceInstallOpts } from "@/lib/plugin/marketplace/install-flow"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
@@ -116,6 +117,69 @@ describe("usePluginPreInstall", () => {
     expect(prepared.install).not.toHaveBeenCalled()
     expect(prepared.dispose).toHaveBeenCalledTimes(1)
   })
+  it("cancels an install that is already running, and answers what became of it", async () => {
+    const client = makeClient({
+      installPlugin: jest.fn(
+        (_id, _version, options) =>
+          new Promise((_resolve, reject) => {
+            options!.signal!.addEventListener("abort", () =>
+              reject(new PluginInstallCancelledError())
+            )
+          })
+      ),
+    })
+    const { result } = renderHook(() => usePluginPreInstall(client))
+    let pending: ReturnType<typeof result.current.install> | undefined
+    act(() => {
+      pending = result.current.install("demo-plugin", undefined, "Demo")
+    })
+    await waitFor(() => expect(client.installPlugin).toHaveBeenCalled())
+    await act(async () => {
+      result.current.cancelInstall()
+      expect(await pending).toEqual({ status: "cancelled", stage: "install" })
+    })
+  })
+  it("cancels at a review step as well", async () => {
+    const client = makeClient({
+      getPlugin: jest.fn(async () => ({
+        manifest: makeManifest({ dependencies: { dep: "^1.0.0" } }),
+      })),
+    })
+    const { result } = renderHook(() => usePluginPreInstall(client))
+    let pending: ReturnType<typeof result.current.install> | undefined
+    act(() => {
+      pending = result.current.install("demo-plugin", undefined, "Demo")
+    })
+    await waitFor(() => expect(result.current.target?.step).toBe("dependencies"))
+    await act(async () => {
+      result.current.cancelInstall()
+      expect(await pending).toMatchObject({ status: "cancelled" })
+    })
+    expect(result.current.target).toBeNull()
+    expect(client.installPlugin).not.toHaveBeenCalled()
+  })
+  it("lets an approved install finish when its page goes away", async () => {
+    let finish!: (value: unknown) => void
+    let signal: AbortSignal | undefined
+    const client = makeClient({
+      installPlugin: jest.fn((_id, _version, options) => {
+        signal = options?.signal
+        return new Promise((resolve) => {
+          finish = resolve
+        })
+      }),
+    })
+    const { result, unmount } = renderHook(() => usePluginPreInstall(client))
+    let pending: ReturnType<typeof result.current.install> | undefined
+    act(() => {
+      pending = result.current.install("demo-plugin", undefined, "Demo")
+    })
+    await waitFor(() => expect(client.installPlugin).toHaveBeenCalled())
+    unmount()
+    expect(signal?.aborted).toBe(false)
+    finish({ success: true })
+    await expect(pending).resolves.toEqual({ status: "installed", pluginId: "demo-plugin" })
+  })
   it("mounts required dependency review and allows cancellation", async () => {
     const client = makeClient({
       getPlugin: jest.fn(async () => ({
@@ -170,7 +234,9 @@ describe("usePluginPreInstall", () => {
       await result.current.install("demo-plugin", "1.0.0", "Demo", client)
     })
 
-    expect(client.installPlugin).toHaveBeenCalledWith("demo-plugin", "1.0.0")
+    expect(client.installPlugin).toHaveBeenCalledWith("demo-plugin", "1.0.0", {
+      signal: expect.any(AbortSignal),
+    })
   })
 
   it("delegates to runMarketplaceInstall when a client is provided and the manifest is bare", async () => {
@@ -188,7 +254,9 @@ describe("usePluginPreInstall", () => {
     expect(mockRequestPrompt).toHaveBeenCalledWith("demo-plugin")
     // Adoption signal, outcome only — no plugin id leaves the process.
     expect(trackEvent).toHaveBeenCalledWith("app.plugin.installed", { outcome: "succeeded" })
-    expect(client.installPlugin).toHaveBeenCalledWith("demo-plugin", "1.0.0")
+    expect(client.installPlugin).toHaveBeenCalledWith("demo-plugin", "1.0.0", {
+      signal: expect.any(AbortSignal),
+    })
     expect(result.current.target).toBeNull()
     expect(result.current.busy).toBe(false)
   })

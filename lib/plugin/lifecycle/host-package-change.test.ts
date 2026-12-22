@@ -17,6 +17,7 @@ import {
 import { contractViolations, scenariosFor } from "./contract"
 import {
   __resetExpectedRuntimeEventsForTests,
+  __resetPackageChangeCancelsForTests,
   applyHostPackageChange,
   expectRuntimeEvent,
   HOST_PACKAGE_COMMANDS,
@@ -127,7 +128,10 @@ function host(
   return { world, deps, native, manager, register, uninstall }
 }
 
-beforeEach(() => __resetExpectedRuntimeEventsForTests())
+beforeEach(() => {
+  __resetExpectedRuntimeEventsForTests()
+  __resetPackageChangeCancelsForTests()
+})
 
 describe("the commands it owns", () => {
   it("owns exactly the package mutations the Rust arms hand over", () => {
@@ -556,6 +560,181 @@ describe("plugin_uninstall", () => {
   })
 })
 
+describe("cancelling a change its caller named", () => {
+  const request = {
+    pluginId: "demo",
+    transactionId: TX,
+    expectedVersion: "2.0.0",
+    callerDeviceId: "phone",
+  }
+  const commit = (
+    deps: HostPackageChangeDeps,
+    execution: { id: string; cancel?: boolean },
+    callerDeviceId = "phone"
+  ) =>
+    applyHostPackageChange(
+      "plugin_commit_staged_update",
+      { ...request, callerDeviceId, execution },
+      deps
+    )
+
+  it("puts the runtime back and leaves the package alone, without a native call", async () => {
+    const { deps, world, manager } = host({ status: "enabled" })
+    manager.unloadPlugin.mockImplementationOnce(async () => {
+      world.status = "installed"
+      await expect(commit(deps, { id: "1", cancel: true })).resolves.toBeNull()
+    })
+    await expect(commit({ ...deps, expectRuntimeEvent }, { id: "1" })).rejects.toThrow(
+      /^plugin_change_cancelled: plugin_commit_staged_update was cancelled/
+    )
+    expect(world).toMatchObject({ disk: "1.0.0", recorded: "1.0.0", status: "enabled" })
+    expect(world.events).toEqual(["disable", "enable"])
+    expect(takeExpectedRuntimeEvent("demo")).toBe(false)
+  })
+
+  it("answers what became of a change whose cancel came after the commit was sent", async () => {
+    const { deps, world, native } = host({ status: "enabled" })
+    native.mockImplementationOnce(async () => {
+      await commit(deps, { id: "1", cancel: true })
+      world.disk = "2.0.0"
+      return { version: "2.0.0" }
+    })
+    await expect(commit(deps, { id: "1" })).resolves.toEqual({ version: "2.0.0" })
+    expect(world).toMatchObject({ recorded: "2.0.0", status: "enabled" })
+  })
+
+  it("honours a cancel that overtook its change, once and only for a while", async () => {
+    const { deps, world } = host({ status: "enabled" })
+    await commit(deps, { id: "1", cancel: true })
+    await expect(commit(deps, { id: "1" })).rejects.toThrow("plugin_change_cancelled")
+    // Never stopped: the cancel was known before the change began.
+    expect(world.events).toEqual([])
+    await commit(deps, { id: "1" })
+    expect(world.disk).toBe("2.0.0")
+
+    const now = jest.spyOn(Date, "now")
+    try {
+      now.mockReturnValue(1_000)
+      await commit(deps, { id: "2", cancel: true })
+      now.mockReturnValue(31_001)
+      await expect(commit(deps, { id: "2" })).resolves.toBeDefined()
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it("never lets one device, or another command, cancel a change", async () => {
+    const { deps, world, manager } = host({ status: "enabled" })
+    manager.unloadPlugin.mockImplementationOnce(async () => {
+      world.status = "installed"
+      await commit(deps, { id: "1", cancel: true }, "laptop")
+      await applyHostPackageChange(
+        "plugin_backup_restore",
+        {
+          pluginId: "demo",
+          backupId: "b",
+          callerDeviceId: "phone",
+          execution: { id: "1", cancel: true },
+        },
+        deps
+      )
+    })
+    await commit(deps, { id: "1" })
+    expect(world.disk).toBe("2.0.0")
+  })
+
+  it("refuses an id that already names a running change, and frees it afterwards", async () => {
+    const { deps, native } = host({ status: "enabled" })
+    native.mockImplementationOnce(async () => {
+      await expect(commit(deps, { id: "1" })).rejects.toThrow(
+        /^plugin_change_malformed: execution.id already names/
+      )
+      return null
+    })
+    await commit(deps, { id: "1" })
+    await expect(commit(deps, { id: "1" })).resolves.toBeDefined()
+  })
+
+  it.each([
+    [
+      "plugin_install",
+      { pluginId: "demo", source: "local", payload: { manifestJson: '{"id":"demo"}' } },
+    ],
+    ["plugin_backup_restore", { pluginId: "demo", backupId: "b" }],
+  ] as const)(
+    "keeps the id from the native half of %s and can cancel it",
+    async (command, args) => {
+      const { deps, native, world, manager } = host({ status: "enabled" })
+      await applyHostPackageChange(command, { ...args, execution: { id: "1" } }, deps)
+      expect(native).toHaveBeenCalledWith(command, args)
+
+      native.mockClear()
+      world.disk = "1.0.0"
+      manager.unloadPlugin.mockImplementationOnce(async () => {
+        world.status = "installed"
+        await applyHostPackageChange(
+          command,
+          { ...args, execution: { id: "2", cancel: true } },
+          deps
+        )
+      })
+      await expect(
+        applyHostPackageChange(command, { ...args, execution: { id: "2" } }, deps)
+      ).rejects.toThrow("plugin_change_cancelled")
+      expect(native).not.toHaveBeenCalled()
+      expect(world.status).toBe("enabled")
+    }
+  )
+
+  it.each([false, true])(
+    "discards what a GitHub install staged when cancelled meanwhile (deferCommit %p)",
+    async (deferCommit) => {
+      const { deps, native, world } = host({ status: "enabled" })
+      const install = (execution: { id: string; cancel?: boolean }) =>
+        applyHostPackageChange(
+          "plugin_install_from_github",
+          { repo: "o/r", ...(deferCommit ? { deferCommit } : {}), execution },
+          deps
+        )
+      native.mockImplementationOnce(async (_command, args) => {
+        expect(args).toEqual({ repo: "o/r", deferCommit: true })
+        await install({ id: "1", cancel: true })
+        return { manifest: { id: "demo", version: "2.0.0" }, transactionId: TX }
+      })
+      await expect(install({ id: "1" })).rejects.toThrow(/^plugin_change_cancelled/)
+      expect(native).toHaveBeenLastCalledWith("plugin_discard_staged_update", {
+        pluginId: "demo",
+        transactionId: TX,
+      })
+      // Staged and dropped: the running plugin was never stopped.
+      expect(world.events).toEqual(["native:plugin_discard_staged_update"])
+    }
+  )
+
+  it("reports a cancelled install whose staged files could not be discarded as failed", async () => {
+    const { deps, native } = host({ status: "enabled" })
+    const install = (execution: { id: string; cancel?: boolean }) =>
+      applyHostPackageChange("plugin_install_from_github", { repo: "o/r", execution }, deps)
+    native
+      .mockImplementationOnce(async () => {
+        await install({ id: "1", cancel: true })
+        return { manifest: { id: "demo", version: "2.0.0" }, transactionId: TX }
+      })
+      .mockRejectedValueOnce(new Error("EBUSY"))
+    await expect(install({ id: "1" })).rejects.toThrow(
+      /discarding the staged install also failed: EBUSY/
+    )
+  })
+
+  it("takes no execution for an uninstall, which replaces nothing", async () => {
+    const { deps, uninstall } = host({ status: "enabled" })
+    await expect(
+      applyHostPackageChange("plugin_uninstall", { pluginId: "demo", execution: { id: "1" } }, deps)
+    ).rejects.toThrow("plugin_change_malformed")
+    expect(uninstall).not.toHaveBeenCalled()
+  })
+})
+
 describe("hostPackageChangeDeps", () => {
   it("uninstalls through the one host uninstall path", async () => {
     const deps = await hostPackageChangeDeps()
@@ -594,16 +773,24 @@ describe("ADR-0258 contract: host-package-change", () => {
           throw new Error("activation failed")
         })
       }
-      let outcome: "succeeded" | "failed" = "succeeded"
-      let restartRequired = false
-      try {
-        await applyHostPackageChange(
+      const change = (execution: { id: string; cancel?: boolean }) =>
+        applyHostPackageChange(
           "plugin_commit_staged_update",
-          { pluginId: "demo", transactionId: TX, expectedVersion: "2.0.0" },
+          { pluginId: "demo", transactionId: TX, expectedVersion: "2.0.0", execution },
           deps
         )
+      if (scenario.fault === "cancel") {
+        manager.unloadPlugin.mockImplementationOnce(async () => {
+          world.status = "installed"
+          await change({ id: "change", cancel: true })
+        })
+      }
+      let outcome: "succeeded" | "failed" | "cancelled" = "succeeded"
+      let restartRequired = false
+      try {
+        await change({ id: "change" })
       } catch (error) {
-        outcome = "failed"
+        outcome = String(error).includes("plugin_change_cancelled") ? "cancelled" : "failed"
         restartRequired = String(error).includes("plugin_restart_required")
       }
       expect(

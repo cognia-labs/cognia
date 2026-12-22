@@ -167,8 +167,8 @@ describe("recorded gaps", () => {
         "before-commit": expect.any(String),
         cancel: expect.any(String),
       },
-      "host-package-change": { cancel: expect.any(String) },
-      "local-files": { cancel: expect.any(String) },
+      "host-package-change": {},
+      "local-files": {},
     })
   })
 
@@ -178,6 +178,8 @@ describe("recorded gaps", () => {
       "desktop-update",
       "desktop-rollback",
       "vscode-install",
+      "host-package-change",
+      "local-files",
     ] as const) {
       expect(scenariosFor(closed)).toHaveLength(REPLACEMENT_SCENARIOS.length)
     }
@@ -188,8 +190,6 @@ describe("recorded gaps", () => {
       "none",
       "after-commit",
     ])
-    expect(scenariosFor("host-package-change").map((s) => s.fault)).not.toContain("cancel")
-    expect(scenariosFor("local-files")).toHaveLength(REPLACEMENT_SCENARIOS.length - 1)
   })
 })
 

@@ -44,7 +44,11 @@ export function createLocalDirectoryClient(
   conversion?: LocalDirectoryConversion
 ): {
   getPlugin: (id: string) => Promise<{ manifest: PluginManifest; name?: string } | null>
-  installPlugin: (id: string, version?: string) => Promise<unknown>
+  installPlugin: (
+    id: string,
+    version?: string,
+    options?: { signal?: AbortSignal }
+  ) => Promise<unknown>
 } {
   let reviewed: PluginManifest | null = conversion?.manifest ?? null
   return {
@@ -62,7 +66,7 @@ export function createLocalDirectoryClient(
         return null
       }
     },
-    async installPlugin(id: string, version?: string) {
+    async installPlugin(id: string, version?: string, options?: { signal?: AbortSignal }) {
       if (!reviewed) throw new Error(`${sourceDir} was not reviewed before installing`)
       if (id !== reviewed.id || (version && version !== reviewed.version)) {
         throw new Error(
@@ -75,6 +79,7 @@ export function createLocalDirectoryClient(
         version: reviewed.version,
         expectedPluginId: reviewed.id,
         ...(conversion ? {} : { expectedManifest: reviewed }),
+        ...(options?.signal ? { signal: options.signal } : {}),
       })
     },
   }

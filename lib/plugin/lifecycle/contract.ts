@@ -80,14 +80,8 @@ export const CONTRACT_GAPS: Readonly<
     "before-commit": "the commit happened before the event; there is no step before it to fail",
     cancel: "the commit happened before the event; there is nothing left to cancel",
   },
-  "host-package-change": {
-    cancel:
-      "a device's request has no cancel point once the Host accepted it; the device cancels by not committing what it staged",
-  },
-  "local-files": {
-    cancel:
-      "replaceLocalPluginPackages takes no AbortSignal; the user cancels in the review before it starts",
-  },
+  "host-package-change": {},
+  "local-files": {},
 })
 
 /**

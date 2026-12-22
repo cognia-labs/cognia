@@ -17,6 +17,7 @@ import { buildExtensionDescriptor } from "../core/descriptor"
 import { validatePluginManifest } from "../core/validation"
 import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
+import { PluginInstallCancelledError } from "../lifecycle/install-cancellation"
 import { compareVersions, satisfiesConstraint } from "./dependency-resolver"
 import { resolvePluginIcon } from "../utils/icon"
 
@@ -168,6 +169,8 @@ export interface PluginInstallResult {
   error?: string
   errorCategory?: MarketplaceErrorCategory
   retryable?: boolean
+  /** The caller's `signal` stopped the install before its commit; nothing changed. */
+  cancelled?: true
 }
 
 type InstallOperation = "install" | "update"
@@ -1043,6 +1046,7 @@ export class PluginMarketplace {
         error: normalized.message,
         errorCategory: normalized.category,
         retryable: normalized.retryable,
+        ...(error instanceof PluginInstallCancelledError ? { cancelled: true as const } : {}),
       }
     }
   }

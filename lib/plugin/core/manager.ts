@@ -37,6 +37,10 @@ import {
 } from "@/lib/plugin/python/dependencies-not-ready"
 import { getPluginBackupManager } from "../lifecycle/backup"
 import {
+  PluginInstallCancelledError,
+  throwIfInstallCancelled,
+} from "../lifecycle/install-cancellation"
+import {
   restoreRuntimeState,
   runtimeResumeStateOf,
   type RuntimeResumeState,
@@ -707,17 +711,6 @@ interface StagedBackendInstallResult {
   source?: PluginSource
   installRootKind?: PluginInstallRootKind
   transactionId?: string
-}
-
-class PluginInstallCancelledError extends Error {}
-
-function throwIfInstallCancelled(signal: AbortSignal | undefined): void {
-  if (!signal?.aborted) return
-  const reason: unknown = signal.reason
-  throw new PluginInstallCancelledError(
-    reason instanceof Error ? reason.message : "The install was cancelled",
-    { cause: reason }
-  )
 }
 
 interface InstallTransactionState {
@@ -4203,7 +4196,12 @@ export class PluginManager {
     gitRef?: string,
     subdir?: string,
     generatedFiles: Record<string, string> = {},
-    provenance?: { viaCogpack?: CogpackProvenance; config?: Record<string, unknown> }
+    provenance?: {
+      viaCogpack?: CogpackProvenance
+      config?: Record<string, unknown>
+      /** Stops the install before its commit; a committed install is not undone. */
+      signal?: AbortSignal
+    }
   ): Promise<Plugin> {
     // Pin before downloading (ADR-0209). The preview path already hands us a
     // commit; any other caller's branch or tag is resolved here, so the origin
@@ -4234,7 +4232,9 @@ export class PluginManager {
       "git",
       undefined,
       false,
-      provenance?.config
+      provenance?.config,
+      undefined,
+      provenance?.signal
     )
     // Descriptive source metadata is not part of package activation.
     try {
@@ -4471,12 +4471,16 @@ export class PluginManager {
   async installWasmPluginFromUrl(
     args: HttpInstallArgs,
     grantDecision?: WasmCapabilityGrantDecision,
-    provenance?: { viaCogpack?: CogpackProvenance }
+    provenance?: { viaCogpack?: CogpackProvenance; signal?: AbortSignal }
   ): Promise<HttpInstallResult> {
     const installed = await this.installStagedBundle(
       () => installFromUrl({ ...args, deferCommit: true }),
       "marketplace",
-      grantDecision
+      grantDecision,
+      false,
+      undefined,
+      undefined,
+      provenance?.signal
     )
     await recordInstalledPublisher(installed.result)
     await recordInstallOrigin({
@@ -4499,7 +4503,8 @@ export class PluginManager {
   /** Review the fetched Git package before committing or stopping the old runtime. */
   async installWasmPluginFromGit(
     args: GitInstallArgs,
-    review: (staged: GitInstallResult) => Promise<WasmCapabilityGrantDecision | null>
+    review: (staged: GitInstallResult) => Promise<WasmCapabilityGrantDecision | null>,
+    options: { signal?: AbortSignal } = {}
   ): Promise<GitInstallResult | null> {
     try {
       const installed = await this.installStagedBundle(
@@ -4508,7 +4513,8 @@ export class PluginManager {
         undefined,
         false,
         undefined,
-        review
+        review,
+        options.signal
       )
       await recordInstallOrigin({
         pluginId: installed.result.manifest.id,

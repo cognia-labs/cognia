@@ -2,6 +2,7 @@
  * PluginMarketplace Tests
  */
 
+import { PluginInstallCancelledError } from "../lifecycle/install-cancellation"
 import {
   LocalPluginSource,
   PluginMarketplace,
@@ -616,6 +617,16 @@ describe("PluginMarketplace", () => {
           { token: "x" },
           { signal }
         )
+      })
+
+      it("says when an install ended because its caller cancelled it", async () => {
+        seedDesktopFetches()
+        mockRegisterRegistryInstall.mockRejectedValueOnce(
+          new PluginInstallCancelledError("stopped")
+        )
+        await expect(
+          marketplace.installPlugin("trusted-plugin", "1.0.0", { installDependencies: false })
+        ).resolves.toMatchObject({ success: false, cancelled: true })
       })
 
       it("reports an install aborted before its commit as failed", async () => {

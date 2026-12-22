@@ -26,18 +26,22 @@ jest.mock("@/lib/plugin/cogpack/import", () => ({
   planCogpackImport: (...a: unknown[]) => planCogpackImport(...a),
   applyCogpackImport: (...a: unknown[]) => applyCogpackImport(...a),
 }))
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), warning: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), warning: jest.fn(), error: jest.fn(), info: jest.fn() },
+}))
 const mockRequestPrompt = jest.fn()
 jest.mock("@/lib/plugin/python/prepare-prompt-requests", () => ({
   requestPythonPreparePrompt: (id: string) => mockRequestPrompt(id),
 }))
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 
 import { CogpackImportDialog } from "./cogpack-import-dialog"
 
 const { toast } = jest.requireMock("sonner") as {
-  toast: { success: jest.Mock; warning: jest.Mock; error: jest.Mock }
+  toast: { success: jest.Mock; warning: jest.Mock; error: jest.Mock; info: jest.Mock }
 }
 
 function plan(overrides: Record<string, unknown> = {}) {
@@ -325,6 +329,71 @@ describe("CogpackImportDialog", () => {
     expect(screen.getByText("agentPackages.alreadyInstalled")).toBeVisible()
     expect(screen.queryByRole("checkbox")).toBeNull()
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("done"))
+  })
+
+  /** Start an import that ends when the test says so. */
+  async function startImport() {
+    planCogpackImport.mockResolvedValue(plan())
+    let resolve!: (value: unknown) => void
+    let reject!: (error: unknown) => void
+    applyCogpackImport.mockReturnValue(
+      new Promise((ok, fail) => {
+        resolve = ok
+        reject = fail
+      })
+    )
+    const onOpenChange = jest.fn()
+    render(
+      <CogpackImportDialog
+        file={file}
+        onOpenChange={onOpenChange}
+        pluginName={(id) => id}
+        onSwitch={jest.fn()}
+      />
+    )
+    fireEvent.click(await screen.findByTestId("cogpack-import-submit"))
+    const { signal, onProgress } = applyCogpackImport.mock.calls[0][2] as {
+      signal: AbortSignal
+      onProgress: (progress: { done: number; total: number }) => void
+    }
+    return { resolve, reject, signal, onProgress, onOpenChange }
+  }
+
+  it("cancels a running import and goes back to the review when nothing was installed", async () => {
+    const { reject, signal, onProgress, onOpenChange } = await startImport()
+    expect(signal.aborted).toBe(false)
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }))
+    expect(signal.aborted).toBe(true)
+    expect(screen.getByRole("button", { name: "cancelling" })).toBeDisabled()
+    // Progress that still arrives does not bring the button back.
+    act(() => onProgress({ done: 1, total: 2 }))
+    expect(screen.getByRole("button", { name: "cancelling" })).toBeDisabled()
+    await act(async () => reject(new PluginInstallCancelledError()))
+    expect(toast.info).toHaveBeenCalledWith("cancelled")
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(screen.getByTestId("cogpack-import-submit")).toBeEnabled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it("shows what a cancelled import had already installed", async () => {
+    const { resolve } = await startImport()
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }))
+    await act(async () =>
+      resolve({
+        installId: "i",
+        cancelled: true,
+        cogsetId: "c",
+        installed: ["other"],
+        failed: [],
+        agentPackages: [],
+        missing: [{ pluginId: "gh", reason: "cancelled" }],
+        unappliedSecrets: [],
+      })
+    )
+    expect(screen.getByText(/^cancelledTitle/)).toBeVisible()
+    expect(screen.getByText("reason.cancelled")).toBeVisible()
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("cancelledPartly"))
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it("lists secrets the import did not save and warns instead of reporting success", async () => {

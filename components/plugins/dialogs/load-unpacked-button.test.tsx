@@ -21,17 +21,21 @@ jest.mock("@/lib/plugin/local/convert-local-source", () => ({
 }))
 
 const mockPreInstall = jest.fn()
+const mockCancelInstall = jest.fn()
 jest.mock("@/hooks/plugins/use-plugin-pre-install", () => ({
   usePluginPreInstall: () => ({
     target: null,
     install: mockPreInstall,
     resolveContinue: jest.fn(),
     resolveCancel: jest.fn(),
+    cancelInstall: mockCancelInstall,
   }),
 }))
 
+const mockClientInstall = jest.fn(async () => undefined)
 const mockCreateLocalDirectoryClient = jest.fn((_sourceDir: string, _conversion?: unknown) => ({
   kind: "local-directory",
+  installPlugin: mockClientInstall,
 }))
 jest.mock("@/lib/plugin/local/local-directory-client", () => ({
   createLocalDirectoryClient: (sourceDir: string, conversion?: unknown) =>
@@ -39,7 +43,13 @@ jest.mock("@/lib/plugin/local/local-directory-client", () => ({
 }))
 
 jest.mock("sonner", () => ({
-  toast: { success: jest.fn(), error: jest.fn() },
+  toast: {
+    success: jest.fn(),
+    error: jest.fn(),
+    info: jest.fn(),
+    loading: jest.fn(() => "progress"),
+    dismiss: jest.fn(),
+  },
 }))
 
 import { canUseTauriInvoke } from "@/lib/native/utils"
@@ -51,7 +61,9 @@ import {
 import { inspectLocalPluginSource } from "@/lib/plugin/local/convert-local-source"
 import { LoadUnpackedButton, useLoadUnpackedFlow } from "./load-unpacked-button"
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const sonner = require("sonner") as { toast: { success: jest.Mock; error: jest.Mock } }
+const sonner = require("sonner") as {
+  toast: Record<"success" | "error" | "info" | "loading" | "dismiss", jest.Mock>
+}
 
 const mockOpen = dialogPlugin.open as jest.MockedFunction<typeof dialogPlugin.open>
 const mockCanUse = canUseTauriInvoke as jest.MockedFunction<typeof canUseTauriInvoke>
@@ -128,8 +140,9 @@ beforeEach(() => {
   mockInstall.mockReset()
   mockPreInstall.mockReset()
   mockCreateLocalDirectoryClient.mockClear()
-  sonner.toast.success.mockReset()
-  sonner.toast.error.mockReset()
+  mockCancelInstall.mockReset()
+  mockClientInstall.mockClear()
+  for (const method of Object.values(sonner.toast)) method.mockClear()
 })
 
 describe("LoadUnpackedButton", () => {
@@ -199,6 +212,59 @@ describe("LoadUnpackedButton", () => {
       expect.objectContaining({ kind: "local-directory" })
     )
     expect(onInstalled).toHaveBeenCalledWith("demo.plugin")
+  })
+
+  it.each(["cancelled", "installed", "failed"] as const)(
+    "offers to cancel once the files are being installed, and ends as %s",
+    async (status) => {
+      mockOpen.mockResolvedValueOnce("/tmp/demo-plugin")
+      mockInspect.mockResolvedValueOnce(nativeInspection())
+      let finish!: () => void
+      mockPreInstall.mockImplementationOnce(async (_id, _version, _name, client) => {
+        // The review is over here; the hook hands the install its signal.
+        expect(sonner.toast.loading).not.toHaveBeenCalled()
+        await client.installPlugin("demo.plugin", "1.2.3", { signal: "signal" })
+        await new Promise<void>((resolve) => {
+          finish = resolve
+        })
+        return status === "installed"
+          ? { status, pluginId: "demo.plugin" }
+          : { status, stage: "install", message: "disk full" }
+      })
+      renderWithIntl(<LoadUnpackedButton />)
+      await userEvent.click(screen.getByTestId("load-unpacked-button"))
+      expect(mockClientInstall).toHaveBeenCalledWith("demo.plugin", "1.2.3", { signal: "signal" })
+      const [text, options] = sonner.toast.loading.mock.calls[0]
+      expect(text).toBe("Installing Demo Plugin…")
+      expect(options.action.label).toBe("Cancel")
+
+      const event = { preventDefault: jest.fn() }
+      act(() => options.action.onClick(event))
+      expect(mockCancelInstall).toHaveBeenCalledTimes(1)
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(sonner.toast.loading).toHaveBeenLastCalledWith("Cancelling…", {
+        id: "progress",
+        action: undefined,
+      })
+
+      await act(async () => finish())
+      expect(sonner.toast.dismiss).toHaveBeenCalledWith("progress")
+      expect(sonner.toast.info.mock.calls).toEqual(
+        status === "cancelled" ? [["Install cancelled. Nothing was changed."]] : []
+      )
+      expect(sonner.toast.success).toHaveBeenCalledTimes(status === "installed" ? 1 : 0)
+      expect(screen.queryAllByRole("alert")).toHaveLength(status === "failed" ? 1 : 0)
+    }
+  )
+
+  it("stays quiet when the user backs out at a review step", async () => {
+    mockOpen.mockResolvedValueOnce("/tmp/demo-plugin")
+    mockInspect.mockResolvedValueOnce(nativeInspection())
+    mockPreInstall.mockResolvedValueOnce({ status: "cancelled", stage: "permission" })
+    renderWithIntl(<LoadUnpackedButton />)
+    await userEvent.click(screen.getByTestId("load-unpacked-button"))
+    expect(sonner.toast.info).not.toHaveBeenCalled()
+    expect(sonner.toast.dismiss).not.toHaveBeenCalled()
   })
 
   it("offers conversion for a foreign bundle instead of erroring out", async () => {

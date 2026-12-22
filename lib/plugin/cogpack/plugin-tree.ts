@@ -13,6 +13,7 @@ import { localTransport } from "@/lib/tauri/transport-instance"
 import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
 import { isTauri } from "@/lib/tauri"
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
 import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
@@ -52,12 +53,15 @@ export type EmbeddedPluginOutcome =
  * copies are stopped before the host writes the files, the manifests now on
  * disk are registered by one discovery pass, and each plugin comes back in the
  * state it was in. Never reports success while discovery still holds the old
- * package. Every plugin has its own outcome, in the order given.
+ * package. Every plugin has its own outcome, in the order given. Aborting
+ * `signal` leaves the ones not written yet as they were, each with a
+ * `PluginInstallCancelledError`.
  */
 export async function installEmbeddedPlugins(
   plugins: readonly EmbeddedPluginInstall[],
   viaCogpack: CogpackProvenance,
-  onSettled?: (pluginId: string) => void
+  onSettled?: (pluginId: string) => void,
+  signal?: AbortSignal
 ): Promise<EmbeddedPluginOutcome[]> {
   if (!isTauri()) throw new Error("Installing an embedded plugin needs the desktop app")
   const { replaceLocalPluginPackages } = await import("@/lib/plugin/local/install-from-directory")
@@ -96,20 +100,22 @@ export async function installEmbeddedPlugins(
         }
       },
     })),
-    "cogpack-embedded"
+    "cogpack-embedded",
+    signal
   )
   return outcomes.map((outcome, index) => {
     const { pluginId } = outcome
     if (!("error" in outcome)) return { pluginId, warnings: outcome.result.warnings ?? [] }
     const error = outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error))
-    dispatchPluginError({
-      pluginId,
-      pluginName: plugins[index].pluginName,
-      stage: "local-install",
-      message: error.message,
-      severity: "error",
-      recoverable: true,
-    })
+    if (!(error instanceof PluginInstallCancelledError))
+      dispatchPluginError({
+        pluginId,
+        pluginName: plugins[index].pluginName,
+        stage: "local-install",
+        message: error.message,
+        severity: "error",
+        recoverable: true,
+      })
     return { pluginId, error }
   })
 }

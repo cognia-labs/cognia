@@ -1041,6 +1041,9 @@ const schemas = {
     subdir: z.string().min(1).optional(),
     generatedFiles: z.record(z.string(), z.string()).optional(),
     deferCommit: z.boolean().optional(),
+    execution: z
+      .object({ id: z.string().min(1).max(200), cancel: z.boolean().optional() })
+      .optional(),
   }),
   plugin_set_network_allowlist: z.object({
     pluginId: z.string().min(1),

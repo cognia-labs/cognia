@@ -46,6 +46,11 @@ export interface UsePluginPreInstall {
   resolveContinue: (value?: unknown) => void
   /** Cancel the chain entirely. Caller forwards from the dialog. */
   resolveCancel: () => void
+  /**
+   * Cancel whatever runs: the review, or the install itself until its commit,
+   * for a client that can stop one. `install()` answers what became of it.
+   */
+  cancelInstall: () => void
   /** True while any step's Promise is pending. */
   busy: boolean
 }
@@ -66,6 +71,9 @@ export function usePluginPreInstall(client: MarketplaceClient | null): UsePlugin
   const mounted = useRef(true)
   const running = useRef(false)
   const controller = useRef<AbortController | null>(null)
+  // Apart from `controller`, which unmounting aborts: leaving the page ends a
+  // review nobody can answer any more, not an install the user approved.
+  const installController = useRef<AbortController | null>(null)
   // Track the active step so resolveContinue/resolveCancel can map a
   // generic "continue/cancel" into each step's discriminated result shape.
   const activeStep = useRef<PreInstallStepId | null>(null)
@@ -96,6 +104,12 @@ export function usePluginPreInstall(client: MarketplaceClient | null): UsePlugin
     else if (stepId === "binaries") resolver("cancel")
     else if (stepId === "config") resolver({ result: "cancel" })
   }, [])
+
+  const cancelInstall = useCallback(() => {
+    controller.current?.abort()
+    installController.current?.abort()
+    resolveCancel()
+  }, [resolveCancel])
 
   useEffect(() => {
     mounted.current = true
@@ -139,6 +153,7 @@ export function usePluginPreInstall(client: MarketplaceClient | null): UsePlugin
       if (running.current || !mounted.current) return { status: "cancelled", stage: "install" }
       running.current = true
       controller.current = new AbortController()
+      installController.current = new AbortController()
       setBusy(true)
 
       // Pre-fetch the manifest once so we can compute totalSteps before any
@@ -171,6 +186,7 @@ export function usePluginPreInstall(client: MarketplaceClient | null): UsePlugin
           version,
           client: activeClient,
           signal: controller.current?.signal,
+          installSignal: installController.current?.signal,
           // ENV01: a Python plugin's dependencies are not part of the
           // install; offer to prepare them right away (the prompt asks only
           // when the Host says there is something to prepare).
@@ -263,9 +279,10 @@ export function usePluginPreInstall(client: MarketplaceClient | null): UsePlugin
       target,
       resolveContinue,
       resolveCancel,
+      cancelInstall,
       busy,
     }),
-    [install, target, resolveContinue, resolveCancel, busy]
+    [install, target, resolveContinue, resolveCancel, cancelInstall, busy]
   )
 }
 

@@ -35,6 +35,7 @@ jest.mock("@/lib/db/plugin-install-origins", () => ({
 }))
 
 import { invoke } from "@tauri-apps/api/core"
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import { readUnpackedSources } from "./unpacked-sources"
 import { isTauri } from "@/lib/tauri"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
@@ -111,6 +112,56 @@ describe("installPluginFromDirectory", () => {
     })
     expect(calls).toEqual(["disable", "unload", "commit", "scan", "enable-2.0.0"])
     expect(mockManager.releasePluginRuntimeGraph).toHaveBeenCalled()
+  })
+
+  it("restores the runtime and raises no error when cancelled before the files are written", async () => {
+    const controller = new AbortController()
+    let status = "enabled"
+    mockManager.getPlugin.mockImplementation(() => ({
+      manifest: { id: "demo", version: "1.0.0" },
+      status,
+    }))
+    mockManager.disablePlugin.mockImplementationOnce(async () => {
+      status = "disabled"
+      controller.abort()
+    })
+    mockManager.unloadPlugin.mockImplementationOnce(async () => {
+      status = "installed"
+    })
+    mockManager.enablePlugin.mockImplementationOnce(async () => {
+      status = "enabled"
+    })
+    await expect(
+      installPluginFromDirectory("/src/demo", {
+        expectedManifest: { id: "demo", version: "2.0.0" } as never,
+        signal: controller.signal,
+      })
+    ).rejects.toBeInstanceOf(PluginInstallCancelledError)
+    expect(mockInvoke).not.toHaveBeenCalled()
+    expect(status).toBe("enabled")
+    expect(mockDispatch).not.toHaveBeenCalled()
+  })
+
+  it("reads nothing when it was cancelled before it began", async () => {
+    await expect(
+      installPluginFromDirectory("/src/demo", { signal: AbortSignal.abort() })
+    ).rejects.toBeInstanceOf(PluginInstallCancelledError)
+    expect(mockInvoke).not.toHaveBeenCalled()
+    expect(mockDispatch).not.toHaveBeenCalled()
+  })
+
+  it("finishes an install whose cancel came while the host was writing", async () => {
+    const controller = new AbortController()
+    mockInvoke.mockImplementationOnce(async () => {
+      controller.abort()
+      return { pluginId: "demo", warnings: [] }
+    })
+    await expect(
+      installPluginFromDirectory("/src/demo", {
+        expectedManifest: { id: "demo", version: "2.0.0" } as never,
+        signal: controller.signal,
+      })
+    ).resolves.toEqual({ pluginId: "demo", warnings: [] })
   })
 
   it("does not report success when discovery still sees the replaced version", async () => {
