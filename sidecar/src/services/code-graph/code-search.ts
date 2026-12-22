@@ -33,7 +33,8 @@ import path from "node:path"
 
 import { holdIndex, type IndexHold } from "./index-registry.ts"
 import { INDEX_WAIT_MS, stillBuildingReason, type IndexService } from "./index-service.ts"
-import { CodeGraphUnavailableError } from "./store.ts"
+import { sectionIdOf } from "./markdown.ts"
+import { CodeGraphUnavailableError, type SearchHit } from "./store.ts"
 import { resolveCodeGraphIndexRoot, type CodeGraphSandboxScope } from "./lazy-resolver.ts"
 
 /** The most hits one search returns. */
@@ -247,6 +248,23 @@ function capSnippet(text: string): string {
     : `${text.slice(0, CODE_SNIPPET_MAX_CHARS)}\n…`
 }
 
+/**
+ * The best `limit` hits with a long Markdown section counted once, as its
+ * best-ranked part: every part carries the heading, so a query that matches it
+ * would otherwise fill the answer with one section.
+ */
+function searchSections(service: IndexService, query: string, limit: number): SearchHit[] {
+  for (let fetch = limit; ; fetch *= 4) {
+    const ranked = service.search(query, { limit: fetch })
+    const best = new Map<string, SearchHit>()
+    for (const hit of ranked) {
+      const key = sectionIdOf(hit.node.id)
+      if (!best.has(key)) best.set(key, hit)
+    }
+    if (best.size >= limit || ranked.length < fetch) return [...best.values()].slice(0, limit)
+  }
+}
+
 /** Search the code index for `cwd`'s repository. Never throws: a failure is `unavailable`. */
 export async function searchCode(request: CodeSearchRequest): Promise<CodeSearchResult> {
   const query = typeof request.query === "string" ? request.query.trim() : ""
@@ -287,7 +305,7 @@ export async function searchCode(request: CodeSearchRequest): Promise<CodeSearch
 
   const files = new Map<string, FileLines | null>()
   const hits: CodeSearchHit[] = []
-  for (const { node, score } of service.search(query, { limit })) {
+  for (const { node, score } of searchSections(service, query, limit)) {
     const record = service.getFile(node.file_path)
     if (!record) continue
     if (!files.has(node.file_path))

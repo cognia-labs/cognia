@@ -1,7 +1,13 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { MAX_SECTION_TEXT, SECTION_KIND, blankFrontMatter, extractMarkdown } from "./markdown.ts"
+import {
+  MAX_SECTION_TEXT,
+  SECTION_KIND,
+  blankFrontMatter,
+  extractMarkdown,
+  sectionIdOf,
+} from "./markdown.ts"
 
 const sections = (source: string, file = "docs/guide.md") =>
   extractMarkdown(file, source).nodes.filter((node) => node.kind === SECTION_KIND)
@@ -120,7 +126,58 @@ test("heading text drops inline markup; a blank heading gets a placeholder name"
   )
 })
 
-test("setext headings count, and a long body is capped for search", () => {
+test("a long table stays searchable to its last row, cut between lines", () => {
+  const table = Array.from({ length: 40 }, (_, i) => `| row-${i} | ${"x".repeat(1_000)} |`)
+  const source = ["# Map", "", ...table, "", "## Next", "", "Short."].join("\n")
+  const result = extractMarkdown("docs/map.md", source)
+  const rows = result.nodes.filter((node) => node.kind === SECTION_KIND)
+  const [map, ...parts] = rows.filter((node) => node.name === "Map")
+  assert.ok(parts.length > 1)
+  // The section still spans its whole text, under the id it always had.
+  assert.deepEqual(
+    [map!.id, map!.start_line, map!.end_line],
+    ["docs/map.md::docs/map.md#Map::1", 1, 43]
+  )
+  // Together the parts hold every line, in order and once.
+  const text = [map!, ...parts].map((node) => node.docstring).join("\n")
+  assert.equal(text, table.join("\n"))
+  const lines = source.split("\n")
+  for (const part of parts) {
+    assert.ok(part.docstring!.length <= MAX_SECTION_TEXT)
+    assert.equal(
+      lines
+        .slice(part.start_line - 1, part.end_line)
+        .join("\n")
+        .trim(),
+      part.docstring
+    )
+    assert.equal(sectionIdOf(part.id), map!.id)
+    assert.ok(result.edges.some((edge) => edge.source === map!.id && edge.target === part.id))
+  }
+  assert.equal(new Set(rows.map((node) => node.id)).size, rows.length)
+  assert.equal(new Set(rows.map((node) => node.qualified_name)).size, rows.length)
+  assert.equal(sectionIdOf(map!.id), map!.id)
+  // Nesting ignores the parts.
+  const next = rows.find((node) => node.name === "Next")!
+  assert.ok(result.edges.some((edge) => edge.source === map!.id && edge.target === next.id))
+})
+
+test("a body of exactly the limit is one node, and a long preamble continues too", () => {
+  assert.equal(sections(`# A\n${"x".repeat(MAX_SECTION_TEXT)}\n`).length, 1)
+  const line = "word ".repeat(1_000).trim()
+  const rows = sections(`${line}\n${line} last-word\n\n# A\n`)
+  assert.deepEqual(
+    rows.map((node) => [node.name, node.start_line]),
+    [
+      ["guide", 1],
+      ["guide", 2],
+      ["A", 4],
+    ]
+  )
+  assert.match(rows[1]!.docstring!, /last-word$/)
+})
+
+test("setext headings count, and one overlong line keeps its start", () => {
   const long = "x".repeat(MAX_SECTION_TEXT + 500)
   const rows = sections(`Title\n=====\n\n${long}\n`)
   assert.equal(rows[0]!.name, "Title")

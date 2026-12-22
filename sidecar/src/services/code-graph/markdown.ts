@@ -7,6 +7,10 @@
 // are in the FTS index), and a section `contains` the sections nested under
 // it. Text before the first heading is a section named after the file.
 //
+// A body longer than `MAX_SECTION_TEXT` (a long table under one heading) is cut
+// between lines: the section keeps the first piece, and each later piece is a
+// `section` node of its own, spanning just its lines, that the section contains.
+//
 // Parsing is CommonMark (`mdast-util-from-markdown`), so a `#` inside a code
 // fence is not a heading. A leading YAML (`---`) or TOML (`+++`) front-matter
 // block is blanked first, line for line, so its delimiter is not read as a
@@ -22,8 +26,16 @@ import type { GraphEdge } from "./store.ts"
 /** The section kind, as the store and the tools see it. */
 export const SECTION_KIND = "section"
 
-/** The longest body a section keeps for search; the rest stays in the file. */
+/**
+ * The longest text one node keeps for search. A longer body continues in part
+ * nodes; a single line longer than this (embedded data) keeps only its start.
+ */
 export const MAX_SECTION_TEXT = 8_000
+
+/** The id of the section `id` is a later part of, or `id` itself. */
+export function sectionIdOf(id: string): string {
+  return id.replace(/(::\d+)~\d+$/, "$1")
+}
 
 interface MdNode {
   type: string
@@ -72,13 +84,33 @@ function blankNode(filePath: string, now: number): Omit<ExtractedNode, "id" | "k
   }
 }
 
-function sectionBody(lines: readonly string[], from: number, to: number): string | null {
-  const text = lines
-    .slice(from - 1, to)
-    .join("\n")
-    .trim()
-  if (!text) return null
-  return text.length > MAX_SECTION_TEXT ? text.slice(0, MAX_SECTION_TEXT) : text
+interface BodyPart {
+  startLine: number
+  endLine: number
+  text: string
+}
+
+/** Lines `from`–`to` as consecutive parts of at most `MAX_SECTION_TEXT`; blank text is no part. */
+function bodyParts(lines: readonly string[], from: number, to: number): BodyPart[] {
+  const parts: BodyPart[] = []
+  let start = from
+  let length = 0
+  const flush = (end: number) => {
+    const text = lines
+      .slice(start - 1, end)
+      .join("\n")
+      .trim()
+    if (text) parts.push({ startLine: start, endLine: end, text: text.slice(0, MAX_SECTION_TEXT) })
+    start = end + 1
+    length = 0
+  }
+  for (let line = from; line <= to; line += 1) {
+    const size = lines[line - 1]!.length
+    if (line > start && length + 1 + size > MAX_SECTION_TEXT) flush(line - 1)
+    length += line > start ? size + 1 : size
+  }
+  if (start <= to) flush(to)
+  return parts
 }
 
 /** Split one Markdown file into a file node and its heading sections. */
@@ -126,9 +158,28 @@ export function extractMarkdown(filePath: string, source: string): ExtractResult
       provenance: "markdown",
     })
 
+  /** Add a section under `parentId`, with a contained node for each later part of its body. */
+  const addSection = (section: ExtractedNode, parentId: string, parts: readonly BodyPart[]) => {
+    section.docstring = parts[0]?.text ?? null
+    nodes.push(section)
+    contains(parentId, section.id, section.start_line)
+    parts.slice(1).forEach((part, index) => {
+      const id = `${section.id}~${index + 2}`
+      nodes.push({
+        ...section,
+        id,
+        qualified_name: `${section.qualified_name} (lines ${part.startLine}-${part.endLine})`,
+        start_line: part.startLine,
+        end_line: part.endLine,
+        docstring: part.text,
+      })
+      contains(section.id, id, part.startLine)
+    })
+  }
+
   const firstHeadingLine = headings[0]?.position!.start.line ?? lines.length + 1
-  const preamble = sectionBody(lines, 1, firstHeadingLine - 1)
-  if (preamble) {
+  const preamble = bodyParts(lines, 1, firstHeadingLine - 1)
+  if (preamble.length > 0) {
     const name = path.basename(filePath, path.extname(filePath))
     const preambleNode: ExtractedNode = {
       ...blankNode(filePath, now),
@@ -137,10 +188,8 @@ export function extractMarkdown(filePath: string, source: string): ExtractResult
       name,
       qualified_name: `${filePath}#`,
       end_line: firstHeadingLine - 1,
-      docstring: preamble,
     }
-    nodes.push(preambleNode)
-    contains(fileId, preambleNode.id, 1)
+    addSection(preambleNode, fileId, preamble)
   }
 
   /** The open sections by depth: the parent of a heading is the nearest shallower one. */
@@ -168,10 +217,8 @@ export function extractMarkdown(filePath: string, source: string): ExtractResult
           .slice(start - 1, headingEnd)
           .join("\n")
           .trim() || null,
-      docstring: sectionBody(lines, headingEnd + 1, end),
     }
-    nodes.push(node)
-    contains(parent?.node.id ?? fileId, node.id, start)
+    addSection(node, parent?.node.id ?? fileId, bodyParts(lines, headingEnd + 1, end))
     open.push({ depth: heading.depth!, node, path: headingPath })
   })
 

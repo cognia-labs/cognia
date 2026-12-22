@@ -64,6 +64,33 @@ test("one search returns symbols and Markdown sections, best first, with citatio
   }
 })
 
+test("a long section answers once, with the part that matches", async () => {
+  const table = Array.from({ length: 60 }, (_, i) => `| entry${i} | ${"lorem ".repeat(200)} |`)
+  const root = await tmpRepo({
+    "docs/map.md": `# Subsystem map\n\n${table.join("\n")}\n`,
+    "docs/other.md": "# Other\n\nThe subsystem map is elsewhere.\n",
+  })
+  try {
+    const last = await searchCode({ cwd: root, query: "entry59" })
+    assert.equal(last.status, "ok")
+    if (last.status !== "ok") return
+    assert.equal(last.hits.length, 1)
+    assert.equal(last.hits[0]!.name, "Subsystem map")
+    assert.match(last.hits[0]!.docstring!, /entry59/)
+    assert.ok(last.hits[0]!.startLine > 1)
+    assert.equal(last.hits[0]!.endLine, 62)
+
+    // Every part matches the heading; the other file still gets its place.
+    const heading = await searchCode({ cwd: root, query: "subsystem map", limit: 2 })
+    assert.equal(heading.status, "ok")
+    if (heading.status !== "ok") return
+    assert.deepEqual(heading.hits.map((hit) => hit.file).sort(), ["docs/map.md", "docs/other.md"])
+  } finally {
+    closeCodeSearchIndexes()
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
 test("the generation changes with the hits' files and stays for an unchanged index", async () => {
   const root = await tmpRepo({ "a.ts": "export function stableName() { return 1 }\n" })
   try {

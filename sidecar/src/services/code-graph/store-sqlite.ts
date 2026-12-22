@@ -24,11 +24,13 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SCHEMA_SQL = fs.readFileSync(path.join(HERE, "schema.sql"), "utf-8")
 
 /**
- * The index layout `schema.sql` creates. A file at any other version (v0 kept
- * no references, v1 resolved edges without their reference) is deleted and
- * built again from the repository: the index is a derived cache.
+ * The version of the index: the layout `schema.sql` creates and what extraction
+ * puts in it. Unchanged files are never extracted again, so a change to either
+ * needs a new version. A file at any other version (v0 kept no references, v1
+ * resolved edges without their reference, v2 cut long Markdown sections short)
+ * is deleted and built again from the repository: the index is a derived cache.
  */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 /** Host parameters per batched IN list; a short batch is padded with nulls, which match nothing. */
 const IN_BATCH = 500
@@ -109,12 +111,6 @@ function schemaVersion(db: SqliteDatabase): number {
   return (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version
 }
 
-/**
- * Open `dbPath` at the current layout. A file with tables at another version
- * is deleted and created again: deleting is instant, while dropping a large
- * index's tables reads every page of them (about 15 s for this repository's
- * 2.6 GB), on the thread every other session's work runs on.
- */
 /** Per-connection settings; the journal mode is the file's, and persists. */
 const CONNECTION_PRAGMAS = "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = OFF;"
 

@@ -132,7 +132,7 @@ Compaction 复用 working set、boundary、undo 与 Optical Archive。`Compactio
    - trace 和降级原因；
    - 一种命中与引用结构（`RetrievalHit`、`RetrievalCitation`）。
 3. **代码是一个域。** 它的关键词路就是 Code Graph 的 FTS5 检索，在索引所在的地方执行：桌面端在 sidecar 里，通过一个 `feature_call` 操作调用；CLI 和 Host 在进程内调用。
-   - **Markdown。** Code Graph 还会把仓库里的 Markdown 按标题分节，写入同一个 FTS5 索引。代码域不生成 embedding，也不生成 LLM 文章。
+   - **Markdown。** Code Graph 还会把仓库里的 Markdown 按标题分节（过长的章节按行切成连续的分块，搜索只返回其中最匹配的一块），写入同一个 FTS5 索引。代码域不生成 embedding，也不生成 LLM 文章。
    - **导航工具保留。** `codegraph_status`、`codegraph_node`、`codegraph_callers`、`codegraph_callees`、`codegraph_impact` 和 `codegraph_files` 保留为专用工具，因为沿图导航不是排序问题。
    - **按需开启（ADR-0268 P4a，2026-12-13）。** Code Graph 工具与聊天后自动学习默认关闭。沿用已有的显式设置，标准模式保留记忆召回。
    - **只用 SQLite。** 存储只有 SQLite 一种。索引损坏或被锁时，先删除并重建一次；仍然失败就把代码域标为不可用，并给出原因，不再改用另一种排序。

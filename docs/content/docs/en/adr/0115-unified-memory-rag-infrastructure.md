@@ -205,8 +205,9 @@ RAG domain:
    where the index lives: in the sidecar on the desktop, reached through a
    `feature_call` operation, and in-process in the CLI and Host.
    - **Markdown.** Code Graph also indexes the repository's Markdown, split by
-     heading, into the same FTS5 index. The domain builds no embeddings and
-     no LLM-written articles.
+     heading (a long section continues in parts cut between lines, and a
+     search returns its best one), into the same FTS5 index. The domain builds
+     no embeddings and no LLM-written articles.
    - **Navigation tools stay.** `codegraph_status`, `codegraph_node`,
      `codegraph_callers`, `codegraph_callees`, `codegraph_impact` and
      `codegraph_files` are dedicated tools, because walking the graph is not

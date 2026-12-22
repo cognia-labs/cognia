@@ -8,7 +8,12 @@ import os from "node:os"
 import path from "node:path"
 
 import { CodeGraphUnavailableError, createStore, isSqliteBusy, loadSqliteBinding } from "./store.ts"
-import { createSqliteStore, IndexLayoutNotReadyError, toFtsQuery } from "./store-sqlite.ts"
+import {
+  createSqliteStore,
+  IndexLayoutNotReadyError,
+  SCHEMA_VERSION,
+  toFtsQuery,
+} from "./store-sqlite.ts"
 import type { SqliteDatabaseCtor } from "./store-sqlite.ts"
 import type { CodeGraphStore, FileRecord, GraphEdge, GraphNode, UnresolvedRef } from "./store.ts"
 
@@ -566,7 +571,7 @@ test("a file mid-layout by another connection is waited for, then found current"
     const raw = new Database!(dbPath)
     try {
       assert.deepEqual(raw.prepare("PRAGMA journal_mode").get(), { journal_mode: "wal" })
-      assert.deepEqual(raw.prepare("PRAGMA user_version").get(), { user_version: 2 })
+      assert.deepEqual(raw.prepare("PRAGMA user_version").get(), { user_version: SCHEMA_VERSION })
     } finally {
       raw.close()
     }
