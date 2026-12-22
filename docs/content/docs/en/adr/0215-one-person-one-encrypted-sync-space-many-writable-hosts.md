@@ -9,7 +9,7 @@ description: "Cognia operates an official, optional account on Cloudflare Worker
 **Date:** 2026-10-04
 **Amends:** [ADR-0054](./0054-local-multi-account-isolation) (account sync in scope; at-rest encryption exists), [ADR-0097](./0097-cross-device-settings-contract-and-companion-reach) D5 (per-field clocks adopted for synced tables), [ADR-0103](./0103-cross-host-session-handoff) (single writable copy applies to a live turn, not to data), [ADR-0116](./0116-host-authoritative-session-state) (authority is the lease holder), [ADR-0136](./0136-cross-device-placement) (inter-host leases now exist), [ADR-0149](./0149-a-person-is-not-a-device) §6 (its premise for rejecting E2E is stale; personal sync is E2E)
 **Related:** [ADR-0001](./0001-backup-schema-v3) (backup package), [ADR-0021](./0021-webrtc-datachannel-wan-transport) and [ADR-0170](./0170-cognia-relay-and-connectivity-center) (pairing stays), [ADR-0027](./0027-mobile-offline-and-discovery) (companion sync stays for unsigned pairs), [ADR-0059](./0059-cloud-deployment-headless-brain) (headless host), [ADR-0091](./0091-lark-unified-identity-dual-entry) (Feishu principals), [ADR-0167](./0167-the-schedule-belongs-to-the-account) (schedules), [ADR-0209](./0209-a-cogpack-pins-plugins-and-a-cogset-owns-what-runs) (plugin intent)
-**Wire format:** [Account Sync Protocol v1](../data/account-sync-protocol)
+**Wire format:** [Account Sync Protocol](../data/account-sync-protocol)
 **Design and grill record:** `docs/superpowers/specs/2026-10-04-official-account-and-e2e-sync-design.md` (local working notes; this ADR is authoritative)
 
 ## Context
@@ -243,7 +243,7 @@ Phase 2 ships keys and enrollment: device keys, the sync recovery key, approving
 - the recovery key signs as well as decrypts;
 - the approval code is commit-then-reveal.
 
-**Shared rules.** `packages/sync-protocol` has no dependencies and uses WebCrypto only. Its `validateAppend`, `foldRegistry` and rollback pin are the rules the Worker enforces and every client re-checks. Frozen vectors in `fixtures/v1.json` pin the wire format. They run in Node and, through the Worker suite, in workerd.
+**Shared rules.** `packages/sync-protocol` has no dependencies and uses WebCrypto only. Its `validateAppend`, `foldRegistry` and rollback pin are the rules the Worker enforces and every client re-checks. Frozen vectors in `fixtures/protocol.json` pin the wire format. They run in Node and, through the Worker suite, in workerd.
 
 **The server** is `services/sync-server/`, a Worker named `cognia-sync` on `sync.cognia.cn` (staging `sync-staging.cognia.cn`). It runs one SQLite Durable Object per space, named by `spaceId`.
 
@@ -297,7 +297,13 @@ Phase 3a ships the sync core for the first six tables: sessions, messages, chara
 - `ops.ts`: canonical AAD and signing bytes, the `op` subkey, and payload validation.
 - `merge.ts`: pure per-field last-writer-wins with tombstones.
 
-Frozen vectors live in `fixtures/v1-ops.json`.
+Frozen vectors live in `fixtures/ops.json`.
+
+Amended 2026-12-22: the protocol dropped its version. Routes lost the `/v1`
+prefix, and every hash, signature and key derivation is now separated by
+`cognia-sync/<label>`. The space id is one of those hashes, so an account gets a
+new, empty space: devices enrolled before set sync up again, and the client asks
+before it merges a profile that last synced with the earlier space.
 
 **The server** stores each push as one SQLite row with a contiguous server sequence range and enforces:
 

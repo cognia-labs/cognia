@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
+import { testRoom } from "@/lib/signaling/testing/room"
 
 import { PairInvitationBlock, type OwnerInvitationIssue } from "./pair-invitation-block"
 
@@ -35,14 +36,12 @@ const base: OwnerInvitationIssue = {
 
 const relay: PairRelay = {
   url: "wss://signaling.example/signaling",
-  room: {
-    v: 2,
-    roomId: "r",
+  room: testRoom({
     roomNonce: "n",
     desktopSigningKey: "d",
     mobileSigningKey: "m",
     notAfter: Date.now() + 60_000,
-  },
+  }),
   mobilePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "d", x: "x", y: "y" },
 }
 

@@ -22,11 +22,6 @@ describe("DeploymentTarget renderer", () => {
         backend: { service: { name: "signaling", port: { number: 7892 } } },
       },
       {
-        path: "/v2/signaling",
-        pathType: "Prefix",
-        backend: { service: { name: "signaling", port: { number: 7892 } } },
-      },
-      {
         path: "/",
         pathType: "Prefix",
         backend: { service: { name: "cognia-server", port: { number: 27890 } } },

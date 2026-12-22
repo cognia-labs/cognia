@@ -227,7 +227,6 @@ describe("SignalingClient", () => {
     if (frame.kind !== "subscribe") throw new Error("expected subscribe")
     expect(frame.descriptor).toEqual(value.descriptor)
     expect(frame.proof).toMatchObject({
-      v: 2,
       roomId: value.descriptor.roomId,
       role: "mobile",
       challenge: "server-challenge",
@@ -452,7 +451,7 @@ describe("SignalingClient", () => {
 
     expect({ events, errors }).toMatchObject({ events: expect.any(Array) })
     expect(events).toHaveLength(1)
-    expect(events[0]).toMatchObject({ ver: 2, kind: "rtc:answer", body: { sdp: "answer" } })
+    expect(events[0]).toMatchObject({ kind: "rtc:answer", body: { sdp: "answer" } })
     expect(errors).toContain("replayed")
   })
 
@@ -565,17 +564,17 @@ describe("SignalingClient", () => {
     }
   )
 
-  it("refuses unsupported versions and expired challenges", async () => {
+  it("refuses an outdated room and expired challenges", async () => {
     const value = await fixture()
     expect(
       () =>
         new SignalingClient({
           url: "wss://unused",
-          descriptor: { ...value.descriptor, v: 1 } as unknown as RoomDescriptor,
+          descriptor: { ...value.descriptor, roomId: "outdated-room" },
           signingPrivateKey: value.mobileIdentity.privateKey,
           role: "mobile",
         })
-    ).toThrow("unsupported signaling protocol")
+    ).toThrow("pair this device again")
     value.client.connect()
     value.client.connect()
     expect(instances).toHaveLength(1)

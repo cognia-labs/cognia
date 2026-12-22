@@ -24,7 +24,12 @@ import {
   type PlatformFetch,
 } from "@/lib/network/platform-fetch"
 
-import { classifyHealthz, relayHealthUrl, type RelayCapabilities } from "./relay-health"
+import {
+  classifyHealthz,
+  relayHealthUrl,
+  relayProtocolMatches,
+  type RelayCapabilities,
+} from "./relay-health"
 
 // The pure half lives in `relay-health.ts` so the public status Worker and
 // its external probe can parse the same body without this file's platform
@@ -35,6 +40,18 @@ export {
   relayProtocolMatches,
   type RelayCapabilities,
 } from "./relay-health"
+
+/**
+ * Whether this app can join rooms on the relay that sent `capabilities`.
+ *
+ * `relayProtocolMatches` only asks for the data lane, which older relays serve
+ * too, but those admit rooms by a different id and refuse every one this app
+ * makes. Binary data frames arrived in the same relay release as the current
+ * admission rule, so advertising them is what tells the two apart.
+ */
+export function relayAdmitsThisApp(capabilities: RelayCapabilities | undefined): boolean {
+  return relayProtocolMatches(capabilities) && capabilities?.relayBinaryData === true
+}
 
 export type RelayProbeState =
   /** Answered, and the data lane is served: the relay can carry app traffic. */

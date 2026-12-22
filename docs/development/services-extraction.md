@@ -38,6 +38,12 @@ node scripts/gates/check-cognia-services.mjs --services-root .cache/cognia-servi
 
 Land the change in cognia-services first, with its own tests. Then bump the pin here in one change: update `integrations/cognia-services.json`, the `rev` in `Cargo.toml`, the three package URLs, run `cargo update -p cognia-signaling-core` and `pnpm install`, refresh any copied file, and run the check with `--services-root`. A pin left behind in a lockfile installs the old contract silently, which is why the check reads both lockfiles.
 
+A breaking contract change needs the services and the app out together, because the hosted services serve one form only. The revision pinned on 2026-12-22 is one: the relay admits rooms by a new id, and the sync Worker has no `/v1` routes. Release it in this order:
+
+1. deploy the signaling, status and sync Workers from the pinned revision (the share Worker is compatible and can go first);
+2. publish the app builds;
+3. tell users to pair their devices again and to set account sync up again. Until step 1 is done, a new build reaches paired devices on the local network only; after it, older builds do.
+
 The status Worker builds the public status page from a pinned revision of this repository (`integrations/cognia-next.json` in cognia-services). Bump that pin there when the page changes.
 
 ## Documentation

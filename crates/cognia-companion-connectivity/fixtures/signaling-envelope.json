@@ -1,0 +1,27 @@
+{
+  "//": "One mobile envelope both signaling implementations must open: lib/signaling/crypto.test.ts and src/signaling/envelope.rs. Test keys only.",
+  "room": {
+    "roomNonce": "AAECAwQFBgcICQoLDA0ODw",
+    "desktopSigningKey": "BG_wO5SSQc4drdQ1GeaWDgqFtBppoFwygQOqK84VlMoWPE91OlW_AdxT9sCwx-7ni0DG_30lqW4igrmJzvccFEo",
+    "mobileSigningKey": "BFUPRxAD89-Xw99QaseX9nIfsaH7e49vg9IkSYplyI4kE2CT1wEuUJpzcVy9CwCjzA_0tcAbP_oZarH7MnA2uOY",
+    "notAfter": 1800000000000,
+    "roomId": "hjh4rmBoBelomYlenbnlL7pcTCWeQLYbnEymoTa5hek"
+  },
+  "desktopEcdhPrivateKey": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+  "mobileEcdhPublicKey": "BHMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk2CyMmenTxF-SRbqbJ5gsmuqOwduUsZxEeVlCwOsiqjI",
+  "body": {
+    "sdp": "v=0\r\nprivate"
+  },
+  "envelope": {
+    "roomId": "hjh4rmBoBelomYlenbnlL7pcTCWeQLYbnEymoTa5hek",
+    "senderRole": "mobile",
+    "sessionId": "session-1",
+    "epoch": "epoch-1",
+    "seq": 1,
+    "issuedAt": 1700000000000,
+    "kind": "rtc:offer",
+    "nonce": "XDdjcb9ETb7e8mFy",
+    "ciphertext": "WQ2aOliryZNB1WyjkyG-Ducxa-7UQfJMBVpMI2wgj3ipqf9_-T80jA",
+    "signature": "IOeKLHHnQbbZkls3ij7jqRxX7nApGxb7exXtS40WIyTPRELfU7FDcWq_qcFP8qXLeBrTL2WXWvcgQdBlV25c3g"
+  }
+}

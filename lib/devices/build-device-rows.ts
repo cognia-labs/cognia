@@ -17,6 +17,7 @@
 
 import { RECENTLY_ACTIVE_WINDOW_MS } from "@/lib/companion/device-presence-registry"
 import { isPlaceable, type PlacementLiveness } from "@/lib/placement/liveness"
+import { isJoinableRoom } from "@/lib/signaling/crypto"
 import { isWanBlocked, isWanDormant, lastWanEvidenceAt } from "@/lib/signaling/wan-dormancy"
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
@@ -218,7 +219,7 @@ export function buildDeviceWan(
 
   const provisioned =
     typeof row.rendezvousId === "string" &&
-    row.signalingRoomDescriptor?.v === 2 &&
+    isJoinableRoom(row.signalingRoomDescriptor) &&
     typeof row.signalingKeyRef === "string"
   if (!provisioned) return { ...base, state: "unprovisioned" }
   if (isWanBlocked(row) || adminState === "revoked" || adminState === "paused") {

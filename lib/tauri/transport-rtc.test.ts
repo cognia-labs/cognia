@@ -31,7 +31,6 @@ import { remoteEventResyncCoordinator } from "./resync-coordinator"
 import { encodeRtcLogicalMessage } from "./datachannel-framing"
 
 const ROOM_DESCRIPTOR = {
-  v: 2 as const,
   roomId: "room-1",
   roomNonce: "nonce",
   desktopSigningKey: "desktop-key",
@@ -56,7 +55,6 @@ type Listeners = {
 const DESKTOP_PRESENT: PeerSnapshot[] = [
   {
     proof: {
-      v: 2,
       roomId: "room-1",
       role: "desktop",
       sessionId: "desktop-session",
@@ -237,7 +235,6 @@ afterEach(() => {
 
 function envelope(kind: Envelope["kind"], body: unknown, seq = 1): Envelope {
   return {
-    ver: 2,
     roomId: "room-1",
     senderRole: "desktop",
     sessionId: "desktop-session",

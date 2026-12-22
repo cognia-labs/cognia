@@ -166,7 +166,7 @@ describe("epoch envelopes", () => {
     expect(error.message).toMatch(/length/)
   })
 
-  it("opens the frozen v1 envelope (suite, info and AAD never change)", async () => {
+  it("opens the frozen envelope (suite, info and AAD never change)", async () => {
     const recovery = await deriveRecoveryKeys(
       parseRecoveryKey("0123-4567-89AB-CDEF-GHJK-MNPQ-RW"),
       SPACE
@@ -175,16 +175,16 @@ describe("epoch envelopes", () => {
       epoch: 3,
       recipient: "recovery",
       recipientEncPub:
-        "BHCpq8p7uRlDKwmjPaW8viAkGnwxkqv5Njvjuaz41Z-Wof_xptkB7V8Xkq9spJvKAOqnRJkFj47ZlIbJil8WOVc",
-      enc: "BJCagav2zhN8Fr8Dj006fK2MezSa8XoXdFguD8Xq52oCy_Q3hLVYD_E699Yy9ht5m2gVUpP3sYjgB9Qo5m82EYQ",
-      ct: "897XpMDqMYSXvmdCJQtyj8Xv1-talxbIa_7kOwV6xmZkjoN5MLYQ1g5ipA-VT0aS",
+        "BMcgB_cko3ZjRnaPrloeixKHcme_hvvUVobfa-wylzWvw5O55i7RuRJhkrChshqHTkeB-dP4GtargNqgnm7JF0U",
+      enc: "BDyvER4a0kmhUacMwQxwDl9-9B6e3D5Zy2mXY06hmb9tkDU_26kpnpem2-LNrfUUjs9CE7rU2nm8XqsQI4vO1nI",
+      ct: "loHOkLFSiXCrBdrav1CnxvWgI4mEwP8pk2BYbMuW4t-Op2GfLFAVVxFz5jDeQZZV",
     }
     const key = await openEpochEnvelope(envelope, recovery.enc, {
       spaceId: SPACE,
       epoch: 3,
       recipient: "recovery",
       recipientEncPub: recovery.encPub,
-      keyCommit: "oa2H8Wli7x3-ZLZckekt4-rOqrtYe7X3XiuqBJl9ffw",
+      keyCommit: "CGDQQcd0329fTsNrRo_yMa0lUpNw_QEZT4GC5HV_QZI",
     })
     expect(key).toEqual(Uint8Array.from({ length: 32 }, (_, i) => i + 1))
   })

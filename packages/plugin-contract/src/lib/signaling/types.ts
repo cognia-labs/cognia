@@ -9,9 +9,6 @@
 
 export type PeerRole = "desktop" | "mobile"
 
-/** The only signaling wire protocol accepted by every transport. */
-export const SIGNALING_PROTOCOL_VERSION = 2 as const
-
 // ---------------------------------------------------------------------------
 // Server-visible envelope frames
 // ---------------------------------------------------------------------------
@@ -74,7 +71,6 @@ export function relayLaneFor(kind: EnvelopeKind): RelayLane {
 }
 
 export interface Envelope {
-  ver: typeof SIGNALING_PROTOCOL_VERSION
   roomId: string
   senderRole: PeerRole
   sessionId: string
@@ -86,7 +82,6 @@ export interface Envelope {
 }
 
 export interface RoomDescriptor {
-  v: typeof SIGNALING_PROTOCOL_VERSION
   roomId: string
   roomNonce: string
   desktopSigningKey: string
@@ -95,7 +90,6 @@ export interface RoomDescriptor {
 }
 
 export interface SubscribeProof {
-  v: typeof SIGNALING_PROTOCOL_VERSION
   roomId: string
   role: PeerRole
   sessionId: string

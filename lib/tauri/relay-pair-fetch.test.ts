@@ -5,12 +5,12 @@ import type { PairRelay } from "@/lib/qr/pair-payload"
 
 jest.mock("@/lib/signaling/crypto", () => ({
   importSigningPrivateKey: jest.fn(async () => ({}) as CryptoKey),
+  isJoinableRoom: jest.fn(() => true),
 }))
 
 const relay: PairRelay = {
   url: "wss://signaling.test/signaling",
   room: {
-    v: 2,
     roomId: "room-1",
     roomNonce: "nonce",
     desktopSigningKey: "desktop",

@@ -19289,7 +19289,7 @@
         "disabled": "Relay connections are switched off for every device in Settings, so nothing is kept open and connecting here would not help.",
         "dormant": "This device has not checked in for over 30 days, so no relay connection is kept open for it. Each open connection costs a permanent socket, and they cannot be shared. The pairing, its keys and its permissions are untouched: connect it below, or the device reconnects by itself the next time it checks in.",
         "unmanaged": "Only the desktop app keeps relay connections open. This shell cannot tell whether one is held for this device, or start one.",
-        "unprovisioned": "This device was paired before relay connections existed, so it has no room to join. Pair it again to give it one.",
+        "unprovisioned": "This device has no relay room it can still join: it was paired before relay connections existed, or with an older version. Pair it again to give it one.",
         "woken": "A relay connection is being held open because you asked for one. It lasts until the device checks in or the app restarts, after which the usual rule applies again."
       },
       "settings": "Relay settings",
@@ -56691,11 +56691,11 @@
         "lanes": "Lanes: {lanes}",
         "lastChecked": "Checked {time}",
         "legacy": "Reachable in {ms} ms, but this rendezvous predates the application data lane (ADR-0170). Pairing and signaling work. Application traffic falls back to the peer-to-peer channel only, so a device behind a strict NAT will not connect. Deploy the current signaling server.",
-        "legacyProtocol": "Reachable in {ms} ms, but its protocol is {theirs} and this app speaks {ours}. Update the one that is behind.",
         "notFromHost": "This check ran from this device, not from the Host. It proves this device reaches the rendezvous; the Host's own route out is still unproven, so the summary above does not count it.",
         "notRelay": "{url} answered, but not as a Cognia rendezvous ({error}). Check the signaling URL below.",
         "off": "The relay is switched off in the WebRTC card below, so nothing away from this network can pair or connect through it.",
-        "ready": "Reachable in {ms} ms. Protocol {protocol}, {backend} backend, version {version}.",
+        "outdated": "Reachable in {ms} ms, but this relay runs an older version that refuses devices paired with this app. Update the signaling server.",
+        "ready": "Reachable in {ms} ms. {backend} backend, version {version}.",
         "sourceHost": "Reading the Host's relay configuration.",
         "sourceLocal": "Reading this browser's own relay setting: nothing is paired, so this is what a Host started from here would dial.",
         "state": {

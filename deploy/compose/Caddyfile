@@ -4,7 +4,7 @@
 {$COGNIA_DOMAIN:localhost} {
 	encode zstd gzip
 
-	@signaling path /signaling* /v2/signaling*
+	@signaling path /signaling*
 	handle @signaling {
 		reverse_proxy signaling:7892
 	}

@@ -13,6 +13,7 @@ import {
   type HostRecord,
   type HostsFs,
 } from "./store"
+import { testRoom } from "@/lib/signaling/testing/room"
 
 function memoryFs(): HostsFs & { files: Map<string, { content: string; mode: number }> } {
   const files = new Map<string, { content: string; mode: number }>()
@@ -74,10 +75,11 @@ describe("parseHostsFile", () => {
     expect(file.hosts.x.kind).toBe("headless")
   })
 
-  it("carries a relay room through, and drops one that does not name itself", () => {
+  it("carries a relay room through, and drops one that does not name itself or is outdated", () => {
+    const room = testRoom()
     const relay = {
-      rendezvousId: "room-1",
-      roomDescriptor: { v: 2, roomId: "room-1" },
+      rendezvousId: room.roomId,
+      roomDescriptor: room,
       signalingPrivateKeyJwk: { kty: "EC", d: "sig" },
       signalingUrl: "wss://relay.example/signaling",
     }
@@ -91,6 +93,12 @@ describe("parseHostsFile", () => {
             deviceId: "d",
             relay: { ...relay, roomDescriptor: { roomId: "other" } },
           },
+          outdated: {
+            kind: "device",
+            endpoint: "https://h",
+            deviceId: "d",
+            relay: { ...relay, rendezvousId: "old", roomDescriptor: { ...room, roomId: "old" } },
+          },
           keyless: {
             kind: "device",
             endpoint: "https://h",
@@ -102,6 +110,7 @@ describe("parseHostsFile", () => {
     )
     expect(file.hosts.good?.relay).toEqual(relay)
     expect(file.hosts.mismatched?.relay).toBeUndefined()
+    expect(file.hosts.outdated?.relay).toBeUndefined()
     expect(file.hosts.keyless?.relay).toBeUndefined()
   })
 

@@ -122,7 +122,6 @@ export interface SpaceInfo {
   genesisHash?: string
   head?: { seq: number; hash: string }
   epoch?: number
-  protocolVersion: number
 }
 
 export type RequestState =
@@ -266,7 +265,7 @@ export class SyncApi {
   }
 
   space(): Promise<SpaceInfo> {
-    return this.send("GET", "/v1/space")
+    return this.send("GET", "/space")
   }
 
   /** Every registry element after `after` (all pages), alongside the reported head. */
@@ -281,7 +280,7 @@ export class SyncApi {
         entries: unknown[]
         head?: { seq: number; hash: string } | null
         more: boolean
-      }>("GET", `/v1/registry${cursor >= 0 ? `?after=${cursor}` : ""}`)
+      }>("GET", `/registry${cursor >= 0 ? `?after=${cursor}` : ""}`)
       if (!Array.isArray(page?.entries))
         throw new SyncApiError("server", 200, "the registry answer is malformed")
       if ("head" in page) head = page.head ?? null
@@ -300,7 +299,7 @@ export class SyncApi {
     entry: SignedEntry,
     envelopes: EpochEnvelope[]
   ): Promise<{ head: { seq: number; hash: string } }> {
-    return this.send("POST", "/v1/space/genesis", { body: { entry, envelopes } })
+    return this.send("POST", "/space/genesis", { body: { entry, envelopes } })
   }
 
   append(
@@ -308,32 +307,32 @@ export class SyncApi {
     entries: SignedEntry[],
     envelopes: EpochEnvelope[]
   ): Promise<{ head: { seq: number; hash: string } }> {
-    return this.send("POST", "/v1/registry", { body: { entries, envelopes }, device })
+    return this.send("POST", "/registry", { body: { entries, envelopes }, device })
   }
 
   async selfEnvelope(device: Signer): Promise<EpochEnvelope> {
-    return (await this.send<{ envelope: EpochEnvelope }>("GET", "/v1/envelopes/self", { device }))
+    return (await this.send<{ envelope: EpochEnvelope }>("GET", "/envelopes/self", { device }))
       .envelope
   }
 
   async recoveryEnvelope(): Promise<EpochEnvelope> {
-    return (await this.send<{ envelope: EpochEnvelope }>("GET", "/v1/envelopes/recovery")).envelope
+    return (await this.send<{ envelope: EpochEnvelope }>("GET", "/envelopes/recovery")).envelope
   }
 
   createRequest(body: CreateRequestBody): Promise<{ requestId: string; expiresAt: number }> {
-    return this.send("POST", "/v1/enroll/requests", { body })
+    return this.send("POST", "/enroll/requests", { body })
   }
 
   getRequest(device: Signer, requestId: string): Promise<PendingRequestView> {
-    return this.send("GET", `/v1/enroll/requests/${requestId}`, { device })
+    return this.send("GET", `/enroll/requests/${requestId}`, { device })
   }
 
   cancelRequest(device: Signer, requestId: string): Promise<{ state: RequestState }> {
-    return this.send("DELETE", `/v1/enroll/requests/${requestId}`, { device })
+    return this.send("DELETE", `/enroll/requests/${requestId}`, { device })
   }
 
   reveal(device: Signer, requestId: string, nonceR: string): Promise<{ state: RequestState }> {
-    return this.send("POST", `/v1/enroll/requests/${requestId}/reveal`, {
+    return this.send("POST", `/enroll/requests/${requestId}/reveal`, {
       body: { nonceR },
       device,
     })
@@ -341,12 +340,12 @@ export class SyncApi {
 
   async listRequests(device: Signer): Promise<IncomingRequestView[]> {
     return (
-      await this.send<{ requests: IncomingRequestView[] }>("GET", "/v1/enroll/requests", { device })
+      await this.send<{ requests: IncomingRequestView[] }>("GET", "/enroll/requests", { device })
     ).requests
   }
 
   postNonce(device: Signer, requestId: string, nonceA: string): Promise<{ state: RequestState }> {
-    return this.send("POST", `/v1/enroll/requests/${requestId}/nonce`, { body: { nonceA }, device })
+    return this.send("POST", `/enroll/requests/${requestId}/nonce`, { body: { nonceA }, device })
   }
 
   deny(
@@ -354,11 +353,11 @@ export class SyncApi {
     requestId: string,
     reason: "denied" | "mismatch"
   ): Promise<{ state: RequestState }> {
-    return this.send("POST", `/v1/enroll/requests/${requestId}/deny`, { body: { reason }, device })
+    return this.send("POST", `/enroll/requests/${requestId}/deny`, { body: { reason }, device })
   }
 
   pushOps(device: Signer, ops: Op[]): Promise<PushView> {
-    return this.send("POST", "/v1/ops", { body: { ops }, device })
+    return this.send("POST", "/ops", { body: { ops }, device })
   }
 
   /** Batches after `after`; with `waitS`, the server holds the answer until ops arrive or time runs out. */
@@ -368,7 +367,7 @@ export class SyncApi {
     if (ackedSeq !== undefined && Number.isSafeInteger(ackedSeq) && ackedSeq >= 0) {
       params.set("acked", String(ackedSeq))
     }
-    const view = await this.send<PullView>("GET", `/v1/ops?${params.toString()}`, { device })
+    const view = await this.send<PullView>("GET", `/ops?${params.toString()}`, { device })
     if (!Array.isArray(view?.batches))
       throw new SyncApiError("server", 200, "the op log answer is malformed")
     return view
@@ -506,12 +505,12 @@ export class SyncApi {
   }
 
   socketTicket(device: Signer): Promise<{ ticket: string; expiresAt: number }> {
-    return this.send("POST", "/v1/socket/ticket", { device })
+    return this.send("POST", "/socket/ticket", { device })
   }
 
   /** WebSocket URL for the live sync stream using an issued ticket. */
   socketUrl(ticket: string): string {
-    const url = new URL("/v1/socket", this.options.baseUrl)
+    const url = new URL("/socket", this.options.baseUrl)
     url.protocol = url.protocol === "http:" ? "ws:" : "wss:"
     url.searchParams.set("space", this.options.spaceId)
     url.searchParams.set("ticket", ticket)

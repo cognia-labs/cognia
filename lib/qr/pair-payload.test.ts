@@ -1,4 +1,5 @@
 import { decodePairPayload, encodePairPayload } from "./pair-payload"
+import { testRoom } from "@/lib/signaling/testing/room"
 
 const payload = {
   baseUrl: "https://192.168.1.10:27890",
@@ -72,14 +73,7 @@ describe("pair payload v3", () => {
 describe("pair payload v4 (relay, ADR-0170)", () => {
   const relay = {
     url: "wss://signaling.example/signaling",
-    room: {
-      v: 2 as const,
-      roomId: "room-id",
-      roomNonce: "nonce",
-      desktopSigningKey: "desktop-key",
-      mobileSigningKey: "mobile-key",
-      notAfter: Date.now() + 60_000,
-    },
+    room: testRoom({ notAfter: Date.now() + 60_000 }),
     mobilePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "d", x: "x", y: "y" },
   }
 
@@ -113,7 +107,10 @@ describe("pair payload v4 (relay, ADR-0170)", () => {
     for (const item of [
       { ...common, base: "file://local" },
       { ...common, relay: { ...relay, url: "invalid" } },
-      { ...common, relay: { ...relay, room: { ...relay.room, v: 10 } } },
+      {
+        ...common,
+        relay: { ...relay, room: { ...relay.room, roomId: "room-of-another-version" } },
+      },
     ]) {
       expect(decodePairPayload(encodeRaw(item)).kind).toBe("invalid")
     }

@@ -9,7 +9,7 @@ description: "Cognia 运营一个可选的官方账号，跑在 Cloudflare Worke
 **日期：** 2026-10-04
 **修订：** [ADR-0054](./0054-local-multi-account-isolation)（账号同步纳入范围；静态加密已存在）、[ADR-0097](./0097-cross-device-settings-contract-and-companion-reach) D5（同步表采用按字段时钟）、[ADR-0103](./0103-cross-host-session-handoff)（"单一可写副本"只约束进行中的回合，不约束数据）、[ADR-0116](./0116-host-authoritative-session-state)（权威方是租约持有者）、[ADR-0136](./0136-cross-device-placement)（主机间租约从此存在）、[ADR-0149](./0149-a-person-is-not-a-device) §6（其拒绝端到端加密的前提已过时；个人同步是端到端加密的）
 **相关：** [ADR-0001](./0001-backup-schema-v3)（备份包）、[ADR-0021](./0021-webrtc-datachannel-wan-transport) 与 [ADR-0170](./0170-cognia-relay-and-connectivity-center)（配对保留）、[ADR-0027](./0027-mobile-offline-and-discovery)（未登录的配对继续用伴随同步）、[ADR-0059](./0059-cloud-deployment-headless-brain)（无头主机）、[ADR-0091](./0091-lark-unified-identity-dual-entry)（飞书主体）、[ADR-0167](./0167-the-schedule-belongs-to-the-account)（定时任务）、[ADR-0209](./0209-a-cogpack-pins-plugins-and-a-cogset-owns-what-runs)（插件意图）
-**线格式：** [账号同步协议 v1](../data/account-sync-protocol)
+**线格式：** [账号同步协议](../data/account-sync-protocol)
 **设计与追问记录：** `docs/superpowers/specs/2026-10-04-official-account-and-e2e-sync-design.md`（本地工作笔记；以本 ADR 为准）
 
 ## 背景
@@ -243,7 +243,7 @@ Cognia 为普通用户运营账号。登录是可选的："离线继续"保留�
 - 恢复密钥既能解密也能签名；
 - 批准代码采用先承诺后揭示。
 
-**共享规则。** `packages/sync-protocol` 没有依赖，只用 WebCrypto。它的 `validateAppend`、`foldRegistry` 和回滚固定点，就是 Worker 强制执行、每个客户端重新检查的规则。`fixtures/v1.json` 中冻结的向量固定了线上格式。它们在 Node 中运行，也通过 Worker 的测试在 workerd 中运行。
+**共享规则。** `packages/sync-protocol` 没有依赖，只用 WebCrypto。它的 `validateAppend`、`foldRegistry` 和回滚固定点，就是 Worker 强制执行、每个客户端重新检查的规则。`fixtures/protocol.json` 中冻结的向量固定了线上格式。它们在 Node 中运行，也通过 Worker 的测试在 workerd 中运行。
 
 **服务端**是 `services/sync-server/`，Worker 名为 `cognia-sync`，域名 `sync.cognia.cn`（预发布 `sync-staging.cognia.cn`）。每个空间一个 SQLite Durable Object，以 `spaceId` 命名。
 
@@ -297,7 +297,9 @@ Cognia 为普通用户运营账号。登录是可选的："离线继续"保留�
 - `ops.ts`：规范的 AAD 与签名字节、`op` 子密钥、载荷校验。
 - `merge.ts`：纯函数的逐字段后写者胜，含墓碑。
 
-冻结向量在 `fixtures/v1-ops.json` 中。
+冻结向量在 `fixtures/ops.json` 中。
+
+2026-12-22 修订：协议去掉了版本号。路由不再有 `/v1` 前缀，所有哈希、签名和密钥派生都以 `cognia-sync/<label>` 区分用途。空间 ID 也是其中一个哈希，因此账号会得到一个新的空空间：之前登记过的设备需要重新设置同步；如果某个配置上次是与旧空间同步的，客户端会先询问再合并。
 
 **服务端**把每次推送存为一行 SQLite，分配一段连续的服务器序号，并强制以下规则：
 

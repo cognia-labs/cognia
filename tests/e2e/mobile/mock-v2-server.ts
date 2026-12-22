@@ -664,7 +664,7 @@ function createRoomDescriptor(mobileSigningKey: string) {
   const desktopSigningKey = host.getPublicKey().toString("base64url")
   const roomNonce = randomBytes(16).toString("base64url")
   const notAfter = Date.now() + 60 * 60 * 1_000
-  const fields = ["2", roomNonce, desktopSigningKey, mobileSigningKey, String(notAfter)]
+  const fields = [roomNonce, desktopSigningKey, mobileSigningKey, String(notAfter)]
   const encoded = Buffer.concat(
     fields.map((value) => {
       const bytes = Buffer.from(value)
@@ -674,7 +674,6 @@ function createRoomDescriptor(mobileSigningKey: string) {
     })
   )
   return {
-    v: 2,
     roomId: createHash("sha256").update(encoded).digest("base64url"),
     roomNonce,
     desktopSigningKey,

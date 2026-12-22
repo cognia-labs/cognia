@@ -1,4 +1,5 @@
 import type { PairPayload, PairRelay } from "@/lib/qr/pair-payload"
+import { testRoom } from "@/lib/signaling/testing/room"
 import { fetchCompanionAuthConfig } from "@/lib/tauri/companion-auth"
 
 import { choosePairPath, DIRECT_PAIR_PROBE_TIMEOUT_MS, probeDirectPairPath } from "./pair-path"
@@ -19,14 +20,12 @@ const payload: PairPayload = {
 }
 const relay: PairRelay = {
   url: "wss://relay.example/signaling",
-  room: {
-    v: 2,
-    roomId: "room-1",
+  room: testRoom({
     roomNonce: "nonce",
     desktopSigningKey: "desktop",
     mobileSigningKey: "mobile",
     notAfter: Date.now() + 60_000,
-  },
+  }),
   mobilePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "d", x: "x", y: "y" },
 }
 

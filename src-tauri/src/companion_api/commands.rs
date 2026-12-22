@@ -156,7 +156,7 @@ pub async fn companion_server_start(
                 let persisted = signaling_store
                     .load_all()
                     .map_err(|error| CompanionServerError::Security(error.to_string()))?;
-                hub.sync_devices(persisted);
+                hub.sync_devices(super::signaling::joinable_registrations(persisted));
             } else {
                 signaling_store
                     .replace_all(&pending, unix_time_secs().saturating_mul(1_000))

@@ -77,7 +77,7 @@ describe("verifyRegistry", () => {
   it("refuses a shorter list than the one it verified, and keeps the pin", async () => {
     let truncate = false
     const { api, vault, chain, first } = await setup(async (path, response) => {
-      if (!truncate || path !== "/v1/registry") return response
+      if (!truncate || path !== "/registry") return response
       const body = (await response.json()) as {
         entries: unknown[]
         head?: { seq: number; hash: string } | null
@@ -142,7 +142,7 @@ describe("currentKeyChain", () => {
 
   it("refuses a key the server sealed itself", async () => {
     const { api, vault, first } = await setup(async (path, response) => {
-      if (path !== "/v1/envelopes/self") return response
+      if (path !== "/envelopes/self") return response
       const forged = await sealEpochEnvelope(SPACE, 1, newEpochKey(), {
         recipient: first.deviceId,
         encPub: first.encPub,

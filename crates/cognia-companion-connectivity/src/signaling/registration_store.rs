@@ -182,7 +182,6 @@ mod tests {
             device_id: device.into(),
             rendezvous_id: room.into(),
             room_descriptor: RoomDescriptor {
-                v: 2,
                 room_id: room.into(),
                 room_nonce: "nonce".into(),
                 desktop_signing_key: "desktop".into(),

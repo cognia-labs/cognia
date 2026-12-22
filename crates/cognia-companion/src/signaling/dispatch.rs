@@ -31,7 +31,6 @@ use std::sync::Arc;
 
 use futures_util::{future::BoxFuture, FutureExt};
 
-use cognia_signaling_core::protocol::PROTOCOL_VERSION;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -45,6 +44,11 @@ use crate::{
     security_store::security_store,
     SharedState,
 };
+
+/// Generation of the DataChannel RPC frames, which every request names as
+/// `protocolVersion`. Mirrored in `lib/tauri/transport-rtc.ts`; the signaling
+/// envelope around them carries no version.
+const RTC_PROTOCOL_VERSION: u8 = 2;
 
 /// Inbound DataChannel frame shape (mobile → desktop). Mirror of
 /// `lib/tauri/transport-rtc.ts:RtcMessage`.
@@ -767,7 +771,7 @@ async fn run(
 /// when it does. Shaped like [`revocation_reject`] so the gate is reachable
 /// from a test — `handle_inbound` itself needs a live peer and shared state.
 fn protocol_version_reject(version: u8, request_id: &str) -> Option<OutboundFrame> {
-    if version == PROTOCOL_VERSION {
+    if version == RTC_PROTOCOL_VERSION {
         return None;
     }
     Some(OutboundFrame::Response(ResponseFrame {
@@ -776,7 +780,7 @@ fn protocol_version_reject(version: u8, request_id: &str) -> Option<OutboundFram
         result: None,
         error: Some(ErrorBody::simple(
             "unsupported_protocol",
-            format!("only RTC protocolVersion {PROTOCOL_VERSION} is supported"),
+            format!("only RTC protocolVersion {RTC_PROTOCOL_VERSION} is supported"),
         )),
     }))
 }
@@ -1015,7 +1019,7 @@ async fn handle_binary_resource(
     state: &SharedState,
     device_id: &str,
 ) -> Result<(), String> {
-    if request.kind != "binary-resource" || request.protocol_version != PROTOCOL_VERSION {
+    if request.kind != "binary-resource" || request.protocol_version != RTC_PROTOCOL_VERSION {
         return send_binary_resource_error(peer, request.id, "unsupported_protocol").await;
     }
     if uuid::Uuid::parse_str(&request.id).is_err()
@@ -1449,7 +1453,7 @@ mod tests {
         let request = |method: &str, operation_id: &str| {
             serde_json::to_vec(&json!({
                 "kind": "operation-get", "id": "relay-request", "method": method,
-                "params": {"operationId": operation_id}, "protocolVersion": PROTOCOL_VERSION,
+                "params": {"operationId": operation_id}, "protocolVersion": RTC_PROTOCOL_VERSION,
             }))
             .unwrap()
         };
@@ -1787,7 +1791,7 @@ mod tests {
 
     #[test]
     fn the_supported_protocol_version_passes_the_gate() {
-        assert!(protocol_version_reject(PROTOCOL_VERSION, "r1").is_none());
+        assert!(protocol_version_reject(RTC_PROTOCOL_VERSION, "r1").is_none());
     }
 
     #[test]

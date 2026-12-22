@@ -227,12 +227,11 @@ async function signalingRoom() {
   const notAfter = Date.now() + 60_000
   const digest = await webcrypto.subtle.digest(
     "SHA-256",
-    signalingFields([2, roomNonce, desktop.publicKey, mobile.publicKey, notAfter])
+    signalingFields([roomNonce, desktop.publicKey, mobile.publicKey, notAfter])
   )
   const roomId = Buffer.from(digest).toString("base64url")
   return {
     descriptor: {
-      v: 2,
       roomId,
       roomNonce,
       desktopSigningKey: desktop.publicKey,
@@ -249,7 +248,6 @@ async function signalingSubscribe(room, role, challenge) {
     "deriveBits",
   ])
   const proof = {
-    v: 2,
     roomId: room.descriptor.roomId,
     role,
     sessionId: randomBytes(16).toString("base64url"),
@@ -264,7 +262,6 @@ async function signalingSubscribe(room, role, challenge) {
     { name: "ECDSA", hash: "SHA-256" },
     room[role].privateKey,
     signalingFields([
-      proof.v,
       proof.roomId,
       proof.role,
       proof.sessionId,

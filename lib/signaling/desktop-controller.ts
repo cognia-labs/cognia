@@ -62,7 +62,7 @@ import { publishProvisionedTurnServers } from "@/lib/signaling/provisioned-turn-
 import { DEFAULT_SIGNALING_URL } from "@/lib/signaling/types"
 import { isWanBlocked, isWanDormant } from "@/lib/signaling/wan-dormancy"
 import { getWanWakeOverrides, subscribeWanWakeOverrides } from "@/lib/signaling/wan-wake-overrides"
-import type { RoomDescriptor } from "@/lib/signaling/crypto"
+import { isJoinableRoom, type RoomDescriptor } from "@/lib/signaling/crypto"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { loggers } from "@cognia/logging"
 
@@ -432,7 +432,7 @@ export function selectSignalingDevices(
       (r) =>
         !isWanBlocked(r) &&
         typeof r.rendezvousId === "string" &&
-        r.signalingRoomDescriptor?.v === 2 &&
+        isJoinableRoom(r.signalingRoomDescriptor) &&
         typeof r.signalingKeyRef === "string" &&
         (woken?.has(r.deviceId) === true || !isWanDormant(r, now))
     )

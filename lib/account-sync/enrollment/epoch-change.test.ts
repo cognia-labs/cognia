@@ -40,7 +40,7 @@ describe("appendEpochChange", () => {
     // Another device appends between this device's read and its append.
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init)
-      if (armed && request.method === "POST" && new URL(request.url).pathname === "/v1/registry") {
+      if (armed && request.method === "POST" && new URL(request.url).pathname === "/registry") {
         armed = false
         await rotateDirectly(first.context, first.device)
       }

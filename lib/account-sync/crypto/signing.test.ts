@@ -79,7 +79,7 @@ describe("signing", () => {
     const header = await deviceProofHeader(keys, {
       spaceId: SPACE,
       method: "post",
-      path: "/v1/registry",
+      path: "/registry",
       body,
       now: 1_000_000.4,
     })
@@ -92,7 +92,7 @@ describe("signing", () => {
     await verifyDeviceProof(parsed, keys.signPub, {
       spaceId: SPACE,
       method: "POST",
-      path: "/v1/registry",
+      path: "/registry",
       bodySha256: await bodyDigest(body),
       now: 1_000_000,
     })
@@ -100,7 +100,7 @@ describe("signing", () => {
       await deviceProofHeader(keys, {
         spaceId: SPACE,
         method: "GET",
-        path: "/v1/envelopes/self",
+        path: "/envelopes/self",
         now: 5,
       })
     )

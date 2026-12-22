@@ -7,7 +7,11 @@ import {
 } from "@cognia/companion-client"
 import { pinnedFetch, type PinnedFetchInit } from "./pinned-fetch"
 import type { CompanionConfig } from "./companion-storage"
-import { generatePersistableSigningIdentity, type RoomDescriptor } from "@/lib/signaling/crypto"
+import {
+  generatePersistableSigningIdentity,
+  isJoinableRoom,
+  type RoomDescriptor,
+} from "@/lib/signaling/crypto"
 import { APP_VERSION } from "@/lib/app-version"
 import { requireJwtPayload } from "@/lib/security/jwt-payload"
 import { isLoopbackHostname } from "@/lib/connectivity/loopback-hostname"
@@ -575,7 +579,7 @@ function parseSignalingRegistration(
   if (
     typeof signaling?.rendezvousId !== "string" ||
     !descriptor ||
-    descriptor.v !== 2 ||
+    !isJoinableRoom(descriptor) ||
     descriptor.roomId !== signaling.rendezvousId ||
     descriptor.mobileSigningKey !== clientPublicKey ||
     descriptor.notAfter <= Date.now()

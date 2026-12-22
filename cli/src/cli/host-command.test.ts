@@ -1,4 +1,5 @@
 import path from "node:path"
+import { testRoom } from "@/lib/signaling/testing/room"
 
 import { parseArgv } from "./args"
 import { EXIT_OK, EXIT_FAILURE, EXIT_USAGE } from "./errors"
@@ -56,6 +57,8 @@ function deps(extra: Partial<HostCommandDeps> = {}): HostCommandDeps & {
 function run(argv: string[], commandDeps: HostCommandDeps): Promise<number> {
   return hostCommand(parseArgv(argv), commandDeps)
 }
+
+const DEV_ROOM = testRoom({ roomNonce: "dev-room", mobileSigningKey: "m" })
 
 describe("help and paths", () => {
   it("prints help and exits 2 with no subcommand", async () => {
@@ -273,14 +276,12 @@ describe("host login", () => {
       fingerprint: "ab".repeat(32),
       relay: {
         url: "wss://relay.example/signaling",
-        room: {
-          v: 2,
-          roomId: "room-1",
+        room: testRoom({
           roomNonce: "n",
           desktopSigningKey: "d",
           mobileSigningKey: "m",
           notAfter: Date.now() + 60_000,
-        },
+        }),
         mobilePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "d", x: "x", y: "y" },
       },
     })
@@ -301,8 +302,8 @@ describe("host login", () => {
               serverVersion: "1",
               // The CLI's own relay room (ADR-0224 A4), separate from the
               // one-shot pairing room the invitation carried.
-              rendezvousId: "dev-room",
-              signalingRoomDescriptor: { v: 2, roomId: "dev-room", mobileSigningKey: "m" },
+              rendezvousId: DEV_ROOM.roomId,
+              signalingRoomDescriptor: DEV_ROOM,
               signalingPrivateKeyJwk: { kty: "EC", d: "SIGNALSECRET" },
               signalingUrl: "wss://relay.example/signaling",
             }) as never,
@@ -321,8 +322,8 @@ describe("host login", () => {
       serverFingerprint: "ab".repeat(32),
     })
     expect(stored.hosts.home?.relay).toEqual({
-      rendezvousId: "dev-room",
-      roomDescriptor: { v: 2, roomId: "dev-room", mobileSigningKey: "m" },
+      rendezvousId: DEV_ROOM.roomId,
+      roomDescriptor: DEV_ROOM,
       signalingPrivateKeyJwk: { kty: "EC", d: "SIGNALSECRET" },
       signalingUrl: "wss://relay.example/signaling",
     })

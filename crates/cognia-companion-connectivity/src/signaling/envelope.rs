@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 pub use cognia_signaling_core::proto::{
     EnvelopeKind, PeerRole, RoomDescriptor, SignalingEnvelope, SubscribeProof,
 };
-use cognia_signaling_core::protocol::{derive_room_id, encode_fields, PROTOCOL_VERSION};
+use cognia_signaling_core::protocol::{derive_room_id, encode_fields};
 
 pub const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 pub const SIGNALING_KEY_NAMESPACE: &str = "companion-signaling";
@@ -167,17 +167,24 @@ impl EphemeralKey {
         let peer = PublicKey::from_sec1_bytes(&decode_canonical(peer_public_key)?)
             .map_err(|_| EnvelopeError::InvalidPublicKey)?;
         let shared = self.secret.diffie_hellman(&peer);
-        let salt = Sha256::digest(room_id.as_bytes());
-        // Keep the v2 HKDF namespace stable across the terminology cleanup.
-        // Existing peers derive the same room-direction key and can therefore
-        // continue a session while canonical route/label aliases roll out.
-        let info = format!("cognia-signaling-v2|{}|{}", sender_role.as_str(), epoch);
-        let hkdf = Hkdf::<Sha256>::new(Some(&salt), shared.raw_secret_bytes().as_slice());
-        let mut key = [0u8; 32];
-        hkdf.expand(info.as_bytes(), &mut key)
-            .map_err(|_| EnvelopeError::InvalidKey)?;
-        Ok(key)
+        expand_direction_key(shared.raw_secret_bytes(), room_id, sender_role, epoch)
     }
+}
+
+/// Same HKDF salt and info as `deriveDirectionKey` in `lib/signaling/crypto.ts`.
+fn expand_direction_key(
+    shared: &[u8],
+    room_id: &str,
+    sender_role: PeerRole,
+    epoch: &str,
+) -> Result<[u8; 32], EnvelopeError> {
+    let salt = Sha256::digest(room_id.as_bytes());
+    let info = format!("cognia-signaling|{}|{}", sender_role.as_str(), epoch);
+    let mut key = [0u8; 32];
+    Hkdf::<Sha256>::new(Some(&salt), shared)
+        .expand(info.as_bytes(), &mut key)
+        .map_err(|_| EnvelopeError::InvalidKey)?;
+    Ok(key)
 }
 
 pub fn build_room_descriptor(
@@ -187,7 +194,6 @@ pub fn build_room_descriptor(
     not_after: i64,
 ) -> RoomDescriptor {
     let mut descriptor = RoomDescriptor {
-        v: PROTOCOL_VERSION,
         room_id: String::new(),
         room_nonce,
         desktop_signing_key,
@@ -212,7 +218,6 @@ pub fn build_subscribe_proof(
     identity: &SignalingIdentity,
 ) -> SubscribeProof {
     let mut proof = SubscribeProof {
-        v: PROTOCOL_VERSION,
         room_id: descriptor.room_id.clone(),
         role,
         session_id,
@@ -246,7 +251,6 @@ pub fn build_envelope(
     let nonce_bytes = derive_nonce(epoch, sender_role, seq);
     let nonce = URL_SAFE_NO_PAD.encode(nonce_bytes);
     let mut envelope = SignalingEnvelope {
-        v: PROTOCOL_VERSION,
         room_id: room_id.to_string(),
         sender_role,
         session_id: session_id.to_string(),
@@ -288,11 +292,7 @@ pub fn verify_and_decrypt_envelope(
     encryption_key: &[u8; 32],
     now_ms: i64,
 ) -> Result<Value, EnvelopeError> {
-    if envelope.v != PROTOCOL_VERSION
-        || envelope.seq == 0
-        || envelope.session_id.is_empty()
-        || envelope.epoch.is_empty()
-    {
+    if envelope.seq == 0 || envelope.session_id.is_empty() || envelope.epoch.is_empty() {
         return Err(EnvelopeError::InvalidEnvelope);
     }
     if envelope.room_id != expected_room_id {
@@ -366,10 +366,8 @@ impl StrictReplayWindow {
 }
 
 fn subscribe_bytes(proof: &SubscribeProof) -> Vec<u8> {
-    let version = proof.v.to_string();
     let issued_at = proof.issued_at.to_string();
     encode_fields(&[
-        version.as_bytes(),
         proof.room_id.as_bytes(),
         proof.role.as_str().as_bytes(),
         proof.session_id.as_bytes(),
@@ -394,7 +392,6 @@ fn derive_nonce(epoch: &str, sender_role: PeerRole, seq: u64) -> [u8; 12] {
 
 fn header_fields(envelope: &SignalingEnvelope) -> Vec<Vec<u8>> {
     vec![
-        envelope.v.to_string().into_bytes(),
         envelope.room_id.as_bytes().to_vec(),
         envelope.sender_role.as_str().as_bytes().to_vec(),
         envelope.session_id.as_bytes().to_vec(),
@@ -496,6 +493,48 @@ mod tests {
             )
             .unwrap(),
             json!({"sdp": "v=0\r\nprivate"})
+        );
+    }
+
+    /// The TypeScript client sealed this envelope (`lib/signaling/crypto.test.ts`
+    /// opens the same file), so both sides must agree on every signed byte.
+    #[test]
+    fn opens_the_envelope_the_typescript_client_sealed() {
+        let vector: Value =
+            serde_json::from_str(include_str!("../../fixtures/signaling-envelope.json")).unwrap();
+        let text = |pointer: &str| vector.pointer(pointer).unwrap().as_str().unwrap().to_string();
+        let room: RoomDescriptor = serde_json::from_value(vector["room"].clone()).unwrap();
+        assert_eq!(derive_room_id(&room), room.room_id);
+
+        let secret = p256::SecretKey::from_slice(
+            &decode_canonical(&text("/desktopEcdhPrivateKey")).unwrap(),
+        )
+        .unwrap();
+        let peer = PublicKey::from_sec1_bytes(
+            &decode_canonical(&text("/mobileEcdhPublicKey")).unwrap(),
+        )
+        .unwrap();
+        let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
+        let key = expand_direction_key(
+            shared.raw_secret_bytes(),
+            &room.room_id,
+            PeerRole::Mobile,
+            &text("/envelope/epoch"),
+        )
+        .unwrap();
+        let envelope: SignalingEnvelope =
+            serde_json::from_value(vector["envelope"].clone()).unwrap();
+        assert_eq!(
+            verify_and_decrypt_envelope(
+                &envelope,
+                &room.room_id,
+                PeerRole::Mobile,
+                &room.mobile_signing_key,
+                &key,
+                envelope.issued_at,
+            )
+            .unwrap(),
+            vector["body"]
         );
     }
 

@@ -57,9 +57,9 @@ describe("deriveRecoveryKeys", () => {
   const RECOVERY_KEY = "0123-4567-89AB-CDEF-GHJK-MNPQ-RW"
   const FROZEN = {
     signPub:
-      "BPPyYLMPfzkNqQJX9gMGyDaFw4U1Z3c7AMEFyzn5-6A8sBVinjmvIxmqTCDWx_2D5LMuuhhkRla87BwLu73Sb3E",
+      "BJLorJauvQye3a88LHnom9ASgPwIZqV2SJdJJ8AVWCY_tPp1JyFjEfKzlUN4gl3zin1qp2glrbSVGIGWZxgjYjE",
     encPub:
-      "BHCpq8p7uRlDKwmjPaW8viAkGnwxkqv5Njvjuaz41Z-Wof_xptkB7V8Xkq9spJvKAOqnRJkFj47ZlIbJil8WOVc",
+      "BMcgB_cko3ZjRnaPrloeixKHcme_hvvUVobfa-wylzWvw5O55i7RuRJhkrChshqHTkeB-dP4GtargNqgnm7JF0U",
   }
 
   it("is deterministic per recovery key and space, and returns usable key pairs", async () => {

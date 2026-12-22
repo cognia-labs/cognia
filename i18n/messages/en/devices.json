@@ -656,7 +656,7 @@
       "woken": "A relay connection is being held open because you asked for one. It lasts until the device checks in or the app restarts, after which the usual rule applies again.",
       "dormant": "This device has not checked in for over 30 days, so no relay connection is kept open for it. Each open connection costs a permanent socket, and they cannot be shared. The pairing, its keys and its permissions are untouched: connect it below, or the device reconnects by itself the next time it checks in.",
       "blocked": "This device is paused or revoked, so the host refuses its requests and a relay connection could not serve one. Resume it under Access first.",
-      "unprovisioned": "This device was paired before relay connections existed, so it has no room to join. Pair it again to give it one.",
+      "unprovisioned": "This device has no relay room it can still join: it was paired before relay connections existed, or with an older version. Pair it again to give it one.",
       "disabled": "Relay connections are switched off for every device in Settings, so nothing is kept open and connecting here would not help.",
       "unmanaged": "Only the desktop app keeps relay connections open. This shell cannot tell whether one is held for this device, or start one."
     },

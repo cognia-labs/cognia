@@ -299,7 +299,6 @@ mod tests {
             signaling_url: "ws://localhost/signaling".into(),
             rendezvous_id: "room".into(),
             room_descriptor: RoomDescriptor {
-                v: 2,
                 room_id: "room".into(),
                 room_nonce: "nonce".into(),
                 desktop_signing_key: public.clone(),
@@ -332,7 +331,7 @@ mod tests {
                 "--rid",
                 "room-1",
                 "--room-descriptor",
-                r#"{"v":2,"roomId":"room-1","roomNonce":"nonce","desktopSigningKey":"desktop","mobileSigningKey":"mobile","notAfter":1900000000000}"#,
+                r#"{"roomId":"room-1","roomNonce":"nonce","desktopSigningKey":"desktop","mobileSigningKey":"mobile","notAfter":1900000000000}"#,
                 "--signing-private-key",
                 "private-key",
                 "--device-id",
@@ -342,7 +341,6 @@ mod tests {
                 signaling_url: "ws://127.0.0.1:8787/signaling".to_string(),
                 rendezvous_id: "room-1".to_string(),
                 room_descriptor: RoomDescriptor {
-                    v: 2,
                     room_id: "room-1".into(),
                     room_nonce: "nonce".into(),
                     desktop_signing_key: "desktop".into(),
@@ -368,7 +366,7 @@ mod tests {
                 "--rid",
                 "room-1",
                 "--room-descriptor",
-                r#"{"v":2,"roomId":"room-1","roomNonce":"nonce","desktopSigningKey":"desktop","mobileSigningKey":"mobile","notAfter":1900000000000}"#,
+                r#"{"roomId":"room-1","roomNonce":"nonce","desktopSigningKey":"desktop","mobileSigningKey":"mobile","notAfter":1900000000000}"#,
                 "--signing-private-key",
                 "private-key",
             ]),

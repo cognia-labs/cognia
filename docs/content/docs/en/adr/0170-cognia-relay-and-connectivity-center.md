@@ -168,7 +168,8 @@ operator's action (`wrangler deploy` in `services/signaling-server/worker`).
   `RELAY_QUOTA_PERSIST_STEP` remains 1 MiB with dirty-close flush to prevent
   hibernation quota-reset bypass.
 - **Compact binary data lane & flow-control efficiency**: Both Worker
-  and Axum advertise `relayBinaryData: true` on `/healthz` (keeping `protocol: 2`)
+  and Axum advertise `relayBinaryData: true` on `/healthz` (the capabilities no longer name a protocol
+  number; the app reads this flag to tell a relay it can join from an older one)
   and forward binary data frames (`0xC1 0x01`, 18-byte fixed header, 48 KiB+256 B
   ceiling) verbatim under a byte-rate token bucket (4 MiB burst / 2 MiB/s
   sustained). Authenticated relay peers derive a domain-separated

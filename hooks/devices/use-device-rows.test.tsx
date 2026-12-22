@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import { act, renderHook, waitFor } from "@testing-library/react"
+import { testRoom } from "@/lib/signaling/testing/room"
 
 import {
   recordSshProbe,
@@ -391,14 +392,12 @@ describe("useDeviceRows — WAN dormancy", () => {
       allowRemoteTerminal: false,
       rendezvousId: "r1",
       signalingKeyRef: "kr:d1",
-      signalingRoomDescriptor: {
-        v: 2,
-        roomId: "r1",
+      signalingRoomDescriptor: testRoom({
         roomNonce: "n",
         desktopSigningKey: "dk",
         mobileSigningKey: "mk",
         notAfter: Date.now() + DAY,
-      },
+      }),
     })
   }
 

@@ -10,6 +10,7 @@ import {
   summarizeDeviceRows,
   workerRef,
 } from "./build-device-rows"
+import { testRoom } from "@/lib/signaling/testing/room"
 import { RECENTLY_ACTIVE_WINDOW_MS } from "@/lib/companion/device-presence-registry"
 import { DEFAULT_LIVENESS_TTL_MS } from "@/lib/placement/liveness"
 import type { HostFeatureManifest } from "@/lib/platform/host-feature-manifest"
@@ -123,14 +124,12 @@ function wanPhone(overrides: Partial<PairedDeviceRow> = {}): PairedDeviceRow {
   return phone({
     rendezvousId: "r1",
     signalingKeyRef: "kr:d1",
-    signalingRoomDescriptor: {
-      v: 2,
-      roomId: "r1",
+    signalingRoomDescriptor: testRoom({
       roomNonce: "nonce",
       desktopSigningKey: "desktop-key",
       mobileSigningKey: "mobile-key",
       notAfter: NOW + 1_000_000,
-    },
+    }),
     ...overrides,
   })
 }
@@ -826,11 +825,11 @@ describe("buildDeviceWan", () => {
     expect(wan.canWake).toBe(false)
   })
 
-  it("says unprovisioned for a v1 room descriptor", () => {
+  it("says unprovisioned for a room the relay no longer admits", () => {
     const legacy = live()
     const row = {
       ...legacy,
-      signalingRoomDescriptor: { ...legacy.signalingRoomDescriptor!, v: 1 as unknown as 2 },
+      signalingRoomDescriptor: { ...legacy.signalingRoomDescriptor!, roomId: "outdated-room" },
     }
     expect(buildDeviceWan(row, at(), "active").state).toBe("unprovisioned")
   })

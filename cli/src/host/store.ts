@@ -16,6 +16,8 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import { isJoinableRoom, type RoomDescriptor } from "@/lib/signaling/crypto"
+
 import { readTextFileOrNull, writeAtomicFileSync } from "../util/fs"
 
 export const HOSTS_FILE_NAME = "hosts.json"
@@ -83,7 +85,9 @@ function coerceRelay(value: unknown): HostRelayRecord | null {
   const { rendezvousId, roomDescriptor, signalingPrivateKeyJwk, signalingUrl } = record
   if (typeof rendezvousId !== "string" || rendezvousId.length === 0) return null
   if (typeof roomDescriptor !== "object" || roomDescriptor === null) return null
-  if ((roomDescriptor as { roomId?: unknown }).roomId !== rendezvousId) return null
+  const room = roomDescriptor as unknown as RoomDescriptor
+  // A room the relay no longer admits is as good as none: `host login` again.
+  if (room.roomId !== rendezvousId || !isJoinableRoom(room)) return null
   if (typeof signalingPrivateKeyJwk !== "object" || signalingPrivateKeyJwk === null) return null
   return {
     rendezvousId,

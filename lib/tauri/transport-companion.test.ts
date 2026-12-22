@@ -48,6 +48,7 @@ import {
   type CompanionConfig,
   type TransportTier,
 } from "./transport-companion"
+import { testRoom } from "@/lib/signaling/testing/room"
 import { __setCompanionStorageForTests } from "./companion-storage"
 import { __resetCredentialBookForTests } from "@/lib/companion/credential-book"
 import {
@@ -3506,20 +3507,14 @@ function makeFakeRtc(opts: FakeRtcOpts = {}) {
 }
 
 describe("retained run signaling ownership", () => {
+  const SAME_ROOM = testRoom()
   it("refreshes endpoints after browser signing-key rehydration with the same room identity", async () => {
     const config: CompanionConfig = {
       ...MOCK_CONFIG,
       accountId: "account-a",
       targetId: "host-a",
-      rendezvousId: "room-same",
-      signalingRoomDescriptor: {
-        v: 2,
-        roomId: "room-same",
-        roomNonce: "nonce",
-        desktopSigningKey: "desktop-key",
-        mobileSigningKey: "mobile-key",
-        notAfter: 9999999999999,
-      },
+      rendezvousId: SAME_ROOM.roomId,
+      signalingRoomDescriptor: SAME_ROOM,
       signalingPrivateKey: {} as CryptoKey,
     }
     __setCompanionConfigCacheForTests(config)
@@ -4467,18 +4462,13 @@ describe("host contract verdict (ADR-0175)", () => {
 })
 
 describe("WAN tier activation lifecycle", () => {
+  const LIFECYCLE_ROOM = testRoom({ roomNonce: "lifecycle" })
+  const OTHER_ROOM = testRoom({ roomNonce: "other" })
   const wanConfig: CompanionConfig = {
     ...MOCK_CONFIG,
     baseUrl: "https://host.example.test",
-    rendezvousId: "room-lifecycle",
-    signalingRoomDescriptor: {
-      v: 2,
-      roomId: "room-lifecycle",
-      roomNonce: "test-nonce",
-      desktopSigningKey: "desktop-test-key",
-      mobileSigningKey: "mobile-test-key",
-      notAfter: Number.MAX_SAFE_INTEGER,
-    },
+    rendezvousId: LIFECYCLE_ROOM.roomId,
+    signalingRoomDescriptor: LIFECYCLE_ROOM,
     signalingPrivateKey: {} as CryptoKey,
   }
   const options = { signalingUrl: "wss://signaling.example.test", configOverride: wanConfig }
@@ -4589,8 +4579,8 @@ describe("WAN tier activation lifecycle", () => {
     ...wanConfig,
     targetId: "host-other",
     deviceId: "device-other",
-    rendezvousId: "room-other",
-    signalingRoomDescriptor: { ...wanConfig.signalingRoomDescriptor!, roomId: "room-other" },
+    rendezvousId: OTHER_ROOM.roomId,
+    signalingRoomDescriptor: OTHER_ROOM,
   }
 
   it("refuses history binding while the previous Host still owns the WAN lane", async () => {
@@ -4839,19 +4829,14 @@ describe("relay-only route when the native stack cannot pin", () => {
     Promise.reject(
       new Error('"CapacitorHttp.getSecurityCapabilities()" is not implemented on android')
     )
+  const RELAY_ROOM = testRoom({ roomNonce: "relay-only" })
+  const NEW_ROOM = testRoom({ roomNonce: "new" })
   const relayConfig: CompanionConfig = {
     ...MOCK_CONFIG,
     serverFingerprint: "ab".repeat(32),
     signalingUrl: "wss://signaling.example.test/signaling",
-    rendezvousId: "room-relay-only",
-    signalingRoomDescriptor: {
-      v: 2,
-      roomId: "room-relay-only",
-      roomNonce: "test-nonce",
-      desktopSigningKey: "desktop-test-key",
-      mobileSigningKey: "mobile-test-key",
-      notAfter: Number.MAX_SAFE_INTEGER,
-    },
+    rendezvousId: RELAY_ROOM.roomId,
+    signalingRoomDescriptor: RELAY_ROOM,
     signalingPrivateKey: {} as CryptoKey,
   }
   const originalCapacitor = g["Capacitor"]
@@ -5017,8 +5002,8 @@ describe("relay-only route when the native stack cannot pin", () => {
       ...relayConfig,
       targetId: "host-new",
       deviceId: "device-new",
-      rendezvousId: "room-new",
-      signalingRoomDescriptor: { ...relayConfig.signalingRoomDescriptor!, roomId: "room-new" },
+      rendezvousId: NEW_ROOM.roomId,
+      signalingRoomDescriptor: NEW_ROOM,
     })
     await expect(transport.call("host_feature_manifest")).resolves.toEqual({ via: "relay" })
     expect(connect).toHaveBeenCalledTimes(2)
@@ -5047,6 +5032,14 @@ describe("relay-only route when the native stack cannot pin", () => {
       rendezvousId: undefined,
       signalingRoomDescriptor: undefined,
       signalingPrivateKey: undefined,
+    })
+    await expect(transport.getDirectRoute()).resolves.toBe("unreachable")
+
+    // A room stored before the id's formula changed: no relay admits it.
+    await setConfig({
+      ...relayConfig,
+      rendezvousId: "outdated-room",
+      signalingRoomDescriptor: { ...RELAY_ROOM, roomId: "outdated-room" },
     })
     await expect(transport.getDirectRoute()).resolves.toBe("unreachable")
     // The report never opens a route of its own.

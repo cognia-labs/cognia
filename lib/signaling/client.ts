@@ -14,6 +14,7 @@ import {
   generateEcdhKeyPair,
   importEcdhPublicKey,
   importSigningPublicKey,
+  isJoinableRoom,
   verifyAndDecryptEnvelope,
   verifyPeerSessionProof,
   type RoomDescriptor,
@@ -36,7 +37,6 @@ import {
 import {
   SIGNALING_BACKOFF_MS,
   SIGNALING_PING_INTERVAL_MS,
-  SIGNALING_PROTOCOL_VERSION,
   relayLaneFor,
   type ClientFrame,
   type Envelope,
@@ -191,8 +191,8 @@ export class SignalingClient {
   }
 
   constructor(opts: SignalingClientOptions) {
-    if (opts.descriptor.v !== SIGNALING_PROTOCOL_VERSION) {
-      throw new Error("signaling: unsupported signaling protocol version")
+    if (!isJoinableRoom(opts.descriptor)) {
+      throw new Error("signaling: the room does not match its id; pair this device again")
     }
     this.opts = {
       url: opts.url,
@@ -875,7 +875,6 @@ export class SignalingClient {
       this.emit("envelope", {
         fromRole: peer.proof.role,
         envelope: {
-          ver: SIGNALING_PROTOCOL_VERSION,
           roomId: this.opts.descriptor.roomId,
           senderRole: peer.proof.role,
           sessionId: peer.proof.sessionId,
@@ -939,7 +938,6 @@ export class SignalingClient {
       this.emit("envelope", {
         fromRole: peer.proof.role,
         envelope: {
-          ver: SIGNALING_PROTOCOL_VERSION,
           roomId: raw.roomId,
           senderRole: raw.senderRole,
           sessionId: raw.sessionId,

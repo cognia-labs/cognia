@@ -115,8 +115,8 @@ export interface DeviceCapabilityCell {
  *  * `blocked` Paused or revoked. The device is on the host deny-list, so a
  *    socket could not serve a request even if one existed. Resuming it is a
  *    different control, in Access.
- *  * `unprovisioned` Paired before WebRTC existed, so there is no room to join
- *    and never was.
+ *  * `unprovisioned` No room it can join: paired before WebRTC existed, or its
+ *    stored room is one the relay no longer admits. Pairing again gives it one.
  *  * `disabled` The WebRTC master switch is off for every device.
  *  * `unmanaged` This shell does not hold WAN connections at all. Only the
  *    Tauri desktop runs the hub, so a phone or a browser reading this console

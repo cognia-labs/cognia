@@ -22,6 +22,7 @@ import {
   notifyProvisionedTurnRenewed,
   selectSignalingDevices,
 } from "./desktop-controller"
+import { testRoom } from "@/lib/signaling/testing/room"
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import { localTransport } from "@/lib/tauri/transport-instance"
 import { __resetRoutingForTests, setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
@@ -63,14 +64,12 @@ function deviceRow(patch: Partial<PairedDeviceRow> = {}): PairedDeviceRow {
     allowRemoteTerminal: false,
     rendezvousId: "r1",
     signalingKeyRef: "kr:d1",
-    signalingRoomDescriptor: {
-      v: 2,
-      roomId: "r1",
+    signalingRoomDescriptor: testRoom({
       roomNonce: "nonce",
       desktopSigningKey: "desktop-key",
       mobileSigningKey: "mobile-key",
       notAfter: 1_800_000_000_000,
-    },
+    }),
     ...patch,
   } as PairedDeviceRow
 }
@@ -104,9 +103,9 @@ describe("selectSignalingDevices", () => {
     )
   })
 
-  it("drops a v1 room descriptor", () => {
+  it("drops a room the relay no longer admits", () => {
     const row = deviceRow()
-    const legacy = { ...row.signalingRoomDescriptor!, v: 1 as unknown as 2 }
+    const legacy = { ...row.signalingRoomDescriptor!, roomId: "outdated-room" }
     expect(
       selectSignalingDevices([deviceRow({ signalingRoomDescriptor: legacy })], { now: NOW })
     ).toEqual([])

@@ -115,11 +115,11 @@ jest.mock("@/lib/signaling/crypto", () => ({
     encodedPublicKey: "mobile-signing-key",
   }),
   buildRoomDescriptor: async (input: Record<string, unknown>) => ({
-    v: 2,
     roomId: "room-1",
     ...input,
   }),
   importSigningPrivateKey: async () => ({}),
+  isJoinableRoom: () => true,
 }))
 
 // Control hydration timing so the loading-screen escape paths are testable.

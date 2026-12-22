@@ -3,7 +3,7 @@ import { createAccountSyncContext } from "./context"
 describe("createAccountSyncContext", () => {
   it("binds the API and the vault to the session's space", async () => {
     const fetchImpl = jest.fn(async () =>
-      Response.json({ state: "empty", protocolVersion: 1 })
+      Response.json({ state: "empty" })
     ) as unknown as typeof fetch
     const context = createAccountSyncContext(
       {
@@ -21,7 +21,7 @@ describe("createAccountSyncContext", () => {
     expect(context.now()).toBe(42)
     await context.api.space()
     expect(fetchImpl).toHaveBeenCalledWith(
-      "https://sync.test/v1/space",
+      "https://sync.test/space",
       expect.objectContaining({ method: "GET" })
     )
   })

@@ -23,11 +23,16 @@ same protocol for self-hosting and disaster recovery. Both expose
 
 Pairing creates a `RoomDescriptor`:
 
-- version `2`;
 - a random 128-bit room nonce;
 - desktop and mobile ECDSA P-256 public keys;
 - an expiry time;
 - `roomId = SHA-256(length-prefixed canonical descriptor fields)`.
+
+Amended 2026-12-22: the descriptor, the subscription proof and the envelope no
+longer carry a version, and it left the hashed and signed bytes with it. A room
+made earlier therefore has an id no current relay accepts. Neither side dials
+it: the Host skips it, the device list says the device must be paired again,
+and a client treats the pairing as one without a relay room.
 
 The descriptor contains no user identifier or secret. Each role keeps its
 private key in the OS keyring, Capacitor SecureStorage, or a non-extractable

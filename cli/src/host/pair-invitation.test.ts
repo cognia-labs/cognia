@@ -1,4 +1,5 @@
 import { encodePairPayload, type PairPayload, type PairRelay } from "@/lib/qr/pair-payload"
+import { testRoom } from "@/lib/signaling/testing/room"
 
 import { isPairInvitation, loginWithInvitation } from "./pair-invitation"
 
@@ -16,14 +17,12 @@ const payload: PairPayload = {
 }
 const relay: PairRelay = {
   url: "wss://relay.example/signaling",
-  room: {
-    v: 2,
-    roomId: "room-1",
+  room: testRoom({
     roomNonce: "nonce",
     desktopSigningKey: "desktop",
     mobileSigningKey: "mobile",
     notAfter: Date.now() + 60_000,
-  },
+  }),
   mobilePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "d", x: "x", y: "y" },
 }
 

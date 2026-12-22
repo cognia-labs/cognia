@@ -35,7 +35,7 @@ describe("RelayCheckBlock", () => {
         backend: "worker",
         version: "0.1.0",
         latencyMs: 42,
-        capabilities: { protocol: 2, lanes: ["signal", "data"], relayDataLane: true },
+        capabilities: { lanes: ["signal", "data"], relayDataLane: true, relayBinaryData: true },
       },
       route: "ready",
       checkedAt: 1_000,
@@ -43,7 +43,7 @@ describe("RelayCheckBlock", () => {
     render(<RelayCheckBlock relay={relay} formatTime={() => "12:00"} />)
     expect(screen.getByTestId("relay-check-url")).toHaveTextContent("wss://signaling.cognia.cn")
     expect(screen.getByTestId("relay-check-state")).toHaveAttribute("data-state", "ready")
-    expect(screen.getByTestId("relay-check-message")).toHaveTextContent("ready:42,2,worker,0.1.0")
+    expect(screen.getByTestId("relay-check-message")).toHaveTextContent("ready:42,worker,0.1.0")
     expect(screen.getByTestId("relay-check-lanes")).toHaveTextContent("lanes:signal, data")
     expect(screen.getByTestId("relay-check-lanes")).toHaveTextContent("lastChecked:12:00")
     await act(async () => {
@@ -95,7 +95,7 @@ describe("RelayCheckBlock", () => {
     )
   })
 
-  it("flags a protocol mismatch even when the relay says ready", () => {
+  it("flags a relay too old for this app even when it says ready", () => {
     render(
       <RelayCheckBlock
         relay={slice({
@@ -104,12 +104,12 @@ describe("RelayCheckBlock", () => {
             state: "ready",
             healthUrl: "https://r/healthz",
             latencyMs: 10,
-            capabilities: { protocol: 3, lanes: ["signal", "data"], relayDataLane: true },
+            capabilities: { lanes: ["signal", "data"], relayDataLane: true },
           },
         })}
       />
     )
-    expect(screen.getByTestId("relay-check-message")).toHaveTextContent("legacyProtocol:10,3,2")
+    expect(screen.getByTestId("relay-check-message")).toHaveTextContent("outdated:10")
   })
 
   it("is inert with the reason when the relay is switched off", () => {

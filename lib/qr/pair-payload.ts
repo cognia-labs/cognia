@@ -1,6 +1,7 @@
 /** Offline pairing payload. Its schema version is independent of public URLs. */
 import { Buffer } from "buffer"
 
+import { isJoinableRoom } from "@/lib/signaling/crypto"
 import type { RoomDescriptor } from "@/lib/signaling/types"
 
 /**
@@ -153,13 +154,18 @@ function endpoint(value: Record<string, unknown>, key: string, schemes: string[]
   return raw
 }
 
+/** A room from a Host of another version has an id no current relay accepts. */
+function joinableRoom(room: RoomDescriptor): RoomDescriptor {
+  if (!isJoinableRoom(room)) throw new Error("invalid relay room")
+  return room
+}
+
 function relayField(raw: unknown): PairRelay {
   if (!raw || typeof raw !== "object") throw new Error("invalid relay")
   const value = raw as Record<string, unknown>
   const room = value.room
   if (!room || typeof room !== "object") throw new Error("invalid relay room")
   const descriptor = room as Record<string, unknown>
-  if (descriptor.v !== 2) throw new Error("invalid relay room version")
   const jwk = value.mobilePrivateKeyJwk
   if (!jwk || typeof jwk !== "object") throw new Error("invalid relay key")
   const key = jwk as Record<string, unknown>
@@ -167,14 +173,13 @@ function relayField(raw: unknown): PairRelay {
   for (const part of ["d", "x", "y"]) stringField(key, part)
   return {
     url: endpoint(value, "url", ["ws:", "wss:"]),
-    room: {
-      v: descriptor.v,
+    room: joinableRoom({
       roomId: stringField(descriptor, "roomId"),
       roomNonce: stringField(descriptor, "roomNonce"),
       desktopSigningKey: stringField(descriptor, "desktopSigningKey"),
       mobileSigningKey: stringField(descriptor, "mobileSigningKey"),
       notAfter: numberField(descriptor, "notAfter"),
-    },
+    }),
     mobilePrivateKeyJwk: {
       kty: "EC",
       crv: "P-256",

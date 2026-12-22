@@ -21,6 +21,7 @@ export {
   importEcdhPublicKey,
   importSigningPrivateKey,
   importSigningPublicKey,
+  isJoinableRoom,
   StrictReplayWindow,
   verifyAndDecryptEnvelope,
   verifyPeerSessionProof,

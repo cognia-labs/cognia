@@ -9,6 +9,7 @@
  */
 import { toWebSocketBase } from "@/lib/network/ws-url"
 import { classifyWsHost } from "@/lib/connectivity/lan-classify"
+import { isJoinableRoom } from "@/lib/signaling/crypto"
 import { DEFAULT_SIGNALING_URL, DEFAULT_STUN_SERVERS } from "@/lib/signaling/types"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
@@ -626,10 +627,17 @@ export interface CompanionPlaneHealth {
  */
 export type CompanionDirectRoute = "direct" | "relay-only" | "unreachable" | "not-paired"
 
-/** Whether a pairing carries the relay room its relay route needs. */
-function hasRelayRoom(config: CompanionConfig): boolean {
+type RelayRoomConfig = CompanionConfig &
+  Required<
+    Pick<CompanionConfig, "rendezvousId" | "signalingRoomDescriptor" | "signalingPrivateKey">
+  >
+
+/** Whether a pairing carries a relay room the relay still admits it to. */
+function hasRelayRoom(config: CompanionConfig): config is RelayRoomConfig {
   return Boolean(
-    config.rendezvousId && config.signalingRoomDescriptor && config.signalingPrivateKey
+    config.rendezvousId &&
+    config.signalingPrivateKey &&
+    isJoinableRoom(config.signalingRoomDescriptor)
   )
 }
 
@@ -1455,9 +1463,7 @@ export class CompanionTransport implements Transport {
         headers["Idempotency-Key"] = idempotencyKey
       }
 
-      const hasRelayFallback =
-        retryable &&
-        Boolean(config.rendezvousId && config.signalingRoomDescriptor && config.signalingPrivateKey)
+      const hasRelayFallback = retryable && hasRelayRoom(config)
       // Reserve time for Relay failover when a direct LAN endpoint blackholes:
       // without splitting the deadline, HTTP consumes 100% of `deadlineAt` and
       // aborts `signal` before Relay can run.
@@ -1868,7 +1874,9 @@ export class CompanionTransport implements Transport {
       tauriLog.warn("CompanionTransport.enableWebRtcTier: companion not paired")
       return
     }
-    if (!config.rendezvousId || !config.signalingRoomDescriptor || !config.signalingPrivateKey) {
+    if (!hasRelayRoom(config)) {
+      if (config.signalingRoomDescriptor)
+        tauriLog.warn("CompanionTransport.enableWanTier: outdated relay room; pair again")
       return
     }
 

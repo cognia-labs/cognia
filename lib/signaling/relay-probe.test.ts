@@ -1,4 +1,4 @@
-import { classifyHealthz, probeRelay, relayHealthUrl, relayProtocolMatches } from "./relay-probe"
+import { classifyHealthz, probeRelay, relayAdmitsThisApp, relayHealthUrl } from "./relay-probe"
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -34,12 +34,24 @@ describe("classifyHealthz", () => {
       ok: true,
       backend: "worker",
       version: "0.1.0",
-      capabilities: { protocol: 2, lanes: ["signal", "data"], relayDataLane: true },
+      capabilities: { lanes: ["signal", "data"], relayDataLane: true, relayBinaryData: true },
     })
     expect(verdict.state).toBe("ready")
     expect(verdict.backend).toBe("worker")
     expect(verdict.capabilities?.lanes).toEqual(["signal", "data"])
-    expect(relayProtocolMatches(verdict.capabilities)).toBe(true)
+    expect(relayAdmitsThisApp(verdict.capabilities)).toBe(true)
+  })
+
+  it("tells a data-lane relay with the older admission rule apart", () => {
+    const { state, capabilities } = classifyHealthz({
+      ok: true,
+      backend: "worker",
+      version: "0.1.0",
+      capabilities: { protocol: 2, lanes: ["signal", "data"], relayDataLane: true },
+    })
+    expect(state).toBe("ready")
+    expect(relayAdmitsThisApp(capabilities)).toBe(false)
+    expect(relayAdmitsThisApp(undefined)).toBe(false)
   })
 
   it("reads a pre-lane deployment as legacy, whether it says nothing or only signals", () => {

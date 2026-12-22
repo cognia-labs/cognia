@@ -2391,7 +2391,7 @@ mod tests {
         idempotency::IdempotencyCache, push::PushTokenRegistry, rate_limit::RateLimiter,
         sync_bridge::SyncBridge, sync_registry::SyncTableRegistry, CompanionState,
     };
-    use cognia_signaling_core::protocol::{derive_room_id, PROTOCOL_VERSION};
+    use cognia_signaling_core::protocol::derive_room_id;
     use parking_lot::RwLock;
 
     #[test]
@@ -2607,7 +2607,6 @@ mod tests {
         let identity = SignalingIdentity::generate();
         let mobile = SignalingIdentity::generate();
         let mut room_descriptor = RoomDescriptor {
-            v: PROTOCOL_VERSION,
             room_id: String::new(),
             room_nonce: URL_SAFE_NO_PAD.encode([7u8; 16]),
             desktop_signing_key: identity.public_key_base64(),
@@ -2883,7 +2882,6 @@ mod tests {
     fn desktop_subscribe_frame_serializes_with_desktop_role() {
         let frame = ClientFrame::Subscribe {
             descriptor: Box::new(RoomDescriptor {
-                v: 2,
                 room_id: "r1".into(),
                 room_nonce: "nonce".into(),
                 desktop_signing_key: "desktop-key".into(),
@@ -2891,7 +2889,6 @@ mod tests {
                 not_after: 1_800_000_000_000,
             }),
             proof: Box::new(SubscribeProof {
-                v: 2,
                 room_id: "r1".into(),
                 role: PeerRole::Desktop,
                 session_id: "s1".into(),

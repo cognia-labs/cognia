@@ -1,4 +1,5 @@
 import { decodePairPayload, encodePairPayload } from "@/lib/qr/pair-payload"
+import { testRoom } from "@/lib/signaling/testing/room"
 import {
   authConfigCollaborationServiceUrl,
   authConfigIssuerKind,
@@ -261,6 +262,7 @@ describe("companion auth lifecycle", () => {
   it("registers independent auth and signaling identities from canonical config", async () => {
     const hostId = "host-a"
     const tenantId = "local_acct_a"
+    let issuedRoom: ReturnType<typeof testRoom> | undefined
     let challenge = 0
     const fetcher = jest.fn(async (url: string, init: RequestInit) => {
       const path = new URL(url).pathname
@@ -301,15 +303,9 @@ describe("companion auth lifecycle", () => {
           role: "owner",
           serverVersion: "2.0.0",
           signaling: {
-            rendezvousId: "room-a",
-            roomDescriptor: {
-              v: 2,
-              roomId: "room-a",
-              roomNonce: "nonce",
-              desktopSigningKey: "desktop",
-              mobileSigningKey: body.signalingPublicKey,
-              notAfter: Date.now() + 60_000,
-            },
+            rendezvousId: (issuedRoom = testRoom({ mobileSigningKey: body.signalingPublicKey }))
+              .roomId,
+            roomDescriptor: issuedRoom,
           },
         })
       }
@@ -343,7 +339,7 @@ describe("companion auth lifecycle", () => {
       deviceId: expect.any(String),
       tenantId,
       serverVersion: "2.0.0",
-      rendezvousId: "room-a",
+      rendezvousId: issuedRoom!.roomId,
       signalingUrl: "wss://host.test/signaling",
       iceServers: [{ urls: ["stun:stun.example:3478"] }],
       signalingPrivateKeyJwk: expect.objectContaining({ d: expect.any(String) }),

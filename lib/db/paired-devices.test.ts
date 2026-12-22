@@ -17,6 +17,7 @@ import {
   setSshFilesAllowed,
   touchPairedDevice,
 } from "./paired-devices"
+import { testRoom } from "@/lib/signaling/testing/room"
 import { getDb } from "./schema"
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import { createDbTestFixture } from "./test-fixture"
@@ -154,14 +155,12 @@ describe("addPairedDevice", () => {
       appVersion: "0.1.0",
       serverFingerprint: "sha256:abc",
       rendezvousId: "room-1",
-      signalingRoomDescriptor: {
-        v: 2,
-        roomId: "room-1",
+      signalingRoomDescriptor: testRoom({
         roomNonce: "nonce",
         desktopSigningKey: "desktop-key",
         mobileSigningKey: "mobile-key",
         notAfter: 1_800_000_000_000,
-      },
+      }),
       signalingKeyRef: "dev-meta",
       nowMs: 10,
     })
@@ -173,8 +172,7 @@ describe("addPairedDevice", () => {
         rendezvousId: "room-1",
         signalingKeyRef: "dev-meta",
         signalingRoomDescriptor: expect.objectContaining({
-          v: 2,
-          roomId: "room-1",
+          roomId: testRoom({ notAfter: 1_800_000_000_000 }).roomId,
         }),
       })
     )

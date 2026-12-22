@@ -78,8 +78,8 @@ pub fn installed_signaling_url() -> Option<String> {
         .map(|hub| hub.signaling_url())
 }
 
-/// Rebuild the hub's device set from the signaling registrations that are
-/// still *active*.
+/// Rebuild the hub's device set from the signaling registrations a client can
+/// still join.
 ///
 /// The status filter is what makes suspension take effect on WebRTC without a
 /// new hub API: `sync_devices` cancels whatever disappeared from the list, so a
@@ -91,7 +91,7 @@ pub fn refresh_installed_hub() -> Result<(), String> {
         return Ok(());
     };
     let registrations = store.load_all().map_err(|error| error.to_string())?;
-    let registrations = filter_active_registrations(registrations);
+    let registrations = joinable_registrations(registrations);
     if let Some(hub) = INSTALLED_HUB
         .read()
         .as_ref()
@@ -100,6 +100,30 @@ pub fn refresh_installed_hub() -> Result<(), String> {
         hub.sync_devices(registrations);
     }
     Ok(())
+}
+
+/// Keep only registrations the relay would admit: an active device, and a room
+/// whose id is the hash of its own fields. A room stored before the id's formula
+/// changed is refused by every relay, so its client would only redial forever;
+/// pairing the device again replaces it.
+pub fn joinable_registrations(registrations: Vec<DeviceRegistration>) -> Vec<DeviceRegistration> {
+    let (current, outdated): (Vec<_>, Vec<_>) =
+        filter_active_registrations(registrations)
+            .into_iter()
+            .partition(has_current_room);
+    if !outdated.is_empty() {
+        log::warn!(
+            "signaling: {} device(s) hold an outdated relay room and must be paired again",
+            outdated.len()
+        );
+    }
+    current
+}
+
+fn has_current_room(registration: &DeviceRegistration) -> bool {
+    let room = &registration.room_descriptor;
+    room.room_id == registration.rendezvous_id
+        && cognia_signaling_core::protocol::derive_room_id(room) == room.room_id
 }
 
 /// Keep only registrations whose device is `active` in the security store.
@@ -1039,7 +1063,6 @@ mod tests {
             device_id: device_id.into(),
             rendezvous_id: rendezvous_id.into(),
             room_descriptor: cognia_signaling_core::proto::RoomDescriptor {
-                v: 2,
                 room_id: rendezvous_id.into(),
                 room_nonce: "nonce".into(),
                 desktop_signing_key: "desktop-key".into(),
@@ -1048,6 +1071,26 @@ mod tests {
             },
             signaling_key_ref: device_id.into(),
         }
+    }
+
+    /// A room stored before the id's formula changed is refused by every relay.
+    #[test]
+    fn only_a_room_with_its_own_id_is_current() {
+        let room = envelope::build_room_descriptor(
+            "nonce".into(),
+            "desktop-key".into(),
+            "mobile-key".into(),
+            1_800_000_000_000,
+        );
+        let mut current = registration("phone", &room.room_id);
+        current.room_descriptor = room;
+        let outdated = registration("old-phone", "id-from-another-formula");
+        let mut mismatched = current.clone();
+        mismatched.rendezvous_id = "another-room".into();
+
+        assert!(has_current_room(&current));
+        assert!(!has_current_room(&outdated));
+        assert!(!has_current_room(&mismatched));
     }
 
     #[test]

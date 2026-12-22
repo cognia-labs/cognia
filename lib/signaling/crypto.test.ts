@@ -1,5 +1,8 @@
 /** @jest-environment jsdom */
 
+import { createECDH } from "node:crypto"
+import { readFileSync } from "node:fs"
+
 import {
   StrictReplayWindow,
   buildRoomDescriptor,
@@ -8,6 +11,9 @@ import {
   deriveDirectionKey,
   generateEcdhKeyPair,
   generateSigningKeyPair,
+  importEcdhPublicKey,
+  importSigningPublicKey,
+  isJoinableRoom,
   verifyPeerSessionProof,
   verifySubscribeProof,
   verifyAndDecryptEnvelope,
@@ -24,8 +30,14 @@ describe("signaling crypto", () => {
       notAfter: 1_800_000_000_000,
     })
 
-    expect(descriptor.v).toBe(2)
-    expect(descriptor.roomId).toBe("Yqb8u27ftwZjP7sGIEESUSotgIEBjEBkPNAj5hLk_ic")
+    // The same vector as `room_id_matches_the_typescript_vector` in the relay.
+    expect(descriptor.roomId).toBe("hjh4rmBoBelomYlenbnlL7pcTCWeQLYbnEymoTa5hek")
+    expect(isJoinableRoom(descriptor)).toBe(true)
+    // The id this room had while the version was part of the hash.
+    const outdated = "Yqb8u27ftwZjP7sGIEESUSotgIEBjEBkPNAj5hLk_ic"
+    expect(isJoinableRoom({ ...descriptor, roomId: outdated })).toBe(false)
+    expect(isJoinableRoom(undefined)).toBe(false)
+    expect(isJoinableRoom({ roomId: descriptor.roomId })).toBe(false)
     expect(
       await buildRoomDescriptor({
         roomNonce: descriptor.roomNonce,
@@ -122,6 +134,45 @@ describe("signaling crypto", () => {
     await expect(
       verifyPeerSessionProof(descriptor, proof, { nowMs: 1_800_000_000_000 + 10 * 60 * 1000 })
     ).rejects.toThrow(/expired/i)
+  })
+
+  it("opens the shared envelope vector the Rust Host opens too", async () => {
+    const vector = JSON.parse(
+      readFileSync("crates/cognia-companion-connectivity/fixtures/signaling-envelope.json", "utf8")
+    )
+    const ecdh = createECDH("prime256v1")
+    ecdh.setPrivateKey(Buffer.from(vector.desktopEcdhPrivateKey, "base64url"))
+    const point = ecdh.getPublicKey()
+    const privateKey = await crypto.subtle.importKey(
+      "jwk",
+      {
+        kty: "EC",
+        crv: "P-256",
+        d: vector.desktopEcdhPrivateKey,
+        x: point.subarray(1, 33).toString("base64url"),
+        y: point.subarray(33).toString("base64url"),
+      },
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      ["deriveBits"]
+    )
+    const { room, envelope } = vector
+    expect(isJoinableRoom(room)).toBe(true)
+    await expect(
+      verifyAndDecryptEnvelope(envelope, {
+        expectedRoomId: room.roomId,
+        expectedSenderRole: "mobile",
+        signingPublicKey: await importSigningPublicKey(room.mobileSigningKey),
+        encryptionKey: await deriveDirectionKey({
+          privateKey,
+          peerPublicKey: await importEcdhPublicKey(vector.mobileEcdhPublicKey),
+          roomId: room.roomId,
+          senderRole: "mobile",
+          epoch: envelope.epoch,
+        }),
+        nowMs: envelope.issuedAt,
+      })
+    ).resolves.toEqual({ kind: "rtc:offer", body: vector.body })
   })
 
   it("encrypts, signs, verifies, and decrypts an envelope across independent peers", async () => {

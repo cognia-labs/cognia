@@ -17,8 +17,7 @@ import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { RelaySlice } from "@/hooks/connectivity/use-remote-access"
-import { relayProtocolMatches, type RelayProbeState } from "@/lib/signaling/relay-probe"
-import { SIGNALING_PROTOCOL_VERSION } from "@/lib/signaling/types"
+import { relayAdmitsThisApp, type RelayProbeState } from "@/lib/signaling/relay-probe"
 import { cn } from "@/lib/utils"
 
 /**
@@ -51,7 +50,7 @@ export function RelayCheckBlock({ relay, formatTime = defaultFormatTime }: Relay
   const tone =
     !enabled || !result
       ? "text-muted-foreground"
-      : result.state === "ready" && relayProtocolMatches(result.capabilities)
+      : result.state === "ready" && relayAdmitsThisApp(result.capabilities)
         ? "text-emerald-600 dark:text-emerald-400"
         : "text-amber-600 dark:text-amber-400"
 
@@ -62,18 +61,13 @@ export function RelayCheckBlock({ relay, formatTime = defaultFormatTime }: Relay
     const ms = result.latencyMs ?? 0
     switch (result.state) {
       case "ready":
-        message = relayProtocolMatches(result.capabilities)
+        message = relayAdmitsThisApp(result.capabilities)
           ? t("ready", {
               ms,
-              protocol: result.capabilities?.protocol ?? 0,
               backend: result.backend ?? "?",
               version: result.version ?? "?",
             })
-          : t("legacyProtocol", {
-              ms,
-              theirs: result.capabilities?.protocol ?? 0,
-              ours: SIGNALING_PROTOCOL_VERSION,
-            })
+          : t("outdated", { ms })
         break
       case "legacy":
         message = t("legacy", { ms })

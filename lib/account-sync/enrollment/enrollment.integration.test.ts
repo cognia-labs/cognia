@@ -207,7 +207,7 @@ describe("three devices of one person", () => {
     const server = createFakeSyncServer({ spaceId: SPACE })
     const a = deviceOn(server, "a")
     a.rewrite.current = (path, response) => {
-      if (path === "/v1/space/genesis") throw new TypeError("connection reset")
+      if (path === "/space/genesis") throw new TypeError("connection reset")
       return response
     }
     const prepared = await prepareFirstDevice(a.context, input("A", "desktop"))
@@ -254,7 +254,7 @@ describe("a lying server", () => {
     const join = await startJoin(b.context, input("B", "web"))
     const impostorKeys = await importDeviceKeys(await generateDeviceKeyMaterial())
     a.rewrite.current = async (path, response) => {
-      if (path !== "/v1/enroll/requests") return response
+      if (path !== "/enroll/requests") return response
       const body = (await response.json()) as { requests: { signPub: string; encPub: string }[] }
       for (const request of body.requests) {
         request.signPub = impostorKeys.signPub
@@ -272,7 +272,7 @@ describe("a lying server", () => {
     const b = deviceOn(server, "b")
     const join = await startJoin(b.context, input("B", "web"))
     b.rewrite.current = async (path, response) => {
-      if (!path.startsWith("/v1/enroll/requests/")) return response
+      if (!path.startsWith("/enroll/requests/")) return response
       const body = (await response.json()) as { nonceA: string | null }
       if (body.nonceA) body.nonceA = Buffer.from(new Uint8Array(32).fill(9)).toString("base64url")
       return Response.json(body)
@@ -291,7 +291,7 @@ describe("a lying server", () => {
     const approval = await beginApproval(a.context, aKeys, incoming!)
     await pollJoin(b.context, join)
     a.rewrite.current = async (path, response) => {
-      if (path !== "/v1/enroll/requests") return response
+      if (path !== "/enroll/requests") return response
       const body = (await response.json()) as { requests: { nonceR: string | null }[] }
       for (const request of body.requests)
         if (request.nonceR)
@@ -311,7 +311,7 @@ describe("a lying server", () => {
     const b = deviceOn(server, "b")
     // B sees the forged list when it asks…
     b.rewrite.current = async (path, response, request) =>
-      path === "/v1/registry" ? forgedServer.fetch(request) : response
+      path === "/registry" ? forgedServer.fetch(request) : response
     const join = await startJoin(b.context, input("B", "web"))
     b.rewrite.current = null
     // …so its code (bound to the forged genesis) differs from the real approver's,
@@ -337,7 +337,7 @@ describe("a lying server", () => {
     await confirmApproval(a.context, approverKeys, approval)
     await pollJoin(b.context, join)
     b.rewrite.current = async (path, response) => {
-      if (path !== "/v1/envelopes/self") return response
+      if (path !== "/envelopes/self") return response
       const forged = await sealEpochEnvelope(SPACE, 1, newEpochKey(), {
         recipient: join.keys.deviceId,
         encPub: join.keys.encPub,
@@ -352,7 +352,7 @@ describe("a lying server", () => {
     const { a } = await createSpace(server)
     await rotateKeys(a.context, await a.keys())
     a.rewrite.current = async (path, response) => {
-      if (path !== "/v1/registry") return response
+      if (path !== "/registry") return response
       const body = (await response.json()) as { entries: unknown[] }
       return Response.json({ ...body, entries: body.entries.slice(0, 1) })
     }
@@ -380,7 +380,7 @@ describe("a lying server", () => {
     const stale = server.envelopes.get((await b.keys()).deviceId)!
     await rotateKeys(a.context, await a.keys())
     b.rewrite.current = (path, response) =>
-      path === "/v1/envelopes/self" ? Response.json({ envelope: stale }) : response
+      path === "/envelopes/self" ? Response.json({ envelope: stale }) : response
     const status = await readEnrollmentStatus(b.context)
     if (status.kind !== "enrolled") throw new Error("not enrolled")
     await expect(

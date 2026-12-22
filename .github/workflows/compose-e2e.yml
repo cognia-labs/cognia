@@ -120,7 +120,7 @@ jobs:
       COLLAB_IMAGE: "cognia-collab:ci"
       COGNIA_SMOKE_AGENT: "1"
       COGNIA_PUBLIC_URL: "https://cognia.localhost"
-      COGNIA_PUBLIC_SIGNALING_URL: "wss://cognia.localhost/v2/signaling"
+      COGNIA_PUBLIC_SIGNALING_URL: "wss://cognia.localhost/signaling"
       COGNIA_ALLOWED_WEB_ORIGINS: "https://cognia.localhost"
       COGNIA_ALLOW_PRIVATE_NETWORK: "true"
       SIGNALING_ALLOWED_ORIGINS: "https://cognia.localhost"

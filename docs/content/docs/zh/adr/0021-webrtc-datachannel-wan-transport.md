@@ -17,11 +17,12 @@ Cognia将LAN HTTPS/WebSocket作为首选。当配对主机在LAN上不健康时�
 
 配对形成一个`RoomDescriptor`：
 
-- 版本`2`;
 - 一个随机的128位房间随机化;
 - 桌面和移动端ECDSA P-256公钥;
 - 一个有效期;
 - `roomId = SHA-256(length-prefixed canonical descriptor fields)`。
+
+2026-12-22 修订：房间描述符、订阅证明和信封不再携带版本号，参与哈希和签名的字节也随之去掉了它。因此更早创建的房间，其 ID 不再被现行中继接受。两端都不会去连接它：Host 会跳过，设备列表提示需要重新配对，客户端则把该配对视为没有中继房间。
 
 描述符不包含用户标识或秘密信息。每个角色将私钥保存在OS 密钥环、Capacitor SecureStorage或不可提取的WebCrypto密钥中，并配有加密IndexedDB配对块。
 

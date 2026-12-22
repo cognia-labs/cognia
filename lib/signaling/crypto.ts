@@ -1,4 +1,6 @@
-import { SIGNALING_PROTOCOL_VERSION, type EnvelopeKind, type PeerRole } from "./types"
+import { sha256 } from "@noble/hashes/sha2.js"
+
+import type { EnvelopeKind, PeerRole } from "./types"
 import type { RoomDescriptor } from "@cognia/plugin-contract/lib/signaling/crypto"
 export type { RoomDescriptor } from "@cognia/plugin-contract/lib/signaling/crypto"
 
@@ -32,10 +34,9 @@ export interface PersistableSigningIdentity extends SignalingKeyPair {
   privateKeyJwk: JsonWebKey
 }
 
-type RoomDescriptorInput = Omit<RoomDescriptor, "v" | "roomId">
+type RoomDescriptorInput = Omit<RoomDescriptor, "roomId">
 
 export interface SignalingEnvelope {
-  v: typeof SIGNALING_PROTOCOL_VERSION
   roomId: string
   senderRole: PeerRole
   sessionId: string
@@ -49,7 +50,6 @@ export interface SignalingEnvelope {
 }
 
 export interface SubscribeProof {
-  v: typeof SIGNALING_PROTOCOL_VERSION
   roomId: string
   role: PeerRole
   sessionId: string
@@ -154,28 +154,47 @@ export async function importEcdhPublicKey(encoded: string): Promise<CryptoKey> {
   )
 }
 
+/** SHA-256 over the length-prefixed public fields, as the relay computes it. */
+export function deriveRoomId(room: RoomDescriptorInput): string {
+  return bytesToBase64Url(
+    sha256(
+      encodeFields([
+        room.roomNonce,
+        room.desktopSigningKey,
+        room.mobileSigningKey,
+        String(room.notAfter),
+      ])
+    )
+  )
+}
+
+/**
+ * Whether the relay would admit anyone to this room: its id is the hash of its
+ * own fields. A room stored before the id's formula changed fails here, and the
+ * only way to a working one is to pair again.
+ */
+export function isJoinableRoom(
+  room: Partial<RoomDescriptor> | undefined | null
+): room is RoomDescriptor {
+  // Rooms come back from storage and pasted invitations, so check every field.
+  if (
+    typeof room?.roomNonce !== "string" ||
+    typeof room.desktopSigningKey !== "string" ||
+    typeof room.mobileSigningKey !== "string" ||
+    typeof room.notAfter !== "number"
+  )
+    return false
+  return deriveRoomId(room as RoomDescriptorInput) === room.roomId
+}
+
 export async function buildRoomDescriptor(input: RoomDescriptorInput): Promise<RoomDescriptor> {
-  const unsigned = {
-    v: SIGNALING_PROTOCOL_VERSION,
+  const fields = {
     roomNonce: input.roomNonce,
     desktopSigningKey: input.desktopSigningKey,
     mobileSigningKey: input.mobileSigningKey,
     notAfter: input.notAfter,
   }
-  const digest = await cryptoProvider().subtle.digest(
-    "SHA-256",
-    encodeFields([
-      String(unsigned.v),
-      unsigned.roomNonce,
-      unsigned.desktopSigningKey,
-      unsigned.mobileSigningKey,
-      String(unsigned.notAfter),
-    ]) as BufferSource
-  )
-  return {
-    ...unsigned,
-    roomId: bytesToBase64Url(new Uint8Array(digest)),
-  }
+  return { ...fields, roomId: deriveRoomId(fields) }
 }
 
 export async function buildSubscribeProof(args: {
@@ -189,7 +208,6 @@ export async function buildSubscribeProof(args: {
   signingPrivateKey: CryptoKey
 }): Promise<SubscribeProof> {
   const unsigned: Omit<SubscribeProof, "signature"> = {
-    v: SIGNALING_PROTOCOL_VERSION,
     roomId: args.roomId,
     role: args.role,
     sessionId: args.sessionId,
@@ -251,17 +269,10 @@ async function verifySubscribeProofCore(
   clockSkewMs?: number,
   freshness: "admission" | "peer" = "admission"
 ): Promise<void> {
-  const recomputed = await buildRoomDescriptor({
-    roomNonce: descriptor.roomNonce,
-    desktopSigningKey: descriptor.desktopSigningKey,
-    mobileSigningKey: descriptor.mobileSigningKey,
-    notAfter: descriptor.notAfter,
-  })
-  if (descriptor.v !== SIGNALING_PROTOCOL_VERSION || recomputed.roomId !== descriptor.roomId) {
+  if (!isJoinableRoom(descriptor)) {
     throw new Error("signaling room descriptor mismatch")
   }
   if (
-    proof.v !== SIGNALING_PROTOCOL_VERSION ||
     proof.roomId !== descriptor.roomId ||
     !proof.sessionId ||
     !proof.epoch ||
@@ -317,7 +328,7 @@ export async function deriveDirectionKey(args: {
       hash: "SHA-256",
       salt,
       info: TEXT_ENCODER.encode(
-        `cognia-signaling-v2|${args.senderRole}|${args.epoch}`
+        `cognia-signaling|${args.senderRole}|${args.epoch}`
       ) as BufferSource,
     },
     hkdfKey,
@@ -345,7 +356,6 @@ export async function buildEnvelope(args: {
   const issuedAt = args.issuedAt ?? Date.now()
   const nonceBytes = await deriveNonce(args.epoch, args.senderRole, args.seq)
   const header: Omit<SignalingEnvelope, "ciphertext" | "signature"> = {
-    v: SIGNALING_PROTOCOL_VERSION,
     roomId: args.roomId,
     senderRole: args.senderRole,
     sessionId: args.sessionId,
@@ -400,7 +410,6 @@ export async function verifyAndDecryptEnvelope(
     throw new Error("signaling clock skew")
   }
   const header = {
-    v: SIGNALING_PROTOCOL_VERSION,
     roomId: raw.roomId,
     senderRole: raw.senderRole,
     sessionId: raw.sessionId,
@@ -485,7 +494,6 @@ function headerFields(
   header: Omit<SignalingEnvelope, "ciphertext" | "signature">
 ): Array<string | Uint8Array> {
   return [
-    String(header.v),
     header.roomId,
     header.senderRole,
     header.sessionId,
@@ -505,7 +513,6 @@ function encodeSubscribeProof(
   proof: Omit<SubscribeProof, "signature"> | SubscribeProof
 ): Uint8Array {
   return encodeFields([
-    String(proof.v),
     proof.roomId,
     proof.role,
     proof.sessionId,
@@ -537,7 +544,6 @@ function assertEnvelopeShape(value: unknown): asserts value is SignalingEnvelope
   if (!value || typeof value !== "object") throw new Error("signaling envelope shape")
   const envelope = value as Record<string, unknown>
   if (
-    envelope.v !== SIGNALING_PROTOCOL_VERSION ||
     typeof envelope.roomId !== "string" ||
     (envelope.senderRole !== "desktop" && envelope.senderRole !== "mobile") ||
     typeof envelope.sessionId !== "string" ||

@@ -44,13 +44,13 @@ describe("SyncApi", () => {
     })
     await api.space()
     await api.registry()
-    expect(paths).toEqual(["/v1/space", "/v1/registry"])
-    expect(new URL(api.socketUrl("tk")).pathname).toBe("/v1/socket")
+    expect(paths).toEqual(["/space", "/registry"])
+    expect(new URL(api.socketUrl("tk")).pathname).toBe("/socket")
   })
 
   it("creates a space and reads it back", async () => {
     const { api, chain } = await setup()
-    expect(await api.space()).toEqual({ state: "empty", protocolVersion: 1 })
+    expect(await api.space()).toEqual({ state: "empty" })
     await api.genesis(
       chain.entries[0]!,
       await sealEpochEnvelopes(SPACE, 1, chain.currentKey(), expectedRecipients(chain.state))
@@ -257,10 +257,10 @@ describe("SyncApi", () => {
     const at = (baseUrl: string) =>
       new SyncApi({ baseUrl, spaceId: SPACE, accessToken: async () => "t", fetchImpl: fetch })
     expect(at("https://sync.test").socketUrl("tk")).toBe(
-      `wss://sync.test/v1/socket?space=${SPACE}&ticket=tk`
+      `wss://sync.test/socket?space=${SPACE}&ticket=tk`
     )
     expect(at("http://localhost:8788").socketUrl("tk")).toBe(
-      `ws://localhost:8788/v1/socket?space=${SPACE}&ticket=tk`
+      `ws://localhost:8788/socket?space=${SPACE}&ticket=tk`
     )
   })
 })

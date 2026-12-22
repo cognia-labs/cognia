@@ -218,7 +218,7 @@ uuid = { version = "1" }
 # The signaling relay's wire crate (ADR-0021), owned by the services
 # repository. `rev` must equal `integrations/cognia-services.json`;
 # `pnpm cognia-services:check` fails when it does not.
-cognia-signaling-core = { git = "https://github.com/cognia-labs/cognia-services", rev = "8dccf4d8415ac3d1ed416e136fed605e46dd2c4c" }
+cognia-signaling-core = { git = "https://github.com/cognia-labs/cognia-services", rev = "7a2cd53f8294ca28508eadf953c2eed37c0a0578" }
 log = { version = "0.4" }
 sha2 = { version = "0.11" }
 tauri = { version = "=2.12.2" }

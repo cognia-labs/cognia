@@ -343,13 +343,12 @@ async function freshRoom() {
   const notAfter = Date.now() + 60 * 60 * 1000
   const digest = await webcrypto.subtle.digest(
     "SHA-256",
-    encodeFields([2, roomNonce, desktop.publicKey, mobile.publicKey, notAfter])
+    encodeFields([roomNonce, desktop.publicKey, mobile.publicKey, notAfter])
   )
   const rid = Buffer.from(digest).toString("base64url")
   return {
     rid,
     roomDescriptor: {
-      v: 2,
       roomId: rid,
       roomNonce,
       desktopSigningKey: desktop.publicKey,

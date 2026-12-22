@@ -68,7 +68,7 @@ jobs:
       COGNIA_SERVER_IMAGE: cognia-server:ci-slim
       COGNIA_WEB_IMAGE: cognia-web:ci
       COGNIA_PUBLIC_URL: https://cognia.localhost
-      COGNIA_PUBLIC_SIGNALING_URL: wss://cognia.localhost/v2/signaling
+      COGNIA_PUBLIC_SIGNALING_URL: wss://cognia.localhost/signaling
       COGNIA_ALLOWED_WEB_ORIGINS: https://cognia.localhost
       COGNIA_ALLOW_PRIVATE_NETWORK: "true"
       SIGNALING_ALLOWED_ORIGINS: https://cognia.localhost

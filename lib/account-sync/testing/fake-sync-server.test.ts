@@ -23,15 +23,15 @@ const SPACE = "s".repeat(43)
 const auth = { authorization: "Bearer t" }
 
 describe("createFakeSyncServer", () => {
-  it("does not accept unversioned worker paths", async () => {
+  it("does not accept the retired /v1 paths", async () => {
     const server = createFakeSyncServer({ spaceId: SPACE })
-    expect((await server.fetch("https://sync.test/space", { headers: auth })).status).toBe(404)
+    expect((await server.fetch("https://sync.test/v1/space", { headers: auth })).status).toBe(404)
   })
 
   it("answers an empty space, then accepts a genesis once", async () => {
     const server = createFakeSyncServer({ spaceId: SPACE })
-    const empty = await server.fetch("https://sync.test/v1/space", { headers: auth })
-    expect(await empty.json()).toEqual({ state: "empty", protocolVersion: 1 })
+    const empty = await server.fetch("https://sync.test/space", { headers: auth })
+    expect(await empty.json()).toEqual({ state: "empty" })
     expect(empty.headers.get("cognia-server-time")).toMatch(/^\d+$/)
 
     const chain = await ChainBuilder.genesis(SPACE, await makeDevice(), await makeRecovery())
@@ -44,7 +44,7 @@ describe("createFakeSyncServer", () => {
         expectedRecipients(chain.state)
       ),
     })
-    const created = await server.fetch("https://sync.test/v1/space/genesis", {
+    const created = await server.fetch("https://sync.test/space/genesis", {
       method: "POST",
       headers: auth,
       body,
@@ -52,24 +52,20 @@ describe("createFakeSyncServer", () => {
     expect(created.status).toBe(200)
     expect(server.state()?.epoch).toBe(1)
     expect([...server.envelopes.keys()]).toHaveLength(2)
-    const again = await server.fetch("https://sync.test/v1/space/genesis", {
+    const again = await server.fetch("https://sync.test/space/genesis", {
       method: "POST",
       headers: auth,
       body,
     })
     expect(again.status).toBe(409)
-    expect(server.calls).toEqual([
-      "GET /v1/space",
-      "POST /v1/space/genesis",
-      "POST /v1/space/genesis",
-    ])
+    expect(server.calls).toEqual(["GET /space", "POST /space/genesis", "POST /space/genesis"])
   })
 
   it("needs a bearer token and a device proof where the Worker does", async () => {
     const server = createFakeSyncServer({ spaceId: SPACE })
-    expect((await server.fetch("https://sync.test/v1/space")).status).toBe(401)
+    expect((await server.fetch("https://sync.test/space")).status).toBe(401)
     const chain = await ChainBuilder.genesis(SPACE, await makeDevice(), await makeRecovery())
-    await server.fetch("https://sync.test/v1/space/genesis", {
+    await server.fetch("https://sync.test/space/genesis", {
       method: "POST",
       headers: auth,
       body: JSON.stringify({
@@ -82,14 +78,13 @@ describe("createFakeSyncServer", () => {
         ),
       }),
     })
-    const noProof = await server.fetch("https://sync.test/v1/envelopes/self", { headers: auth })
+    const noProof = await server.fetch("https://sync.test/envelopes/self", { headers: auth })
     expect(await noProof.json()).toEqual({ error: "bad_proof" })
-    const unknown = await server.fetch(
-      `https://sync.test/v1/enroll/requests/req_${"0".repeat(26)}`,
-      { headers: auth }
-    )
+    const unknown = await server.fetch(`https://sync.test/enroll/requests/req_${"0".repeat(26)}`, {
+      headers: auth,
+    })
     expect(unknown.status).toBe(404)
-    expect((await server.fetch("https://sync.test/v1/nope", { headers: auth })).status).toBe(404)
+    expect((await server.fetch("https://sync.test/nope", { headers: auth })).status).toBe(404)
   })
 
   describe("the op log", () => {
