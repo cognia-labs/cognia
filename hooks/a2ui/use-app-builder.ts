@@ -49,6 +49,7 @@ import {
   patchAppMetadata,
   type A2UIAppMetadataPatch,
 } from "@/lib/db/a2ui-apps"
+import { getSharedLinkByCode } from "@/lib/db/shared-links"
 import { createShareLink, revokeShareLink, ShareNotConfiguredError } from "@/lib/share/client"
 import { a2uiPayload } from "@/lib/share/payload"
 import { upsertTemplate } from "@/lib/db/a2ui-templates"
@@ -626,12 +627,18 @@ export function useA2UIAppBuilder(options: UseA2UIAppBuilderOptions = {}) {
     async (appId: string): Promise<boolean> => {
       const instance = getAppInstancesCache().get(appId)
       if (instance?.storeId) {
-        // Best-effort revoke — clear local published state even if the remote
-        // link is already gone, so the app never gets stuck "published".
+        // A link that is already gone counts as revoked. Any other failure leaves
+        // it live, so the app stays published: `storeId` is the only thing that
+        // can revoke it, and the caller tells the user to try again.
         try {
           await revokeShareLink(instance.storeId)
         } catch (error) {
-          log.error("A2UI AppBuilder: unpublish revoke failed", error as Error)
+          // This device drops a link's record, and the token that owns it, only
+          // once the link has expired. Without either there is nothing to revoke.
+          const expired =
+            error instanceof ShareNotConfiguredError &&
+            !(await getSharedLinkByCode(instance.storeId))
+          if (!expired) throw error
         }
       }
       return persistInstanceUpdate(appId, (current) => ({

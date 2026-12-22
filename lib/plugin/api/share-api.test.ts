@@ -28,7 +28,11 @@ jest.mock("@/lib/share/client", () => ({
   getShareStats: (...a: unknown[]) => getShareStats(...a),
 }))
 
-const listSharedLinks = jest.fn(async (..._a: unknown[]) => [{ code: "c1", revoked: false }])
+const listSharedLinks = jest.fn(async (...a: unknown[]) =>
+  [{ code: "c1", revoked: false }].filter(
+    (a[0] as { where?: (row: unknown) => boolean } | undefined)?.where ?? (() => true)
+  )
+)
 const getSharedLinkByCode = jest.fn(async (...a: unknown[]) =>
   a[0] === "miss" ? undefined : { code: a[0] as string }
 )
@@ -76,7 +80,11 @@ describe("createShareAPI", () => {
       const api = createShareAPI(PLUGIN)
       await api.create({ payload: { kind: "chat-md" } } as never)
       expect(await api.list({ includeRevoked: true })).toHaveLength(1)
-      expect(listSharedLinks).toHaveBeenCalledWith({ includeRevoked: true })
+      // Ownership is decided before any link's secrets are read (P09).
+      expect(listSharedLinks).toHaveBeenCalledWith({
+        includeRevoked: true,
+        where: expect.any(Function),
+      })
       expect(await api.getByCode("c1")).toEqual({ code: "c1" })
       expect(await api.getByCode("miss")).toBeNull()
       expect(await api.getStats("c1")).toEqual({ viewCount: 3, revoked: false })

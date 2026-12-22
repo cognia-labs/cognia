@@ -91,6 +91,33 @@ describe("paired capabilities", () => {
   })
 })
 
+describe("who can see an item (F01)", () => {
+  const opsFor = (over: Partial<FilesRemoteClient>) =>
+    createRemoteFilesOps({ client: client(over), imageLimit: () => 120, onChanged: jest.fn() })
+  const both = ["share-links", "live-grants"]
+
+  it("passes on what the host found and what it could not check", async () => {
+    const answer = { sharedLinks: [], liveGrants: [], unchecked: ["live-grants" as const] }
+    await expect(
+      opsFor({ access: jest.fn(async () => answer) }).accessFor!(entry())
+    ).resolves.toEqual(answer)
+  })
+
+  it("rules nothing out without a full answer from the host", async () => {
+    const old = { sharedLinks: [], liveGrants: [] } as never
+    await expect(
+      opsFor({ access: jest.fn(async () => old) }).accessFor!(entry())
+    ).resolves.toMatchObject({ unchecked: both })
+    await expect(opsFor({ access: undefined }).accessFor!(entry())).resolves.toMatchObject({
+      unchecked: both,
+    })
+    const gone = new FilesRemoteError("files_source_missing")
+    await expect(
+      opsFor({ access: jest.fn(async () => Promise.reject(gone)) }).accessFor!(entry())
+    ).rejects.toBe(gone)
+  })
+})
+
 describe("remote ops", () => {
   it("send each change with the device's image window, then re-read the host", async () => {
     const c = client()

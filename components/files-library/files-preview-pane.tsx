@@ -43,12 +43,16 @@ import { useFilesOps } from "@/hooks/files-library/files-backend"
 import { displayTitle, type FilesActions } from "@/hooks/files-library/use-files-actions"
 import { FILES_TRASH_RETENTION_MS } from "@/lib/db/files-library-types"
 import { getSessionsByIds } from "@/lib/db/sessions"
-import { EMPTY_FILES_ENTRY_ACCESS, type FilesEntryAccess } from "@/lib/files-library/access"
+import {
+  FILES_ACCESS_SOURCES,
+  UNCHECKED_FILES_ENTRY_ACCESS,
+  type FilesEntryAccess,
+} from "@/lib/files-library/access"
 import { goToSession } from "@/lib/files-library/open"
 import { getProviderDisplayName } from "@/lib/ai/icons"
 import { heldBackOf, type FilesOps } from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
-import { entryKindLabelKey, type FilesEntry } from "@/lib/files-library/types"
+import { entryKindLabelKey, type FilesEntry, type FilesTeamFile } from "@/lib/files-library/types"
 import { formatBytes } from "@/lib/storage/usage"
 import { cn } from "@/lib/utils"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
@@ -243,7 +247,7 @@ export function FilesPreviewPane({
         {entry.team && ops.listVersions ? <FilesVersionSection entry={entry} ops={ops} /> : null}
 
         {entry.trashedAt === undefined && entry.team ? (
-          <TeamAccessSection />
+          <TeamAccessSection team={entry.team} />
         ) : entry.trashedAt === undefined ? (
           <AccessSection entry={entry} ops={ops} readOnly={readOnly} />
         ) : null}
@@ -700,16 +704,32 @@ function DocumentVersionSection({ entry, readOnly }: { entry: FilesEntry; readOn
   )
 }
 
-/** Who sees a team file: its workspace, by membership (ADR-0262). */
-function TeamAccessSection() {
+/**
+ * Who sees a team file (ADR-0262), as far as this device knows. Only folders
+ * can be restricted, so a file at the top of its workspace is open to all of
+ * it. Inside a folder the listing does not say whether one above is
+ * restricted, and someone holding a direct grant may not see the workspace.
+ */
+function TeamAccessSection({ team }: { team: FilesTeamFile }) {
   const t = useTranslations("files")
+  const who = team.sharedGrant
+    ? t(
+        team.sharedGrant.permission === "write"
+          ? "team.access.directWrite"
+          : "team.access.directRead"
+      )
+    : team.path.includes("/")
+      ? t("team.access.folder")
+      : t("team.access.workspace")
   return (
     <section className="mx-4 mb-4" data-testid="files-preview-team-access">
       <div className="mb-1.5 flex items-center gap-1.5">
         <ShieldCheckIcon className="size-3.5 text-muted-foreground" aria-hidden />
         <h3 className="text-xs font-medium text-muted-foreground">{t("preview.access.title")}</h3>
       </div>
-      <p className="text-xs text-muted-foreground">{t("team.access")}</p>
+      <p className="text-xs text-muted-foreground">
+        {who} {t("team.access.noLinks")}
+      </p>
     </section>
   )
 }
@@ -743,7 +763,7 @@ function AccessSection({
         if (!cancelled) setAccessState({ forKey: stateKey, data })
       })
       .catch(() => {
-        if (!cancelled) setAccessState({ forKey: stateKey, data: EMPTY_FILES_ENTRY_ACCESS })
+        if (!cancelled) setAccessState({ forKey: stateKey, data: UNCHECKED_FILES_ENTRY_ACCESS })
       })
     return () => {
       cancelled = true
@@ -769,11 +789,21 @@ function AccessSection({
   )
 
   const data = !ops.accessFor
-    ? EMPTY_FILES_ENTRY_ACCESS
+    ? UNCHECKED_FILES_ENTRY_ACCESS
     : accessState?.forKey === stateKey
       ? accessState.data
       : null
   const hasShares = data !== null && (data.sharedLinks.length > 0 || data.liveGrants.length > 0)
+  const unchecked = data?.unchecked ?? []
+  // "Not shared" is said only when every place a share is recorded was read.
+  const uncheckedNote =
+    unchecked.length === 0
+      ? null
+      : !hasShares && unchecked.length === FILES_ACCESS_SOURCES.length
+        ? t("access.unavailable")
+        : t(hasShares ? "access.incomplete" : "access.unconfirmed", {
+            sources: format.list(unchecked.map((source) => t(`access.source.${source}`))),
+          })
 
   return (
     <section className="mx-4 mb-4" data-testid="files-preview-access-section">
@@ -785,9 +815,11 @@ function AccessSection({
       {data === null ? (
         <p className="text-xs text-muted-foreground">{t("access.loading")}</p>
       ) : !hasShares ? (
-        <p className="text-xs text-muted-foreground" data-testid="files-preview-access-private">
-          {t("access.private")}
-        </p>
+        uncheckedNote ? null : (
+          <p className="text-xs text-muted-foreground" data-testid="files-preview-access-private">
+            {t("access.private")}
+          </p>
+        )
       ) : (
         <div className="flex flex-col gap-2">
           {data.sharedLinks.map((link) => (
@@ -866,6 +898,26 @@ function AccessSection({
           ) : null}
         </div>
       )}
+      {uncheckedNote ? (
+        <div
+          role="status"
+          className={cn("flex items-start justify-between gap-2", hasShares && "mt-2")}
+          data-testid="files-preview-access-unchecked"
+        >
+          <p className="min-w-0 text-xs text-muted-foreground">{uncheckedNote}</p>
+          {ops.accessFor ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 shrink-0 px-2 text-xs"
+              onClick={() => setRefreshSeq((n) => n + 1)}
+            >
+              {t("access.retry")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   )
 }

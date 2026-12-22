@@ -125,6 +125,78 @@ describe("resolveFilesShareSelection", () => {
     expect(selection.unverifiableSessionIds).toEqual([])
   })
 
+  it("records which conversations each file came from, personal ones too (S07)", async () => {
+    const selection = await resolveFilesShareSelection(
+      [
+        entry({ key: "canvas:c1", originSessionId: "s1", sessionIds: ["s1", "s2"] }),
+        entry({ key: "upload:u1" }),
+      ],
+      [],
+      { payloadFor, getSessions: async () => [] }
+    )
+    expect(selection.files.map((file) => file.sourceSessionIds)).toEqual([["s1", "s2"], []])
+  })
+
+  describe("workspace files (P08)", () => {
+    const MIB = 1024 * 1024
+    const file = (key: string) =>
+      entry({
+        key,
+        title: "video.mp4",
+        workspace: {
+          sessionId: "s1",
+          workspaceRoot: "/repo",
+          executionRoot: "/repo",
+          relPath: "video.mp4",
+        },
+      })
+
+    it("are taken by name and size, over the whole-file read limit, without reading them", async () => {
+      const noRead = jest.fn(async () => {
+        throw new Error("read whole")
+      })
+      const selection = await resolveFilesShareSelection([file("workspace-file:w1")], [], {
+        payloadFor: noRead,
+        locateWorkspaceFile: async () => ({
+          from: "disk",
+          root: "/repo",
+          relPath: "video.mp4",
+          size: 257 * MIB,
+        }),
+        getSessions: async () => [],
+      })
+      expect(selection.files).toMatchObject([
+        { path: "/files/video.mp4", mime: "video/mp4", size: 257 * MIB },
+      ])
+      expect((await selection.files[0]!.open()).size).toBe(257 * MIB)
+      expect(noRead).not.toHaveBeenCalled()
+    })
+
+    it("that are gone are missing", async () => {
+      const selection = await resolveFilesShareSelection([file("workspace-file:w1")], [], {
+        locateWorkspaceFile: async () => null,
+        getSessions: async () => [],
+      })
+      expect(selection.missing.map((e) => e.key)).toEqual(["workspace-file:w1"])
+    })
+
+    it("are not looked up after the dialog closed", async () => {
+      const closing = new AbortController()
+      const locate = jest.fn(async () => {
+        closing.abort()
+        return null
+      })
+      await expect(
+        resolveFilesShareSelection([file("workspace-file:w1"), file("workspace-file:w2")], [], {
+          locateWorkspaceFile: locate,
+          getSessions: async () => [],
+          signal: closing.signal,
+        })
+      ).rejects.toMatchObject({ name: "AbortError" })
+      expect(locate).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it("names shared conversations that are no longer stored here", async () => {
     const selection = await resolveFilesShareSelection(
       [entry({ key: "canvas:c1", originSessionId: "shared:gone", sessionIds: ["s-gone"] })],

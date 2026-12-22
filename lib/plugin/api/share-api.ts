@@ -85,10 +85,10 @@ export function createShareAPI(pluginId: string): PluginShareAPI {
       return revokeShareLink(code, undefined, pluginExecutionContext(pluginId))
     },
     list: async (opts) => {
-      const rows = await listSharedLinks(opts)
-      return rows.filter(
-        (row) => shareOwnerByCode.get(row.code) === pluginId || row.ownerScope === scope
-      )
+      return listSharedLinks({
+        includeRevoked: opts?.includeRevoked,
+        where: (row) => shareOwnerByCode.get(row.code) === pluginId || row.ownerScope === scope,
+      })
     },
     getByCode: async (code) => {
       const row = await getSharedLinkByCode(code)

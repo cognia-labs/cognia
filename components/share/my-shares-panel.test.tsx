@@ -14,6 +14,11 @@ jest.mock("@/lib/share/client", () => ({
   getShareStats: (code: string) => getShareStats(code),
 }))
 
+const openExternal = jest.fn()
+jest.mock("@/lib/tauri/opener", () => ({
+  openExternal: (...a: unknown[]) => openExternal(...a),
+}))
+
 const extendShareLink = jest.fn()
 jest.mock("@/lib/share/renew", () => ({
   extendShareLink: (...a: unknown[]) => extendShareLink(...a),
@@ -174,6 +179,7 @@ describe("MySharesPanel", () => {
     await waitFor(() =>
       expect(screen.getByText("You haven’t created any share links yet.")).toBeInTheDocument()
     )
+    expect(toastSuccess).toHaveBeenCalledWith("Link revoked.")
   })
 
   it("keeps the row when revoking fails", async () => {
@@ -182,9 +188,66 @@ describe("MySharesPanel", () => {
     render(<MySharesPanel />)
     await screen.findByText("My chat")
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }))
-    await waitFor(() => expect(revokeShareLink).toHaveBeenCalledWith("AbC"))
-    // Revoke failed → the row stays.
+    // The link still works, so the person is told and can try again (S08).
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn’t revoke the link, so it still works. Try again."
+      )
+    )
+    expect(toastSuccess).not.toHaveBeenCalled()
     expect(screen.getByText("My chat")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Revoke" })).toBeEnabled()
+  })
+
+  it("opens a link with its key", async () => {
+    await seed()
+    render(<MySharesPanel />)
+    await screen.findByText("My chat")
+    fireEvent.click(screen.getByRole("button", { name: "Open" }))
+    await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://share.test/v/AbC#k=K"))
+  })
+
+  it("does not copy or open a link whose key cannot be read", async () => {
+    await seed({ url: "https://share.test/v/AbC" })
+    render(<MySharesPanel />)
+    await screen.findByText("My chat")
+    fireEvent.click(screen.getByRole("button", { name: "Open" }))
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(2))
+    expect(toastError).toHaveBeenCalledWith("Couldn’t read this link’s key on this device.")
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(navigator.clipboard.writeText as jest.Mock).not.toHaveBeenCalled()
+  })
+
+  it("says when opening fails", async () => {
+    openExternal.mockRejectedValueOnce(new Error("no handler"))
+    await seed()
+    render(<MySharesPanel />)
+    await screen.findByText("My chat")
+    fireEvent.click(screen.getByRole("button", { name: "Open" }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn’t open the link."))
+  })
+
+  it("shows a page of links and the rest on demand (P09)", async () => {
+    await getDb().sharedLinks.bulkPut(
+      Array.from({ length: 51 }, (_, i) => ({
+        id: `sl_${i}`,
+        code: `C${i}`,
+        kind: "chat-html" as const,
+        title: `Link ${i}`,
+        url: `https://share.test/v/C${i}`,
+        createdAt: 1_000 + i,
+        burnAfterRead: false,
+        hasPassphrase: false,
+        revoked: false,
+      }))
+    )
+    render(<MySharesPanel />)
+    expect(await screen.findByText("Link 50")).toBeInTheDocument()
+    expect(screen.queryByText("Link 0")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }))
+    expect(await screen.findByText("Link 0")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull()
   })
 
   it("requests at least a week remaining and reports the returned expiry", async () => {

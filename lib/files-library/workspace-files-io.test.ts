@@ -16,6 +16,7 @@ import {
   locateWorkspaceFile,
   openWorkspaceFileInConversation,
   workspaceFileRoots,
+  workspaceFileShareSource,
   readWorkspaceFileBytes,
 } from "./workspace-files-io"
 
@@ -403,5 +404,55 @@ describe("openWorkspaceFileInConversation", () => {
     await expect(openWorkspaceFileInConversation({}, navigator, d)).rejects.toMatchObject({
       code: "files_workspace_missing",
     })
+  })
+})
+
+describe("workspaceFileShareSource (P08)", () => {
+  const captured = { from: "ledger", runId: "r1", relPath: "a.txt", size: 5 } as const
+  const capture = (text: string) =>
+    jest.fn(async (_run: string, _path: string, offset: number, length: number) => {
+      const slice = text.slice(offset, offset + length)
+      return {
+        dataBase64: btoa(slice),
+        offset,
+        bytesRead: slice.length,
+        size: text.length,
+        eof: offset + slice.length >= text.length,
+      }
+    })
+
+  it("reads a captured file one slice at a time", async () => {
+    const readCapture = capture("hello")
+    const source = workspaceFileShareSource(captured, "/files/a.txt", { readCapture })
+    expect(source.size).toBe(5)
+    expect(new TextDecoder().decode(await source.read(1, 3))).toBe("ell")
+    expect(readCapture.mock.calls).toEqual([["r1", "a.txt", 1, 3]])
+  })
+
+  it("refuses a capture that is not the one that was located", async () => {
+    const source = workspaceFileShareSource(captured, "/files/a.txt", {
+      readCapture: capture("hello, longer"),
+    })
+    await expect(source.read(0, 5)).rejects.toMatchObject({
+      name: "ShareFileChangedError",
+      path: "/files/a.txt",
+    })
+  })
+
+  it("stops when the share is cancelled", async () => {
+    const readCapture = capture("hello")
+    const source = workspaceFileShareSource(captured, "/files/a.txt", { readCapture })
+    await expect(source.read(0, 5, AbortSignal.abort())).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(readCapture).not.toHaveBeenCalled()
+  })
+
+  it("reads a file on disk through the workspace's own ranged source", () => {
+    const source = workspaceFileShareSource(
+      { from: "disk", root: "/repo", relPath: "a.txt", size: 9 },
+      "/files/a.txt"
+    )
+    expect(source.size).toBe(9)
   })
 })

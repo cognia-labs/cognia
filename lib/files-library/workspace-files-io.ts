@@ -25,6 +25,8 @@ import { isTauri } from "@/lib/tauri"
 import type { FileSpacePath, OpenFileSpacePathResult } from "@/types/filespace"
 import { listTaskResourceIndex, readTaskResourceCapture } from "@/lib/task-workspace/client"
 import type { ResourceCaptureChunk, TaskResourceIndexEntry } from "@/lib/task-workspace/types"
+import { ShareFileChangedError, type ShareBlobSource } from "@/lib/share/blobs"
+import { workspaceShareSource } from "@/lib/share/file-sources"
 import { goToSession, type FilesNavigator } from "./open"
 import type { FilesEntry } from "./types"
 
@@ -286,6 +288,34 @@ export async function readWorkspaceFileBytes(
     return whole
   }
   throw new FilesWorkspaceFileError("files_workspace_changed")
+}
+
+/**
+ * A located file as a share reads it: one chunk at a time, never whole, so its
+ * size is bounded by what a share carries, not by
+ * `FILES_WORKSPACE_READ_MAX_BYTES`. Bytes that changed since it was located
+ * refuse the share rather than travel torn.
+ */
+export function workspaceFileShareSource(
+  source: WorkspaceFileSource,
+  path: string,
+  deps: Pick<WorkspaceFileIoDeps, "readCapture"> = {}
+): ShareBlobSource {
+  if (source.from === "disk") {
+    return workspaceShareSource(source.root, source.relPath, source.size, path)
+  }
+  return {
+    size: source.size,
+    async read(offset, length, signal) {
+      signal?.throwIfAborted()
+      const chunk = await readSourceChunk(source, offset, length, deps)
+      signal?.throwIfAborted()
+      if (chunk.size !== source.size || chunk.bytesRead !== length) {
+        throw new ShareFileChangedError(path)
+      }
+      return decodeBase64(chunk.dataBase64)
+    },
+  }
 }
 
 function joinHostPath(root: string, relPath: string): string {

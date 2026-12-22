@@ -486,6 +486,7 @@ describe("readWorkspaceFile (ADR-0223 §8)", () => {
             },
           ],
           liveGrants: [],
+          unchecked: [],
         },
       ],
     })

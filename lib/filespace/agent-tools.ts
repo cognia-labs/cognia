@@ -12,7 +12,7 @@ import type {
   ModuleToolFamily,
   ToolSurfaceContext,
 } from "@/lib/modules/manifest-types"
-import type { SharedLinkRow } from "@/lib/db/shared-links"
+import type { SharedLinkSummary } from "@/lib/db/shared-links"
 import type { CreatedShare } from "@/lib/share/client"
 import {
   checkShareSelectionLimits,
@@ -239,7 +239,7 @@ export interface FilespaceToolDeps {
   /** `createFileShare`: the shared-conversation and policy checks, then the upload. */
   createSnapshotShare: (input: CreateFileShareInput) => Promise<CreatedShare>
   /** Working links made from this conversation (revoked ones excluded). */
-  listShareLinks: (sessionId: string) => Promise<SharedLinkRow[]>
+  listShareLinks: (sessionId: string) => Promise<SharedLinkSummary[]>
   revokeShareLink: (code: string) => Promise<void>
   listLiveGrants: (sessionId: string, hostId: string) => Promise<LiveGrantView[]>
   /** `createLiveFileShare`: the shared-conversation check, then the host. */

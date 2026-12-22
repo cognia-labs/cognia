@@ -53,6 +53,12 @@ export interface ShareFileCandidate {
   sensitive: boolean
   /** Files library identity when this candidate maps to a Files item. */
   librarySource?: LibraryItemSource
+  /**
+   * The conversations this file came from, when the picker knows them per file
+   * (Files, whose items come from many). The link then remembers the
+   * conversations of the files it carries, personal ones included.
+   */
+  sourceSessionIds?: readonly string[]
   /** Open the bytes. Rejects when they are gone. */
   open: () => Promise<ShareBlobSource>
 }

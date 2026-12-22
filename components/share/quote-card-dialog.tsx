@@ -166,7 +166,7 @@ export function QuoteCardDialog({
           button (pinned to the dialog's corner) scrolled away with the title,
           and on a phone the preview iframe takes most of the height — so once
           you reached the actions there was no visible way out. */}
-      <DialogContent className="flex max-h-[85dvh] flex-col sm:max-w-xl">
+      <DialogContent className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MessageSquareQuoteIcon className="size-4" />

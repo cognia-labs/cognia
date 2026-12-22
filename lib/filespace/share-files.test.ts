@@ -208,6 +208,57 @@ describe("createFileShare", () => {
     expect(d.createShareLink).not.toHaveBeenCalled()
   })
 
+  describe("remembers the conversations of the files it carries (S07)", () => {
+    const from = (path: string, sourceSessionIds: string[]) => ({
+      ...candidate(path),
+      sourceSessionIds,
+    })
+    const created = async (input: Partial<Parameters<typeof createFileShare>[0]>) => {
+      const d = deps()
+      await createFileShare(
+        { payload: PAYLOAD, files: [], ttlSeconds: 3600, ...input },
+        undefined,
+        d
+      )
+      const { sessionId, sessionIds } = d.createShareLink.mock.calls[0][0]
+      return { sessionId, sessionIds }
+    }
+
+    it("personal conversations too, though only organizations are asked", async () => {
+      expect(await created({ files: [from("/a", ["mine"])], sessions: [] })).toEqual({
+        sessionId: "mine",
+        sessionIds: undefined,
+      })
+      expect(
+        await created({
+          files: [from("/a", ["mine"]), from("/b", ["shared:x", "mine"])],
+          sessions: [{ id: "shared:x", collaboration: binding }],
+        })
+      ).toEqual({ sessionId: undefined, sessionIds: ["mine", "shared:x"] })
+    })
+
+    it("not those of files that were left out", async () => {
+      expect(
+        await created({
+          files: [from("/a", ["mine"])],
+          sessions: [{ id: "shared:x", collaboration: binding }],
+        })
+      ).toEqual({ sessionId: "mine", sessionIds: undefined })
+    })
+
+    it("the share's own conversations when files or media do not say", async () => {
+      const sessions = [{ id: "s1" }, { id: "s2" }]
+      expect((await created({ files: [candidate("/a")], sessions })).sessionIds).toEqual([
+        "s1",
+        "s2",
+      ])
+      expect(
+        (await created({ files: [from("/a", ["mine"])], sessions, inlinedMediaCount: 1 }))
+          .sessionIds
+      ).toEqual(["s1", "s2"])
+    })
+  })
+
   it("records shared library item sources when candidates carry librarySource (G08)", async () => {
     const recordSharedItems = jest.fn(async () => undefined)
     const d = deps({ recordSharedItems })

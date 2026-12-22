@@ -3,14 +3,14 @@
  * combines active snapshot share links (`sharedLinks`) and active/suspended/stale
  * live FileSpace grants (`cognia-file-share`) covering an entry.
  *
- * Secret decryption fragments (`#k=...`) are stripped from URLs before returning,
- * so paired devices can inspect active shares over `files_library_access_get`
+ * Links are read as summaries, whose URLs carry no `#k=` decryption key, so paired devices can inspect active shares over `files_library_access_get`
  * without ever receiving decryption keys or owner tokens.
  */
 
+import { loggers } from "@cognia/logging"
 import { getLibraryItem } from "@/lib/db/files-library-items"
 import type { LibraryItemRow } from "@/lib/db/files-library-types"
-import { listSharedLinks, type SharedLinkRow } from "@/lib/db/shared-links"
+import { listSharedLinkSummaries, type SharedLinkSummary } from "@/lib/db/shared-links"
 import { listLiveGrants } from "@/lib/filespace/grants-client"
 import { loadConversationFileSpace } from "@/lib/filespace/load"
 import { isFileSpacePathWithin, normalizeFileSpacePath } from "@/lib/filespace/paths"
@@ -25,6 +25,8 @@ import type {
 } from "@/types/filespace/live"
 
 import type { FilesEntry } from "./types"
+
+const log = loggers.store
 
 export interface FilesShareLinkAccess {
   code: string
@@ -48,20 +50,31 @@ export interface FilesLiveGrantAccess {
   matchedPaths: string[]
 }
 
+/** Where a share of a file can be recorded. */
+export const FILES_ACCESS_SOURCES = ["share-links", "live-grants"] as const
+export type FilesAccessSource = (typeof FILES_ACCESS_SOURCES)[number]
+
 export interface FilesEntryAccess {
   sharedLinks: FilesShareLinkAccess[]
   liveGrants: FilesLiveGrantAccess[]
+  /**
+   * Sources that could not be read, or only in part. What was found stands,
+   * but "not shared" is only known when this is empty.
+   */
+  unchecked: FilesAccessSource[]
 }
 
-export const EMPTY_FILES_ENTRY_ACCESS: FilesEntryAccess = {
+/** Nothing could be asked, so nothing is known. */
+export const UNCHECKED_FILES_ENTRY_ACCESS: FilesEntryAccess = {
   sharedLinks: [],
   liveGrants: [],
+  unchecked: [...FILES_ACCESS_SOURCES],
 }
 
 export interface FilesAccessDeps {
   now: () => number
   getLibraryItem: (key: string) => Promise<LibraryItemRow | undefined>
-  listSharedLinks: () => Promise<SharedLinkRow[]>
+  listSharedLinks: () => Promise<SharedLinkSummary[]>
   hasLiveGrants: () => boolean
   listLiveGrants: (query: { sessionId?: string }) => Promise<LiveGrantView[]>
   loadFileSpace: (sessionId: string) => Promise<ConversationFileSpace>
@@ -71,16 +84,11 @@ export interface FilesAccessDeps {
 const defaultDeps: FilesAccessDeps = {
   now: () => Date.now(),
   getLibraryItem,
-  listSharedLinks: () => listSharedLinks({ includeRevoked: false }),
+  listSharedLinks: () => listSharedLinkSummaries(),
   hasLiveGrants: isTauri,
   listLiveGrants: (query) => listLiveGrants(query),
   loadFileSpace: async (sessionId) => (await loadConversationFileSpace(sessionId)).space,
   listDexieEntries: listFileSpaceDexieEntries,
-}
-
-function stripUrlFragment(url: string): string {
-  const hashIndex = url.indexOf("#")
-  return hashIndex === -1 ? url : url.slice(0, hashIndex)
 }
 
 function isGrantRelevantStatus(status: LiveGrantStatus): status is FilesLiveGrantAccess["status"] {
@@ -98,10 +106,22 @@ export async function resolveFilesEntryAccess(
 ): Promise<FilesEntryAccess> {
   const deps = { ...defaultDeps, ...overrides }
   const now = deps.now()
+  const unchecked = new Set<FilesAccessSource>()
+  const missed = (source: FilesAccessSource, error: unknown) => {
+    unchecked.add(source)
+    log.warn("files access source unavailable", { source, error: String(error) })
+  }
 
   const [item, links] = await Promise.all([
-    deps.getLibraryItem(entry.key).catch(() => undefined),
-    deps.listSharedLinks().catch(() => [] as SharedLinkRow[]),
+    deps.getLibraryItem(entry.key).catch((error: unknown) => {
+      // It names the links made from this item, so some may go unmatched.
+      missed("share-links", error)
+      return undefined
+    }),
+    deps.listSharedLinks().catch((error: unknown) => {
+      missed("share-links", error)
+      return [] as SharedLinkSummary[]
+    }),
   ])
 
   const recordedCodes = new Set(item?.sharedLinkCodes ?? [])
@@ -121,11 +141,11 @@ export async function resolveFilesEntryAccess(
       kind: link.kind,
       createdAt: link.createdAt,
       ...(link.expiresAt !== undefined ? { expiresAt: link.expiresAt } : {}),
-      url: stripUrlFragment(link.url),
+      url: link.publicUrl,
     }))
 
   if (!deps.hasLiveGrants()) {
-    return { sharedLinks, liveGrants: [] }
+    return { sharedLinks, liveGrants: [], unchecked: [...unchecked] }
   }
 
   const sessionIds = [
@@ -136,7 +156,7 @@ export async function resolveFilesEntryAccess(
     ),
   ]
   if (sessionIds.length === 0) {
-    return { sharedLinks, liveGrants: [] }
+    return { sharedLinks, liveGrants: [], unchecked: [...unchecked] }
   }
 
   const grantsById = new Map<string, FilesLiveGrantAccess>()
@@ -144,7 +164,8 @@ export async function resolveFilesEntryAccess(
     let views: LiveGrantView[]
     try {
       views = await deps.listLiveGrants({ sessionId })
-    } catch {
+    } catch (error) {
+      missed("live-grants", error)
       continue
     }
     const candidates = views.filter(
@@ -154,12 +175,17 @@ export async function resolveFilesEntryAccess(
 
     let spacePromise: Promise<ConversationFileSpace | null> | null = null
     let dexiePromise: Promise<FileSpaceDexieListing | null> | null = null
+    // Without the listing a grant cannot be matched to this file.
+    const unlisted = (error: unknown) => {
+      missed("live-grants", error)
+      return null
+    }
     const getSpace = () => {
-      spacePromise ??= deps.loadFileSpace(sessionId).catch(() => null)
+      spacePromise ??= deps.loadFileSpace(sessionId).catch(unlisted)
       return spacePromise
     }
     const getDexie = () => {
-      dexiePromise ??= deps.listDexieEntries(sessionId).catch(() => null)
+      dexiePromise ??= deps.listDexieEntries(sessionId).catch(unlisted)
       return dexiePromise
     }
 
@@ -249,5 +275,6 @@ export async function resolveFilesEntryAccess(
   return {
     sharedLinks,
     liveGrants: [...grantsById.values()].sort((a, b) => b.expiresAt - a.expiresAt),
+    unchecked: [...unchecked],
   }
 }

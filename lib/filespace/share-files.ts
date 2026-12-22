@@ -197,6 +197,25 @@ export async function assertFileShareRenewalAllowed(
   await authorizeSessionsAndCheckFilePolicy(loaded, ttlSeconds, resolved)
 }
 
+/**
+ * The conversations the link was made from. `sessions` may name only the ones
+ * whose organization had to be asked, or files the person then left out, so
+ * when every file says where it came from, the files that are carried decide.
+ */
+function linkSourceSessionIds(
+  session: Pick<ChatSession, "id"> | undefined,
+  sourceSessions: readonly Pick<ChatSession, "id">[],
+  files: readonly ShareFileCandidate[],
+  carriesOtherMedia: boolean
+): string[] {
+  const named =
+    files.length > 0 && !carriesOtherMedia && files.every((file) => file.sourceSessionIds)
+  const ids = named
+    ? files.flatMap((file) => file.sourceSessionIds ?? [])
+    : sourceSessions.map((entry) => entry.id)
+  return [...new Set(session ? [session.id, ...ids] : ids)]
+}
+
 /** Check, then create the share. A share without files skips the file checks. */
 export async function createFileShare(
   input: CreateFileShareInput,
@@ -233,7 +252,12 @@ export async function createFileShare(
     })),
     ...attachments,
   ]
-  const sourceIds = sourceSessions.map((entry) => entry.id)
+  const sourceIds = linkSourceSessionIds(
+    session,
+    sourceSessions,
+    files,
+    attachments.length > 0 || inlinedMediaCount > 0
+  )
   const createInput: CreateShareInput = {
     ...share,
     sessionId:

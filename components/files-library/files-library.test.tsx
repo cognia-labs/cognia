@@ -447,7 +447,9 @@ describe("in a team files place (ADR-0262 S5)", () => {
     expect(grid().queryByText("artifact:local")).toBeNull()
     expect(screen.getByRole("heading", { name: "Design" })).toBeInTheDocument()
     expect(
-      screen.getByText("Files everyone in this workspace can see, kept with every version.")
+      screen.getByText(
+        "Files shared through this workspace, kept with every version. Restricted folders show only to the people chosen for them."
+      )
     ).toBeInTheDocument()
     expect(screen.getByTestId("files-lens-suggested")).toHaveTextContent("All")
     expect(screen.getByTestId("files-lens-favorites")).toBeDisabled()

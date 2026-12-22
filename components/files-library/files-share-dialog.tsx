@@ -78,20 +78,24 @@ export function FilesShareDialog({
   useEffect(() => {
     if (!frozen.key) return
     let current = true
+    const reading = new AbortController()
     const key = frozen.key
-    resolveSelection(frozen.picked, folders).then(
+    resolveSelection(frozen.picked, folders, { signal: reading.signal }).then(
       (selection) => {
         if (current) setResolved({ key, selection })
       },
       (error: unknown) => {
+        // Closed, or asked for other items: nobody is waiting for this read.
+        if (!current) return
         log.warn("files-share-read-failed", {
           error: error instanceof Error ? error.message : String(error),
         })
-        if (current) setResolved({ key, selection: null })
+        setResolved({ key, selection: null })
       }
     )
     return () => {
       current = false
+      reading.abort()
     }
   }, [frozen, folders, resolveSelection])
 

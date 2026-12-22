@@ -435,6 +435,7 @@ async function accessGet(
     ok: true,
     sharedLinks: access.sharedLinks,
     liveGrants: access.liveGrants,
+    unchecked: access.unchecked,
   }
 }
 

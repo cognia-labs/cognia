@@ -32,6 +32,7 @@ import {
 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import { bindPersonalShareSnapshot } from "./personal-snapshot"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
+import { visibleThread } from "@/lib/chat/branch-visibility"
 
 /** Granular public-audience content scope; every detail toggle defaults to off. */
 export interface PublicChatShareScope {
@@ -220,6 +221,20 @@ export interface BuildMultiChatShareArgs extends Omit<
   lang?: string
 }
 
+/**
+ * The messages a share publishes. Decided once, before the transcript, its
+ * provenance and its attachments are derived: a reply or an edited question on
+ * a branch the owner is not looking at must reach none of them. Only the JSONL
+ * formats can carry every branch, and only when asked to.
+ */
+function publishedMessages(
+  session: ChatSession,
+  messages: StoredMessage[],
+  allBranches = false
+): StoredMessage[] {
+  return allBranches ? messages : visibleThread(messages, session.activeBranchByGroup ?? {})
+}
+
 /** Recheck source authority without rerendering an already previewed snapshot. */
 export async function assertChatShareAccess(sessions: readonly ChatSession[]): Promise<void> {
   // Selection can include many sessions; bound authorization fan-out rather
@@ -233,6 +248,8 @@ export async function assertChatShareAccess(sessions: readonly ChatSession[]): P
 
 async function anonymousChatPrivacy(session: ChatSession, messages: StoredMessage[]) {
   const db = getDb()
+  const { resolveAuthoritativeSessionMessages } =
+    await import("@/lib/export/resolve-session-messages")
   const unverifiedMark = {
     person: { kind: "service" as const, ref: "unverified-personal-history" },
     source: "unverified-share-title",
@@ -266,12 +283,16 @@ async function anonymousChatPrivacy(session: ChatSession, messages: StoredMessag
           : sourceSession.parentSessionId
         : undefined)
     if (!parentId) break
-    sourceSession = await db.sessions.get(parentId)
-    if (!sourceSession) {
+    const parent = await db.sessions.get(parentId)
+    if (!parent) {
       sourceMarks.push([unverifiedMark])
       break
     }
-    sourceMessages = await db.messages.where("sessionId").equals(parentId).sortBy("createdAt")
+    // A paired device holds only a recent window of the parent: a mark on an
+    // older message would be missed if its cache were taken for the history.
+    const resolvedParent = await resolveAuthoritativeSessionMessages(parent, { database: db })
+    sourceSession = resolvedParent.session
+    sourceMessages = resolvedParent.messages
   }
   if (getDb() !== db) throw new Error("Personal share snapshot account changed")
   const titleMarks = mergePersonalMarks(...sourceMarks)
@@ -327,11 +348,18 @@ function bindChatSnapshot(
   const sourceDb = getDb()
   return bindPersonalShareSnapshot(payload, async () => {
     if (getDb() !== sourceDb) throw new Error("Personal share snapshot account changed")
+    const { resolveAuthoritativeSessionMessages } =
+      await import("@/lib/export/resolve-session-messages")
     for (const snapshot of snapshots) {
-      const session = await sourceDb.sessions.get(snapshot.session.id)
-      if (!session) throw new Error("Personal share snapshot source unavailable")
-      const rows = await sourceDb.messages.where("sessionId").equals(session.id).sortBy("createdAt")
-      const current = await anonymousChatPrivacy(session, rows)
+      const stored = await sourceDb.sessions.get(snapshot.session.id)
+      if (!stored) throw new Error("Personal share snapshot source unavailable")
+      // The same authority the snapshot was built from: on a paired device the
+      // local rows are a recent window, and a stamp taken over them never
+      // matches one taken over the Host's whole history.
+      const { session, messages } = await resolveAuthoritativeSessionMessages(stored, {
+        database: sourceDb,
+      })
+      const current = await anonymousChatPrivacy(session, messages)
       if (current.stamp !== snapshot.stamp) {
         await recordPersonalSinkReceipt(
           personalSinkHost.sessionPersonalSinkContext(session.id),
@@ -499,7 +527,10 @@ export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBui
     includeTokens: args.includeTokens ?? false,
   }
   const publicSession = projectPublicShareSession(snapshot.session, scope)
-  const publicMessages = projectPublicShareMessages(snapshot.messages, {
+  const includeAllBranches =
+    args.includeAllBranches === true && (args.format === "jsonl" || args.format === "jsonl-chat")
+  const published = publishedMessages(snapshot.session, snapshot.messages, includeAllBranches)
+  const publicMessages = projectPublicShareMessages(published, {
     ...scope,
     forceStripPromptPreamble: args.format === "jsonl-chat",
   })
@@ -508,7 +539,7 @@ export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBui
   const renderIncludeTimestamps = args.includeTimestamps ?? scope.includeMetadata ?? false
   const [wallpaperDataUrl, provenance, media, labels] = await Promise.all([
     resolveThemeWallpaper(args.theme, args.withWallpaper ?? false),
-    resolveSessionTwinProvenance(snapshot.session, snapshot.messages),
+    resolveSessionTwinProvenance(snapshot.session, published),
     materializeChatShareMedia(publicMessages),
     loadExportLabels(),
   ])
@@ -523,7 +554,7 @@ export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBui
     includeSessionConfig: renderIncludeSessionConfig,
     includeTimestamps: renderIncludeTimestamps,
     includeTokens: scope.includeTokens,
-    includeAllBranches: args.includeAllBranches,
+    includeAllBranches,
     wallpaperDataUrl,
     provenance,
     anonymous: true,
@@ -583,34 +614,29 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
       }
       const sessionIds = args.sessions.map((session) => session.id)
       const rows = await db.messages.where("sessionId").anyOf(sessionIds).sortBy("createdAt")
+      const bySession = groupBySession(rows)
       return Promise.all(
         args.sessions.map((session) =>
-          anonymousChatSnapshot(
-            session,
-            rows.filter((row) => row.sessionId === session.id)
-          )
+          anonymousChatSnapshot(session, bySession.get(session.id) ?? [])
         )
       )
     })(),
   ])
-  const projectedSnapshots = snapshots.map((entry) => ({
-    rawSession: entry.session,
-    rawMessages: entry.messages,
-    session: projectPublicShareSession(entry.session, scope),
-    messages: projectPublicShareMessages(entry.messages, scope),
-    stamp: entry.stamp,
-  }))
+  const projectedSnapshots = snapshots.map((entry) => {
+    const published = publishedMessages(entry.session, entry.messages)
+    return {
+      rawSession: entry.session,
+      rawMessages: published,
+      session: projectPublicShareSession(entry.session, scope),
+      messages: projectPublicShareMessages(published, scope),
+    }
+  })
   // One budget for the whole bundle: the envelope is one request however many
   // conversations it carries.
   const media = await materializeChatShareMedia(
     projectedSnapshots.flatMap((entry) => entry.messages)
   )
-  const messagesBySession = new Map<string, StoredMessage[]>()
-  for (const row of media.messages) {
-    const messages = messagesBySession.get(row.sessionId)
-    if (messages) messages.push(row)
-    else messagesBySession.set(row.sessionId, [row])
-  }
+  const messagesBySession = groupBySession(media.messages)
   const exportedAt = new Date()
   const [provenanceBySession, labels] = await Promise.all([
     Promise.all(
@@ -660,6 +686,17 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
     unavailableMedia: media.unavailable,
     revalidate: () => assertChatShareAccess(args.sessions),
   }
+}
+
+/** One pass over the rows, each conversation keeping their order. */
+function groupBySession(rows: readonly StoredMessage[]): Map<string, StoredMessage[]> {
+  const bySession = new Map<string, StoredMessage[]>()
+  for (const row of rows) {
+    const messages = bySession.get(row.sessionId)
+    if (messages) messages.push(row)
+    else bySession.set(row.sessionId, [row])
+  }
+  return bySession
 }
 
 function renderMultiChatDocument({

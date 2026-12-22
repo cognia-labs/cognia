@@ -15,7 +15,17 @@ jest.mock("@/lib/share/config", () => ({
   hasShareUploadSecret: (...a: unknown[]) => hasShareUploadSecret(...a),
 }))
 // MySharesPanel (rendered inside the card) — stub its data deps.
-jest.mock("@/lib/db/shared-links", () => ({ listSharedLinks: jest.fn().mockResolvedValue([]) }))
+jest.mock("@/lib/db/shared-links", () => ({
+  listSharedLinkSummaries: jest.fn().mockResolvedValue([]),
+}))
+const toastError = jest.fn()
+const toastSuccess = jest.fn()
+jest.mock("sonner", () => ({
+  toast: {
+    success: (...a: unknown[]) => toastSuccess(...a),
+    error: (...a: unknown[]) => toastError(...a),
+  },
+}))
 jest.mock("@/lib/share/client", () => ({ revokeShareLink: jest.fn() }))
 
 beforeEach(() => {
@@ -45,7 +55,7 @@ describe("ShareSettingsCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
     await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ shareUrl: "https://new.test" }))
-    expect(setShareUploadSecret).toHaveBeenCalledWith("topsecret")
+    expect(setShareUploadSecret).toHaveBeenCalledWith("https://new.test", "topsecret")
   })
 
   it("does not write the secret when the field is left empty", async () => {
@@ -61,6 +71,53 @@ describe("ShareSettingsCard", () => {
     render(<ShareSettingsCard />)
     const clearBtn = await screen.findByRole("button", { name: "Clear" })
     fireEvent.click(clearBtn)
-    await waitFor(() => expect(setShareUploadSecret).toHaveBeenCalledWith(""))
+    await waitFor(() =>
+      expect(setShareUploadSecret).toHaveBeenCalledWith("https://existing.test", "")
+    )
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Clear" })).toBeNull())
+  })
+
+  it("does not claim another service's secret for a newly typed address (S02)", async () => {
+    hasShareUploadSecret.mockImplementation(async (url: string) => url === "https://existing.test")
+    render(<ShareSettingsCard />)
+    expect(await screen.findByPlaceholderText("A secret is saved")).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText("Share worker URL"), {
+      target: { value: "https://new.test" },
+    })
+    expect(screen.queryByPlaceholderText("A secret is saved")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull()
+  })
+
+  it("keeps the previous service when the secret cannot be saved (S02)", async () => {
+    setShareUploadSecret.mockRejectedValue(new Error("keyring locked"))
+    render(<ShareSettingsCard />)
+    await waitFor(() =>
+      expect(screen.getByLabelText("Share worker URL")).toHaveValue("https://existing.test")
+    )
+    fireEvent.change(screen.getByLabelText("Share worker URL"), {
+      target: { value: "https://new.test" },
+    })
+    fireEvent.change(screen.getByLabelText("Upload secret"), { target: { value: "topsecret" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn’t save. The previous share service is still in use."
+      )
+    )
+    expect(saveSettings).not.toHaveBeenCalled()
+    expect(toastSuccess).not.toHaveBeenCalled()
+    // What was typed is still there to try again.
+    expect(screen.getByLabelText("Upload secret")).toHaveValue("topsecret")
+  })
+
+  it("says when the saved secret could not be removed", async () => {
+    hasShareUploadSecret.mockResolvedValue(true)
+    setShareUploadSecret.mockRejectedValue(new Error("keyring locked"))
+    render(<ShareSettingsCard />)
+    fireEvent.click(await screen.findByRole("button", { name: "Clear" }))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn’t remove the saved secret. Try again.")
+    )
+    expect(screen.getByRole("button", { name: "Clear" })).toBeInTheDocument()
   })
 })

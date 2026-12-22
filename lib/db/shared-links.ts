@@ -88,14 +88,61 @@ export async function recordSharedLink(
   }
 }
 
-/** Newest-first list, optionally hiding revoked rows. */
+/** What a list needs to know about a link: everything but its secrets. */
+export type SharedLinkSummary = Omit<SharedLinkRow, "url" | "ownerToken" | "secretRefs"> & {
+  /** The viewer address without the `#k=` key, so it cannot open the share. */
+  publicUrl: string
+}
+
+/** The stored row alone: `where` cannot see the secrets kept in the keyring. */
+type SharedLinkFilter = (row: SharedLinkSummary) => boolean
+
+/**
+ * Newest-first list without secrets. It never touches the keyring, so its cost
+ * does not grow with how many links exist; one link's full URL comes from
+ * `getSharedLinkByCode`, when the user copies or opens it.
+ */
+export async function listSharedLinkSummaries(opts?: {
+  includeRevoked?: boolean
+  where?: SharedLinkFilter
+  limit?: number
+}): Promise<SharedLinkSummary[]> {
+  const matching = getDb()
+    .sharedLinks.orderBy("createdAt")
+    .reverse()
+    .filter((row) => matchesSharedLink(row, opts))
+  const rows = await (opts?.limit === undefined ? matching : matching.limit(opts.limit)).toArray()
+  return rows.map(summarizeSharedLink)
+}
+
+/**
+ * Newest-first list with each link's secrets, one or two keyring reads per row.
+ * Narrow it with `where`, which is applied before any secret is read.
+ */
 export async function listSharedLinks(opts?: {
   includeRevoked?: boolean
+  where?: SharedLinkFilter
 }): Promise<SharedLinkRow[]> {
   const scope = captureDatabaseScope()
-  const rows = await getDb().sharedLinks.orderBy("createdAt").reverse().toArray()
-  const visible = opts?.includeRevoked ? rows : rows.filter((r) => !r.revoked)
-  return Promise.all(visible.map((row) => hydrateSharedLink(row, scope)))
+  const rows = await getDb()
+    .sharedLinks.orderBy("createdAt")
+    .reverse()
+    .filter((row) => matchesSharedLink(row, opts))
+    .toArray()
+  return Promise.all(rows.map((row) => hydrateSharedLink(row, scope)))
+}
+
+function matchesSharedLink(
+  row: SharedLinkRow,
+  opts?: { includeRevoked?: boolean; where?: SharedLinkFilter }
+): boolean {
+  if (row.revoked && !opts?.includeRevoked) return false
+  return opts?.where ? opts.where(summarizeSharedLink(row)) : true
+}
+
+function summarizeSharedLink(row: SharedLinkRow): SharedLinkSummary {
+  const { url, ownerToken: _ownerToken, secretRefs: _secretRefs, ...summary } = row
+  return { ...summary, publicUrl: splitShareUrl(url).baseUrl }
 }
 
 /**
@@ -106,9 +153,11 @@ export async function listSharedLinks(opts?: {
 export async function listSharedLinksForSession(
   sessionId: string,
   opts?: { includeRevoked?: boolean }
-): Promise<SharedLinkRow[]> {
-  const rows = await listSharedLinks(opts)
-  return rows.filter((row) => row.sessionId === sessionId || row.sessionIds?.includes(sessionId))
+): Promise<SharedLinkSummary[]> {
+  return listSharedLinkSummaries({
+    ...opts,
+    where: (row) => row.sessionId === sessionId || Boolean(row.sessionIds?.includes(sessionId)),
+  })
 }
 
 export async function getSharedLinkByCode(code: string): Promise<SharedLinkRow | undefined> {

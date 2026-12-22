@@ -60,7 +60,7 @@ function makeGrantView(
 }
 
 describe("resolveFilesEntryAccess", () => {
-  it("matches live snapshot shares by recorded code or contentHash, stripping secret URL fragments", async () => {
+  it("matches live snapshot shares by recorded code or contentHash", async () => {
     const result = await resolveFilesEntryAccess(
       makeEntry({
         key: "session-upload:hash-1",
@@ -85,7 +85,7 @@ describe("resolveFilesEntryAccess", () => {
             code: "code-recorded",
             kind: "file-bundle",
             title: "Bundle A",
-            url: "https://share.example/share/view?c=code-recorded#k=secret-key-1",
+            publicUrl: "https://share.example/share/view?c=code-recorded",
             createdAt: 900,
             expiresAt: 5_000,
             burnAfterRead: false,
@@ -97,7 +97,7 @@ describe("resolveFilesEntryAccess", () => {
             code: "code-by-hash",
             kind: "chat-html",
             title: "Chat Share",
-            url: "https://share.example/share/view?c=code-by-hash#k=secret-key-2",
+            publicUrl: "https://share.example/share/view?c=code-by-hash",
             createdAt: 950,
             expiresAt: 6_000,
             burnAfterRead: false,
@@ -116,7 +116,7 @@ describe("resolveFilesEntryAccess", () => {
             code: "code-expired",
             kind: "file-bundle",
             title: "Old",
-            url: "https://share.example/share/view?c=code-expired#k=secret",
+            publicUrl: "https://share.example/share/view?c=code-expired",
             createdAt: 100,
             expiresAt: 999,
             burnAfterRead: false,
@@ -146,6 +146,7 @@ describe("resolveFilesEntryAccess", () => {
       },
     ])
     expect(result.liveGrants).toEqual([])
+    expect(result.unchecked).toEqual([])
   })
 
   it("matches live FileSpace grants across workspace-file and Dexie mounts and ignores locked/revoked grants", async () => {
@@ -274,5 +275,104 @@ describe("resolveFilesEntryAccess", () => {
       ],
     })
     expect(artifactAccess.liveGrants.map((g) => g.id)).toEqual(["g-art"])
+  })
+
+  describe("a source that cannot be read is reported, not taken as empty (F01)", () => {
+    const uploads = {
+      mountId: "uploads",
+      relPath: "a.txt",
+      isDir: false,
+      mountFingerprint: "fp",
+      virtualPath: "/uploads/a.txt",
+    }
+    const link = {
+      id: "sl_1",
+      code: "found",
+      kind: "file-bundle" as const,
+      publicUrl: "https://share.example/share/view?c=found",
+      createdAt: 1,
+      burnAfterRead: false,
+      hasPassphrase: false,
+      revoked: false,
+      files: [{ path: "/a.txt", size: 1, sha256: "h" }],
+    }
+    const upload = makeEntry({ key: "upload:u1", kind: "upload", sourceId: "u1", contentHash: "h" })
+    const working = {
+      now: () => 1_000,
+      hasLiveGrants: () => true,
+      getLibraryItem: async () => undefined,
+      listSharedLinks: async () => [],
+      listLiveGrants: async () => [],
+      loadFileSpace: async () => {
+        throw new Error("not needed")
+      },
+      listDexieEntries: async () => ({ uploads: [], artifacts: [] }),
+    }
+    const fail = async () => {
+      throw new Error("unavailable")
+    }
+
+    it("confirms nothing is shared when every source answered", async () => {
+      expect(await resolveFilesEntryAccess(upload, working)).toEqual({
+        sharedLinks: [],
+        liveGrants: [],
+        unchecked: [],
+      })
+    })
+
+    it("names the share links when they or the item cannot be read", async () => {
+      expect(
+        (await resolveFilesEntryAccess(upload, { ...working, listSharedLinks: fail })).unchecked
+      ).toEqual(["share-links"])
+      const withoutItem = await resolveFilesEntryAccess(upload, {
+        ...working,
+        getLibraryItem: fail,
+        listSharedLinks: async () => [link],
+      })
+      // A link matched by content is still shown.
+      expect(withoutItem.sharedLinks.map((l) => l.code)).toEqual(["found"])
+      expect(withoutItem.unchecked).toEqual(["share-links"])
+    })
+
+    it("names live grants when one conversation cannot be asked, keeping the others", async () => {
+      const result = await resolveFilesEntryAccess(
+        { ...upload, originSessionId: "s1", sessionIds: ["s1", "s2"] },
+        {
+          ...working,
+          listLiveGrants: async ({ sessionId }) => {
+            if (sessionId === "s1") throw new Error("host busy")
+            return [makeGrantView("g2", [{ ...uploads, relPath: "" }], { sessionId: "s2" })]
+          },
+        }
+      )
+      expect(result.liveGrants.map((g) => g.id)).toEqual(["g2"])
+      expect(result.unchecked).toEqual(["live-grants"])
+    })
+
+    it("names live grants when a grant cannot be matched to the file", async () => {
+      const listLiveGrants = async () => [makeGrantView("g", [uploads])]
+      expect(
+        await resolveFilesEntryAccess(upload, {
+          ...working,
+          listLiveGrants,
+          listDexieEntries: fail,
+        })
+      ).toMatchObject({ liveGrants: [], unchecked: ["live-grants"] })
+      expect(
+        await resolveFilesEntryAccess(
+          makeEntry({
+            key: "workspace-file:w",
+            kind: "workspace-file",
+            workspace: {
+              sessionId: "s1",
+              workspaceRoot: "/repo",
+              executionRoot: "/repo",
+              relPath: "a.txt",
+            },
+          }),
+          { ...working, listLiveGrants, loadFileSpace: fail }
+        )
+      ).toMatchObject({ liveGrants: [], unchecked: ["live-grants"] })
+    })
   })
 })

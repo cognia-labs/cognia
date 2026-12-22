@@ -571,7 +571,7 @@ export function ShareLinkDialog({
       setRevoked(true)
     } catch (err) {
       log.error("share-revoke-failed", { error: err instanceof Error ? err.message : String(err) })
-      setError(t("errorGeneric"))
+      setError(t("myShares.revokeFailed"))
     } finally {
       setRevoking(false)
     }

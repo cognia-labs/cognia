@@ -644,6 +644,7 @@ it("lists active snapshot shares and live FileSpace grants and revokes shares on
         matchedPaths: ["/uploads/notes.md"],
       },
     ],
+    unchecked: [],
   }))
   revokeSharedLink.mockImplementation(async () => {
     revoked = true
@@ -679,6 +680,88 @@ it("lists active snapshot shares and live FileSpace grants and revokes shares on
   await waitFor(() =>
     expect(screen.queryByTestId("files-preview-share-link-sh_live")).not.toBeInTheDocument()
   )
+})
+
+describe("says a file is not shared only when that was checked (F01)", () => {
+  const grant = {
+    id: "lg",
+    sessionId: "s1",
+    label: "Partner SFTP",
+    audienceKind: "credentials" as const,
+    protocols: ["sftp" as const],
+    permissions: ["read" as const],
+    status: "active" as const,
+    expiresAt: 88_000,
+    matchedPaths: ["/uploads/notes.md"],
+  }
+  function open(accessFor?: FilesOps["accessFor"]) {
+    payload.mockResolvedValue({ blob: new Blob(["body"]), filename: "notes.md" })
+    const backend: FilesBackend = {
+      source: { entries: [], imagesTruncated: false, loadMoreImages: jest.fn(), folders: [] },
+      ops: {
+        mode: "local",
+        capabilities: {
+          createDocuments: true,
+          share: true,
+          open: "navigate",
+          workspaceFiles: true,
+        },
+        payloadFor: payload,
+        ...(accessFor ? { accessFor } : {}),
+      } as unknown as FilesOps,
+    }
+    render(
+      <FilesBackendProvider backend={backend}>
+        <FilesPreviewPane entry={entry({})} actions={actions()} onClose={jest.fn()} />
+      </FilesBackendProvider>
+    )
+  }
+
+  it("confirms it when every source answered", async () => {
+    open(async () => ({ sharedLinks: [], liveGrants: [], unchecked: [] }))
+    expect(await screen.findByTestId("files-preview-access-private")).toBeInTheDocument()
+    expect(screen.queryByTestId("files-preview-access-unchecked")).toBeNull()
+  })
+
+  it("says it could not check when the read fails, and checks again", async () => {
+    const user = userEvent.setup()
+    const accessFor = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ sharedLinks: [], liveGrants: [], unchecked: [] })
+    open(accessFor)
+    expect(await screen.findByTestId("files-preview-access-unchecked")).toHaveTextContent(
+      "Couldn’t check who can see this file."
+    )
+    expect(screen.queryByTestId("files-preview-access-private")).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Check again" }))
+    expect(await screen.findByTestId("files-preview-access-private")).toBeInTheDocument()
+    expect(accessFor).toHaveBeenCalledTimes(2)
+  })
+
+  it("names what it could not check when nothing was found", async () => {
+    open(async () => ({ sharedLinks: [], liveGrants: [], unchecked: ["live-grants"] }))
+    expect(await screen.findByTestId("files-preview-access-unchecked")).toHaveTextContent(
+      "No shares found, but this file may still be shared. Couldn’t check: live FileSpace grants."
+    )
+    expect(screen.queryByTestId("files-preview-access-private")).toBeNull()
+  })
+
+  it("keeps the shares it found beside what it could not check", async () => {
+    open(async () => ({ sharedLinks: [], liveGrants: [grant], unchecked: ["share-links"] }))
+    expect(await screen.findByTestId("files-preview-live-grant-lg")).toBeInTheDocument()
+    expect(screen.getByTestId("files-preview-access-unchecked")).toHaveTextContent(
+      "There may be more shares. Couldn’t check: share links."
+    )
+  })
+
+  it("does not claim it where access cannot be asked at all", async () => {
+    open()
+    expect(await screen.findByTestId("files-preview-access-unchecked")).toHaveTextContent(
+      "Couldn’t check who can see this file."
+    )
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull()
+  })
 })
 
 describe("a team file (ADR-0262 S5)", () => {
@@ -752,9 +835,36 @@ describe("a team file (ADR-0262 S5)", () => {
       "A preview. To change it, upload a new version."
     )
     expect(screen.getByTestId("files-preview-team-access")).toHaveTextContent(
-      "Everyone in this workspace can see it."
+      "Everyone in this workspace can see it, and so can anyone it was shared with directly."
     )
     expect(screen.queryByTestId("files-preview-access-section")).toBeNull()
+  })
+
+  it.each([
+    ["at the top of the workspace", { path: "notes.md" }, "Everyone in this workspace can see it"],
+    ["in a folder", { path: "Specs/notes.md" }, "People who can open its folder can see it"],
+    [
+      "shared directly",
+      {
+        path: "notes.md",
+        sharedGrant: { grantId: "g", permission: "write" as const, grantedByUserId: null },
+      },
+      "Shared with you directly. You can view and edit it.",
+    ],
+  ])("says who can see a file %s (F02)", async (_where, where, expected) => {
+    const { wrapper } = team()
+    const base = teamEntry()
+    render(
+      <FilesPreviewPane
+        entry={{ ...base, team: { ...base.team!, ...where } }}
+        actions={actions()}
+        onClose={jest.fn()}
+      />,
+      { wrapper }
+    )
+    const access = await screen.findByTestId("files-preview-team-access")
+    expect(access).toHaveTextContent(expected)
+    if (!expected.startsWith("Everyone")) expect(access).not.toHaveTextContent("Everyone")
   })
 
   it("previews only small files: above 50 MiB it says to download, without reading", () => {

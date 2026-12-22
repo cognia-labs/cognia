@@ -102,7 +102,9 @@ it("reads the picked items, then shares them as one bundle and remembers what it
   expect(lastProps().picked).toEqual({ files: undefined })
   await waitFor(() => expect(lastProps().picked.files).toHaveLength(2))
   // Trashed and vanished keys are not shared.
-  expect(resolveSelection).toHaveBeenCalledWith([ENTRIES[0], ENTRIES[1]], [])
+  expect(resolveSelection).toHaveBeenCalledWith([ENTRIES[0], ENTRIES[1]], [], {
+    signal: expect.any(AbortSignal),
+  })
 
   const built = await lastProps().buildPayload()
   expect(mockAuthorize).toHaveBeenCalledWith(selection)
@@ -113,6 +115,21 @@ it("reads the picked items, then shares them as one bundle and remembers what it
 
   lastProps().onCreated({ code: "C", url: "u" }, [selection.files[1]!])
   expect(mockRecord).toHaveBeenCalledWith([ENTRIES[1]], "C")
+})
+
+it("stops reading the items when it is closed (P08)", async () => {
+  let signal: AbortSignal | undefined
+  const resolveSelection = jest.fn(
+    (_entries: unknown, _folders: unknown, options?: { signal?: AbortSignal }) => {
+      signal = options?.signal
+      return new Promise<FilesShareSelection>(() => {})
+    }
+  )
+  act(() => useFilesLibraryStore.getState().openShare(["canvas:a"]))
+  render(<FilesShareDialog entries={ENTRIES} folders={[]} resolveSelection={resolveSelection} />)
+  expect(signal?.aborted).toBe(false)
+  act(() => lastProps().onOpenChange(false))
+  expect(signal?.aborted).toBe(true)
 })
 
 it("titles a single item by its name and names items with nothing stored", async () => {

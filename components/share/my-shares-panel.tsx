@@ -18,16 +18,20 @@ import { CopyFeedbackIcon } from "@/components/shared/animated-action-icon"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { getSessionsByIds } from "@/lib/db/sessions"
-import { listSharedLinks } from "@/lib/db/shared-links"
+import { getSharedLinkByCode, listSharedLinkSummaries } from "@/lib/db/shared-links"
 import { formatBytes } from "@/lib/perf/backend/format"
 import { revokeShareLink, getShareStats } from "@/lib/share/client"
 import { extendShareLink } from "@/lib/share/renew"
+import { openExternal } from "@/lib/tauri/opener"
 import { FileShareRefusedError, type FileShareRefusal } from "@/lib/filespace/share-files"
 import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { toast } from "sonner"
 import { createLogger } from "@cognia/logging"
 
 const log = createLogger("my-shares")
+
+/** Links shown at first, and added by each "Show more". */
+const PAGE_SIZE = 50
 
 const REFUSAL_KEY: Record<FileShareRefusal, string> = {
   "public-snapshots-disabled": "files.refused.publicSnapshotsDisabled",
@@ -40,8 +44,12 @@ const REFUSAL_KEY: Record<FileShareRefusal, string> = {
 export function MySharesPanel() {
   const t = useTranslations("share.myShares")
   const tShare = useTranslations("share")
+  const [limit, setLimit] = useState(PAGE_SIZE)
   // Reactive: revoking a link flips its Dexie row and this list re-renders.
-  const rows = useLiveQuery(() => listSharedLinks(), [])
+  // One row past the page says whether there is more to show.
+  const listed = useLiveQuery(() => listSharedLinkSummaries({ limit: limit + 1 }), [limit])
+  const rows = listed?.slice(0, limit)
+  const hasMore = (listed?.length ?? 0) > limit
   // The conversations links came from (ADR-0222), looked up by id so a
   // renamed conversation reads as it is now and a deleted one says so.
   // Includes both single-session (`sessionId`) and batch (`sessionIds`) links.
@@ -72,7 +80,32 @@ export function MySharesPanel() {
     []
   )
 
-  const onCopy = async (url: string, code: string) => {
+  // The key that opens a link is read only for the link being used.
+  const readFullUrl = async (code: string): Promise<string | null> => {
+    try {
+      const url = (await getSharedLinkByCode(code))?.url
+      if (url?.includes("#")) return url
+    } catch (err) {
+      log.error("link-key-read-failed", { error: err instanceof Error ? err.message : String(err) })
+    }
+    toast.error(t("linkUnavailable"))
+    return null
+  }
+
+  const onOpen = async (code: string) => {
+    const url = await readFullUrl(code)
+    if (!url) return
+    try {
+      await openExternal(url)
+    } catch (err) {
+      log.error("open-failed", { error: err instanceof Error ? err.message : String(err) })
+      toast.error(t("openFailed"))
+    }
+  }
+
+  const onCopy = async (code: string) => {
+    const url = await readFullUrl(code)
+    if (!url) return
     const ok = await copyTextToClipboard(url, { scope: "share", logger: log })
     if (!ok) return
     setCopiedCode(code)
@@ -121,8 +154,10 @@ export function MySharesPanel() {
     setRevoking(code)
     try {
       await revokeShareLink(code)
+      toast.success(t("revokedToast"))
     } catch (err) {
       log.error("revoke-failed", { error: err instanceof Error ? err.message : String(err) })
+      toast.error(t("revokeFailed"))
     } finally {
       setRevoking(null)
     }
@@ -219,14 +254,17 @@ export function MySharesPanel() {
               variant="ghost"
               size="icon"
               aria-label={t("copy")}
-              onClick={() => void onCopy(row.url, row.code)}
+              onClick={() => void onCopy(row.code)}
             >
               <CopyFeedbackIcon copied={copiedCode === row.code} size={16} />
             </Button>
-            <Button asChild variant="ghost" size="icon" aria-label={t("open")}>
-              <a href={row.url} target="_blank" rel="noreferrer">
-                <ExternalLinkIcon className="size-4" />
-              </a>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t("open")}
+              onClick={() => void onOpen(row.code)}
+            >
+              <ExternalLinkIcon className="size-4" />
             </Button>
             <Button
               variant="ghost"
@@ -249,6 +287,12 @@ export function MySharesPanel() {
           </li>
         ))}
       </ul>
+
+      {hasMore && (
+        <Button variant="outline" size="sm" onClick={() => setLimit((prev) => prev + PAGE_SIZE)}>
+          {t("showMore")}
+        </Button>
+      )}
     </section>
   )
 }

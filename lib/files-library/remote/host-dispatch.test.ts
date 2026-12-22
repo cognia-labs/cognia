@@ -682,6 +682,7 @@ it("returns sanitized snapshot shares and live FileSpace grants over files_libra
           matchedPaths: ["/artifacts/Spec.md"],
         },
       ],
+      unchecked: ["share-links"],
     }),
   })
   await expect(call("files_library_access_get", { key: "artifact:a1" }, d)).resolves.toEqual({
@@ -690,6 +691,7 @@ it("returns sanitized snapshot shares and live FileSpace grants over files_libra
       expect.objectContaining({ code: "sh_1", url: "https://share.example/share/view?c=sh_1" }),
     ],
     liveGrants: [expect.objectContaining({ id: "lg_1", matchedPaths: ["/artifacts/Spec.md"] })],
+    unchecked: ["share-links"],
   })
   await expect(call("files_library_access_get", { key: "artifact:missing" }, d)).resolves.toEqual({
     ok: false,

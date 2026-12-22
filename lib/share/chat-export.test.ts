@@ -51,6 +51,14 @@ jest.mock("./chat-media", () => ({
   materializeChatShareMedia: (messages: unknown[]) => materializeChatShareMedia(messages),
 }))
 
+const resolveMessages = jest.fn()
+jest.mock("@/lib/export/resolve-session-messages", () => ({
+  resolveAuthoritativeSessionMessages: (...args: unknown[]) => resolveMessages(...args),
+}))
+const actualResolve = jest.requireActual<typeof import("@/lib/export/resolve-session-messages")>(
+  "@/lib/export/resolve-session-messages"
+).resolveAuthoritativeSessionMessages
+
 const session = { id: "s1", title: "My chat" } as ChatSession
 const assertSharedSessionExport = jest.fn()
 jest.mock("@/lib/collab/shared-session-access", () => ({
@@ -67,6 +75,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
 beforeEach(() => {
   jest.clearAllMocks()
   sortBy.mockResolvedValue([{ id: "m1" }])
+  resolveMessages.mockImplementation(actualResolve)
   assertSharedSessionExport.mockResolvedValue(undefined)
   getCharacter.mockResolvedValue(undefined)
   getSession.mockResolvedValue(session)
@@ -263,6 +272,118 @@ describe("buildChatShare media and branches (ADR-0222)", () => {
     )
     expect(build.attachments).toEqual([attachment])
     expect(build.unavailableMedia).toBe(2)
+  })
+})
+
+/** An edited question: the first version and its image reply are hidden. */
+function editedThread(sessionId: string) {
+  const row = (id: string, metadata: object, part: object) => ({
+    id,
+    sessionId,
+    role: "user",
+    metadata,
+    parts: [part],
+  })
+  return [
+    row(`${sessionId}-old`, { branchGroupId: "g", branchIndex: 0 }, { type: "text", text: "old" }),
+    row(
+      `${sessionId}-old-image`,
+      { branchOwnerId: `${sessionId}-old` },
+      { type: "file", url: "cognia-media:old", mediaType: "image/gif" }
+    ),
+    row(
+      `${sessionId}-new`,
+      { branchGroupId: "g", branchIndex: 1 },
+      { type: "text", text: "current" }
+    ),
+  ]
+}
+const materializedIds = () =>
+  (materializeChatShareMedia.mock.calls[0]![0] as Array<{ id: string }>).map((row) => row.id)
+
+describe("a share publishes one set of messages (S01)", () => {
+  it("collects media only from the branch the transcript shows", async () => {
+    sortBy.mockResolvedValue(editedThread("s1"))
+    await buildChatShare({ format: "html", session })
+    expect(materializedIds()).toEqual(["s1-new"])
+  })
+
+  it("follows the owner's branch choice and ignores all-branches for a readable format", async () => {
+    sortBy.mockResolvedValue(editedThread("s1"))
+    await buildChatShare({
+      format: "text",
+      session: { ...session, activeBranchByGroup: { g: "s1-old" } },
+      includeAllBranches: true,
+    })
+    expect(materializedIds()).toEqual(["s1-old", "s1-old-image"])
+  })
+
+  it("keeps every branch's media when a JSONL share asks for all of them", async () => {
+    sortBy.mockResolvedValue(editedThread("s1"))
+    await buildChatShare({ format: "jsonl", session, includeAllBranches: true })
+    expect(materializedIds()).toEqual(["s1-old", "s1-old-image", "s1-new"])
+  })
+
+  it("applies to every conversation of a bundle, reading the rows once (P10)", async () => {
+    // Interleaved, as one createdAt-sorted read returns them.
+    const [a, b] = [editedThread("s1"), editedThread("s2")]
+    sortBy.mockResolvedValueOnce(a.flatMap((row, index) => [row, b[index]!]))
+    await buildMultiChatShare({
+      sessions: [{ ...session, id: "s2" }, session],
+      title: "Selection",
+      copy: { count: "2", navigationLabel: "n", previous: "p", next: "x", frameTitle: "f" },
+    })
+    expect(materializedIds()).toEqual(["s2-new", "s1-new"])
+    expect(sortBy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("revalidating against the Host's history on a paired device (S09)", () => {
+  const marked = {
+    id: "early-private",
+    sessionId: "s1",
+    role: "assistant",
+    parts: [{ type: "text", text: "private" }],
+    metadata: {
+      personalMarks: [{ person: { kind: "local-person" }, source: "lark-user", markedAt: 1 }],
+    },
+  }
+  const recent = { id: "recent", sessionId: "s1", role: "user", parts: [] }
+
+  beforeEach(() => {
+    // The local window lacks the early message the Host still holds.
+    sortBy.mockResolvedValue([recent])
+  })
+
+  it("accepts a snapshot whose withheld message is outside the local window", async () => {
+    resolveMessages.mockResolvedValue({ session, messages: [marked, recent], source: "host" })
+    const build = await buildChatShare({ format: "html", session })
+    await expect(assertPersonalShareSnapshot(build.payload)).resolves.toBeUndefined()
+  })
+
+  it("still refuses when a message is marked on the Host after the build", async () => {
+    resolveMessages.mockResolvedValueOnce({ session, messages: [recent], source: "host" })
+    const build = await buildChatShare({ format: "html", session })
+    resolveMessages.mockResolvedValue({ session, messages: [marked, recent], source: "host" })
+    await expect(assertPersonalShareSnapshot(build.payload)).rejects.toThrow("snapshot changed")
+  })
+
+  it("reads a branch's parent from the Host too", async () => {
+    getSession.mockImplementation(async (id: string) => ({ ...session, id }))
+    resolveMessages.mockImplementation(async (target: ChatSession) => ({
+      session: target,
+      messages: target.id === "parent" ? [marked] : [recent],
+      source: "host",
+    }))
+    const build = await buildChatShare({
+      format: "html",
+      session: {
+        ...session,
+        branchSeed: { kind: "summary", content: "seed" },
+        parentSessionId: "parent",
+      },
+    })
+    expect(build.payload.title).toBe("Conversation")
   })
 })
 

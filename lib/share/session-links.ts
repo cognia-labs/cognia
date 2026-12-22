@@ -9,23 +9,22 @@
  * conversations that still work, and revoking them.
  */
 
-import { listSharedLinks, type SharedLinkRow } from "@/lib/db/shared-links"
+import { listSharedLinkSummaries, type SharedLinkSummary } from "@/lib/db/shared-links"
 import { revokeShareLink } from "@/lib/share/client"
 
 /** Links made from any of `sessionIds` that are neither revoked nor expired. */
 export async function listLiveShareLinksForSessions(
   sessionIds: readonly string[],
   now: number = Date.now()
-): Promise<SharedLinkRow[]> {
+): Promise<SharedLinkSummary[]> {
   if (sessionIds.length === 0) return []
   const wanted = new Set(sessionIds)
-  const rows = await listSharedLinks()
-  return rows.filter(
-    (row) =>
+  return listSharedLinkSummaries({
+    where: (row) =>
       ((row.sessionId !== undefined && wanted.has(row.sessionId)) ||
         (row.sessionIds?.some((id) => wanted.has(id)) ?? false)) &&
-      (row.expiresAt === undefined || row.expiresAt > now)
-  )
+      (row.expiresAt === undefined || row.expiresAt > now),
+  })
 }
 
 export interface RevokeSessionLinksResult {

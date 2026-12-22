@@ -1,5 +1,5 @@
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { SharedLinkRow } from "@/lib/db/shared-links"
+import type { SharedLinkSummary } from "@/lib/db/shared-links"
 import type { ToolSurfaceContext } from "@/lib/modules/manifest-types"
 import type { ShareFileCandidate } from "@/lib/share/file-selection"
 import type { ConversationFileSpace, FileSpacePath } from "@/types/filespace"
@@ -177,7 +177,7 @@ function deps(patch: Partial<FilespaceToolDeps> = {}): FilespaceToolDeps {
       async () =>
         [
           { code: "MINE", title: "Files from Design review", createdAt: 1, files: [{}, {}] },
-        ] as unknown as SharedLinkRow[]
+        ] as unknown as SharedLinkSummary[]
     ),
     revokeShareLink: jest.fn(async () => undefined),
     listLiveGrants: jest.fn(async () => [grant("fg_1")]),

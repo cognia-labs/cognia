@@ -67,6 +67,11 @@ jest.mock("@/lib/share/client", () => {
   }
 })
 
+const mockGetSharedLinkByCode = jest.fn()
+jest.mock("@/lib/db/shared-links", () => ({
+  getSharedLinkByCode: (code: string) => mockGetSharedLinkByCode(code),
+}))
+
 jest.mock("@/lib/db/a2ui-templates", () => ({
   upsertTemplate: jest.fn(),
 }))
@@ -316,6 +321,41 @@ describe("useA2UIAppBuilder", () => {
       const stored = getAppInstancesCache().get("pub-app")
       expect(stored?.isPublished).toBe(false)
       expect(stored?.storeId).toBeUndefined()
+    })
+
+    it("stays published, with its link code, when the link could not be revoked", async () => {
+      getAppInstancesCache().set("pub-app", {
+        ...fullInstance("pub-app"),
+        isPublished: true,
+        publishedAt: 123,
+        storeId: "CODE1",
+      })
+      jest.mocked(revokeShareLink).mockRejectedValueOnce(new Error("offline"))
+      const { result } = renderHook(() => useA2UIAppBuilder())
+      await act(async () => {
+        await expect(result.current.unpublishApp("pub-app")).rejects.toThrow("offline")
+      })
+      const stored = getAppInstancesCache().get("pub-app")
+      expect(stored?.isPublished).toBe(true)
+      expect(stored?.storeId).toBe("CODE1")
+    })
+
+    it.each([
+      ["a pruned, expired link", undefined, false],
+      ["a link this device still lists", { code: "CODE1" }, true],
+    ])("without a credential, unpublishing %s", async (_case, row, published) => {
+      getAppInstancesCache().set("pub-app", {
+        ...fullInstance("pub-app"),
+        isPublished: true,
+        storeId: "CODE1",
+      })
+      mockGetSharedLinkByCode.mockResolvedValue(row)
+      jest.mocked(revokeShareLink).mockRejectedValueOnce(new ShareNotConfiguredError())
+      const { result } = renderHook(() => useA2UIAppBuilder())
+      await act(async () => {
+        await result.current.unpublishApp("pub-app").catch(() => undefined)
+      })
+      expect(getAppInstancesCache().get("pub-app")?.isPublished).toBe(published)
     })
 
     it("toggles favorite on and off without touching lastModified", async () => {

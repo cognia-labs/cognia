@@ -31,6 +31,7 @@ import { loadEffectiveFileSharingPolicy } from "@/lib/filespace/policy"
 import { isSensitivePath } from "@/lib/filespace/sensitive"
 import { FileShareRefusedError } from "@/lib/filespace/share-files"
 import { blobShareSource } from "@/lib/share/file-sources"
+import type { ShareBlobSource } from "@/lib/share/blobs"
 import { mimeForFileName, type ShareFileCandidate } from "@/lib/share/file-selection"
 import { fileBundlePayload } from "@/lib/share/payload"
 import type { SharePayload } from "@/lib/share/types"
@@ -38,7 +39,9 @@ import type { SharePayload } from "@/lib/share/types"
 import { downloadPayloadFor, type FilesDownloadPayload } from "./download"
 import { numberedPath, zipFolderPath } from "./export-zip"
 import { loadLiveShareCodes } from "./sources"
+import { safeFilename } from "./safe-filename"
 import { entrySource, type FilesEntry } from "./types"
+import { locateWorkspaceFile, workspaceFileShareSource } from "./workspace-files-io"
 
 /** The id prefix of a conversation somebody else shared in (`isSharedWithMe`). */
 const SHARED_SESSION_PREFIX = "shared:"
@@ -71,25 +74,65 @@ export interface FilesShareSelection {
 }
 
 export interface FilesShareSelectionDeps {
+  /** Every kind but a workspace file. */
   payloadFor: (entry: FilesEntry) => Promise<FilesDownloadPayload | null>
+  locateWorkspaceFile: typeof locateWorkspaceFile
   getSessions: (ids: readonly string[]) => Promise<Pick<ChatSession, "id" | "collaboration">[]>
 }
 
 const defaultSelectionDeps: FilesShareSelectionDeps = {
   payloadFor: downloadPayloadFor,
+  locateWorkspaceFile,
   getSessions: getSessionsByIds,
 }
 
+/** What one picked item would carry, with its bytes still where they are. */
+interface FilesShareContent {
+  filename: string
+  size: number
+  /** The type stored with the bytes, when there is one. */
+  storedType: string
+  open: (path: string) => ShareBlobSource
+}
+
+async function shareContentFor(
+  entry: FilesEntry,
+  deps: FilesShareSelectionDeps
+): Promise<FilesShareContent | null> {
+  if (entry.kind === "workspace-file") {
+    const found = entry.workspace ? await deps.locateWorkspaceFile(entry.workspace) : null
+    if (!found) return null
+    return {
+      filename: safeFilename(entry.title, "file"),
+      size: found.size,
+      storedType: "",
+      open: (path) => workspaceFileShareSource(found, path),
+    }
+  }
+  const payload = await deps.payloadFor(entry)
+  if (!payload) return null
+  const { blob, filename } = payload
+  return {
+    filename,
+    size: blob.size,
+    storedType: blob.type.split(";")[0] ?? "",
+    open: () => blobShareSource(blob),
+  }
+}
+
 /**
- * Read what each picked item would carry. Only Blob handles are taken — an
- * upload's bytes stay in IndexedDB until the share reads them chunk by chunk.
+ * Read what each picked item would carry: names and sizes only. An upload is
+ * a Blob handle whose bytes stay in IndexedDB, and a workspace file stays on
+ * its disk, until the share reads them chunk by chunk. `signal` stops at the
+ * next item, for a dialog closed while a long selection is being read.
  */
 export async function resolveFilesShareSelection(
   entries: readonly FilesEntry[],
   folders: readonly LibraryFolder[],
-  deps: Partial<FilesShareSelectionDeps> = {}
+  options: Partial<FilesShareSelectionDeps> & { signal?: AbortSignal } = {}
 ): Promise<FilesShareSelection> {
-  const { payloadFor, getSessions } = { ...defaultSelectionDeps, ...deps }
+  const { signal, ...overrides } = options
+  const deps: FilesShareSelectionDeps = { ...defaultSelectionDeps, ...overrides }
   const files: ShareFileCandidate[] = []
   const keyByPath = new Map<string, string>()
   const missing: FilesEntry[] = []
@@ -97,43 +140,48 @@ export async function resolveFilesShareSelection(
   const sessionIds = new Set<string>()
 
   for (const entry of entries) {
-    for (const id of [entry.originSessionId, ...entry.sessionIds]) if (id) sessionIds.add(id)
-    const payload = await payloadFor(entry)
-    if (!payload) {
+    signal?.throwIfAborted()
+    const sourceSessionIds = [
+      ...new Set([entry.originSessionId, ...entry.sessionIds].filter((id) => id !== undefined)),
+    ].filter((id) => id !== "")
+    for (const id of sourceSessionIds) sessionIds.add(id)
+    const content = await shareContentFor(entry, deps)
+    if (!content) {
       missing.push(entry)
       continue
     }
     const folder = zipFolderPath(entry, folders)
-    const base = folder ? `${folder}/${payload.filename}` : payload.filename
+    const base = folder ? `${folder}/${content.filename}` : content.filename
     // Viewers save files under these names, so paths compare as case-blind
     // file systems would.
     let relative = base
     for (let n = 2; taken.has(relative.toLowerCase()); n += 1) relative = numberedPath(base, n)
     const path =
       joinFileSpacePath(FILES_SHARE_ROOT, relative) ??
-      joinFileSpacePath(FILES_SHARE_ROOT, payload.filename)
+      joinFileSpacePath(FILES_SHARE_ROOT, content.filename)
     if (!path || keyByPath.has(path)) {
       missing.push(entry)
       continue
     }
     taken.add(relative.toLowerCase())
     keyByPath.set(path, entry.key)
-    const blob = payload.blob
     // A document's text is stored as plain text; its name says what it is.
-    const byName = mimeForFileName(payload.filename)
+    const byName = mimeForFileName(content.filename)
     files.push({
       path,
-      name: payload.filename,
+      name: content.filename,
       mime:
         entry.mediaType ||
-        (byName !== "application/octet-stream" ? byName : blob.type.split(";")[0] || byName),
-      size: blob.size,
+        (byName !== "application/octet-stream" ? byName : content.storedType || byName),
+      size: content.size,
       sensitive: isSensitivePath(relative),
-      open: async () => blobShareSource(blob),
+      sourceSessionIds,
+      open: async () => content.open(path),
     })
   }
 
-  const stored = await getSessions([...sessionIds])
+  signal?.throwIfAborted()
+  const stored = await deps.getSessions([...sessionIds])
   const found = new Set(stored.map((session) => session.id))
   const sessions = stored.filter((session) => session.collaboration !== undefined)
   const unverifiableSessionIds = [...sessionIds].filter(

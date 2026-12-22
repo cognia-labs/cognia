@@ -330,7 +330,9 @@ describe("ShareLinkDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create link" }))
     await screen.findByText("Your share link is ready")
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }))
-    expect(await screen.findByText("Could not create the share link.")).toBeInTheDocument()
+    expect(
+      await screen.findByText("Couldn’t revoke the link, so it still works. Try again.")
+    ).toBeInTheDocument()
   })
 
   it("does not deadlock previewing when sourceKey changes mid-preview and resets on controlled close", async () => {

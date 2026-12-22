@@ -3,6 +3,7 @@
 import {
   recordSharedLink,
   listSharedLinks,
+  listSharedLinkSummaries,
   listSharedLinksForSession,
   getSharedLinkByCode,
   markSharedLinkRevoked,
@@ -119,6 +120,75 @@ describe("listSharedLinks", () => {
 
     const all = await listSharedLinks({ includeRevoked: true })
     expect(all.map((r) => r.code)).toEqual(["GONE", "NEW", "OLD"])
+  })
+})
+
+describe("secrets are read per link, not per list (P09)", () => {
+  async function withCountingKeyring(
+    run: (mod: typeof import("./shared-links"), load: jest.Mock) => Promise<void>
+  ) {
+    const actualSchema = await import("./schema")
+    const saved = new Map<string, string>()
+    const load = jest.fn(async (k: string) => saved.get(k) ?? null)
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("./schema", () => actualSchema)
+      jest.doMock("@/lib/credentials/keyring-store", () => ({
+        createKeyringStore: () => ({
+          isPersistent: () => true,
+          save: async (k: string, v: string) => void saved.set(k, v),
+          load,
+          delete: async (k: string) => void saved.delete(k),
+        }),
+      }))
+      try {
+        await run(await import("./shared-links"), load)
+      } finally {
+        jest.dontMock("@/lib/credentials/keyring-store")
+        jest.dontMock("./schema")
+      }
+    })
+  }
+
+  it("lists summaries and a conversation's links without the keyring", async () => {
+    await withCountingKeyring(async (mod, load) => {
+      for (let i = 0; i < 5; i += 1) {
+        await mod.recordSharedLink(
+          input(`L${i}`, { createdAt: i, ownerToken: "tok", sessionId: i % 2 ? "odd" : "even" })
+        )
+      }
+      const page = await mod.listSharedLinkSummaries({ limit: 2 })
+      expect(page.map((row) => row.code)).toEqual(["L4", "L3"])
+      expect(page[0]).toMatchObject({ publicUrl: "https://share.example/v/L4" })
+      for (const secret of ["url", "ownerToken", "secretRefs"]) {
+        expect(page[0]).not.toHaveProperty(secret)
+      }
+      expect((await mod.listSharedLinksForSession("odd")).map((r) => r.code)).toEqual(["L3", "L1"])
+      expect(load).not.toHaveBeenCalled()
+
+      expect((await mod.getSharedLinkByCode("L4"))?.url).toBe("https://share.example/v/L4#k=abc")
+      expect(load).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it("reads only the secrets of the rows a filter keeps", async () => {
+    await withCountingKeyring(async (mod, load) => {
+      await mod.recordSharedLink(input("MINE", { ownerScope: "plugin:a", ownerToken: "t" }))
+      await mod.recordSharedLink(input("OTHER", { ownerScope: "plugin:b", ownerToken: "t" }))
+      const rows = await mod.listSharedLinks({ where: (row) => row.ownerScope === "plugin:a" })
+      expect(rows).toMatchObject([{ code: "MINE", url: expect.stringContaining("#k=abc") }])
+      expect(load).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it("strips the key from a row stored before secrets moved to the keyring", async () => {
+    await getDb().sharedLinks.put({
+      ...input("OLDROW"),
+      id: "sl_old",
+      ownerToken: "tok",
+      revoked: false,
+    })
+    const [row] = await listSharedLinkSummaries()
+    expect(JSON.stringify(row)).not.toMatch(/k=abc|tok/)
   })
 })
 

@@ -11,53 +11,78 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { getSettings, saveSettings } from "@/lib/db/settings"
+import { createLogger } from "@cognia/logging"
 import { setShareUploadSecret, hasShareUploadSecret } from "@/lib/share/config"
 import { toast } from "sonner"
 import { MySharesPanel } from "./my-shares-panel"
+
+const log = createLogger("share-settings")
 
 export function ShareSettingsCard() {
   const t = useTranslations("share.settings")
   const [url, setUrl] = useState("")
   const [secret, setSecret] = useState("")
-  const [secretSaved, setSecretSaved] = useState(false)
+  // The address a saved secret was found for: a secret belongs to one service,
+  // so typing another address must not keep claiming "a secret is saved".
+  const [secretSavedFor, setSecretSavedFor] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const shareUrl = url.trim()
+  const secretSaved = secretSavedFor === shareUrl
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       const settings = await getSettings()
-      if (cancelled) return
-      setUrl(settings.shareUrl ?? "")
-      const saved = await hasShareUploadSecret()
-      if (cancelled) return
-      setSecretSaved(saved)
+      if (!cancelled) setUrl(settings.shareUrl ?? "")
     })()
     return () => {
       cancelled = true
     }
   }, [])
 
+  useEffect(() => {
+    let cancelled = false
+    void hasShareUploadSecret(shareUrl).then((saved) => {
+      if (!cancelled) setSecretSavedFor(saved ? shareUrl : null)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [shareUrl])
+
   const onSave = async () => {
     setSaving(true)
     try {
-      await saveSettings({ shareUrl: url.trim() || undefined })
-      // Only write the secret when the user typed a new one; an empty field
-      // leaves the existing keyring entry untouched.
+      // The secret first: if it cannot be stored, the app keeps using the
+      // service it was using. An empty field leaves the saved secret as it is.
       if (secret) {
-        await setShareUploadSecret(secret)
+        await setShareUploadSecret(shareUrl, secret)
         setSecret("")
-        setSecretSaved(true)
+        setSecretSavedFor(shareUrl)
       }
+      await saveSettings({ shareUrl: shareUrl || undefined })
       toast.success(t("saved"))
+    } catch (error) {
+      log.error("share-settings-save-failed", {
+        error: error instanceof Error ? error.message : String(error),
+      })
+      toast.error(t("saveFailed"))
     } finally {
       setSaving(false)
     }
   }
 
   const onClearSecret = async () => {
-    await setShareUploadSecret("")
-    setSecretSaved(false)
-    toast.success(t("cleared"))
+    try {
+      await setShareUploadSecret(shareUrl, "")
+      setSecretSavedFor(null)
+      toast.success(t("cleared"))
+    } catch (error) {
+      log.error("share-secret-clear-failed", {
+        error: error instanceof Error ? error.message : String(error),
+      })
+      toast.error(t("clearFailed"))
+    }
   }
 
   return (
@@ -97,6 +122,7 @@ export function ShareSettingsCard() {
             </Button>
           )}
         </div>
+        <p className="text-xs text-muted-foreground">{t("secretScope")}</p>
       </div>
 
       <Button onClick={() => void onSave()} disabled={saving}>
