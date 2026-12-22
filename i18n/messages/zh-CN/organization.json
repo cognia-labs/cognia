@@ -36,9 +36,6 @@
     "noSeats": "没有工作区席位",
     "seat": "{workspace} · {role}",
     "ownedConversations": "{count, plural, other {拥有 # 个共享对话}}",
-    "handoversTitle": "{count, plural, other {# 个对话等待新的所有者}}",
-    "handoversBody": "这些共享对话中剩下的人都不能成为所有者。请在对应工作区的成员列表中接管。",
-    "handoverRow": "由 {creator} 发起 · {members, plural, other {# 位成员}}",
     "offboardHandsOn": "{count, plural, other {对方拥有 # 个共享对话，每个对话会移交给其他成员，或等待管理员接管。}}",
     "reason": {
       "orgRoleChanged": "从人员列表更改了组织角色",
@@ -52,10 +49,8 @@
     "assignPerson": "选择 {name} 分配到空间",
     "assignOpen": "分配空间（{count} 人）",
     "assignClear": "清空选择",
-    "assignHint": "将 {names} 添加为长期空间成员。已有席位的角色及有效期保持不变。",
-    "assignFailure": "{person} · {workspace} · 失败 · {message}",
-    "assignSuccess": "{person} · {workspace} · 已添加为长期成员",
-    "assignExisting": "{person} · {workspace} · 未更改 · {role} · {term}",
+    "assignHint": "将 {names} 加入所选空间。已有席位保持原角色和期限。",
+    "assignFailure": "{person} · {workspace} · {message}",
     "assignEmpty": "没有可分配的活跃空间。",
     "assignConfirm": "确认分配",
     "directory": {
@@ -79,8 +74,20 @@
         "pause": "暂停",
         "resume": "恢复",
         "update": "更新"
-      }
-    }
+      },
+      "mappingDetail": "{group} · {workspace} · {from} → {to}",
+      "noMapping": "无席位"
+    },
+    "assignSeat": "{person} · {workspace} · {role} · {term}",
+    "assignRole": "新席位的角色",
+    "assignTerm": "新席位的期限",
+    "assignGroup": {
+      "assigned": "已新增",
+      "existing": "已有席位，保持不变",
+      "failed": "需要单独处理"
+    },
+    "refreshFailed": "列表刷新失败。当前显示上次成功加载的人员。",
+    "explainAccess": "查看 {name} 的权限说明"
   },
   "workspaces": {
     "refresh": "刷新",
@@ -139,5 +146,42 @@
     "activity": "{name} 的活动",
     "openMembers": "成员",
     "openActivity": "活动"
+  },
+  "access": {
+    "title": "{name} 的权限说明",
+    "description": "选择共享空间，查看服务器允许的操作及原因。不会打开此人的任何内容。",
+    "workspace": "空间",
+    "chooseWorkspace": "选择空间",
+    "standing": "身份与席位",
+    "orgRole": "组织角色：{role}",
+    "noOrgRole": "不是组织成员",
+    "seat": "直接席位：{role}",
+    "noSeat": "在此空间没有直接席位",
+    "seatLasts": "长期有效",
+    "seatEnds": "{date} 到期",
+    "seatEnded": "已于 {date} 到期",
+    "paused": "访问自 {date} 起暂停",
+    "workspaceState": {
+      "archived": "空间已归档：可读，不可更改",
+      "retired": "空间已停用：清除前可读"
+    },
+    "opensBy": "可通过以下方式进入：{sources}",
+    "opensNot": "无法进入。",
+    "source": {
+      "membership": "直接席位（{role}）",
+      "org-admin": "组织管理身份（{role}）"
+    },
+    "actions": "操作",
+    "allowed": "允许",
+    "reason": {
+      "no_standing": "在此没有角色或席位",
+      "member_paused": "访问已暂停",
+      "seat_expired": "席位已到期",
+      "role_insufficient": "当前角色不包含此操作",
+      "workspace_archived": "空间已归档",
+      "workspace_retired": "空间已停用"
+    },
+    "withoutSeat": "移除直接席位后",
+    "withoutSeatNothing": "不保留任何权限。"
   }
 }

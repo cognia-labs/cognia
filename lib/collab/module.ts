@@ -42,6 +42,8 @@ export default defineHostModule({
   // links, membership administration, refresh scheduling, file sharing policy,
   // and the org hooks the workspace, issues and canvas surfaces render.
   api: [
+    "hooks/collab/use-access-requests.ts",
+    "hooks/collab/use-collab-access-signal.ts",
     "hooks/collab/use-collab-feature.ts",
     "hooks/collab/use-collab-mention-candidates.ts",
     "hooks/collab/use-current-collab-org.ts",
@@ -49,6 +51,7 @@ export default defineHostModule({
     "hooks/collab/use-shared-chat-enabled.ts",
     "hooks/collab/use-shared-room-settings.ts",
     "hooks/collab/use-shared-session-members.ts",
+    "hooks/collab/use-shared-workspace-state.ts",
     "hooks/collab/use-shared-workspaces.ts",
     "lib/collab/capabilities.ts",
     "lib/collab/client.ts",

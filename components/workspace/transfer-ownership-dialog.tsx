@@ -51,17 +51,9 @@ export interface TransferOwnershipDialogProps {
 
 export function TransferOwnershipDialog({
   target,
-  busy,
   onCancel,
-  onConfirm,
+  ...form
 }: TransferOwnershipDialogProps) {
-  const t = useTranslations("workspace.members.transfer")
-  const tCommon = useTranslations("common")
-  const tOrgRole = useTranslations("workspace.members.orgRole")
-  // Admin by default: stepping down to plain member also gives up the
-  // management the outgoing owner most often still needs during a handover.
-  const [stepDownTo, setStepDownTo] = useState<PreviousOwnerRole>("admin")
-
   return (
     <AlertDialog
       open={target !== null}
@@ -70,45 +62,65 @@ export function TransferOwnershipDialog({
       }}
     >
       <AlertDialogContent data-testid="workspace-transfer-ownership">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("title", { name: target?.name ?? "" })}</AlertDialogTitle>
-          <AlertDialogDescription>{t("body")}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="workspace-transfer-step-down">{t("stepDownLabel")}</Label>
-          <Select
-            value={stepDownTo}
-            onValueChange={(value) => setStepDownTo(value as PreviousOwnerRole)}
-          >
-            <SelectTrigger
-              id="workspace-transfer-step-down"
-              className="w-40"
-              data-testid="workspace-transfer-step-down"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {STEP_DOWN_ROLES.map((role) => (
-                <SelectItem key={role} value={role}>
-                  {tOrgRole(role)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <AlertDialogFooter>
-          <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
-          <AlertDialogAction
-            disabled={busy || !target}
-            data-testid="workspace-transfer-confirm"
-            onClick={() => {
-              if (target) onConfirm({ toUserId: target.userId, previousOwnerRole: stepDownTo })
-            }}
-          >
-            {t("confirm")}
-          </AlertDialogAction>
-        </AlertDialogFooter>
+        {/* Mounted per opening and person, so no choice carries over to the next. */}
+        {target ? <TransferForm key={target.userId} target={target} {...form} /> : null}
       </AlertDialogContent>
     </AlertDialog>
+  )
+}
+
+function TransferForm({
+  target,
+  busy,
+  onConfirm,
+}: Pick<TransferOwnershipDialogProps, "busy" | "onConfirm"> & {
+  target: NonNullable<TransferOwnershipDialogProps["target"]>
+}) {
+  const t = useTranslations("workspace.members.transfer")
+  const tCommon = useTranslations("common")
+  const tOrgRole = useTranslations("workspace.members.orgRole")
+  // Admin by default: stepping down to plain member also gives up the
+  // management the outgoing owner most often still needs during a handover.
+  const [stepDownTo, setStepDownTo] = useState<PreviousOwnerRole>("admin")
+
+  return (
+    <>
+      <AlertDialogHeader>
+        <AlertDialogTitle>{t("title", { name: target.name })}</AlertDialogTitle>
+        <AlertDialogDescription>{t("body")}</AlertDialogDescription>
+      </AlertDialogHeader>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="workspace-transfer-step-down">{t("stepDownLabel")}</Label>
+        <Select
+          value={stepDownTo}
+          onValueChange={(value) => setStepDownTo(value as PreviousOwnerRole)}
+        >
+          <SelectTrigger
+            id="workspace-transfer-step-down"
+            className="w-40"
+            data-testid="workspace-transfer-step-down"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {STEP_DOWN_ROLES.map((role) => (
+              <SelectItem key={role} value={role}>
+                {tOrgRole(role)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <AlertDialogFooter>
+        <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
+        <AlertDialogAction
+          disabled={busy}
+          data-testid="workspace-transfer-confirm"
+          onClick={() => onConfirm({ toUserId: target.userId, previousOwnerRole: stepDownTo })}
+        >
+          {t("confirm")}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </>
   )
 }

@@ -36,9 +36,6 @@
     "noSeats": "No workspace seats",
     "seat": "{workspace} · {role}",
     "ownedConversations": "{count, plural, one {Owns # shared conversation} other {Owns # shared conversations}}",
-    "handoversTitle": "{count, plural, one {# conversation waits for a new owner} other {# conversations wait for a new owner}}",
-    "handoversBody": "Nobody left in these shared conversations may own them. Take one over from its workspace's members list.",
-    "handoverRow": "started by {creator} · {members, plural, one {# member} other {# members}}",
     "offboardHandsOn": "{count, plural, one {They own # shared conversation; it passes to another member or waits for an admin.} other {They own # shared conversations; each passes to another member or waits for an admin.}}",
     "reason": {
       "orgRoleChanged": "Organization role changed from the people list",
@@ -52,10 +49,8 @@
     "assignPerson": "Select {name} for workspace assignment",
     "assignOpen": "Assign workspaces ({count})",
     "assignClear": "Clear selection",
-    "assignHint": "Add {names} as members with no end date. Existing seats keep their roles and expiration dates.",
-    "assignFailure": "{person} · {workspace} · Failed · {message}",
-    "assignSuccess": "{person} · {workspace} · Added as member with no end date",
-    "assignExisting": "{person} · {workspace} · Unchanged · {role} · {term}",
+    "assignHint": "Seats {names} in the workspaces you choose. Existing seats keep their roles and end dates.",
+    "assignFailure": "{person} · {workspace} · {message}",
     "assignEmpty": "No active workspaces.",
     "assignConfirm": "Assign seats",
     "directory": {
@@ -79,8 +74,20 @@
         "pause": "Pause",
         "resume": "Resume",
         "update": "Update"
-      }
-    }
+      },
+      "mappingDetail": "{group} · {workspace} · {from} → {to}",
+      "noMapping": "no seat"
+    },
+    "assignSeat": "{person} · {workspace} · {role} · {term}",
+    "assignRole": "Role for new seats",
+    "assignTerm": "New seats end",
+    "assignGroup": {
+      "assigned": "Added",
+      "existing": "Already seated, unchanged",
+      "failed": "Needs attention"
+    },
+    "refreshFailed": "The list could not be refreshed. These people are from the last successful load.",
+    "explainAccess": "Explain what {name} can do"
   },
   "workspaces": {
     "refresh": "Refresh",
@@ -139,5 +146,42 @@
     "activity": "Activity in {name}",
     "openMembers": "Members",
     "openActivity": "Activity"
+  },
+  "access": {
+    "title": "What {name} can do",
+    "description": "Pick a shared workspace to see what the server allows there and why. Nothing of theirs is opened.",
+    "workspace": "Workspace",
+    "chooseWorkspace": "Choose a workspace",
+    "standing": "Standing",
+    "orgRole": "Organization role: {role}",
+    "noOrgRole": "Not a member of the organization",
+    "seat": "Direct seat: {role}",
+    "noSeat": "No direct seat in this workspace",
+    "seatLasts": "no end date",
+    "seatEnds": "ends {date}",
+    "seatEnded": "ended {date}",
+    "paused": "Access paused since {date}",
+    "workspaceState": {
+      "archived": "The workspace is archived: readable, no changes",
+      "retired": "The workspace is retired: readable until it is purged"
+    },
+    "opensBy": "Can open it through: {sources}",
+    "opensNot": "Cannot open it.",
+    "source": {
+      "membership": "direct seat ({role})",
+      "org-admin": "organization management ({role})"
+    },
+    "actions": "Actions",
+    "allowed": "allowed",
+    "reason": {
+      "no_standing": "no role or seat here",
+      "member_paused": "their access is paused",
+      "seat_expired": "their seat has ended",
+      "role_insufficient": "their role does not include it",
+      "workspace_archived": "the workspace is archived",
+      "workspace_retired": "the workspace is retired"
+    },
+    "withoutSeat": "If the direct seat is removed",
+    "withoutSeatNothing": "Nothing remains."
   }
 }

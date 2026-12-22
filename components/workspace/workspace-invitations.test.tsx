@@ -19,6 +19,10 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 import { toast } from "sonner"
 import { CollabError, type CollabInvitation } from "@/lib/collab/client"
 
+import { ACCESS_SIGNAL_COALESCE_MS } from "@/hooks/collab/use-collab-access-signal"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { publishCollabAccessSignal } from "@/lib/collab/feed"
+import { setCollabFeedLive } from "@/lib/collab/refresh-scheduler"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { getNativeSelect } from "@/lib/testing/select-option"
 
@@ -296,6 +300,58 @@ describe("WorkspaceInvitations", () => {
     const before = admin.listInvitations.mock.calls.length
     fireEvent(window, new Event("focus"))
     await waitFor(() => expect(admin.listInvitations.mock.calls.length).toBe(before + 1))
+  })
+
+  it("waits to be told while the feed is live, and re-reads once per change (K12)", async () => {
+    const admin = adminStub()
+    setCollabFeedLive(getActiveAccountId(), true)
+    jest.useFakeTimers({ doNotFake: ["queueMicrotask"] })
+    try {
+      render(<WorkspaceInvitations admin={admin} now={() => NOW} />)
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+      })
+      expect(admin.listInvitations).toHaveBeenCalledTimes(1)
+      const signal = (entity: "invitation" | "workspace") =>
+        publishCollabAccessSignal(getActiveAccountId(), { reason: "changed", entity })
+      await act(async () => {
+        fireEvent(window, new Event("focus"))
+        signal("workspace")
+        await jest.advanceTimersByTimeAsync(5 * 60_000)
+      })
+      expect(admin.listInvitations).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        signal("invitation")
+        signal("invitation")
+        await jest.advanceTimersByTimeAsync(1_000)
+      })
+      expect(admin.listInvitations).toHaveBeenCalledTimes(2)
+    } finally {
+      jest.useRealTimers()
+      setCollabFeedLive(getActiveAccountId(), false)
+    }
+  })
+
+  it("reads again once the page on its way has landed, when a change overtook it (K12)", async () => {
+    const admin = adminStub()
+    let finish!: (rows: CollabInvitation[]) => void
+    admin.listInvitations.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    render(<WorkspaceInvitations admin={admin} now={() => NOW} />)
+    fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+    await waitFor(() => expect(admin.listInvitations).toHaveBeenCalledTimes(1))
+    publishCollabAccessSignal(getActiveAccountId(), { reason: "gap" })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ACCESS_SIGNAL_COALESCE_MS + 50))
+    })
+    expect(admin.listInvitations).toHaveBeenCalledTimes(1)
+    await act(async () => finish([]))
+    expect(await screen.findByTestId("workspace-invitation-inv_1")).toBeInTheDocument()
+    expect(admin.listInvitations).toHaveBeenCalledTimes(2)
   })
 
   it("says when there is nothing", async () => {

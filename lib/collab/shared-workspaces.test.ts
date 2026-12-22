@@ -1,4 +1,5 @@
 import {
+  ownAccessRequestsHref,
   SHARED_WORKSPACE_PATH,
   sharedWorkspaceHref,
   sharedWorkspacesWithoutLocal,
@@ -63,5 +64,17 @@ describe("sharedWorkspaceHref (F30)", () => {
     const params = new URLSearchParams(href.slice(href.indexOf("?") + 1))
     expect(params.get("org")).toBe("org_a")
     expect(params.get("id")).toBe("ws 1&x")
+  })
+})
+
+describe("ownAccessRequestsHref (G01)", () => {
+  it("opens this person's requests in the org, naming no workspace", () => {
+    const href = ownAccessRequestsHref("org a&b")
+    expect(href.startsWith(`${SHARED_WORKSPACE_PATH}?`)).toBe(true)
+    const params = new URLSearchParams(href.slice(href.indexOf("?") + 1))
+    expect([...params]).toEqual([
+      ["org", "org a&b"],
+      ["requests", "mine"],
+    ])
   })
 })

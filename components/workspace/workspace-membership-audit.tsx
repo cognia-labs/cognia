@@ -67,6 +67,10 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   "session.ownership.reclaimed",
   "session.ownership.succeeded",
   "session.ownership.vacated",
+  "workspace.access.approved",
+  "workspace.access.denied",
+  "workspace.access.requested",
+  "workspace.access.withdrawn",
   "workspace.archived",
   "workspace.created",
   "workspace.member.changed",
@@ -271,6 +275,19 @@ export function WorkspaceMembershipAudit({ admin, reloadKey = 0 }: WorkspaceMemb
         : `orgRole.${role}`
     return t.has(messageKey) ? t(messageKey) : role
   }
+  // A null end is a seat that lasts, which is an answer; an event that says
+  // nothing about ends leaves the field out.
+  const seatEnds = (event: CollabMembershipAuditEvent): string | null => {
+    const { previousExpiresAt, expiresAt } = event.source ?? {}
+    if (expiresAt === undefined) return null
+    const end = (at: number | null) =>
+      at === null
+        ? t("audit.seatLasts")
+        : format.dateTime(new Date(at), { dateStyle: "medium", timeStyle: "short" })
+    return previousExpiresAt === undefined
+      ? t("audit.seatEnd", { to: end(expiresAt) })
+      : t("audit.seatEndChange", { from: end(previousExpiresAt), to: end(expiresAt) })
+  }
   const where = (event: CollabMembershipAuditEvent): string =>
     !event.workspaceId
       ? t("audit.whereOrg")
@@ -449,6 +466,14 @@ export function WorkspaceMembershipAudit({ admin, reloadKey = 0 }: WorkspaceMemb
                               to: roleLabel(event.newRole, event),
                             })
                           : roleLabel(event.oldRole || event.newRole, event)}
+                      </span>
+                    ) : null}
+                    {seatEnds(event) ? (
+                      <span
+                        className="text-muted-foreground"
+                        data-testid={`workspace-membership-audit-end-${event.id}`}
+                      >
+                        {seatEnds(event)}
                       </span>
                     ) : null}
                     <span className="ml-auto whitespace-nowrap text-muted-foreground">

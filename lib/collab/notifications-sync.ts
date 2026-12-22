@@ -83,7 +83,7 @@ import { useNotificationStore } from "@/stores/notifications/notification-store"
 import type { CollabClient, CollabNotification, CollabNotificationReadCursor } from "./client"
 import { subscribeCollabNotificationSignals, type CollabNotificationSignal } from "./feed"
 import { resolveCollabClient } from "./refresh"
-import { sharedWorkspaceHref } from "./shared-workspaces"
+import { ownAccessRequestsHref, sharedWorkspaceHref } from "./shared-workspaces"
 import { targetedInviteHref } from "./targeted-invite-link"
 
 const log = loggers.shell
@@ -334,12 +334,41 @@ export async function describeCollabNotification(
       const end = Number(row.dedupeKey.split(":").at(-1))
       return {
         title: t("seatExpiringTitle"),
-        body: t("seatExpiringBody"),
+        // The seat still ends while the workspace is closed; it just cannot be
+        // renewed there until somebody restores it.
+        body: t(
+          row.workspaceState === "archived"
+            ? "seatExpiringArchivedBody"
+            : row.workspaceState === "retired"
+              ? "seatExpiringRetiredBody"
+              : "seatExpiringBody"
+        ),
         href: row.workspaceId
           ? `${sharedWorkspaceHref(context.orgId, row.workspaceId)}&renew=${encodeURIComponent(row.subject.id)}${end > 0 ? `&end=${end}` : ""}#workspace-members`
           : undefined,
       }
     }
+    case "workspace.access_requested":
+      return {
+        title: t("accessRequestedTitle", { actor }),
+        body: t("accessRequestedBody"),
+        href: row.workspaceId
+          ? `${sharedWorkspaceHref(context.orgId, row.workspaceId)}&review=access#workspace-access-requests`
+          : undefined,
+      }
+    case "workspace.access_decided":
+      // Only an approval names the workspace: nobody else may open it.
+      return row.workspaceId
+        ? {
+            title: t("accessApprovedTitle"),
+            body: t("accessApprovedBody"),
+            href: sharedWorkspaceHref(context.orgId, row.workspaceId),
+          }
+        : {
+            title: t("accessDeniedTitle"),
+            body: t("accessDeniedBody"),
+            href: ownAccessRequestsHref(context.orgId),
+          }
     case "issue.assigned":
       return {
         title: t("issueAssignedTitle", { actor }),

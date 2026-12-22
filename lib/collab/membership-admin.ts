@@ -23,11 +23,10 @@
 
 import { refreshCollabPlaneQuietly, type RefreshCollabPlaneResult } from "./refresh"
 import { requestFreshCollabRefresh } from "./refresh-scheduler"
-import { CollabError } from "./client"
+import { CollabError, MAX_ASSIGN_MEMBERS } from "./client"
 import type {
   CollabClient,
   CollabWorkspace,
-  CollabOrgRosterPerson,
   CollabWorkspaceState,
   CollabInvitation,
   CollabInvitationQuery,
@@ -36,7 +35,7 @@ import type {
 } from "./client"
 import type { CurrentCollabContext } from "./runtime-client"
 
-import { isWorkspaceSeatActive, type OrgRole, type WorkspaceRole } from "@/types/identity"
+import type { OrgRole, WorkspaceRole } from "@/types/identity"
 
 export interface MembershipAdminDeps {
   /** Injectable so a test observes the refresh without a network. */
@@ -56,7 +55,12 @@ function refreshAfter(
         legs: ["workspaces"],
         ...(rosterWorkspaceIds ? { rosterWorkspaceIds } : {}),
       }))
-  return requestFreshCollabRefresh(context.localAccountId, refresh)
+  return requestFreshCollabRefresh(
+    context.localAccountId,
+    refresh,
+    // Writes to the same workspaces can share the read that follows them.
+    JSON.stringify(["workspaces", rosterWorkspaceIds ? [...rosterWorkspaceIds].sort() : null])
+  )
 }
 
 export interface InviteToWorkspaceInput {
@@ -164,17 +168,32 @@ export async function changeWorkspaceRole(
 }
 
 export interface AssignWorkspaceSeatsInput {
-  people: Pick<CollabOrgRosterPerson, "userId" | "seats">[]
+  userIds: string[]
   workspaceIds: string[]
+  role: WorkspaceRole
+  /** Absent for seats that last. */
+  expiresAt?: number
   reason: string
 }
 
 export type SeatAssignmentResult = { userId: string; workspaceId: string } & (
-  { status: "existing" | "assigned" } | { status: "failed"; cause: unknown }
+  | { status: "existing" | "assigned"; role: WorkspaceRole; expiresAt?: number }
+  | { status: "failed"; cause: unknown }
 )
 
-/** An assignment adds a new member seat only. Existing roles and end dates
- * stay as they are, including seats granted since the roster was read. */
+/** The status the server gives the same refusal when it is asked about one person. */
+const ASSIGNMENT_REFUSAL_STATUS: Record<string, number> = {
+  forbidden: 403,
+  not_found: 404,
+  storage_unavailable: 503,
+}
+
+/**
+ * Seat several people in several workspaces, one request per workspace. The
+ * server decides who already holds a seat and answers with it, so nothing here
+ * compares against the roster the choice was made from; a workspace that
+ * refuses outright fails for each person named in it.
+ */
 export async function assignWorkspaceSeats(
   context: CurrentCollabContext,
   input: AssignWorkspaceSeatsInput,
@@ -182,28 +201,35 @@ export async function assignWorkspaceSeats(
 ): Promise<SeatAssignmentResult[]> {
   const results: SeatAssignmentResult[] = []
   const changed = new Set<string>()
-  for (const person of input.people) {
-    const now = Date.now()
-    const existing = new Set(
-      person.seats
-        .filter((seat) => isWorkspaceSeatActive(seat, now))
-        .map((seat) => seat.workspaceId)
-    )
-    for (const workspaceId of input.workspaceIds) {
-      const seat = { userId: person.userId, workspaceId }
-      if (existing.has(workspaceId)) {
-        results.push({ ...seat, status: "existing" })
-        continue
-      }
+  for (const workspaceId of input.workspaceIds) {
+    for (let start = 0; start < input.userIds.length; start += MAX_ASSIGN_MEMBERS) {
+      const userIds = input.userIds.slice(start, start + MAX_ASSIGN_MEMBERS)
       try {
-        await context.client.addWorkspaceMember(context.orgId, workspaceId, person.userId, {
-          role: "member",
+        const answers = await context.client.assignWorkspaceMembers(context.orgId, workspaceId, {
+          userIds,
+          role: input.role,
+          ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
           reason: input.reason,
         })
-        changed.add(workspaceId)
-        results.push({ ...seat, status: "assigned" })
+        for (const answer of answers) {
+          if (answer.status === "assigned") changed.add(workspaceId)
+          results.push(
+            answer.status === "failed"
+              ? {
+                  userId: answer.userId,
+                  workspaceId,
+                  status: "failed",
+                  cause: new CollabError(
+                    ASSIGNMENT_REFUSAL_STATUS[answer.reason] ?? 409,
+                    answer.reason,
+                    answer.reason
+                  ),
+                }
+              : { ...answer, workspaceId }
+          )
+        }
       } catch (cause) {
-        results.push({ ...seat, status: "failed", cause })
+        for (const userId of userIds) results.push({ userId, workspaceId, status: "failed", cause })
       }
     }
   }
@@ -236,19 +262,34 @@ export interface RenewWorkspaceSeatInput {
   userId: string
   /** The seat's new end, or `null` for a seat that lasts. */
   expiresAt: number | null
+  /** The end shown to the person deciding; `null` for a seat that lasted. */
+  expectedExpiresAt: number | null
   reason: string
 }
 
-/** Give a seat an end, renew it, or make it last, then re-pull. */
+/**
+ * Give a seat an end, renew it, or make it last, then re-pull. Refused with
+ * `seat_expiry_changed` when somebody else changed the end since it was shown;
+ * the roster is re-pulled then too, so the choice can be made again against
+ * the end the seat really has.
+ */
 export async function renewWorkspaceSeat(
   context: CurrentCollabContext,
   input: RenewWorkspaceSeatInput,
   deps: MembershipAdminDeps = {}
 ): Promise<void> {
-  await context.client.setWorkspaceSeatExpiry(context.orgId, input.workspaceId, input.userId, {
-    expiresAt: input.expiresAt,
-    reason: input.reason,
-  })
+  try {
+    await context.client.setWorkspaceSeatExpiry(context.orgId, input.workspaceId, input.userId, {
+      expiresAt: input.expiresAt,
+      expectedExpiresAt: input.expectedExpiresAt,
+      reason: input.reason,
+    })
+  } catch (cause) {
+    if (cause instanceof CollabError && cause.reason === "seat_expiry_changed") {
+      await refreshAfter(context, deps, [input.workspaceId]).catch(() => null)
+    }
+    throw cause
+  }
   await refreshAfter(context, deps, [input.workspaceId])
 }
 
@@ -409,7 +450,7 @@ export type MembershipAdminClient = Pick<
   | "createInvitation"
   | "listInvitations"
   | "revokeInvitation"
-  | "addWorkspaceMember"
+  | "assignWorkspaceMembers"
   | "changeWorkspaceMemberRole"
   | "removeWorkspaceMember"
   | "leaveWorkspace"

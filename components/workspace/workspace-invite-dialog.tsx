@@ -116,8 +116,13 @@ export function WorkspaceInviteDialog({
   admin,
   onIssued,
 }: WorkspaceInviteDialogProps) {
+  // Closing while links are still being made asks first; the form says what is
+  // left. `sending` is reset by the form that set it, which unmounts on close.
+  const [sending, setSending] = useState(false)
+  const [asking, setAsking] = useState(false)
+  const requestClose = () => (sending ? setAsking(true) : onOpenChange(false))
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : requestClose())}>
       <DialogContent
         className="max-h-[85dvh] overflow-y-auto"
         data-testid="workspace-invite-dialog"
@@ -127,19 +132,54 @@ export function WorkspaceInviteDialog({
           dialog is open. Closing unmounts it, which is how the token is
           forgotten: no effect, no reset, nothing to get out of step.
         */}
-        <InviteForm admin={admin} close={() => onOpenChange(false)} onIssued={onIssued} />
+        <InviteForm
+          admin={admin}
+          requestClose={requestClose}
+          close={() => onOpenChange(false)}
+          askingToClose={asking}
+          keepOpen={() => setAsking(false)}
+          onSending={(value) => {
+            setSending(value)
+            if (!value) setAsking(false)
+          }}
+          onIssued={onIssued}
+        />
       </DialogContent>
     </Dialog>
   )
 }
 
+/** The address as the server compares it, so one person is not invited twice. */
+function normalizedEmail(email: string): string {
+  return email.trim().toLowerCase()
+}
+
+/** The addresses in the field, the first spelling of each. */
+export function inviteRecipients(raw: string): string[] {
+  const byAddress = new Map<string, string>()
+  for (const email of raw.split(/[\s,;，；、]+/)) {
+    const address = normalizedEmail(email)
+    if (address && !byAddress.has(address)) byAddress.set(address, email.trim())
+  }
+  return [...byAddress.values()]
+}
+
 function InviteForm({
   admin,
   close,
+  requestClose,
+  askingToClose,
+  keepOpen,
+  onSending,
   onIssued,
 }: {
   admin: WorkspaceInviteDialogProps["admin"]
   close: () => void
+  /** Close, asking first while invitations are still being made. */
+  requestClose: () => void
+  askingToClose: boolean
+  keepOpen: () => void
+  onSending: (sending: boolean) => void
   onIssued?: (issued: IssuedCollabInvitation) => void
 }) {
   const t = useTranslations("workspace.members.inviteDialog")
@@ -161,11 +201,15 @@ function InviteForm({
     Array<{ issued: IssuedCollabInvitation } | { email: string; message: string }>
   >([])
   const [submitting, setSubmitting] = useState(false)
+  /** Recipients of the batch under way that have no answer yet, the current one first. */
+  const [waiting, setWaiting] = useState<string[]>([])
   const active = useRef(true)
+  const reportSending = useRef(onSending)
   useEffect(() => {
     active.current = true
     return () => {
       active.current = false
+      reportSending.current(false)
     }
   }, [])
   const [error, setError] = useState<string | null>(null)
@@ -178,14 +222,7 @@ function InviteForm({
     scope === "org"
       ? admin.canManageOrg && orgRoles.includes(orgRole)
       : admin.canManageWorkspace && workspaceRoles.includes(workspaceRole) && seatDays !== undefined
-  const recipients = [
-    ...new Set(
-      recipientEmail
-        .split(/[,;，；]/)
-        .map((email) => email.trim())
-        .filter(Boolean)
-    ),
-  ]
+  const recipients = inviteRecipients(recipientEmail)
 
   const submit = async () => {
     setError(null)
@@ -198,9 +235,10 @@ function InviteForm({
       return
     }
     setSubmitting(true)
-    const outcomes: typeof results = []
-    for (const recipient of recipients.length ? recipients : [""]) {
+    reportSending.current(true)
+    for (const [index, recipient] of (recipients.length ? recipients : [""]).entries()) {
       if (!active.current) return
+      setWaiting(recipients.slice(index))
       try {
         const result =
           scope === "org"
@@ -217,18 +255,26 @@ function InviteForm({
                 ...(recipient ? { recipientEmail: recipient } : {}),
                 ...(typeof seatDays === "number" ? { seatExpiresInDays: seatDays } : {}),
               })
-        outcomes.push({ issued: result })
+        // The invitation is valid from here on: the list beside the dialog
+        // hears of it even when the dialog has closed, so it can be pulled.
+        onIssued?.(result)
+        setResults((previous) => [...previous, { issued: result }])
       } catch (cause) {
         // Translated headline, the server's sentence as detail. The key lives
         // under `workspace.members`, one level above this dialog's namespace.
         const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
         if (recipients.length <= 1) setError(tMembers(key, values))
-        else outcomes.push({ email: recipient, message: tMembers(key, values) })
+        else
+          setResults((previous) => [
+            ...previous,
+            { email: recipient, message: tMembers(key, values) },
+          ])
       }
     }
+    if (!active.current) return
+    setWaiting([])
     setSubmitting(false)
-    setResults(outcomes)
-    for (const result of outcomes) if ("issued" in result) onIssued?.(result.issued)
+    reportSending.current(false)
   }
 
   return (
@@ -238,8 +284,35 @@ function InviteForm({
         <DialogDescription>{t("description")}</DialogDescription>
       </DialogHeader>
 
-      {results.length > 0 ? (
+      {askingToClose && submitting ? (
+        <div
+          role="alertdialog"
+          aria-label={t("stopTitle")}
+          className="flex flex-col gap-2 rounded-md border border-amber-500/40 p-3 text-sm"
+          data-testid="workspace-invite-stop"
+        >
+          <p>{waiting[0] ? t("stopBody", { current: waiting[0] }) : t("stopBodyOpen")}</p>
+          {waiting.length > 1 ? (
+            <p>{t("stopUnsent", { emails: waiting.slice(1).join(", ") })}</p>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button type="button" size="sm" variant="ghost" onClick={close}>
+              {t("stopConfirm")}
+            </Button>
+            <Button type="button" size="sm" autoFocus onClick={keepOpen}>
+              {t("stopKeep")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {results.length > 0 || (submitting && recipients.length > 1) ? (
         <div className="flex flex-col gap-3" data-testid="workspace-invite-issued">
+          {submitting ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("progress", { done: results.length, total: results.length + waiting.length })}
+            </p>
+          ) : null}
           {results.some((result) => "issued" in result) ? (
             <p className="text-sm">{t("issuedHint")}</p>
           ) : null}
@@ -253,7 +326,7 @@ function InviteForm({
             )
           )}
           <DialogFooter>
-            <Button type="button" onClick={close}>
+            <Button type="button" onClick={requestClose}>
               {t("done")}
             </Button>
           </DialogFooter>
@@ -418,7 +491,7 @@ function InviteForm({
           ) : null}
 
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={close}>
+            <Button type="button" variant="ghost" onClick={requestClose}>
               {t("cancel")}
             </Button>
             <Button

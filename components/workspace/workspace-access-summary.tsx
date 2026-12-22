@@ -62,6 +62,8 @@ import {
   useOrgCapabilities,
   type UseOrgCapabilitiesDeps,
 } from "@/hooks/collab/use-org-capabilities"
+import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
+import { useSharedWorkspaceState } from "@/hooks/collab/use-shared-workspace-state"
 import { useHostTrust } from "@/hooks/workspace/use-host-trust"
 import { resolveEffectiveWorkspaceAccess } from "@/lib/workspace/effective-access"
 import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
@@ -83,8 +85,6 @@ const STATE_TONE: Record<CollabFeatureState, string> = {
 export interface WorkspaceAccessSummaryProps {
   workspaceId: string | null
   deps?: UseOrgCapabilitiesDeps
-  /** Optional shared-workspace lifecycle state when viewing a folderless shared workspace. */
-  sharedWorkspaceState?: "active" | "archived" | "retired"
   /** Optional override for tests; otherwise derived from `useHostTrust` over the workspace's roots. */
   folderTrustOverride?: "trusted" | "restricted" | "no-folders" | "unknown"
 }
@@ -92,7 +92,6 @@ export interface WorkspaceAccessSummaryProps {
 export function WorkspaceAccessSummary({
   workspaceId,
   deps,
-  sharedWorkspaceState,
   folderTrustOverride,
 }: WorkspaceAccessSummaryProps) {
   const t = useTranslations("workspace.access")
@@ -124,6 +123,9 @@ export function WorkspaceAccessSummary({
     return "unknown"
   }, [folderTrustOverride, hostTrustMap, rootPaths])
 
+  // From the mirror rather than the caller, so a local workspace that stands
+  // for a shared one reports the shared one's archive too.
+  const sharedWorkspaceState = useSharedWorkspaceState(useCurrentCollabOrgId(), workspaceId)
   const pairedClient = useIsPairedWorkspaceClient()
   const effective = useMemo(
     () =>

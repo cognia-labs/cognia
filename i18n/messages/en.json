@@ -35801,6 +35801,12 @@
       "unsnooze": "Unsnooze"
     },
     "collab": {
+      "accessApprovedBody": "You can open the workspace now.",
+      "accessApprovedTitle": "Your access request was approved",
+      "accessDeniedBody": "Open your requests to see the reason.",
+      "accessDeniedTitle": "Your access request was denied",
+      "accessRequestedBody": "Open the workspace's members to approve or deny.",
+      "accessRequestedTitle": "{actor} asks for access to a workspace",
       "approvalRequestedFallback": "A run in a shared conversation is waiting for you.",
       "approvalRequestedTitle": "{actor} needs your approval",
       "breakGlassReadFallback": "An organization administrator opened a conversation you are in with emergency access. It is in the audit.",
@@ -35811,7 +35817,9 @@
       "issueAssignedTitle": "{actor} assigned you an issue",
       "issueFallback": "Open the shared issue board to see it.",
       "issueMentionedTitle": "{actor} mentioned you in an issue",
+      "seatExpiringArchivedBody": "The workspace is archived. An organization owner or admin has to restore it before the seat can be renewed.",
       "seatExpiringBody": "Review the current end date and renewal options in Members.",
+      "seatExpiringRetiredBody": "The workspace is retired. An organization owner or admin has to restore it before the seat can be renewed.",
       "seatExpiringTitle": "A workspace seat expires soon",
       "someone": "A teammate"
     },
@@ -37010,16 +37018,59 @@
     }
   },
   "organization": {
+    "access": {
+      "actions": "Actions",
+      "allowed": "allowed",
+      "chooseWorkspace": "Choose a workspace",
+      "description": "Pick a shared workspace to see what the server allows there and why. Nothing of theirs is opened.",
+      "noOrgRole": "Not a member of the organization",
+      "noSeat": "No direct seat in this workspace",
+      "opensBy": "Can open it through: {sources}",
+      "opensNot": "Cannot open it.",
+      "orgRole": "Organization role: {role}",
+      "paused": "Access paused since {date}",
+      "reason": {
+        "member_paused": "their access is paused",
+        "no_standing": "no role or seat here",
+        "role_insufficient": "their role does not include it",
+        "seat_expired": "their seat has ended",
+        "workspace_archived": "the workspace is archived",
+        "workspace_retired": "the workspace is retired"
+      },
+      "seat": "Direct seat: {role}",
+      "seatEnded": "ended {date}",
+      "seatEnds": "ends {date}",
+      "seatLasts": "no end date",
+      "source": {
+        "membership": "direct seat ({role})",
+        "org-admin": "organization management ({role})"
+      },
+      "standing": "Standing",
+      "title": "What {name} can do",
+      "withoutSeat": "If the direct seat is removed",
+      "withoutSeatNothing": "Nothing remains.",
+      "workspace": "Workspace",
+      "workspaceState": {
+        "archived": "The workspace is archived: readable, no changes",
+        "retired": "The workspace is retired: readable until it is purged"
+      }
+    },
     "people": {
       "assignClear": "Clear selection",
       "assignConfirm": "Assign seats",
       "assignEmpty": "No active workspaces.",
-      "assignExisting": "{person} · {workspace} · Unchanged · {role} · {term}",
-      "assignFailure": "{person} · {workspace} · Failed · {message}",
-      "assignHint": "Add {names} as members with no end date. Existing seats keep their roles and expiration dates.",
+      "assignFailure": "{person} · {workspace} · {message}",
+      "assignGroup": {
+        "assigned": "Added",
+        "existing": "Already seated, unchanged",
+        "failed": "Needs attention"
+      },
+      "assignHint": "Seats {names} in the workspaces you choose. Existing seats keep their roles and end dates.",
       "assignOpen": "Assign workspaces ({count})",
       "assignPerson": "Select {name} for workspace assignment",
-      "assignSuccess": "{person} · {workspace} · Added as member with no end date",
+      "assignRole": "Role for new seats",
+      "assignSeat": "{person} · {workspace} · {role} · {term}",
+      "assignTerm": "New seats end",
       "directory": {
         "applied": "Applied changes for {count} people.",
         "apply": "Apply reviewed changes",
@@ -37029,6 +37080,8 @@
         "failed": "Could not reconcile the directory. Check the connection and workspace mappings, then retry.",
         "manual": "A manually assigned or temporary seat conflicts with a directory assignment. Resolve the seat in Members.",
         "mappingChanges": "Workspace mappings will change for {count} groups.",
+        "mappingDetail": "{group} · {workspace} · {from} → {to}",
+        "noMapping": "no seat",
         "operation": {
           "join": "Join",
           "pause": "Pause",
@@ -37045,9 +37098,7 @@
       },
       "directoryPaused": "Resume in the company directory",
       "empty": "Nobody is in this organization yet.",
-      "handoverRow": "started by {creator} · {members, plural, one {# member} other {# members}}",
-      "handoversBody": "Nobody left in these shared conversations may own them. Take one over from its workspace's members list.",
-      "handoversTitle": "{count, plural, one {# conversation waits for a new owner} other {# conversations wait for a new owner}}",
+      "explainAccess": "Explain what {name} can do",
       "loadFailed": "The people list could not be loaded.",
       "loadMore": "Load more",
       "noMatches": "Nobody matches that search.",
@@ -37074,6 +37125,7 @@
         "resumed": "Access restored from the people list"
       },
       "refresh": "Refresh",
+      "refreshFailed": "The list could not be refreshed. These people are from the last successful load.",
       "resume": "Resume access",
       "resumeBody": "Their organization role and unexpired workspace seats will take effect again. They will need new invitations for shared chats. Handed-off conversations will stay with their current owners.",
       "resumeMember": "Resume access for {name}",
@@ -80861,6 +80913,27 @@
       "viaOrgAdmin": "through organization admin",
       "workspaceRole": "Workspace role"
     },
+    "accessRequest": {
+      "asked": "{role}, asked {date}",
+      "decisionReason": "Reason: {reason}",
+      "failed": "Could not load your requests. {message}",
+      "granted": "You were given a {role} seat.",
+      "grantedUntil": "You were given a {role} seat until {date}.",
+      "none": "You have not asked for access to a workspace.",
+      "noteLabel": "Why you need access (optional)",
+      "notePlaceholder": "Tell the people who manage it what you are working on",
+      "roleLabel": "Ask to join as",
+      "send": "Request access",
+      "sent": "Request sent. The people who manage this workspace were told.",
+      "status": {
+        "approved": "Approved",
+        "denied": "Denied",
+        "pending": "Waiting",
+        "withdrawn": "Withdrawn"
+      },
+      "withdraw": "Withdraw",
+      "withdrawn": "Request withdrawn."
+    },
     "actionErrors": {
       "consentRequired": "Waiting for approval on the host device. Confirm there with code {code}.",
       "consentRequiredNoCode": "Waiting for approval on the host device. Confirm it there to continue.",
@@ -81333,6 +81406,22 @@
       "unsaved": "Unsaved changes"
     },
     "members": {
+      "accessRequests": {
+        "approve": "Approve",
+        "approved": "Access given.",
+        "asks": "asks to join as {role}",
+        "asksIn": "asks to join {workspace} as {role}",
+        "denied": "Request denied.",
+        "deny": "Deny",
+        "failed": "Could not load access requests. {message}",
+        "reasonApproved": "Access request approved",
+        "reasonAria": "Reason for {name}",
+        "reasonDenied": "Access request denied",
+        "reasonPlaceholder": "Reason (optional, the person sees it)",
+        "roleAria": "Role for {name}",
+        "termAria": "Seat end for {name}",
+        "title": "{count, plural, one {# person asks for access} other {# people ask for access}}"
+      },
       "allRoles": "All roles",
       "audit": {
         "actions": {
@@ -81352,6 +81441,10 @@
           "sessionOwnershipReclaimed": "Conversation ownership taken over",
           "sessionOwnershipSucceeded": "Conversation ownership passed on",
           "sessionOwnershipVacated": "Conversation left without an owner",
+          "workspaceAccessApproved": "Workspace access approved",
+          "workspaceAccessDenied": "Workspace access denied",
+          "workspaceAccessRequested": "Workspace access requested",
+          "workspaceAccessWithdrawn": "Workspace access request withdrawn",
           "workspaceArchived": "Shared workspace archived",
           "workspaceCreated": "Shared workspace created",
           "workspaceMemberChanged": "Workspace role set",
@@ -81386,6 +81479,9 @@
         "roleChange": "{from} → {to}",
         "scopeOrg": "Whole organization",
         "scopeThisWorkspace": "This workspace",
+        "seatEnd": "Seat end: {to}",
+        "seatEndChange": "Seat end: {from} → {to}",
+        "seatLasts": "no end",
         "show": "Show audit",
         "sinceAria": "From date",
         "title": "Membership changes",
@@ -81402,6 +81498,8 @@
       "confirmRemoveTitle": "Remove {name} from this workspace?",
       "empty": "Nobody else is in this workspace yet.",
       "errors": {
+        "accessAlreadyHeld": "You already have access to this workspace.",
+        "accessRequestExists": "You already have a request waiting for an answer.",
         "directoryPaused": "Restore this member in the company directory first.",
         "forbidden": "The collaboration server refused: your seat does not allow that change.",
         "invalidTransition": "A retired workspace is restored before it can be archived.",
@@ -81409,11 +81507,16 @@
         "memberPaused": "This member is paused. Resume their access in Organization people first.",
         "noWorkspace": "No workspace is selected.",
         "notAvailable": "The collaboration plane is not available on this profile.",
+        "notFound": "The collaboration server cannot find that person or workspace, or you may not see it.",
         "notSignedIn": "Sign in again to manage members.",
         "recipientUnverifiable": "This server cannot check a recipient's verified email, so it cannot bind an invitation to one. Leave the email empty.",
+        "requestResolved": "This request was already decided or withdrawn.",
+        "requesterIneligible": "This person is no longer in the organization, so they cannot be given a seat.",
         "seatChanged": "This seat was removed or has expired, so its role was not changed. Invite them again if they still need access.",
+        "seatExpiryChanged": "Somebody else changed when this seat ends. Check the current end and choose again.",
         "server": "The collaboration server answered: {message}",
         "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization.",
+        "unavailable": "The collaboration server could not save this change. Try again.",
         "workspaceArchived": "This workspace is archived and read-only. An organization owner or admin can restore it.",
         "workspaceExists": "A shared workspace with this id already exists.",
         "workspaceRetired": "This workspace is retired and read-only until its content is purged. An organization owner or admin can restore it before then."
@@ -81469,6 +81572,7 @@
           "member": "Member",
           "owner": "Owner"
         },
+        "progress": "{done} of {total} invitations finished. Keep this open to copy each link.",
         "reasonHint": "Recorded in the organization's audit log.",
         "reasonLabel": "Reason",
         "reasonPlaceholder": "Why this person is joining",
@@ -81490,6 +81594,12 @@
         "seatTermInvalid": "The previous seat duration no longer outlasts the link. Choose a new duration before sending.",
         "seatTermLabel": "Seat lasts",
         "seatTermNone": "Until removed",
+        "stopBody": "The invitation for {current} is being created and may still go through. Links already created stay valid but cannot be shown again; revoke and reissue any you have not copied.",
+        "stopBodyOpen": "The invitation is being created and may still go through. Its link cannot be shown again; if you close now, revoke it under Invitations and create a new one.",
+        "stopConfirm": "Stop and close",
+        "stopKeep": "Keep going",
+        "stopTitle": "Invitations are still being created",
+        "stopUnsent": "Not created if you stop: {emails}",
         "submit": "Create invitation",
         "title": "Invite someone",
         "workspaceRole": {
@@ -81547,6 +81657,7 @@
       "remove": "Remove from workspace",
       "renew": {
         "action": "Change when the seat ends",
+        "changedMeanwhile": "Somebody else changed this seat's end while you were choosing. The date above is the current one.",
         "confirm": "Save",
         "currentEnd": "The seat ends {date}. The server removes it once that passes.",
         "noEnd": "The seat has no end.",
@@ -81641,8 +81752,8 @@
       "conversationsTitle": "Shared conversations",
       "conversationsUnavailable": "Shared conversations are not offered to you here.",
       "description": "A workspace shared with you. It has no folder on this device.",
-      "goneDescription": "It may have been removed, or your seat in it was taken away.",
-      "goneTitle": "This workspace is no longer shared with you",
+      "goneDescription": "It may have been removed, or you hold no seat in it. If you were sent this link, you can ask the people who manage it for access.",
+      "goneTitle": "You cannot open this workspace",
       "invalidDescription": "Open the workspace from the switcher's \"Shared with you\" list.",
       "invalidTitle": "This link does not name a workspace",
       "issueReadOnly": "A shared issue, read-only here.",
@@ -81660,6 +81771,8 @@
       "openLocal": "Open workspace",
       "otherOrgDescription": "It is shared in {org}. Switch to that organization to open it.",
       "otherOrgTitle": "This workspace belongs to another organization",
+      "ownRequestsDescription": "Workspaces you asked to join, and what was decided.",
+      "ownRequestsTitle": "Your access requests",
       "readOnlyDescription": "You can see who has access, recent activity, shared issues, shared conversations and team files. Local files, the terminal and agents need a folder on this device.",
       "readOnlyTitle": "Shared, read-only here",
       "refresh": "Refresh",

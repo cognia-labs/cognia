@@ -3,6 +3,7 @@
  */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
 import { putWorkspaceMembership } from "@/lib/db/identity"
 import { fireEvent, render, screen } from "@testing-library/react"
 
@@ -43,6 +44,9 @@ jest.mock("@/hooks/collab/use-org-capabilities", () => ({
   useOrgCapabilities: (workspaceId: string | null) => ({ ...view, workspaceId, refresh }),
 }))
 
+jest.mock("@/hooks/collab/use-current-collab-org", () => ({
+  useCurrentCollabOrgId: () => "org_a",
+}))
 const mockIsHostTrusted = jest.fn(async (_path: string) => true)
 jest.mock("@/lib/workspace/host-trust", () => ({
   isHostTrusted: (path: string) => mockIsHostTrusted(path),
@@ -398,14 +402,21 @@ describe("collabCapabilities catalogue", () => {
     expect(keys(zh).sort()).toEqual(keys(en).sort())
   })
 
-  it("surfaces sharedWorkspaceState retired and verdict badge even without a local project row (F07/F30)", async () => {
+  it("reads the shared workspace's state from the mirror, with or without a local row (F07/F30, M07)", async () => {
+    await replaceCollabWorkspaces("org_a", [
+      {
+        id: "ws-shared-retired",
+        orgId: "org_a",
+        name: "Old",
+        createdAt: 1,
+        updatedAt: 1,
+        fetchedAt: 1,
+        state: "retired",
+      },
+    ])
     view = { status: "unavailable", reason: "not-configured" }
     render(
-      <WorkspaceAccessSummary
-        workspaceId="ws-shared-retired"
-        sharedWorkspaceState="retired"
-        folderTrustOverride="no-folders"
-      />
+      <WorkspaceAccessSummary workspaceId="ws-shared-retired" folderTrustOverride="no-folders" />
     )
     expect(await screen.findByTestId("workspace-access-limit-workspace_retired")).toHaveTextContent(
       "workspace.access.effectiveLimits.workspace_retired"

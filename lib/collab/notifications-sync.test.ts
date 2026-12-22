@@ -295,6 +295,50 @@ describe("presentation", () => {
     expect(shown.title).toContain("seatExpiringTitle")
   })
 
+  it("says a closed workspace has to be restored before its seat can be renewed (M08)", async () => {
+    for (const [workspaceState, body] of [
+      ["archived", "seatExpiringArchivedBody"],
+      ["retired", "seatExpiringRetiredBody"],
+      ["active", "seatExpiringBody"],
+    ] as const) {
+      const shown = await describeCollabNotification(
+        row(1, {
+          kind: "workspace.seat_expiring",
+          subject: { entity: "workspace_seat", id: "usr_1" },
+          workspaceId: "w1",
+          workspaceState,
+        }),
+        context,
+        describeDeps()
+      )
+      expect(shown.body).toBe(body)
+      expect(shown.href).toContain("id=w1")
+    }
+  })
+
+  it("leads a manager to the request, and the requester to the workspace or their requests (G01)", async () => {
+    const shown = (kind: CollabNotification["kind"], workspaceId?: string) =>
+      describeCollabNotification(
+        row(1, { kind, subject: { entity: "access_request", id: "war_1" }, workspaceId }),
+        context,
+        describeDeps()
+      )
+    await expect(shown("workspace.access_requested", "w1")).resolves.toEqual({
+      title: 'accessRequestedTitle({"actor":"Bob"})',
+      body: "accessRequestedBody",
+      href: "/workspace/shared?org=org_acme&id=w1&review=access#workspace-access-requests",
+    })
+    await expect(shown("workspace.access_decided", "w1")).resolves.toMatchObject({
+      title: "accessApprovedTitle",
+      href: "/workspace/shared?org=org_acme&id=w1",
+    })
+    // A refusal names no workspace.
+    await expect(shown("workspace.access_decided")).resolves.toMatchObject({
+      title: "accessDeniedTitle",
+      href: "/workspace/shared?org=org_acme&requests=mine",
+    })
+  })
+
   it("names the actor and the issue from the mirrors, linking to the shared issue", async () => {
     await expect(describeCollabNotification(row(1), context, describeDeps())).resolves.toEqual({
       title: 'issueAssignedTitle({"actor":"Bob"})',

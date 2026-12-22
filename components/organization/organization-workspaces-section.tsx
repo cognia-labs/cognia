@@ -227,8 +227,8 @@ export function OrganizationWorkspacesSection({
     setFilterView({ scope: scopeKey, filters: { ...filters, ...patch } })
   const person = filters.person.trim()
   const role = filters.role
-  // Only read the roster when looking up seat holders. The organization
-  // directory can be much larger than the workspace directory.
+  // Asked only while somebody filters by who holds a seat; the server finds
+  // the workspaces, so the organization's people are never paged through here.
   const lookup =
     scopeKey && (person || role !== "all") ? JSON.stringify([scopeKey, person, role, reload]) : null
   useEffect(() => {
@@ -238,43 +238,23 @@ export function OrganizationWorkspacesSection({
     const fetchHolders = async () => {
       const context = latestRef.current.context
       if (!context) return
-      const rows = new Map<string, SeatHolder[]>()
       try {
-        let after: string | undefined
-        do {
-          const page = await context.client.listOrgRoster(context.orgId, {
-            signal,
-            ...(person ? { q: person } : {}),
-            ...(after ? { after } : {}),
-          })
-          if (signal.aborted) return
-          for (const entry of page.people) {
-            // Retained seats describe what may return when a member resumes.
-            if (entry.pausedAt != null) continue
-            // Server matches workspace names too. Here we match the person only.
-            if (
-              person &&
-              ![entry.displayName, entry.userId].some((value) =>
-                value.toLowerCase().includes(person.toLowerCase())
-              )
-            )
-              continue
-            for (const seat of entry.seats) {
-              if (role !== "all" && seat.role !== role) continue
-              let matches = rows.get(seat.workspaceId)
-              if (!matches) {
-                matches = []
-                rows.set(seat.workspaceId, matches)
-              }
-              matches.push({
-                name: entry.displayName || entry.userId,
-                role: seat.role,
-                expiresAt: seat.expiresAt,
-              })
-            }
-          }
-          after = page.truncated ? page.people.at(-1)?.userId : undefined
-        } while (after)
+        const found = await context.client.listWorkspaceHolders(context.orgId, {
+          signal,
+          ...(person ? { q: person } : {}),
+          ...(role !== "all" ? { role: role as WorkspaceRole } : {}),
+        })
+        if (signal.aborted) return
+        const rows = new Map(
+          found.map(({ workspaceId, holders }) => [
+            workspaceId,
+            holders.map((holder) => ({
+              name: holder.displayName || holder.userId,
+              role: holder.role,
+              expiresAt: holder.expiresAt,
+            })),
+          ])
+        )
         setHolders({ key: lookup, rows })
       } catch (cause) {
         if (!signal.aborted) setHolders({ key: lookup, error: toMembershipAdminFailure(cause) })

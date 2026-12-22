@@ -11,7 +11,8 @@
  * lists the org's people from the server's roster: each person's org role
  * (or that they are a guest), every workspace seat, and how many shared
  * conversations they own, which is what offboarding them would hand on. The
- * conversations already waiting for a new owner are listed below.
+ * conversations already waiting for a new owner are a list of their own, so a
+ * search for a person never reads them.
  *
  * # Who sees it
  *
@@ -31,6 +32,7 @@ import {
   MessagesSquareIcon,
   RefreshCwIcon,
   SearchIcon,
+  ShieldQuestionIcon,
   UsersIcon,
   UserXIcon,
 } from "lucide-react"
@@ -58,21 +60,16 @@ import {
 import { WorkspaceInvitations } from "@/components/workspace/workspace-invitations"
 import { WorkspaceMembershipAudit } from "@/components/workspace/workspace-membership-audit"
 import { WorkspaceInviteDialog } from "@/components/workspace/workspace-invite-dialog"
-import { SessionHandoverList } from "@/components/workspace/workspace-ownerless-sessions"
+import { WorkspaceAccessRequests } from "@/components/workspace/workspace-access-requests"
+import { WorkspaceOwnerlessSessions } from "@/components/workspace/workspace-ownerless-sessions"
+import { useCollabAccessSignal } from "@/hooks/collab/use-collab-access-signal"
+import { AccessExplanationDialog } from "./access-explanation-dialog"
+import { SeatAssignmentDialog } from "./seat-assignment-dialog"
 import {
   OffboardingQuarantinePanel,
   type OffboardingQuarantinePanelProps,
 } from "./offboarding-quarantine-panel"
 import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from "@/components/ui/dialog"
-import { sharedWorkspaceStateOf } from "@/lib/collab/shared-workspaces"
-import type { SeatAssignmentResult } from "@/lib/collab/membership-admin"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -88,7 +85,6 @@ import {
   membershipFailureMessage,
   toMembershipAdminFailure,
   useMembershipAdmin,
-  type MembershipAdminState,
   type MembershipAdminFailure,
   type UseMembershipAdminDeps,
 } from "@/hooks/workspace/use-membership-admin"
@@ -98,7 +94,6 @@ import {
   type DirectoryReview,
   type CollabOrgRoster,
   type CollabOrgRosterPerson,
-  type CollabWorkspace,
 } from "@/lib/collab/client"
 import { isWorkspaceSeatActive, type OrgRole } from "@/types/identity"
 
@@ -135,9 +130,19 @@ export function filterRoster(
     )
 }
 
+/** Changes that show in the people list: who is seated where, and what it is called. */
+const SHOWN_HERE: ReadonlySet<string> = new Set(["membership", "workspace"])
+
 type RosterView =
   | { status: "idle" | "loading" }
-  | { status: "ready"; roster: CollabOrgRoster; more?: boolean }
+  | {
+      status: "ready"
+      roster: CollabOrgRoster
+      /** The next page is on its way. */
+      more?: boolean
+      /** The last re-read failed; the rows are from before it. */
+      stale?: MembershipAdminFailure
+    }
   | { status: "error"; failure: MembershipAdminFailure }
 
 /** Props for {@link OrganizationPeopleSection}. */
@@ -172,8 +177,13 @@ export function OrganizationPeopleSection({
   const [invites, setInvites] = useState(0)
   const [assignment, setAssignment] = useState<{
     scope: string
-    people: Map<string, CollabOrgRosterPerson>
+    /** Name by user id. */
+    people: Map<string, string>
     open: boolean
+  } | null>(null)
+  const [explained, setExplained] = useState<{
+    scope: string
+    person: { userId: string; name: string }
   } | null>(null)
   const pageRequest = useRef<AbortController | null>(null)
   const [reload, setReload] = useState(0)
@@ -195,10 +205,6 @@ export function OrganizationPeopleSection({
     allowed && admin.context
       ? [admin.context.client.baseUrl, admin.context.orgId, admin.context.userId].join("\u0000")
       : null
-  const selected =
-    scopeKey && assignment?.scope === scopeKey
-      ? assignment.people
-      : new Map<string, CollabOrgRosterPerson>()
   const query = scopeKey && scopeKey === search?.scope ? search.query : ""
   // Search small rosters in memory. Once a cap is encountered, the server
   // must search the full directory, even if a filtered page fits in memory.
@@ -214,6 +220,22 @@ export function OrganizationPeopleSection({
         : { status: "idle" },
     [scopeKey, scopedView, serverQuery, pausedOnly]
   )
+  // Selected by id, across searches and pages. Whoever the latest roster shows
+  // as gone from the organization or paused drops out of the selection; whoever
+  // it does not reach stays as they were picked.
+  const selected = useMemo(() => {
+    const kept = new Map<string, string>()
+    if (!scopeKey || assignment?.scope !== scopeKey) return kept
+    const roster = view.status === "ready" ? view.roster : null
+    const current = new Map(roster?.people.map((person) => [person.userId, person]))
+    const reachesEverybody = roster !== null && !roster.truncated && !serverQuery && !pausedOnly
+    for (const [userId, name] of assignment.people) {
+      const person = current.get(userId)
+      if (person ? !person.orgRole || person.pausedAt != null : reachesEverybody) continue
+      kept.set(userId, person?.displayName || name)
+    }
+    return kept
+  }, [scopeKey, assignment, view, serverQuery, pausedOnly])
   const action = scopeKey && pendingAction?.scope === scopeKey ? pendingAction : null
   const target = action?.target
   const targetName = target?.displayName || target?.userId || ""
@@ -224,42 +246,61 @@ export function OrganizationPeopleSection({
   const setTransferTarget = (target: { userId: string; name: string } | null) =>
     setTransferState(target && scopeKey ? { scope: scopeKey, target } : null)
 
-  const latestRef = useRef({ context: admin.context, scopeKey, tMembers })
+  const latestRef = useRef({ context: admin.context, scopeKey, tMembers, view })
   useEffect(() => {
-    latestRef.current = { context: admin.context, scopeKey, tMembers }
+    latestRef.current = { context: admin.context, scopeKey, tMembers, view }
   })
 
+  /**
+   * `more` appends the next page to `shown`; otherwise the list is read from
+   * the top, as deep as `shown` reached, and replaces it in one step.
+   */
   const load = useCallback(
-    async (signal: AbortSignal, askedScope: string, q: string, previous?: CollabOrgRoster) => {
+    async (
+      signal: AbortSignal,
+      askedScope: string,
+      q: string,
+      shown: Extract<RosterView, { status: "ready" }> | null,
+      more = false
+    ) => {
       const context = latestRef.current.context
-      if (signal.aborted || !context || latestRef.current.scopeKey !== askedScope) return
+      const current = () => !signal.aborted && latestRef.current.scopeKey === askedScope
+      if (!context || !current()) return
       const show = (view: RosterView) => {
-        if (!signal.aborted && latestRef.current.scopeKey === askedScope)
-          setScopedView({ scope: askedScope, view, q, paused: pausedOnly })
+        if (current()) setScopedView({ scope: askedScope, view, q, paused: pausedOnly })
       }
-      show(previous ? { status: "ready", roster: previous, more: true } : { status: "loading" })
+      if (!shown) show({ status: "loading" })
+      else if (more) show({ ...shown, more })
       try {
-        // The cursor follows the raw page, independent of the UI's role/name sort.
-        const after = previous?.people.at(-1)?.userId
-        const page = await context.client.listOrgRoster(context.orgId, {
-          signal,
-          ...(q ? { q } : {}),
-          ...(pausedOnly ? { pausedOnly } : {}),
-          ...(after ? { after } : {}),
-        })
-        if (signal.aborted || latestRef.current.scopeKey !== askedScope) return
+        const kept = more && shown ? shown.roster.people : []
+        const people = [...kept]
+        // A page asked for when a re-read overtook it is still owed.
+        const depth = shown ? shown.roster.people.length + (more || shown.more ? 1 : 0) : 1
+        let page: CollabOrgRoster
+        do {
+          // The cursor follows the raw page, independent of the UI's role/name sort.
+          const after = people.at(-1)?.userId
+          page = await context.client.listOrgRoster(context.orgId, {
+            signal,
+            ...(q ? { q } : {}),
+            ...(pausedOnly ? { pausedOnly } : {}),
+            ...(after ? { after } : {}),
+          })
+          if (!current()) return
+          people.push(...page.people)
+        } while (page.truncated && people.length < depth)
         if (page.truncated) setPagedScope(askedScope)
-        const roster = previous ? { ...page, people: [...previous.people, ...page.people] } : page
-        show({ status: "ready", roster })
+        show({ status: "ready", roster: { ...page, people } })
       } catch (cause) {
-        if (signal.aborted || latestRef.current.scopeKey !== askedScope) return
+        if (!current()) return
         const failure = toMembershipAdminFailure(cause)
-        if (previous) {
-          show({ status: "ready", roster: previous })
+        if (!shown) show({ status: "error", failure })
+        else if (more) {
+          show({ ...shown, more: false })
           const { tMembers } = latestRef.current
           const { key, values } = membershipFailureMessage(failure)
           toast.error(tMembers("toast.failed"), { description: tMembers(key, values) })
-        } else show({ status: "error", failure })
+        } else show({ ...shown, more: false, stale: failure })
       }
     },
     [pausedOnly]
@@ -269,7 +310,12 @@ export function OrganizationPeopleSection({
     if (!scopeKey) return
     const controller = new AbortController()
     pageRequest.current = controller
-    const start = () => void load(controller.signal, scopeKey, serverQuery)
+    // `view` answers this very search or is idle, so a re-read keeps what is
+    // on screen until the new rows replace it.
+    const start = () => {
+      const { view } = latestRef.current
+      void load(controller.signal, scopeKey, serverQuery, view.status === "ready" ? view : null)
+    }
     const timer = serverQuery ? setTimeout(start, 220) : undefined
     if (!timer) queueMicrotask(start)
     return () => {
@@ -277,6 +323,12 @@ export function OrganizationPeopleSection({
       controller.abort()
     }
   }, [scopeKey, serverQuery, reload, load])
+  // Another administrator's change: the same rows again, in place.
+  useCollabAccessSignal((signals) => {
+    if (signals.some((signal) => signal.reason === "gap" || SHOWN_HERE.has(signal.entity))) {
+      setReload((value) => value + 1)
+    }
+  }, scopeKey !== null)
 
   const people = useMemo(() => {
     if (view.status !== "ready") return []
@@ -432,6 +484,14 @@ export function OrganizationPeopleSection({
           )}
         </SettingsAlert>
       ) : null}
+      {view.status === "ready" && view.stale ? (
+        <SettingsAlert title={t("refreshFailed")}>
+          {tMembers(
+            membershipFailureMessage(view.stale).key,
+            membershipFailureMessage(view.stale).values
+          )}
+        </SettingsAlert>
+      ) : null}
       <SettingsCard
         icon={<UsersIcon className="size-4" />}
         title={t("peopleTitle")}
@@ -491,7 +551,7 @@ export function OrganizationPeopleSection({
                 disabled={view.more}
                 onClick={() => {
                   if (scopeKey && pageRequest.current)
-                    void load(pageRequest.current.signal, scopeKey, serverQuery, view.roster)
+                    void load(pageRequest.current.signal, scopeKey, serverQuery, view, true)
                 }}
               >
                 {t("loadMore")}
@@ -530,7 +590,7 @@ export function OrganizationPeopleSection({
                           checked={selected.has(person.userId)}
                           onCheckedChange={(checked) => {
                             const next = new Map(selected)
-                            if (checked) next.set(person.userId, person)
+                            if (checked) next.set(person.userId, name)
                             else next.delete(person.userId)
                             setAssignment({ scope: scopeKey, people: next, open: false })
                           }}
@@ -596,6 +656,20 @@ export function OrganizationPeopleSection({
                           {paused ? t("resume") : t("pause")}
                         </Button>
                       ) : null}
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        className="size-7"
+                        title={t("explainAccess", { name })}
+                        aria-label={t("explainAccess", { name })}
+                        onClick={() =>
+                          scopeKey &&
+                          setExplained({ scope: scopeKey, person: { userId: person.userId, name } })
+                        }
+                        data-testid={`org-person-explain-${person.userId}`}
+                      >
+                        <ShieldQuestionIcon aria-hidden className="size-3.5" />
+                      </Button>
                       {!isSelf &&
                       !paused &&
                       standing !== "guest" &&
@@ -681,39 +755,22 @@ export function OrganizationPeopleSection({
         />
       ) : null}
       {offboardingQuarantine ? <OffboardingQuarantinePanel {...offboardingQuarantine} /> : null}
-      {view.status === "ready" && view.roster.pendingHandovers.length > 0 ? (
-        <SettingsCard
-          icon={<MessagesSquareIcon className="size-4" />}
-          title={t("handoversTitle", { count: view.roster.pendingHandovers.length })}
-          description={t("handoversBody")}
-        >
-          <div data-testid="org-people-handovers">
-            {admin.context ? (
-              <SessionHandoverList
-                key={scopeKey}
-                context={admin.context}
-                rows={view.roster.pendingHandovers}
-                onChange={reread}
-                label={(session) => (
-                  <>
-                    <span className="font-medium">
-                      {workspaceNames.get(session.workspaceId) ?? session.workspaceId}
-                    </span>
-                    <span className="text-muted-foreground">
-                      {t("handoverRow", {
-                        creator: names.get(session.createdByUserId) ?? session.createdByUserId,
-                        members: session.memberCount,
-                      })}
-                    </span>
-                  </>
-                )}
-              />
-            ) : null}
-          </div>
-        </SettingsCard>
-      ) : null}
+      <WorkspaceAccessRequests
+        key={`requests-${scopeKey}`}
+        admin={admin}
+        workspaceName={(id) => workspaceNames.get(id) ?? id}
+        onReviewed={reread}
+      />
+      <WorkspaceOwnerlessSessions
+        admin={admin}
+        workspaceId={null}
+        workspaceName={(id) => workspaceNames.get(id) ?? id}
+        personName={(id) => names.get(id) ?? id}
+        reloadKey={reload}
+        onReclaimed={reread}
+      />
       {assignment?.open && selected.size > 0 && admin.context ? (
-        <AssignmentDialog
+        <SeatAssignmentDialog
           key={`assign-${scopeKey}`}
           admin={admin}
           context={admin.context}
@@ -721,6 +778,14 @@ export function OrganizationPeopleSection({
           onClose={(complete) =>
             complete ? reread() : setAssignment({ ...assignment, open: false })
           }
+        />
+      ) : null}
+      {explained && explained.scope === scopeKey && admin.context ? (
+        <AccessExplanationDialog
+          key={explained.person.userId}
+          context={admin.context}
+          person={explained.person}
+          onClose={() => setExplained(null)}
         />
       ) : null}
       <WorkspaceInviteDialog
@@ -787,152 +852,6 @@ export function OrganizationPeopleSection({
         </AlertDialogContent>
       </AlertDialog>
     </div>
-  )
-}
-
-function AssignmentDialog({
-  admin,
-  context,
-  people,
-  onClose,
-}: {
-  admin: MembershipAdminState
-  context: NonNullable<MembershipAdminState["context"]>
-  people: Map<string, CollabOrgRosterPerson>
-  onClose: (complete: boolean) => void
-}) {
-  const t = useTranslations("organization.people")
-  const tMembers = useTranslations("workspace.members")
-  const common = useTranslations("common")
-  const format = useFormatter()
-  const [workspaces, setWorkspaces] = useState<CollabWorkspace[] | null>(null)
-  const [chosen, setChosen] = useState<string[]>([])
-  const [error, setError] = useState<MembershipAdminFailure | null>(null)
-  const [results, setResults] = useState<SeatAssignmentResult[] | null>(null)
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    void context.client.listWorkspaces(context.orgId, { signal }).then(
-      (rows) => {
-        if (!signal.aborted)
-          setWorkspaces(rows.filter((row) => sharedWorkspaceStateOf(row) === "active"))
-      },
-      (cause) => {
-        if (!signal.aborted) setError(toMembershipAdminFailure(cause))
-      }
-    )
-    return () => controller.abort()
-  }, [context])
-  const describe = (cause: MembershipAdminFailure) => {
-    const { key, values } = membershipFailureMessage(cause)
-    return tMembers(key, values)
-  }
-  const assign = async () => {
-    try {
-      setResults(
-        await admin.assignWorkspaceSeats({
-          people: [...people.values()],
-          workspaceIds: chosen,
-          reason: t("reason.assigned"),
-        })
-      )
-    } catch (cause) {
-      setError(toMembershipAdminFailure(cause))
-    }
-  }
-  const names = new Map(workspaces?.map((row) => [row.id, row.name]))
-  const selectedNames = [...people.values()].map((person) => person.displayName || person.userId)
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !admin.busy) onClose(!!results)
-      }}
-    >
-      <DialogContent className="max-h-[85dvh] overflow-y-auto">
-        <DialogTitle>{t("assignOpen", { count: people.size })}</DialogTitle>
-        <DialogDescription>
-          {t("assignHint", { names: selectedNames.join(", ") })}
-        </DialogDescription>
-        {error ? (
-          <p role="alert" className="text-destructive">
-            {describe(error)}
-          </p>
-        ) : null}
-        {results ? (
-          <ul className="flex flex-col gap-2 text-sm">
-            {results.map((result) => {
-              const person = people.get(result.userId)!
-              const args = {
-                person: person.displayName || person.userId,
-                workspace: names.get(result.workspaceId) || result.workspaceId,
-              }
-              const existing = person.seats.find((seat) => seat.workspaceId === result.workspaceId)
-              return (
-                <li key={JSON.stringify([result.userId, result.workspaceId])}>
-                  {result.status === "failed" ? (
-                    <span className="text-destructive">
-                      {t("assignFailure", {
-                        ...args,
-                        message: describe(toMembershipAdminFailure(result.cause)),
-                      })}
-                    </span>
-                  ) : result.status === "existing" && existing ? (
-                    t("assignExisting", {
-                      ...args,
-                      role: tMembers(`role.${existing.role}`),
-                      term: existing.expiresAt
-                        ? tMembers("seatEnds", {
-                            date: format.dateTime(new Date(existing.expiresAt), {
-                              dateStyle: "medium",
-                            }),
-                          })
-                        : tMembers("inviteDialog.seatTermNone"),
-                    })
-                  ) : (
-                    t("assignSuccess", args)
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        ) : workspaces ? (
-          workspaces.length ? (
-            <div className="flex flex-col gap-2">
-              {workspaces.map((row) => (
-                <label key={row.id} className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    aria-label={row.name || row.id}
-                    disabled={admin.busy}
-                    checked={chosen.includes(row.id)}
-                    onCheckedChange={(checked) =>
-                      setChosen((previous) =>
-                        checked ? [...previous, row.id] : previous.filter((id) => id !== row.id)
-                      )
-                    }
-                  />
-                  {row.name || row.id}
-                </label>
-              ))}
-            </div>
-          ) : (
-            <p>{t("assignEmpty")}</p>
-          )
-        ) : !error ? (
-          <Skeleton className="h-16" />
-        ) : null}
-        <DialogFooter>
-          <Button variant="outline" disabled={admin.busy} onClick={() => onClose(!!results)}>
-            {results ? tMembers("inviteDialog.done") : common("cancel")}
-          </Button>
-          {!results ? (
-            <Button disabled={!chosen.length || admin.busy} onClick={() => void assign()}>
-              {t("assignConfirm")}
-            </Button>
-          ) : null}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }
 
@@ -1005,7 +924,23 @@ function DirectoryReconciliation({
               <p>{t("directory.unmapped", { groups: review.unmapped.join(", ") })}</p>
             ) : null}
             {review.mappingChanges ? (
-              <p>{t("directory.mappingChanges", { count: review.mappingChanges })}</p>
+              <div data-testid="directory-mapping-changes">
+                <p>{t("directory.mappingChanges", { count: review.mappingChanges })}</p>
+                <ul className="max-h-56 overflow-auto break-words">
+                  {review.mappingDetails.map((item) => (
+                    <li key={JSON.stringify([item.groupId, item.workspaceId])}>
+                      {t("directory.mappingDetail", {
+                        group: item.groupName || item.groupId,
+                        workspace: item.workspaceName ?? item.workspaceId,
+                        from: item.oldRole
+                          ? roles(`role.${item.oldRole}`)
+                          : t("directory.noMapping"),
+                        to: item.newRole ? roles(`role.${item.newRole}`) : t("directory.noMapping"),
+                      })}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : null}
             {review.changes.length || review.mappingChanges ? (
               <>

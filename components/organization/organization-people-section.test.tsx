@@ -1,13 +1,14 @@
 /** @jest-environment jsdom */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { toast } from "sonner"
 
 import { CollabError, type CollabOrgRoster } from "@/lib/collab/client"
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
+jest.mock("@/hooks/collab/use-shared-chat-enabled", () => ({ useSharedChatEnabled: () => true }))
 jest.mock("next-intl", () => ({
   useNow: () => new Date(5000),
   useTranslations: () => {
@@ -19,6 +20,7 @@ jest.mock("next-intl", () => ({
   useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
 }))
 
+import { publishCollabAccessSignal } from "@/lib/collab/feed"
 import { putOrgMembership } from "@/lib/db/identity"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
@@ -56,7 +58,6 @@ function roster(overrides: Partial<CollabOrgRoster> = {}): CollabOrgRoster {
         ownedConversations: 0,
       },
     ],
-    pendingHandovers: [],
     truncated: false,
     ...overrides,
   }
@@ -67,7 +68,11 @@ function deps(client: Record<string, jest.Mock>, refresh = jest.fn(async () => n
     localAccountId: getActiveAccountId(),
     orgId: ORG,
     userId: "usr_ada",
-    client: client as unknown as CurrentCollabContext["client"],
+    client: {
+      listAccessRequests: jest.fn(async () => []),
+      listOwnerlessSessions: jest.fn(async () => []),
+      ...client,
+    } as unknown as CurrentCollabContext["client"],
   }
   return {
     resolveContext: async () => context,
@@ -107,12 +112,26 @@ describe("OrganizationPeopleSection", () => {
       users: 0,
       groups: 1,
       mappingChanges: 1,
+      mappingDetails: [
+        {
+          groupId: "g1",
+          groupName: "Ops",
+          workspaceId: "proj_1",
+          workspaceName: "Mercury",
+          oldRole: null,
+          newRole: "maintainer",
+        },
+      ],
       unmapped: [],
       changes: [],
     }))
     const client = { listOrgRoster: jest.fn(async () => roster()), reviewDirectory }
     render(<OrganizationPeopleSection adminDeps={deps(client)} />)
     fireEvent.click(await screen.findByRole("button", { name: "directory.preview" }))
+    // Nobody is in the group yet, so only its mapping says what will happen (M09).
+    expect(await screen.findByTestId("directory-mapping-changes")).toHaveTextContent(
+      "directory.mappingDetail:Ops,Mercury,directory.noMapping,role.maintainer"
+    )
     fireEvent.click(await screen.findByRole("button", { name: "directory.apply" }))
     await waitFor(() => expect(reviewDirectory).toHaveBeenCalledWith(ORG, "empty"))
   })
@@ -122,6 +141,7 @@ describe("OrganizationPeopleSection", () => {
       configured: true,
       plan: "p1",
       mappingChanges: 1,
+      mappingDetails: [],
       users: 2,
       groups: 1,
       unmapped: ["Ops"],
@@ -292,31 +312,30 @@ describe("OrganizationPeopleSection", () => {
     expect(screen.getByTestId("org-person-role-usr_cleo")).toBeInTheDocument()
   })
 
-  it("lists the conversations waiting for a new owner", async () => {
+  it("lists the conversations waiting for a new owner apart from the people search (K02)", async () => {
     await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const listOwnerlessSessions = jest.fn(async () => [
+      {
+        sessionId: "ses_1",
+        workspaceId: "proj_1",
+        status: "active",
+        createdByUserId: "usr_cleo",
+        memberCount: 3,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ])
     const client = {
-      listOrgRoster: jest.fn(async () =>
-        roster({
-          pendingHandovers: [
-            {
-              sessionId: "ses_1",
-              workspaceId: "proj_1",
-              status: "active",
-              createdByUserId: "usr_cleo",
-              memberCount: 3,
-              createdAt: 1,
-              updatedAt: 2,
-            },
-          ],
-        })
-      ),
+      listOrgRoster: jest.fn(async () => roster({ truncated: true })),
+      listOwnerlessSessions,
     }
     render(<OrganizationPeopleSection adminDeps={deps(client)} />)
-    const handovers = await screen.findByTestId("org-people-handovers")
-    expect(handovers).toHaveTextContent("Mercury")
-    expect(handovers).toHaveTextContent("handoverRow:Cleo,3")
-    fireEvent.click(within(handovers).getByRole("button", { name: "ownerless.reclaim" }))
-    expect(screen.getByRole("textbox", { name: "ownerless.reasonLabel" })).toBeVisible()
+    const waiting = await screen.findByTestId("workspace-ownerless-sessions")
+    await waitFor(() => expect(waiting).toHaveTextContent("Mercury"))
+    expect(waiting).toHaveTextContent("ownerless.startedBy:Cleo")
+    fireEvent.change(screen.getByTestId("org-people-search"), { target: { value: "Cleo" } })
+    await waitFor(() => expect(client.listOrgRoster).toHaveBeenCalledTimes(2))
+    expect(listOwnerlessSessions).toHaveBeenCalledTimes(1)
   })
 
   it("says the page is for owners and admins instead of reading the roster", async () => {
@@ -377,7 +396,11 @@ describe("OrganizationPeopleSection", () => {
       <OrganizationPeopleSection
         adminDeps={{
           resolveContext: async () => ({
-            client: clientB as never,
+            client: {
+              listAccessRequests: async () => [],
+              listOwnerlessSessions: async () => [],
+              ...clientB,
+            } as never,
             orgId: "org_beta",
             userId: "usr_ada",
             localAccountId: "acct_1",
@@ -486,10 +509,16 @@ describe("OrganizationPeopleSection", () => {
         { id: "proj_2", name: "Mars" },
         { id: "old", name: "Venus", state: "retired" },
       ]),
-      addWorkspaceMember: jest
+      assignWorkspaceMembers: jest
         .fn()
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error("failed")),
+        .mockResolvedValueOnce([
+          { userId: "usr_cleo", status: "existing", role: "maintainer" },
+          { userId: "usr_owen", status: "assigned", role: "viewer", expiresAt: 9 },
+        ])
+        .mockResolvedValueOnce([
+          { userId: "usr_cleo", status: "assigned", role: "viewer", expiresAt: 9 },
+          { userId: "usr_owen", status: "failed", reason: "member_paused" },
+        ]),
     }
     const refresh = jest.fn(async () => null)
     render(<OrganizationPeopleSection adminDeps={deps(client, refresh)} />)
@@ -501,10 +530,62 @@ describe("OrganizationPeopleSection", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Mars" }))
     expect(screen.queryByRole("checkbox", { name: "Venus" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "assignConfirm" }))
-    expect(await screen.findByText(/assignFailure/)).toBeVisible()
-    expect(screen.getByText(/assignExisting/)).toBeVisible()
-    expect(screen.getAllByText(/assignSuccess/)).toHaveLength(2)
-    expect(client.addWorkspaceMember).toHaveBeenCalledTimes(3)
+    expect(await screen.findByTestId("assign-existing")).toHaveTextContent(
+      "assignSeat:Cleo,Mercury,role.maintainer"
+    )
+    expect(client.assignWorkspaceMembers).toHaveBeenCalledTimes(2)
     expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it("re-reads the same depth in place when somebody else's access changes (R05)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const [gus, cleo, ada, owen] = roster().people
+    const first = roster({ people: [gus!, cleo!], truncated: true })
+    const second = roster({ people: [ada!, owen!] })
+    const answers = [first, second, first, second]
+    const listOrgRoster = jest.fn(async () => answers.shift()!)
+    render(<OrganizationPeopleSection adminDeps={deps({ listOrgRoster })} />)
+    fireEvent.click(await screen.findByRole("button", { name: "loadMore" }))
+    fireEvent.click(await screen.findByRole("checkbox", { name: "assignPerson:Owen" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "assignPerson:Cleo" }))
+    // Another administrator paused Cleo and renamed Owen.
+    answers[0] = roster({ people: [gus!, { ...cleo!, pausedAt: 4 }], truncated: true })
+    answers[1] = roster({ people: [ada!, { ...owen!, displayName: "Owen B" }] })
+    act(() =>
+      publishCollabAccessSignal(getActiveAccountId(), {
+        reason: "changed",
+        entity: "membership",
+        userId: "usr_cleo",
+      })
+    )
+    // The list stays on screen while it is read again, both pages of it.
+    expect(screen.getByTestId("org-person-usr_owen")).toBeVisible()
+    expect(await screen.findByRole("checkbox", { name: "assignPerson:Owen B" })).toBeChecked()
+    expect(listOrgRoster).toHaveBeenCalledTimes(4)
+    expect(screen.getByRole("button", { name: "assignOpen:1" })).toBeVisible()
+  })
+
+  it("keeps the rows and says so when a re-read fails", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const listOrgRoster = jest
+      .fn()
+      .mockResolvedValueOnce(roster())
+      .mockRejectedValueOnce(new CollabError(503, "down"))
+    render(<OrganizationPeopleSection adminDeps={deps({ listOrgRoster })} />)
+    await screen.findByTestId("org-person-usr_cleo")
+    fireEvent.click(screen.getByTestId("org-people-refresh"))
+    expect(await screen.findByText("refreshFailed")).toBeVisible()
+    expect(screen.getByTestId("org-person-usr_cleo")).toBeVisible()
+  })
+
+  it("opens the access explanation for a person (G02)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const client = {
+      listOrgRoster: jest.fn(async () => roster()),
+      listWorkspaces: jest.fn(async () => []),
+    }
+    render(<OrganizationPeopleSection adminDeps={deps(client)} />)
+    fireEvent.click(await screen.findByTestId("org-person-explain-usr_gus"))
+    expect(await screen.findByTestId("access-explanation")).toHaveTextContent("title:Gus")
   })
 })

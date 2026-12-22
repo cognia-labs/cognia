@@ -35,7 +35,12 @@ export const RECLAIM_REASON_MIN_LENGTH = 8
 
 export interface WorkspaceOwnerlessSessionsProps {
   admin: Pick<MembershipAdminState, "status" | "canManageOrg" | "context">
+  /** `null` lists the whole organization's. */
   workspaceId: string | null
+  /** What a workspace is called, where the list covers several. */
+  workspaceName?: (workspaceId: string) => string
+  /** What a person is called, when the caller knows. */
+  personName?: (userId: string) => string
   /** Bump to reload after a write. */
   reloadKey?: number
   /** Called after a reclaim so the sections that read the audit reload. */
@@ -46,15 +51,18 @@ export function WorkspaceOwnerlessSessions(props: WorkspaceOwnerlessSessionsProp
   const { admin, workspaceId } = props
   const sharedChat = useSharedChatEnabled()
   const context = admin.context
-  if (!sharedChat || admin.status !== "ready" || !admin.canManageOrg || !context || !workspaceId)
-    return null
+  if (!sharedChat || admin.status !== "ready" || !admin.canManageOrg || !context) return null
   // Keep both the response and any in-progress reclaim scoped to the current view.
-  const scope = [context.client.baseUrl, context.orgId, context.userId, workspaceId].join("\u0000")
+  const scope = [context.client.baseUrl, context.orgId, context.userId, workspaceId ?? ""].join(
+    "\u0000"
+  )
   return (
     <HandoverList
       key={scope}
       context={context}
       workspaceId={workspaceId}
+      workspaceName={props.workspaceName}
+      personName={props.personName}
       reloadKey={props.reloadKey}
       onReclaimed={props.onReclaimed}
     />
@@ -64,11 +72,12 @@ export function WorkspaceOwnerlessSessions(props: WorkspaceOwnerlessSessionsProp
 function HandoverList({
   context,
   workspaceId,
+  workspaceName,
+  personName,
   reloadKey,
   onReclaimed,
-}: Pick<WorkspaceOwnerlessSessionsProps, "reloadKey" | "onReclaimed"> & {
+}: Omit<WorkspaceOwnerlessSessionsProps, "admin"> & {
   context: NonNullable<MembershipAdminState["context"]>
-  workspaceId: string
 }) {
   const t = useTranslations("workspace.members")
   const format = useFormatter()
@@ -77,10 +86,10 @@ function HandoverList({
   const [revision, setRevision] = useState(0)
   useEffect(() => {
     let cancelled = false
-    void context.client.listOwnerlessSessions(context.orgId, workspaceId).then(
+    void context.client.listOwnerlessSessions(context.orgId, workspaceId ?? undefined).then(
       (all) => {
         if (cancelled) return
-        setRows(all.filter((row) => row.workspaceId === workspaceId))
+        setRows(workspaceId ? all.filter((row) => row.workspaceId === workspaceId) : all)
         setError(null)
       },
       (cause) => {
@@ -122,8 +131,13 @@ function HandoverList({
         label={(row) => (
           <>
             {" "}
+            {workspaceName ? (
+              <span className="font-medium">{workspaceName(row.workspaceId)}</span>
+            ) : null}
             <span className="min-w-0 truncate">
-              {t("ownerless.startedBy", { who: row.createdByUserId })}
+              {t("ownerless.startedBy", {
+                who: personName?.(row.createdByUserId) ?? row.createdByUserId,
+              })}
             </span>
             <span className="text-muted-foreground">
               {t("ownerless.members", { count: row.memberCount })}
@@ -145,9 +159,8 @@ function HandoverList({
 
 export default WorkspaceOwnerlessSessions
 
-// The organization roster already contains the pending rows, so it can reuse
-// the same action without issuing another request for each workspace.
-export function SessionHandoverList({
+/** Rows waiting for an owner, each with the takeover that asks for a reason. */
+function SessionHandoverList({
   context,
   rows,
   onChange,
@@ -175,7 +188,7 @@ export function SessionHandoverList({
       onReclaimed?.()
       onChange()
     } catch (cause) {
-      if (cause instanceof CollabError && cause.status === 409) {
+      if (cause instanceof CollabError && cause.reason === "session_has_owner") {
         // A member owns it again (another admin, or a restored seat).
         toast.success(t("ownerless.alreadyOwned"))
         onChange()

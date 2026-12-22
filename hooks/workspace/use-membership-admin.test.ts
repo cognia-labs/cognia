@@ -41,7 +41,10 @@ function stubClient() {
       createdAt: 1,
       token: "one-time",
     })),
-    addWorkspaceMember: jest.fn(async () => undefined),
+    assignWorkspaceMembers: jest.fn(
+      async (_org: string, _workspace: string, { userIds }: { userIds: string[] }) =>
+        userIds.map((userId) => ({ userId, status: "assigned" as const, role: "member" as const }))
+    ),
     changeWorkspaceMemberRole: jest.fn(async () => undefined),
     removeWorkspaceMember: jest.fn(async () => undefined),
     leaveWorkspace: jest.fn(async () => undefined),
@@ -154,11 +157,14 @@ describe("useMembershipAdmin", () => {
     await act(async () => {
       expect(
         await result.current.assignWorkspaceSeats({
-          people: [{ userId: "usr_cleo", seats: [] }],
+          userIds: ["usr_cleo"],
+          role: "member",
           workspaceIds: [WORKSPACE],
           reason: "project",
         })
-      ).toEqual([{ userId: "usr_cleo", workspaceId: WORKSPACE, status: "assigned" }])
+      ).toEqual([
+        { userId: "usr_cleo", workspaceId: WORKSPACE, status: "assigned", role: "member" },
+      ])
     })
     expect(refresh).toHaveBeenCalledTimes(1)
   })
@@ -388,10 +394,16 @@ describe("useMembershipAdmin", () => {
     })
     await waitFor(() => expect(result.current.status).toBe("ready"))
     await act(async () => {
-      await result.current.renewWorkspaceSeat({ userId: "usr_gus", expiresAt: null, reason: "r" })
+      await result.current.renewWorkspaceSeat({
+        userId: "usr_gus",
+        expiresAt: null,
+        expectedExpiresAt: 5,
+        reason: "r",
+      })
     })
     expect(client.setWorkspaceSeatExpiry).toHaveBeenCalledWith(ORG, WORKSPACE, "usr_gus", {
       expiresAt: null,
+      expectedExpiresAt: 5,
       reason: "r",
     })
   })

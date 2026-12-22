@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => {
@@ -19,6 +19,7 @@ import userEvent from "@testing-library/user-event"
 
 import {
   WorkspaceInviteDialog,
+  inviteRecipients,
   seatTermsFor,
   type WorkspaceInviteDialogProps,
 } from "./workspace-invite-dialog"
@@ -323,6 +324,87 @@ describe("WorkspaceInviteDialog", () => {
       expect.objectContaining({ recipientEmail: "b@example.org" })
     )
     expect(issued).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("a batch under way (M05, M06)", () => {
+  const answer = (recipientEmail: string) => ({
+    id: `inv_${recipientEmail}`,
+    token: `token-${recipientEmail}`,
+    workspaceRole: "member" as const,
+    recipientEmail,
+    expiresAt: 5000,
+  })
+
+  function held() {
+    const pending: Array<{ email: string; answer: () => void }> = []
+    const inviteToWorkspace = jest.fn(
+      ({ recipientEmail = "" }: { recipientEmail?: string }) =>
+        new Promise((resolve) =>
+          pending.push({ email: recipientEmail, answer: () => resolve(answer(recipientEmail)) })
+        )
+    )
+    return { pending, admin: adminStub({ inviteToWorkspace: inviteToWorkspace as never }) }
+  }
+
+  function send(emails: string) {
+    fireEvent.change(screen.getByTestId("workspace-invite-recipient-input"), {
+      target: { value: emails },
+    })
+    fireEvent.change(screen.getByTestId("workspace-invite-reason"), { target: { value: "team" } })
+    fireEvent.click(screen.getByTestId("workspace-invite-submit"))
+  }
+
+  it("shows and announces each link as soon as it exists, and asks before closing on the rest", async () => {
+    const { pending, admin } = held()
+    const onOpenChange = jest.fn()
+    const onIssued = jest.fn()
+    render(
+      <WorkspaceInviteDialog open onOpenChange={onOpenChange} admin={admin} onIssued={onIssued} />
+    )
+    send("a@x.org, b@x.org, c@x.org")
+    expect(await screen.findByText("progress(0,3)")).toBeVisible()
+    await act(async () => pending[0]!.answer())
+    expect(screen.getByTestId("workspace-invite-token")).toHaveTextContent("token-a@x.org")
+    expect(onIssued).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "done" }))
+    const stop = screen.getByTestId("workspace-invite-stop")
+    expect(stop).toHaveTextContent("stopBody(b@x.org)")
+    expect(stop).toHaveTextContent("stopUnsent(c@x.org)")
+    expect(onOpenChange).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "stopKeep" }))
+    expect(screen.queryByTestId("workspace-invite-stop")).toBeNull()
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
+    fireEvent.click(await screen.findByRole("button", { name: "stopConfirm" }))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it("announces the one that lands after closing, and sends no further", async () => {
+    const { pending, admin } = held()
+    const onIssued = jest.fn()
+    const props = { onOpenChange: jest.fn(), admin, onIssued }
+    const { rerender } = render(<WorkspaceInviteDialog open {...props} />)
+    send("a@x.org, b@x.org")
+    await waitFor(() => expect(pending).toHaveLength(1))
+    rerender(<WorkspaceInviteDialog open={false} {...props} />)
+    await act(async () => pending[0]!.answer())
+    expect(onIssued).toHaveBeenCalledTimes(1)
+    expect(pending).toHaveLength(1)
+    // Opening again starts a clean form that closes without asking.
+    rerender(<WorkspaceInviteDialog open {...props} />)
+    fireEvent.click(await screen.findByRole("button", { name: "cancel" }))
+    expect(props.onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it("reads one person out of every spelling of an address", () => {
+    expect(inviteRecipients(" A@x.org ,a@X.org；b@x.org、B@x.org，c@x.org\n c@x.org ;")).toEqual([
+      "A@x.org",
+      "b@x.org",
+      "c@x.org",
+    ])
+    expect(inviteRecipients(" , ")).toEqual([])
   })
 })
 

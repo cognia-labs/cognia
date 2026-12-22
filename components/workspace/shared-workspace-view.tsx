@@ -52,6 +52,7 @@ import { filesLocationHref } from "@/lib/files-library/deep-link"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { useProjectStore } from "@/stores/project/project-store"
 
+import { MyAccessRequests } from "./my-access-requests"
 import { SharedWorkspaceConversations } from "./shared-workspace-conversations"
 import { SharedWorkspaceIssues } from "./shared-workspace-issues"
 import { WorkspaceAccessSummary } from "./workspace-access-summary"
@@ -64,6 +65,10 @@ export interface SharedWorkspaceViewProps {
   /** From `?id=`. */
   workspaceId: string | null
   renewal?: { userId: string; end: number }
+  /** Open for somebody who came to decide a request for access. */
+  reviewing?: boolean
+  /** Without a workspace: the requests for access this person made. */
+  ownRequests?: boolean
 }
 
 const STATE_STATUS_TONE: Record<
@@ -74,7 +79,13 @@ const STATE_STATUS_TONE: Record<
   retired: "warning",
 }
 
-export function SharedWorkspaceView({ orgId, workspaceId, renewal }: SharedWorkspaceViewProps) {
+export function SharedWorkspaceView({
+  orgId,
+  workspaceId,
+  renewal,
+  reviewing = false,
+  ownRequests = false,
+}: SharedWorkspaceViewProps) {
   const t = useTranslations("workspace.shared")
   const router = useRouter()
   const currentOrgId = useCurrentCollabOrgId()
@@ -96,7 +107,8 @@ export function SharedWorkspaceView({ orgId, workspaceId, renewal }: SharedWorks
     undefined
   )
 
-  if (!orgId || !workspaceId) {
+  const listsOwnRequests = ownRequests && !workspaceId
+  if (!orgId || (!workspaceId && !listsOwnRequests)) {
     return (
       <SharedWorkspaceNotice
         testId="shared-workspace-invalid"
@@ -136,7 +148,17 @@ export function SharedWorkspaceView({ orgId, workspaceId, renewal }: SharedWorks
       />
     )
   }
-  if (local && !(renewal && row)) {
+  if (!workspaceId) {
+    return (
+      <SharedWorkspaceNotice
+        testId="shared-workspace-own-requests"
+        title={t("ownRequestsTitle")}
+        description={t("ownRequestsDescription")}
+        action={<MyAccessRequests key={orgId} orgId={orgId} workspaceId={null} />}
+      />
+    )
+  }
+  if (local && !((renewal || reviewing) && row)) {
     // Already on this device: its own page is where it lives.
     return (
       <SharedWorkspaceNotice
@@ -168,6 +190,13 @@ export function SharedWorkspaceView({ orgId, workspaceId, renewal }: SharedWorks
         testId="shared-workspace-gone"
         title={t("goneTitle")}
         description={t("goneDescription")}
+        action={
+          <MyAccessRequests
+            key={JSON.stringify([orgId, workspaceId])}
+            orgId={orgId}
+            workspaceId={workspaceId}
+          />
+        }
       />
     )
   }
@@ -226,7 +255,7 @@ export function SharedWorkspaceView({ orgId, workspaceId, renewal }: SharedWorks
             </AlertDescription>
           </Alert>
           <div className="grid items-start gap-3.5 @3xl/workspace-pane:grid-cols-2">
-            <WorkspaceAccessSummary workspaceId={workspaceId} sharedWorkspaceState={state} />
+            <WorkspaceAccessSummary workspaceId={workspaceId} />
             <WorkspaceMembers
               key={JSON.stringify([orgId, workspaceId, renewal])}
               renewal={renewal}

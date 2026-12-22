@@ -59,7 +59,15 @@
     "issueMentionedTitle": "{actor} mentioned you in an issue",
     "someone": "A teammate",
     "seatExpiringTitle": "A workspace seat expires soon",
-    "seatExpiringBody": "Review the current end date and renewal options in Members."
+    "seatExpiringBody": "Review the current end date and renewal options in Members.",
+    "seatExpiringArchivedBody": "The workspace is archived. An organization owner or admin has to restore it before the seat can be renewed.",
+    "seatExpiringRetiredBody": "The workspace is retired. An organization owner or admin has to restore it before the seat can be renewed.",
+    "accessRequestedTitle": "{actor} asks for access to a workspace",
+    "accessRequestedBody": "Open the workspace's members to approve or deny.",
+    "accessApprovedTitle": "Your access request was approved",
+    "accessApprovedBody": "You can open the workspace now.",
+    "accessDeniedTitle": "Your access request was denied",
+    "accessDeniedBody": "Open your requests to see the reason."
   },
   "delivery": {
     "short": {

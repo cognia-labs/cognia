@@ -124,6 +124,29 @@ describe("WorkspaceMembershipAudit", () => {
     expect(row).toHaveTextContent("date(1,medium,short)")
   })
 
+  it("tells one renewal from the next by its old and new end (H03)", async () => {
+    const at = (id: string, source: CollabMembershipAuditEvent["source"]) =>
+      event({ id, action: "workspace.member.expiry", oldRole: "viewer", newRole: "viewer", source })
+    const list = jest.fn(async () => [
+      at("dated", { previousExpiresAt: 5, expiresAt: 9 }),
+      at("lasting", { previousExpiresAt: 9, expiresAt: null }),
+      at("granted", { expiresAt: 7 }),
+      at("silent", {}),
+    ])
+    render(<WorkspaceMembershipAudit admin={adminWith(list)} />)
+    fireEvent.click(screen.getByTestId("workspace-membership-audit-toggle"))
+    const end = (id: string) => screen.queryByTestId(`workspace-membership-audit-end-${id}`)
+    await screen.findByTestId("workspace-membership-audit-dated")
+    expect(end("dated")).toHaveTextContent(
+      "audit.seatEndChange(date(5,medium,short),date(9,medium,short))"
+    )
+    expect(end("lasting")).toHaveTextContent(
+      "audit.seatEndChange(date(9,medium,short),audit.seatLasts)"
+    )
+    expect(end("granted")).toHaveTextContent("audit.seatEnd(date(7,medium,short))")
+    expect(end("silent")).toBeNull()
+  })
+
   it("describes a paused member without reporting a role change", async () => {
     const list = jest.fn(async () => [
       event({

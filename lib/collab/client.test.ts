@@ -1506,20 +1506,10 @@ describe("membership administration (grant routes)", () => {
 
     const [, set, remove, patch, offboard] = seen
     expect(set!.url).toBe(`https://collab.test/v1/orgs/${ORG}/workspaces/proj_1/members/usr_cleo`)
-    // PATCH changes a held seat and PUT adds a missing one. Neither may be the
-    // POST upsert, which grants a removed person their seat back.
+    // PATCH changes a held seat. It may not be the POST upsert, which grants a
+    // removed person their seat back.
     expect(set!.init?.method).toBe("PATCH")
     expect(JSON.parse(String(set!.init?.body))).toEqual({ role: "maintainer", reason: "lead" })
-    await c.addWorkspaceMember(ORG, "proj_2", "usr_ada", { role: "member", reason: "invite" })
-    const assignment = seen.at(-1)!
-    expect(assignment.url).toBe(
-      `https://collab.test/v1/orgs/${ORG}/workspaces/proj_2/members/usr_ada`
-    )
-    expect(assignment.init?.method).toBe("PUT")
-    expect(JSON.parse(String(assignment.init?.body))).toEqual({
-      role: "member",
-      reason: "invite",
-    })
     expect(remove!.init?.method).toBe("DELETE")
     expect((remove!.init?.headers as Record<string, string>)["x-cognia-reason"]).toBe(
       "left the team"
@@ -1543,13 +1533,63 @@ describe("membership administration (grant routes)", () => {
     }
     await client(fetchImpl).setWorkspaceSeatExpiry(ORG, "proj_1", "usr_gus", {
       expiresAt: null,
+      expectedExpiresAt: 7,
       reason: "hired",
     })
     expect(seen[1]!.url).toBe(
       `https://collab.test/v1/orgs/${ORG}/workspaces/proj_1/members/usr_gus/expiry`
     )
     expect(seen[1]!.init?.method).toBe("PUT")
-    expect(JSON.parse(String(seen[1]!.init?.body))).toEqual({ expiresAt: null, reason: "hired" })
+    expect(JSON.parse(String(seen[1]!.init?.body))).toEqual({
+      expiresAt: null,
+      expectedExpiresAt: 7,
+      reason: "hired",
+    })
+  })
+
+  it("asks the access routes the way the server spells them", async () => {
+    const seen: Array<{ path: string; method?: string; body?: unknown }> = []
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/grants")) {
+        return jsonResponse({ grant: "g", userId: ADA, orgId: ORG, expiresAt: 1_000 })
+      }
+      seen.push({
+        path: url.slice(`https://collab.test/v1/orgs/${ORG}/`.length),
+        method: init?.method,
+        ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
+      })
+      return jsonResponse({ results: ["r"], workspaces: ["w"], requests: ["q"] })
+    }
+    const c = client(fetchImpl)
+    const seats = { userIds: ["usr_a"], role: "viewer" as const, expiresAt: 9, reason: "r" }
+    await expect(c.assignWorkspaceMembers(ORG, "w/1", seats)).resolves.toEqual(["r"])
+    await expect(c.listWorkspaceHolders(ORG, { q: "Cleo", role: "viewer" })).resolves.toEqual(["w"])
+    await c.explainAccess(ORG, { userId: "usr_a", workspaceId: "w/1" })
+    await c.requestWorkspaceAccess(ORG, "w/1", { role: "member", note: "why" })
+    await expect(c.listAccessRequests(ORG, { mine: true })).resolves.toEqual(["q"])
+    await c.listAccessRequests(ORG, { workspaceId: "w/1", status: "pending" })
+    await c.listAccessRequests(ORG)
+    await c.reviewAccessRequest(ORG, "war_1", { decision: "deny", reason: "no" })
+    await c.withdrawAccessRequest(ORG, "war_1")
+    expect(seen).toEqual([
+      { path: "workspaces/w%2F1/members/batch", method: "POST", body: seats },
+      { path: "workspace-seats?q=Cleo&role=viewer", method: undefined },
+      { path: "access-explanations?userId=usr_a&workspaceId=w%2F1", method: undefined },
+      {
+        path: "workspaces/w%2F1/access-requests",
+        method: "POST",
+        body: { role: "member", note: "why" },
+      },
+      { path: "access-requests?mine=true", method: undefined },
+      { path: "access-requests?workspaceId=w%2F1&status=pending", method: undefined },
+      { path: "access-requests", method: undefined },
+      {
+        path: "access-requests/war_1/review",
+        method: "POST",
+        body: { decision: "deny", reason: "no" },
+      },
+      { path: "access-requests/war_1/withdraw", method: "POST" },
+    ])
   })
 
   it("creates and changes shared workspaces through the workspace routes (F01)", async () => {
@@ -1597,7 +1637,6 @@ describe("membership administration (grant routes)", () => {
           ownedConversations: 2,
         },
       ],
-      pendingHandovers: [],
       truncated: false,
     }
     const seen: Array<{ url: string; init?: RequestInit }> = []

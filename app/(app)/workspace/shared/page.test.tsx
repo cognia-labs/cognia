@@ -35,13 +35,32 @@ describe("SharedWorkspacePage (F30)", () => {
     params = new URLSearchParams({ org: "org_a", id: "ws-1" })
     const { container } = render(<SharedWorkspacePage />)
     expect(screen.getByTestId("shared-workspace-view-stub")).toBeInTheDocument()
-    expect(viewProps.at(-1)).toEqual({ orgId: "org_a", workspaceId: "ws-1" })
+    expect(viewProps.at(-1)).toEqual({
+      orgId: "org_a",
+      workspaceId: "ws-1",
+      reviewing: false,
+      ownRequests: false,
+    })
     expect(container.querySelector("[data-bg-target='chat']")?.className).toContain("h-full")
   })
 
   it("passes null for a parameter the link lacks", () => {
     params = new URLSearchParams()
     render(<SharedWorkspacePage />)
-    expect(viewProps.at(-1)).toEqual({ orgId: null, workspaceId: null })
+    expect(viewProps.at(-1)).toEqual({
+      orgId: null,
+      workspaceId: null,
+      reviewing: false,
+      ownRequests: false,
+    })
+  })
+
+  it("comes to decide a request, or to see one's own (G01)", () => {
+    params = new URLSearchParams({ org: "org_a", id: "ws-1", review: "access" })
+    const { rerender } = render(<SharedWorkspacePage />)
+    expect(viewProps.at(-1)).toMatchObject({ reviewing: true, ownRequests: false })
+    params = new URLSearchParams({ org: "org_a", requests: "mine" })
+    rerender(<SharedWorkspacePage />)
+    expect(viewProps.at(-1)).toMatchObject({ workspaceId: null, ownRequests: true })
   })
 })

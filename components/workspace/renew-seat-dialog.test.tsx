@@ -79,4 +79,41 @@ describe("RenewSeatDialog", () => {
     )
     expect(screen.getByTestId("workspace-renew-seat-confirm")).toBeDisabled()
   })
+
+  it("starts over on every opening and person, but keeps the choice when only the end changed (M03, M01)", async () => {
+    const user = userEvent.setup()
+    const onConfirm = jest.fn()
+    const dialog = (target: React.ComponentProps<typeof RenewSeatDialog>["target"]) => (
+      <RenewSeatDialog
+        target={target}
+        busy={false}
+        onCancel={jest.fn()}
+        onConfirm={onConfirm}
+        now={() => 0}
+      />
+    )
+    const lasting = async () => {
+      await user.click(screen.getByTestId("workspace-renew-seat-term"))
+      await user.click(
+        await screen.findByRole("option", { name: "workspace.members.renew.termNone" })
+      )
+    }
+    const confirmed = () => {
+      fireEvent.click(screen.getByTestId("workspace-renew-seat-confirm"))
+      return onConfirm.mock.lastCall![0]
+    }
+    const a = { userId: "a", name: "A" }
+    const { rerender } = render(dialog(a))
+    await lasting()
+    rerender(dialog({ ...a, expiresAt: 9, changedMeanwhile: true }))
+    expect(screen.getByTestId("workspace-renew-changed")).toBeVisible()
+    expect(confirmed()).toBeNull()
+    // Cancelled, then the same person again.
+    rerender(dialog(null))
+    rerender(dialog(a))
+    expect(confirmed()).toBe(30 * DAY)
+    await lasting()
+    rerender(dialog({ userId: "b", name: "B" }))
+    expect(confirmed()).toBe(30 * DAY)
+  })
 })

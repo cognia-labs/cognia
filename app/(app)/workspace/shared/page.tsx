@@ -2,7 +2,9 @@
 
 /**
  * `/workspace/shared?org=…&id=…`: a shared workspace with no folder on this
- * device, opened from the switcher's "Shared with you" group.
+ * device, opened from the switcher's "Shared with you" group. `&review=access`
+ * comes to decide a request for access, and `?org=…&requests=mine` without an
+ * id lists the requests this person made.
  *
  * Query parameters, not a `[id]` segment: the app is a static export consumed
  * by Tauri and Capacitor, so dynamic segments do not exist at runtime. The
@@ -23,6 +25,8 @@ function SharedWorkspacePageInner() {
     <SharedWorkspaceView
       orgId={params?.get("org") ?? null}
       workspaceId={params?.get("id") ?? null}
+      reviewing={params?.get("review") === "access"}
+      ownRequests={params?.get("requests") === "mine"}
       {...(userId && Number.isSafeInteger(end) && end > 0 ? { renewal: { userId, end } } : {})}
     />
   )

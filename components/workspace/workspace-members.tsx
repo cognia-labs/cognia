@@ -83,6 +83,8 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
+import { useSharedWorkspaceState } from "@/hooks/collab/use-shared-workspace-state"
+import { CollabError } from "@/lib/collab/client"
 import { listWorkspaceRoster, type WorkspaceRosterEntry } from "@/lib/db/identity"
 import {
   isWorkspaceSeatActive,
@@ -102,6 +104,7 @@ import {
 
 import { LeaveWorkspaceDialog } from "./leave-workspace-dialog"
 import { RenewSeatDialog, type RenewSeatTarget } from "./renew-seat-dialog"
+import { WorkspaceAccessRequests } from "./workspace-access-requests"
 import { WorkspaceInviteDialog } from "./workspace-invite-dialog"
 import { WorkspaceInvitations } from "./workspace-invitations"
 import { WorkspaceMembershipAudit } from "./workspace-membership-audit"
@@ -178,6 +181,13 @@ export function WorkspaceMembers({
   // `undefined` while the binding is read keeps the skeleton up.
   const currentOrgId = useCurrentCollabOrgId()
   const orgId = currentOrgId ?? null
+  // An archived or retired workspace takes no new seat and no change to one.
+  // Removing somebody and leaving stay possible, and so does reading.
+  const lifecycle = useSharedWorkspaceState(currentOrgId, workspaceId)
+  const closedState = lifecycle && lifecycle !== "active" ? lifecycle : null
+  const closedReason = closedState
+    ? t(closedState === "archived" ? "errors.workspaceArchived" : "errors.workspaceRetired")
+    : null
 
   const rosterQuery = useLiveQuery<WorkspaceRosterEntry[] | undefined>(
     () =>
@@ -281,6 +291,7 @@ export function WorkspaceMembers({
   const linkedSeat =
     renewal &&
     !dismissedRenewal &&
+    !closedState &&
     admin.canManageWorkspace &&
     !selfUserIds.includes(renewal.userId)
       ? temporary.find(
@@ -333,7 +344,7 @@ export function WorkspaceMembers({
       : admin.status === "unavailable"
         ? t(`unavailable.${admin.reason ?? "not-configured"}`)
         : admin.canManageWorkspace
-          ? null
+          ? closedReason
           : t("unavailable.not-permitted")
 
   // The hook reports failures as codes. The words are chosen here, in the
@@ -383,13 +394,40 @@ export function WorkspaceMembers({
       toast.error(t("toast.failed"), { description: explain(cause) })
     }
   }
-  const renew = async (userId: string, expiresAt: number | null) => {
+  const renew = async (target: RenewSeatTarget, expiresAt: number | null) => {
     try {
-      await admin.renewWorkspaceSeat({ userId, expiresAt, reason: t("reason.seatRenewed") })
+      await admin.renewWorkspaceSeat({
+        userId: target.userId,
+        expiresAt,
+        expectedExpiresAt: target.expiresAt ?? null,
+        reason: t("reason.seatRenewed"),
+      })
       toast.success(t("toast.seatRenewed"))
       closeRenewal()
       wrote()
     } catch (cause) {
+      if (
+        cause instanceof CollabError &&
+        cause.reason === "seat_expiry_changed" &&
+        orgId &&
+        workspaceId
+      ) {
+        // The refusal re-pulled the roster. Ask again against the end the seat
+        // has now; a seat that is gone has none to decide about.
+        const seat = (await listWorkspaceRoster(orgId, workspaceId)).find(
+          (entry) => entry.membership.userId === target.userId
+        )
+        if (seat) {
+          setRenewTarget({
+            userId: target.userId,
+            name: target.name,
+            expiresAt: seat.membership.expiresAt,
+            changedMeanwhile: true,
+          })
+          return
+        }
+        closeRenewal()
+      }
       toast.error(t("toast.failed"), { description: explain(cause) })
     }
   }
@@ -607,7 +645,9 @@ export function WorkspaceMembers({
                     </Badge>
                   ) : null}
                   <span className="ml-auto flex shrink-0 items-center gap-1">
-                    {seat.roles.length > 1 && seat.roles.includes(entry.membership.role) ? (
+                    {!closedState &&
+                    seat.roles.length > 1 &&
+                    seat.roles.includes(entry.membership.role) ? (
                       <Select
                         value={entry.membership.role}
                         onValueChange={(value) =>
@@ -664,7 +704,7 @@ export function WorkspaceMembers({
                         </SelectContent>
                       </Select>
                     ) : null}
-                    {seat.mayRemove ? (
+                    {seat.mayRemove && !closedState ? (
                       <Button
                         size="icon-sm"
                         variant="ghost"
@@ -815,6 +855,7 @@ export function WorkspaceMembers({
             </p>
           )}
         </div>
+        <WorkspaceAccessRequests admin={admin} onReviewed={wrote} />
         <WorkspaceInvitations admin={admin} reloadKey={writes} />
         {admin.canManageOrg ? (
           <WorkspaceOwnerlessSessions
@@ -831,7 +872,7 @@ export function WorkspaceMembers({
         busy={admin.busy}
         onCancel={closeRenewal}
         onConfirm={(expiresAt) => {
-          if (shownRenewal) void renew(shownRenewal.userId, expiresAt)
+          if (shownRenewal) void renew(shownRenewal, expiresAt)
         }}
       />
       <LeaveWorkspaceDialog

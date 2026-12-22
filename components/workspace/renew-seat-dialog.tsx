@@ -23,23 +23,16 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Label } from "@/components/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 
-const DAY_MS = 86_400_000
-
-/** How far from now a renewal reaches; the server allows up to 366 days. */
-export const RENEW_TERM_DAYS = [30, 90, 180, 365] as const
+import { seatEndAt, SeatTermSelect, type SeatTerm } from "./seat-term-select"
 
 export interface RenewSeatTarget {
   userId: string
   name: string
+  /** The end this dialog shows, which is the one the change is made against. */
   expiresAt?: number
+  /** Somebody else changed the end while this dialog was open. */
+  changedMeanwhile?: boolean
 }
 
 export interface RenewSeatDialogProps {
@@ -52,65 +45,67 @@ export interface RenewSeatDialogProps {
   now?: () => number
 }
 
-export function RenewSeatDialog({
-  target,
-  busy,
-  onCancel,
-  onConfirm,
-  now = Date.now,
-}: RenewSeatDialogProps) {
-  const t = useTranslations("workspace.members.renew")
-  const tCommon = useTranslations("common")
-  const format = useFormatter()
-  const [term, setTerm] = useState<string>(String(RENEW_TERM_DAYS[0]))
-
+export function RenewSeatDialog({ target, onCancel, ...form }: RenewSeatDialogProps) {
   return (
     <AlertDialog open={target !== null} onOpenChange={(open) => !open && onCancel()}>
       <AlertDialogContent data-testid="workspace-renew-seat">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("title", { name: target?.name ?? "" })}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {target?.expiresAt
-              ? t("currentEnd", {
-                  date: format.dateTime(new Date(target.expiresAt), { dateStyle: "medium" }),
-                })
-              : t("noEnd")}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="workspace-renew-seat-term">{t("termLabel")}</Label>
-          <Select value={term} onValueChange={setTerm}>
-            <SelectTrigger
-              id="workspace-renew-seat-term"
-              className="w-48"
-              data-testid="workspace-renew-seat-term"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {RENEW_TERM_DAYS.map((days) => (
-                <SelectItem key={days} value={String(days)}>
-                  {t("termDays", { days })}
-                </SelectItem>
-              ))}
-              <SelectItem value="none">{t("termNone")}</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <AlertDialogFooter>
-          <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
-          <AlertDialogAction
-            disabled={busy || !target}
-            data-testid="workspace-renew-seat-confirm"
-            onClick={(event) => {
-              event.preventDefault()
-              onConfirm(term === "none" ? null : now() + Number(term) * DAY_MS)
-            }}
-          >
-            {t("confirm")}
-          </AlertDialogAction>
-        </AlertDialogFooter>
+        {/* Mounted per opening and person, so no choice carries over to the next. */}
+        {target ? <RenewSeatForm key={target.userId} target={target} {...form} /> : null}
       </AlertDialogContent>
     </AlertDialog>
+  )
+}
+
+function RenewSeatForm({
+  target,
+  busy,
+  onConfirm,
+  now = Date.now,
+}: Omit<RenewSeatDialogProps, "target" | "onCancel"> & { target: RenewSeatTarget }) {
+  const t = useTranslations("workspace.members.renew")
+  const tCommon = useTranslations("common")
+  const format = useFormatter()
+  const [term, setTerm] = useState<SeatTerm>("30")
+
+  return (
+    <>
+      <AlertDialogHeader>
+        <AlertDialogTitle>{t("title", { name: target.name })}</AlertDialogTitle>
+        <AlertDialogDescription>
+          {target.expiresAt
+            ? t("currentEnd", {
+                date: format.dateTime(new Date(target.expiresAt), { dateStyle: "medium" }),
+              })
+            : t("noEnd")}
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+      {target.changedMeanwhile ? (
+        <p role="alert" className="text-sm text-destructive" data-testid="workspace-renew-changed">
+          {t("changedMeanwhile")}
+        </p>
+      ) : null}
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="workspace-renew-seat-term">{t("termLabel")}</Label>
+        <SeatTermSelect
+          id="workspace-renew-seat-term"
+          data-testid="workspace-renew-seat-term"
+          value={term}
+          onChange={setTerm}
+        />
+      </div>
+      <AlertDialogFooter>
+        <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
+        <AlertDialogAction
+          disabled={busy}
+          data-testid="workspace-renew-seat-confirm"
+          onClick={(event) => {
+            event.preventDefault()
+            onConfirm(seatEndAt(term, now()))
+          }}
+        >
+          {t("confirm")}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </>
   )
 }

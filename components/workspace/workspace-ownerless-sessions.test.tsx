@@ -139,28 +139,57 @@ describe("WorkspaceOwnerlessSessions", () => {
     expect(onReclaimed).toHaveBeenCalledTimes(1)
   })
 
-  it("reads a 409 as somebody else owning it now, and a refusal as an error", async () => {
+  it("takes only session_has_owner as owned; any other refusal keeps the reason typed (H02)", async () => {
     const list = jest.fn(async () => [ownerless()])
     const reclaim = jest
       .fn()
-      .mockRejectedValueOnce(new CollabError(409, "conflict"))
-      .mockRejectedValueOnce(new CollabError(403, "forbidden"))
+      .mockRejectedValueOnce(new CollabError(409, "workspace_archived", "workspace_archived"))
+      .mockRejectedValueOnce(new CollabError(409, "workspace_retired", "workspace_retired"))
+      .mockRejectedValueOnce(new CollabError(409, "session_has_owner", "session_has_owner"))
     render(
       <WorkspaceOwnerlessSessions
         admin={adminWith({ listOwnerlessSessions: list, reclaimSessionOwnership: reclaim })}
         workspaceId="proj_1"
       />
     )
-    for (const expected of ["success", "error"] as const) {
-      fireEvent.click(await screen.findByTestId("workspace-ownerless-reclaim-ses_1"))
-      fireEvent.change(screen.getByTestId("workspace-ownerless-reason"), {
-        target: { value: "Ada left the team" },
-      })
+    fireEvent.click(await screen.findByTestId("workspace-ownerless-reclaim-ses_1"))
+    const reason = screen.getByTestId("workspace-ownerless-reason")
+    fireEvent.change(reason, { target: { value: "Ada left the team" } })
+    for (const key of ["errors.workspaceArchived", "errors.workspaceRetired"]) {
+      await waitFor(() => expect(screen.getByTestId("workspace-ownerless-confirm")).toBeEnabled())
       fireEvent.click(screen.getByTestId("workspace-ownerless-confirm"))
-      await waitFor(() => expect(toast[expected]).toHaveBeenCalled())
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenLastCalledWith("toast.failed", { description: key })
+      )
+      expect(reason).toHaveValue("Ada left the team")
+      expect(toast.success).not.toHaveBeenCalled()
     }
-    expect(toast.success).toHaveBeenCalledWith("ownerless.alreadyOwned")
-    expect(toast.error).toHaveBeenCalledWith("toast.failed", { description: "errors.forbidden" })
+    await waitFor(() => expect(screen.getByTestId("workspace-ownerless-confirm")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("workspace-ownerless-confirm"))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("ownerless.alreadyOwned"))
+    expect(screen.queryByTestId("workspace-ownerless-reason")).toBeNull()
+  })
+
+  it("lists the whole organization by workspace and person when no workspace is named (K02)", async () => {
+    const list = jest.fn(async () => [
+      ownerless(),
+      { ...ownerless(), sessionId: "ses_2", workspaceId: "proj_2" },
+    ])
+    render(
+      <WorkspaceOwnerlessSessions
+        admin={adminWith({ listOwnerlessSessions: list })}
+        workspaceId={null}
+        workspaceName={(id) => `name-of-${id}`}
+        personName={() => "Ada"}
+      />
+    )
+    expect(await screen.findByTestId("workspace-ownerless-ses_2")).toHaveTextContent(
+      "name-of-proj_2"
+    )
+    expect(screen.getByTestId("workspace-ownerless-ses_1")).toHaveTextContent(
+      "ownerless.startedBy(Ada)"
+    )
+    expect(list).toHaveBeenCalledWith("org_acme", undefined)
   })
 
   it("says so when the list cannot be read", async () => {

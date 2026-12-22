@@ -515,7 +515,14 @@
       "seatTermChoose": "Select a new seat duration",
       "seatTermInvalid": "The previous seat duration no longer outlasts the link. Choose a new duration before sending.",
       "recipientRequired": "Enter an email address or clear this field.",
-      "recipientFailed": "{email} · {message}"
+      "recipientFailed": "{email} · {message}",
+      "progress": "{done} of {total} invitations finished. Keep this open to copy each link.",
+      "stopTitle": "Invitations are still being created",
+      "stopBody": "The invitation for {current} is being created and may still go through. Links already created stay valid but cannot be shown again; revoke and reissue any you have not copied.",
+      "stopBodyOpen": "The invitation is being created and may still go through. Its link cannot be shown again; if you close now, revoke it under Invitations and create a new one.",
+      "stopUnsent": "Not created if you stop: {emails}",
+      "stopConfirm": "Stop and close",
+      "stopKeep": "Keep going"
     },
     "errors": {
       "forbidden": "The collaboration server refused: your seat does not allow that change.",
@@ -532,7 +539,14 @@
       "workspaceArchived": "This workspace is archived and read-only. An organization owner or admin can restore it.",
       "workspaceRetired": "This workspace is retired and read-only until its content is purged. An organization owner or admin can restore it before then.",
       "workspaceExists": "A shared workspace with this id already exists.",
-      "invalidTransition": "A retired workspace is restored before it can be archived."
+      "invalidTransition": "A retired workspace is restored before it can be archived.",
+      "seatExpiryChanged": "Somebody else changed when this seat ends. Check the current end and choose again.",
+      "requestResolved": "This request was already decided or withdrawn.",
+      "notFound": "The collaboration server cannot find that person or workspace, or you may not see it.",
+      "unavailable": "The collaboration server could not save this change. Try again.",
+      "accessAlreadyHeld": "You already have access to this workspace.",
+      "accessRequestExists": "You already have a request waiting for an answer.",
+      "requesterIneligible": "This person is no longer in the organization, so they cannot be given a seat."
     },
     "unknownOrgRole": "Organization role unknown",
     "orgRoleAria": "Organization role",
@@ -617,7 +631,11 @@
         "workspaceArchived": "Shared workspace archived",
         "workspaceRestored": "Shared workspace restored",
         "workspaceRetired": "Shared workspace retired",
-        "workspacePurged": "Retired workspace purged"
+        "workspacePurged": "Retired workspace purged",
+        "workspaceAccessRequested": "Workspace access requested",
+        "workspaceAccessApproved": "Workspace access approved",
+        "workspaceAccessDenied": "Workspace access denied",
+        "workspaceAccessWithdrawn": "Workspace access request withdrawn"
       },
       "whereOrg": "Organization",
       "whereThisWorkspace": "This workspace",
@@ -638,7 +656,10 @@
       "personAria": "Changes made by or to this person",
       "sinceAria": "From date",
       "untilAria": "To date",
-      "loadMore": "Load older changes"
+      "loadMore": "Load older changes",
+      "seatLasts": "no end",
+      "seatEnd": "Seat end: {to}",
+      "seatEndChange": "Seat end: {from} → {to}"
     },
     "ownerless": {
       "title": "{count, plural, one {# conversation has no owner} other {# conversations have no owner}}",
@@ -682,7 +703,8 @@
       "termLabel": "New end",
       "termDays": "{days, plural, one {# day} other {# days}} from now",
       "termNone": "No end",
-      "confirm": "Save"
+      "confirm": "Save",
+      "changedMeanwhile": "Somebody else changed this seat's end while you were choosing. The date above is the current one."
     },
     "renewal": {
       "lead": "Seat reminder period",
@@ -692,6 +714,22 @@
       "scope": "My reminders across this organization",
       "retry": "Only this page updated. Retry saving reminders",
       "retryLoad": "Could not load reminders. Retry loading"
+    },
+    "accessRequests": {
+      "title": "{count, plural, one {# person asks for access} other {# people ask for access}}",
+      "asks": "asks to join as {role}",
+      "asksIn": "asks to join {workspace} as {role}",
+      "roleAria": "Role for {name}",
+      "termAria": "Seat end for {name}",
+      "reasonAria": "Reason for {name}",
+      "reasonPlaceholder": "Reason (optional, the person sees it)",
+      "reasonApproved": "Access request approved",
+      "reasonDenied": "Access request denied",
+      "approve": "Approve",
+      "deny": "Deny",
+      "approved": "Access given.",
+      "denied": "Request denied.",
+      "failed": "Could not load access requests. {message}"
     }
   },
   "activity": {
@@ -893,8 +931,8 @@
     "localArchived": "This workspace is archived on this device. Restore it in workspace settings to open it.",
     "manageLocal": "Manage workspace",
     "openLocal": "Open workspace",
-    "goneTitle": "This workspace is no longer shared with you",
-    "goneDescription": "It may have been removed, or your seat in it was taken away.",
+    "goneTitle": "You cannot open this workspace",
+    "goneDescription": "It may have been removed, or you hold no seat in it. If you were sent this link, you can ask the people who manage it for access.",
     "issuesTitle": "Shared issues",
     "issuesDescription": "Newest first, as the server last reported them.",
     "issuesEmpty": "No shared issues yet.",
@@ -912,7 +950,9 @@
     "conversationOpenFailed": "The conversation could not be opened.",
     "refresh": "Refresh",
     "teamFiles": "Team files",
-    "issueReadOnly": "A shared issue, read-only here."
+    "issueReadOnly": "A shared issue, read-only here.",
+    "ownRequestsTitle": "Your access requests",
+    "ownRequestsDescription": "Workspaces you asked to join, and what was decided."
   },
   "acceptanceProfiles": {
     "approve": "Approve",
@@ -952,5 +992,26 @@
     },
     "title": "Acceptance profiles",
     "desc": "Checks this project's changes must pass before they are accepted: changeset checks, a Squad's required checks and delegations. Each runs a command the project declares in .cognia/workspace.json, and only once you approve that exact command. Changing the command asks again."
+  },
+  "accessRequest": {
+    "roleLabel": "Ask to join as",
+    "noteLabel": "Why you need access (optional)",
+    "notePlaceholder": "Tell the people who manage it what you are working on",
+    "send": "Request access",
+    "sent": "Request sent. The people who manage this workspace were told.",
+    "withdraw": "Withdraw",
+    "withdrawn": "Request withdrawn.",
+    "none": "You have not asked for access to a workspace.",
+    "failed": "Could not load your requests. {message}",
+    "asked": "{role}, asked {date}",
+    "granted": "You were given a {role} seat.",
+    "grantedUntil": "You were given a {role} seat until {date}.",
+    "decisionReason": "Reason: {reason}",
+    "status": {
+      "pending": "Waiting",
+      "approved": "Approved",
+      "denied": "Denied",
+      "withdrawn": "Withdrawn"
+    }
   }
 }

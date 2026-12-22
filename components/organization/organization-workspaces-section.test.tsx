@@ -298,47 +298,29 @@ describe("OrganizationWorkspacesSection", () => {
     })
     expect(await screen.findByTestId("org-workspace-proj_beta")).toBeInTheDocument()
   })
-  it("searches the directory by status, name and role across roster pages, with member and activity views", async () => {
+  it("searches the directory by status, name and seat holder in one request, with member and activity views (K08)", async () => {
     await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
     const client = {
       listWorkspaces: jest.fn(async () => list()),
-      listOrgRoster: jest
-        .fn()
-        .mockResolvedValueOnce({
-          people: [
-            {
-              userId: "usr_a",
-              displayName: "Cleo",
-              seats: [{ workspaceId: "proj_old", role: "viewer" }],
-            },
-          ],
-          truncated: true,
-        })
-        .mockResolvedValueOnce({
-          people: [
-            {
-              userId: "usr_b",
-              displayName: "Cleo expired",
-              seats: [{ workspaceId: "proj_old", role: "maintainer", expiresAt: 1 }],
-            },
-            {
-              userId: "usr_c",
-              displayName: "Cleo on leave",
-              pausedAt: 42,
-              seats: [{ workspaceId: "proj_old", role: "maintainer" }],
-            },
-            {
-              userId: "usr_z",
-              displayName: "Cleo",
-              seats: [{ workspaceId: "proj_a", role: "maintainer" }],
-            },
-          ],
-          truncated: false,
-        }),
+      listWorkspaceHolders: jest.fn(async (_org: string, query: { role?: string }) =>
+        query.role === "maintainer"
+          ? [
+              {
+                workspaceId: "proj_a",
+                holders: [{ userId: "usr_z", displayName: "Cleo", role: "maintainer" }],
+              },
+            ]
+          : [
+              {
+                workspaceId: "proj_old",
+                holders: [{ userId: "usr_a", displayName: "Cleo", role: "viewer" }],
+              },
+            ]
+      ),
     }
     render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
     await screen.findByTestId("org-workspace-proj_a")
-    expect(client.listOrgRoster).not.toHaveBeenCalled()
+    expect(client.listWorkspaceHolders).not.toHaveBeenCalled()
     const user = userEvent.setup()
     await user.click(screen.getByRole("combobox", { name: "filterState" }))
     await user.click(await screen.findByRole("option", { name: "state.active" }))
@@ -357,12 +339,12 @@ describe("OrganizationWorkspacesSection", () => {
     await user.click(await screen.findByRole("option", { name: "role.maintainer" }))
     const row = await screen.findByText("seatHolder:Cleo,role.maintainer")
     expect(row).toBeVisible()
-    expect(screen.queryByText("seatHolder:Cleo on leave,role.maintainer")).toBeNull()
     expect(screen.queryByTestId("org-workspace-proj_old")).toBeNull()
-    expect(client.listOrgRoster).toHaveBeenLastCalledWith(
-      ORG,
-      expect.objectContaining({ q: "Cleo", after: "usr_a" })
-    )
+    expect(client.listWorkspaceHolders).toHaveBeenLastCalledWith(ORG, {
+      q: "Cleo",
+      role: "maintainer",
+      signal: expect.any(AbortSignal),
+    })
     fireEvent.click(screen.getByRole("button", { name: "members:Zeta" }))
     expect(await screen.findByRole("dialog", { name: "members:Zeta" })).toHaveTextContent(
       "members-proj_a"

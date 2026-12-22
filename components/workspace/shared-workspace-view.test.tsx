@@ -61,6 +61,7 @@ function stub(name: string) {
 }
 jest.mock("./workspace-access-summary", () => ({ WorkspaceAccessSummary: stub("access") }))
 jest.mock("./workspace-members", () => ({ WorkspaceMembers: stub("members") }))
+jest.mock("./my-access-requests", () => ({ MyAccessRequests: stub("requests") }))
 jest.mock("./workspace-activity", () => ({ WorkspaceActivity: stub("activity") }))
 jest.mock("./shared-workspace-issues", () => ({ SharedWorkspaceIssues: stub("issues") }))
 jest.mock("./shared-workspace-conversations", () => ({
@@ -136,10 +137,7 @@ describe("SharedWorkspaceView (F30)", () => {
       "readOnlyDescription"
     )
     expect(screen.queryByTestId("shared-workspace-state")).not.toBeInTheDocument()
-    expect(sectionProps.access?.at(-1)).toEqual({
-      workspaceId: "ws-1",
-      sharedWorkspaceState: "active",
-    })
+    expect(sectionProps.access?.at(-1)).toEqual({ workspaceId: "ws-1" })
     expect(sectionProps.members?.at(-1)).toEqual({
       workspaceId: "ws-1",
       onLeft: expect.any(Function),
@@ -163,10 +161,7 @@ describe("SharedWorkspaceView (F30)", () => {
       expect(screen.getByTestId("shared-workspace-read-only")).toHaveTextContent(
         `stateNote.${state}`
       )
-      expect(sectionProps.access?.at(-1)).toEqual({
-        workspaceId: "ws-1",
-        sharedWorkspaceState: state,
-      })
+      expect(sectionProps.access?.at(-1)).toEqual({ workspaceId: "ws-1" })
     }
   )
 
@@ -282,5 +277,22 @@ describe("SharedWorkspaceView (F30)", () => {
   it("says so when the workspace is no longer shared", async () => {
     render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-gone" />)
     expect(await screen.findByTestId("shared-workspace-gone")).toBeInTheDocument()
+    // Whoever was sent the link can ask for a seat from here (G01).
+    expect(sectionProps.requests?.at(-1)).toEqual({ orgId: "org_a", workspaceId: "ws-gone" })
+  })
+
+  it("lists one's own requests without naming a workspace (G01)", async () => {
+    render(<SharedWorkspaceView orgId="org_a" workspaceId={null} ownRequests />)
+    expect(await screen.findByTestId("shared-workspace-own-requests")).toBeInTheDocument()
+    expect(sectionProps.requests?.at(-1)).toEqual({ orgId: "org_a", workspaceId: null })
+  })
+
+  it("opens the members for a reviewer who has the workspace locally (G01)", async () => {
+    await replaceCollabWorkspaces("org_a", [row()])
+    act(() => {
+      useProjectStore.setState({ projects: [{ id: "ws-1", name: "Local" }] as never })
+    })
+    render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" reviewing />)
+    expect(await screen.findByTestId("stub-members")).toBeVisible()
   })
 })

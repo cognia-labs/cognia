@@ -515,7 +515,14 @@
       "seatTermChoose": "重新选择席位有效期",
       "seatTermInvalid": "原席位有效期未超过链接有效期。请重新选择席位有效期后再发送。",
       "recipientRequired": "请输入邮箱地址或清空此栏。",
-      "recipientFailed": "{email} · {message}"
+      "recipientFailed": "{email} · {message}",
+      "progress": "已完成 {done}/{total} 份邀请。请保持打开，以便复制每条链接。",
+      "stopTitle": "邀请仍在创建中",
+      "stopBody": "发给 {current} 的邀请正在创建，仍可能生效。已创建的链接继续有效，但无法再次显示；尚未复制的请撤销后重新签发。",
+      "stopBodyOpen": "邀请正在创建，仍可能生效。它的链接无法再次显示；如果现在关闭，请在“邀请”中撤销并重新创建。",
+      "stopUnsent": "停止后不会创建：{emails}",
+      "stopConfirm": "停止并关闭",
+      "stopKeep": "继续创建"
     },
     "errors": {
       "forbidden": "协作服务器拒绝了这次更改：你当前的席位没有这个权限。",
@@ -532,7 +539,14 @@
       "workspaceArchived": "这个工作区已归档，处于只读状态。组织所有者或管理员可以恢复它。",
       "workspaceRetired": "这个工作区已停用，在内容清除前处于只读状态。组织所有者或管理员可在此之前恢复它。",
       "workspaceExists": "已存在使用这个 ID 的共享工作区。",
-      "invalidTransition": "已停用的工作区需先恢复，才能归档。"
+      "invalidTransition": "已停用的工作区需先恢复，才能归档。",
+      "seatExpiryChanged": "其他人刚改过这个席位的到期时间。请核对当前期限后重新选择。",
+      "requestResolved": "这条申请已被处理或撤回。",
+      "notFound": "协作服务器找不到该成员或空间，或者你无权查看。",
+      "unavailable": "协作服务器未能保存这项更改，请重试。",
+      "accessAlreadyHeld": "你已经可以访问这个空间。",
+      "accessRequestExists": "你已有一条等待处理的申请。",
+      "requesterIneligible": "此人已不在组织中，无法授予席位。"
     },
     "unknownOrgRole": "组织角色未知",
     "orgRoleAria": "组织角色",
@@ -617,7 +631,11 @@
         "workspaceArchived": "归档了共享工作区",
         "workspaceRestored": "恢复了共享工作区",
         "workspaceRetired": "停用了共享工作区",
-        "workspacePurged": "清除了已停用工作区"
+        "workspacePurged": "清除了已停用工作区",
+        "workspaceAccessRequested": "申请访问空间",
+        "workspaceAccessApproved": "批准空间访问",
+        "workspaceAccessDenied": "拒绝空间访问",
+        "workspaceAccessWithdrawn": "撤回空间访问申请"
       },
       "whereOrg": "组织",
       "whereThisWorkspace": "本工作区",
@@ -638,7 +656,10 @@
       "personAria": "此人执行或涉及此人的变更",
       "sinceAria": "开始日期",
       "untilAria": "结束日期",
-      "loadMore": "加载更早的变更"
+      "loadMore": "加载更早的变更",
+      "seatLasts": "长期有效",
+      "seatEnd": "席位期限：{to}",
+      "seatEndChange": "席位期限：{from} → {to}"
     },
     "ownerless": {
       "title": "{count, plural, other {# 个对话没有所有者}}",
@@ -682,7 +703,8 @@
       "termLabel": "新的到期时间",
       "termDays": "{days, plural, other {从现在起 # 天}}",
       "termNone": "不设到期",
-      "confirm": "保存"
+      "confirm": "保存",
+      "changedMeanwhile": "在你选择期间，其他人改过这个席位的期限。上方是当前日期。"
     },
     "renewal": {
       "lead": "席位提醒期限",
@@ -692,6 +714,22 @@
       "scope": "本组织内我的所有席位提醒",
       "retry": "仅对当前页面生效。重试保存提醒设置",
       "retryLoad": "无法读取提醒设置。重新加载"
+    },
+    "accessRequests": {
+      "title": "{count, plural, other {# 人申请访问}}",
+      "asks": "申请以{role}身份加入",
+      "asksIn": "申请以{role}身份加入 {workspace}",
+      "roleAria": "{name} 的角色",
+      "termAria": "{name} 的席位期限",
+      "reasonAria": "给 {name} 的理由",
+      "reasonPlaceholder": "理由（选填，申请人可见）",
+      "reasonApproved": "已批准访问申请",
+      "reasonDenied": "已拒绝访问申请",
+      "approve": "批准",
+      "deny": "拒绝",
+      "approved": "已授予访问权限。",
+      "denied": "已拒绝申请。",
+      "failed": "无法加载访问申请。{message}"
     }
   },
   "activity": {
@@ -893,8 +931,8 @@
     "localArchived": "此工作区已在本机归档。请先在工作区设置中恢复，再打开它。",
     "manageLocal": "管理工作区",
     "openLocal": "打开工作区",
-    "goneTitle": "该工作区已不再与你共享",
-    "goneDescription": "它可能已被删除，或你在其中的席位已被移除。",
+    "goneTitle": "你无法打开这个空间",
+    "goneDescription": "它可能已被移除，或者你在其中没有席位。如果有人把链接发给你，可以向空间管理者申请访问。",
     "issuesTitle": "共享事项",
     "issuesDescription": "按最新排序，以服务器最近一次报告为准。",
     "issuesEmpty": "暂无共享事项。",
@@ -912,7 +950,9 @@
     "conversationOpenFailed": "无法打开该对话。",
     "refresh": "刷新",
     "teamFiles": "团队文件",
-    "issueReadOnly": "共享事项，此处只读。"
+    "issueReadOnly": "共享事项，此处只读。",
+    "ownRequestsTitle": "你的访问申请",
+    "ownRequestsDescription": "你申请加入的空间及处理结果。"
   },
   "acceptanceProfiles": {
     "approve": "批准",
@@ -952,5 +992,26 @@
     },
     "title": "验收配置",
     "desc": "本项目的变更被接受前必须通过的检查：变更检查、小队的必需检查和委派都会用到。每项检查运行项目在 .cognia/workspace.json 中声明的命令，并且只在你批准了这条确切的命令后才运行。命令一改就需要重新批准。"
+  },
+  "accessRequest": {
+    "roleLabel": "申请加入身份",
+    "noteLabel": "需要访问的原因（选填）",
+    "notePlaceholder": "告诉空间管理者你在做什么",
+    "send": "申请访问",
+    "sent": "申请已发送，并已通知空间管理者。",
+    "withdraw": "撤回",
+    "withdrawn": "申请已撤回。",
+    "none": "你还没有申请访问任何空间。",
+    "failed": "无法加载你的申请。{message}",
+    "asked": "{role}，申请于 {date}",
+    "granted": "你已获得{role}席位。",
+    "grantedUntil": "你已获得{role}席位，有效期至 {date}。",
+    "decisionReason": "理由：{reason}",
+    "status": {
+      "pending": "等待处理",
+      "approved": "已批准",
+      "denied": "已拒绝",
+      "withdrawn": "已撤回"
+    }
   }
 }

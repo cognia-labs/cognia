@@ -59,7 +59,15 @@
     "issueMentionedTitle": "{actor} 在议题中提到了你",
     "someone": "一位队友",
     "seatExpiringTitle": "空间席位即将到期",
-    "seatExpiringBody": "前往成员页查看最新到期时间和续期选项。"
+    "seatExpiringBody": "前往成员页查看最新到期时间和续期选项。",
+    "seatExpiringArchivedBody": "该空间已归档。需要组织所有者或管理员先恢复空间，才能续期席位。",
+    "seatExpiringRetiredBody": "该空间已停用。需要组织所有者或管理员先恢复空间，才能续期席位。",
+    "accessRequestedTitle": "{actor} 申请访问空间",
+    "accessRequestedBody": "打开空间成员页进行批准或拒绝。",
+    "accessApprovedTitle": "你的访问申请已获批准",
+    "accessApprovedBody": "现在可以打开该空间。",
+    "accessDeniedTitle": "你的访问申请被拒绝",
+    "accessDeniedBody": "打开你的申请查看理由。"
   },
   "delivery": {
     "short": {

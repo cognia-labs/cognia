@@ -29,7 +29,7 @@ import {
 
 import type { CollabRunKind } from "@/lib/db/collab-run-mirror-types"
 import type { PlanStatus } from "@cognia/plugin-contract/types/agent/plan"
-import type { OrgRole, WorkspaceRole } from "@/types/identity"
+import type { EffectiveWorkspaceAccess, OrgRole, WorkspaceRole } from "@/types/identity"
 import type {
   IssuePriority,
   IssueRunArtifact,
@@ -568,6 +568,15 @@ export type DirectoryReview =
       users: number
       groups: number
       mappingChanges: number
+      /** Every group whose role mapping would change, empty groups included. */
+      mappingDetails: {
+        groupId: string
+        groupName: string
+        workspaceId: string
+        workspaceName: string | null
+        oldRole: WorkspaceRole | null
+        newRole: WorkspaceRole | null
+      }[]
       unmapped: string[]
       plan: string
       changes: {
@@ -588,6 +597,8 @@ export type CollabNotificationKind =
   /** A conversation you are in was read under an emergency grant (once per grant). */
   | "chat.break_glass_read"
   | "workspace.seat_expiring"
+  | "workspace.access_requested"
+  | "workspace.access_decided"
 
 /**
  * One row addressed to the signed-in person. References only, never content:
@@ -600,7 +611,12 @@ export interface CollabNotification {
   kind: CollabNotificationKind
   workspaceId?: string
   /** The thing to open. */
-  subject: { entity: "issue" | "chat_session" | "chat_invite" | "workspace_seat"; id: string }
+  subject: {
+    entity: "issue" | "chat_session" | "chat_invite" | "workspace_seat" | "access_request"
+    id: string
+  }
+  /** Where the workspace stands now; only on a seat's expiry reminder. */
+  workspaceState?: CollabWorkspaceState
   /** Who caused it (`usr_…`); never the reader. */
   actorUserId?: string
   /** Unique per reader; derived from the write that produced the row. */
@@ -784,6 +800,8 @@ export interface CollabMembershipAuditEvent {
   requestId: string
   grantId?: string
   createdAt: number
+  /** What the event recorded beside the roles. A null end is a seat that lasts. */
+  source?: { previousExpiresAt?: number | null; expiresAt?: number | null }
 }
 
 /**
@@ -828,10 +846,84 @@ export interface CollabOrgRosterPerson {
 
 export interface CollabOrgRoster {
   people: CollabOrgRosterPerson[]
-  /** Shared conversations nobody owns, waiting for an admin to take them over. */
-  pendingHandovers: CollabOwnerlessSession[]
   /** The server cut the list; there are more people than it carries. */
   truncated: boolean
+}
+
+/** `POST …/members/batch`: seat several people without touching a seat anyone holds. */
+export interface AssignCollabWorkspaceMembersInput {
+  /** 1..{@link MAX_ASSIGN_MEMBERS}. */
+  userIds: string[]
+  role: WorkspaceRole
+  /** Absent for seats that last. */
+  expiresAt?: number
+  reason: string
+}
+
+/** The most people one batch names. */
+export const MAX_ASSIGN_MEMBERS = 100
+
+/** What the batch did for one person, with the seat they hold afterwards. */
+export type CollabMemberAssignment = { userId: string } & (
+  | { status: "assigned" | "existing"; role: WorkspaceRole; expiresAt?: number }
+  | { status: "failed"; reason: string }
+)
+
+/** One workspace and the matching people seated in it. */
+export interface CollabWorkspaceHolders {
+  workspaceId: string
+  holders: { userId: string; displayName: string; role: WorkspaceRole; expiresAt?: number }[]
+}
+
+export type CollabAccessRequestStatus = "pending" | "approved" | "denied" | "withdrawn"
+
+/** Somebody asking for a seat in a workspace they hold none in. */
+export interface CollabAccessRequest {
+  id: string
+  orgId: string
+  workspaceId: string
+  requesterUserId: string
+  /** Empty once the person is gone from the directory. */
+  requesterName: string
+  requestedRole: "viewer" | "member"
+  note: string | null
+  status: CollabAccessRequestStatus
+  decidedByUserId: string | null
+  decisionReason: string | null
+  grantedRole: WorkspaceRole | null
+  /** Null for a seat that lasts, or for a request without one. */
+  grantedExpiresAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export type ReviewCollabAccessRequestInput =
+  | { decision: "approve"; role?: WorkspaceRole; expiresAt?: number; reason: string }
+  | { decision: "deny"; reason: string }
+
+/** Why an action is not allowed. */
+export type CollabAccessDenial =
+  | "no_standing"
+  | "member_paused"
+  | "seat_expired"
+  | "role_insufficient"
+  | "workspace_archived"
+  | "workspace_retired"
+
+/** What one person may do in one workspace right now, and why. */
+export interface CollabAccessExplanation {
+  userId: string
+  workspaceId: string
+  workspaceState: CollabWorkspaceState
+  orgRole: OrgRole | null
+  pausedAt: number | null
+  /** `active` is false once the seat has run out. */
+  seat: { role: WorkspaceRole; expiresAt: number | null; active: boolean } | null
+  /** Every standing that opens the workspace, the deciding one first. */
+  sources: { via: EffectiveWorkspaceAccess["via"]; role: WorkspaceRole }[]
+  actions: { action: string; allowed: boolean; reason: CollabAccessDenial | null }[]
+  /** What would remain if the seat were removed. */
+  withoutSeat: { actions: string[] }
 }
 
 export interface SetCollabOrgMemberRoleInput {
@@ -1260,9 +1352,9 @@ export class CollabClient {
   }
 
   /**
-   * List all members and guests in the organization with their seats, what each
-   * owns, and the conversations waiting for a new owner. Owners and admins
-   * only, with an org-wide grant; anybody else is refused 403.
+   * List all members and guests in the organization with their seats and how
+   * many conversations each owns. Owners and admins only, with an org-wide
+   * grant; anybody else is refused 403.
    */
   async listOrgRoster(
     orgId: string,
@@ -1334,19 +1426,114 @@ export class CollabClient {
   }
 
   /**
-   * Seat an org member who holds no seat here. Never touches a seat they do
-   * hold: the server answers 409 `seat_already_exists`.
+   * Seat several org members who hold no seat here. A seat somebody does hold
+   * is reported, never changed, and one refusal costs nobody else theirs.
    */
-  async addWorkspaceMember(
+  async assignWorkspaceMembers(
     orgId: string,
     workspaceId: string,
-    userId: string,
-    input: SetCollabWorkspaceMemberInput
-  ): Promise<void> {
-    await this.json<unknown>(
+    input: AssignCollabWorkspaceMembersInput
+  ): Promise<CollabMemberAssignment[]> {
+    const answer = await this.json<{ results: CollabMemberAssignment[] }>(
       orgId,
-      `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
-      { method: "PUT", body: JSON.stringify(input) }
+      `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/members/batch`,
+      { method: "POST", body: JSON.stringify(input) }
+    )
+    return answer.results
+  }
+
+  /**
+   * The workspaces matching people are seated in. Paused people and seats that
+   * have ended are left out. Owners and admins only; name a person or a role.
+   */
+  async listWorkspaceHolders(
+    orgId: string,
+    query: { q?: string; role?: WorkspaceRole; signal?: AbortSignal }
+  ): Promise<CollabWorkspaceHolders[]> {
+    const params = new URLSearchParams()
+    if (query.q) params.set("q", query.q)
+    if (query.role) params.set("role", query.role)
+    const answer = await this.json<{ workspaces: CollabWorkspaceHolders[] }>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/workspace-seats?${params}`,
+      query.signal ? { signal: query.signal } : {}
+    )
+    return answer.workspaces
+  }
+
+  /** What somebody may do in a workspace, and what stands in the way. Owners and admins only. */
+  async explainAccess(
+    orgId: string,
+    query: { userId: string; workspaceId: string; signal?: AbortSignal }
+  ): Promise<CollabAccessExplanation> {
+    const params = new URLSearchParams({ userId: query.userId, workspaceId: query.workspaceId })
+    return this.json(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/access-explanations?${params}`,
+      query.signal ? { signal: query.signal } : {}
+    )
+  }
+
+  /**
+   * Ask for a seat. Refused with `access_already_held`, `access_request_exists`
+   * or `workspace_retired`; a workspace this org does not have is 404.
+   */
+  async requestWorkspaceAccess(
+    orgId: string,
+    workspaceId: string,
+    input: { role: "viewer" | "member"; note?: string }
+  ): Promise<CollabAccessRequest> {
+    return this.json(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/access-requests`,
+      { method: "POST", body: JSON.stringify(input) }
+    )
+  }
+
+  /**
+   * The caller's own requests (`mine`), or the ones they may decide: an org
+   * manager's whole organization, a maintainer's workspaces. Newest first.
+   */
+  async listAccessRequests(
+    orgId: string,
+    query: {
+      mine?: boolean
+      workspaceId?: string
+      status?: CollabAccessRequestStatus
+      signal?: AbortSignal
+    } = {}
+  ): Promise<CollabAccessRequest[]> {
+    const params = new URLSearchParams()
+    if (query.mine) params.set("mine", "true")
+    if (query.workspaceId) params.set("workspaceId", query.workspaceId)
+    if (query.status) params.set("status", query.status)
+    const answer = await this.json<{ requests: CollabAccessRequest[] }>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/access-requests${params.size ? `?${params}` : ""}`,
+      query.signal ? { signal: query.signal } : {}
+    )
+    return answer.requests
+  }
+
+  /** Approve (seating them at once) or deny. The requester is told. */
+  async reviewAccessRequest(
+    orgId: string,
+    requestId: string,
+    input: ReviewCollabAccessRequestInput
+  ): Promise<CollabAccessRequest> {
+    return this.json(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/access-requests/${encodeURIComponent(requestId)}/review`,
+      { method: "POST", body: JSON.stringify(input) }
+    )
+  }
+
+  /** Take one's own pending request back. */
+  async withdrawAccessRequest(orgId: string, requestId: string): Promise<CollabAccessRequest> {
+    return this.json(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/access-requests/${encodeURIComponent(requestId)}/withdraw`,
+      { method: "POST" }
     )
   }
 
@@ -1371,13 +1558,15 @@ export class CollabClient {
   /**
    * Set, renew, or clear (`expiresAt: null`) a seat's expiration timestamp.
    * Judged like any change to that seat; the server removes it once its end
-   * has passed.
+   * has passed. `expectedExpiresAt` is the end the person was looking at: when
+   * the seat has another one by now the server changes nothing and answers 409
+   * `seat_expiry_changed`.
    */
   async setWorkspaceSeatExpiry(
     orgId: string,
     workspaceId: string,
     userId: string,
-    input: { expiresAt: number | null; reason: string }
+    input: { expiresAt: number | null; expectedExpiresAt: number | null; reason: string }
   ): Promise<void> {
     await this.json<unknown>(
       orgId,

@@ -7,9 +7,10 @@
  *
  * The roster beside this is a projection the sync pulls. Invitations are
  * not: they carry no local row, so this reads the server on demand, when the
- * section is opened, after each change, when the window comes back and once a
- * minute while it is open and visible (another device may have minted or
- * pulled one). It says so when it cannot. A stale invitation list would be
+ * section is opened, after each change, and when the change feed says one was
+ * minted, pulled or redeemed. Only without a live feed does it ask again on
+ * its own, when the window comes back and once a minute while it is open and
+ * visible. It says so when it cannot. A stale invitation list would be
  * worse than none, because the one thing anybody opens it for is to pull a
  * token back.
  *
@@ -38,12 +39,15 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { useCollabAccessSignal } from "@/hooks/collab/use-collab-access-signal"
 import {
   membershipFailureMessage,
   toMembershipAdminFailure,
   type MembershipAdminFailure,
   type MembershipAdminState,
 } from "@/hooks/workspace/use-membership-admin"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { isCollabFeedLive } from "@/lib/collab/refresh-scheduler"
 
 import type {
   CollabInvitation,
@@ -66,6 +70,9 @@ export const INVITATION_PAGE = 50
 /** The server's largest page, the most an automatic refresh re-reads. */
 const INVITATION_MAX_PAGE = 200
 const DEFAULT_REFRESH_MS = 60_000
+
+/** The changes that can add, end or settle an invitation. */
+const CHANGES_LIST: ReadonlySet<string> = new Set(["invitation", "membership"])
 
 type StateFilter = CollabInvitationState | "all"
 type ScopeFilter = "workspace" | "org"
@@ -225,14 +232,34 @@ export function WorkspaceInvitations({
     queueMicrotask(() => void load("fresh"))
   }, [open, key, reloadKey, load])
 
-  // Nothing pushes invitation changes, so an open list asks again when the
-  // window comes back and on an interval while it is visible.
+  // Redeeming one, or offboarding whoever minted it, arrives as a membership
+  // change. A change heard while a page is on its way is owed until it lands.
+  const owed = useRef(false)
+  useCollabAccessSignal(
+    (signals) => {
+      if (!signals.some((signal) => signal.reason === "gap" || CHANGES_LIST.has(signal.entity)))
+        return
+      if (inflight.current) owed.current = true
+      else void load("fresh")
+    },
+    open && key !== null
+  )
+  useEffect(() => {
+    if (loading || !owed.current) return
+    owed.current = false
+    queueMicrotask(() => void load("fresh"))
+  }, [loading, load])
+
+  // Without a live feed nobody says, so an open list asks again when the
+  // window comes back and on an interval while it is visible. Re-reading every
+  // page shown is what it costs, so it stands down while the feed is live.
   useEffect(() => {
     if (!open || !key) return
     const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden"
     const onVisible = () => {
       // Background polling must not cancel the page the reader asked for.
-      if (visible() && !inflight.current) void load("fresh")
+      if (visible() && !inflight.current && !isCollabFeedLive(getActiveAccountId()))
+        void load("fresh")
     }
     const timer = setInterval(onVisible, refreshIntervalMs)
     document.addEventListener("visibilitychange", onVisible)

@@ -84,4 +84,31 @@ describe("TransferOwnershipDialog", () => {
     fireEvent.click(screen.getByText("common.cancel"))
     expect(onCancel).toHaveBeenCalled()
   })
+
+  it("forgets the step-down role between openings and people (M03)", async () => {
+    const user = userEvent.setup()
+    const onConfirm = jest.fn()
+    const dialog = (next: { userId: string; name: string } | null) => (
+      <TransferOwnershipDialog
+        target={next}
+        busy={false}
+        onCancel={jest.fn()}
+        onConfirm={onConfirm}
+      />
+    )
+    const { rerender } = render(dialog(target))
+    for (const next of [target, { userId: "usr_bo", name: "Bo" }]) {
+      await user.click(screen.getByTestId("workspace-transfer-step-down"))
+      await user.click(
+        await screen.findByRole("option", { name: "workspace.members.orgRole.member" })
+      )
+      rerender(dialog(null))
+      rerender(dialog(next))
+      fireEvent.click(screen.getByTestId("workspace-transfer-confirm"))
+      expect(onConfirm).toHaveBeenLastCalledWith({
+        toUserId: next.userId,
+        previousOwnerRole: "admin",
+      })
+    }
+  })
 })

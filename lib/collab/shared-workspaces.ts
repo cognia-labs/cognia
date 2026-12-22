@@ -87,3 +87,8 @@ export function sharedWorkspaceHref(orgId: string, workspaceId: string): string 
   const params = new URLSearchParams({ org: orgId, id: workspaceId })
   return `${SHARED_WORKSPACE_PATH}?${params.toString()}`
 }
+
+/** The requests for access this person made in one org. */
+export function ownAccessRequestsHref(orgId: string): string {
+  return `${SHARED_WORKSPACE_PATH}?${new URLSearchParams({ org: orgId, requests: "mine" })}`
+}

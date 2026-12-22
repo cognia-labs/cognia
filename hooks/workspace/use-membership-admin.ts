@@ -63,6 +63,7 @@ import {
 import { type CollabAction, type CollabAuthority } from "@/lib/collab/capabilities"
 import { subscribeCollabScopeChanged } from "@/lib/collab/scope-events"
 import {
+  isCapabilityRefusal,
   useOrgCapabilities,
   type OrgCapabilitiesView,
   type UseOrgCapabilitiesDeps,
@@ -204,11 +205,11 @@ export function membershipFailureMessage(failure: MembershipAdminFailure): {
       return { key: "errors.noWorkspace" }
     case "refused":
       if (failure.status === 401) return { key: "errors.notSignedIn" }
-      if (failure.status === 403) return { key: "errors.forbidden" }
-      if (failure.status === 409 && failure.reason) {
-        const key = MEMBERSHIP_REFUSALS[failure.reason]
-        if (key) return { key }
+      if (failure.reason && Object.hasOwn(MEMBERSHIP_REFUSALS, failure.reason)) {
+        return { key: MEMBERSHIP_REFUSALS[failure.reason]! }
       }
+      if (failure.status === 403) return { key: "errors.forbidden" }
+      if (failure.status === 404) return { key: "errors.notFound" }
       return { key: "errors.server", values: { message: failure.message } }
     case "failed":
       return { key: "errors.server", values: { message: failure.message } }
@@ -218,6 +219,9 @@ export function membershipFailureMessage(failure: MembershipAdminFailure): {
 /** Membership and lifecycle decisions named by the collaboration server. */
 const MEMBERSHIP_REFUSALS: Record<string, string> = {
   seat_changed: "errors.seatChanged",
+  seat_expiry_changed: "errors.seatExpiryChanged",
+  session_has_owner: "ownerless.alreadyOwned",
+  request_already_resolved: "errors.requestResolved",
   last_maintainer: "errors.lastMaintainer",
   successor_ineligible: "errors.successorIneligible",
   recipient_unverifiable: "errors.recipientUnverifiable",
@@ -227,6 +231,11 @@ const MEMBERSHIP_REFUSALS: Record<string, string> = {
   workspace_retired: "errors.workspaceRetired",
   workspace_exists: "errors.workspaceExists",
   invalid_transition: "errors.invalidTransition",
+  not_found: "errors.notFound",
+  storage_unavailable: "errors.unavailable",
+  access_already_held: "errors.accessAlreadyHeld",
+  access_request_exists: "errors.accessRequestExists",
+  requester_ineligible: "errors.requesterIneligible",
 }
 
 /** Which "unavailable" the absence of a context is. */
@@ -356,11 +365,15 @@ export function useMembershipAdmin(
   // then refuses, never authorize one. It names the same actions the contract
   // gives these roles (`protocol/collab-capabilities-v1.json`): owner and admin
   // manage members, only the owner manages admins and hands the org over, and
-  // a guest never manages a workspace's members whatever its seat.
+  // a guest never manages a workspace's members whatever its seat. A server that
+  // answered "nothing" is not offline: the mirror may still hold the old seat
+  // for a moment, and must not put the controls back (R04).
+  const refused = isCapabilityRefusal(capabilities)
   const fromServer = capabilities.status === "ready" ? capabilities.capabilities : null
   const authority = useMemo<CollabAuthority>(() => {
     if (fromServer) return { actions: fromServer.actions, via: fromServer.standing.via }
     const actions = new Set<CollabAction>()
+    if (refused) return { actions, via: null }
     if (allowsOrgRole(orgRole, "admin")) actions.add("org.members.manage")
     if (allowsOrgRole(orgRole, "owner")) {
       actions.add("org.admins.manage")
@@ -370,7 +383,7 @@ export function useMembershipAdmin(
       actions.add("workspace.members.manage")
     }
     return { actions, via: access?.via ?? null }
-  }, [fromServer, orgRole, access])
+  }, [fromServer, refused, orgRole, access])
   const canManageOrg = authority.actions.has("org.members.manage")
   const canManageWorkspace = authority.actions.has("workspace.members.manage")
   const canTransferOwnership = authority.actions.has("org.ownership.transfer")

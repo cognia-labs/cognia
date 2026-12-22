@@ -35801,6 +35801,12 @@
       "unsnooze": "取消暂停"
     },
     "collab": {
+      "accessApprovedBody": "现在可以打开该空间。",
+      "accessApprovedTitle": "你的访问申请已获批准",
+      "accessDeniedBody": "打开你的申请查看理由。",
+      "accessDeniedTitle": "你的访问申请被拒绝",
+      "accessRequestedBody": "打开空间成员页进行批准或拒绝。",
+      "accessRequestedTitle": "{actor} 申请访问空间",
       "approvalRequestedFallback": "共享对话中有一个运行正在等待你处理。",
       "approvalRequestedTitle": "{actor} 请求你审批",
       "breakGlassReadFallback": "组织管理员以紧急访问打开了你所在的对话，此次读取已写入审计。",
@@ -35811,7 +35817,9 @@
       "issueAssignedTitle": "{actor} 给你分配了一个议题",
       "issueFallback": "打开共享议题看板查看。",
       "issueMentionedTitle": "{actor} 在议题中提到了你",
+      "seatExpiringArchivedBody": "该空间已归档。需要组织所有者或管理员先恢复空间，才能续期席位。",
       "seatExpiringBody": "前往成员页查看最新到期时间和续期选项。",
+      "seatExpiringRetiredBody": "该空间已停用。需要组织所有者或管理员先恢复空间，才能续期席位。",
       "seatExpiringTitle": "空间席位即将到期",
       "someone": "一位队友"
     },
@@ -37010,16 +37018,59 @@
     }
   },
   "organization": {
+    "access": {
+      "actions": "操作",
+      "allowed": "允许",
+      "chooseWorkspace": "选择空间",
+      "description": "选择共享空间，查看服务器允许的操作及原因。不会打开此人的任何内容。",
+      "noOrgRole": "不是组织成员",
+      "noSeat": "在此空间没有直接席位",
+      "opensBy": "可通过以下方式进入：{sources}",
+      "opensNot": "无法进入。",
+      "orgRole": "组织角色：{role}",
+      "paused": "访问自 {date} 起暂停",
+      "reason": {
+        "member_paused": "访问已暂停",
+        "no_standing": "在此没有角色或席位",
+        "role_insufficient": "当前角色不包含此操作",
+        "seat_expired": "席位已到期",
+        "workspace_archived": "空间已归档",
+        "workspace_retired": "空间已停用"
+      },
+      "seat": "直接席位：{role}",
+      "seatEnded": "已于 {date} 到期",
+      "seatEnds": "{date} 到期",
+      "seatLasts": "长期有效",
+      "source": {
+        "membership": "直接席位（{role}）",
+        "org-admin": "组织管理身份（{role}）"
+      },
+      "standing": "身份与席位",
+      "title": "{name} 的权限说明",
+      "withoutSeat": "移除直接席位后",
+      "withoutSeatNothing": "不保留任何权限。",
+      "workspace": "空间",
+      "workspaceState": {
+        "archived": "空间已归档：可读，不可更改",
+        "retired": "空间已停用：清除前可读"
+      }
+    },
     "people": {
       "assignClear": "清空选择",
       "assignConfirm": "确认分配",
       "assignEmpty": "没有可分配的活跃空间。",
-      "assignExisting": "{person} · {workspace} · 未更改 · {role} · {term}",
-      "assignFailure": "{person} · {workspace} · 失败 · {message}",
-      "assignHint": "将 {names} 添加为长期空间成员。已有席位的角色及有效期保持不变。",
+      "assignFailure": "{person} · {workspace} · {message}",
+      "assignGroup": {
+        "assigned": "已新增",
+        "existing": "已有席位，保持不变",
+        "failed": "需要单独处理"
+      },
+      "assignHint": "将 {names} 加入所选空间。已有席位保持原角色和期限。",
       "assignOpen": "分配空间（{count} 人）",
       "assignPerson": "选择 {name} 分配到空间",
-      "assignSuccess": "{person} · {workspace} · 已添加为长期成员",
+      "assignRole": "新席位的角色",
+      "assignSeat": "{person} · {workspace} · {role} · {term}",
+      "assignTerm": "新席位的期限",
       "directory": {
         "applied": "已应用 {count} 人的变更。",
         "apply": "应用已核对的变更",
@@ -37029,6 +37080,8 @@
         "failed": "目录对账失败。请检查连接与空间映射后重试。",
         "manual": "手动分配或临时席位与目录冲突，请先在成员页处理。",
         "mappingChanges": "有 {count} 个组的空间映射将变化。",
+        "mappingDetail": "{group} · {workspace} · {from} → {to}",
+        "noMapping": "无席位",
         "operation": {
           "join": "加入组织",
           "pause": "暂停",
@@ -37045,9 +37098,7 @@
       },
       "directoryPaused": "需在企业目录中恢复访问",
       "empty": "这个组织里还没有人。",
-      "handoverRow": "由 {creator} 发起 · {members, plural, other {# 位成员}}",
-      "handoversBody": "这些共享对话中剩下的人都不能成为所有者。请在对应工作区的成员列表中接管。",
-      "handoversTitle": "{count, plural, other {# 个对话等待新的所有者}}",
+      "explainAccess": "查看 {name} 的权限说明",
       "loadFailed": "无法加载人员列表。",
       "loadMore": "加载更多",
       "noMatches": "没有匹配的人。",
@@ -37074,6 +37125,7 @@
         "resumed": "从人员列表恢复访问"
       },
       "refresh": "刷新",
+      "refreshFailed": "列表刷新失败。当前显示上次成功加载的人员。",
       "resume": "恢复访问",
       "resumeBody": "该成员的组织角色和未过期的工作区席位将重新生效。共享会话需要重新邀请，已交接的会话仍归现任负责人。",
       "resumeMember": "恢复 {name} 的访问权限",
@@ -80861,6 +80913,27 @@
       "viaOrgAdmin": "通过组织管理员身份",
       "workspaceRole": "工作区角色"
     },
+    "accessRequest": {
+      "asked": "{role}，申请于 {date}",
+      "decisionReason": "理由：{reason}",
+      "failed": "无法加载你的申请。{message}",
+      "granted": "你已获得{role}席位。",
+      "grantedUntil": "你已获得{role}席位，有效期至 {date}。",
+      "none": "你还没有申请访问任何空间。",
+      "noteLabel": "需要访问的原因（选填）",
+      "notePlaceholder": "告诉空间管理者你在做什么",
+      "roleLabel": "申请加入身份",
+      "send": "申请访问",
+      "sent": "申请已发送，并已通知空间管理者。",
+      "status": {
+        "approved": "已批准",
+        "denied": "已拒绝",
+        "pending": "等待处理",
+        "withdrawn": "已撤回"
+      },
+      "withdraw": "撤回",
+      "withdrawn": "申请已撤回。"
+    },
     "actionErrors": {
       "consentRequired": "正在等待宿主设备批准，请在该设备上用验证码 {code} 确认。",
       "consentRequiredNoCode": "正在等待宿主设备批准，请在该设备上确认后继续。",
@@ -81333,6 +81406,22 @@
       "unsaved": "有未保存的修改"
     },
     "members": {
+      "accessRequests": {
+        "approve": "批准",
+        "approved": "已授予访问权限。",
+        "asks": "申请以{role}身份加入",
+        "asksIn": "申请以{role}身份加入 {workspace}",
+        "denied": "已拒绝申请。",
+        "deny": "拒绝",
+        "failed": "无法加载访问申请。{message}",
+        "reasonApproved": "已批准访问申请",
+        "reasonAria": "给 {name} 的理由",
+        "reasonDenied": "已拒绝访问申请",
+        "reasonPlaceholder": "理由（选填，申请人可见）",
+        "roleAria": "{name} 的角色",
+        "termAria": "{name} 的席位期限",
+        "title": "{count, plural, other {# 人申请访问}}"
+      },
       "allRoles": "全部角色",
       "audit": {
         "actions": {
@@ -81352,6 +81441,10 @@
           "sessionOwnershipReclaimed": "对话所有权已被接管",
           "sessionOwnershipSucceeded": "对话所有权已移交",
           "sessionOwnershipVacated": "对话失去所有者",
+          "workspaceAccessApproved": "批准空间访问",
+          "workspaceAccessDenied": "拒绝空间访问",
+          "workspaceAccessRequested": "申请访问空间",
+          "workspaceAccessWithdrawn": "撤回空间访问申请",
           "workspaceArchived": "归档了共享工作区",
           "workspaceCreated": "创建了共享工作区",
           "workspaceMemberChanged": "已设置工作区角色",
@@ -81386,6 +81479,9 @@
         "roleChange": "{from} → {to}",
         "scopeOrg": "整个组织",
         "scopeThisWorkspace": "本工作区",
+        "seatEnd": "席位期限：{to}",
+        "seatEndChange": "席位期限：{from} → {to}",
+        "seatLasts": "长期有效",
         "show": "显示审计",
         "sinceAria": "开始日期",
         "title": "成员变更",
@@ -81402,6 +81498,8 @@
       "confirmRemoveTitle": "将 {name} 移出此工作区？",
       "empty": "这个工作区还没有其他人。",
       "errors": {
+        "accessAlreadyHeld": "你已经可以访问这个空间。",
+        "accessRequestExists": "你已有一条等待处理的申请。",
         "directoryPaused": "请先在企业目录中恢复该成员的访问权限。",
         "forbidden": "协作服务器拒绝了这次更改：你当前的席位没有这个权限。",
         "invalidTransition": "已停用的工作区需先恢复，才能归档。",
@@ -81409,11 +81507,16 @@
         "memberPaused": "该成员已暂停访问，请先在组织人员列表中恢复访问。",
         "noWorkspace": "没有选中的工作区。",
         "notAvailable": "此配置文件上没有可用的协作平面。",
+        "notFound": "协作服务器找不到该成员或空间，或者你无权查看。",
         "notSignedIn": "请重新登录后再管理成员。",
         "recipientUnverifiable": "此服务器无法核对接收人的已验证邮箱，因此不能把邀请绑定到某个邮箱。请留空邮箱。",
+        "requestResolved": "这条申请已被处理或撤回。",
+        "requesterIneligible": "此人已不在组织中，无法授予席位。",
         "seatChanged": "该席位已被移除或已到期，因此没有修改角色。如仍需访问，请重新邀请。",
+        "seatExpiryChanged": "其他人刚改过这个席位的到期时间。请核对当前期限后重新选择。",
         "server": "协作服务器返回：{message}",
         "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。",
+        "unavailable": "协作服务器未能保存这项更改，请重试。",
         "workspaceArchived": "这个工作区已归档，处于只读状态。组织所有者或管理员可以恢复它。",
         "workspaceExists": "已存在使用这个 ID 的共享工作区。",
         "workspaceRetired": "这个工作区已停用，在内容清除前处于只读状态。组织所有者或管理员可在此之前恢复它。"
@@ -81469,6 +81572,7 @@
           "member": "成员",
           "owner": "所有者"
         },
+        "progress": "已完成 {done}/{total} 份邀请。请保持打开，以便复制每条链接。",
         "reasonHint": "会记入组织审计日志。",
         "reasonLabel": "原因",
         "reasonPlaceholder": "这个人为什么加入",
@@ -81490,6 +81594,12 @@
         "seatTermInvalid": "原席位有效期未超过链接有效期。请重新选择席位有效期后再发送。",
         "seatTermLabel": "席位期限",
         "seatTermNone": "直到被移除",
+        "stopBody": "发给 {current} 的邀请正在创建，仍可能生效。已创建的链接继续有效，但无法再次显示；尚未复制的请撤销后重新签发。",
+        "stopBodyOpen": "邀请正在创建，仍可能生效。它的链接无法再次显示；如果现在关闭，请在“邀请”中撤销并重新创建。",
+        "stopConfirm": "停止并关闭",
+        "stopKeep": "继续创建",
+        "stopTitle": "邀请仍在创建中",
+        "stopUnsent": "停止后不会创建：{emails}",
         "submit": "生成邀请",
         "title": "邀请成员",
         "workspaceRole": {
@@ -81547,6 +81657,7 @@
       "remove": "移出工作区",
       "renew": {
         "action": "更改席位到期时间",
+        "changedMeanwhile": "在你选择期间，其他人改过这个席位的期限。上方是当前日期。",
         "confirm": "保存",
         "currentEnd": "席位于 {date} 到期，到期后服务器会将其移除。",
         "noEnd": "该席位没有到期时间。",
@@ -81641,8 +81752,8 @@
       "conversationsTitle": "共享对话",
       "conversationsUnavailable": "此处未向你提供共享对话。",
       "description": "与你共享的工作区。本设备上没有它的文件夹。",
-      "goneDescription": "它可能已被删除，或你在其中的席位已被移除。",
-      "goneTitle": "该工作区已不再与你共享",
+      "goneDescription": "它可能已被移除，或者你在其中没有席位。如果有人把链接发给你，可以向空间管理者申请访问。",
+      "goneTitle": "你无法打开这个空间",
       "invalidDescription": "请从切换器的「与你共享」列表打开工作区。",
       "invalidTitle": "此链接未指向工作区",
       "issueReadOnly": "共享事项，此处只读。",
@@ -81660,6 +81771,8 @@
       "openLocal": "打开工作区",
       "otherOrgDescription": "它共享在 {org} 中。切换到该组织后即可打开。",
       "otherOrgTitle": "该工作区属于另一个组织",
+      "ownRequestsDescription": "你申请加入的空间及处理结果。",
+      "ownRequestsTitle": "你的访问申请",
       "readOnlyDescription": "你可以查看访问权限、近期动态、共享事项、共享对话和团队文件。本地文件、终端和 Agent 需要本设备上的文件夹。",
       "readOnlyTitle": "共享工作区，此处只读",
       "refresh": "刷新",

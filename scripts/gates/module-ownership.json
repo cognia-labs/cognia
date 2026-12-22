@@ -1114,7 +1114,9 @@
       "api": [
         "components/workspace/panel-root-chip.tsx",
         "components/workspace/port-lease-badge.tsx",
+        "components/workspace/seat-term-select.tsx",
         "components/workspace/transfer-ownership-dialog.tsx",
+        "components/workspace/workspace-access-requests.tsx",
         "components/workspace/workspace-activity.tsx",
         "components/workspace/workspace-invitations.tsx",
         "components/workspace/workspace-invite-dialog.tsx",

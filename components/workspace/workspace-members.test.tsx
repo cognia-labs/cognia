@@ -25,6 +25,7 @@ jest.mock("@/hooks/collab/use-current-collab-org", () => ({
   useCurrentCollabOrgId: () => mockOrgId,
 }))
 
+import { replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
 import { putOrgMembership, replaceWorkspaceRoster } from "@/lib/db/identity"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { UserBindingRegistry } from "@/lib/identity/user-binding"
@@ -251,6 +252,7 @@ describe("WorkspaceMembers", () => {
       // The ownerless-conversations section reads on mount for an org admin.
       client: {
         listOwnerlessSessions: jest.fn(async () => []),
+        listAccessRequests: jest.fn(async () => []),
         seatReminderDays: jest.fn(async () => 7),
         ...client,
       } as unknown as CurrentCollabContext["client"],
@@ -913,11 +915,92 @@ describe("WorkspaceMembers", () => {
     await waitFor(() =>
       expect(client.setWorkspaceSeatExpiry).toHaveBeenCalledWith(ORG, WORKSPACE, "usr_gus", {
         expiresAt: expect.any(Number),
+        expectedExpiresAt: Date.UTC(2030, 0, 4),
         reason: "reason.seatRenewed",
       })
     )
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("toast.seatRenewed"))
   })
+
+  const seatedGuest = (expiresAt: number | undefined) =>
+    replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
+        { userId: "usr_gus", displayName: "Gus", role: "viewer", orgMember: false, expiresAt },
+      ],
+      now: 1,
+    })
+
+  it("asks again against the current end when somebody else changed it meanwhile (M01)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    await seatedGuest(Date.UTC(2030, 0, 4))
+    const longer = Date.UTC(2031, 0, 1)
+    const client = {
+      setWorkspaceSeatExpiry: jest
+        .fn()
+        .mockRejectedValueOnce(new CollabError(409, "seat_expiry_changed", "seat_expiry_changed"))
+        .mockResolvedValueOnce(undefined),
+    }
+    // What the refresh after the refusal pulls.
+    const refresh = jest.fn(async () => {
+      await seatedGuest(longer)
+      return null
+    })
+    render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps(client, refresh)} />)
+    fireEvent.click(await screen.findByTestId("workspace-member-renew-usr_gus"))
+    fireEvent.click(await screen.findByTestId("workspace-renew-seat-confirm"))
+    expect(await screen.findByTestId("workspace-renew-changed")).toBeVisible()
+    expect(toast.success).not.toHaveBeenCalledWith("toast.seatRenewed")
+    fireEvent.click(screen.getByTestId("workspace-renew-seat-confirm"))
+    await waitFor(() =>
+      expect(client.setWorkspaceSeatExpiry).toHaveBeenLastCalledWith(
+        ORG,
+        WORKSPACE,
+        "usr_gus",
+        expect.objectContaining({ expectedExpiresAt: longer })
+      )
+    )
+    await waitFor(() => expect(screen.queryByTestId("workspace-renew-seat")).toBeNull())
+  })
+
+  it.each(["archived", "retired"] as const)(
+    "offers no seat change or invitation in a %s workspace, but still removal and leaving (M07)",
+    async (state) => {
+      await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+      await seatedGuest(undefined)
+      await replaceCollabWorkspaces(ORG, [
+        {
+          id: WORKSPACE,
+          orgId: ORG,
+          name: "W",
+          createdAt: 1,
+          updatedAt: 1,
+          fetchedAt: 1,
+          state,
+        },
+      ])
+      render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps({})} />)
+      expect(await screen.findByTestId("workspace-member-remove-usr_gus")).toBeEnabled()
+      expect(await screen.findByTestId("workspace-members-invite-reason")).toHaveTextContent(
+        state === "archived" ? "errors.workspaceArchived" : "errors.workspaceRetired"
+      )
+      expect(screen.getByTestId("workspace-members-invite")).toBeDisabled()
+      expect(screen.queryByTestId("workspace-member-renew-usr_gus")).toBeNull()
+      expect(screen.queryByTestId("workspace-member-role-usr_gus")).toBeNull()
+      expect(screen.getByTestId("workspace-member-leave-usr_ada")).toBeEnabled()
+
+      // Restoring it brings them back without reopening the page.
+      await act(async () => {
+        await replaceCollabWorkspaces(ORG, [
+          { id: WORKSPACE, orgId: ORG, name: "W", createdAt: 1, updatedAt: 2, fetchedAt: 2 },
+        ])
+      })
+      expect(await screen.findByTestId("workspace-member-renew-usr_gus")).toBeVisible()
+      expect(screen.getByTestId("workspace-members-invite")).toBeEnabled()
+    }
+  )
 
   it("does not show another workspace's members", async () => {
     await replaceWorkspaceRoster({

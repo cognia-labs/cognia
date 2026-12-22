@@ -44,7 +44,10 @@ function stubClient(overrides: Partial<MembershipAdminClient> = {}) {
     createInvitation: jest.fn(async () => issued),
     listInvitations: jest.fn(async () => [issued]),
     revokeInvitation: jest.fn(async () => ({ ...issued, revokedAt: 2 })),
-    addWorkspaceMember: jest.fn(async () => undefined),
+    assignWorkspaceMembers: jest.fn(
+      async (_org: string, _workspace: string, { userIds }: { userIds: string[] }) =>
+        userIds.map((userId) => ({ userId, status: "assigned" as const, role: "member" as const }))
+    ),
     changeWorkspaceMemberRole: jest.fn(async () => undefined),
     removeWorkspaceMember: jest.fn(async () => undefined),
     leaveWorkspace: jest.fn(async () => undefined),
@@ -83,48 +86,104 @@ function context(client: ReturnType<typeof stubClient>): CurrentCollabContext {
 }
 
 describe("membership administration", () => {
-  it("adds missing seats without replacing existing terms, reports partial results and refreshes once", async () => {
+  it("seats people with one request per workspace and reports what the server did (M04, K04, G04)", async () => {
     const client = stubClient({
-      addWorkspaceMember: jest
+      assignWorkspaceMembers: jest
         .fn()
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error("failed"))
-        .mockResolvedValueOnce(undefined),
+        .mockResolvedValueOnce([
+          { userId: "usr_a", status: "existing", role: "maintainer" },
+          { userId: "usr_b", status: "assigned", role: "viewer", expiresAt: 90 },
+        ])
+        .mockResolvedValueOnce([
+          { userId: "usr_a", status: "failed", reason: "member_paused" },
+          { userId: "usr_b", status: "failed", reason: "forbidden" },
+        ])
+        .mockRejectedValueOnce(new CollabError(409, "workspace_archived", "workspace_archived")),
     })
     const refresh = jest.fn(async () => null)
     const rows = await assignWorkspaceSeats(
       context(client),
       {
-        people: [
-          {
-            userId: "usr_a",
-            seats: [
-              {
-                workspaceId: "w1",
-                workspaceName: "Mercury",
-                role: "viewer",
-                expiresAt: Date.UTC(2030, 0, 1),
-              },
-            ],
-          },
-          {
-            userId: "usr_b",
-            seats: [{ workspaceId: "w1", workspaceName: "Mercury", role: "viewer", expiresAt: 50 }],
-          },
-        ],
-        workspaceIds: ["w1", "w2"],
+        userIds: ["usr_a", "usr_b"],
+        workspaceIds: ["w1", "w2", "w3"],
+        role: "viewer",
+        expiresAt: 90,
         reason: "project",
       },
       { refresh }
     )
-    expect(rows.map((row) => row.status)).toEqual(["existing", "assigned", "failed", "assigned"])
-    expect(client.addWorkspaceMember).toHaveBeenCalledTimes(3)
-    expect(client.addWorkspaceMember).toHaveBeenNthCalledWith(1, ORG, "w2", "usr_a", {
-      role: "member",
+    expect(client.assignWorkspaceMembers).toHaveBeenCalledTimes(3)
+    expect(client.assignWorkspaceMembers).toHaveBeenNthCalledWith(1, ORG, "w1", {
+      userIds: ["usr_a", "usr_b"],
+      role: "viewer",
+      expiresAt: 90,
       reason: "project",
     })
+    expect(rows).toEqual([
+      { userId: "usr_a", workspaceId: "w1", status: "existing", role: "maintainer" },
+      { userId: "usr_b", workspaceId: "w1", status: "assigned", role: "viewer", expiresAt: 90 },
+      {
+        userId: "usr_a",
+        workspaceId: "w2",
+        status: "failed",
+        cause: expect.objectContaining({ status: 409, reason: "member_paused" }),
+      },
+      {
+        userId: "usr_b",
+        workspaceId: "w2",
+        status: "failed",
+        cause: expect.objectContaining({ status: 403, reason: "forbidden" }),
+      },
+      ...["usr_a", "usr_b"].map((userId) => ({
+        userId,
+        workspaceId: "w3",
+        status: "failed",
+        cause: expect.objectContaining({ reason: "workspace_archived" }),
+      })),
+    ])
     expect(refresh).toHaveBeenCalledTimes(1)
   })
+
+  it("splits more people than one request names, and refreshes nothing when nobody was seated", async () => {
+    const client = stubClient({
+      assignWorkspaceMembers: jest.fn(async (_org, _workspace, { userIds }) =>
+        userIds.map((userId: string) => ({ userId, status: "existing", role: "member" }) as const)
+      ),
+    })
+    const refresh = jest.fn(async () => null)
+    const rows = await assignWorkspaceSeats(
+      context(client),
+      {
+        userIds: Array.from({ length: 101 }, (_, i) => `usr_${i}`),
+        workspaceIds: ["w1"],
+        role: "member",
+        reason: "project",
+      },
+      { refresh }
+    )
+    expect(rows).toHaveLength(101)
+    expect(client.assignWorkspaceMembers).toHaveBeenCalledTimes(2)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it("re-pulls the roster when somebody else changed the end first, and still says so (M01)", async () => {
+    const refusal = new CollabError(409, "seat_expiry_changed", "seat_expiry_changed")
+    const client = stubClient({
+      setWorkspaceSeatExpiry: jest.fn(async () => {
+        throw refusal
+      }),
+    })
+    const refresh = jest.fn(async () => null)
+    await expect(
+      renewWorkspaceSeat(
+        context(client),
+        { workspaceId: "w", userId: "u", expiresAt: 9, expectedExpiresAt: 5, reason: "r" },
+        { refresh }
+      )
+    ).rejects.toBe(refusal)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
   it("shapes a workspace invitation and passes the token straight through", async () => {
     const client = stubClient()
     const issued = await inviteToWorkspace(context(client), {
@@ -161,11 +220,18 @@ describe("membership administration", () => {
     })
     await renewWorkspaceSeat(
       context(client),
-      { workspaceId: "proj_1", userId: "usr_gus", expiresAt: 99, reason: "extend" },
+      {
+        workspaceId: "proj_1",
+        userId: "usr_gus",
+        expiresAt: 99,
+        expectedExpiresAt: null,
+        reason: "extend",
+      },
       { refresh }
     )
     expect(client.setWorkspaceSeatExpiry).toHaveBeenCalledWith(ORG, "proj_1", "usr_gus", {
       expiresAt: 99,
+      expectedExpiresAt: null,
       reason: "extend",
     })
     expect(refresh).toHaveBeenCalledTimes(1)
