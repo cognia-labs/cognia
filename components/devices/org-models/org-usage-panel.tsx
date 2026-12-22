@@ -36,7 +36,6 @@ import {
   type OrgMemberUsage,
   type OrgUsageReport,
 } from "@/lib/remote-host/org-models"
-import { FourDimQuotaPanel, type FourDimQuotaPanelProps } from "./four-dim-quota-panel"
 
 export interface OrgUsagePanelDeps {
   getUsage?: (hostRef: string) => Promise<OrgUsageReport>
@@ -71,13 +70,10 @@ export function OrgUsagePanel({
   hostRef,
   host,
   deps = {},
-  quotaPanel,
 }: {
   hostRef: string
   host: string
   deps?: OrgUsagePanelDeps
-  /** Optional ADR-0272 F10/F11 4-dimension quota ledger & interactive-lane summary. */
-  quotaPanel?: Omit<FourDimQuotaPanelProps, "className">
 }) {
   const t = useTranslations("devices.orgModels.usage")
   const format = useFormatter()
@@ -327,7 +323,6 @@ export function OrgUsagePanel({
 
       {report ? (
         <>
-          {quotaPanel ? <FourDimQuotaPanel {...quotaPanel} /> : null}
           <div className="space-y-1.5" data-testid="org-usage-default">
             <Label className="text-xs">{t("defaultLabel")}</Label>
             <div className="flex flex-wrap items-center gap-2">

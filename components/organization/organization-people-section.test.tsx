@@ -70,6 +70,20 @@ function deps(client: Record<string, jest.Mock>, refresh = jest.fn(async () => n
     userId: "usr_ada",
     client: {
       listAccessRequests: jest.fn(async () => []),
+      getMemberResources: async () => ({
+        storageActive: true,
+        sealedStorage: [],
+        activeRuns: 0,
+        runGrants: 0,
+        services: [],
+      }),
+      listDepartures: async () => ({ sealedStorage: [], pausedServices: [], truncated: false }),
+      getExecutionCapacity: async () => ({
+        limits: null,
+        held: { runs: 0 },
+        members: [],
+        truncated: false,
+      }),
       listAccessReviews: jest.fn(async () => ({ periodDays: null, items: [], truncated: false })),
       listOwnerlessSessions: jest.fn(async () => []),
       ...client,
@@ -210,6 +224,40 @@ describe("OrganizationPeopleSection", () => {
     render(<OrganizationPeopleSection adminDeps={deps(client)} />)
     expect(await screen.findByText("directoryPaused")).toBeVisible()
     expect(screen.queryByRole("button", { name: "resumeMember:Cleo" })).toBeNull()
+  })
+
+  it("shows what else pausing ends before it can be confirmed (M02)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "owner", now: 1 })
+    let answer!: (resources: object) => void
+    const getMemberResources = jest.fn(
+      () => new Promise<object>((resolve) => (answer = resolve))
+    ) as jest.Mock
+    const setOrgMemberPaused = jest.fn(async () => undefined)
+    render(
+      <OrganizationPeopleSection
+        adminDeps={deps({
+          listOrgRoster: jest.fn(async () => roster()),
+          getMemberResources,
+          setOrgMemberPaused,
+        })}
+      />
+    )
+    fireEvent.click(await screen.findByRole("button", { name: "pauseMember:Cleo" }))
+    const dialog = await screen.findByRole("alertdialog")
+    const pause = within(dialog).getByRole("button", { name: "pause" })
+    expect(pause).toBeDisabled()
+    expect(getMemberResources).toHaveBeenCalledWith(ORG, "usr_cleo", {
+      signal: expect.any(AbortSignal),
+    })
+    await act(async () =>
+      answer({ storageActive: true, sealedStorage: [], activeRuns: 1, runGrants: 0, services: [] })
+    )
+    expect(within(dialog).getByTestId("standing-impact")).toHaveTextContent(
+      "impact.runs:1impact.storage"
+    )
+    expect(pause).toBeEnabled()
+    fireEvent.click(pause)
+    await waitFor(() => expect(setOrgMemberPaused).toHaveBeenCalled())
   })
 
   it("pauses after confirmation, shows retained seats and resumes without reassigning work", async () => {
@@ -399,6 +447,24 @@ describe("OrganizationPeopleSection", () => {
           resolveContext: async () => ({
             client: {
               listAccessRequests: async () => [],
+              getMemberResources: async () => ({
+                storageActive: true,
+                sealedStorage: [],
+                activeRuns: 0,
+                runGrants: 0,
+                services: [],
+              }),
+              listDepartures: async () => ({
+                sealedStorage: [],
+                pausedServices: [],
+                truncated: false,
+              }),
+              getExecutionCapacity: async () => ({
+                limits: null,
+                held: { runs: 0 },
+                members: [],
+                truncated: false,
+              }),
               listAccessReviews: async () => ({ periodDays: null, items: [], truncated: false }),
               listOwnerlessSessions: async () => [],
               ...clientB,

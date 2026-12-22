@@ -69,7 +69,9 @@
     "accessDeniedTitle": "Your access request was denied",
     "accessDeniedBody": "Open your requests to see the reason.",
     "accessReviewDueTitle": "Access is waiting for your review",
-    "accessReviewDueBody": "Some access without an end has not been looked at for a while. Nothing changes until you decide."
+    "accessReviewDueBody": "Some access without an end has not been looked at for a while. Nothing changes until you decide.",
+    "runGrantOfferedTitle": "{actor} offered you access to a run",
+    "runGrantOfferedBody": "Accept it from the device you will use. It expires within 15 minutes."
   },
   "delivery": {
     "short": {

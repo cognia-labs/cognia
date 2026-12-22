@@ -117,6 +117,11 @@ each decided again inside the store's lock or transaction.
 | `GET /v1/orgs/{org_id}/access-reviews` (`?workspaceId=`)                              | `list_reviews → due_reviews`                                                         | anybody in the organization, about what they answer for                       | 403 outside the grant or the organization                                                                                                                     |
 | `POST /v1/orgs/{org_id}/access-reviews/confirm`                                       | `confirm_review → keep_standing`                                                     | whoever answers for that item, re-checked under the membership locks          | 400 blank reason; 403; 404 gone; 409 `review_subject_changed` (another role, or an end), `member_paused`                                                      |
 | `PUT /v1/orgs/{org_id}/access-review-policy`                                          | `set_policy → set_review_period`                                                     | org owner or admin with an org-wide grant                                     | 400 another period or blank reason; 403                                                                                                                       |
+| `GET /v1/orgs/{org_id}/members/{user_id}/resources`                                   | `member_resources`                                                                   | org owner or admin with an org-wide grant                                     | 403                                                                                                                                                           |
+| `GET /v1/orgs/{org_id}/departures`                                                    | `departures`                                                                         | org owner or admin with an org-wide grant                                     | 403                                                                                                                                                           |
+| `POST /v1/orgs/{org_id}/team-services/{service_id}/handover`                          | `hand_over → hand_over_service`                                                      | org owner or admin, re-checked under the membership locks                     | 400 blank reason; 403; 404 gone; 409 `service_changed`, `recipient_ineligible`, `member_paused`, `workspace_archived`, `workspace_retired`                    |
+| `GET /v1/orgs/{org_id}/execution-capacity`                                            | `capacity → execution_capacity`                                                      | org owner or admin with an org-wide grant                                     | 403                                                                                                                                                           |
+| `POST /v1/orgs/{org_id}/run-grants`                                                   | `run_grant`                                                                          | an organization member, about their own runs and the grants they gave or got  | 403; 409 `run_ended`, `recipient_ineligible`, `run_grant_ended`                                                                                               |
 | seat-expiry sweeper (every 60 s)                                                      | `seat_expiry::sweep_lapsed_seats → lapsed_seats, expire_workspace_seat`              | the server                                                                    | a seat renewed before its removal is kept (end re-checked under the lock)                                                                                     |
 | `POST /v1/invitations/accept`, `POST /v1/orgs/{org_id}/invitations/accept` (targeted) | `check_invitation_recipient → LogtoManagement::get_user_primary_email`               | the invitation's recipient only                                               | 409 `recipient_mismatch` before the token is spent                                                                                                            |
 | `POST /v1/orgs/{org_id}/workspaces`                                                   | `create_shared_workspace → create_workspace`                                         | org owner or admin with an org-wide grant (re-checked on the locked org row)  | 400 bad name or id; 403; 409 `workspace_exists`                                                                                                               |
@@ -189,6 +194,40 @@ when what waits is a guest there, and none when it is for the organization's
 people page. The feed's `access_review` frame says an item was kept or the
 period changed.
 
+### What a member holds beyond their seats
+
+Pausing or removing a member, by hand or from the directory, revokes every run
+grant they gave or got, seals their private storage for 30 days and pauses the
+team services they answer for, in the transaction that withdraws their
+standing. Their Hosts stop the runs. Restoring them brings none of it back.
+`resources` counts what a decision would touch before it is made, `departures`
+lists the storage still kept and the services still paused. Neither says what
+is inside anything.
+
+A handover makes somebody else answer for a paused service and starts it, and
+commits with `workspace.service.handed_over`. The new person has to be able to
+request execution in the service's workspace.
+
+`execution-capacity` adds up what unsettled runs reserved on every Host
+against `COLLAB_EXECUTION_LIMITS`. Traffic and provider cost are recorded
+nowhere and are not in the answer.
+
+### Access to one run
+
+The owner of an active workspace run offers another member `private.content.read`
+or `private.run.stop` on it for at most 15 minutes. The recipient has to be able
+to open the run's workspace. An offer opens nothing until the recipient confirms
+it with the id of the device they will use, and confirming again moves it to
+another device. Either side ends it. It also ends with the run, its generation,
+its time, or the standing of either of them. Only the recipient is told which
+device it is confirmed for. `run.grant_offered` notifies the recipient, and a
+`run_grant` frame goes to each of the two and nobody else.
+
+Run grants take no lock shared between organizations. Issuing holds the two
+membership rows that withdrawing standing locks first, so a grant is either
+revoked by the withdrawal or refused after it. Execution admission and
+partition checks do keep the shared fence.
+
 ### Rosters and expiry notices
 
 Directory rows with `rosterBatch: true` support `POST /v1/orgs/{org}/workspace-rosters`
@@ -219,12 +258,13 @@ and the notice unread. The inbox works without a gateway.
 
 ### Enterprise provisioning
 
-Use PostgreSQL 15 or newer and apply migrations through 0038 with the
+Use PostgreSQL 15 or newer and apply migrations through 0039 with the
 migration role before enabling the connector. Keep the existing tenant
 table grants for the application role on the new tables. Deploy the
 notification changes together to every server before sending reminders.
 The earlier 0026 migration on older binaries only accepts the old kinds, and
-so do 0031 on binaries older than 0037 and 0037 on binaries older than 0038.
+so do 0031 on binaries older than 0037 and 0037 on binaries older than 0038, and 0038
+on binaries older than 0039.
 
 Previewing a reconciliation reads one snapshot and locks nothing. Applying it
 takes the locks and refuses with `directory_plan_changed` if the plan moved.

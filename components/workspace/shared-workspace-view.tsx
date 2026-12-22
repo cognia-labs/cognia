@@ -53,6 +53,7 @@ import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request
 import { useProjectStore } from "@/stores/project/project-store"
 
 import { MyAccessRequests } from "./my-access-requests"
+import { RunGrants } from "./run-grants"
 import { SharedWorkspaceConversations } from "./shared-workspace-conversations"
 import { SharedWorkspaceIssues } from "./shared-workspace-issues"
 import { WorkspaceAccessSummary } from "./workspace-access-summary"
@@ -267,6 +268,7 @@ export function SharedWorkspaceView({
                 void removeCollabWorkspace(orgId, workspaceId).catch(() => undefined)
               }}
             />
+            <RunGrants key={workspaceId} orgId={orgId} workspaceId={workspaceId} />
             <WorkspaceActivity workspaceId={workspaceId} />
             <SharedWorkspaceIssues orgId={orgId} workspaceId={workspaceId} />
             <SharedWorkspaceConversations orgId={orgId} workspaceId={workspaceId} />

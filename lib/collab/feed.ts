@@ -56,6 +56,8 @@ export type FeedEntity =
   | "access_request"
   /** Access was reviewed and kept, or the review period changed. */
   | "access_review"
+  /** Access to one of the reader's runs, or offered to them, changed. */
+  | "run_grant"
   /** An invitation was minted or pulled back. */
   | "invitation"
   | "issue"
@@ -98,8 +100,8 @@ export function legsForFrame(frame: FeedFrame): readonly CollabRefreshLeg[] | nu
       return ["workspaces"]
     case "membership":
       return ALL_COLLAB_REFRESH_LEGS
-    // An `access_request`, `access_review` or `invitation` is mirrored nowhere: its readers hear
-    // the access signal.
+    // An `access_request`, `access_review`, `run_grant` or `invitation` is mirrored nowhere: its
+    // readers hear the access signal.
     default:
       return null
   }
@@ -194,7 +196,8 @@ export type CollabNotificationSignal =
 export type CollabAccessSignal =
   | {
       reason: "changed"
-      entity: "membership" | "workspace" | "access_request" | "access_review" | "invitation"
+      entity:
+        "membership" | "workspace" | "access_request" | "access_review" | "run_grant" | "invitation"
       workspaceId?: string
       userId?: string
     }
@@ -467,6 +470,7 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
             frame.entity === "workspace" ||
             frame.entity === "access_request" ||
             frame.entity === "access_review" ||
+            frame.entity === "run_grant" ||
             frame.entity === "invitation"
           ) {
             publishCollabAccessSignal(localAccountId, {

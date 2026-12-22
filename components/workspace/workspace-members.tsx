@@ -83,6 +83,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
+import { useMemberResources } from "@/hooks/collab/use-member-resources"
 import { useSharedWorkspaceState } from "@/hooks/collab/use-shared-workspace-state"
 import { CollabError } from "@/lib/collab/client"
 import { listWorkspaceRoster, type WorkspaceRosterEntry } from "@/lib/db/identity"
@@ -105,6 +106,7 @@ import {
 import { LeaveWorkspaceDialog } from "./leave-workspace-dialog"
 import { RenewSeatDialog, type RenewSeatTarget } from "./renew-seat-dialog"
 import { AccessReviews } from "./access-reviews"
+import { impactPending, StandingImpact } from "./standing-impact"
 import { WorkspaceAccessRequests } from "./workspace-access-requests"
 import { WorkspaceInviteDialog } from "./workspace-invite-dialog"
 import { WorkspaceInvitations } from "./workspace-invitations"
@@ -239,6 +241,10 @@ export function WorkspaceMembers({
     })
       ? pendingConfirmation
       : null
+  const impact = useMemberResources(
+    admin.canManageOrg ? admin.context : null,
+    confirm?.kind === "offboard" ? confirm.userId : null
+  )
 
   const temporary = roster.filter(
     ({ membership }) => membership.expiresAt && membership.expiresAt > now
@@ -904,11 +910,12 @@ export function WorkspaceMembers({
               {confirm?.kind === "offboard" ? t("confirmOffboardBody") : t("confirmRemoveBody")}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {confirm?.kind === "offboard" ? <StandingImpact answer={impact} /> : null}
           <AlertDialogFooter>
             <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-white hover:bg-destructive/90"
-              disabled={admin.busy}
+              disabled={admin.busy || (confirm?.kind === "offboard" && impactPending(impact))}
               onClick={() => {
                 if (!confirm) return
                 void (confirm.kind === "offboard" ? offboard : remove)(confirm.userId)

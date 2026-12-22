@@ -1574,6 +1574,24 @@ describe("membership administration (grant routes)", () => {
     await c.listAccessReviews(ORG, { workspaceId: "w/1" })
     await c.confirmAccessReview(ORG, { userId: "usr_a", role: "admin", reason: "yes" })
     await c.setAccessReviewPolicy(ORG, { periodDays: null, reason: "off" })
+    await c.getMemberResources(ORG, "usr/a")
+    await c.listDepartures(ORG)
+    await c.handOverTeamService(ORG, "svc/1", {
+      responsibleUserId: "usr_b",
+      revision: 2,
+      reason: "left",
+    })
+    await c.getExecutionCapacity(ORG)
+    await c.listRunGrants(ORG)
+    await c.offerRunGrant(ORG, {
+      runId: "r",
+      recipientId: "usr_b",
+      actions: ["private.run.stop"],
+      ttlSeconds: 300,
+      purpose: "p",
+    })
+    await c.confirmRunGrant(ORG, "g", "dev")
+    await c.endRunGrant(ORG, "g")
     expect(seen).toEqual([
       { path: "workspaces/w%2F1/members/batch", method: "POST", body: seats },
       { path: "workspace-seats?q=Cleo&role=viewer", method: undefined },
@@ -1604,6 +1622,33 @@ describe("membership administration (grant routes)", () => {
         method: "PUT",
         body: { periodDays: null, reason: "off" },
       },
+      { path: "members/usr%2Fa/resources", method: undefined },
+      { path: "departures", method: undefined },
+      {
+        path: "team-services/svc%2F1/handover",
+        method: "POST",
+        body: { responsibleUserId: "usr_b", revision: 2, reason: "left" },
+      },
+      { path: "execution-capacity", method: undefined },
+      { path: "run-grants", method: "POST", body: { operation: "list" } },
+      {
+        path: "run-grants",
+        method: "POST",
+        body: {
+          operation: "issue",
+          runId: "r",
+          recipientId: "usr_b",
+          actions: ["private.run.stop"],
+          ttlSeconds: 300,
+          purpose: "p",
+        },
+      },
+      {
+        path: "run-grants",
+        method: "POST",
+        body: { operation: "confirm", grantId: "g", deviceId: "dev" },
+      },
+      { path: "run-grants", method: "POST", body: { operation: "revoke", grantId: "g" } },
     ])
   })
 

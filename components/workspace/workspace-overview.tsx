@@ -75,6 +75,8 @@ import { ProjectEnvironmentManager } from "@/components/settings/project-environ
 import { listWorkspaceEnvironments } from "@/lib/task-workspace/client"
 import { verdictNeedsAttention } from "@/lib/project-environment/workspace-config-trust"
 import { cn } from "@/lib/utils"
+import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
+import { useSharedWorkspaceState } from "@/hooks/collab/use-shared-workspace-state"
 import { useClientLiveQuery } from "@/hooks/data"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
 import {
@@ -94,6 +96,7 @@ import { ProjectCoordinatorEntry } from "@/components/project-coordinator/projec
 import { ProjectThreadsBoard } from "@/components/project-coordinator/project-threads-board"
 import { ProjectUsagePanel } from "@/components/project-coordinator/project-usage-panel"
 import { resolveCoordinatorConfig } from "@/lib/project-coordinator/config"
+import { RunGrants } from "./run-grants"
 import { WorkspaceAccessSummary } from "./workspace-access-summary"
 import { WorkspaceMembers } from "./workspace-members"
 import { WorkspaceActivity } from "./workspace-activity"
@@ -150,6 +153,8 @@ export function WorkspaceOverview({ tab = "overview", onTabChange }: WorkspaceOv
   const router = useRouter()
   const isMobile = useIsMobile()
   const workspaceId = useProjectStore((s) => s.activeProjectId)
+  const collabOrgId = useCurrentCollabOrgId()
+  const sharedState = useSharedWorkspaceState(collabOrgId, workspaceId)
   const workspaces = useProjectStore((s) => s.projects)
   const workspace = workspaces.find((candidate) => candidate.id === workspaceId)
   const portLeases = usePortLeaseResolve(workspace?.roots?.map((root) => root.path) ?? [])
@@ -608,6 +613,9 @@ export function WorkspaceOverview({ tab = "overview", onTabChange }: WorkspaceOv
                 org is offered, with the server's reason when one is closed. */}
                 <WorkspaceAccessSummary workspaceId={workspaceId} />
                 <WorkspaceMembers workspaceId={workspaceId} />
+                {workspaceId && sharedState ? (
+                  <RunGrants key={workspaceId} orgId={collabOrgId} workspaceId={workspaceId} />
+                ) : null}
                 <WorkspaceActivity workspaceId={workspaceId} />
               </div>
             </div>

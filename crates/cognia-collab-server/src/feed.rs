@@ -60,6 +60,9 @@ pub enum FeedEntity {
     Invitation,
     /// Standing was reviewed and kept, or the org's review period changed.
     AccessReview,
+    /// Access to one run was offered, confirmed or ended. Each side gets its
+    /// own frame; nobody else hears of it.
+    RunGrant,
 }
 
 /// One frame on the feed.
@@ -148,6 +151,17 @@ impl FeedFrame {
         }
     }
 
+    /// Access to one run was offered, confirmed or ended, told to one side.
+    pub fn run_grant(id: &str, party: &str) -> Self {
+        Self::Invalidate {
+            entity: FeedEntity::RunGrant,
+            id: id.to_owned(),
+            workspace_id: None,
+            revision: None,
+            user_id: Some(party.to_owned()),
+        }
+    }
+
     /// The org's file-sharing policy was saved.
     pub fn file_sharing_policy(org_id: &str, revision: i64) -> Self {
         Self::Invalidate {
@@ -209,10 +223,10 @@ pub fn frame_visible(frame: &FeedFrame, reader: &str, scope: &WorkspaceScope) ->
             ..
         } => true,
         FeedFrame::Invalidate {
-            entity: FeedEntity::AccessRequest,
-            user_id: Some(requester),
+            entity: FeedEntity::AccessRequest | FeedEntity::RunGrant,
+            user_id: Some(party),
             ..
-        } => requester == reader,
+        } => party == reader,
         FeedFrame::Invalidate {
             entity: FeedEntity::Invitation | FeedEntity::AccessReview,
             workspace_id: None,
@@ -664,6 +678,14 @@ mod tests {
         assert!(
             !FeedFrame::invalidate(FeedEntity::Issue, "i", "w", 1).concerns_membership_of("usr_1")
         );
+    }
+
+    #[test]
+    fn a_run_grant_is_heard_by_the_side_it_names_and_nobody_else() {
+        let frame = FeedFrame::run_grant("g", "usr_1");
+        assert!(frame_visible(&frame, "usr_1", &WorkspaceScope::Only(vec![])));
+        assert!(!frame_visible(&frame, "usr_2", &WorkspaceScope::All));
+        assert_eq!(serde_json::to_value(&frame).unwrap(), serde_json::json!({"kind": "invalidate", "entity": "run_grant", "id": "g", "userId": "usr_1"}));
     }
 
     #[test]

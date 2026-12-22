@@ -1124,6 +1124,7 @@
         "components/workspace/panel-root-chip.tsx",
         "components/workspace/port-lease-badge.tsx",
         "components/workspace/seat-term-select.tsx",
+        "components/workspace/standing-impact.tsx",
         "components/workspace/transfer-ownership-dialog.tsx",
         "components/workspace/workspace-access-requests.tsx",
         "components/workspace/workspace-activity.tsx",

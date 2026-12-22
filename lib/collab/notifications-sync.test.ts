@@ -360,6 +360,23 @@ describe("presentation", () => {
     })
   })
 
+  it("opens an offered run where its reader accepts it (D02)", async () => {
+    await expect(
+      describeCollabNotification(
+        row(1, {
+          kind: "run.grant_offered",
+          subject: { entity: "run_grant", id: "g" },
+          workspaceId: "w1",
+        }),
+        context,
+        describeDeps()
+      )
+    ).resolves.toMatchObject({
+      body: "runGrantOfferedBody",
+      href: "/workspace/shared?org=org_acme&id=w1&review=access#run-grants",
+    })
+  })
+
   it("names the actor and the issue from the mirrors, linking to the shared issue", async () => {
     await expect(describeCollabNotification(row(1), context, describeDeps())).resolves.toEqual({
       title: 'issueAssignedTitle({"actor":"Bob"})',

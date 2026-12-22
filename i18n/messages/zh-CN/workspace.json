@@ -547,7 +547,11 @@
       "unavailable": "协作服务器未能保存这项更改，请重试。",
       "accessAlreadyHeld": "你已经可以访问这个空间。",
       "accessRequestExists": "你已有一条等待处理的申请。",
-      "requesterIneligible": "此人已不在组织中，无法授予席位。"
+      "requesterIneligible": "此人已不在组织中，无法授予席位。",
+      "serviceChanged": "这个服务刚被其他人修改，请查看当前状态后重试。",
+      "runEnded": "这个运行已经结束。",
+      "runGrantEnded": "这项授权已过期或被撤回。",
+      "recipientIneligible": "对方在此工作区没有所需权限，请检查其角色和席位。"
     },
     "unknownOrgRole": "组织角色未知",
     "orgRoleAria": "组织角色",
@@ -637,6 +641,7 @@
         "workspaceAccessApproved": "批准空间访问",
         "workspaceAccessDenied": "拒绝空间访问",
         "workspaceAccessWithdrawn": "撤回空间访问申请",
+        "workspaceServiceHandedOver": "移交团队服务",
         "workspaceMemberReviewed": "席位经复核后保留",
         "orgMemberReviewed": "组织角色经复核后保留",
         "orgAccessReviewPolicyChanged": "更改权限复核周期"
@@ -770,6 +775,18 @@
       "approved": "已授予访问权限。",
       "denied": "已拒绝申请。",
       "failed": "无法加载访问申请。{message}"
+    },
+    "impact": {
+      "loading": "正在检查还会影响什么…",
+      "failed": "无法检查还会影响什么：{message}",
+      "none": "没有会受影响的运行任务、私人存储或团队服务。",
+      "runs": "{count, plural, other {# 个运行中的任务会停止。}}",
+      "storage": "私人存储会封存 30 天，恢复访问后不会自动解封。",
+      "grants": "{count, plural, other {# 项临时运行授权会失效}}，之后需要重新授权。",
+      "services": "{count, plural, other {# 个团队服务会暂停}}，直到有人接手：{names}",
+      "stillSealed": "之前的私人存储仍保持封存，保留到 {date}。",
+      "stillPaused": "{count, plural, other {# 个团队服务仍保持暂停}}，需要指派负责人：{names}",
+      "grantAgain": "之前的临时运行授权需要重新发出。"
     }
   },
   "activity": {
@@ -1053,5 +1070,44 @@
       "denied": "已拒绝",
       "withdrawn": "已撤回"
     }
+  },
+  "runGrants": {
+    "title": "临时运行授权",
+    "refresh": "刷新",
+    "description": "让其他成员查看或停止你的某个运行，最长 15 分钟。对方接受后才生效。",
+    "failed": "无法加载运行授权：{message}",
+    "noRuns": "你在这里没有可授权的运行。",
+    "offer": "授权一个运行",
+    "offered": "已发出授权",
+    "confirmed": "已在此设备接受授权",
+    "ended": "授权已结束",
+    "to": "给 {name}",
+    "from": "来自 {name}",
+    "accepted": "已接受",
+    "waiting": "等待接受",
+    "left": "剩余 {minutes} 分钟",
+    "end": "结束授权",
+    "decline": "拒绝",
+    "run": "{host} 上的运行 {id}",
+    "runStarted": "{host} 上的 {id}，{time} 开始",
+    "action": {
+      "read": "查看运行状态",
+      "stop": "停止运行"
+    },
+    "device": "使用设备",
+    "pickDevice": "选择已配对的 Host",
+    "noDevice": "请先与 Host {host} 配对，再回来接受。",
+    "accept": "接受",
+    "move": "改用此设备",
+    "runLabel": "运行",
+    "recipient": "成员",
+    "pickRecipient": "选择成员",
+    "nobody": "这里没有其他成员",
+    "actions": "允许的操作",
+    "duration": "时长",
+    "minutes": "{minutes} 分钟",
+    "purpose": "原因",
+    "send": "发出授权",
+    "cancel": "取消"
   }
 }

@@ -547,7 +547,11 @@
       "unavailable": "The collaboration server could not save this change. Try again.",
       "accessAlreadyHeld": "You already have access to this workspace.",
       "accessRequestExists": "You already have a request waiting for an answer.",
-      "requesterIneligible": "This person is no longer in the organization, so they cannot be given a seat."
+      "requesterIneligible": "This person is no longer in the organization, so they cannot be given a seat.",
+      "serviceChanged": "Someone else changed this service. Review its current state and try again.",
+      "runEnded": "This run has already ended.",
+      "runGrantEnded": "This access has expired or was withdrawn.",
+      "recipientIneligible": "This person cannot do this in the workspace. Check their role and seat."
     },
     "unknownOrgRole": "Organization role unknown",
     "orgRoleAria": "Organization role",
@@ -637,6 +641,7 @@
         "workspaceAccessApproved": "Workspace access approved",
         "workspaceAccessDenied": "Workspace access denied",
         "workspaceAccessWithdrawn": "Workspace access request withdrawn",
+        "workspaceServiceHandedOver": "Team service handed over",
         "workspaceMemberReviewed": "Seat reviewed and kept",
         "orgMemberReviewed": "Organization role reviewed and kept",
         "orgAccessReviewPolicyChanged": "Access review period changed"
@@ -770,6 +775,18 @@
       "approved": "Access given.",
       "denied": "Request denied.",
       "failed": "Could not load access requests. {message}"
+    },
+    "impact": {
+      "loading": "Checking what else this affects…",
+      "failed": "Could not check what else this affects: {message}",
+      "none": "They have no running work, private storage or team services that this affects.",
+      "runs": "{count, plural, one {# running task stops.} other {# running tasks stop.}}",
+      "storage": "Their private storage is sealed for 30 days. Restoring access does not reopen it.",
+      "grants": "{count, plural, one {# temporary run access ends} other {# temporary run accesses end}} and must be granted again.",
+      "services": "{count, plural, one {A team service pauses} other {# team services pause}} until someone else takes over: {names}",
+      "stillSealed": "Private storage from before stays sealed until {date}.",
+      "stillPaused": "{count, plural, one {A team service stays paused} other {# team services stay paused}} until assigned to someone: {names}",
+      "grantAgain": "Temporary run access from before has to be granted again."
     }
   },
   "activity": {
@@ -1053,5 +1070,44 @@
       "denied": "Denied",
       "withdrawn": "Withdrawn"
     }
+  },
+  "runGrants": {
+    "title": "Temporary run access",
+    "refresh": "Refresh",
+    "description": "Let another member check on or stop one of your runs for up to 15 minutes. It starts only after they accept it.",
+    "failed": "Could not load run access: {message}",
+    "noRuns": "You have no active runs here to share.",
+    "offer": "Share a run",
+    "offered": "Offer sent",
+    "confirmed": "Access accepted on this device",
+    "ended": "Access ended",
+    "to": "To {name}",
+    "from": "From {name}",
+    "accepted": "Accepted",
+    "waiting": "Waiting for acceptance",
+    "left": "{minutes} min left",
+    "end": "End access",
+    "decline": "Decline",
+    "run": "Run {id} on {host}",
+    "runStarted": "{id} on {host}, started {time}",
+    "action": {
+      "read": "View run status",
+      "stop": "Stop the run"
+    },
+    "device": "Use from",
+    "pickDevice": "Choose the paired Host",
+    "noDevice": "Pair with Host {host} first, then accept here.",
+    "accept": "Accept",
+    "move": "Move to this device",
+    "runLabel": "Run",
+    "recipient": "Member",
+    "pickRecipient": "Choose a member",
+    "nobody": "Nobody else has a seat here",
+    "actions": "What they may do",
+    "duration": "For",
+    "minutes": "{minutes} minutes",
+    "purpose": "Reason",
+    "send": "Send offer",
+    "cancel": "Cancel"
   }
 }

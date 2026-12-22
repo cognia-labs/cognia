@@ -86,6 +86,10 @@ pub enum NotificationKind {
     /// organization's review period. At most one every 30 days.
     #[serde(rename = "workspace.access_review_due")]
     AccessReviewDue,
+    /// Someone offers the recipient access to one of their runs. It does
+    /// nothing until the recipient confirms it from a device.
+    #[serde(rename = "run.grant_offered")]
+    RunGrantOffered,
 }
 
 impl NotificationKind {
@@ -100,6 +104,7 @@ impl NotificationKind {
             Self::AccessRequested => "workspace.access_requested",
             Self::AccessDecided => "workspace.access_decided",
             Self::AccessReviewDue => "workspace.access_review_due",
+            Self::RunGrantOffered => "run.grant_offered",
         }
     }
 
@@ -114,6 +119,7 @@ impl NotificationKind {
             "workspace.access_requested" => Some(Self::AccessRequested),
             "workspace.access_decided" => Some(Self::AccessDecided),
             "workspace.access_review_due" => Some(Self::AccessReviewDue),
+            "run.grant_offered" => Some(Self::RunGrantOffered),
             _ => None,
         }
     }
@@ -124,7 +130,7 @@ impl NotificationKind {
 #[serde(rename_all = "camelCase")]
 pub struct NotificationSubject {
     /// `issue`, `chat_session`, `chat_invite`, `workspace_seat`,
-    /// `access_request` or `access_review`.
+    /// `access_request`, `access_review` or `run_grant`.
     pub entity: String,
     pub id: String,
 }

@@ -253,6 +253,13 @@ describe("WorkspaceMembers", () => {
       client: {
         listOwnerlessSessions: jest.fn(async () => []),
         listAccessRequests: jest.fn(async () => []),
+        getMemberResources: async () => ({
+          storageActive: true,
+          sealedStorage: [],
+          activeRuns: 0,
+          runGrants: 0,
+          services: [],
+        }),
         listAccessReviews: jest.fn(async () => ({ periodDays: null, items: [], truncated: false })),
         seatReminderDays: jest.fn(async () => 7),
         ...client,

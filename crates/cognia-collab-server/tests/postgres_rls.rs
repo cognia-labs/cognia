@@ -1435,7 +1435,7 @@ async fn execution_capacity_and_run_grants_survive_host_reconnect() {
         ("a", &one, "b", &two)
     } else { ("b", &two, "a", &one) };
     let issue = || from_value(json!({
-        "operation":"issue", "runId":run, "recipientId":peer.user_id, "deviceId":"member-device",
+        "operation":"issue", "runId":run, "recipientId":peer.user_id,
         "purpose":"review", "ttlSeconds":120, "actions":["private.content.read"]
     })).unwrap();
     assert!(store.run_grant(org, &peer.user_id, None, issue()).await.is_err());
@@ -1446,7 +1446,7 @@ async fn execution_capacity_and_run_grants_survive_host_reconnect() {
     })).unwrap();
     assert!(store.run_grant(org, &peer.user_id, Some(host), check("member-device")).await.is_err());
     store.run_grant(org, &peer.user_id, None, from_value(json!({
-        "operation":"confirm","grantId":grant["grantId"]
+        "operation":"confirm","grantId":grant["grantId"],"deviceId":"member-device"
     })).unwrap()).await.unwrap();
     assert!(store.run_grant(org, &peer.user_id, Some(host), check("member-device")).await.is_ok());
     assert!(store.run_grant(org, &peer.user_id, Some(host), check("wrong-device")).await.is_err());
@@ -1456,7 +1456,7 @@ async fn execution_capacity_and_run_grants_survive_host_reconnect() {
     assert!(store.run_grant(org, &peer.user_id, Some(host), check("member-device")).await.is_err());
     let grant = store.run_grant(org, owner, None, issue()).await.unwrap();
     store.run_grant(org, &peer.user_id, None, from_value(json!({
-        "operation":"confirm","grantId":grant["grantId"]
+        "operation":"confirm","grantId":grant["grantId"],"deviceId":"member-device"
     })).unwrap()).await.unwrap();
     assert!(store.run_grant(org, &peer.user_id, Some(host), check("member-device")).await.is_ok());
     for paused in [true, false] {
@@ -1508,8 +1508,8 @@ async fn execution_capacity_and_run_grants_survive_host_reconnect() {
     let receipt = post("commit", host, &first).await.unwrap().error_for_status().unwrap()
         .json::<serde_json::Value>().await.unwrap();
     assert!(receipt["permitId"].is_string());
-    let list = store.run_grant(org, &peer.user_id, None, from_value(json!({"operation":"listOwn"})).unwrap()).await.unwrap();
-    assert_eq!(list["runIds"], json!([]), "a brain run cannot be offered to another device");
+    let list = store.run_grant(org, &peer.user_id, None, from_value(json!({"operation":"list"})).unwrap()).await.unwrap();
+    assert_eq!(list["runs"], json!([]), "a brain run cannot be offered to another device");
     for paused in [true, false] {
         store.set_org_member_paused(org, &peer.user_id, paused, standing_context(owner)).await.unwrap();
     }

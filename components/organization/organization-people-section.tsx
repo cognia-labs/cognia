@@ -61,15 +61,15 @@ import { WorkspaceInvitations } from "@/components/workspace/workspace-invitatio
 import { WorkspaceMembershipAudit } from "@/components/workspace/workspace-membership-audit"
 import { WorkspaceInviteDialog } from "@/components/workspace/workspace-invite-dialog"
 import { AccessReviews } from "@/components/workspace/access-reviews"
+import { impactPending, StandingImpact } from "@/components/workspace/standing-impact"
 import { WorkspaceAccessRequests } from "@/components/workspace/workspace-access-requests"
 import { WorkspaceOwnerlessSessions } from "@/components/workspace/workspace-ownerless-sessions"
 import { useCollabAccessSignal } from "@/hooks/collab/use-collab-access-signal"
+import { useMemberResources } from "@/hooks/collab/use-member-resources"
 import { AccessExplanationDialog } from "./access-explanation-dialog"
 import { SeatAssignmentDialog } from "./seat-assignment-dialog"
-import {
-  OffboardingQuarantinePanel,
-  type OffboardingQuarantinePanelProps,
-} from "./offboarding-quarantine-panel"
+import { DeparturesPanel } from "./departures-panel"
+import { ExecutionCapacityPanel } from "./execution-capacity-panel"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -150,15 +150,10 @@ type RosterView =
 export interface OrganizationPeopleSectionProps {
   /** Test seam for the admin hook. Production passes nothing. */
   adminDeps?: UseMembershipAdminDeps
-  /** Optional ADR-0272 Q2 30-day offboarding quarantine & paused service principal panel. */
-  offboardingQuarantine?: Omit<OffboardingQuarantinePanelProps, "className">
 }
 
 /** Settings section for viewing the organization roster, managing org roles, pausing or offboarding members, and reconciling directory state. */
-export function OrganizationPeopleSection({
-  adminDeps,
-  offboardingQuarantine,
-}: OrganizationPeopleSectionProps = {}) {
+export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSectionProps = {}) {
   const t = useTranslations("organization.people")
   const tSection = useTranslations("organization.settingsSection.people")
   const tMembers = useTranslations("workspace.members")
@@ -240,6 +235,7 @@ export function OrganizationPeopleSection({
   const action = scopeKey && pendingAction?.scope === scopeKey ? pendingAction : null
   const target = action?.target
   const targetName = target?.displayName || target?.userId || ""
+  const impact = useMemberResources(admin.context, target?.userId ?? null)
   const transferTarget = scopeKey && transferState?.scope === scopeKey ? transferState.target : null
   const requestAction = (target: CollabOrgRosterPerson, kind: "offboard" | "pause" | "resume") => {
     if (scopeKey) setPendingAction({ scope: scopeKey, target, kind })
@@ -755,7 +751,12 @@ export function OrganizationPeopleSection({
           onApplied={reread}
         />
       ) : null}
-      {offboardingQuarantine ? <OffboardingQuarantinePanel {...offboardingQuarantine} /> : null}
+      {admin.context && scopeKey ? (
+        <>
+          <DeparturesPanel key={`departures-${scopeKey}`} context={admin.context} now={now} />
+          <ExecutionCapacityPanel key={`capacity-${scopeKey}`} context={admin.context} />
+        </>
+      ) : null}
       <AccessReviews
         key={`reviews-${scopeKey}`}
         admin={admin}
@@ -835,6 +836,7 @@ export function OrganizationPeopleSection({
                 : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {action ? <StandingImpact answer={impact} restoring={action.kind === "resume"} /> : null}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={admin.busy}>{tCommon("cancel")}</AlertDialogCancel>
             <AlertDialogAction
@@ -843,7 +845,7 @@ export function OrganizationPeopleSection({
                   ? "bg-destructive text-white hover:bg-destructive/90"
                   : undefined
               }
-              disabled={admin.busy}
+              disabled={admin.busy || impactPending(impact)}
               onClick={(event) => {
                 event.preventDefault()
                 void confirmMemberAction()
@@ -964,6 +966,9 @@ function DirectoryReconciliation({
                     </li>
                   ))}
                 </ul>
+                {review.changes.some((item) => item.operation === "pause") ? (
+                  <p className="text-muted-foreground">{t("directory.pauseEffects")}</p>
+                ) : null}
                 <Button size="sm" disabled={pending} onClick={() => void check(review.plan)}>
                   {t("directory.apply")}
                 </Button>

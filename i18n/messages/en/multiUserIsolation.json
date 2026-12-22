@@ -61,13 +61,6 @@
   },
   "devices": {
     "capabilityProofsTitle": "Live 5-Path Capability Proofs (F14)",
-    "confirmGrant": "Confirm & Accept",
-    "grantConfirmedBadge": "Confirmed",
-    "grantEmpty": "No active resource grants",
-    "grantExpiresIn": "{minutes}m remaining",
-    "grantGeneration": "gen #{generation}",
-    "grantLedgerTitle": "Short-Term Resource Grant Ledger",
-    "grantPendingBadge": "Awaiting Recipient Confirmation",
     "modeMultiTenant": "multi-tenant · Org Trust Domain",
     "modeSingleUser": "single-user · Personal Host",
     "pathAssistance": "Remote Assistance",
@@ -75,38 +68,10 @@
     "pathPersonalExecution": "Personal Execution",
     "pathProcessReady": "Process Ready",
     "pathWorkspaceExecution": "Workspace Execution",
-    "permanentGrantForbidden": "Permanent grants are forbidden in multi-tenant org mode",
-    "revokeGrant": "Revoke & Disconnect",
     "statusDrifted": "Drifted · Closed",
     "statusExpired": "Expired · Re-probe Required",
     "statusUnconfigured": "Unconfigured · Closed",
-    "statusVerified": "Verified · {seconds}s TTL",
-    "tabIncoming": "Granted to Me ({count})",
-    "tabOutgoing": "Granted by Me ({count})"
-  },
-  "org": {
-    "noPrivateDataTransfer": "Original owner's private data is never transferred with a service principal.",
-    "offboardingPreviewBody": "Removing {memberName} immediately cuts sessions, stops desktops, pauses team service principals, and freezes private volumes in quarantined state for 30 days. No admin break-glass takeover is permitted.",
-    "offboardingTitle": "Offboarding Quarantine (Q2 · 30-Day Retention)",
-    "quarantineBadge": "Quarantined · {days}d left",
-    "reentryHint": "Re-entry issues a fresh membershipEpoch + dataGeneration and never auto-resumes prior private history.",
-    "servicePrincipalHandoff": "Assign New Owner & Re-approve",
-    "servicePrincipalPaused": "Responsible member departed · Auto-paused",
-    "servicePrincipalTitle": "Team Service Principals"
-  },
-  "quotas": {
-    "derivedSaturated": "Background pool saturated · Queued",
-    "dimCompute": "Compute (cgroup v2)",
-    "dimCost": "Multi-Currency Cost & Period",
-    "dimStorage": "Storage (Write-Time Hard Cap)",
-    "dimTraffic": "Traffic & Desktops",
-    "interactiveProtected": "Interactive lane protected (Member B p95 guarded)",
-    "laneDerivedUsed": "Background pool ({percent}%)",
-    "laneInteractiveReserve": "Interactive reserve ({percent}%)",
-    "laneSystemReserve": "System reserve ({percent}%)",
-    "storageReadOnly": "Storage limit / low-watermark hit · Read-only + streaming export preserved",
-    "title": "4-Dimension Quota Ledger & Interactive Protection",
-    "unlimitedForbidden": "Unlimited quotas are disabled in multi-tenant org mode"
+    "statusVerified": "Verified · {seconds}s TTL"
   },
   "runs": {
     "adminMinimalBadge": "Admin Minimal Projection",

@@ -601,6 +601,8 @@ export type CollabNotificationKind =
   | "workspace.access_decided"
   /** Access the reader answers for has gone undecided for the review period. */
   | "workspace.access_review_due"
+  /** Someone offers the reader access to one of their runs. */
+  | "run.grant_offered"
 
 /**
  * One row addressed to the signed-in person. References only, never content:
@@ -621,6 +623,7 @@ export interface CollabNotification {
       | "workspace_seat"
       | "access_request"
       | "access_review"
+      | "run_grant"
     id: string
   }
   /** Where the workspace stands now; only on a seat's expiry reminder. */
@@ -940,6 +943,106 @@ export interface CollabAccessReviews {
   /** What waits for the caller's own decision, the longest undecided first. */
   items: CollabReviewItem[]
   truncated: boolean
+}
+
+/** Private storage kept after its member was paused or removed. Its content is never shown. */
+export interface CollabSealedStorage {
+  userId: string
+  displayName: string
+  sealedAt: number
+  keptUntil: number
+}
+
+export interface CollabTeamService {
+  serviceId: string
+  entryKind: "im_bot" | "scheduled_task" | "webhook"
+  workspaceId: string
+  workspaceName: string
+  responsibleUserId: string
+  responsibleName: string
+  budgetCentsMonthly: number
+  state: "active" | "paused_owner_departed"
+  revision: number
+}
+
+/** What a member holds beyond their role and seats. */
+export interface CollabMemberResources {
+  storageActive: boolean
+  sealedStorage: CollabSealedStorage[]
+  activeRuns: number
+  runGrants: number
+  services: CollabTeamService[]
+}
+
+export interface CollabDepartures {
+  sealedStorage: CollabSealedStorage[]
+  pausedServices: CollabTeamService[]
+  truncated: boolean
+}
+
+export interface CollabExecutionCharge {
+  cpuMillis: number
+  memoryMib: number
+  pids: number
+  storageMib: number
+  inodes: number
+}
+export interface CollabExecutionHeld extends CollabExecutionCharge {
+  runs: number
+}
+
+/** Reserved across every Host: what runs asked for, not what they use. */
+export interface CollabExecutionCapacity {
+  /** Null when the operator set none, and nothing is admitted. */
+  limits: {
+    org: CollabExecutionCharge
+    member: CollabExecutionCharge
+    maxRuns: number
+    maxMemberRuns: number
+  } | null
+  held: CollabExecutionHeld
+  members: { userId: string; displayName: string; held: CollabExecutionHeld }[]
+  truncated: boolean
+}
+
+/** What may be granted on somebody else's run. */
+export const RUN_GRANT_ACTIONS = ["private.content.read", "private.run.stop"] as const
+export type RunGrantAction = (typeof RUN_GRANT_ACTIONS)[number]
+
+export interface CollabGrantableRun {
+  runId: string
+  workspaceId: string
+  hostId: string
+  startedAt: number
+}
+
+export interface CollabRunGrant extends Omit<CollabGrantableRun, "startedAt"> {
+  grantId: string
+  direction: "outgoing" | "incoming"
+  counterpartyId: string
+  counterpartyName: string
+  actions: RunGrantAction[]
+  purpose: string
+  notAfter: number
+  /** Null until the recipient accepts it; it opens nothing before that. */
+  confirmedAt: number | null
+  /** The device it was accepted from; told to the recipient alone. */
+  deviceId: string | null
+}
+
+export interface CollabRunGrants {
+  /** The caller's own active runs. */
+  runs: CollabGrantableRun[]
+  grants: CollabRunGrant[]
+}
+
+export interface OfferRunGrantInput {
+  runId: string
+  recipientId: string
+  actions: RunGrantAction[]
+  /** 1..900. */
+  ttlSeconds: number
+  purpose: string
 }
 
 /** Why an action is not allowed. */
@@ -1617,6 +1720,81 @@ export class CollabClient {
       method: "PUT",
       body: JSON.stringify(input),
     })
+  }
+
+  /** Owners and admins only: what pausing or removing this member ends. */
+  async getMemberResources(
+    orgId: string,
+    userId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<CollabMemberResources> {
+    return this.json(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}/resources`,
+      options
+    )
+  }
+
+  /** Owners and admins only: what members left behind. */
+  async listDepartures(
+    orgId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<CollabDepartures> {
+    return this.json(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/departures`, options)
+  }
+
+  /**
+   * Give a service whose person left to somebody else, and start it again.
+   * 409 `service_changed` when it moved since `revision` was read.
+   */
+  async handOverTeamService(
+    orgId: string,
+    serviceId: string,
+    input: { responsibleUserId: string; revision: number; reason: string }
+  ): Promise<void> {
+    await this.json<unknown>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/team-services/${encodeURIComponent(serviceId)}/handover`,
+      { method: "POST", body: JSON.stringify(input) }
+    )
+  }
+
+  /** Owners and admins only. */
+  async getExecutionCapacity(
+    orgId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<CollabExecutionCapacity> {
+    return this.json(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/execution-capacity`, options)
+  }
+
+  private runGrant<T>(orgId: string, body: object, signal?: AbortSignal): Promise<T> {
+    return this.json<T>(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/run-grants`, {
+      method: "POST",
+      body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
+    })
+  }
+
+  async listRunGrants(
+    orgId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<CollabRunGrants> {
+    return this.runGrant(orgId, { operation: "list" }, options.signal)
+  }
+
+  /** Offer somebody access to one of the caller's own active runs. */
+  async offerRunGrant(orgId: string, input: OfferRunGrantInput): Promise<void> {
+    await this.runGrant<unknown>(orgId, { operation: "issue", ...input })
+  }
+
+  /** Accept an offer for one device; again for another moves it there. */
+  async confirmRunGrant(orgId: string, grantId: string, deviceId: string): Promise<void> {
+    await this.runGrant<unknown>(orgId, { operation: "confirm", grantId, deviceId })
+  }
+
+  /** Withdraw an offer, turn one down, or end access. Either side may. */
+  async endRunGrant(orgId: string, grantId: string): Promise<void> {
+    await this.runGrant<unknown>(orgId, { operation: "revoke", grantId })
   }
 
   /**

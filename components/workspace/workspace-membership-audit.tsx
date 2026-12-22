@@ -81,6 +81,7 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   "workspace.member.left",
   "workspace.member.removed",
   "workspace.member.reviewed",
+  "workspace.service.handed_over",
   "workspace.purged",
   "workspace.renamed",
   "workspace.restored",

@@ -76,7 +76,8 @@
         "update": "Update"
       },
       "mappingDetail": "{group} · {workspace} · {from} → {to}",
-      "noMapping": "no seat"
+      "noMapping": "no seat",
+      "pauseEffects": "Pausing also stops running tasks, seals private storage for 30 days, ends temporary run access and pauses team services. Resuming does not bring these back."
     },
     "assignSeat": "{person} · {workspace} · {role} · {term}",
     "assignRole": "Role for new seats",
@@ -87,7 +88,55 @@
       "failed": "Needs attention"
     },
     "refreshFailed": "The list could not be refreshed. These people are from the last successful load.",
-    "explainAccess": "Explain what {name} can do"
+    "explainAccess": "Explain what {name} can do",
+    "departures": {
+      "title": "Left behind by members",
+      "failed": "Could not load what members left behind: {message}",
+      "retry": "Try again",
+      "servicesHint": "These team services stopped when the person responsible lost access. Assign someone to start them again. Nothing private moves with them.",
+      "service": "{kind} in {workspace}, previously {name}, {budget} a month",
+      "kind": {
+        "im_bot": "Chat bot",
+        "scheduled_task": "Scheduled task",
+        "webhook": "Webhook"
+      },
+      "assign": "Assign someone",
+      "newPerson": "New person responsible",
+      "nobody": "Nobody in this workspace can take it over",
+      "reason": "Reason",
+      "confirm": "Assign and start",
+      "cancel": "Cancel",
+      "assigned": "Service handed over",
+      "storageHint": "Private storage is kept, and its content is not visible to you. It does not reopen when someone returns.",
+      "kept": "Kept until {date} ({days, plural, one {# day} other {# days}} left)",
+      "truncated": "There are more entries than shown here."
+    },
+    "capacity": {
+      "title": "Reserved by running tasks",
+      "refresh": "Refresh",
+      "failed": "Could not load the reservations: {message}",
+      "scope": "Whole organization, all Hosts, as of {time}. These are the amounts tasks reserved, not what they actually use.",
+      "of": "{held} of {limit}",
+      "byMember": "By member",
+      "truncated": "Only the members holding the most are shown.",
+      "unmeasured": "Traffic, provider cost and reserved interactive capacity are not measured, so they are not shown.",
+      "dimension": {
+        "runs": "Running tasks",
+        "cpuMillis": "CPU",
+        "memoryMib": "Memory",
+        "pids": "Processes",
+        "storageMib": "Storage",
+        "inodes": "Files"
+      },
+      "amount": {
+        "runs": "{value} tasks",
+        "cpuMillis": "{value} cores",
+        "memoryMib": "{value} MiB",
+        "pids": "{value}",
+        "storageMib": "{value} MiB",
+        "inodes": "{value}"
+      }
+    }
   },
   "workspaces": {
     "refresh": "Refresh",

@@ -62,6 +62,7 @@ function stub(name: string) {
 jest.mock("./workspace-access-summary", () => ({ WorkspaceAccessSummary: stub("access") }))
 jest.mock("./workspace-members", () => ({ WorkspaceMembers: stub("members") }))
 jest.mock("./my-access-requests", () => ({ MyAccessRequests: stub("requests") }))
+jest.mock("./run-grants", () => ({ RunGrants: stub("run-grants") }))
 jest.mock("./workspace-activity", () => ({ WorkspaceActivity: stub("activity") }))
 jest.mock("./shared-workspace-issues", () => ({ SharedWorkspaceIssues: stub("issues") }))
 jest.mock("./shared-workspace-conversations", () => ({

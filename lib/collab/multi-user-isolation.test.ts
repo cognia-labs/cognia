@@ -6,7 +6,6 @@ import {
   PRIVATE_CONTENT_ACTIONS,
   PRIVATE_GOVERNANCE_ACTIONS,
   defaultAssistanceChannels,
-  evaluateFourDimPoolHealth,
   resolvePrivateRunProjection,
 } from "./multi-user-isolation"
 
@@ -66,27 +65,6 @@ describe("ADR-0272 TypeScript multi-user isolation contracts", () => {
     })
     expect(owner.canViewPrivateContent).toBe(true)
     expect(owner.canAdjustQuota).toBe(false)
-  })
-
-  it("evaluates 4-dim pool saturation while protecting the interactive lane and low-watermark", () => {
-    const health = evaluateFourDimPoolHealth({
-      totalCpuMillis: 16000,
-      systemReserveCpuMillis: 4000,
-      interactiveReserveCpuMillis: 4000,
-      derivedUsedCpuMillis: 8000,
-      interactiveUsedCpuMillis: 1000,
-      storageUsedMib: 1800,
-      storageLimitMib: 5120,
-      inodesUsed: 14000,
-      inodesLimit: 100000,
-      nodeFreeDiskPercent: 64,
-      nodeLowWatermarkPercent: 15,
-    })
-    expect(health).toEqual({
-      derivedSaturated: true,
-      interactiveLaneAvailable: true,
-      storageReadOnlyTriggered: false,
-    })
   })
 
   it("defaults all 6 remote assistance channels to OFF", () => {

@@ -76,7 +76,8 @@
         "update": "更新"
       },
       "mappingDetail": "{group} · {workspace} · {from} → {to}",
-      "noMapping": "无席位"
+      "noMapping": "无席位",
+      "pauseEffects": "暂停还会停止运行中的任务、封存私人存储 30 天、结束临时运行授权并暂停团队服务。恢复后这些不会自动还原。"
     },
     "assignSeat": "{person} · {workspace} · {role} · {term}",
     "assignRole": "新席位的角色",
@@ -87,7 +88,55 @@
       "failed": "需要单独处理"
     },
     "refreshFailed": "列表刷新失败。当前显示上次成功加载的人员。",
-    "explainAccess": "查看 {name} 的权限说明"
+    "explainAccess": "查看 {name} 的权限说明",
+    "departures": {
+      "title": "成员离开后留下的内容",
+      "failed": "无法加载成员留下的内容：{message}",
+      "retry": "重试",
+      "servicesHint": "负责人失去访问权限后，这些团队服务已停止。指派新负责人后会重新启动，不会带走任何私人数据。",
+      "service": "{workspace} 的{kind}，原负责人 {name}，每月预算 {budget}",
+      "kind": {
+        "im_bot": "聊天机器人",
+        "scheduled_task": "定时任务",
+        "webhook": "Webhook"
+      },
+      "assign": "指派负责人",
+      "newPerson": "新负责人",
+      "nobody": "此工作区没有可以接手的人",
+      "reason": "原因",
+      "confirm": "指派并启动",
+      "cancel": "取消",
+      "assigned": "服务已移交",
+      "storageHint": "私人存储仍在保留，你看不到其中的内容。成员回来后也不会自动解封。",
+      "kept": "保留到 {date}（还剩 {days} 天）",
+      "truncated": "还有更多条目未显示。"
+    },
+    "capacity": {
+      "title": "运行任务占用的额度",
+      "refresh": "刷新",
+      "failed": "无法加载额度占用：{message}",
+      "scope": "统计整个组织的所有 Host，截至 {time}。数值为任务预留量，不是实际用量。",
+      "of": "{held} / {limit}",
+      "byMember": "按成员",
+      "truncated": "只显示占用最多的成员。",
+      "unmeasured": "流量、供应商费用和交互预留目前没有计量，因此不显示。",
+      "dimension": {
+        "runs": "运行中的任务",
+        "cpuMillis": "CPU",
+        "memoryMib": "内存",
+        "pids": "进程数",
+        "storageMib": "存储",
+        "inodes": "文件数"
+      },
+      "amount": {
+        "runs": "{value} 个",
+        "cpuMillis": "{value} 核",
+        "memoryMib": "{value} MiB",
+        "pids": "{value}",
+        "storageMib": "{value} MiB",
+        "inodes": "{value}"
+      }
+    }
   },
   "workspaces": {
     "refresh": "刷新",

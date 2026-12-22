@@ -380,6 +380,14 @@ export async function describeCollabNotification(
           ? `${sharedWorkspaceHref(context.orgId, row.workspaceId)}&review=access#access-reviews`
           : `${settingsHref("organization-people")}#access-reviews`,
       }
+    case "run.grant_offered":
+      return {
+        title: t("runGrantOfferedTitle", { actor }),
+        body: t("runGrantOfferedBody"),
+        href: row.workspaceId
+          ? `${sharedWorkspaceHref(context.orgId, row.workspaceId)}&review=access#run-grants`
+          : undefined,
+      }
     case "issue.assigned":
       return {
         title: t("issueAssignedTitle", { actor }),

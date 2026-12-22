@@ -61,13 +61,6 @@
   },
   "devices": {
     "capabilityProofsTitle": "五路径实效能力证明（F14）",
-    "confirmGrant": "本人确认接收",
-    "grantConfirmedBadge": "接收方已确认",
-    "grantEmpty": "当前无生效中的资源授权",
-    "grantExpiresIn": "余 {minutes} 分钟",
-    "grantGeneration": "代际 #{generation}",
-    "grantLedgerTitle": "跨成员短时资源授权账本",
-    "grantPendingBadge": "待接收方确认",
     "modeMultiTenant": "multi-tenant · 组织多租户信任域",
     "modeSingleUser": "single-user · 个人单用户主机",
     "pathAssistance": "按需远程协助",
@@ -75,38 +68,10 @@
     "pathPersonalExecution": "个人隔离执行",
     "pathProcessReady": "进程就绪",
     "pathWorkspaceExecution": "项目隔离执行",
-    "permanentGrantForbidden": "组织多租户模式禁止签发永久授权",
-    "revokeGrant": "立即撤销并断流",
     "statusDrifted": "探针漂移 · 已停新",
     "statusExpired": "证明已过期 · 需重探",
     "statusUnconfigured": "未配置 · 已关闭",
-    "statusVerified": "已验证 · 余 {seconds}s",
-    "tabIncoming": "他人授给我（{count}）",
-    "tabOutgoing": "我授出的（{count}）"
-  },
-  "org": {
-    "noPrivateDataTransfer": "服务主体移交绝不迁移原责任人的私人数据或个人历史授权。",
-    "offboardingPreviewBody": "移出 {memberName} 将立即断开活跃会话、停止专属云桌面、暂停其负责的团队服务主体，并将私人加密卷转入 quarantined 封存 30 天。禁止管理员破窗接管。",
-    "offboardingTitle": "离组封存队列（Q2 · 30 天保留期）",
-    "quarantineBadge": "已封存 · 余 {days} 天",
-    "reentryHint": "重新入组将强制签发新 membershipEpoch + dataGeneration，绝不自动接续旧私人历史。",
-    "servicePrincipalHandoff": "指派新责任人并复批",
-    "servicePrincipalPaused": "原责任人已离组 · 已自动暂停",
-    "servicePrincipalTitle": "团队服务主体注册表"
-  },
-  "quotas": {
-    "derivedSaturated": "后台算力池已满载 · 排队中",
-    "dimCompute": "计算维度（cgroup v2）",
-    "dimCost": "多币种成本与账期",
-    "dimStorage": "存储维度（写时字节与 inode 硬限）",
-    "dimTraffic": "流量与专属桌面",
-    "interactiveProtected": "交互保护车道畅通（保障成员 B 交互 p95）",
-    "laneDerivedUsed": "后台算力池（{percent}%）",
-    "laneInteractiveReserve": "交互保护预留（{percent}%）",
-    "laneSystemReserve": "系统保留（{percent}%）",
-    "storageReadOnly": "触发存储上限或节点低水位 · 保留只读与受控流式导出",
-    "title": "四维配额账本与交互车道保护",
-    "unlimitedForbidden": "组织多租户模式禁止配置不限量配额"
+    "statusVerified": "已验证 · 余 {seconds}s"
   },
   "runs": {
     "adminMinimalBadge": "管理员最小投影",

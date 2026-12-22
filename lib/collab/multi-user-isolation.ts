@@ -137,40 +137,6 @@ export interface F14CapabilityProofSummary {
   refusalCode?: string
 }
 
-export interface FourDimPoolSnapshot {
-  totalCpuMillis: number
-  systemReserveCpuMillis: number
-  interactiveReserveCpuMillis: number
-  derivedUsedCpuMillis: number
-  interactiveUsedCpuMillis: number
-  storageUsedMib: number
-  storageLimitMib: number
-  inodesUsed: number
-  inodesLimit: number
-  nodeFreeDiskPercent: number
-  nodeLowWatermarkPercent: number
-}
-
-export function evaluateFourDimPoolHealth(snapshot: FourDimPoolSnapshot): {
-  derivedSaturated: boolean
-  interactiveLaneAvailable: boolean
-  storageReadOnlyTriggered: boolean
-} {
-  const derivedCeiling = Math.max(
-    0,
-    snapshot.totalCpuMillis - snapshot.systemReserveCpuMillis - snapshot.interactiveReserveCpuMillis
-  )
-  const interactiveCeiling = Math.max(0, snapshot.totalCpuMillis - snapshot.systemReserveCpuMillis)
-  const derivedSaturated = snapshot.derivedUsedCpuMillis >= derivedCeiling
-  const interactiveLaneAvailable =
-    snapshot.derivedUsedCpuMillis + snapshot.interactiveUsedCpuMillis < interactiveCeiling
-  const storageReadOnlyTriggered =
-    snapshot.nodeFreeDiskPercent <= snapshot.nodeLowWatermarkPercent ||
-    snapshot.storageUsedMib >= snapshot.storageLimitMib ||
-    snapshot.inodesUsed >= snapshot.inodesLimit
-  return { derivedSaturated, interactiveLaneAvailable, storageReadOnlyTriggered }
-}
-
 export type ManagedDesktopLifecycleStage =
   | "quoted"
   | "reserved"

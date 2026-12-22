@@ -1,7 +1,7 @@
 //! Durable admission for self-hosted runners. The plane owns the ceilings.
 //! A timeout never implies the provider released its resources.
 use super::{OrgRole, PgStore, StoreError, WorkspaceRole};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Debug, Deserialize)]
@@ -16,14 +16,14 @@ pub struct Request {
     charge: Option<Charge>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Charge {
-    cpu_millis: i64,
-    memory_mib: i64,
-    pids: i64,
-    storage_mib: i64,
-    inodes: i64,
+pub struct Charge {
+    pub cpu_millis: i64,
+    pub memory_mib: i64,
+    pub pids: i64,
+    pub storage_mib: i64,
+    pub inodes: i64,
 }
 
 impl Charge {
@@ -38,13 +38,21 @@ impl Charge {
     }
 }
 
-#[derive(Deserialize)]
+/// What the operator lets one organization hold at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Limits {
-    org: Charge,
-    member: Charge,
-    max_runs: i64,
-    max_member_runs: i64,
+pub struct Limits {
+    pub org: Charge,
+    pub member: Charge,
+    pub max_runs: i64,
+    pub max_member_runs: i64,
+}
+
+/// `None` admits nothing: an organization without limits runs nothing here.
+pub(super) fn limits_of(org: &str) -> Option<Limits> {
+    let raw = std::env::var("COLLAB_EXECUTION_LIMITS").ok()?;
+    let mut limits: std::collections::HashMap<String, Limits> = serde_json::from_str(&raw).ok()?;
+    limits.remove(org)
 }
 
 fn conflict() -> StoreError {
@@ -254,12 +262,7 @@ pub(super) async fn apply(
         tx.commit().await.map_err(db)?;
         return Ok(json!({"settled":true}));
     }
-    let limits: std::collections::HashMap<String, Limits> =
-        std::env::var("COLLAB_EXECUTION_LIMITS")
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .ok_or(StoreError::Forbidden)?;
-    let bounds = limits.get(org).ok_or(StoreError::Forbidden)?;
+    let bounds = limits_of(org).ok_or(StoreError::Forbidden)?;
     let charge = request.charge.ok_or(StoreError::Forbidden)?;
     if request.partition_id.as_deref() != Some(partition_key(org, owner).as_str()) {
         return Err(StoreError::Forbidden);
@@ -355,13 +358,15 @@ pub enum RunGrant {
     Issue {
         run_id: String,
         recipient_id: String,
-        device_id: String,
         purpose: String,
         actions: std::collections::BTreeSet<cognia_tenant_auth::private_actions::PrivateAction>,
         ttl_seconds: i32,
     },
+    /// Only its recipient knows which device they will use, so they name it
+    /// here. Confirming again moves the grant to another device.
     Confirm {
         grant_id: String,
+        device_id: String,
     },
     Revoke {
         grant_id: String,
@@ -373,7 +378,8 @@ pub enum RunGrant {
         device_id: String,
         action: cognia_tenant_auth::private_actions::PrivateAction,
     },
-    ListOwn,
+    /// The caller's own active runs, and every live grant they gave or got.
+    List,
 }
 
 impl RunGrant {
@@ -385,6 +391,20 @@ impl RunGrant {
     }
 }
 
+/// A grant that still opens its run: neither ended nor outlived by it.
+const LIVE_GRANT: &str = "resource_grants g JOIN org_capacity_reservations r
+      ON g.org_id=r.org_id AND g.owner_id=r.owner_id AND g.resource_id=r.operation_id
+      AND g.resource_generation=r.resource_generation
+    JOIN member_partitions p ON p.org_id=r.org_id AND p.subject_id=r.owner_id
+      AND p.data_generation=r.resource_generation
+    WHERE g.org_id=$1 AND g.issuer_id=g.owner_id AND g.resource_kind='run'
+      AND g.revoked_at IS NULL AND g.not_after>clock_timestamp()
+      AND r.state='active' AND r.workspace_id IS NOT NULL AND p.state='active'";
+
+/// Takes no fence shared with other organizations. A check and a listing are
+/// one statement each, so they answer as of one moment. Confirming and
+/// revoking update the grant row that withdrawing standing also updates, and
+/// issuing holds the two memberships that withdrawing locks first.
 pub(super) async fn run_grant(
     store: &PgStore,
     org: &str,
@@ -395,111 +415,103 @@ pub(super) async fn run_grant(
     use cognia_tenant_auth::private_actions::PrivateAction::{ReadPrivateContent, StopRun};
     let mut client = store.client().await?;
     let tx = store.scoped(&mut client, org).await?;
-    tx.query_one(crate::standing::STANDING_CHANGE_LOCK_SQL, &[])
-        .await
-        .map_err(db)?;
     let output = match (host, request) {
-        (None, RunGrant::ListOwn) => {
-            let ids:Vec<String>=tx.query("SELECT operation_id FROM org_capacity_reservations
-                WHERE org_id=$1 AND owner_id=$2 AND state='active' AND workspace_id IS NOT NULL ORDER BY created_at DESC LIMIT 500",
-                &[&org,&actor]).await.map_err(db)?.iter().map(|r|r.get(0)).collect();
-            json!({"runIds":ids})
+        (None, RunGrant::List) => {
+            let runs: Vec<Value> = tx.query("SELECT operation_id,workspace_id,host_id,
+                    floor(extract(epoch from created_at)*1000)::bigint
+                FROM org_capacity_reservations WHERE org_id=$1 AND owner_id=$2 AND state='active'
+                AND workspace_id IS NOT NULL ORDER BY created_at DESC,operation_id LIMIT 500",
+                &[&org, &actor]).await.map_err(db)?.iter().map(|row| json!({
+                    "runId":row.get::<_,String>(0),"workspaceId":row.get::<_,String>(1),
+                    "hostId":row.get::<_,String>(2),"startedAt":row.get::<_,i64>(3)})).collect();
+            let grants: Vec<Value> = tx.query(&format!("SELECT g.grant_id,g.owner_id=$2,r.operation_id,r.workspace_id,r.host_id,
+                    CASE WHEN g.owner_id=$2 THEN g.recipient_id ELSE g.owner_id END,
+                    (SELECT display_name FROM users WHERE id=CASE WHEN g.owner_id=$2 THEN g.recipient_id ELSE g.owner_id END),g.actions,g.purpose,floor(extract(epoch from g.not_after)*1000)::bigint,
+                    floor(extract(epoch from g.recipient_confirmed_at)*1000)::bigint,
+                    CASE WHEN g.recipient_id=$2 THEN g.device_id END
+                FROM {LIVE_GRANT} AND $2 IN (g.owner_id,g.recipient_id)
+                ORDER BY g.not_after,g.grant_id LIMIT 500"),
+                &[&org, &actor]).await.map_err(db)?.iter().map(|row| json!({
+                    "grantId":row.get::<_,String>(0),
+                    "direction":if row.get::<_,bool>(1) {"outgoing"} else {"incoming"},
+                    "runId":row.get::<_,String>(2),"workspaceId":row.get::<_,String>(3),"hostId":row.get::<_,String>(4),
+                    "counterpartyId":row.get::<_,String>(5),"counterpartyName":row.get::<_,Option<String>>(6).unwrap_or_default(),
+                    "actions":row.get::<_,Value>(7),"purpose":row.get::<_,String>(8),"notAfter":row.get::<_,i64>(9),
+                    "confirmedAt":row.get::<_,Option<i64>>(10),"deviceId":row.get::<_,Option<String>>(11)})).collect();
+            json!({"runs":runs,"grants":grants})
         }
-        (
-            None,
-            RunGrant::Issue {
-                run_id,
-                recipient_id,
-                device_id,
-                purpose,
-                actions,
-                ttl_seconds,
-            },
-        ) => {
+        (None, RunGrant::Issue { run_id, recipient_id, purpose, actions, ttl_seconds }) => {
             if !(1..=900).contains(&ttl_seconds)
                 || actions.is_empty()
                 || recipient_id == actor
-                || device_id.trim().is_empty()
-                || device_id.len() > 256
                 || purpose.trim().is_empty()
                 || purpose.len() > 512
-                || !actions
-                    .iter()
-                    .all(|a| matches!(a, ReadPrivateContent | StopRun))
+                || !actions.iter().all(|a| matches!(a, ReadPrivateContent | StopRun))
             {
                 return Err(StoreError::Forbidden);
             }
-            let grant = uuid::Uuid::new_v4().to_string();
-            if tx.execute("INSERT INTO resource_grants
-                (grant_id,org_id,owner_id,issuer_id,recipient_id,device_id,resource_kind,
-                resource_id,resource_generation,actions,purpose,not_after)
-                SELECT $1,$2,$3,$3,$4,$5,'run',$6,r.resource_generation,$7,$8,now()+make_interval(secs=>$9::int)
+            // Withdrawing standing locks these rows before it revokes grants,
+            // so a grant is either seen by it or refused here.
+            let people = tx.query("SELECT user_id,role FROM org_memberships
+                WHERE org_id=$1 AND user_id IN ($2,$3) AND paused_at IS NULL ORDER BY user_id FOR SHARE",
+                &[&org, &actor, &recipient_id]).await.map_err(db)?;
+            let role = |user: &str| people.iter().find(|row| row.get::<_,String>(0) == user).map(|row| row.get::<_,String>(1));
+            if role(actor).is_none() {
+                return Err(StoreError::Forbidden);
+            }
+            let role = role(&recipient_id).ok_or(StoreError::Refused("recipient_ineligible"))?;
+            let run = tx.query_opt("SELECT r.resource_generation,r.workspace_id
                 FROM org_capacity_reservations r JOIN member_partitions p
                 ON p.org_id=r.org_id AND p.subject_id=r.owner_id AND p.data_generation=r.resource_generation
-                WHERE r.org_id=$2 AND r.owner_id=$3 AND r.operation_id=$6 AND r.state='active' AND p.state='active' AND r.workspace_id IS NOT NULL
-                AND EXISTS (SELECT 1 FROM org_memberships WHERE org_id=$2 AND user_id=$4 AND paused_at IS NULL)",
-                &[&grant,&org,&actor,&recipient_id,&device_id,&run_id,&json!(actions),&purpose,&ttl_seconds])
-                .await.map_err(db)? != 1 {return Err(StoreError::Forbidden);}
-            json!({"grantId":grant})
+                WHERE r.org_id=$1 AND r.owner_id=$2 AND r.operation_id=$3 AND r.state='active' AND p.state='active'
+                AND r.workspace_id IS NOT NULL",
+                &[&org, &actor, &run_id]).await.map_err(db)?.ok_or(StoreError::Refused("run_ended"))?;
+            let workspace: String = run.get(1);
+            // The Host admits nobody who cannot open the run's workspace.
+            if !matches!(role.as_str(), "owner" | "admin") && tx.query_opt("SELECT 1 FROM unpaused_workspace_memberships
+                WHERE org_id=$1 AND workspace_id=$2 AND user_id=$3 AND (expires_at IS NULL OR expires_at > $4)",
+                &[&org, &workspace, &recipient_id, &super::wall_clock_ms()]).await.map_err(db)?.is_none() {
+                return Err(StoreError::Refused("recipient_ineligible"));
+            }
+            let grant = uuid::Uuid::new_v4().to_string();
+            tx.execute("INSERT INTO resource_grants
+                (grant_id,org_id,owner_id,issuer_id,recipient_id,resource_kind,
+                resource_id,resource_generation,actions,purpose,not_after)
+                VALUES ($1,$2,$3,$3,$4,'run',$5,$6,$7,$8,now()+make_interval(secs=>$9::int))",
+                &[&grant, &org, &actor, &recipient_id, &run_id, &run.get::<_,i64>(0), &json!(actions), &purpose.trim(), &ttl_seconds])
+                .await.map_err(db)?;
+            json!({"grantId":grant,"ownerId":actor,"recipientId":recipient_id,"workspaceId":workspace})
         }
-        (None, RunGrant::Confirm { grant_id }) => {
-            if tx
-                .execute(
-                    "UPDATE resource_grants SET recipient_confirmed_at=now(),revision=revision+1
+        (None, RunGrant::Confirm { grant_id, device_id }) => {
+            if device_id.trim().is_empty() || device_id.len() > 256 {
+                return Err(StoreError::Forbidden);
+            }
+            let row = tx.query_opt("UPDATE resource_grants SET recipient_confirmed_at=now(),device_id=$4,revision=revision+1
                 WHERE org_id=$1 AND grant_id=$2 AND recipient_id=$3 AND resource_kind='run'
-                AND revoked_at IS NULL AND not_after>now()",
-                    &[&org, &grant_id, &actor],
-                )
-                .await
-                .map_err(db)?
-                != 1
-            {
-                return Err(StoreError::Forbidden);
-            }
-            json!({"confirmed":true})
+                AND revoked_at IS NULL AND not_after>now() RETURNING owner_id",
+                &[&org, &grant_id, &actor, &device_id]).await.map_err(db)?.ok_or(StoreError::Refused("run_grant_ended"))?;
+            json!({"grantId":grant_id,"ownerId":row.get::<_,String>(0),"recipientId":actor})
         }
+        // Either side may end it. Ending it twice is ending it.
         (None, RunGrant::Revoke { grant_id }) => {
-            if tx
-                .execute(
-                    "UPDATE resource_grants SET revoked_at=now(),revision=revision+1
-                WHERE org_id=$1 AND grant_id=$2 AND owner_id=$3 AND resource_kind='run'",
-                    &[&org, &grant_id, &actor],
-                )
-                .await
-                .map_err(db)?
-                != 1
-            {
-                return Err(StoreError::Forbidden);
-            }
-            json!({"revoked":true})
+            let row = tx.query_opt("UPDATE resource_grants SET revoked_at=coalesce(revoked_at,now()),revision=revision+1
+                WHERE org_id=$1 AND grant_id=$2 AND $3 IN (owner_id,recipient_id) AND resource_kind='run'
+                RETURNING owner_id,recipient_id",
+                &[&org, &grant_id, &actor]).await.map_err(db)?.ok_or(StoreError::Forbidden)?;
+            json!({"grantId":grant_id,"ownerId":row.get::<_,String>(0),"recipientId":row.get::<_,String>(1)})
         }
-        (
-            Some(host),
-            RunGrant::Check {
-                owner_id,
-                device_id,
-                run_id,
-                action,
-                ..
-            },
-        ) => {
+        (Some(host), RunGrant::Check { owner_id, device_id, run_id, action, .. }) => {
             if !matches!(action, ReadPrivateContent | StopRun) {
                 return Err(StoreError::Forbidden);
             }
-            let row=tx.query_opt("SELECT g.grant_id,g.resource_generation,g.actions,
-                floor(extract(epoch from g.not_after)*1000)::bigint
-                FROM resource_grants g JOIN org_capacity_reservations r
-                  ON g.org_id=r.org_id AND g.owner_id=r.owner_id AND g.resource_id=r.operation_id
-                  AND g.resource_generation=r.resource_generation
-                JOIN member_partitions p ON p.org_id=r.org_id AND p.subject_id=r.owner_id
-                  AND p.data_generation=r.resource_generation
-                WHERE g.org_id=$1 AND g.owner_id=$2 AND g.issuer_id=$2 AND g.resource_id=$3 AND g.resource_kind='run'
-                  AND g.recipient_id=$4 AND g.device_id=$5 AND r.host_id=$6 AND r.state='active' AND p.state='active' AND r.workspace_id IS NOT NULL
-                  AND g.actions @> $7 AND g.recipient_confirmed_at IS NOT NULL AND g.revoked_at IS NULL
-                  AND g.not_after>clock_timestamp() AND NOT EXISTS (SELECT 1 FROM org_suspensions WHERE org_id=$1)
+            let row = tx.query_opt(&format!("SELECT g.grant_id,g.resource_generation,g.actions,
+                floor(extract(epoch from g.not_after)*1000)::bigint FROM {LIVE_GRANT}
+                  AND g.owner_id=$2 AND g.resource_id=$3 AND g.recipient_id=$4 AND g.device_id=$5 AND r.host_id=$6
+                  AND g.actions @> $7 AND g.recipient_confirmed_at IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM org_suspensions WHERE org_id=$1)
                   AND (SELECT count(*) FROM org_memberships WHERE org_id=$1 AND user_id IN ($2,$4) AND paused_at IS NULL)=2
-                ORDER BY g.not_after DESC LIMIT 1",
-                &[&org,&owner_id,&run_id,&actor,&device_id,&host,&json!([action])])
+                ORDER BY g.not_after DESC LIMIT 1"),
+                &[&org, &owner_id, &run_id, &actor, &device_id, &host, &json!([action])])
                 .await.map_err(db)?.ok_or(StoreError::Forbidden)?;
             json!({"grantId":row.get::<_,String>(0),"orgId":org,"issuerUserId":owner_id,
                 "recipientUserId":actor,"recipientDeviceId":device_id,"resourceId":run_id,

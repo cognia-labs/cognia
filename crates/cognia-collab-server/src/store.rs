@@ -26,6 +26,7 @@ use cognia_tenant_auth::rls::SET_TENANT_SQL;
 pub mod access;
 pub mod directory;
 pub mod execution;
+pub mod resources;
 pub mod reviews;
 use cognia_tenant_auth::{OrgRole, WorkspaceRole};
 use deadpool_postgres::{ManagerConfig, Pool, RecyclingMethod};
@@ -1263,7 +1264,7 @@ pub fn ended_at_for(terminal: bool, previous: Option<i64>, now: i64) -> Option<i
 }
 
 #[async_trait]
-pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory::DirectoryStore + access::AccessStore + reviews::ReviewStore {
+pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory::DirectoryStore + access::AccessStore + reviews::ReviewStore + resources::ResourceStore {
     async fn run_grant(&self, _org: &str, _actor: &str, _host: Option<&str>, _request: execution::RunGrant)
         -> Result<serde_json::Value, StoreError> {
         Err(StoreError::Forbidden)
@@ -4575,7 +4576,7 @@ impl PgStore {
             .batch_execute(include_str!("../migrations/0030_member_pause.sql"))
             .await?;
         // 0031 narrows the same check again, which would reject rows of the
-        // kinds added since; 0038 states them all.
+        // kinds added since; 0039 states them all.
         if !transaction
             .query_one(
                 "SELECT to_regclass('workspace_access_requests') IS NOT NULL",
@@ -4605,6 +4606,9 @@ impl PgStore {
             .await?;
         transaction
             .batch_execute(include_str!("../migrations/0038_access_reviews.sql"))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0039_run_grant_offers.sql"))
             .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no

@@ -75,6 +75,7 @@ pub mod field_merge;
 pub mod file_sharing;
 pub mod logto_management;
 pub mod model;
+pub mod resources_api;
 pub mod review_api;
 pub mod rollout;
 pub mod seat_expiry;

@@ -400,6 +400,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/orgs/{org_id}/runs/{run_id}", patch(patch_run))
         .merge(crate::access_api::routes())
         .merge(crate::review_api::routes())
+        .merge(crate::resources_api::routes())
         .merge(crate::notifications::routes())
         .merge(crate::seat_reminders::routes())
         .merge(crate::scim::routes())
@@ -519,7 +520,9 @@ async fn run_grant(
     if caller_membership(state.store.as_ref(), &claims, None).await?.org_role.is_none() {
         return Err(StoreError::Forbidden.into());
     }
-    Ok(Json(state.store.run_grant(&org, claims.user_id.as_str(), None, request).await?))
+    let change = state.store.run_grant(&org, claims.user_id.as_str(), None, request).await?;
+    crate::resources_api::announce(&state, &org, &change).await;
+    Ok(Json(change))
 }
 
 async fn check_run_grant(

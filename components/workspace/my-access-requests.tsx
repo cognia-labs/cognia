@@ -10,7 +10,7 @@
  * opens this list.
  */
 
-import { useEffect, useId, useState } from "react"
+import { useId, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -20,12 +20,13 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { useAccessRequests } from "@/hooks/collab/use-access-requests"
+import { useCollabContext } from "@/hooks/collab/use-collab-context"
 import {
   membershipFailureMessage,
   toMembershipAdminFailure,
 } from "@/hooks/workspace/use-membership-admin"
 import type { CollabAccessRequest } from "@/lib/collab/client"
-import { resolveCurrentCollabContext, type CurrentCollabContext } from "@/lib/collab/runtime-client"
+import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 
 /** The server's limit on a note, in characters. */
 export const ACCESS_REQUEST_NOTE_MAX = 500
@@ -38,23 +39,10 @@ export interface MyAccessRequestsProps {
   resolveContext?: () => Promise<CurrentCollabContext | null>
 }
 
-export function MyAccessRequests({
-  orgId,
-  workspaceId,
-  resolveContext = resolveCurrentCollabContext,
-}: MyAccessRequestsProps) {
+export function MyAccessRequests({ orgId, workspaceId, resolveContext }: MyAccessRequestsProps) {
   const t = useTranslations("workspace.accessRequest")
   const tMembers = useTranslations("workspace.members")
-  const [context, setContext] = useState<CurrentCollabContext | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    void resolveContext().then((resolved) => {
-      if (!cancelled) setContext(resolved?.orgId === orgId ? resolved : null)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [orgId, resolveContext])
+  const context = useCollabContext(orgId, resolveContext)
   const { requests, error, reload } = useAccessRequests(context, { mine: true, workspaceId })
   const [busy, setBusy] = useState(false)
 

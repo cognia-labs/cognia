@@ -40,12 +40,3 @@ DROP TRIGGER IF EXISTS workspace_memberships_decided ON workspace_memberships;
 CREATE TRIGGER workspace_memberships_decided BEFORE UPDATE ON workspace_memberships
   FOR EACH ROW WHEN (NEW.role IS DISTINCT FROM OLD.role OR NEW.expires_at IS DISTINCT FROM OLD.expires_at)
   EXECUTE FUNCTION membership_decided();
-
--- The one statement of every kind since 0037: 0031 is skipped at boot once
--- 0037's table exists.
-ALTER TABLE collab_notifications DROP CONSTRAINT IF EXISTS collab_notifications_kind_check;
-ALTER TABLE collab_notifications ADD CONSTRAINT collab_notifications_kind_check
-  CHECK (kind IN ('issue.assigned', 'issue.mentioned', 'chat.approval_requested',
-                  'chat.invited', 'chat.break_glass_read', 'workspace.seat_expiring',
-                  'workspace.access_requested', 'workspace.access_decided',
-                  'workspace.access_review_due'));
