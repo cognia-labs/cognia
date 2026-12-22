@@ -624,18 +624,13 @@ export function createIssuesAPI(
         return { outcome: "refused", reason: "not_accepted" }
       }
       // The receipt is the person's recorded answer, never the plugin's word:
-      // only an approved acceptance asked on this very root satisfies the hold.
+      // only an acceptance asked on this very root that still stands (nobody
+      // raised a new opinion since) satisfies the hold.
       const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
-      const row = (await listDeliveryDecisions(root.id)).find((entry) => entry.id === decisionId)
+      const { standingAcceptance } = await import("@/lib/execution/acceptance-scope")
+      const row = await standingAcceptance(await listDeliveryDecisions(root.id), { decisionId })
       const decision = row?.deliveryDecision
-      if (
-        !row ||
-        row.status !== "approved" ||
-        decision?.kind !== "acceptance" ||
-        decision.outcome?.outcome !== "approve"
-      ) {
-        return { outcome: "refused", reason: "not_accepted" }
-      }
+      if (!row || !decision) return { outcome: "refused", reason: "not_accepted" }
       if (decision.subject.kind === "changeset") {
         // An acceptance bound to a changeset only counts while that changeset
         // (and its published PR, if any) is still at the approved revision.
@@ -656,7 +651,7 @@ export function createIssuesAPI(
         decisionId: row.id,
         digest: decision.subjectRevision,
         label: row.title,
-        by: deciderActor(decision.outcome.by),
+        by: deciderActor(decision.outcome?.by),
       })
       return accepted === "no-hold"
         ? { outcome: "refused", reason: "no_hold" }

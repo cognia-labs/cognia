@@ -500,6 +500,7 @@
         "lib/github/pr-observe/types.ts",
         "lib/github/pull-request-create.ts",
         "lib/github/pull-request-merge.ts",
+        "lib/github/pull-request-opinions.ts",
         "lib/github/repository-access.ts"
       ]
     },

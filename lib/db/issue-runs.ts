@@ -489,6 +489,7 @@ export async function acceptIssueDeliverable(
       throw new Error("Delivery version changed or is unavailable")
     if (receipt.acceptedAt !== undefined) return receipt.acceptedAt
     receipt.acceptedAt = now
+    delete receipt.acceptanceVoidedAt
     await db.issueRuns.put({ ...run, updatedAt: now })
     await appendIssueEvent({
       issueId: run.issueId,

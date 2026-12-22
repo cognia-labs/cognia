@@ -444,6 +444,22 @@ export interface IssueCompletionHold {
   }
 }
 
+/** Where an opinion that moved an issue's acceptance scope came from. */
+export type IssueAcceptanceOpinionSource = "comment" | "requirement" | "pull-request"
+
+/**
+ * What an acceptance of this issue's work has to cover (ADR-0264 §4).
+ *
+ * `revision` moves when a person comments, changes the requirement or
+ * comments on the pull request while an acceptance is asked or given, so an
+ * approval recorded at an earlier revision no longer authorizes anything.
+ */
+export interface IssueAcceptanceScope {
+  revision: number
+  changedAt: number
+  source: IssueAcceptanceOpinionSource
+}
+
 export interface Issue {
   id: string
   /**
@@ -492,6 +508,8 @@ export interface Issue {
    * every issue no root holds. See {@link IssueCompletionHold}.
    */
   completionHold?: IssueCompletionHold
+  /** Absent (revision 0) until an opinion arrives on work a person is asked to accept. */
+  acceptanceScope?: IssueAcceptanceScope
   /** Parent issue id. Children render as sub-issues on the parent. */
   parentId?: string
   /**
@@ -550,6 +568,8 @@ export type IssueEventKind =
   | "run_cancelled"
   | "artifact_linked"
   | "deliverable_accepted"
+  /** A person's new opinion voided an acceptance already given (ADR-0264 §4). */
+  | "acceptance_scope_changed"
   /** A person completed an issue held for acceptance before anything was accepted (ADR-0264 §2). */
   | "completion_overridden"
   | "github_linked"
@@ -617,6 +637,15 @@ export type IssueEventPayload =
       runId: string
       deliveryId: string
       digest: string
+      by: IssueActor
+    }
+  | {
+      kind: "acceptance_scope_changed"
+      /** The scope revision an acceptance has to cover from now on. */
+      revision: number
+      source: IssueAcceptanceOpinionSource
+      /** The opinion itself, when it lives outside the issue. */
+      url?: string
       by: IssueActor
     }
   | {
@@ -810,6 +839,8 @@ export interface IssueDeliveryReceipt {
   /** User-visible immutable reference supplied for an external result; not a verified remote content hash. */
   externalVersion?: string
   acceptedAt?: number
+  /** When a person's later opinion voided the last acceptance. Cleared by the next one. */
+  acceptanceVoidedAt?: number
 }
 
 export interface IssueRunArtifact {

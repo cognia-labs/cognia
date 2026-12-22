@@ -242,6 +242,35 @@ describe("delegation bridge", () => {
       expect(root?.completionObligation?.closed).toEqual({ ...RECEIPT, at: 9, revision })
     })
 
+    it("does not wait on an acceptance asked again for a commitment already discharged", async () => {
+      const { runId } = await obligated("o-late-opinion")
+      const ask = (id: string, scope?: object) =>
+        getDb().executionRunInterrupts.add({
+          id,
+          runId,
+          type: "delivery_decision",
+          status: "pending",
+          title: "Accept",
+          expiresAt: 100,
+          createdAt: 1,
+          deliveryDecision: {
+            kind: "acceptance",
+            subject: { kind: "changeset", id: "cs-1" },
+            subjectRevision: "h",
+            ...(scope ? { scope: { revision: 1, ...scope } } : {}),
+          },
+        })
+      await ask("renewed", { renews: "dd-1" })
+      expect(await maybeSettleDelegation(runId)).toBe(false)
+      expect((await getDb().executionRunInterrupts.get("renewed"))?.status).toBe("pending")
+
+      const revision = (await getExecutionRun(runId))!.currentRevision
+      expect(
+        await closeCompletionObligation({ runId, receipt: RECEIPT, expectedRevision: revision })
+      ).toEqual({ outcome: "closed", settled: true })
+      expect((await getDb().executionRunInterrupts.get("renewed"))?.status).toBe("expired")
+    })
+
     it("waits for a child still working before it settles", async () => {
       const { runId } = await obligated("o-6")
       await child({ id: "c-1", parentRunId: runId, status: "running" })

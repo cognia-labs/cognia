@@ -176,6 +176,7 @@
     "wakeup_fired": "a wakeup fired ({delivery})",
     "run_checked_in": "a periodic run checked in",
     "deliverable_accepted": "confirmed a delivered version",
+    "acceptance_scope_changed": "raised a new opinion, so the earlier acceptance no longer counts",
     "completion_overridden": "{hasReason, select, yes {completed this before a delivery was accepted: {reason}} other {completed this before a delivery was accepted}}"
   },
   "create": {
@@ -796,6 +797,8 @@
     "unversioned": "No preserved version. Any preview shows the current source; confirmation is unavailable.",
     "accept": "Confirm this delivered version",
     "accepted": "Confirmed on {date}",
+    "voided": "Confirmed earlier, but a new opinion arrived on {date}. Confirm it again if it still holds.",
+    "acceptAgain": "Confirm this version again",
     "acceptFailed": "Could not confirm this version. Refresh and retry."
   },
   "cycles": {
@@ -1049,6 +1052,7 @@
       "child_stage_changed": "sub-issue stage changes",
       "child_removed": "sub-issues leaving",
       "deliverable_accepted": "confirmed a delivered version",
+      "acceptance_scope_changed": "a new opinion voided an acceptance",
       "completion_overridden": "completed without acceptance"
     },
     "cue": {

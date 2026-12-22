@@ -15,9 +15,11 @@
  */
 
 import { useState, type ReactNode } from "react"
+import Link from "next/link"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 
 import {
+  DecisionCallout,
   DecisionDialogBody,
   DecisionDialogFooter,
   DecisionPill,
@@ -27,6 +29,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import { DELIVERY_DECISION_TEXT_MAX } from "@/lib/execution/delivery-decision-answer"
+import { issueHref } from "@/lib/issues/hrefs"
 import type {
   DeliveryDecision,
   DeliveryDecisionAnswer,
@@ -80,7 +83,7 @@ export function DeliveryDecisionForm({
   const now = useNow({ updateInterval: 60_000 })
   const [text, setText] = useState("")
   const [confirmingReject, setConfirmingReject] = useState(false)
-  const kind = interrupt.deliveryDecision.kind
+  const { kind, scope } = interrupt.deliveryDecision
   const overdue = now.getTime() > interrupt.expiresAt
   const when = format.relativeTime(interrupt.expiresAt, now)
   const trimmed = text.trim()
@@ -101,6 +104,24 @@ export function DeliveryDecisionForm({
       <p className="whitespace-pre-wrap break-words rounded-lg bg-muted/70 p-3 text-sm leading-relaxed">
         {interrupt.title}
       </p>
+
+      {scope?.opinions ? (
+        <DecisionCallout data-testid="delivery-decision-opinions">
+          <p>
+            {t(scope.renews ? "opinionsAfterApproval" : "opinionsWhileWaiting", {
+              count: scope.opinions,
+            })}
+          </p>
+          {scope.issueId ? (
+            <Link
+              href={issueHref(scope.issueId)}
+              className="mt-1 inline-block font-medium underline underline-offset-2"
+            >
+              {t("openIssue")}
+            </Link>
+          ) : null}
+        </DecisionCallout>
+      ) : null}
 
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={textId}>{t(`kinds.${kind}.textLabel`)}</Label>

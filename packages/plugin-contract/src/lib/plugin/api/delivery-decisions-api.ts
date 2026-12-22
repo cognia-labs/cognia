@@ -58,6 +58,17 @@ export interface PluginDeliveryDecision {
     /** The Host handed the outcome to `notify`'s installation. */
     notified: boolean
   }
+  /**
+   * An approved acceptance whose issue or pull request then received a
+   * person's opinion no longer authorizes anything, and the Host asks the
+   * person again. This is that newer question: once `approved`, this decision
+   * counts again under its own id; `denied` carries the person's answer.
+   */
+  renewal?: {
+    decisionId: string
+    status: ExecutionRunInterruptStatus
+    outcome?: { outcome: DeliveryDecisionOutcome; text?: string; at: number }
+  }
 }
 
 export interface PluginDeliveryDecisionRequestInput {

@@ -3201,6 +3201,9 @@
           "title": "接管"
         }
       },
+      "openIssue": "打开议题",
+      "opinionsAfterApproval": "上次批准后又收到 {count, plural, other {# 条新意见}}，那次批准已失效。请先查看意见，再重新决定。",
+      "opinionsWhileWaiting": "提出此决定后又收到 {count, plural, other {# 条新意见}}。请先查看意见，再做决定。",
       "overdue": "已逾期（{when}到期）",
       "regionLabel": "交付决定",
       "textHint": "要求修改时必填。只随决定保存，不进入运行记录。"
@@ -28063,6 +28066,7 @@
   },
   "issues": {
     "activity": {
+      "acceptance_scope_changed": "提出了新意见，之前的验收不再有效",
       "artifact_linked": "关联了一个产物",
       "assigned": "将其指派给 {to}",
       "blocker_added": "添加了阻塞议题",
@@ -28331,6 +28335,7 @@
     },
     "deliverables": {
       "accept": "确认此交付版本",
+      "acceptAgain": "重新确认此版本",
       "acceptFailed": "未能确认此版本，请刷新后重试。",
       "accepted": "已于 {date} 确认",
       "conversationGone": "创建此产物的对话已不存在。",
@@ -28340,7 +28345,8 @@
       "section": "交付物",
       "unversioned": "尚未保存版本。预览显示当前来源，不能确认历史交付。",
       "version": "v{version}",
-      "versions": "版本"
+      "versions": "版本",
+      "voided": "此前确认过，但 {date} 收到了新意见。如仍认可，请重新确认。"
     },
     "detail": {
       "activity": "活动",
@@ -28986,6 +28992,7 @@
       "instructionSavedToast": "说明已保存",
       "intervalHours": "间隔（小时）",
       "kind": {
+        "acceptance_scope_changed": "新意见使验收失效",
         "artifact_linked": "关联产物",
         "assigned": "被指派",
         "blocker_added": "新增阻塞",

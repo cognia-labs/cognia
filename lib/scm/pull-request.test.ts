@@ -124,13 +124,19 @@ function fakeHost(initial: AgentChangeset, gaps: EligibilityGap[] = []) {
 
 type Answer = { status: number; data: unknown } | Error
 
-/** An Octokit whose answers are keyed by route, consumed in order. */
+const ISSUE_COMMENTS = "GET /repos/{owner}/{repo}/issues/{issue_number}/comments"
+const REVIEW_COMMENTS = "GET /repos/{owner}/{repo}/pulls/{pull_number}/comments"
+const REVIEWS = "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews"
+const OPINIONS = new Set([ISSUE_COMMENTS, REVIEW_COMMENTS, REVIEWS])
+const NO_OPINIONS: Answer = { status: 200, data: [] }
+
+/** An Octokit whose answers are keyed by route, consumed in order. Nobody commented unless told. */
 function octokit(routes: Record<string, Answer[]>) {
   const request = jest.fn<
     ReturnType<OctokitLike["request"]>,
     [route: string, params?: Record<string, unknown>]
   >(async (route) => {
-    const next = routes[route]?.shift()
+    const next = routes[route]?.shift() ?? (OPINIONS.has(route) ? NO_OPINIONS : undefined)
     if (!next) throw new Error(`unexpected ${route}`)
     if (next instanceof Error) throw next
     return { headers: {}, ...next }
@@ -171,6 +177,8 @@ function deps(
     recordReceipt: jest.fn(async () => undefined),
     recordHumanWrite: jest.fn(async () => undefined),
     listDecisions: jest.fn(async () => [] as ExecutionRunInterrupt[]),
+    scopeRevisionOf: jest.fn(async () => undefined as number | undefined),
+    voidAcceptance: jest.fn(async () => undefined),
     ...over,
   }
 }
@@ -478,7 +486,7 @@ describe("mergeChangesetPullRequest (ADR-0264 §6)", () => {
   it("merges at the accepted head as the person who accepted, and records it", async () => {
     const { host, state } = fakeHost(published())
     const client = octokit({
-      [READ]: [openPull()],
+      [READ]: [openPull(), openPull()],
       [MERGE]: [{ status: 200, data: { merged: true, sha: "merge-1" } }],
     })
     const d = deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
@@ -515,6 +523,74 @@ describe("mergeChangesetPullRequest (ADR-0264 §6)", () => {
     )
     expect(result).toMatchObject({ outcome: "refused", reason: "not_accepted" })
     expect(client.request).not.toHaveBeenCalled()
+  })
+
+  it("refuses the same head once someone commented after the acceptance, and voids it", async () => {
+    const { host, state } = fakeHost(published())
+    const client = octokit({
+      [READ]: [openPull()],
+      [ISSUE_COMMENTS]: [
+        {
+          status: 200,
+          data: [
+            {
+              id: 1,
+              body: "This also has to work offline",
+              html_url: "https://github.com/acme/repo/pull/7#issuecomment-1",
+              created_at: "2026-12-23T00:00:00Z",
+              updated_at: "2026-12-23T00:00:00Z",
+              user: { login: "lee", type: "User" },
+              author_association: "MEMBER",
+            },
+          ],
+        },
+      ],
+    })
+    const d = deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
+    const result = await mergeChangesetPullRequest({ changesetId: "cs1", rootRunId: "root-1" }, d)
+    expect(result).toMatchObject({ outcome: "refused", reason: "not_accepted" })
+    expect(d.voidAcceptance).toHaveBeenCalledWith(
+      "decision-1",
+      expect.objectContaining({ login: "lee" })
+    )
+    expect(client.request).not.toHaveBeenCalledWith(MERGE, expect.anything())
+    expect(d.recordHumanWrite).not.toHaveBeenCalled()
+    expect(state.current.state).toBe("approved")
+  })
+
+  it("refuses an acceptance whose issue scope moved, before or while GitHub answers", async () => {
+    const { host } = fakeHost(published())
+    const before = octokit({})
+    const listDecisions = jest.fn(async () => [acceptance()])
+    expect(
+      await mergeChangesetPullRequest(
+        { changesetId: "cs1", rootRunId: "root-1" },
+        deps(host, before, { listDecisions, scopeRevisionOf: jest.fn(async () => 1) })
+      )
+    ).toMatchObject({ outcome: "refused", reason: "not_accepted" })
+    expect(before.request).not.toHaveBeenCalled()
+
+    const during = octokit({ [READ]: [openPull()] })
+    const scopeRevisionOf = jest.fn(async () => 1).mockResolvedValueOnce(0)
+    expect(
+      await mergeChangesetPullRequest(
+        { changesetId: "cs1", rootRunId: "root-1" },
+        deps(host, during, { listDecisions, scopeRevisionOf })
+      )
+    ).toMatchObject({ outcome: "refused", reason: "not_accepted" })
+    expect(during.request).not.toHaveBeenCalledWith(MERGE, expect.anything())
+  })
+
+  it("does not merge when the pull request's comments cannot be read", async () => {
+    const { host } = fakeHost(published())
+    const client = octokit({ [READ]: [openPull()], [REVIEWS]: [new Error("rate limited")] })
+    await expect(
+      mergeChangesetPullRequest(
+        { changesetId: "cs1", rootRunId: "root-1" },
+        deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
+      )
+    ).rejects.toThrow("rate limited")
+    expect(client.request).not.toHaveBeenCalledWith(MERGE, expect.anything())
   })
 
   it("uses the named decision only", async () => {
@@ -556,7 +632,12 @@ describe("mergeChangesetPullRequest (ADR-0264 §6)", () => {
 
   it("refuses a pull request whose head moved on GitHub, and records nothing", async () => {
     const { host } = fakeHost(published())
-    const client = octokit({ [READ]: [openPull({ head: { sha: "pushed-later" } })] })
+    const client = octokit({
+      [READ]: [
+        openPull({ head: { sha: "pushed-later" } }),
+        openPull({ head: { sha: "pushed-later" } }),
+      ],
+    })
     const result = await mergeChangesetPullRequest(
       { changesetId: "cs1", rootRunId: "root-1" },
       deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
@@ -568,7 +649,10 @@ describe("mergeChangesetPullRequest (ADR-0264 §6)", () => {
   it("records a merge GitHub already made when the first answer was lost", async () => {
     const { host } = fakeHost(published())
     const client = octokit({
-      [READ]: [openPull({ state: "closed", merged: true, merge_commit_sha: "merge-0" })],
+      [READ]: [
+        openPull({ state: "closed", merged: true, merge_commit_sha: "merge-0" }),
+        openPull({ state: "closed", merged: true, merge_commit_sha: "merge-0" }),
+      ],
     })
     const result = await mergeChangesetPullRequest(
       { changesetId: "cs1", rootRunId: "root-1" },
@@ -606,7 +690,7 @@ describe("mergeChangesetPullRequest (ADR-0264 §6)", () => {
       Object.assign(new Error("store busy"), { code: "store" })
     )
     const client = octokit({
-      [READ]: [openPull()],
+      [READ]: [openPull(), openPull()],
       [MERGE]: [{ status: 200, data: { merged: true, sha: "merge-1" } }],
     })
     const result = await mergeChangesetPullRequest(

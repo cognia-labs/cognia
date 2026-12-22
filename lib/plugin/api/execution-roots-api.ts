@@ -377,16 +377,12 @@ export function createExecutionRootsAPI(pluginId: string): PluginExecutionRootsA
       // acceptance decision or stale head must never discharge the root.
       if (receipt.kind === "delivery-acceptance") {
         const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
-        const row = (await listDeliveryDecisions(root.id)).find((entry) => entry.id === receipt.ref)
+        const { standingAcceptance } = await import("@/lib/execution/acceptance-scope")
+        const row = await standingAcceptance(await listDeliveryDecisions(root.id), {
+          decisionId: receipt.ref,
+        })
         const decision = row?.deliveryDecision
-        if (
-          !row ||
-          row.status !== "approved" ||
-          decision?.kind !== "acceptance" ||
-          decision.outcome?.outcome !== "approve"
-        ) {
-          return { outcome: "receipt-stale", reason: "invalid-decision" }
-        }
+        if (!decision) return { outcome: "receipt-stale", reason: "invalid-decision" }
         if (expectedHeadSha !== undefined && decision.subjectRevision !== expectedHeadSha) {
           return { outcome: "receipt-stale", reason: "head-mismatch" }
         }

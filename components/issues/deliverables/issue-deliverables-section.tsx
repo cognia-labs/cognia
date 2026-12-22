@@ -41,7 +41,12 @@ function DeliverableRow({ deliverable }: { deliverable: IssueDeliverable }) {
   const [error, setError] = useState<string>()
   const receipt = version.artifact.delivery
   const selectedIdentity = keyOf(version)
-  const acceptedAt = receipt?.acceptedAt ?? accepted[selectedIdentity]
+  // A new opinion voids an acceptance, including the one just given here.
+  const voidedAt = receipt?.acceptanceVoidedAt
+  const justAccepted = accepted[selectedIdentity]
+  const acceptedAt =
+    receipt?.acceptedAt ??
+    (justAccepted !== undefined && justAccepted > (voidedAt ?? 0) ? justAccepted : undefined)
   const artifactId = version.artifact.artifactId
   const currentArtifact = useArtifactStore((state) =>
     artifactId ? state.artifacts[artifactId] : undefined
@@ -122,13 +127,18 @@ function DeliverableRow({ deliverable }: { deliverable: IssueDeliverable }) {
             </span>
           ) : (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void accept()}>
-              {t("deliverables.accept")}
+              {voidedAt === undefined ? t("deliverables.accept") : t("deliverables.acceptAgain")}
             </Button>
           )}
           <code className="truncate text-[10px] text-muted-foreground" title={receipt.digest}>
             {receipt.digest}
           </code>
         </div>
+      ) : null}
+      {voidedAt !== undefined && acceptedAt === undefined ? (
+        <p role="note" className="text-amber-700 dark:text-amber-400">
+          {t("deliverables.voided", { date: new Date(voidedAt).toLocaleString() })}
+        </p>
       ) : null}
       {error ? <p role="alert">{error}</p> : null}
       {artifact ? (

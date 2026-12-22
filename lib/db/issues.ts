@@ -53,6 +53,7 @@ import {
 } from "@/lib/issues/state-machine"
 import { FULL_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { getDb } from "./schema"
+import { acceptanceScopeTables, applyAcceptanceOpinion } from "./issue-acceptance-scope"
 import { allocateIssueNumber } from "./issue-counters"
 import { appendIssueEvent, deleteIssueEvents } from "./issue-events"
 import { assertNoActiveIssueRuns, deleteIssueRuns, hasActiveIssueRun } from "./issue-runs"
@@ -605,7 +606,7 @@ export async function updateIssue(
   by: IssueActor
 ): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  await db.transaction("rw", acceptanceScopeTables(db), async () => {
     const existing = await db.issues.get(id)
     if (!existing) return
 
@@ -645,7 +646,13 @@ export async function updateIssue(
       })
     }
 
-    await db.issues.put(next)
+    // A person who changes what is asked for has not accepted the result of it.
+    const requirementChanged =
+      next.title !== existing.title || next.description !== existing.description
+    const scoped = requirementChanged
+      ? await applyAcceptanceOpinion(next, { source: "requirement", by, now })
+      : null
+    await db.issues.put(scoped ?? next)
   })
 }
 
@@ -720,20 +727,25 @@ export async function removeIssueLabel(id: string, labelId: string, by: IssueAct
   })
 }
 
-/** Add a comment. Comments are `issueEvents` rows — see that module's header. */
+/**
+ * Add a comment. Comments are `issueEvents` rows — see that module's header.
+ * A person's comment on work they were asked to accept, or accepted, voids
+ * that acceptance (`issue-acceptance-scope.ts`).
+ */
 export async function addIssueComment(id: string, body: string, by: IssueActor): Promise<void> {
   const text = body.trim()
   if (!text) return
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  await db.transaction("rw", acceptanceScopeTables(db), async () => {
     const existing = await db.issues.get(id)
     if (!existing) return
     const now = Date.now()
-    await db.issues.put({ ...existing, updatedAt: now })
     await appendIssueEvent({
       issueId: id,
       payload: { kind: "commented", commentId: crypto.randomUUID(), body: text, by },
     })
+    const scoped = await applyAcceptanceOpinion(existing, { source: "comment", by, now })
+    await db.issues.put(scoped ?? { ...existing, updatedAt: now })
   })
 }
 

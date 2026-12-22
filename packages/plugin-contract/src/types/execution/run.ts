@@ -799,6 +799,25 @@ export interface DeliveryDecisionAnswer {
   text?: string
 }
 
+/**
+ * The acceptance scope an acceptance decision covers (ADR-0264 §4).
+ *
+ * `subjectRevision` says which code a person accepts; the scope says which
+ * requirements and opinions they accepted it against. A person's later opinion
+ * moves the scope while the code stays the same, and the earlier answer then
+ * stops counting.
+ */
+export interface DeliveryDecisionScope {
+  /** The issue whose `acceptanceScope` it binds to; absent when the root works on none. */
+  issueId?: string
+  /** That issue's scope revision when the question was last put. */
+  revision: number
+  /** Opinions received since a person last answered this question's subject. */
+  opinions?: number
+  /** The approved decision a later opinion voided, asked again by the host. */
+  renews?: string
+}
+
 export interface DeliveryDecision {
   kind: DeliveryDecisionKind
   /** What the decision is about, in the requester's terms. Ids only. */
@@ -809,6 +828,11 @@ export interface DeliveryDecision {
    * a new revision retires the old one.
    */
   subjectRevision: string
+  /**
+   * `acceptance` only: what had been asked of the work when the question was
+   * put. Written by the host; an answer counts only while it is current.
+   */
+  scope?: DeliveryDecisionScope
   /**
    * Where the host announces the outcome: a Bot event of `eventType` (namespaced
    * by the installation's plugin) to one installation, correlated so a stage

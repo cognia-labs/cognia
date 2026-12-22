@@ -170,9 +170,17 @@ export async function maybeSettleDelegation(delegationRunId: string): Promise<bo
     return true
   }
 
-  if (pendingInterrupts.length > 0) return false
-
   const obligation = parent.completionObligation
+  // The commitment is discharged: an acceptance the host asked again after a
+  // late opinion has nothing left to authorize, and must not hold the root.
+  const moot = obligation?.closed
+    ? pendingInterrupts.filter((row) => row.deliveryDecision?.scope?.renews !== undefined)
+    : []
+  for (const row of moot) {
+    await finishExecutionRunInterrupt(delegationRunId, row.id, "expired", Date.now())
+  }
+  if (pendingInterrupts.length > moot.length) return false
+
   if (obligation?.closed) {
     // The receipt discharged the commitment. A failed attempt along the way
     // does not undo a merge or an acceptance that happened since.

@@ -559,6 +559,8 @@ describe("ctx.executionRoots", () => {
       {
         id: "dd-1",
         runId: created.id,
+        type: "delivery_decision",
+        createdAt: 1,
         status: "approved",
         deliveryDecision: {
           kind: "acceptance",

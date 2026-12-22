@@ -43,6 +43,34 @@ describe("DeliveryDecisionForm", () => {
     expect(screen.getByText('due:{"when":"in 2 days"}')).toBeVisible()
   })
 
+  it("says that opinions arrived since, and links to the issue they are on", () => {
+    const { rerender } = render(
+      <DeliveryDecisionForm interrupt={decision()} onDecide={jest.fn()} />
+    )
+    expect(screen.queryByTestId("delivery-decision-opinions")).toBeNull()
+
+    const scoped = (
+      scope: NonNullable<DeliveryDecisionFormInterrupt["deliveryDecision"]["scope"]>
+    ) => decision({ deliveryDecision: { ...decision().deliveryDecision, scope } })
+    rerender(
+      <DeliveryDecisionForm
+        interrupt={scoped({ issueId: "iss-1", revision: 2, opinions: 2, renews: "dd-1" })}
+        onDecide={jest.fn()}
+      />
+    )
+    expect(screen.getByText('opinionsAfterApproval:{"count":2}')).toBeVisible()
+    expect(screen.getByRole("link", { name: "openIssue" })).toHaveAttribute(
+      "href",
+      "/issues?id=iss-1"
+    )
+
+    rerender(
+      <DeliveryDecisionForm interrupt={scoped({ revision: 1, opinions: 1 })} onDecide={jest.fn()} />
+    )
+    expect(screen.getByText('opinionsWhileWaiting:{"count":1}')).toBeVisible()
+    expect(screen.queryByRole("link")).toBeNull()
+  })
+
   it("says overdue once the due time has passed", () => {
     render(
       <DeliveryDecisionForm

@@ -176,6 +176,7 @@
     "wakeup_fired": "触发了一个唤醒（{delivery}）",
     "run_checked_in": "周期运行已签到",
     "deliverable_accepted": "确认了交付版本",
+    "acceptance_scope_changed": "提出了新意见，之前的验收不再有效",
     "completion_overridden": "{hasReason, select, yes {在交付被接受前将其完成：{reason}} other {在交付被接受前将其完成}}"
   },
   "create": {
@@ -796,6 +797,8 @@
     "unversioned": "尚未保存版本。预览显示当前来源，不能确认历史交付。",
     "accept": "确认此交付版本",
     "accepted": "已于 {date} 确认",
+    "voided": "此前确认过，但 {date} 收到了新意见。如仍认可，请重新确认。",
+    "acceptAgain": "重新确认此版本",
     "acceptFailed": "未能确认此版本，请刷新后重试。"
   },
   "cycles": {
@@ -1049,6 +1052,7 @@
       "child_stage_changed": "子议题阶段变化",
       "child_removed": "子议题移出",
       "deliverable_accepted": "确认了交付版本",
+      "acceptance_scope_changed": "新意见使验收失效",
       "completion_overridden": "未经验收即完成"
     },
     "cue": {

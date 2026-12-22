@@ -19,6 +19,11 @@
  *    control like any approval. Approve settles the interrupt approved;
  *    revise and reject settle it denied, and `deliveryDecision.outcome` says
  *    which.
+ *  - An acceptance also binds to the issue's acceptance scope
+ *    (`lib/db/issue-acceptance-scope.ts`): a person's later opinion voids it
+ *    although the subject's revision is unchanged, and the host asks again.
+ *    Whoever acts on an acceptance asks `standingAcceptance`
+ *    (`acceptance-scope.ts`), never the row's status alone.
  *  - Once answered, the host announces the outcome as a Bot event to the
  *    installation that asked (`notify`), so its stage handler resumes through
  *    `waitForEvent`. The delegation reconciler re-announces any outcome whose
@@ -153,10 +158,12 @@ export async function requestDeliveryDecision(
       row.type === "delivery_decision" &&
       row.deliveryDecision &&
       sameSubject(row.deliveryDecision, input) &&
-      row.deliveryDecision.subjectRevision !== input.subjectRevision
+      (row.deliveryDecision.subjectRevision !== input.subjectRevision ||
+        row.deliveryDecision.scope?.renews !== undefined)
     ) {
       // The subject moved on; its old question would approve a revision
-      // nobody will act on. A claim in flight keeps it (finish refuses).
+      // nobody will act on. Or the host had asked again after a new opinion,
+      // and the requester now asks for itself: one question, not two. A claim in flight keeps it (finish refuses).
       await finishExecutionRunInterrupt(input.runId, row.id, "expired", now)
     }
   }
@@ -188,7 +195,13 @@ export async function requestDeliveryDecision(
     if (!winner) throw error
     return { outcome: "exists", interrupt: winner }
   }
-  return { outcome: "requested", interrupt }
+  if (input.kind !== "acceptance") return { outcome: "requested", interrupt }
+  const { bindAcceptanceScope } = await import("@/lib/db/issue-acceptance-scope")
+  await bindAcceptanceScope(id)
+  return {
+    outcome: "requested",
+    interrupt: (await getDb().executionRunInterrupts.get(id)) ?? interrupt,
+  }
 }
 
 /**

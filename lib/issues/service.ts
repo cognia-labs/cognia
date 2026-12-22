@@ -413,15 +413,13 @@ async function verifyAcceptedCompletionHoldForAutomation(issue: Issue): Promise<
 
   // Delivery-decision acceptance (`acceptIssueCompletionHold`).
   const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
-  const row = (await listDeliveryDecisions(hold.rootRunId)).find(
-    (entry) => entry.id === hold.accepted!.deliveryId
-  )
+  const { standingAcceptance } = await import("@/lib/execution/acceptance-scope")
+  const row = await standingAcceptance(await listDeliveryDecisions(hold.rootRunId), {
+    decisionId: hold.accepted.deliveryId,
+    subjectRevision: hold.accepted.digest,
+  })
   const decision = row?.deliveryDecision
-  const decisionValid =
-    Boolean(row) &&
-    row?.status === "approved" &&
-    decision?.kind === "acceptance" &&
-    decision?.outcome?.outcome === "approve"
+  const decisionValid = decision !== undefined
   let revisionMatches = decisionValid
   if (decisionValid && decision?.subject.kind === "changeset") {
     const { loadPort } = await import("@/lib/modules/ports")

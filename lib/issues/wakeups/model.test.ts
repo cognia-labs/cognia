@@ -618,6 +618,17 @@ describe("summarizeIssueEventPayload", () => {
     ).toBe("completed before a delivery was accepted: Shipped by hand")
     expect(ISSUE_WAKEUP_EVENT_KINDS).toContain("completion_overridden")
   })
+
+  it("says that an opinion voided an acceptance", () => {
+    expect(
+      summarizeIssueEventPayload({
+        kind: "acceptance_scope_changed",
+        revision: 1,
+        source: "comment",
+        by: { kind: "human" },
+      })
+    ).toBe("new opinion (comment): the earlier acceptance no longer counts")
+  })
 })
 
 describe("buildWakeupBrief", () => {

@@ -36,7 +36,9 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\
 /** A delivery decision row as the plugin that asked sees it. */
 export function pluginDeliveryDecisionView(
   row: ExecutionRunInterrupt,
-  now: number = Date.now()
+  now: number = Date.now(),
+  /** The question the Host asked again after an opinion voided this answer. */
+  renewal?: ExecutionRunInterrupt
 ): PluginDeliveryDecision | null {
   const decision = row.deliveryDecision
   if (row.type !== "delivery_decision" || !decision) return null
@@ -62,6 +64,24 @@ export function pluginDeliveryDecisionView(
             ...(outcome.text ? { text: outcome.text } : {}),
             at: outcome.at,
             notified: outcome.notifiedAt !== undefined,
+          },
+        }
+      : {}),
+    ...(renewal ? { renewal: renewalView(renewal) } : {}),
+  }
+}
+
+function renewalView(row: ExecutionRunInterrupt): NonNullable<PluginDeliveryDecision["renewal"]> {
+  const outcome = row.deliveryDecision?.outcome
+  return {
+    decisionId: row.id,
+    status: row.status,
+    ...(outcome
+      ? {
+          outcome: {
+            outcome: outcome.outcome,
+            ...(outcome.text ? { text: outcome.text } : {}),
+            at: outcome.at,
           },
         }
       : {}),
@@ -133,16 +153,25 @@ export function createDeliveryDecisionsAPI(pluginId: string): PluginDeliveryDeci
     },
     get: async (rootId, requestKey) => {
       const root = await requireOwnedExecutionRoot(pluginId, rootId)
-      const { getDeliveryDecision } = await import("@/lib/execution/delivery-decision")
+      const { getDeliveryDecision, listDeliveryDecisions } =
+        await import("@/lib/execution/delivery-decision")
       const row = await getDeliveryDecision(root.id, requestKey)
-      return row ? pluginDeliveryDecisionView(row) : null
+      if (!row) return null
+      if (row.deliveryDecision?.kind !== "acceptance") return pluginDeliveryDecisionView(row)
+      const { renewalOf } = await import("@/lib/execution/acceptance-scope")
+      const renewal = renewalOf(row, await listDeliveryDecisions(root.id))
+      return pluginDeliveryDecisionView(row, Date.now(), renewal)
     },
     list: async (rootId) => {
       const root = await requireOwnedExecutionRoot(pluginId, rootId)
-      const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
+      const [{ listDeliveryDecisions }, { renewalOf }] = await Promise.all([
+        import("@/lib/execution/delivery-decision"),
+        import("@/lib/execution/acceptance-scope"),
+      ])
       const now = Date.now()
-      return (await listDeliveryDecisions(root.id)).flatMap((row) => {
-        const view = pluginDeliveryDecisionView(row, now)
+      const rows = await listDeliveryDecisions(root.id)
+      return rows.flatMap((row) => {
+        const view = pluginDeliveryDecisionView(row, now, renewalOf(row, rows))
         return view ? [view] : []
       })
     },

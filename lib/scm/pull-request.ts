@@ -8,8 +8,10 @@
  * through the one lookup-before-create door (`openPullRequestOnce`), and
  * writes the receipt onto the changeset only after the pull request's head
  * was confirmed to be the changeset's. Merging needs an approved acceptance
- * decision bound to the same head, re-reads the pull request, and refuses it
- * when its head or base moved (`mergePullRequestAtHead`).
+ * decision bound to the same head and still standing (`standingAcceptance`),
+ * re-reads the pull request, and refuses it when its head or base moved
+ * (`mergePullRequestAtHead`) or when someone commented on it since: that voids
+ * the acceptance, and the Host asks the person again.
  *
  * Both are planned or recorded through the outbound policy (ADR-0239): the
  * publish as whoever asked for it, the merge as the person who accepted.
@@ -41,6 +43,10 @@ import {
   type PullRequestMergeMethod,
   type PullRequestMergeRefusal,
 } from "@/lib/github/pull-request-merge"
+import {
+  readPullRequestOpinions,
+  type PullRequestOpinion,
+} from "@/lib/github/pull-request-opinions"
 import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 import { createScmHost, scmErrorCode, type ScmHost } from "./host"
@@ -107,6 +113,10 @@ export interface ChangesetPullRequestDeps {
   recordHumanWrite(write: HumanGithubWrite): Promise<void>
   /** The delivery decisions on a run, newest first. */
   listDecisions(runId: string): Promise<ExecutionRunInterrupt[]>
+  /** The acceptance scope revision an answer has to cover now; undefined when nothing scopes it. */
+  scopeRevisionOf(decision: ExecutionRunInterrupt): Promise<number | undefined>
+  /** Record that an opinion on the pull request voided an acceptance, and ask again. */
+  voidAcceptance(interruptId: string, opinion: PullRequestOpinion): Promise<void>
 }
 
 // ── Publish ──────────────────────────────────────────────────────────────────
@@ -515,26 +525,27 @@ function mergedResult(
   }
 }
 
-/** The approved acceptance of this changeset at its head, newest first. */
-function acceptanceOf(
-  decisions: readonly ExecutionRunInterrupt[],
+/** The acceptance of this changeset at its head that still stands. */
+async function acceptanceOf(
+  deps: ChangesetPullRequestDeps,
   changeset: AgentChangeset,
-  interruptId: string | undefined,
+  input: { rootRunId: string; decisionInterruptId?: string },
   allowedSubjects: readonly string[]
-): ExecutionRunInterrupt | undefined {
-  return decisions.find((row) => {
-    const decision = row.deliveryDecision
-    return (
-      (!interruptId || row.id === interruptId) &&
-      row.type === "delivery_decision" &&
-      row.status === "approved" &&
-      decision?.kind === "acceptance" &&
-      allowedSubjects.includes(decision.subject.kind) &&
-      decision.subject.id === changeset.changesetId &&
-      decision.subjectRevision === changeset.headSha &&
-      decision.outcome?.outcome === "approve"
-    )
-  })
+): Promise<ExecutionRunInterrupt | undefined> {
+  const [{ standingAcceptance }, decisions] = await Promise.all([
+    import("@/lib/execution/acceptance-scope"),
+    deps.listDecisions(input.rootRunId),
+  ])
+  return standingAcceptance(
+    decisions,
+    {
+      ...(input.decisionInterruptId ? { decisionId: input.decisionInterruptId } : {}),
+      subjectKinds: allowedSubjects,
+      subjectId: changeset.changesetId,
+      subjectRevision: changeset.headSha,
+    },
+    deps.scopeRevisionOf
+  )
 }
 
 function deciderOf(row: ExecutionRunInterrupt): string {
@@ -564,12 +575,7 @@ export async function mergeChangesetPullRequest(
   }
   // Only a final acceptance decision (`changeset`) authorizes a merge — never a
   // pre-publish approval (`changeset-publish`).
-  const acceptance = acceptanceOf(
-    await deps.listDecisions(input.rootRunId),
-    changeset,
-    input.decisionInterruptId,
-    [CHANGESET_DECISION_SUBJECT]
-  )
+  const acceptance = await acceptanceOf(deps, changeset, input, [CHANGESET_DECISION_SUBJECT])
   if (!acceptance) return { outcome: "refused", reason: "not_accepted", state: changeset.state }
   // What the Host checks when the merge is recorded, checked before GitHub
   // merges: afterwards a refusal could no longer undo the merge.
@@ -583,6 +589,19 @@ export async function mergeChangesetPullRequest(
   const host = parseGithubHost(pull.host) ?? GITHUB_DOT_COM
   const octokit = await deps.octokitFor(pull.repository, host)
   if (!octokit) return { outcome: "refused", reason: "no_credentials" }
+
+  // Same head, but someone spoke up after the person accepted it.
+  const [opinion] = await readPullRequestOpinions(octokit, {
+    repoFullName: pull.repository,
+    number: pull.number,
+    since: acceptance.deliveryDecision?.outcome?.at ?? acceptance.createdAt,
+  })
+  if (opinion) await deps.voidAcceptance(acceptance.id, opinion)
+  // Read again last: an opinion on the issue may have landed while GitHub answered.
+  const standing = await acceptanceOf(deps, changeset, input, [CHANGESET_DECISION_SUBJECT])
+  if (opinion || standing?.id !== acceptance.id) {
+    return { outcome: "refused", reason: "not_accepted", state: changeset.state }
+  }
 
   // The person's acceptance of this head is the merge's authorization.
   await deps.recordHumanWrite({
@@ -667,12 +686,10 @@ export async function approveChangesetFromAcceptance(
   if (TERMINAL_CHANGESET_STATES.has(changeset.state)) {
     return { outcome: "refused", reason: "terminal", state: changeset.state }
   }
-  const acceptance = acceptanceOf(
-    await deps.listDecisions(input.rootRunId),
-    changeset,
-    input.decisionInterruptId,
-    [CHANGESET_PUBLISH_SUBJECT, CHANGESET_DECISION_SUBJECT]
-  )
+  const acceptance = await acceptanceOf(deps, changeset, input, [
+    CHANGESET_PUBLISH_SUBJECT,
+    CHANGESET_DECISION_SUBJECT,
+  ])
   if (!acceptance) return { outcome: "refused", reason: "not_accepted", state: changeset.state }
   const approver = deciderOf(acceptance)
   if (
@@ -824,6 +841,22 @@ function withDefaults(overrides: Partial<ChangesetPullRequestDeps>): ChangesetPu
       (async (runId) => {
         const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
         return listDeliveryDecisions(runId)
+      }),
+    scopeRevisionOf:
+      overrides.scopeRevisionOf ??
+      (async (decision) => {
+        const { currentScopeRevision } = await import("@/lib/db/issue-acceptance-scope")
+        return currentScopeRevision(decision)
+      }),
+    voidAcceptance:
+      overrides.voidAcceptance ??
+      (async (interruptId, opinion) => {
+        const { voidAcceptance } = await import("@/lib/db/issue-acceptance-scope")
+        await voidAcceptance(interruptId, {
+          source: "pull-request",
+          by: { kind: "human", ...(opinion.login ? { label: opinion.login } : {}) },
+          ...(opinion.url ? { url: opinion.url } : {}),
+        })
       }),
   }
 }

@@ -58,6 +58,12 @@ const mockMatchesRevision = jest.fn(
 const mockLoadPort = jest.fn(async (id: string): Promise<unknown> =>
   id === "changeset-acceptance" ? { matchesRevision: mockMatchesRevision } : null
 )
+// The verdict itself is real (`acceptance-scope.ts`); only the issue's scope is told.
+const mockScopeRevision = jest.fn(async (_row: unknown): Promise<number | undefined> => undefined)
+jest.mock("@/lib/db/issue-acceptance-scope", () => ({
+  ...jest.requireActual("@/lib/db/issue-acceptance-scope"),
+  currentScopeRevision: (row: unknown) => mockScopeRevision(row),
+}))
 jest.mock("@/lib/modules/ports", () => ({
   loadPort: (id: string) => mockLoadPort(id),
 }))
@@ -811,6 +817,7 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
     runId: "root-1",
     type: "delivery_decision",
     status: "approved",
+    createdAt: 1,
     title: "Accept MERC-1",
     deliveryDecision: {
       kind: "acceptance",
@@ -860,6 +867,37 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
       })
     ).toEqual({ outcome: "refused", reason: "not_accepted" })
     expect(mockAcceptRecord).not.toHaveBeenCalled()
+  })
+
+  it("refuses an approval the issue's scope moved past, and takes its renewed one", async () => {
+    const api = createIssuesAPI("acme")
+    mockScopeRevision.mockResolvedValue(1)
+    try {
+      mockListDecisions.mockResolvedValueOnce([decision()])
+      expect(
+        await api.acceptCompletion("MERC-1", { rootId: "root-1", decisionId: "dd-1" })
+      ).toEqual({ outcome: "refused", reason: "not_accepted" })
+      expect(mockAcceptRecord).not.toHaveBeenCalled()
+
+      const renewed = decision({
+        id: "dd-1:scope-1",
+        createdAt: 2,
+        deliveryDecision: {
+          ...decision().deliveryDecision,
+          scope: { issueId: "i1", revision: 1, renews: "dd-1" },
+        },
+      })
+      mockListDecisions.mockResolvedValueOnce([renewed, decision()])
+      expect(
+        await api.acceptCompletion("MERC-1", { rootId: "root-1", decisionId: "dd-1" })
+      ).toEqual({ outcome: "accepted", at: 42 })
+      expect(mockAcceptRecord).toHaveBeenCalledWith(
+        "i1",
+        expect.objectContaining({ decisionId: "dd-1:scope-1" })
+      )
+    } finally {
+      mockScopeRevision.mockResolvedValue(undefined)
+    }
   })
 
   it("answers no_hold when the root does not hold the issue, and refuses foreign roots", async () => {

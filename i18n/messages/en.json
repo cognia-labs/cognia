@@ -3201,6 +3201,9 @@
           "title": "Takeover"
         }
       },
+      "openIssue": "Open the issue",
+      "opinionsAfterApproval": "{count, plural, one {A new opinion} other {# new opinions}} arrived after the last approval, so that approval no longer counts. Review what was said, then decide again.",
+      "opinionsWhileWaiting": "{count, plural, one {A new opinion} other {# new opinions}} arrived after this was asked. Review what was said, then decide.",
       "overdue": "Overdue, was due {when}",
       "regionLabel": "Delivery decision",
       "textHint": "Needed to ask for changes. Kept with the decision, never in the run's activity."
@@ -28063,6 +28066,7 @@
   },
   "issues": {
     "activity": {
+      "acceptance_scope_changed": "raised a new opinion, so the earlier acceptance no longer counts",
       "artifact_linked": "linked an artifact",
       "assigned": "assigned this to {to}",
       "blocker_added": "added a blocking issue",
@@ -28331,6 +28335,7 @@
     },
     "deliverables": {
       "accept": "Confirm this delivered version",
+      "acceptAgain": "Confirm this version again",
       "acceptFailed": "Could not confirm this version. Refresh and retry.",
       "accepted": "Confirmed on {date}",
       "conversationGone": "The conversation this artifact was made in no longer exists.",
@@ -28340,7 +28345,8 @@
       "section": "Deliverables",
       "unversioned": "No preserved version. Any preview shows the current source; confirmation is unavailable.",
       "version": "v{version}",
-      "versions": "Versions"
+      "versions": "Versions",
+      "voided": "Confirmed earlier, but a new opinion arrived on {date}. Confirm it again if it still holds."
     },
     "detail": {
       "activity": "Activity",
@@ -28986,6 +28992,7 @@
       "instructionSavedToast": "Instruction saved",
       "intervalHours": "Every (hours)",
       "kind": {
+        "acceptance_scope_changed": "a new opinion voided an acceptance",
         "artifact_linked": "artifact linked",
         "assigned": "assigned",
         "blocker_added": "blocker added",

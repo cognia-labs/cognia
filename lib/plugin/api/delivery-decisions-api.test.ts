@@ -247,3 +247,52 @@ describe("createDeliveryDecisionsAPI", () => {
     expect(mockShow).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("a voided acceptance", () => {
+  const acceptance = (over: Partial<ExecutionRunInterrupt> = {}, scope = {}) =>
+    row({
+      id: "delivery-decision:root-1:accept-1",
+      status: "approved",
+      deliveryDecision: {
+        kind: "acceptance",
+        subject: { kind: "changeset", id: "cs-1" },
+        subjectRevision: "head-1",
+        outcome: { outcome: "approve", at: 2_000 },
+        scope: { issueId: "i1", revision: 0, ...scope },
+      },
+      ...over,
+    })
+  const renewed = row({
+    id: "delivery-decision:root-1:accept-1:scope-1",
+    status: "denied",
+    createdAt: 3_000,
+    deliveryDecision: {
+      kind: "acceptance",
+      subject: { kind: "changeset", id: "cs-1" },
+      subjectRevision: "head-1",
+      outcome: { outcome: "revise", text: "Offline first", at: 4_000 },
+      scope: { issueId: "i1", revision: 1, renews: "delivery-decision:root-1:accept-1" },
+    },
+  })
+
+  it("names the question the Host asked again, and its answer", async () => {
+    const api = createDeliveryDecisionsAPI("acme")
+    mockGet.mockResolvedValueOnce(acceptance())
+    mockList.mockResolvedValueOnce([acceptance()])
+    expect(await api.get("root-1", "accept-1")).not.toHaveProperty("renewal")
+
+    mockGet.mockResolvedValueOnce(acceptance())
+    mockList.mockResolvedValueOnce([renewed, acceptance()])
+    const renewal = {
+      decisionId: renewed.id,
+      status: "denied",
+      outcome: { outcome: "revise", text: "Offline first", at: 4_000 },
+    }
+    expect(await api.get("root-1", "accept-1")).toMatchObject({ status: "approved", renewal })
+
+    mockList.mockResolvedValueOnce([renewed, acceptance()])
+    const listed = await api.list("root-1")
+    expect(listed[0]).not.toHaveProperty("renewal")
+    expect(listed[1]).toMatchObject({ renewal })
+  })
+})

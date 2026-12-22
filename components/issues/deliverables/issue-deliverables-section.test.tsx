@@ -107,3 +107,24 @@ it("previews the preserved copy and confirms exactly that version; failure remai
   expect(screen.getByText("new bytes")).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "deliverables.accept" })).toBeInTheDocument()
 })
+
+it("asks again for a version whose confirmation a later opinion voided", async () => {
+  const delivery = createDeliveryReceipt("https://ci.example/r/9", { externalVersion: "r9" })
+  const linked = (over: object) => ({
+    ...artifact("a9", 10),
+    delivery: { ...delivery, ...over },
+  })
+  mockAcceptDelivery.mockReset().mockResolvedValue(100)
+  const { rerender } = render(<IssueDeliverablesSection runs={[run("r", 1, [linked({})])]} />)
+  fireEvent.click(screen.getByRole("button", { name: "deliverables.accept" }))
+  await waitFor(() => expect(screen.getByRole("status")).toBeInTheDocument())
+
+  rerender(<IssueDeliverablesSection runs={[run("r", 1, [linked({ acceptanceVoidedAt: 200 })])]} />)
+  expect(screen.queryByRole("status")).toBeNull()
+  expect(screen.getByRole("note")).toHaveTextContent("deliverables.voided")
+
+  mockAcceptDelivery.mockResolvedValue(300)
+  fireEvent.click(screen.getByRole("button", { name: "deliverables.acceptAgain" }))
+  await waitFor(() => expect(screen.getByRole("status")).toBeInTheDocument())
+  expect(screen.queryByRole("note")).toBeNull()
+})

@@ -1090,7 +1090,15 @@ export async function executeRunControlCommandUnlocked(
       deliveryDecision: outcome?.interruptDeliveryDecision,
       receipt: outcome?.interruptReceipt,
     })
-    if (!resolved) return reject(command, "interrupt_resolved", run.currentRevision)
+    if (!resolved) {
+      // Still waiting: a new opinion reached the question while this answer was
+      // being recorded, so it was given to an older version of it.
+      const latest = outcome?.interruptDeliveryDecision ? await getExecutionRun(run.id) : undefined
+      const asked = latest ? await getDb().executionRunInterrupts.get(interrupt.id) : undefined
+      return latest && asked?.status === "pending"
+        ? reject(command, "revision_conflict", latest.currentRevision)
+        : reject(command, "interrupt_resolved", run.currentRevision)
+    }
     if (outcome?.onInterruptResolved) await outcome.onInterruptResolved().catch(() => undefined)
   }
   const steerReceiptIds = outcome?.steerReceiptIds ?? []

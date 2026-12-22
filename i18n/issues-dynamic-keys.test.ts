@@ -113,6 +113,7 @@ const EVENT_KINDS = exhaustive<IssueEventKind>({
   run_cancelled: true,
   artifact_linked: true,
   deliverable_accepted: true,
+  acceptance_scope_changed: true,
   completion_overridden: true,
   github_linked: true,
   github_write_back: true,
@@ -291,7 +292,7 @@ describe("issue tracker dynamic message keys", () => {
     })
 
     it("covers every event kind the activity trail can be handed", () => {
-      expect(EVENT_KINDS).toHaveLength(42)
+      expect(EVENT_KINDS).toHaveLength(43)
     })
   })
 })

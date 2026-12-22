@@ -69,6 +69,10 @@ Issue 可以带一个**完成保留**：它所属的执行根、交付周期和�
 
 **人如何回答（2026-11-30）。** 所有界面都经运行控制关卡回答。`RunControlCommand.deliveryAnswer` 携带结果：批准随 `approve` 发送，要求修改（附文字）和拒绝随 `deny` 发送，不带答复的 `deny` 视为拒绝。关卡在认领中断前先检查答复是否与中断相符（要求修改必须说明改什么，结果必须与动作一致），因此授权、修订号核对、幂等和控制日志与其他审批完全一样；配对设备的 `execution_run_control` 也接受同一字段。运行驾驶舱为待回答的交付决定显示专用表单。插件视图不能代人回答，但可以调用 `ctx.deliveryDecisions.open(rootId, requestKey)`，请主窗口在平台外壳挂载的对话框里显示同一个表单；无处可显示时返回 `no_surface`。绕过关卡的 `decideDeliveryDecision` 路径已删除。
 
+**验收同时绑定范围（2026-12-23）。** `subjectRevision` 只说明某人接受了哪份代码，不说明当时对他提过哪些要求。因此 Issue 带一个验收范围（`Issue.acceptanceScope.revision`），验收决定记录提问时的范围修订号（`DeliveryDecision.scope`）。在验收待答或已给出期间，有人评论 Issue 或改写标题、描述，就在保存该意见的同一事务里推进范围（`lib/db/issue-acceptance-scope.ts`）；从外部跟踪系统同步来的文本算人的意见，Agent 或插件写入的不算。此前的批准即使 head 未变也不再有效，宿主会用一个新决定再问一次，新决定的 `renews` 指向旧决定，旧决定留作历史。仍在等待的问题会移到新的修订号并重发卡片，旧卡片会被拒绝。已接受的交付物和已满足的保留也重新打开。
+
+凡是依据验收行事的步骤都只问同一个判定 `standingAcceptance`（`lib/execution/acceptance-scope.ts`）：记录 changeset 批准、合并、关闭义务、满足保留、自动完成。调用方若仍引用已失效的决定，在本人重新批准之后，由续问的决定代为回答。合并前宿主还会读取 PR 的评论和评审：验收之后由仓库自己人写下的意见会使验收失效；读不到评论时不合并。Issue 完成之后才到的意见不撤销任何结果，验收也仍然不授权发布。
+
 ### 5. 引擎运行是交付根的子运行
 
 `startIssueRun` 接受父运行和隔离工作区。生成的 `IssueRun` 记下它启动的执行运行（不建索引的 `executionRunId`）。`agent-task` 路径把尝试作为该父运行的子执行运行启动，运行在 Git worktree 任务工作区里，并记录结束原因；因轮数或预算上限结束，或者出错结束的回合，都不算成功。`agent-team` 路径把父运行作为 `authorityParentRunId` 传入，强制成员与交付的 Host 同处，并在这次运行中关闭 Squad 自己的堆叠交付。运行树权限和预算随后按 ADR-0243 生效。
