@@ -107,6 +107,7 @@ jest.mock("@/lib/pet/card/bridge", () => ({
 }))
 
 import { answerChatApproval, stopChatTurn } from "@/hooks/chat/chat-control-bridge"
+import type { PreparedOutboundAttachment } from "@/lib/chat/attachments/prepare-outbound"
 import { submitChatMessage } from "@/hooks/chat/chat-send-bridge"
 import {
   readTranscriptTimeline,
@@ -174,7 +175,8 @@ const conversationState = jest.fn(async (conversationId: string) => ({
   revision: 3,
 }))
 
-const deps = () => livePetCardServiceDeps(() => copy, conversationState)
+const attachmentChanged = jest.fn()
+const deps = () => livePetCardServiceDeps(() => copy, conversationState, attachmentChanged)
 
 function blob(text: string, type: string) {
   const bytes = new TextEncoder().encode(text)
@@ -290,8 +292,47 @@ describe("livePetCardServiceDeps", () => {
 
   it("sends through the chat runtime", async () => {
     jest.mocked(submitChatMessage).mockResolvedValue("accepted")
-    await expect(deps().send("c1", "hi")).resolves.toBe("accepted")
+    await expect(
+      deps().send("c1", { text: "hi", attachments: [], confirmedLarge: false })
+    ).resolves.toBe("accepted")
     expect(submitChatMessage).toHaveBeenCalledWith("c1", "hi")
+  })
+
+  it("builds a message with files as the main composer does", async () => {
+    jest.mocked(submitChatMessage).mockResolvedValue("accepted")
+    const attachment = (id: string, text: string): PreparedOutboundAttachment => ({
+      submitted: { id, url: "", mediaType: "text/plain", filename: `${id}.txt` },
+      extracted: { kind: "document", block: { type: "text", text }, tokens: 3, text },
+    })
+    const live = deps()
+    const send = (attachments: PreparedOutboundAttachment[], confirmedLarge = false) =>
+      live.send("c1", { text: "read this", attachments, confirmedLarge })
+
+    await expect(send([attachment("u1", "body")])).resolves.toBe("accepted")
+    expect(submitChatMessage).toHaveBeenCalledWith(
+      "c1",
+      [
+        { type: "text", text: expect.stringContaining("body") },
+        { type: "text", text: "read this" },
+      ],
+      [expect.objectContaining({ filename: "u1.txt", kind: "document" })]
+    )
+
+    // Over the inline ceiling: ask first, then send what was confirmed.
+    jest.mocked(submitChatMessage).mockClear()
+    const large = attachment("u2", "word ".repeat(80_000))
+    await expect(send([large])).resolves.toEqual({ largeTokens: expect.any(Number) })
+    expect(submitChatMessage).not.toHaveBeenCalled()
+    await expect(send([large], true)).resolves.toBe("accepted")
+
+    const unusable = attachment("u3", "x")
+    unusable.extracted = {
+      kind: "document",
+      block: null,
+      tokens: 0,
+      rejectReason: "parse-failed",
+    }
+    await expect(send([unusable])).resolves.toBe("attachment-rejected")
   })
 
   it("stops only a running turn", async () => {

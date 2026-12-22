@@ -20,6 +20,7 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type DragEvent,
   type ReactNode,
 } from "react"
 import { useNow, useTranslations } from "next-intl"
@@ -28,6 +29,7 @@ import {
   ExternalLinkIcon,
   MoonIcon,
   MoreHorizontalIcon,
+  PaperclipIcon,
   SettingsIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -37,6 +39,10 @@ import type {
   Character,
 } from "@cognia/agent-config-types"
 import { MessageRenderProvider } from "@/components/chat/message-render-context"
+import {
+  OversizeAttachmentDialog,
+  type OversizeConfirmRequest,
+} from "@/components/chat/composer/oversize-attachment-dialog"
 import { PendingDecisionSurface } from "@/components/chat/decisions/pending-decision-surface"
 import { TranscriptTimelineSurface } from "@/components/chat/transcript-timeline-surface"
 import { AvatarBadge } from "@/components/shared/avatar-badge"
@@ -61,17 +67,28 @@ import {
 import { SessionMediaProvider } from "@/hooks/chat/session-media-provider"
 import { useMessageDisplay } from "@/hooks/chat/use-message-display"
 import { useTranscriptController } from "@/hooks/chat/use-transcript-controller"
+import { usePetCardAttachments, type PetCardAttachment } from "@/hooks/pet/use-pet-card-attachments"
 import type { PetCardSession } from "@/hooks/pet/use-pet-card-session"
+import {
+  COMPOSER_MAX_ATTACHMENTS,
+  COMPOSER_MAX_ATTACHMENT_BYTES,
+  COMPOSER_VIDEO_SOURCE_MAX_BYTES,
+} from "@/lib/chat/attachments/prepare"
+import { collectDroppedFiles, MAX_DROPPED_DIR_FILES } from "@/lib/chat/drop-entries"
 import type { MessageActionCommandId } from "@/lib/chat/message-action-commands"
 import type { MessageRenderContextValue } from "@/lib/chat/message-render-context"
 import { withLiveTurn } from "@/lib/chat/transcript/live-turn-view"
-import { petCardFailureOf, type PetCardFailure } from "@/lib/pet/card/bridge"
+import { PetCardBridgeError, petCardFailureOf, type PetCardFailure } from "@/lib/pet/card/bridge"
 import { isPetDndActive } from "@/lib/pet/dnd"
 import type { TransportBinaryResource, TransportBinaryResponse } from "@/lib/tauri/transport-types"
 import { PetCardComposer } from "./pet-card-composer"
 
 /** How the timeline draws the running turn. */
 type TranscriptRenderStatus = ComponentProps<typeof TranscriptTimelineSurface>["liveStatus"]
+
+const MEGABYTE = 1024 * 1024
+
+const carriesFiles = (event: DragEvent) => event.dataTransfer?.types?.includes("Files") ?? false
 
 /** What the card's message rows offer: nothing here writes the transcript. */
 const CARD_MESSAGE_COMMANDS: ReadonlySet<MessageActionCommandId> = new Set<MessageActionCommandId>([
@@ -82,6 +99,8 @@ const CARD_MESSAGE_COMMANDS: ReadonlySet<MessageActionCommandId> = new Set<Messa
 interface PendingSend {
   clientRequestId: string
   text: string
+  /** The names of the files it carries. */
+  files: string[]
   /** The transcript revision when the main window took it; null while sending. */
   acceptedAt: number | null
 }
@@ -117,14 +136,20 @@ export function PetCardConversation({
 }: PetCardConversationProps) {
   const t = useTranslations("pet.card")
   const tClear = useTranslations("pet.conversation.clear")
+  const tComposer = useTranslations("chat.composer")
+  const tAttach = useTranslations("chat.composer.attachments")
   // Re-read often enough that do not disturb ending shows within half a minute.
   const now = useNow({ updateInterval: 30_000 }).getTime()
   const { request, state, approvals, tail, source, reconcileTail, refresh } = session
+  const { subscribeAttachments } = session
+  const attachments = usePetCardAttachments({ conversationId, request, subscribeAttachments })
   const transcript = useTranscriptController(conversationId, source)
   const messageDisplay = useMessageDisplay()
   const [pending, setPending] = useState<PendingSend[]>([])
   const [confirmClear, setConfirmClear] = useState(false)
   const [clearing, setClearing] = useState(false)
+  const [dragDepth, setDragDepth] = useState(0)
+  const [largeConfirm, setLargeConfirm] = useState<OversizeConfirmRequest | null>(null)
   const running = state?.status === "running" || state?.status === "awaiting-approval"
 
   const failureMessage = useCallback(
@@ -142,11 +167,13 @@ export function PetCardConversation({
           return t("errors.alreadyResolved")
         case "not-permitted":
           return t("errors.notPermitted")
+        case "attachment-rejected":
+          return tAttach("processing.rejected", { count: 1 })
         default:
           return t("errors.failed")
       }
     },
-    [pet.name, t]
+    [pet.name, t, tAttach]
   )
 
   const report = useCallback(
@@ -205,26 +232,148 @@ export function PetCardConversation({
     return () => document.removeEventListener("visibilitychange", mark)
   }, [conversationId, readThrough, request, unreadCount])
 
+  const { add: stage } = attachments
+  const addFiles = useCallback(
+    async (files: readonly File[]) => {
+      const refused = await stage(files)
+      if (refused.unsupported > 0) {
+        toast.warning(tAttach("unsupported", { count: refused.unsupported }))
+      }
+      if (refused.tooLarge > 0) {
+        toast.warning(
+          tAttach("fileSizeExceeded", {
+            count: refused.tooLarge,
+            max: COMPOSER_MAX_ATTACHMENT_BYTES / MEGABYTE,
+          })
+        )
+      }
+      if (refused.videoTooLarge > 0) {
+        toast.warning(
+          tAttach("videoSizeExceeded", {
+            count: refused.videoTooLarge,
+            max: COMPOSER_VIDEO_SOURCE_MAX_BYTES / MEGABYTE,
+          })
+        )
+      }
+      // Transcribing is metered and needs a model picked, which only the main
+      // composer offers.
+      if (refused.audio > 0) toast.warning(t("attachments.audio", { count: refused.audio }))
+      if (refused.optimized > 0) {
+        toast.success(tAttach("optimized", { count: refused.optimized }))
+      }
+      if (refused.overLimit) {
+        toast.warning(tAttach("countLimit", { max: COMPOSER_MAX_ATTACHMENTS }))
+      }
+    },
+    [stage, t, tAttach]
+  )
+  const onAddFiles = useCallback(
+    (files: readonly File[]) =>
+      void addFiles(files).catch((error: unknown) => {
+        console.warn("the pet card could not stage files", error)
+        toast.error(t("errors.failed"))
+      }),
+    [addFiles, t]
+  )
+
+  const onDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      setDragDepth(0)
+      // Dragged text keeps its own default: only a drag with files is ours.
+      if (!carriesFiles(event)) return
+      event.preventDefault()
+      void collectDroppedFiles(event.dataTransfer)
+        .then((dropped) => {
+          if (dropped.truncated) {
+            toast.warning(tAttach("folderTruncated", { max: MAX_DROPPED_DIR_FILES }))
+          }
+          if (dropped.files.length > 0) onAddFiles(dropped.files)
+          else if (dropped.directories > 0) toast.warning(tAttach("folderEmpty"))
+        })
+        .catch((error: unknown) => console.warn("the pet card could not read a drop", error))
+    },
+    [onAddFiles, tAttach]
+  )
+
   // The transcript revision a send is accepted at: the timeline shows it once
   // it reads past this.
   const acceptedRevision = state?.revision ?? 0
   const send = useCallback(
     async (text: string) => {
       const clientRequestId = newClientRequestId()
+      // Exactly what is staged now: a file added while this message waits
+      // belongs to the next one.
+      const staged = attachments.items
+      let uploadIds = staged.map((item) => item.id)
       setPending((current) => [
         ...current.filter((entry) => !showsInTimeline(entry)),
-        { clientRequestId, text, acceptedAt: null },
+        { clientRequestId, text, files: staged.map((item) => item.filename), acceptedAt: null },
       ])
-      const attempt = () => request("send", { conversationId, clientRequestId, text })
-      try {
-        try {
-          await attempt()
-        } catch (error) {
-          // The answer was lost, not necessarily the send: the same
-          // `clientRequestId` lands once however often it is asked.
-          if (petCardFailureOf(error) !== "timeout") throw error
-          await attempt()
+      const withdraw = () =>
+        setPending((current) =>
+          current.filter((entry) => entry.clientRequestId !== clientRequestId)
+        )
+      /** Wait for the files; false (and said why) when one of them cannot go. */
+      const usable = async (settled: Promise<PetCardAttachment[]>) => {
+        const files = await settled
+        const stuck = files.filter((file) => file.phase.status !== "ready").length
+        if (stuck > 0) {
+          toast.error(tAttach("processing.rejected", { count: stuck }))
+          return false
         }
+        uploadIds = files.map((file) => file.id)
+        // Every file was taken back while the message waited for it.
+        return uploadIds.length > 0 || text.trim().length > 0
+      }
+      let confirmedLarge = false
+      const attempt = () =>
+        request("send", {
+          conversationId,
+          clientRequestId,
+          text,
+          ...(uploadIds.length > 0 ? { attachments: uploadIds } : {}),
+          ...(confirmedLarge ? { confirmedLarge: true as const } : {}),
+        })
+      try {
+        if (staged.length > 0 && !(await usable(attachments.settle(uploadIds)))) {
+          withdraw()
+          return false
+        }
+        // Each recovery is taken once; a second refusal of the same kind is
+        // the answer.
+        const recovered = new Set<PetCardFailure>()
+        for (;;) {
+          try {
+            await attempt()
+            break
+          } catch (error) {
+            const failure = petCardFailureOf(error)
+            if (recovered.has(failure)) throw error
+            recovered.add(failure)
+            // The answer was lost, not necessarily the send: the same
+            // `clientRequestId` lands once however often it is asked.
+            if (failure === "timeout") continue
+            if (failure === "attachment-missing" || failure === "attachment-pending") {
+              // The main window let the files go (it restarted, or the card's
+              // lease lapsed while it was hidden): hand them over again.
+              if (await usable(attachments.resend(uploadIds))) continue
+              withdraw()
+              return false
+            }
+            if (failure === "attachments-large" && error instanceof PetCardBridgeError) {
+              const tokens = Number(error.detail) || 0
+              confirmedLarge = await new Promise<boolean>((resolve) =>
+                setLargeConfirm({ tokens, resolve })
+              )
+              setLargeConfirm(null)
+              if (confirmedLarge) continue
+              withdraw()
+              return false
+            }
+            throw error
+          }
+        }
+        attachments.sent(uploadIds)
         setPending((current) =>
           current.map((entry) =>
             entry.clientRequestId === clientRequestId
@@ -234,14 +383,12 @@ export function PetCardConversation({
         )
         return true
       } catch (error) {
-        setPending((current) =>
-          current.filter((entry) => entry.clientRequestId !== clientRequestId)
-        )
+        withdraw()
         report(error)
         return false
       }
     },
-    [acceptedRevision, conversationId, report, request, showsInTimeline]
+    [acceptedRevision, attachments, conversationId, report, request, showsInTimeline, tAttach]
   )
 
   const stop = useCallback(() => {
@@ -337,7 +484,28 @@ export function PetCardConversation({
   const dndActive = isPetDndActive(dndUntil, now)
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="pet-card-conversation">
+    <div
+      className="relative flex min-h-0 flex-1 flex-col"
+      data-testid="pet-card-conversation"
+      onDragEnter={(event) => {
+        if (carriesFiles(event)) setDragDepth((depth) => depth + 1)
+      }}
+      onDragOver={(event) => {
+        if (carriesFiles(event)) event.preventDefault()
+      }}
+      onDragLeave={(event) => {
+        if (carriesFiles(event)) setDragDepth((depth) => Math.max(0, depth - 1))
+      }}
+      onDrop={onDrop}
+    >
+      {dragDepth > 0 ? (
+        <div
+          className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/60 bg-background/80 p-4 text-center text-sm"
+          data-testid="pet-card-drop"
+        >
+          {tComposer("dragOverlay.dropToAttach")}
+        </div>
+      ) : null}
       <header
         className="flex items-center gap-2 border-b border-border/60 px-3 py-2"
         data-tauri-drag-region
@@ -460,6 +628,15 @@ export function PetCardConversation({
               className="ml-auto max-w-[85%] truncate rounded-lg bg-primary/10 px-2.5 py-1 text-right text-xs"
               data-testid="pet-card-pending-send"
             >
+              {entry.files.length > 0 ? (
+                <span
+                  className="mr-1 inline-flex items-center gap-1 align-bottom text-muted-foreground"
+                  title={entry.files.join("\n")}
+                >
+                  <PaperclipIcon className="size-3" aria-hidden />
+                  {t("attachments.only", { count: entry.files.length })}
+                </span>
+              ) : null}
               {entry.text}
             </li>
           ))}
@@ -519,10 +696,16 @@ export function PetCardConversation({
       <PetCardComposer
         onSend={send}
         onStop={stop}
+        attachments={attachments.items}
+        onAddFiles={onAddFiles}
+        onRemoveAttachment={attachments.remove}
+        onRetryAttachment={attachments.retry}
         running={running}
         petName={pet.name}
         focusRequest={focusRequest}
       />
+
+      <OversizeAttachmentDialog request={largeConfirm} />
 
       <AlertDialog
         open={confirmClear}

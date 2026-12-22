@@ -198,4 +198,32 @@ describe("usePetCardSession", () => {
     act(() => result.current.reconcileTail())
     expect(result.current.tail).toEqual([])
   })
+
+  it("tells the staged files when one moved on and when the main window restarted", async () => {
+    const [main, card] = channelPair()
+    const bridge = startMainCardBridge({
+      channel: main,
+      handle: async (request) =>
+        request.kind === "snapshot"
+          ? { ok: true, value: snapshot() }
+          : { ok: true, value: { held: true } },
+    })
+    const { result, unmount } = renderHook(() =>
+      usePetCardSession({ channel: card, frames: frameSource().source })
+    )
+    await waitFor(() => expect(result.current.phase).toBe("ready"))
+    const listener = jest.fn()
+    const stop = result.current.subscribeAttachments(listener)
+    await act(async () => {
+      bridge.emit({ event: "attachment", uploadId: "u1", state: { status: "ready" } })
+      bridge.emit({ event: "ready" })
+    })
+    await waitFor(() => expect(listener).toHaveBeenCalledTimes(2))
+    expect(listener.mock.calls[0]![0]).toMatchObject({ event: "attachment", uploadId: "u1" })
+    expect(listener.mock.calls[1]![0]).toMatchObject({ event: "ready" })
+    stop()
+    await act(async () => bridge.emit({ event: "ready" }))
+    expect(listener).toHaveBeenCalledTimes(2)
+    unmount()
+  })
 })

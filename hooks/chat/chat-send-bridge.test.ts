@@ -1,3 +1,4 @@
+import type { SendContent } from "@cognia/agent-config-types"
 import {
   isChatTurnBusyError,
   registerChatRetryBridge,
@@ -68,11 +69,13 @@ describe("submitAutomatedChatMessage", () => {
 
   it("settles true at admission, without waiting for the send (and its turn) to end", async () => {
     let accept!: () => void
-    const send = jest.fn((_text: string, _sessionId: string, _producer, onInputAccepted) => {
-      accept = onInputAccepted!
-      // A lane whose promise settles only when the turn ends.
-      return new Promise<ChatSendOutcome>(() => undefined)
-    })
+    const send = jest.fn(
+      (_content: SendContent, _sessionId: string, _producer, onInputAccepted) => {
+        accept = onInputAccepted!
+        // A lane whose promise settles only when the turn ends.
+        return new Promise<ChatSendOutcome>(() => undefined)
+      }
+    )
     registerChatSendBridge(send)
     const admission = submitAutomatedChatMessage("s-1", "brief", "project-coordinator")
     expect(send).toHaveBeenCalledWith("brief", "s-1", "project-coordinator", expect.any(Function))
@@ -101,7 +104,7 @@ describe("submitAutomatedChatMessage", () => {
 
   it("keeps an acceptance that came first when the send later reports failure", async () => {
     registerChatSendBridge(
-      jest.fn(async (_text: string, _sessionId: string, _producer, onInputAccepted) => {
+      jest.fn(async (_content: SendContent, _sessionId: string, _producer, onInputAccepted) => {
         onInputAccepted?.()
         return "refused" as const
       })
@@ -127,10 +130,12 @@ describe("submitChatMessage", () => {
 
   it("sends as the person and settles accepted at admission, not at the turn's end", async () => {
     let accept!: () => void
-    const send = jest.fn((_text: string, _sessionId: string, _producer, onInputAccepted) => {
-      accept = onInputAccepted!
-      return new Promise<ChatSendOutcome>(() => undefined)
-    })
+    const send = jest.fn(
+      (_content: SendContent, _sessionId: string, _producer, onInputAccepted) => {
+        accept = onInputAccepted!
+        return new Promise<ChatSendOutcome>(() => undefined)
+      }
+    )
     registerChatSendBridge(send)
     const outcome = submitChatMessage("s-1", "hello")
     expect(send).toHaveBeenCalledWith("hello", "s-1", undefined, expect.any(Function))
@@ -158,6 +163,17 @@ describe("submitChatMessage", () => {
     await expect(submitChatMessage("", "hello")).resolves.toBe("refused")
     await expect(submitChatMessage("s-1", "  ")).resolves.toBe("refused")
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it("hands structured content over with its manifest, and refuses an empty one", async () => {
+    const send = jest.fn(async () => "accepted" as const)
+    registerChatSendBridge(send)
+    const content: SendContent = [{ type: "text", text: "from a file" }]
+    const manifest = [{ filename: "a.txt", mediaType: "text/plain", kind: "document" as const }]
+    await expect(submitChatMessage("s-1", content, manifest)).resolves.toBe("accepted")
+    expect(send).toHaveBeenCalledWith(content, "s-1", undefined, expect.any(Function), manifest)
+    await expect(submitChatMessage("s-1", [])).resolves.toBe("refused")
+    expect(send).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -9,7 +9,12 @@ import {
   PET_CARD_SOURCE,
   type PetCardRequest,
 } from "./protocol"
-import { createPetCardService, type PetCardServiceDeps } from "./service"
+import {
+  createPetCardService,
+  type PetCardOutgoing,
+  type PetCardSendOutcome,
+  type PetCardServiceDeps,
+} from "./service"
 
 const req = <R extends Omit<PetCardRequest, "requestId" | "source">>(body: R, requestId = "r1") =>
   ({ requestId, source: PET_CARD_SOURCE, ...body }) as unknown as PetCardRequest
@@ -42,6 +47,8 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
     readTurnMessages: jest.fn(async () => ({ messages: [] }) as never),
     readMedia: jest.fn(async () => null),
     send: jest.fn(async () => "accepted" as const),
+    prepareAttachment: jest.fn(async ({ file }) => ({ ok: true as const, value: file.name })),
+    attachmentChanged: jest.fn(),
     stop: jest.fn(async () => "stopped" as const),
     pendingApproval: jest.fn(() => approval()),
     answerApproval: jest.fn(async () => true),
@@ -99,10 +106,7 @@ describe("createPetCardService", () => {
   })
 
   it("sends once per clientRequestId and lets a refused send be tried again", async () => {
-    const send = jest.fn<
-      Promise<"accepted" | "busy" | "refused" | "unavailable">,
-      [string, string]
-    >()
+    const send = jest.fn<Promise<PetCardSendOutcome>, [string, PetCardOutgoing<unknown>]>()
     send.mockResolvedValueOnce("busy").mockResolvedValue("accepted")
     const { deps } = makeDeps({ send })
     const service = createPetCardService(deps)
@@ -132,6 +136,103 @@ describe("createPetCardService", () => {
         )
       ).resolves.toEqual({ ok: false, error })
     }
+  })
+
+  const chunk = (requestId: string, overrides: object = {}) =>
+    req(
+      {
+        kind: "attachmentChunk",
+        conversationId: "c1",
+        uploadId: "u1",
+        name: "a.txt",
+        mediaType: "text/plain",
+        size: 2,
+        index: 0,
+        bytes: new Uint8Array([1, 2]),
+        ...overrides,
+      } as never,
+      requestId
+    )
+  const withFile = (extra: object = {}) =>
+    ({
+      kind: "send",
+      conversationId: "c1",
+      clientRequestId: "x",
+      text: "",
+      attachments: ["u1"],
+      ...extra,
+    }) as never
+
+  it("sends the files it prepared once, and lets them go when the send landed", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    await expect(service.handle(chunk("r1"))).resolves.toEqual({
+      ok: true,
+      value: { state: { status: "preparing" } },
+    })
+    expect(deps.attachmentChanged).toHaveBeenCalledWith("u1", { status: "ready" })
+    await expect(service.handle(req(withFile(), "r2"))).resolves.toMatchObject({ ok: true })
+    expect(deps.send).toHaveBeenCalledWith("c1", {
+      text: "",
+      attachments: ["a.txt"],
+      confirmedLarge: false,
+    })
+    // The same send asked again answers from the record, though the file is gone.
+    await expect(service.handle(req(withFile(), "r3"))).resolves.toMatchObject({ ok: true })
+    expect(deps.send).toHaveBeenCalledTimes(1)
+    await expect(service.handle(req(withFile({ clientRequestId: "y" }), "r4"))).resolves.toEqual({
+      ok: false,
+      error: "attachment-missing",
+    })
+  })
+
+  it("asks about a large send, keeping its files for the confirmed one", async () => {
+    const send = jest
+      .fn<Promise<PetCardSendOutcome>, [string, PetCardOutgoing<unknown>]>()
+      .mockResolvedValueOnce({ largeTokens: 24_000.4 })
+      .mockResolvedValueOnce("attachment-rejected")
+      .mockResolvedValue("accepted")
+    const service = createPetCardService(makeDeps({ send }).deps)
+    await service.handle(chunk("r1"))
+    await expect(service.handle(req(withFile(), "r2"))).resolves.toEqual({
+      ok: false,
+      error: "attachments-large",
+      code: "24001",
+    })
+    await expect(service.handle(req(withFile(), "r3"))).resolves.toEqual({
+      ok: false,
+      error: "attachment-rejected",
+    })
+    await expect(
+      service.handle(req(withFile({ confirmedLarge: true }), "r4"))
+    ).resolves.toMatchObject({ ok: true })
+    expect(send.mock.calls[2]![1].confirmedLarge).toBe(true)
+  })
+
+  it("lets files go when removed, with the card's lease and with the conversation", async () => {
+    const { deps, fireLatestTimer } = makeDeps()
+    const service = createPetCardService(deps)
+    const missing = { ok: false, error: "attachment-missing" }
+    await service.handle(chunk("r1"))
+    await service.handle(req({ kind: "attachmentDiscard", uploadId: "u1" } as never, "r2"))
+    await expect(service.handle(req(withFile(), "r3"))).resolves.toEqual(missing)
+
+    await service.handle(req({ kind: "presence" }, "r4"))
+    await service.handle(chunk("r5"))
+    fireLatestTimer()
+    await expect(service.handle(req(withFile(), "r6"))).resolves.toEqual(missing)
+
+    await service.handle(chunk("r7"))
+    service.conversationChanged("c1")
+    await expect(service.handle(req(withFile(), "r8"))).resolves.toEqual(missing)
+    await expect(service.handle(chunk("r9", { conversationId: "other" }))).resolves.toEqual({
+      ok: false,
+      error: "conversation-changed",
+    })
+    // A chunk of a file this window never started.
+    await expect(service.handle(chunk("r10", { uploadId: "u9", index: 1 }))).resolves.toEqual(
+      missing
+    )
   })
 
   it("answers a retried request id from the record: a retried clear clears once", async () => {

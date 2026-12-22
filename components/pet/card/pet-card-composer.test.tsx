@@ -1,6 +1,14 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+import type { PetCardAttachment } from "@/hooks/pet/use-pet-card-attachments"
 import { PetCardComposer } from "./pet-card-composer"
+
+const files = {
+  attachments: [] as PetCardAttachment[],
+  onAddFiles: jest.fn(),
+  onRemoveAttachment: jest.fn(),
+  onRetryAttachment: jest.fn(),
+}
 
 const setup = (overrides: Partial<Parameters<typeof PetCardComposer>[0]> = {}) => {
   const onSend = jest.fn(async () => true)
@@ -11,6 +19,7 @@ const setup = (overrides: Partial<Parameters<typeof PetCardComposer>[0]> = {}) =
       onStop={onStop}
       running={false}
       petName="Pebble"
+      {...files}
       {...overrides}
     />
   )
@@ -70,6 +79,7 @@ describe("PetCardComposer", () => {
         onStop={jest.fn()}
         running={false}
         petName="Pebble"
+        {...files}
         focusRequest={0}
       />
     )
@@ -83,9 +93,40 @@ describe("PetCardComposer", () => {
         onStop={jest.fn()}
         running={false}
         petName="Pebble"
+        {...files}
         focusRequest={1}
       />
     )
     expect(input).toHaveFocus()
+  })
+
+  it("sends files alone, and stages picked and pasted ones", async () => {
+    const onAddFiles = jest.fn()
+    const { onSend, input } = setup({
+      onAddFiles,
+      attachments: [
+        { id: "u1", filename: "a.pdf", mediaType: "application/pdf", phase: { status: "ready" } },
+      ],
+    })
+    expect(screen.getByTestId("pet-card-attachment")).toHaveTextContent("a.pdf")
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("pet-card-send"))
+    })
+    expect(onSend).toHaveBeenCalledWith("")
+
+    const file = new File(["x"], "b.txt", { type: "text/plain" })
+    fireEvent.change(screen.getByTestId("pet-card-file-input"), { target: { files: [file] } })
+    expect(onAddFiles).toHaveBeenLastCalledWith([file])
+
+    const clipboard = (text: string) => ({
+      clipboardData: {
+        items: [{ kind: "file", getAsFile: () => file }],
+        getData: () => text,
+      },
+    })
+    // fireEvent returns false when the default (inserting the text) is prevented.
+    expect(fireEvent.paste(input, clipboard("b.txt"))).toBe(false)
+    expect(fireEvent.paste(input, clipboard("my own words"))).toBe(true)
+    expect(onAddFiles).toHaveBeenCalledTimes(3)
   })
 })

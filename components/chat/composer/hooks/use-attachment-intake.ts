@@ -35,6 +35,7 @@ import { captureSmartSnapshotFiles } from "@/lib/chat/smart-snapshot"
 import { registerSmartSnapshotCommand } from "@/lib/chat/smart-snapshot-command"
 import { registerComposerDestination } from "@/lib/chat/composer-destinations"
 import { collectDroppedFiles, MAX_DROPPED_DIR_FILES } from "@/lib/chat/drop-entries"
+import { readPastedFiles } from "@/lib/chat/attachments/pasted-files"
 import { collapsePaste, nextPasteId } from "@/lib/paste-collapse"
 import { spliceToken } from "@/components/chat/composer-trigger"
 import { useRemoteDocStaging, type RemoteDocStagingItem } from "@/hooks/chat/use-remote-doc-staging"
@@ -111,14 +112,6 @@ export interface UseAttachmentIntakeOptions {
   t: (key: string, values?: Record<string, string | number | Date>) => string
   /** `useTranslations("chat.composer.attachments")` — gate copy. */
   tAttach: (key: string, values?: Record<string, string | number | Date>) => string
-}
-
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
 }
 
 export function useAttachmentIntake({
@@ -398,31 +391,8 @@ export function useAttachmentIntake({
 
   const onPaste = useCallback(
     (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
-      const items = e.clipboardData?.items
-      if (!items) return
-      const files: File[] = []
-      for (const it of items) {
-        if (it.kind === "file") {
-          const f = it.getAsFile()
-          if (f) files.push(f)
-        }
-      }
-      const text = e.clipboardData?.getData("text") ?? ""
-      // A copied file usually brings its own name (or path, or file URL) along
-      // as text; anything else on the clipboard is text the user copied with it.
-      const namesFile = (line: string) =>
-        files.some((file) => {
-          const name = file.name
-          if (!name) return false
-          const decoded = safeDecode(line)
-          return decoded === name || decoded.endsWith(`/${name}`) || decoded.endsWith(`\\${name}`)
-        })
-      const independentText =
-        files.length > 0 &&
-        text
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .some((line) => line.length > 0 && !namesFile(line))
+      if (!e.clipboardData?.items) return
+      const { files, text, independentText } = readPastedFiles(e.clipboardData)
       if (files.length > 0) {
         void acceptFiles(files)
         // The files used to take the whole paste: text copied together with

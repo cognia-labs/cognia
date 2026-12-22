@@ -1,9 +1,12 @@
+import { COMPOSER_VIDEO_SOURCE_MAX_BYTES } from "@/lib/chat/attachments/prepare"
 import {
   decodePetCardReply,
   decodePetCardRequest,
   decodePetCardRequestMessage,
   isPetCardSnapshot,
+  petCardChunkCount,
   petCardRunStatus,
+  PET_CARD_ATTACHMENT_CHUNK_BYTES,
   PET_CARD_SOURCE,
 } from "./protocol"
 
@@ -302,5 +305,96 @@ describe("isPetCardSnapshot", () => {
     expect(isPetCardSnapshot(base)).toBe(false)
     expect(isPetCardSnapshot({ ...base, offerShortcut: "yes" })).toBe(false)
     expect(isPetCardSnapshot({ ...base, offerShortcut: true })).toBe(true)
+  })
+})
+
+describe("attachments on the wire", () => {
+  const CHUNK = PET_CARD_ATTACHMENT_CHUNK_BYTES
+  const chunk = (overrides: object = {}) =>
+    decodePetCardRequest({
+      ...base,
+      kind: "attachmentChunk",
+      conversationId: "c",
+      uploadId: "u",
+      name: "a.txt",
+      mediaType: "",
+      size: CHUNK + 1,
+      index: 1,
+      bytes: new Uint8Array(1),
+      ...overrides,
+    })
+
+  it("takes a chunk that fills its place in the file, and nothing else", () => {
+    expect(petCardChunkCount(CHUNK)).toBe(1)
+    expect(petCardChunkCount(CHUNK + 1)).toBe(2)
+    expect(chunk()).toMatchObject({ kind: "attachmentChunk", uploadId: "u", index: 1 })
+    expect(chunk({ index: 0, bytes: new Uint8Array(CHUNK) })).not.toBeNull()
+    for (const bad of [
+      { index: 0 },
+      { index: 2 },
+      { index: -1 },
+      { bytes: new Uint8Array(2) },
+      { bytes: [1] },
+      { size: 0 },
+      { size: COMPOSER_VIDEO_SOURCE_MAX_BYTES + 1 },
+      { name: "" },
+      { mediaType: "x".repeat(257) },
+      { uploadId: "" },
+      { conversationId: undefined },
+    ]) {
+      expect(chunk(bad)).toBeNull()
+    }
+    expect(decodePetCardRequest({ ...base, kind: "attachmentDiscard" })).toBeNull()
+    expect(decodePetCardRequest({ ...base, kind: "attachmentDiscard", uploadId: "u" })).toEqual({
+      ...base,
+      kind: "attachmentDiscard",
+      uploadId: "u",
+    })
+  })
+
+  it("lets a send carry files with or without words", () => {
+    const send = (extra: object) =>
+      decodePetCardRequest({
+        ...base,
+        kind: "send",
+        conversationId: "c",
+        clientRequestId: "x",
+        text: "",
+        ...extra,
+      })
+    expect(send({ attachments: ["u1"], confirmedLarge: true })).toMatchObject({
+      attachments: ["u1"],
+      confirmedLarge: true,
+    })
+    expect(send({ attachments: [] })).toBeNull()
+    expect(send({ attachments: ["u1", "u1"] })).toBeNull()
+    expect(send({ attachments: ["1", "2", "3", "4", "5", "6", "7"] })).toBeNull()
+    expect(send({ text: "hi", confirmedLarge: false })).toBeNull()
+  })
+
+  it("decodes where an upload stands", () => {
+    const event = (state: unknown) =>
+      decodePetCardReply({ v: 1, t: "event", event: "attachment", uploadId: "u", state })
+    expect(event({ status: "receiving", received: 2 })).toMatchObject({
+      state: { status: "receiving", received: 2 },
+    })
+    expect(event({ status: "preparing", progress: 1.5 })).toMatchObject({
+      state: { status: "preparing", progress: 1 },
+    })
+    expect(event({ status: "preparing" })).toMatchObject({ state: { status: "preparing" } })
+    expect(event({ status: "ready" })).toMatchObject({ uploadId: "u" })
+    expect(event({ status: "rejected", reason: "empty" })).toMatchObject({
+      state: { status: "rejected", reason: "empty" },
+    })
+    for (const bad of [
+      null,
+      { status: "gone" },
+      { status: "receiving", received: -1 },
+      { status: "receiving" },
+      { status: "preparing", progress: "half" },
+      { status: "rejected" },
+    ]) {
+      expect(event(bad)).toBeNull()
+    }
   })
 })

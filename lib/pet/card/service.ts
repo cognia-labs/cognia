@@ -11,6 +11,8 @@
 //   the chat store, so its permission requests reach the card instead of being
 //   denied as "not open". The lease lapses without renewal and follows the pet
 //   conversation when it changes.
+// - Files the card hands over (`uploads.ts`) are held no longer than that
+//   lease and that conversation, and let go once a send carried them.
 
 import type {
   ApprovalDecision,
@@ -26,6 +28,7 @@ import { createLogger } from "@cognia/logging"
 import type { PetCardAnswer } from "./bridge"
 import {
   PET_CARD_PRESENCE_TTL_MS,
+  type PetCardAttachmentState,
   type PetCardClearResult,
   type PetCardMedia,
   type PetCardOpenTarget,
@@ -34,6 +37,7 @@ import {
   type PetCardRequest,
   type PetCardSnapshot,
 } from "./protocol"
+import { createPetCardUploads, type PetCardPreparation, type PetCardUploadedFile } from "./uploads"
 
 const log = createLogger("pet")
 
@@ -41,9 +45,25 @@ const log = createLogger("pet")
 const RECORD_LIMIT = 128
 
 /** What the chat runtime did with a send. */
-export type PetCardSendOutcome = "accepted" | "busy" | "refused" | "unavailable"
+export type PetCardSendOutcome =
+  | "accepted"
+  | "busy"
+  | "refused"
+  | "unavailable"
+  /** An attachment turned out unusable when the message was built. */
+  | "attachment-rejected"
+  /** The attachments' estimated tokens are over the ceiling and were not confirmed. */
+  | { largeTokens: number }
 
-export interface PetCardServiceDeps {
+/** What the card asks to send: words, files the pipeline prepared, or both. */
+export interface PetCardOutgoing<P> {
+  text: string
+  attachments: readonly P[]
+  confirmedLarge: boolean
+}
+
+/** `P` is what the main window's attachment pipeline makes of one file. */
+export interface PetCardServiceDeps<P = unknown> {
   /** The pet conversation now (the `pet.conversation` topic), or null. */
   conversationId(): string | null
   snapshot(): Promise<PetCardSnapshot>
@@ -55,7 +75,14 @@ export interface PetCardServiceDeps {
     hash: string,
     variant: "thumbnail" | "canonical"
   ): Promise<PetCardMedia | null>
-  send(conversationId: string, text: string): Promise<PetCardSendOutcome>
+  send(conversationId: string, message: PetCardOutgoing<P>): Promise<PetCardSendOutcome>
+  prepareAttachment(
+    file: PetCardUploadedFile,
+    signal: AbortSignal,
+    onProgress: (fraction: number) => void
+  ): Promise<PetCardPreparation<P>>
+  /** Tell the card an upload moved on. */
+  attachmentChanged(uploadId: string, state: PetCardAttachmentState): void
   /** Stop the running turn: `idle` when none runs, `unavailable` without a chat runtime. */
   stop(conversationId: string): Promise<"stopped" | "idle" | "unavailable">
   /** The still-answerable ask, or null when it was answered or its call ended. */
@@ -92,10 +119,10 @@ export interface PetCardService {
 }
 
 const ok = (value: unknown): PetCardAnswer => ({ ok: true, value })
-const fail = (error: Exclude<PetCardAnswer, { ok: true }>["error"]): PetCardAnswer => ({
-  ok: false,
-  error,
-})
+const fail = (
+  error: Exclude<PetCardAnswer, { ok: true }>["error"],
+  code?: string
+): PetCardAnswer => ({ ok: false, error, ...(code !== undefined ? { code } : {}) })
 
 function remember<V>(record: Map<string, V>, key: string, value: V): void {
   record.set(key, value)
@@ -122,7 +149,11 @@ const MUTATING: ReadonlySet<PetCardRequest["kind"]> = new Set([
   "answerShortcutOffer",
 ])
 
-export function createPetCardService(deps: PetCardServiceDeps): PetCardService {
+export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardService {
+  const uploads = createPetCardUploads<P>({
+    prepare: (file, signal, onProgress) => deps.prepareAttachment(file, signal, onProgress),
+    onChange: (uploadId, state) => deps.attachmentChanged(uploadId, state),
+  })
   const answered = new Map<string, Promise<PetCardAnswer>>()
   const sends = new Map<string, Promise<PetCardAnswer>>()
   let held: string | null = null
@@ -134,6 +165,7 @@ export function createPetCardService(deps: PetCardServiceDeps): PetCardService {
     expiry = null
     if (held !== null) deps.releasePane(held)
     held = null
+    uploads.clear()
   }
 
   const hold = (conversationId: string) => {
@@ -150,6 +182,7 @@ export function createPetCardService(deps: PetCardServiceDeps): PetCardService {
         deps.releasePane(held)
         held = null
       }
+      uploads.clear()
     }, PET_CARD_PRESENCE_TTL_MS)
   }
 
@@ -219,12 +252,25 @@ export function createPetCardService(deps: PetCardServiceDeps): PetCardService {
         const key = `${request.conversationId}\u0000${request.clientRequestId}`
         const known = sends.get(key)
         if (known) return known
+        const uploadIds = request.attachments ?? []
+        const collected = uploads.collect(uploadIds)
+        if (!collected.ok) return fail(collected.error)
         const sent = deps
-          .send(request.conversationId, request.text)
+          .send(request.conversationId, {
+            text: request.text,
+            attachments: collected.items,
+            confirmedLarge: request.confirmedLarge === true,
+          })
           .then((outcome): PetCardAnswer => {
+            if (typeof outcome === "object") {
+              return fail("attachments-large", String(Math.ceil(outcome.largeTokens)))
+            }
             switch (outcome) {
               case "accepted":
+                for (const uploadId of uploadIds) uploads.discard(uploadId)
                 return ok({ accepted: true })
+              case "attachment-rejected":
+                return fail("attachment-rejected")
               case "busy":
                 return fail("busy")
               case "unavailable":
@@ -240,6 +286,16 @@ export function createPetCardService(deps: PetCardServiceDeps): PetCardService {
         })
         return sent
       }
+      case "attachmentChunk": {
+        const refused = scope(request.conversationId)
+        if (refused) return refused
+        const { uploadId, name, mediaType, size, index, bytes } = request
+        const state = uploads.receive({ uploadId, name, mediaType, size, index, bytes })
+        return state ? ok({ state }) : fail("attachment-missing")
+      }
+      case "attachmentDiscard":
+        uploads.discard(request.uploadId)
+        return ok({ discarded: true })
       case "abort": {
         const refused = scope(request.conversationId)
         if (refused) return refused
@@ -317,6 +373,8 @@ export function createPetCardService(deps: PetCardServiceDeps): PetCardService {
       return answer
     },
     conversationChanged(conversationId) {
+      // A file was picked for the conversation the card was showing.
+      uploads.clear()
       if (held === null || held === conversationId) return
       if (conversationId === null) {
         release()

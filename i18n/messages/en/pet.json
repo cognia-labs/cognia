@@ -197,6 +197,16 @@
       "text": "Open this card from anywhere with a shortcut.",
       "take": "Set a shortcut",
       "dismiss": "Not now"
+    },
+    "attachments": {
+      "attach": "Attach files",
+      "uploading": "Handing over {filename}, {percent}%",
+      "preparing": "Reading {filename}",
+      "failed": "Couldn't hand this file over",
+      "retry": "Try {filename} again",
+      "tooLarge": "Larger than {max} MB",
+      "audio": "{count, plural, =1 {A recording needs} other {# recordings need}} transcribing before sending. Attach {count, plural, =1 {it} other {them}} in the main window.",
+      "only": "{count, plural, =1 {1 file} other {# files}}"
     }
   }
 }

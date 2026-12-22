@@ -81,7 +81,7 @@ import { AnalyzingImage } from "@/components/loading-ui/analyzing-image"
 import { ImageLightbox, type ImageLightboxItem } from "@/components/chat/renderers/image-lightbox"
 import { TooltipIconButton } from "@/components/chat/ui/tooltip-icon-button"
 import { applyOrder, resolveDragEnd } from "@/lib/chat/attachments/reorder"
-import type { RejectReason } from "@/lib/chat/attachments/dispatch"
+import { ATTACHMENT_REJECT_KEY } from "@/lib/chat/attachments/prepare"
 import { isVideoDescriptor } from "@/lib/chat/attachments/video/classify"
 import type { NativeVideoVerdict } from "@/lib/chat/attachments/video/delivery-gate"
 import { formatBytesCompact } from "@/lib/observability/format-utils"
@@ -125,18 +125,6 @@ export interface AttachmentPreviewProps {
    * notice's remedy when the recipient cannot see them.
    */
   onExtractImageText?: (attachmentIds: readonly string[]) => Promise<void>
-}
-
-/** i18n key suffix for a machine-readable rejection reason. */
-const REJECT_KEY: Record<RejectReason, string> = {
-  "not-data-url": "notDataUrl",
-  "unsupported-type": "unsupportedType",
-  empty: "empty",
-  "parse-failed": "parseFailed",
-  "video-undecodable": "videoUndecodable",
-  "video-too-large": "videoTooLarge",
-  "video-unprocessed": "videoUnprocessed",
-  "audio-unprocessed": "audioUnprocessed",
 }
 
 const FILE_TILE_ICONS: Partial<Record<AttachmentMediaCategory, typeof FileTextIcon>> = {
@@ -768,7 +756,7 @@ function StatusBadge({
   }
   if (state.status === "rejected") {
     const reason = state.extracted?.rejectReason
-    const label = reason ? t(`rejectReason.${REJECT_KEY[reason]}` as never) : ""
+    const label = reason ? t(`rejectReason.${ATTACHMENT_REJECT_KEY[reason]}` as never) : ""
     return (
       <span
         className="flex items-center text-destructive"

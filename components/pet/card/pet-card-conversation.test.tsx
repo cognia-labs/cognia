@@ -108,6 +108,7 @@ function session(overrides: Partial<PetCardSession> = {}) {
     retry: jest.fn(),
     refresh: jest.fn(),
     reconcileTail: jest.fn(),
+    subscribeAttachments: jest.fn(() => () => {}),
     ...overrides,
   } as unknown as PetCardSession
   return value
@@ -205,6 +206,114 @@ describe("PetCardConversation", () => {
     )
     expect(input.value).toBe("hi")
     expect(screen.queryByTestId("pet-card-pending-send")).toBeNull()
+  })
+
+  describe("with files", () => {
+    const pdf = () => new File(["hello"], "a.pdf", { type: "application/pdf" })
+    /** Stage one file, which the main window reports ready, then press Send. */
+    const sendWithFile = async (request: jest.Mock, name = "a.pdf") => {
+      renderCard(session({ request: request as never }))
+      await act(async () => {
+        fireEvent.change(screen.getByTestId("pet-card-file-input"), { target: { files: [pdf()] } })
+      })
+      await waitFor(() =>
+        expect(screen.getByTestId("pet-card-attachment")).toHaveAttribute("data-status", "ready")
+      )
+      expect(screen.getByTestId("pet-card-attachment")).toHaveTextContent(name)
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("pet-card-send"))
+      })
+    }
+    const answering = (send: jest.Mock) =>
+      jest.fn(async (kind: string, body: unknown) => {
+        if (kind === "attachmentChunk") return { state: { status: "ready" } }
+        if (kind === "send") return send(body)
+        return {}
+      })
+
+    it("sends the prepared file, then unstages it", async () => {
+      const send = jest.fn(async () => ({ accepted: true }))
+      const request = answering(send)
+      await sendWithFile(request)
+      const { uploadId } = request.mock.calls.find(([kind]) => kind === "attachmentChunk")![1] as {
+        uploadId: string
+      }
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "", attachments: [uploadId] })
+      )
+      expect(screen.getByTestId("pet-card-pending-send")).toHaveTextContent("1 file")
+      await waitFor(() => expect(screen.queryByTestId("pet-card-attachment")).toBeNull())
+    })
+
+    it("hands the file over again when the main window lost it", async () => {
+      const send = jest
+        .fn()
+        .mockRejectedValueOnce(new PetCardBridgeError("attachment-missing"))
+        .mockResolvedValue({ accepted: true })
+      const request = answering(send)
+      await sendWithFile(request)
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+      expect(request.mock.calls.filter(([kind]) => kind === "attachmentChunk")).toHaveLength(2)
+      expect(toast.error).not.toHaveBeenCalled()
+    })
+
+    it("asks before a large attachment goes, and keeps the file on a no", async () => {
+      const send = jest.fn().mockRejectedValue(new PetCardBridgeError("attachments-large", "24000"))
+      await sendWithFile(answering(send))
+      expect(await screen.findByText(/24k tokens/)).toBeInTheDocument()
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+      })
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId("pet-card-attachment")).toBeInTheDocument()
+      expect(screen.queryByTestId("pet-card-pending-send")).toBeNull()
+    })
+
+    it("sends a large attachment once confirmed", async () => {
+      const send = jest
+        .fn()
+        .mockRejectedValueOnce(new PetCardBridgeError("attachments-large", "24000"))
+        .mockResolvedValue({ accepted: true })
+      await sendWithFile(answering(send))
+      await act(async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "Send anyway" }))
+      })
+      await waitFor(() =>
+        expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ confirmedLarge: true }))
+      )
+    })
+
+    it("does not send while a file cannot go, and says so", async () => {
+      const request = jest.fn(async (kind: string) =>
+        kind === "attachmentChunk" ? { state: { status: "rejected", reason: "parse-failed" } } : {}
+      )
+      renderCard(session({ request: request as never }))
+      await act(async () => {
+        fireEvent.change(screen.getByTestId("pet-card-file-input"), { target: { files: [pdf()] } })
+      })
+      expect(await screen.findByText("Couldn't parse this file")).toBeInTheDocument()
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("pet-card-send"))
+      })
+      expect(toast.error).toHaveBeenCalled()
+      expect(request.mock.calls.some(([kind]) => kind === "send")).toBe(false)
+    })
+
+    it("stages dropped files, leaves dragged text alone and names a refused recording", async () => {
+      renderCard(session({ request: answering(jest.fn()) as never }))
+      const card = screen.getByTestId("pet-card-conversation")
+      fireEvent.dragEnter(card, { dataTransfer: { types: ["text/plain"] } })
+      expect(screen.queryByTestId("pet-card-drop")).toBeNull()
+      fireEvent.dragEnter(card, { dataTransfer: { types: ["Files"] } })
+      expect(screen.getByTestId("pet-card-drop")).toBeInTheDocument()
+      const files = [pdf(), new File(["x"], "memo.mp3", { type: "audio/mpeg" })]
+      await act(async () => {
+        fireEvent.drop(card, { dataTransfer: { types: ["Files"], files, items: [] } })
+      })
+      expect(screen.queryByTestId("pet-card-drop")).toBeNull()
+      await waitFor(() => expect(screen.getAllByTestId("pet-card-attachment")).toHaveLength(1))
+      expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("main window"))
+    })
   })
 
   it("answers and dismisses approvals through the main window", async () => {

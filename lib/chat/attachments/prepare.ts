@@ -3,9 +3,22 @@
 import { downscaleImage } from "@/lib/utils/image-bytes"
 import { isAnimatedGif } from "@/lib/images/gif"
 import { detectDocumentTypeFromFilename } from "@cognia/document/support-matrix"
+import type { RejectReason } from "./dispatch"
 import { isGifDescriptor, videoMediaTypeOf } from "./video/classify"
 
 export const COMPOSER_IMAGE_MAX_LONG_EDGE = 1568
+
+/** The `chat.composer.attachments.rejectReason` key for each rejection. */
+export const ATTACHMENT_REJECT_KEY: Record<RejectReason, string> = {
+  "not-data-url": "notDataUrl",
+  "unsupported-type": "unsupportedType",
+  empty: "empty",
+  "parse-failed": "parseFailed",
+  "video-undecodable": "videoUndecodable",
+  "video-too-large": "videoTooLarge",
+  "video-unprocessed": "videoUnprocessed",
+  "audio-unprocessed": "audioUnprocessed",
+}
 
 /**
  * How many files one message may carry, and how large each may be.

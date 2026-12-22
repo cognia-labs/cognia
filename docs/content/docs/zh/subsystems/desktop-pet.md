@@ -124,6 +124,7 @@ flowchart LR
 | 通道两端 | `lib/pet/card/bridge.ts` | 经 `cognia-pet-card` BroadcastChannel 的 `startMainCardBridge`（主窗口）与 `connectCardBridge`（卡片） |
 | 主窗口服务 | `lib/pet/card/service.ts` | 对话范围核对、按请求 id 记住答复、发送去重、在场租约 |
 | 实际接线 | `components/pet/pet-card-host.tsx` | 仅在 Tauri 里由 `PetMainRuntime` 挂载；经聊天运行时的桥作答并推送状态 |
+| 卡片里的文件 | `lib/pet/card/uploads.ts`、`lib/pet/card/upload-client.ts` | 主窗口暂存交来的文件；卡片逐块上传 |
 | 卡片会话 | `hooks/pet/use-pet-card-session.ts` | 连接、快照、帧缓存与重放、续租 |
 | 卡片视图 | `components/pet/card/` | 连接中 / 连不上状态、首次选择桌宠、对话、紧凑输入框、钉住与收起、快捷键提示 |
 | 原生窗口 | `src-tauri/src/pet_window/card.rs`、`lib/tauri/pet-card-window.ts` | 定位、跟随、钉住、毛玻璃、收起、事件 |
@@ -134,7 +135,7 @@ flowchart LR
 `markRead`、`clear`、`choosePet`）按 `requestId` 记住答复（最近 128 条），重发的请求得到第一次的答复。发送还按对话与
 `clientRequestId` 去重，所以卡片可以重发一个答复丢失的发送。凡是指明对话的请求，若该对话已不是桌宠对话，回 `conversation-changed`
 （没有桌宠时回 `no-pet`）。主窗口在它那端启动时推送 `ready`；桌宠、桌宠对话，或桌宠 Agent 的名字、头像变化时推送
-`conversation-changed`；另有 `state`（运行状态、错误、排队的追问、未读数及其水位、转写修订号）和 `approvals`，都只在有变化时推送。
+`conversation-changed`；另有 `state`（运行状态、错误、排队的追问、未读数及其水位、转写修订号）、`approvals` 和 `attachment`（交来的文件进行到哪一步），都只在有变化时推送。
 
 **历史与进行中的轮次。** 卡片经 `timeline` 和 `turnMessages` 按时间线分页读取历史，由 `readTranscriptTimeline` /
 `readTranscriptTurnMessages`（`lib/companion/desktop-message-source.ts`）作答，这和配对设备读的是同一个投影；绘制用主聊天的
@@ -161,6 +162,19 @@ flowchart LR
 发送经 `submitChatMessage`（`hooks/chat/chat-send-bridge.ts`），输入一进入转写就回 `accepted`，因此主聊天自己的插话或排队规则照常生效。
 卡片把这条消息显示为待发，直到时间线修订号越过受理时的修订号。审批用主聊天的 `PendingDecisionSurface`。卡片被看到时，按它显示的水位把对话标为已读
 （`markSessionRead(id, readThrough)`），之后到达的消息仍是未读。卡片菜单可在主窗口打开对话或设置 → 桌宠（主窗口隐藏时先把它带到前面），并提供带桌宠确认的「清空对话」。
+
+**从卡片发文件。** 回形针、粘贴，或把文件拖到卡片上，都按主输入框的限制暂存（最多 6 个，每个 10 MB；在本机采样的视频 500 MB），提示语也相同
+（`hooks/pet/use-pet-card-attachments.ts`）。卡片没有文档解析器、视频采样器和插件，所以把每个文件交给主窗口：`attachmentChunk` 每次 1 MB，
+一次一块，每次答复都说明接下来要哪一块。重复的块不会加两次，答复丢失可以续传，主窗口已不持有的上传（`attachment-missing`）从头再来。
+字节到齐后，`prepareOutboundAttachment`（`lib/chat/attachments/prepare-outbound.ts`）执行主输入框的检查、提取和视频采样，
+并用 `attachment` 事件报告进度、`ready` 或被拒原因。
+
+`send` 按顺序写明上传，可以不带文字。主窗口用 `buildSendContent` 组装消息，和主输入框是同一个调用，因此脱敏门禁和摘录预算同样生效。超过内联 token 上限时回
+`attachments-large` 并附估算值；卡片显示主输入框的确认框，确认后带 `confirmedLarge` 重发。消息被受理之前，卡片一直保留文件。主窗口只在卡片的在场租约内、
+且对话未变时持有上传，发送带走后即释放。
+
+卡片不收录音：转录要计费，还要先选模型，只有主输入框提供。视频按默认设置采样，选帧和裁剪也只在主输入框里有。卡片窗口和主窗口一样关掉了 Tauri 自己的拖放处理，
+页面才能收到拖入的文件；选文件用的是网页自己的文件输入，所以不需要对话框权限。
 
 ## 卡片窗口
 

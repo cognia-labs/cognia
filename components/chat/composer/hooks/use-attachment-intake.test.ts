@@ -13,7 +13,13 @@ jest.mock("sonner", () => ({
     dismiss: jest.fn(),
   },
 }))
-jest.mock("@cognia/logging", () => ({ loggers: { chat: { warn: jest.fn(), error: jest.fn() } } }))
+jest.mock("@cognia/logging", () => {
+  const actual = jest.requireActual("@cognia/logging")
+  return {
+    ...actual,
+    loggers: { ...actual.loggers, chat: { warn: jest.fn(), error: jest.fn() } },
+  }
+})
 jest.mock("@/lib/chat/attachments/prepare", () => ({
   COMPOSER_MAX_ATTACHMENTS: 3,
   COMPOSER_MAX_ATTACHMENT_BYTES: 1024,

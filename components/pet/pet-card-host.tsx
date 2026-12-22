@@ -14,6 +14,7 @@ import { useTranslations } from "next-intl"
 import type { PendingApproval } from "@cognia/agent-config-types"
 import { answerChatApproval, stopChatTurn } from "@/hooks/chat/chat-control-bridge"
 import { submitChatMessage } from "@/hooks/chat/chat-send-bridge"
+import type { PreparedOutboundAttachment } from "@/lib/chat/attachments/prepare-outbound"
 import { focusSessionInItsWorkspace } from "@/lib/chat/focus-session"
 import { listResolvedCharacters, resolveCharacterById } from "@/lib/db/characters"
 import { getMessageMedia } from "@/lib/db/message-media"
@@ -33,6 +34,7 @@ import {
 } from "@/lib/pet/card/main-state"
 import {
   PET_CARD_PANE_ID,
+  type PetCardAttachmentState,
   type PetCardConversationState,
   type PetCardSnapshot,
 } from "@/lib/pet/card/protocol"
@@ -64,8 +66,9 @@ async function readBytes(blob: Blob): Promise<Uint8Array> {
 /** The live wiring of the card service. */
 export function livePetCardServiceDeps(
   templateCopy: () => PetTemplateCopy,
-  conversationState: (conversationId: string) => Promise<PetCardConversationState>
-): PetCardServiceDeps {
+  conversationState: (conversationId: string) => Promise<PetCardConversationState>,
+  attachmentChanged: (uploadId: string, state: PetCardAttachmentState) => void
+): PetCardServiceDeps<PreparedOutboundAttachment> {
   return {
     conversationId: () => readTopic("pet.conversation")?.conversationId ?? null,
     async snapshot(): Promise<PetCardSnapshot> {
@@ -117,7 +120,33 @@ export function livePetCardServiceDeps(
       if (!blob) return null
       return { mediaType: blob.type || media.mediaType, bytes: await readBytes(blob) }
     },
-    send: (conversationId, text) => submitChatMessage(conversationId, text),
+    async send(conversationId, { text, attachments, confirmedLarge }) {
+      if (attachments.length === 0) return submitChatMessage(conversationId, text)
+      // What the main composer does with its staged files: build the message
+      // from the prepared results, refuse it whole when one is unusable, and
+      // ask before it carries more than the inline ceiling.
+      const { buildSendContent, INLINE_TOKEN_CEILING } =
+        await import("@/lib/chat/attachments/send-content")
+      const built = await buildSendContent(
+        text,
+        attachments.map((attachment) => attachment.submitted),
+        {
+          precomputed: new Map(
+            attachments.map(({ submitted, extracted }) => [submitted.id, extracted])
+          ),
+        }
+      )
+      if (built.rejected.length > 0) return "attachment-rejected"
+      if (built.tokens > INLINE_TOKEN_CEILING && !confirmedLarge) {
+        return { largeTokens: built.tokens }
+      }
+      return submitChatMessage(conversationId, built.content, built.manifest)
+    },
+    async prepareAttachment({ uploadId, file }, signal, onProgress) {
+      const { prepareOutboundAttachment } = await import("@/lib/chat/attachments/prepare-outbound")
+      return prepareOutboundAttachment({ id: uploadId, file, signal, onProgress })
+    },
+    attachmentChanged,
     async stop(conversationId) {
       const status = sliceOf(conversationId)?.status
       if (status !== "streaming" && status !== "awaiting_approval") return "idle"
@@ -243,7 +272,8 @@ export function PetCardHost(): null {
       livePetCardServiceDeps(
         () => copyRef.current,
         async (id) =>
-          stateOf(id, id === conversationId && rows ? rows : await readConversationRows(id))
+          stateOf(id, id === conversationId && rows ? rows : await readConversationRows(id)),
+        (uploadId, state) => bridge?.emit({ event: "attachment", uploadId, state })
       )
     )
 

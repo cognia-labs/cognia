@@ -38331,6 +38331,16 @@
         "heading": "{tool} needs your OK",
         "waitingBehind": "{count, plural, one {# more is waiting} other {# more are waiting}}"
       },
+      "attachments": {
+        "attach": "Attach files",
+        "audio": "{count, plural, =1 {A recording needs} other {# recordings need}} transcribing before sending. Attach {count, plural, =1 {it} other {them}} in the main window.",
+        "failed": "Couldn't hand this file over",
+        "only": "{count, plural, =1 {1 file} other {# files}}",
+        "preparing": "Reading {filename}",
+        "retry": "Try {filename} again",
+        "tooLarge": "Larger than {max} MB",
+        "uploading": "Handing over {filename}, {percent}%"
+      },
       "composer": {
         "label": "Message to {name}",
         "placeholder": "Message {name}",

@@ -84,6 +84,11 @@ export interface PetCardSession {
   request: CardBridge["request"]
   /** Pages the pet conversation's history through the main window. */
   source: TranscriptSource
+  /**
+   * Follow the files this card handed over: `attachment` when one moved on,
+   * `ready` when the main window restarted and holds none of them any more.
+   */
+  subscribeAttachments(listener: PetCardAttachmentListener): () => void
   /** Start over after `unreachable`. */
   retry(): void
   /** Take a fresh snapshot (after a write the card made). */
@@ -94,6 +99,10 @@ export interface PetCardSession {
    */
   reconcileTail(): void
 }
+
+export type PetCardAttachmentListener = (
+  event: Extract<PetCardEvent, { event: "attachment" | "ready" }>
+) => void
 
 export interface PetCardSessionOptions {
   channel?: PetCardChannelLike
@@ -120,11 +129,14 @@ interface CardLink {
   detach(bridge: CardBridge): void
   subscribeRevision(listener: (conversationId: string, revision: number) => void): () => void
   publishRevision(conversationId: string, revision: number): void
+  subscribeAttachments(listener: PetCardAttachmentListener): () => void
+  publishAttachment(event: Parameters<PetCardAttachmentListener>[0]): void
 }
 
 function createCardLink(): CardLink {
   let current: CardBridge | null = null
   const listeners = new Set<(conversationId: string, revision: number) => void>()
+  const attachmentListeners = new Set<PetCardAttachmentListener>()
   return {
     request: (kind, body, requestOptions) => {
       if (!current) return Promise.reject(new Error("pet card bridge is not connected"))
@@ -142,6 +154,13 @@ function createCardLink(): CardLink {
     },
     publishRevision(conversationId, revision) {
       for (const listener of listeners) listener(conversationId, revision)
+    },
+    subscribeAttachments(listener) {
+      attachmentListeners.add(listener)
+      return () => attachmentListeners.delete(listener)
+    },
+    publishAttachment(event) {
+      for (const listener of attachmentListeners) listener(event)
     },
   }
 }
@@ -216,8 +235,14 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
       if (disposed) return
       switch (event.event) {
         case "ready":
+          link.publishAttachment(event)
+          load(0)
+          return
         case "conversation-changed":
           load(0)
+          return
+        case "attachment":
+          link.publishAttachment(event)
           return
         case "state":
           if (event.state.conversationId !== conversationId) return
@@ -364,6 +389,7 @@ export function usePetCardSession(options: PetCardSessionOptions = {}): PetCardS
     tail,
     request,
     source,
+    subscribeAttachments: link.subscribeAttachments,
     retry,
     refresh,
     reconcileTail,

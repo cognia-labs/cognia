@@ -591,6 +591,9 @@ fn open_card_claimed<R: Runtime>(app: &AppHandle<R>, opts: PetCardOpts) -> Resul
     .visible_on_all_workspaces(opts.pinned && !cfg!(target_os = "macos"))
     .focused(false)
     .visible(false)
+    // The page takes dropped files itself (as the main window does with
+    // `dragDropEnabled: false`); Tauri's own handler would swallow them.
+    .disable_drag_drop_handler()
     .min_inner_size(MIN_SIZE.0, MIN_SIZE.1)
     .inner_size(logical.0, logical.1);
     if let Some(effects) = effects_for(appearance.material) {

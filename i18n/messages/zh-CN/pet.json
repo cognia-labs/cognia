@@ -197,6 +197,16 @@
       "text": "设置一个快捷键，在任何地方都能打开这张卡片。",
       "take": "设置快捷键",
       "dismiss": "以后再说"
+    },
+    "attachments": {
+      "attach": "添加附件",
+      "uploading": "正在传送 {filename}，{percent}%",
+      "preparing": "正在读取 {filename}",
+      "failed": "文件没有传送成功",
+      "retry": "重新传送 {filename}",
+      "tooLarge": "超过 {max} MB",
+      "audio": "{count, plural, other {# 个录音}}需要先转录才能发送，请在主窗口添加。",
+      "only": "{count, plural, other {# 个文件}}"
     }
   }
 }

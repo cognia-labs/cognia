@@ -192,6 +192,7 @@ window itself is described in [The card window](#the-card-window).
 | Two ends of the channel | `lib/pet/card/bridge.ts` | `startMainCardBridge` (main) and `connectCardBridge` (card) over the `cognia-pet-card` BroadcastChannel |
 | The main window's service | `lib/pet/card/service.ts` | Scope check, request-id memory, send dedupe, presence lease |
 | Live wiring | `components/pet/pet-card-host.tsx` | Mounted by `PetMainRuntime` under Tauri only; answers through the chat runtime's bridges and pushes state |
+| Files from the card | `lib/pet/card/uploads.ts`, `lib/pet/card/upload-client.ts` | The main window's store of handed-over files; the card's chunk-by-chunk upload |
 | The card's session | `hooks/pet/use-pet-card-session.ts` | Connect, snapshot, frame buffer and replay, presence renewal |
 | The card's view | `components/pet/card/` | Connecting / unreachable states, first-pet picker, conversation, compact composer, pin and collapse, the shortcut offer |
 | The native window | `src-tauri/src/pet_window/card.rs`, `lib/tauri/pet-card-window.ts` | Placement, follow, pin, glass, collapse, events |
@@ -205,8 +206,8 @@ retried request gets the first answer. A send is also deduped by conversation an
 retry a send whose answer was lost. Any request that names a conversation is refused with `conversation-changed`
 unless it is still the pet conversation (`no-pet` when there is no pet). The main window pushes `ready` when its end
 starts, `conversation-changed` when the pet, its conversation, or the pet Agent's name or avatar changes, `state`
-(run status, error, queued follow-ups, unread count and its watermark, transcript revision) and `approvals`, each only
-when it changed.
+(run status, error, queued follow-ups, unread count and its watermark, transcript revision), `approvals` and
+`attachment` (where a handed-over file stands), each only when it changed.
 
 **History and the running turn.** The card reads history as timeline pages through `timeline` and `turnMessages`,
 answered by `readTranscriptTimeline` / `readTranscriptTurnMessages` (`lib/companion/desktop-message-source.ts`), the
@@ -246,6 +247,26 @@ timeline revision moves past the one at which it was accepted. Approvals use the
 Reading the card marks the conversation read through the watermark it was shown (`markSessionRead(id, readThrough)`),
 so a message that arrived later stays unread. The card's menu opens the conversation or Settings → Pet in the main
 window, bringing a hidden main window forward first, and offers Clear conversation with the pet's confirm.
+
+**Files from the card.** The paperclip, a paste or a drop on the card stages files under the main composer's own limits
+(six files, 10 MB each, 500 MB for a video sampled on this device) and with its notices
+(`hooks/pet/use-pet-card-attachments.ts`). The card has no parsers, no video sampler and no plugins, so it hands every
+file to the main window: `attachmentChunk` requests of 1 MB, one at a time, each answered with the chunk wanted next.
+A repeated chunk is not added twice, a lost answer resumes, and an upload the main window no longer holds
+(`attachment-missing`) starts over. Once the bytes are in, `prepareOutboundAttachment`
+(`lib/chat/attachments/prepare-outbound.ts`) runs the composer's gate, extraction and video sampling, and `attachment`
+events report progress, `ready`, or the reason it was refused.
+
+`send` names the uploads in order and may carry no words. The main window builds the message with `buildSendContent`,
+the same call the main composer makes, so the redaction gate and the excerpt budget apply. Above the inline token
+ceiling it answers `attachments-large` with the estimate; the card shows the composer's confirm and sends again with
+`confirmedLarge`. The card keeps each file until the message is accepted. The main window keeps an upload only as long
+as the card's presence lease and the conversation it was picked for, and lets it go once a send carried it.
+
+A recording is refused in the card: transcribing is metered and needs a model picked, which only the main composer
+offers. Video sampling uses the default settings there; choosing frames or trimming is also the main composer's. The
+card's window turns Tauri's own drop handler off, as the main window does, so the page receives dropped files, and it
+needs no dialog permission because the picker is the page's file input.
 
 ## The card window
 

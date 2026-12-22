@@ -38331,6 +38331,16 @@
         "heading": "{tool}需要你确认",
         "waitingBehind": "{count, plural, other {还有 # 项在等待}}"
       },
+      "attachments": {
+        "attach": "添加附件",
+        "audio": "{count, plural, other {# 个录音}}需要先转录才能发送，请在主窗口添加。",
+        "failed": "文件没有传送成功",
+        "only": "{count, plural, other {# 个文件}}",
+        "preparing": "正在读取 {filename}",
+        "retry": "重新传送 {filename}",
+        "tooLarge": "超过 {max} MB",
+        "uploading": "正在传送 {filename}，{percent}%"
+      },
       "composer": {
         "label": "发给{name}的消息",
         "placeholder": "给{name}发消息",

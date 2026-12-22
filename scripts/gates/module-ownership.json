@@ -183,6 +183,7 @@
         "components/chat/composer.tsx",
         "components/chat/composer/computer-use-target-picker.tsx",
         "components/chat/composer/model-picker.tsx",
+        "components/chat/composer/oversize-attachment-dialog.tsx",
         "components/chat/decisions/pending-decision-surface.tsx",
         "components/chat/empty-state.tsx",
         "components/chat/markdown-renderer.tsx",

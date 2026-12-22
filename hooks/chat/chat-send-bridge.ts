@@ -14,7 +14,9 @@
  * resolution).
  */
 
+import type { SendContent } from "@cognia/agent-config-types"
 import type { AutomatedTurnProducer } from "@cognia/agent-config-types/automated-turn"
+import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 
 /**
  * What a send did with the input: it reached the transcript (`accepted`), the
@@ -28,13 +30,15 @@ export type ChatSendOutcome = "accepted" | "busy" | "refused"
  * The chat hook's send, as registered. Settles with what happened to the input
  * (never rejects). `onInputAccepted` runs once, the moment a user or steer row
  * takes the input — for some lanes well before the promise settles, which may
- * wait for the turn itself.
+ * wait for the turn itself. `attachmentManifest` describes the leading
+ * attachment blocks of a structured `content` (`buildSendContent`).
  */
 export type ChatSendBridge = (
-  text: string,
+  content: SendContent,
   sessionId: string,
   automatedTurn?: AutomatedTurnProducer,
-  onInputAccepted?: () => void
+  onInputAccepted?: () => void,
+  attachmentManifest?: readonly AttachmentManifestEntry[]
 ) => Promise<ChatSendOutcome>
 
 /** Whether a send's rejection is the turn lock's "busy" (`use-agent-chat-controller.ts`). */
@@ -108,23 +112,33 @@ export function submitAutomatedChatMessage(
   })
 }
 
+function isEmptyContent(content: SendContent): boolean {
+  return typeof content === "string" ? !content.trim() : content.length === 0
+}
+
 /**
- * Send `text` into `sessionId` as the person's own message from a surface
+ * Send `content` into `sessionId` as the person's own message from a surface
  * outside the chat runtime's tree that must report what happened (the pet
  * card, through the main window). Settles `accepted` as soon as the input
  * reaches the transcript, never waiting for the turn; `unavailable` when no
- * chat runtime is registered.
+ * chat runtime is registered. Attachments go in as the composer builds them:
+ * `content` and `attachmentManifest` from `buildSendContent`.
  */
 export function submitChatMessage(
   sessionId: string,
-  text: string
+  content: SendContent,
+  attachmentManifest?: readonly AttachmentManifestEntry[]
 ): Promise<ChatSendOutcome | "unavailable"> {
   const send = bridge
   if (!send) return Promise.resolve("unavailable")
-  if (!sessionId || !text.trim()) return Promise.resolve("refused")
+  if (!sessionId || isEmptyContent(content)) return Promise.resolve("refused")
   return new Promise<ChatSendOutcome>((resolve) => {
     try {
-      Promise.resolve(send(text, sessionId, undefined, () => resolve("accepted"))).then(
+      const accepted = () => resolve("accepted")
+      const settled = attachmentManifest?.length
+        ? send(content, sessionId, undefined, accepted, attachmentManifest)
+        : send(content, sessionId, undefined, accepted)
+      Promise.resolve(settled).then(
         (outcome) => resolve(outcome),
         () => resolve("refused")
       )

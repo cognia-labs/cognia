@@ -977,12 +977,13 @@ export function useAgentChat() {
   useEffect(() => {
     ensureRendererProjectCoordinatorHostAdapter()
     return registerChatSendBridge(
-      (text, targetSessionId, automatedTurn, onInputAccepted) =>
+      (content, targetSessionId, automatedTurn, onInputAccepted, attachmentManifest) =>
         sendRef
-          .current?.(text, undefined, {
+          .current?.(content, undefined, {
             sessionId: targetSessionId,
             ...(automatedTurn ? { automatedTurn } : { localAuthorization: LOCAL_PERSON_RUN }),
             ...(onInputAccepted ? { onInputAccepted } : {}),
+            ...(attachmentManifest ? { attachmentManifest } : {}),
           })
           .then(
             (reached) => (reached === true ? "accepted" : "refused"),

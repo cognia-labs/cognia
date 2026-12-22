@@ -1,7 +1,7 @@
 # 桌宠对话伴侣实施计划（ADR-0273）
 
 日期：2026-12-20
-状态：已评审（2026-12-20，Q1–Q7 与第 13 节新增默认值全部采纳建议）；ADR-0273 已接受；P1 进行中（WP1–WP7 已实现；P0 第 1 项已通过，第 2、3 项待使用者确认）
+状态：已评审（2026-12-20，Q1–Q7 与第 13 节新增默认值全部采纳建议）；ADR-0273 已接受；P1 进行中（WP1–WP7 已实现，P2 的 WP8 已实现；P0 第 1 项已通过，第 2、3 项待使用者确认）
 关联：[ADR-0273](../content/docs/en/adr/0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation.md)（取代 ADR-0058，修订 ADR-0219）；术语见 `CONTEXT.md`「Desktop pet」一节。
 深度：重（UI、Dexie、AI 运行时、Tauri 窗口与 capability、插件契约、配对协议、工作流节点、`cognia-plugins` 仓库）
 证据基线：`dev` 的 `6548df4602`。下文「已确认」指在该版本代码里读到；「推断」指由已确认事实推出；「待定」指需评审或真机才能决定。
@@ -131,30 +131,31 @@ flowchart LR
 
 通道是 BroadcastChannel `cognia-pet-card`（立绘桥 `cognia-pet-figure` 的同一做法）。信封 `{ v: 1, t: "request" | "result" | "event" }`；请求带 `requestId` 与 `source: "pet-card"`，主窗口逐字段校验：未知 `kind`、缺 `requestId`、来源不是卡片一律不执行（格式错的请求回 `failed`）。超时 10 秒；卡片连接时按 1s、3s、7s 重试，仍无应答显示“打开主窗口”。改写类请求（`send`、`abort`、`approve`、`dismissApproval`、`markRead`、`clear`、`choosePet`）按 `requestId` 记住答复（最近 128 条），重发得到同一答复；凡带 `conversationId` 的请求先核对它仍是桌宠对话，否则回 `conversation-changed`（无桌宠时 `no-pet`）。
 
-| `kind`                  | 入参                                                                                              | 结果                                                                                              | 幂等                                               |
-| ----------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `snapshot`              | —                                                                                                 | 桌宠 Character（无则 `null`）、`conversationId`、`dndUntil`、对话状态、待答审批、进行中轮次的消息 | 只读                                               |
-| `presence`              | 可选 `leaving`                                                                                    | `{ held }`：主窗口为桌宠对话登记卡片窗格，45 秒内未续则释放                                       | 续租                                               |
-| `timeline`              | 时间线分页请求（`TRANSCRIPT_TIMELINE_PAGE_MAX`）                                                  | 一页时间线（配对设备同一投影）；转写错误码（如 `TRANSCRIPT_STALE`）原样返回                       | 只读                                               |
-| `turnMessages`          | 轮次详情分页请求                                                                                  | 该轮的一页消息                                                                                    | 只读                                               |
-| `media`                 | `conversationId`、64 位十六进制哈希、`thumbnail` / `canonical`                                    | 字节与类型；只给该对话引用过的媒体                                                                | 只读                                               |
-| `send`                  | `conversationId`、`clientRequestId`、`text`                                                       | 输入进入转写即 `accepted`（不等轮次结束），或 `busy` / `failed`                                   | 同一 `conversationId` + `clientRequestId` 只发一次 |
-| `abort`                 | `conversationId`                                                                                  | `stopped` 或 `idle`                                                                               | 重复无副作用                                       |
-| `approve`               | `conversationId`、`approvalRequestId`、`decision`、可选 `message` / `updatedInput` / `forRequest` | 结果；已答过回 `already-resolved`，不允许“总是允许”回 `not-permitted`                             | 按 `requestId`                                     |
-| `dismissApproval`       | `conversationId`、`approvalRequestId`                                                             | 只清掉已中断的审批提示                                                                            | 重复无副作用                                       |
-| `markRead`              | `conversationId`、`readThrough`（卡片看到的未读水位）                                             | 结果；水位之后到达的消息不被清掉                                                                  | 单调                                               |
-| `clear`                 | `conversationId`、`confirm: true`                                                                 | 新 `conversationId` 与旧对话是否保留                                                              | 按 `requestId`                                     |
-| `openInMain`            | `conversation` 或 `pet-settings`                                                                  | 结果                                                                                              | —                                                  |
-| `pickerOptions`         | —                                                                                                 | 可选的 Character（id、名称、头像色与表情）                                                        | 只读                                               |
-| `choosePet`             | `{ characterId }` 或 `{ template: { name } }`                                                     | 新桌宠对话 id                                                                                     | 按 `requestId`                                     |
-| `activity`（P3）        | —                                                                                                 | 托盘快照                                                                                          | 只读                                               |
-| `attachmentChunk`（P2） | `uploadId`、序号、字节                                                                            | 结果                                                                                              | 按序号去重                                         |
+| `kind`              | 入参                                                                                                  | 结果                                                                                              | 幂等                                               |
+| ------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `snapshot`          | —                                                                                                     | 桌宠 Character（无则 `null`）、`conversationId`、`dndUntil`、对话状态、待答审批、进行中轮次的消息 | 只读                                               |
+| `presence`          | 可选 `leaving`                                                                                        | `{ held }`：主窗口为桌宠对话登记卡片窗格，45 秒内未续则释放                                       | 续租                                               |
+| `timeline`          | 时间线分页请求（`TRANSCRIPT_TIMELINE_PAGE_MAX`）                                                      | 一页时间线（配对设备同一投影）；转写错误码（如 `TRANSCRIPT_STALE`）原样返回                       | 只读                                               |
+| `turnMessages`      | 轮次详情分页请求                                                                                      | 该轮的一页消息                                                                                    | 只读                                               |
+| `media`             | `conversationId`、64 位十六进制哈希、`thumbnail` / `canonical`                                        | 字节与类型；只给该对话引用过的媒体                                                                | 只读                                               |
+| `send`              | `conversationId`、`clientRequestId`、`text`、可选 `attachments`（`uploadId` 列表）与 `confirmedLarge` | 输入进入转写即 `accepted`（不等轮次结束），或 `busy` / `failed`                                   | 同一 `conversationId` + `clientRequestId` 只发一次 |
+| `abort`             | `conversationId`                                                                                      | `stopped` 或 `idle`                                                                               | 重复无副作用                                       |
+| `approve`           | `conversationId`、`approvalRequestId`、`decision`、可选 `message` / `updatedInput` / `forRequest`     | 结果；已答过回 `already-resolved`，不允许“总是允许”回 `not-permitted`                             | 按 `requestId`                                     |
+| `dismissApproval`   | `conversationId`、`approvalRequestId`                                                                 | 只清掉已中断的审批提示                                                                            | 重复无副作用                                       |
+| `markRead`          | `conversationId`、`readThrough`（卡片看到的未读水位）                                                 | 结果；水位之后到达的消息不被清掉                                                                  | 单调                                               |
+| `clear`             | `conversationId`、`confirm: true`                                                                     | 新 `conversationId` 与旧对话是否保留                                                              | 按 `requestId`                                     |
+| `openInMain`        | `conversation` 或 `pet-settings`                                                                      | 结果                                                                                              | —                                                  |
+| `pickerOptions`     | —                                                                                                     | 可选的 Character（id、名称、头像色与表情）                                                        | 只读                                               |
+| `choosePet`         | `{ characterId }` 或 `{ template: { name } }`                                                         | 新桌宠对话 id                                                                                     | 按 `requestId`                                     |
+| `activity`（P3）    | —                                                                                                     | 托盘快照                                                                                          | 只读                                               |
+| `attachmentChunk`   | `conversationId`、`uploadId`、文件名、类型、总大小、序号、字节（每块 1 MB）                           | `state`：接下来要哪一块、处理中、可发送或被拒原因；不认识的上传回 `attachment-missing`            | 按序号去重                                         |
+| `attachmentDiscard` | `uploadId`                                                                                            | 结果                                                                                              | 重复无副作用                                       |
 
-错误码：`no-pet`、`conversation-changed`、`busy`、`already-resolved`、`not-permitted`、`not-found`、`transcript`（带原错误码）、`unavailable`、`failed`。计划初稿里的 `pii-blocked` 不存在：用户打的字不过门禁（§6）。`send` 不返回 `userMessageId`：发送参数没有调用方指定 id 的入口，卡片显示待发气泡，直到时间线修订号越过受理时的修订号。
+错误码：`no-pet`、`conversation-changed`、`busy`、`already-resolved`、`not-permitted`、`not-found`、`transcript`（带原错误码）、`attachment-missing`、`attachment-pending`、`attachment-rejected`、`attachments-large`（带估算 token 数）、`unavailable`、`failed`。计划初稿里的 `pii-blocked` 不存在：用户打的字不过门禁（§6）。`send` 不返回 `userMessageId`：发送参数没有调用方指定 id 的入口，卡片显示待发气泡，直到时间线修订号越过受理时的修订号。
 
-主窗口发往卡片的事件：`ready`（主窗口桥启动）、`conversation-changed`（换桌宠、清空、桌宠 Character 改名或换头像）、`state`（运行状态、错误、排队的追问、未读与水位、转写修订号；去重后才发）、`approvals`、`activity`（P3）。发往立绘的状态走立绘桥 `cognia-pet-figure` 的快照（WP6，不另设 Tauri 事件）：`activity`（`idle`、`thinking`、`speaking`、`waiting`、`error`，由主窗口从桌宠对话的聊天切片算出）、未读、勿扰。`listening` 随 WP13、托盘最高状态随 WP12 并入同一个 `activity`。旧的 `cross-window-bridge` 已在 WP1 删除。
+主窗口发往卡片的事件：`ready`（主窗口桥启动）、`conversation-changed`（换桌宠、清空、桌宠 Character 改名或换头像）、`state`（运行状态、错误、排队的追问、未读与水位、转写修订号；去重后才发）、`approvals`、`attachment`（交来的文件进行到哪一步）、`activity`（P3）。发往立绘的状态走立绘桥 `cognia-pet-figure` 的快照（WP6，不另设 Tauri 事件）：`activity`（`idle`、`thinking`、`speaking`、`waiting`、`error`，由主窗口从桌宠对话的聊天切片算出）、未读、勿扰。`listening` 随 WP13、托盘最高状态随 WP12 并入同一个 `activity`。旧的 `cross-window-bridge` 已在 WP1 删除。
 
-**卡片的绘制。** 卡片没有本地库：账户数据库只在主窗口解锁，未启动运行时的窗口打开 `getDb` 会读到旧库。所以卡片用主聊天的共用渲染器，在消息渲染上下文里打开 `storeless`：读写本地库的部件（子代理、Squad、派生任务、项目线程、建议线程、视频任务）画成一行“在主窗口查看”，其余部件跳过本地读取，媒体只经 `media` 请求取字节。输入框是卡片自己的紧凑输入框（Enter 发送、Shift+Enter 换行、输入法组合中不发送、失败退回文字），`ComposerBox` 依赖主输入框的状态与 Dexie 草稿，不在卡片里用；附件、截屏、听写随 P2。
+**卡片的绘制。** 卡片没有本地库：账户数据库只在主窗口解锁，未启动运行时的窗口打开 `getDb` 会读到旧库。所以卡片用主聊天的共用渲染器，在消息渲染上下文里打开 `storeless`：读写本地库的部件（子代理、Squad、派生任务、项目线程、建议线程、视频任务）画成一行“在主窗口查看”，其余部件跳过本地读取，媒体只经 `media` 请求取字节。输入框是卡片自己的紧凑输入框（Enter 发送、Shift+Enter 换行、输入法组合中不发送、失败退回文字），`ComposerBox` 依赖主输入框的状态与 Dexie 草稿，不在卡片里用；附件已在 WP8 加入，截屏、听写随 WP9。
 
 ### 4.3 数据
 
@@ -190,7 +191,7 @@ flowchart LR
 - **右键菜单**：立绘窗口用 Tauri 的 JS 菜单 API（`@tauri-apps/api/menu`，`lib/pet/figure/context-menu.ts`）在光标处弹出原生菜单，菜单项经立绘桥（BroadcastChannel `cognia-pet-figure`）把请求交给主窗口。
 - **全屏**：设置项实际叫 `desktopPet.showOverFullscreen`（和立绘的其他窗口设置放在一起），经 `pet_window_set_show_over_fullscreen` 实时生效，代码在 `src-tauri/src/pet_window/fullscreen.rs`。macOS 由它决定集合行为是否含 `FullScreenAuxiliary`；Windows 用 `SHQueryUserNotificationState` 轮询（2 秒）在全屏时隐藏立绘；Linux 不检测，设置项在 Linux 上标注不可用（类型注释、界面标注、测试三处一致）。
 - **降低透明度**：macOS 读 `accessibilityDisplayShouldReduceTransparency`，Windows 读系统透明效果设置（`EnableTransparency`），结果经 `pet_card_window_state` 与 `pet-card://appearance` 告诉卡片画不透明样式；每次打开和卡片获得焦点时重新检查。
-- **capability**：`pet.json` 只留 `pet` 窗口并删掉快捷窗口相关命令；新建 `pet-card.json`，窗口 `pet-card`：事件监听/取消监听、`opener` 只允许 http(s) 与 mailto、拖动与尺寸命令、卡片自己的命令（权限集 `allow-pet-card-app-commands`：`reveal_pet_card`、`hide_pet_card`、`set_pet_card_pinned`、`pet_card_window_state`、`show_main_window`）。卡片不向其他窗口发事件，所以没有 `emitTo`；`dialog:allow-open` 随 P2 的附件加入。
+- **capability**：`pet.json` 只留 `pet` 窗口并删掉快捷窗口相关命令；新建 `pet-card.json`，窗口 `pet-card`：事件监听/取消监听、`opener` 只允许 http(s) 与 mailto、拖动与尺寸命令、卡片自己的命令（权限集 `allow-pet-card-app-commands`：`reveal_pet_card`、`hide_pet_card`、`set_pet_card_pinned`、`pet_card_window_state`、`show_main_window`）。卡片不向其他窗口发事件，所以没有 `emitTo`；附件用网页自己的文件输入，不需要 `dialog:allow-open`。
 - **命令**：删除 `open_pet_popup`、`close_pet_popup`、`pet_popup_resize`；新增 `open_pet_card`、`reveal_pet_card`、`hide_pet_card`、`set_pet_card_pinned`、`is_pet_card_open`、`pet_card_window_state`、`destroy_pet_card` 和 `pet_window_set_show_over_fullscreen`（`pet_card_reposition` 不需要，见上「位置」）；事件 `pet-card://visibility`、`pet-card://moved`、`pet-card://pinned`、`pet-card://appearance`；`pet_window_get_surfaces` 删除（立绘不再攀爬窗口，遮挡判断没有接线）；`surfaces.rs` 的窗口枚举保留给灵动岛判断全屏 Space。
 
 ### 4.5 插件、工具、工作流、协议
@@ -353,6 +354,14 @@ WP7 实施注（2026-12-22）：
 | WP8 附件       | `attachmentChunk` 分块传输到主窗口（单文件上限与主输入框相同），主窗口走现有附件管线             | P1   | 分块去重与中断测试 |
 | WP9 截屏与听写 | `captureScreenshot` 前隐藏卡片与立绘、取帧后恢复；听写组件在卡片窗口运行（麦克风权限按窗口申请） | P1   | 单元测试 + 真机    |
 
+WP8 实施注（2026-12-22）：
+
+- 分块一次一块、按答复推进，两边最多各持有一块；字节在主窗口存为 Blob 分片，500 MB 视频不占脚本堆。
+- 主窗口在字节到齐时就开始处理，不等发送：卡片能在发送前说明文件为什么不行，和主输入框一致。发送按 `buildSendContent` 组装，脱敏门禁、摘录预算、超量确认都沿用。
+- 主窗口重启或租约失效会丢掉上传，卡片保留原文件并自动重传，用户不用重选。
+- 与主输入框的差别：录音不能在卡片里发（转录计费且要选模型），视频按默认设置采样。图片 OCR、附件预览与拖动排序也只在主输入框里有。
+- 拖放需要关掉卡片窗口的 Tauri 拖放处理器（`disable_drag_drop_handler`）。选文件、拖放、隐藏的主窗口里的视频采样都还要真机确认。
+
 ### P3 推送、投递、活动托盘
 
 | 包            | 内容                                                                                                                                                                                                                                              | 依赖 | 验证                                                                                      |
@@ -446,7 +455,8 @@ Q5 实施注（WP6，2026-12-21）：立绘总在最上层，`surfaces.rs` 给�
 | P1 WP6 立绘表情跟随桌宠对话                                         | 已提交 | 见 git log                         |
 | P1 WP5 卡片窗口、卡片快捷键与首次提示、全屏设置                     | 已提交 | 见 git log                         |
 | P1 WP7 设置页收尾、文案统一、养成残留清理                           | 已提交 | 见 git log                         |
-| P2 输入能力                                                         | 未开始 | —                                  |
+| P2 WP8 卡片附件                                                     | 已提交 | 见 git log                         |
+| P2 WP9 截屏与听写                                                   | 未开始 | —                                  |
 | P3 推送、投递、活动托盘                                             | 未开始 | —                                  |
 | P4 实时语音                                                         | 未开始 | —                                  |
 

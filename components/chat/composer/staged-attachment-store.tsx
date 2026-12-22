@@ -44,7 +44,7 @@ import {
   type ReactNode,
 } from "react"
 import { usePromptInputAttachments } from "@/components/ai-elements/prompt-input"
-import type { ExtractedAttachment, RejectReason } from "@/lib/chat/attachments/dispatch"
+import type { ExtractedAttachment } from "@/lib/chat/attachments/dispatch"
 import {
   COMPOSER_MAX_ATTACHMENT_BYTES,
   getOriginalComposerAttachment,
@@ -68,6 +68,7 @@ import {
 } from "@/lib/chat/attachments/video/settings"
 import { loggers } from "@cognia/logging"
 import { hashSessionAssetSource } from "@/lib/db/session-assets"
+import { videoRejectReason } from "@/lib/chat/attachments/prepare-outbound"
 import { runAttachmentProcessing } from "@/lib/chat/attachments/processing-queue"
 import type { AttachmentMediaOptions } from "@/lib/chat/attachments/media-extraction"
 import {
@@ -191,13 +192,6 @@ function dataUrlToBytes(dataUrl: string): Uint8Array | undefined {
   const out = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
   return out
-}
-
-/** Map a failed motion run to the chip's machine-readable rejection. */
-export function videoRejectReason(error: VideoPreprocessError): RejectReason {
-  if (error.reason === "too-large") return "video-too-large"
-  if (error.reason === "undecodable") return "video-undecodable"
-  return "parse-failed"
 }
 
 /**

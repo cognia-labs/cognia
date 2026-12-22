@@ -12,7 +12,8 @@
 //
 // Card → main: `request` (`requestId`, `source: "pet-card"`, a `kind`).
 // Main → card: `result` (the answer to one request) and `event` (`ready` when
-// the main side starts, `conversation-changed`, `state`, `approvals`).
+// the main side starts, `conversation-changed`, `state`, `approvals`,
+// `attachment`).
 //
 // Every request that names the conversation carries the `conversationId` the
 // card is showing. The main window refuses a mismatch with
@@ -33,6 +34,11 @@ import {
   TRANSCRIPT_DETAIL_PAGE_MAX,
   TRANSCRIPT_TIMELINE_PAGE_MAX,
 } from "@cognia/agent-config-types"
+import type { OutboundAttachmentRefusal } from "@/lib/chat/attachments/prepare-outbound"
+import {
+  COMPOSER_MAX_ATTACHMENTS,
+  COMPOSER_VIDEO_SOURCE_MAX_BYTES,
+} from "@/lib/chat/attachments/prepare"
 
 /** The `BroadcastChannel` name both window sides share. */
 export const PET_CARD_CHANNEL = "cognia-pet-card"
@@ -53,7 +59,16 @@ export const PET_CARD_PRESENCE_RENEW_MS = 15_000
 /** The pane id the card's lease holds in the chat store (`retainPane`). */
 export const PET_CARD_PANE_ID = "pet-card"
 
+/**
+ * How much of a file one `attachmentChunk` carries. The channel is in-process
+ * and carries bytes unencoded, so this only bounds how long one message holds
+ * either window; it is unrelated to the companion RPC's body ceiling.
+ */
+export const PET_CARD_ATTACHMENT_CHUNK_BYTES = 1024 * 1024
+
 const ID_MAX = 512
+const FILENAME_MAX = 1024
+const MEDIA_TYPE_MAX = 256
 const HASH_MAX = 256
 const CODE_MAX = 64
 
@@ -131,6 +146,38 @@ export interface PetCardMedia {
   bytes: Uint8Array
 }
 
+/**
+ * Where a file the card is handing over stands in the main window.
+ *
+ * - `receiving`: `received` chunks are in; the card sends that index next.
+ * - `preparing`: all bytes are in and the main window's attachment pipeline
+ *   reads the file (`progress` is 0..1, for a video).
+ * - `ready`: it can go out with a send.
+ * - `rejected`: the pipeline refused it, for the same reasons as a file staged
+ *   in the main composer.
+ */
+export type PetCardAttachmentState =
+  | { status: "receiving"; received: number }
+  | { status: "preparing"; progress?: number }
+  | { status: "ready" }
+  | { status: "rejected"; reason: OutboundAttachmentRefusal }
+
+/** One slice of a file: `index` counts chunks of {@link PET_CARD_ATTACHMENT_CHUNK_BYTES}. */
+export interface PetCardAttachmentChunk {
+  uploadId: string
+  name: string
+  mediaType: string
+  /** The whole file's size; it decides how many chunks there are. */
+  size: number
+  index: number
+  bytes: Uint8Array
+}
+
+/** How many chunks a file of `size` bytes takes. */
+export function petCardChunkCount(size: number): number {
+  return Math.ceil(size / PET_CARD_ATTACHMENT_CHUNK_BYTES)
+}
+
 /** Each request kind, with what it carries and what it answers. */
 export interface PetCardRequestMap {
   snapshot: { body: Record<never, never>; value: PetCardSnapshot }
@@ -148,11 +195,31 @@ export interface PetCardRequestMap {
     body: { conversationId: string; hash: string; variant: "thumbnail" | "canonical" }
     value: PetCardMedia
   }
-  /** `clientRequestId` makes a retried send land once. */
+  /**
+   * `clientRequestId` makes a retried send land once. `attachments` names
+   * uploads that are `ready`, in the order the message carries them; the text
+   * may then be empty. `confirmedLarge` answers `attachments-large`.
+   */
   send: {
-    body: { conversationId: string; clientRequestId: string; text: string }
+    body: {
+      conversationId: string
+      clientRequestId: string
+      text: string
+      attachments?: string[]
+      confirmedLarge?: true
+    }
     value: { accepted: true }
   }
+  /**
+   * Hand over one slice of a file, in order. A repeated index is not added
+   * twice; the answer always says where the upload stands, so a retry resumes.
+   */
+  attachmentChunk: {
+    body: { conversationId: string } & PetCardAttachmentChunk
+    value: { state: PetCardAttachmentState }
+  }
+  /** Drop an upload the person removed. */
+  attachmentDiscard: { body: { uploadId: string }; value: { discarded: true } }
   abort: { body: { conversationId: string }; value: { stopped: boolean } }
   approve: {
     body: {
@@ -210,6 +277,13 @@ export type PetCardRequestOf<K extends PetCardRequestKind> = Extract<PetCardRequ
  *   transcript protocol's code (`TRANSCRIPT_STALE`, `TURN_NOT_FOUND`, …) so
  *   the card's transcript controller recovers exactly as it does over a
  *   paired transport.
+ * - `attachment-missing`: the main window does not hold that upload (it
+ *   restarted, or the card's lease lapsed); hand the file over again.
+ * - `attachment-pending`: an attachment of the send is not ready yet.
+ * - `attachment-rejected`: an attachment of the send cannot be sent.
+ * - `attachments-large`: the attachments add more context than one message
+ *   carries unasked; `code` is the estimated token count. Ask the person, then
+ *   send again with `confirmedLarge`.
  * - `unavailable`: the main window's chat runtime is not mounted yet.
  * - `failed`: anything else; the card offers a retry.
  */
@@ -221,6 +295,10 @@ export type PetCardError =
   | "not-permitted"
   | "not-found"
   | "transcript"
+  | "attachment-missing"
+  | "attachment-pending"
+  | "attachment-rejected"
+  | "attachments-large"
   | "unavailable"
   | "failed"
 
@@ -232,6 +310,10 @@ export const PET_CARD_ERRORS: readonly PetCardError[] = [
   "not-permitted",
   "not-found",
   "transcript",
+  "attachment-missing",
+  "attachment-pending",
+  "attachment-rejected",
+  "attachments-large",
   "unavailable",
   "failed",
 ]
@@ -247,6 +329,8 @@ export type PetCardEvent =
   | { event: "conversation-changed"; conversationId: string | null }
   | { event: "state"; state: PetCardConversationState }
   | { event: "approvals"; conversationId: string; approvals: PendingApproval[] }
+  /** An upload moved on after its last chunk was answered. */
+  | { event: "attachment"; uploadId: string; state: PetCardAttachmentState }
 
 export type PetCardMessage =
   | { v: 1; t: "request"; request: PetCardRequest }
@@ -269,6 +353,39 @@ function isOptionalId(value: unknown): boolean {
 
 function isCount(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max
+}
+
+/** Upload ids a send names: a few, each once. */
+function isUploadIdList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= COMPOSER_MAX_ATTACHMENTS &&
+    value.every((id) => isId(id)) &&
+    new Set(value).size === value.length
+  )
+}
+
+/** By tag, not `instanceof`: a structured clone may come from another realm. */
+function isBytes(value: unknown): value is Uint8Array {
+  return Object.prototype.toString.call(value) === "[object Uint8Array]"
+}
+
+function decodeAttachmentChunk(raw: Record<string, unknown>): PetCardAttachmentChunk | null {
+  const { uploadId, name, mediaType, size, index, bytes } = raw
+  if (!isId(uploadId) || !isId(name, FILENAME_MAX)) return null
+  if (typeof mediaType !== "string" || mediaType.length > MEDIA_TYPE_MAX) return null
+  // The largest source the composer takes; the pipeline holds each kind of
+  // file to its own ceiling once the name and type say what it is.
+  if (!isCount(size, COMPOSER_VIDEO_SOURCE_MAX_BYTES)) return null
+  if (typeof index !== "number" || !Number.isInteger(index)) return null
+  if (index < 0 || index >= petCardChunkCount(size)) return null
+  if (!isBytes(bytes)) return null
+  const expected = Math.min(
+    PET_CARD_ATTACHMENT_CHUNK_BYTES,
+    size - index * PET_CARD_ATTACHMENT_CHUNK_BYTES
+  )
+  if (bytes.byteLength !== expected) return null
+  return { uploadId, name, mediaType, size, index, bytes }
 }
 
 function isDecision(value: unknown): value is ApprovalDecision {
@@ -314,7 +431,8 @@ function decodeChoice(value: unknown): PetCardPetChoice | null {
 /**
  * A request the main window may act on, or null. Anything malformed is
  * rejected whole: an unknown kind, a missing id, a source other than the card,
- * an empty send, an unconfirmed clear.
+ * a send with neither words nor files, a chunk whose bytes do not fill its
+ * place in the file, an unconfirmed clear.
  */
 export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
   if (!isRecord(raw) || !isId(raw.requestId) || raw.source !== PET_CARD_SOURCE) return null
@@ -349,16 +467,31 @@ export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
       if (!isId(conversationId) || !isId(raw.hash, HASH_MAX)) return null
       if (raw.variant !== "thumbnail" && raw.variant !== "canonical") return null
       return { ...base, kind: "media", conversationId, hash: raw.hash, variant: raw.variant }
-    case "send":
+    case "send": {
       if (!isId(conversationId) || !isId(raw.clientRequestId)) return null
-      if (typeof raw.text !== "string" || raw.text.trim().length === 0) return null
+      if (raw.attachments !== undefined && !isUploadIdList(raw.attachments)) return null
+      if (raw.confirmedLarge !== undefined && raw.confirmedLarge !== true) return null
+      const attachments = raw.attachments ?? []
+      if (typeof raw.text !== "string") return null
+      if (raw.text.trim().length === 0 && attachments.length === 0) return null
       return {
         ...base,
         kind: "send",
         conversationId,
         clientRequestId: raw.clientRequestId,
         text: raw.text,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(raw.confirmedLarge ? { confirmedLarge: true } : {}),
       }
+    }
+    case "attachmentChunk": {
+      const chunk = decodeAttachmentChunk(raw)
+      if (!isId(conversationId) || !chunk) return null
+      return { ...base, kind: "attachmentChunk", conversationId, ...chunk }
+    }
+    case "attachmentDiscard":
+      if (!isId(raw.uploadId)) return null
+      return { ...base, kind: "attachmentDiscard", uploadId: raw.uploadId }
     case "abort":
       if (!isId(conversationId)) return null
       return { ...base, kind: "abort", conversationId }
@@ -443,6 +576,27 @@ function decodeState(value: unknown): PetCardConversationState | null {
   }
 }
 
+/** Where an upload stands, or null when malformed. */
+export function decodePetCardAttachmentState(value: unknown): PetCardAttachmentState | null {
+  if (!isRecord(value)) return null
+  switch (value.status) {
+    case "receiving":
+      if (typeof value.received !== "number" || !Number.isInteger(value.received)) return null
+      return value.received >= 0 ? { status: "receiving", received: value.received } : null
+    case "preparing":
+      if (value.progress === undefined) return { status: "preparing" }
+      if (typeof value.progress !== "number" || !Number.isFinite(value.progress)) return null
+      return { status: "preparing", progress: Math.min(1, Math.max(0, value.progress)) }
+    case "ready":
+      return { status: "ready" }
+    case "rejected":
+      if (!isId(value.reason, CODE_MAX)) return null
+      return { status: "rejected", reason: value.reason as OutboundAttachmentRefusal }
+    default:
+      return null
+  }
+}
+
 function isApprovalList(value: unknown): value is PendingApproval[] {
   return (
     Array.isArray(value) &&
@@ -495,6 +649,11 @@ export function decodePetCardReply(raw: unknown): Exclude<PetCardMessage, { t: "
         conversationId: raw.conversationId,
         approvals: raw.approvals,
       }
+    case "attachment": {
+      const state = decodePetCardAttachmentState(raw.state)
+      if (!isId(raw.uploadId) || !state) return null
+      return { v: 1, t: "event", event: "attachment", uploadId: raw.uploadId, state }
+    }
     default:
       return null
   }
