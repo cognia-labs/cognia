@@ -1,6 +1,6 @@
 # cognia-services repository ownership
 
-The cloud and self-hosted services are maintained in [cognia-labs/cognia-services](https://github.com/cognia-labs/cognia-services): signaling, share, status, identity, sync, update, diagnostics and the Logto mail Worker. Install, develop, test, build images and deploy them from that checkout. The history of every moved path was preserved. `services/workspace-runtime/` stays in this repository because it is staged into the desktop bundle and built with the app.
+The cloud and self-hosted services are maintained in [cognia-labs/cognia-services](https://github.com/cognia-labs/cognia-services): signaling, share, status, identity, sync, update, diagnostics and the Logto mail Worker. Install, develop, test, build images and deploy them from that checkout. The history of every moved path was preserved. `services/workspace-runtime/` and `services/devtunnel-helper/` stay in this repository because they run on the user's machines and ship with the app.
 
 ## Contracts the services repository owns
 

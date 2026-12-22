@@ -29,10 +29,12 @@ test("the extracted services are not product sources, workspaces or local runner
   ])
     await absent(`.github/workflows/${workflow}`)
   const remaining = await readdir(new URL("../../services", import.meta.url))
-  assert.deepEqual(
-    remaining.filter((entry) => !entry.startsWith(".")),
-    ["workspace-runtime"]
-  )
+  // Both run on the user's own machines and ship with the app: the workspace
+  // runtime, and the Dev Tunnel helper the desktop installer drives (ADR-0235).
+  assert.deepEqual(remaining.filter((entry) => !entry.startsWith(".")).sort(), [
+    "devtunnel-helper",
+    "workspace-runtime",
+  ])
 
   const pkg = JSON.parse(await read("package.json"))
   for (const script of Object.keys(pkg.scripts))
