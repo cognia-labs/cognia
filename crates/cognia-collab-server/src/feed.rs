@@ -53,6 +53,11 @@ pub enum FeedEntity {
     /// The org's file-sharing policy (ADR-0222): org-wide, so it names no
     /// workspace and every member hears it, as every member may read it.
     FileSharingPolicy,
+    /// Someone's request for a seat was made, decided or withdrawn.
+    AccessRequest,
+    /// An invitation was minted or pulled back. Redeeming one is a membership
+    /// change and is announced as that.
+    Invitation,
 }
 
 /// One frame on the feed.
@@ -100,6 +105,32 @@ impl FeedFrame {
             workspace_id: workspace_id.map(str::to_owned),
             revision: None,
             user_id: Some(user_id.to_owned()),
+        }
+    }
+
+    /// A request for a seat changed: one frame for the workspace's readers,
+    /// which does not say whose it is, and one for the requester, who may not
+    /// read the workspace.
+    pub fn access_request(id: &str, workspace_id: &str, requester: &str) -> [Self; 2] {
+        let frame = |workspace_id: Option<&str>, user_id: Option<&str>| Self::Invalidate {
+            entity: FeedEntity::AccessRequest,
+            id: id.to_owned(),
+            workspace_id: workspace_id.map(str::to_owned),
+            revision: None,
+            user_id: user_id.map(str::to_owned),
+        };
+        [frame(Some(workspace_id), None), frame(None, Some(requester))]
+    }
+
+    /// An invitation was minted or pulled back. One to the org concerns only
+    /// those who administer it, like an org-level membership change.
+    pub fn invitation(id: &str, workspace_id: Option<&str>) -> Self {
+        Self::Invalidate {
+            entity: FeedEntity::Invitation,
+            id: id.to_owned(),
+            workspace_id: workspace_id.map(str::to_owned),
+            revision: None,
+            user_id: None,
         }
     }
 
@@ -163,6 +194,16 @@ pub fn frame_visible(frame: &FeedFrame, reader: &str, scope: &WorkspaceScope) ->
             entity: FeedEntity::FileSharingPolicy,
             ..
         } => true,
+        FeedFrame::Invalidate {
+            entity: FeedEntity::AccessRequest,
+            user_id: Some(requester),
+            ..
+        } => requester == reader,
+        FeedFrame::Invalidate {
+            entity: FeedEntity::Invitation,
+            workspace_id: None,
+            ..
+        } => matches!(scope, WorkspaceScope::All),
         FeedFrame::Invalidate { workspace_id, .. } => workspace_id.as_deref().is_some_and(sees),
     }
 }
@@ -579,7 +620,31 @@ mod tests {
     }
 
     #[test]
+    fn an_org_invitation_is_announced_to_administrators_and_a_workspace_one_to_its_readers() {
+        let org = FeedFrame::invitation("inv_1", None);
+        assert_eq!(
+            serde_json::to_value(&org).unwrap(),
+            serde_json::json!({"kind": "invalidate", "entity": "invitation", "id": "inv_1"})
+        );
+        assert!(frame_visible(&org, "usr_1", &WorkspaceScope::All));
+        assert!(!frame_visible(&org, "usr_1", &only(&["w1"])));
+        let workspace = FeedFrame::invitation("inv_2", Some("w1"));
+        assert!(frame_visible(&workspace, "usr_1", &only(&["w1"])));
+        assert!(!frame_visible(&workspace, "usr_1", &only(&["w2"])));
+    }
+
+    #[test]
     fn only_membership_frames_about_the_reader_force_a_scope_refresh() {
+        let [readers, requester] = FeedFrame::access_request("war_1", "w1", "usr_1");
+        assert!(!serde_json::to_string(&readers).unwrap().contains("usr_1"));
+        assert_eq!(
+            serde_json::to_value(&requester).unwrap(),
+            serde_json::json!({"kind": "invalidate", "entity": "access_request", "id": "war_1", "userId": "usr_1"})
+        );
+        let outside = WorkspaceScope::Only(vec![]);
+        assert!(frame_visible(&requester, "usr_1", &outside) && !frame_visible(&readers, "usr_1", &outside));
+        assert!(!frame_visible(&requester, "usr_2", &WorkspaceScope::All));
+        assert!(frame_visible(&readers, "usr_2", &WorkspaceScope::Only(vec!["w1".into()])));
         assert!(FeedFrame::membership("usr_1", None).concerns_membership_of("usr_1"));
         assert!(!FeedFrame::membership("usr_2", None).concerns_membership_of("usr_1"));
         assert!(

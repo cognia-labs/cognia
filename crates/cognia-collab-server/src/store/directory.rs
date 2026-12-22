@@ -341,21 +341,30 @@ impl DirectoryStore for PgStore {
         preview: bool,
     ) -> Result<Vec<Change>, StoreError> {
         let mut client = self.client().await?;
-        let tx = self.scoped(&mut client, org).await?;
-        tx.execute(
-            "INSERT INTO collab_directories(org_id) VALUES ($1) ON CONFLICT DO NOTHING",
-            &[&org],
-        )
-        .await
-        .map_err(db)?;
+        // A preview changes nothing, so it reads one snapshot and holds no
+        // row: writers go on beside it. Applying confirms the plan again
+        // under the locks below.
+        let (tx, lock_row, share_row) = if preview {
+            (self.scoped_snapshot(&mut client, org).await?, "", "")
+        } else {
+            (self.scoped(&mut client, org).await?, "FOR UPDATE", "FOR SHARE")
+        };
+        if !preview {
+            tx.execute(
+                "INSERT INTO collab_directories(org_id) VALUES ($1) ON CONFLICT DO NOTHING",
+                &[&org],
+            )
+            .await
+            .map_err(db)?;
+        }
         let revision: i64 = tx
-            .query_one(
-                "SELECT revision FROM collab_directories WHERE org_id=$1 FOR UPDATE",
+            .query_opt(
+                &format!("SELECT revision FROM collab_directories WHERE org_id=$1 {lock_row}"),
                 &[&org],
             )
             .await
             .map_err(db)?
-            .get(0);
+            .map_or(0, |r| r.get(0));
         if revision != old.revision {
             return Err(StoreError::Conflict(serde_json::Value::Null));
         }
@@ -365,12 +374,21 @@ impl DirectoryStore for PgStore {
             .map(String::as_str)
             .chain([ctx.actor_user_id.as_str()])
             .collect();
-        let roles = pg_lock_org_memberships(&tx, org, &participants).await?;
+        let roles = if preview {
+            tx.query(
+                "SELECT user_id, role, paused_at FROM org_memberships WHERE org_id=$1 AND user_id=ANY($2)",
+                &[&org, &participants],
+            )
+            .await
+            .map_err(db)?
+        } else {
+            pg_lock_org_memberships(&tx, org, &participants).await?
+        };
         if !locked_org_role(&roles, &ctx.actor_user_id)?
             .is_some_and(OrgRole::can_traverse_workspaces)
             || tx
                 .query_opt(
-                    "SELECT 1 FROM orgs WHERE id=$1 AND logto_organization_id=$2 FOR SHARE",
+                    &format!("SELECT 1 FROM orgs WHERE id=$1 AND logto_organization_id=$2 {share_row}"),
                     &[&org, &tenant],
                 )
                 .await
@@ -397,7 +415,7 @@ impl DirectoryStore for PgStore {
         {
             people.entry(r.get(0)).or_default().name = Some(r.get(1));
         }
-        for r in tx.query("SELECT user_id,workspace_id,role,expires_at FROM workspace_memberships WHERE org_id=$1 AND user_id=ANY($2) ORDER BY workspace_id,user_id FOR UPDATE",&[&org,&participants]).await.map_err(db)?{
+        for r in tx.query(&format!("SELECT user_id,workspace_id,role,expires_at FROM workspace_memberships WHERE org_id=$1 AND user_id=ANY($2) ORDER BY workspace_id,user_id {lock_row}"),&[&org,&participants]).await.map_err(db)?{
             let role=WorkspaceRole::parse(r.get(2)).map_err(|e|StoreError::Corrupt(e.to_string()))?;
             people.entry(r.get(0)).or_default().seats.insert(r.get(1),(role,r.get(3)));
         }
@@ -419,16 +437,20 @@ impl DirectoryStore for PgStore {
             .iter()
             .flat_map(|c| c.updates.iter().filter_map(|(w, r)| r.map(|_| w)))
             .collect();
+        let spaces: Vec<&str> = spaces.into_iter().map(String::as_str).collect();
+        let mut states: HashMap<String, WorkspaceState> = HashMap::new();
+        for r in tx
+            .query(
+                &format!("SELECT id,state FROM workspaces WHERE org_id=$1 AND id=ANY($2) ORDER BY id {share_row}"),
+                &[&org, &spaces],
+            )
+            .await
+            .map_err(db)?
+        {
+            states.insert(r.get(0), WorkspaceState::parse(r.get(1))?);
+        }
         for ws in spaces {
-            let r = tx
-                .query_opt(
-                    "SELECT state FROM workspaces WHERE org_id=$1 AND id=$2 FOR SHARE",
-                    &[&org, ws],
-                )
-                .await
-                .map_err(db)?
-                .ok_or(StoreError::NotFound)?;
-            if let Some(e) = WorkspaceState::parse(r.get(0))?.write_refusal() {
+            if let Some(e) = states.get(ws).ok_or(StoreError::NotFound)?.write_refusal() {
                 return Err(e);
             }
         }

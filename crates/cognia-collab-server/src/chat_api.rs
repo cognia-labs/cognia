@@ -2132,37 +2132,33 @@ async fn reclaim_session_ownership(
         ));
     }
     let now = (state.now)();
+    let audit = AuthorizationAuditEvent {
+        id: format!("aud_{}", Uuid::new_v4().simple()),
+        org_id: org_id.clone(),
+        workspace_id: Some(session.workspace_id),
+        actor_user_id: actor.user_id.to_string(),
+        target_user_id: Some(actor.user_id.to_string()),
+        invitation_id: None,
+        action: "session.ownership.reclaimed".to_owned(),
+        old_role: None,
+        new_role: Some(SessionRole::Owner.as_str().to_owned()),
+        reason: reason.to_owned(),
+        request_id: headers
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("reclaim-ownership")
+            .to_owned(),
+        grant_id: Some(actor.grant_id.to_string()),
+        source: serde_json::json!({
+            "resourceType":"chat_session",
+            "resourceId":session_id,
+            "allowed":true,
+        }),
+        created_at: now,
+    };
     let member = state
         .chat_store
-        .reclaim_session_ownership(&org_id, &session_id, actor.user_id.as_str(), now)
-        .await
-        .map_err(ChatFailure::Store)?;
-    state
-        .store
-        .append_authorization_audit(AuthorizationAuditEvent {
-            id: format!("aud_{}", Uuid::new_v4().simple()),
-            org_id,
-            workspace_id: Some(session.workspace_id),
-            actor_user_id: actor.user_id.to_string(),
-            target_user_id: Some(actor.user_id.to_string()),
-            invitation_id: None,
-            action: "session.ownership.reclaimed".to_owned(),
-            old_role: None,
-            new_role: Some(SessionRole::Owner.as_str().to_owned()),
-            reason: reason.to_owned(),
-            request_id: headers
-                .get("x-request-id")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("reclaim-ownership")
-                .to_owned(),
-            grant_id: Some(actor.grant_id.to_string()),
-            source: serde_json::json!({
-                "resourceType":"chat_session",
-                "resourceId":session_id,
-                "allowed":true,
-            }),
-            created_at: now,
-        })
+        .reclaim_session_ownership(&org_id, &session_id, actor.user_id.as_str(), now, audit)
         .await
         .map_err(ChatFailure::Store)?;
     let _ = state
@@ -5280,8 +5276,21 @@ mod tests {
         assert_eq!(event.source["resourceId"], "session");
         assert!(audit.iter().any(|event| event.action == "session.ownership.vacated"));
 
-        let response = app.clone().oneshot(send("POST", reclaim, CY, serde_json::json!({"reason":"Ada left; Bob needs a manager"}))).await.unwrap();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
+        // H02: each refusal names itself at the top level of the body.
+        let refused = |response: axum::response::Response| async move {
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            serde_json::from_slice::<serde_json::Value>(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+        };
+        let again = serde_json::json!({"reason":"Ada left; Bob needs a manager"});
+        let response = app.clone().oneshot(send("POST", reclaim.clone(), CY, again.clone())).await.unwrap();
+        assert_eq!(refused(response).await, serde_json::json!({"error":"session_has_owner","reason":"session_has_owner"}));
+        for (next, reason) in [(crate::store::WorkspaceState::Archived, "workspace_archived"), (crate::store::WorkspaceState::Retired, "workspace_retired")] {
+            let mut context = revocation_context();
+            context.actor_user_id = CY.into();
+            state.store.change_workspace(NOTICE_ORG, "workspace", crate::store::WorkspaceChange { name: None, state: Some(next) }, context).await.unwrap();
+            let response = app.clone().oneshot(send("POST", reclaim.clone(), CY, again.clone())).await.unwrap();
+            assert_eq!(refused(response).await, serde_json::json!({"error":reason,"reason":reason}));
+        }
         let response = app.oneshot(send("GET", list, CY, serde_json::Value::Null)).await.unwrap();
         assert_eq!(axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().as_ref(), b"[]");
     }
@@ -5414,6 +5423,30 @@ mod tests {
             assert!(state.chat_hub.consume_ticket(&ticket, 10).is_none());
             assert!(state.chat_hub.consume_attachment_ticket(&attachment_ticket, AttachmentTicketAction::Download, 10).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn minting_and_pulling_an_invitation_are_announced() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let (state, grant) = notification_fixture().await;
+        state.store.set_org_member(NOTICE_ORG, ADA, OrgRole::Owner, revocation_context()).await.unwrap();
+        let mut feed = state.feed_hub.subscribe_for_test(NOTICE_ORG);
+        let send = |method: &'static str, path: String, body: Body| {
+            let request = Request::builder().method(method).uri(path)
+                .header("authorization", grant(ADA)).header("content-type", "application/json").body(body).unwrap();
+            crate::router(state.clone()).oneshot(request)
+        };
+        let invitations = format!("/v1/orgs/{NOTICE_ORG}/invitations");
+        let response = send("POST", invitations.clone(), Body::from(r#"{"workspaceId":"workspace","workspaceRole":"viewer","reason":"join us"}"#)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let id = created["id"].as_str().unwrap();
+        let frame = crate::feed::FeedFrame::invitation(id, Some("workspace"));
+        assert_eq!(feed.try_recv().unwrap(), frame);
+        let response = send("DELETE", format!("{invitations}/{id}"), Body::empty()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(feed.try_recv().unwrap(), frame);
     }
 
     #[tokio::test]

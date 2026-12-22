@@ -99,20 +99,27 @@ protocol constant supplies creation values and `/health`.
 These are org-governance routes: no rollout gate, ordinary authorization only,
 each decided again inside the store's lock or transaction.
 
-| Route / method                                                                        | Handler → store method                                                              | Who                                                                           | Refusals                                                                                                                       |
-| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `DELETE W/members/me` (`?successorUserId=`)                                           | `leave_workspace → leave_workspace`                                                 | any seat holder whose grant reaches `W`                                       | 404 no seat; 409 `last_maintainer` (an org member, no other org-member maintainer, no successor); 409 `successor_ineligible`   |
-| `PUT W/members/{user_id}`                                                             | `set_workspace_member → set_workspace_member` (`createOnly`)                        | `workspace.members.manage`                                                    | 409 `seat_already_exists`                                                                                                      |
-| `PATCH W/members/{user_id}`                                                           | `set_workspace_member → set_workspace_member` (`updateOnly`)                        | `workspace.members.manage`                                                    | 409 `seat_changed` when the seat is gone or has run out                                                                        |
-| `GET /v1/orgs/{org_id}/members`                                                       | `list_org_roster → org_roster, owned_session_counts, list_ownerless_sessions`       | org owner or admin with an org-wide grant                                     | 403 anybody else, a workspace-scoped grant included                                                                            |
-| `PUT /v1/orgs/{org_id}/members/{user_id}/pause`                                       | `put_member_pause → set_org_member_paused`                                          | org owner for admins and members, admin for members                           | 400 blank reason, 403 self or owner, 404 no organization member, 409 `directory_paused`                                        |
-| `PUT W/members/{user_id}/expiry`                                                      | `set_workspace_seat_expiry → set_workspace_seat_expiry`                             | `workspace.members.manage`; a maintainer's seat only by an org owner or admin | 400 past or beyond 366 days; 403; 404 no seat                                                                                  |
-| seat-expiry sweeper (every 60 s)                                                      | `seat_expiry::sweep_lapsed_seats → lapsed_seats, expire_workspace_seat`             | the server                                                                    | a seat renewed before its removal is kept (end re-checked under the lock)                                                      |
-| `POST /v1/invitations/accept`, `POST /v1/orgs/{org_id}/invitations/accept` (targeted) | `check_invitation_recipient → LogtoManagement::get_user_primary_email`              | the invitation's recipient only                                               | 409 `recipient_mismatch` before the token is spent                                                                             |
-| `POST /v1/orgs/{org_id}/workspaces`                                                   | `create_shared_workspace → create_workspace`                                        | org owner or admin with an org-wide grant (re-checked on the locked org row)  | 400 bad name or id; 403; 409 `workspace_exists`                                                                                |
-| `PATCH W` (`name`, `state`, `reason`)                                                 | `change_shared_workspace → change_workspace` (`apply_workspace_change`)             | org owner or admin with an org-wide grant (re-checked on the locked org row)  | 400 nothing to change or blank reason; 403; 404; 409 `workspace_archived` / `workspace_retired` (rename), `invalid_transition` |
-| any write into a workspace that is not `active`                                       | `workspace_refusal` (memory), `pg_workspace_writable` (`FOR SHARE`), admission      | everybody                                                                     | 409 `workspace_archived` / `workspace_retired`; seat removal, leave, sweepers and `ContractOnly` recovery are not refused      |
-| workspace purge sweeper (every 300 s)                                                 | `workspace_purge::sweep_retired_workspaces → purgeable_workspaces, purge_workspace` | the server                                                                    | a workspace restored before its purge is kept (state and `purge_after` re-checked under the row lock)                          |
+| Route / method                                                                        | Handler → store method                                                               | Who                                                                           | Refusals                                                                                                                                                      |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DELETE W/members/me` (`?successorUserId=`)                                           | `leave_workspace → leave_workspace`                                                  | any seat holder whose grant reaches `W`                                       | 404 no seat; 409 `last_maintainer` (an org member, no other org-member maintainer, no successor); 409 `successor_ineligible`                                  |
+| `PUT W/members/{user_id}`                                                             | `set_workspace_member → set_workspace_member` (`createOnly`)                         | `workspace.members.manage`                                                    | 409 `seat_already_exists`                                                                                                                                     |
+| `PATCH W/members/{user_id}`                                                           | `set_workspace_member → set_workspace_member` (`updateOnly`)                         | `workspace.members.manage`                                                    | 409 `seat_changed` when the seat is gone or has run out                                                                                                       |
+| `GET /v1/orgs/{org_id}/members`                                                       | `list_org_roster → org_roster, owned_session_counts` (this page's people)            | org owner or admin with an org-wide grant                                     | 403 anybody else, a workspace-scoped grant included                                                                                                           |
+| `PUT /v1/orgs/{org_id}/members/{user_id}/pause`                                       | `put_member_pause → set_org_member_paused`                                           | org owner for admins and members, admin for members                           | 400 blank reason, 403 self or owner, 404 no organization member, 409 `directory_paused`                                                                       |
+| `PUT W/members/{user_id}/expiry`                                                      | `set_workspace_seat_expiry → set_workspace_seat_expiry`                              | `workspace.members.manage`; a maintainer's seat only by an org owner or admin | 400 past or beyond 366 days; 403; 404 no seat; 409 `seat_expiry_changed` when `expectedExpiresAt` is sent and is not the seat's end                           |
+| `POST W/members/batch`                                                                | `assign_members → grant_workspace_seat` once per person (`createOnly`)               | as `PUT W/members/{user_id}`, decided per person                              | 400 blank reason, bad end, not 1 to 100 people; 403; 404; 409 `workspace_archived` / `workspace_retired`; one person's refusal is their result                |
+| `GET /v1/orgs/{org_id}/workspace-seats` (`q`, `role`)                                 | `workspace_seats → workspace_seat_holders`                                           | org owner or admin with an org-wide grant                                     | 400 neither filter; 403                                                                                                                                       |
+| `GET /v1/orgs/{org_id}/access-explanations` (`userId`, `workspaceId`)                 | `explain_access → access_facts`, explained by `actions_for`                          | org owner or admin with an org-wide grant                                     | 403; 404 no such workspace                                                                                                                                    |
+| `POST W/access-requests`                                                              | `request_access → create_access_request`                                             | an unpaused org member, or anyone seated in the organization                  | 400 long note; 404 no workspace or no standing (one answer); 409 `workspace_retired`, `access_already_held`, `access_request_exists`                          |
+| `GET /v1/orgs/{org_id}/access-requests` (`mine`, `workspaceId`, `status`)             | `list_requests → list_access_requests`                                               | the caller's own; others' for `workspace.members.manage` in the workspace     | 403                                                                                                                                                           |
+| `POST /v1/orgs/{org_id}/access-requests/{id}/review`                                  | `review_request → review_access_request` (the seat and the decision commit together) | `workspace.members.manage`; a maintainer seat only by an org owner or admin   | 400; 403 the requester; 404 anybody else; 409 `request_already_resolved`, `requester_ineligible`, `member_paused`, `workspace_archived` / `workspace_retired` |
+| `POST /v1/orgs/{org_id}/access-requests/{id}/withdraw`                                | `withdraw_request → withdraw_access_request`                                         | the requester                                                                 | 404 anybody else; 409 `request_already_resolved`                                                                                                              |
+| seat-expiry sweeper (every 60 s)                                                      | `seat_expiry::sweep_lapsed_seats → lapsed_seats, expire_workspace_seat`              | the server                                                                    | a seat renewed before its removal is kept (end re-checked under the lock)                                                                                     |
+| `POST /v1/invitations/accept`, `POST /v1/orgs/{org_id}/invitations/accept` (targeted) | `check_invitation_recipient → LogtoManagement::get_user_primary_email`               | the invitation's recipient only                                               | 409 `recipient_mismatch` before the token is spent                                                                                                            |
+| `POST /v1/orgs/{org_id}/workspaces`                                                   | `create_shared_workspace → create_workspace`                                         | org owner or admin with an org-wide grant (re-checked on the locked org row)  | 400 bad name or id; 403; 409 `workspace_exists`                                                                                                               |
+| `PATCH W` (`name`, `state`, `reason`)                                                 | `change_shared_workspace → change_workspace` (`apply_workspace_change`)              | org owner or admin with an org-wide grant (re-checked on the locked org row)  | 400 nothing to change or blank reason; 403; 404; 409 `workspace_archived` / `workspace_retired` (rename), `invalid_transition`                                |
+| any write into a workspace that is not `active`                                       | `workspace_refusal` (memory), `pg_workspace_writable` (`FOR SHARE`), admission       | everybody                                                                     | 409 `workspace_archived` / `workspace_retired`; seat removal, leave, sweepers and `ContractOnly` recovery are not refused                                     |
+| workspace purge sweeper (every 300 s)                                                 | `workspace_purge::sweep_retired_workspaces → purgeable_workspaces, purge_workspace`  | the server                                                                    | a workspace restored before its purge is kept (state and `purge_after` re-checked under the row lock)                                                         |
 
 ### Temporary member leave
 
@@ -137,6 +144,21 @@ owners. Removing the person from the organization clears the retained seats.
 Migration 0030 uses a PostgreSQL 15+ security-invoker view for workspace
 seats so the existing row policies apply to the calling role.
 
+### Asking for a seat
+
+A request (migration 0037) is pending until it is approved, denied or
+withdrawn, and one person has at most one pending request per workspace.
+Approving writes the seat with the ordinary seat writer in the transaction
+that resolves the request. A seat held by then is kept, with its role and
+end, and reported as granted. The audit records `workspace.access.requested`,
+`.approved`, `.denied` and `.withdrawn` beside `workspace.member.changed`.
+
+The feed sends two `access_request` frames per change. The one for the
+workspace's readers does not name the requester; the one for the requester
+does not name the workspace. `workspace.access_requested` notifies everyone
+who may decide, `workspace.access_decided` the requester, with the workspace
+only when the request was approved.
+
 ### Rosters and expiry notices
 
 Directory rows with `rosterBatch: true` support `POST /v1/orgs/{org}/workspace-rosters`
@@ -152,7 +174,9 @@ the caller's preference for the organization. Send `{"days":14}` to change the
 default of 7 days. The other choices are 1 and 30. The server checks every
 five minutes. Seat holders and people who can renew that specific seat each
 receive one inbox entry per end date in their own window. Reconnecting
-clients skip obsolete entries while advancing the cursor. The renewal page
+clients skip obsolete entries while advancing the cursor. An entry carries
+`workspaceState` as it is when read, because only a seat in an active
+workspace can be renewed. The renewal page
 checks the workspace, holder, end date and current authority before opening.
 
 For delivery while all clients are asleep, set `COLLAB_SEAT_PUSH_URL` to the
@@ -165,11 +189,16 @@ and the notice unread. The inbox works without a gateway.
 
 ### Enterprise provisioning
 
-Use PostgreSQL 15 or newer and apply migrations through 0032 with the
+Use PostgreSQL 15 or newer and apply migrations through 0037 with the
 migration role before enabling the connector. Keep the existing tenant
 table grants for the application role on the new tables. Deploy the
 notification changes together to every server before sending reminders.
-The earlier 0026 migration on older binaries only accepts the old kinds.
+The earlier 0026 migration on older binaries only accepts the old kinds, and
+so does 0031 on binaries older than 0037.
+
+Previewing a reconciliation reads one snapshot and locks nothing. Applying it
+takes the locks and refuses with `directory_plan_changed` if the plan moved.
+`mappingDetails` names every changed group and workspace pair.
 
 `COLLAB_SCIM_DIRECTORIES` is an optional JSON object keyed by Cognia
 organization ID. Each entry requires these fields.

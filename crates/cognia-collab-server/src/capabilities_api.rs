@@ -53,8 +53,9 @@ async fn public_capabilities(
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     let scope = readable_scope(state.store.as_ref(), &claims).await?;
     if let Some(workspace_id) = &query.workspace_id {
-        let visible = match &scope { WorkspaceScope::All => None, WorkspaceScope::Only(ids) => Some(ids.as_slice()) };
-        if !state.store.list_workspaces(&org_id, visible).await?.iter().any(|w| w.id == *workspace_id) {
+        // Hidden and missing are one answer.
+        let visible = match &scope { WorkspaceScope::All => true, WorkspaceScope::Only(ids) => ids.contains(workspace_id) };
+        if !visible || state.store.workspace_state(&org_id, workspace_id).await?.is_none() {
             return Err(StoreError::NotFound.into());
         }
     }

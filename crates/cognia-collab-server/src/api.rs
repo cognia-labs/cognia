@@ -394,6 +394,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/orgs/{org_id}/runs", get(list_runs).post(create_run))
         .route("/v1/orgs/{org_id}/runs/{run_id}", patch(patch_run))
+        .merge(crate::access_api::routes())
         .merge(crate::notifications::routes())
         .merge(crate::seat_reminders::routes())
         .merge(crate::scim::routes())
@@ -1590,6 +1591,7 @@ async fn create_invitation(
             context,
         })
         .await?;
+    publish_invitation(&state, &invitation);
     Ok((
         StatusCode::CREATED,
         Json(CreatedInvitation { invitation, token }),
@@ -1708,12 +1710,17 @@ async fn revoke_invitation(
         header_reason(&headers, "invitation revoked"),
         (state.now)(),
     );
-    Ok(Json(
-        state
-            .store
-            .revoke_invitation(&org_id, &invitation_id, context)
-            .await?,
-    ))
+    let invitation = state.store.revoke_invitation(&org_id, &invitation_id, context).await?;
+    publish_invitation(&state, &invitation);
+    Ok(Json(invitation))
+}
+
+fn publish_invitation(state: &AppState, invitation: &Invitation) {
+    crate::feed::publish(
+        state,
+        &invitation.org_id,
+        crate::feed::FeedFrame::invitation(&invitation.id, invitation.workspace_id.as_deref()),
+    );
 }
 
 async fn accept_invitation(
@@ -2479,9 +2486,6 @@ struct OrgRosterEntry {
 #[serde(rename_all = "camelCase")]
 struct OrgRosterResponse {
     people: Vec<OrgRosterEntry>,
-    /// Shared conversations nobody owns any more, waiting for an admin to
-    /// take them over (metadata only). Empty when shared chat is off.
-    pending_handovers: Vec<crate::chat_store::OwnerlessSession>,
     truncated: bool,
 }
 
@@ -2496,9 +2500,9 @@ struct OrgRosterParams {
 
 /// The org's people in one place, for its owners and admins only: each
 /// person's org role (absent for a guest), every workspace seat, and the
-/// shared conversations they own, plus the conversations already waiting for
-/// a new owner. Read only; the role, offboarding and transfer routes stay the
-/// writes.
+/// number of shared conversations they own. Read only; the role, offboarding
+/// and transfer routes stay the writes, and conversations waiting for a new
+/// owner have their own listing.
 async fn list_org_roster(
     State(state): State<AppState>,
     Path(org_id): Path<String>,
@@ -2509,11 +2513,9 @@ async fn list_org_roster(
     let mut people = state.store.org_roster(&org_id, &params.after, params.q.trim(), params.paused_only, MAX_ORG_ROSTER + 1).await?;
     let truncated = people.len() > MAX_ORG_ROSTER;
     people.truncate(MAX_ORG_ROSTER);
-    let (owned, pending_handovers) = if state.shared_chat_enabled {
-        (
-            state.chat_store.owned_session_counts(&org_id).await?,
-            state.chat_store.list_ownerless_sessions(&org_id).await?,
-        )
+    let owned = if state.shared_chat_enabled {
+        let page: Vec<String> = people.iter().map(|person| person.user_id.clone()).collect();
+        state.chat_store.owned_session_counts(&org_id, &page).await?
     } else {
         Default::default()
     };
@@ -2524,7 +2526,7 @@ async fn list_org_roster(
             person,
         })
         .collect();
-    Ok(Json(OrgRosterResponse { people, pending_handovers, truncated }))
+    Ok(Json(OrgRosterResponse { people, truncated }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2689,7 +2691,26 @@ async fn delete_workspace_member(
 struct SeatExpiryBody {
     /// When the seat ends; `null` makes it last until removed.
     expires_at: Option<i64>,
+    /// The end the caller saw (`null`: none). Absent from older clients,
+    /// whose change is not checked against it.
+    #[serde(default, deserialize_with = "stated")]
+    expected_expires_at: Option<Option<i64>>,
     reason: String,
+}
+
+/// A field that is there, `null` included, as opposed to one left out.
+fn stated<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Option<i64>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// A seat's end must be ahead of `now` and within the longest term.
+pub(crate) fn check_seat_end(expires_at: Option<i64>, now: i64) -> Result<(), Failure> {
+    match expires_at {
+        Some(at) if at <= now || at > now + i64::from(MAX_SEAT_TERM_DAYS) * DAY_MS => Err(Failure::BadRequest(format!(
+            "expiresAt must be in the future and within {MAX_SEAT_TERM_DAYS} days"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Give a seat an end, renew it, or make it last. Judged like any change
@@ -2705,16 +2726,13 @@ async fn set_workspace_seat_expiry(
         return Err(Failure::BadRequest("reason must not be blank".into()));
     }
     let now = (state.now)();
-    if let Some(at) = body.expires_at {
-        if at <= now || at > now + i64::from(MAX_SEAT_TERM_DAYS) * DAY_MS {
-            return Err(Failure::BadRequest(format!(
-                "expiresAt must be in the future and within {MAX_SEAT_TERM_DAYS} days"
-            )));
-        }
-    }
+    check_seat_end(body.expires_at, now)?;
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     authorize_workspace_member_mutation(&state, &claims, &workspace_id, &user_id, None).await?;
-    let context = authorization_context(&claims, &headers, body.reason.trim().to_owned(), now);
+    let mut context = authorization_context(&claims, &headers, body.reason.trim().to_owned(), now);
+    if let Some(expected) = body.expected_expires_at {
+        context.source["expectedExpiresAt"] = serde_json::json!(expected);
+    }
     state
         .store
         .set_workspace_seat_expiry(&org_id, &workspace_id, &user_id, body.expires_at, context)
@@ -2889,7 +2907,7 @@ async fn leave_workspace(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn trimmed(value: &Option<String>) -> Option<String> {
+pub(crate) fn trimmed(value: &Option<String>) -> Option<String> {
     value.as_deref().map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned)
 }
 
@@ -2964,6 +2982,31 @@ async fn list_audit_events(
 /// The most rows one export carries. A larger result is narrowed by filter.
 const AUDIT_EXPORT_MAX_ROWS: usize = 20_000;
 
+/// Up to `max` rows from `query` on, and whether the filter selects more.
+/// One row past `max` is read to answer that: a full last page alone does not
+/// say whether anything follows it.
+async fn collect_audit_rows(
+    store: &dyn Store, org_id: &str, query: &mut crate::store::AuditQuery, max: usize,
+) -> Result<(Vec<AuthorizationAuditEvent>, bool), StoreError> {
+    let mut rows: Vec<AuthorizationAuditEvent> = Vec::new();
+    loop {
+        query.limit = (max + 1 - rows.len()).min(crate::store::AuditQuery::MAX_LIMIT);
+        let page = store.query_authorization_audit(org_id, query).await?;
+        let full = page.len() == query.limit;
+        if let Some(last) = page.last() {
+            query.before = Some((last.created_at, last.id.clone()));
+        }
+        rows.extend(page);
+        if rows.len() > max {
+            rows.truncate(max);
+            return Ok((rows, true));
+        }
+        if !full {
+            return Ok((rows, false));
+        }
+    }
+}
+
 /// Download the events a filter selects, as JSON or CSV.
 ///
 /// The export is itself audited (`audit.exported`, with its filters and row
@@ -2981,25 +3024,7 @@ async fn export_audit_events(
         _ => return Err(Failure::BadRequest("format must be json or csv".into())),
     };
     let (claims, mut query) = audit_read(&state, &org_id, &params, &headers).await?;
-    query.limit = crate::store::AuditQuery::MAX_LIMIT;
-    let mut rows: Vec<AuthorizationAuditEvent> = Vec::new();
-    let mut truncated = false;
-    loop {
-        let page = state.store.query_authorization_audit(&org_id, &query).await?;
-        let full = page.len() == query.limit;
-        if let Some(last) = page.last() {
-            query.before = Some((last.created_at, last.id.clone()));
-        }
-        rows.extend(page);
-        if rows.len() >= AUDIT_EXPORT_MAX_ROWS {
-            truncated = full || rows.len() > AUDIT_EXPORT_MAX_ROWS;
-            rows.truncate(AUDIT_EXPORT_MAX_ROWS);
-            break;
-        }
-        if !full {
-            break;
-        }
-    }
+    let (rows, truncated) = collect_audit_rows(state.store.as_ref(), &org_id, &mut query, AUDIT_EXPORT_MAX_ROWS).await?;
     let now = (state.now)();
     state
         .store
@@ -3061,6 +3086,16 @@ async fn export_audit_events(
     Ok(response)
 }
 
+/// One end of a seat as an event recorded it: empty when the event says
+/// nothing about it, `none` when it says the seat had no end.
+fn recorded_end(event: &AuthorizationAuditEvent, key: &str) -> String {
+    match event.source.get(key) {
+        None => String::new(),
+        Some(serde_json::Value::Null) => "none".into(),
+        Some(at) => at.to_string(),
+    }
+}
+
 /// RFC 4180 CSV. A cell a spreadsheet would read as a formula (a typed
 /// reason starting `=`, `+`, `-`, `@`) is prefixed with `'` so opening the
 /// export cannot run it.
@@ -3078,7 +3113,7 @@ fn audit_csv(rows: &[AuthorizationAuditEvent]) -> String {
         }
     }
     let mut out = String::from(
-        "createdAt,id,action,actorUserId,targetUserId,workspaceId,invitationId,resourceId,oldRole,newRole,reason,requestId,grantId\r\n",
+        "createdAt,id,action,actorUserId,targetUserId,workspaceId,invitationId,resourceId,oldRole,newRole,reason,requestId,grantId,oldExpiresAt,newExpiresAt\r\n",
     );
     for event in rows {
         let resource_id = crate::store::audit_resource_id(event);
@@ -3096,6 +3131,8 @@ fn audit_csv(rows: &[AuthorizationAuditEvent]) -> String {
             event.reason.clone(),
             event.request_id.clone(),
             event.grant_id.clone().unwrap_or_default(),
+            recorded_end(event, "previousExpiresAt"),
+            recorded_end(event, "expiresAt"),
         ];
         out.push_str(&fields.iter().map(|value| cell(value)).collect::<Vec<_>>().join(","));
         out.push_str("\r\n");
@@ -4128,7 +4165,7 @@ fn decode_reason_header(raw: &str) -> String {
     String::from_utf8(bytes).unwrap_or_else(|_| raw.to_owned())
 }
 
-fn authorization_context(
+pub(crate) fn authorization_context(
     claims: &GrantClaims,
     headers: &HeaderMap,
     reason: String,
@@ -7031,6 +7068,48 @@ mod tests {
         assert_eq!(listed.as_array().unwrap().len(), 1);
     }
 
+    fn audit_row(id: &str, action: &str, source: serde_json::Value) -> crate::store::AuthorizationAuditEvent {
+        crate::store::AuthorizationAuditEvent {
+            id: id.into(), org_id: ORG.into(), workspace_id: None, actor_user_id: "usr_a".into(),
+            target_user_id: None, invitation_id: None, action: action.into(), old_role: None,
+            new_role: None, reason: "r".into(), request_id: "req".into(), grant_id: Some("g".into()),
+            source, created_at: 7,
+        }
+    }
+
+    #[test]
+    fn audit_csv_ends_with_both_ends_of_a_seat() {
+        let csv = audit_csv(&[
+            audit_row("a", "workspace.member.expiry", serde_json::json!({"previousExpiresAt": null, "expiresAt": 90})),
+            audit_row("b", "workspace.member.expiry", serde_json::json!({"previousExpiresAt": 90, "expiresAt": null})),
+            audit_row("c", "org.member.changed", serde_json::json!({})),
+        ]);
+        let lines: Vec<_> = csv.lines().collect();
+        assert!(lines[0].ends_with("grantId,oldExpiresAt,newExpiresAt"));
+        assert!(lines[1].ends_with(",g,none,90"), "{csv}");
+        assert!(lines[2].ends_with(",g,90,none"), "{csv}");
+        assert!(lines[3].ends_with(",g,,"), "{csv}");
+    }
+
+    #[tokio::test]
+    async fn an_export_is_truncated_only_when_another_row_follows_its_last() {
+        let page = crate::store::AuditQuery::MAX_LIMIT;
+        // A cap on a page boundary, one across pages, and a small one.
+        for max in [3, page, page + 2] {
+            for (stored, expected, truncated) in [(max - 1, max - 1, false), (max, max, false), (max + 1, max, true)] {
+                let store = InMemoryStore::new();
+                for index in 0..stored {
+                    store.append_authorization_audit(audit_row(&format!("aud_{index:06}"), "org.member.changed", serde_json::json!({}))).await.unwrap();
+                }
+                let mut query = crate::store::AuditQuery { limit: page, ..Default::default() };
+                let (rows, cut) = collect_audit_rows(&store, ORG, &mut query, max).await.unwrap();
+                assert_eq!((rows.len(), cut), (expected, truncated), "{stored} rows under a cap of {max}");
+                let ids: std::collections::BTreeSet<_> = rows.iter().map(|row| &row.id).collect();
+                assert_eq!(ids.len(), expected, "no row twice");
+            }
+        }
+    }
+
     #[test]
     fn audit_csv_quotes_and_neutralises_every_formula_lead() {
         let event = |reason: &str| crate::store::AuthorizationAuditEvent {
@@ -8168,7 +8247,7 @@ mod tests {
         assert_eq!(bob_row["ownedConversations"], 0);
         assert_eq!(people[2]["seats"], serde_json::json!([]), "an org member without a seat is listed too");
         assert!(people[3].get("orgRole").is_none(), "a guest carries no org role");
-        assert!(body["pendingHandovers"].as_array().unwrap().is_empty());
+        assert_eq!(body.as_object().unwrap().keys().collect::<Vec<_>>(), ["people", "truncated"]);
     }
 
     #[tokio::test]
@@ -8282,6 +8361,13 @@ mod tests {
         assert!(changed.source["previousExpiresAt"].is_null());
 
         // Cleared: the seat lasts again.
+        // M01: a change based on another end than the seat's is refused.
+        for seen in [serde_json::Value::Null, serde_json::json!(ends + 1)] {
+            let (status, body) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": ends + 5, "expectedExpiresAt": seen, "reason": "r"}))).await;
+            assert_eq!((status, &body["reason"]), (StatusCode::CONFLICT, &serde_json::json!("seat_expiry_changed")), "{body}");
+        }
+        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "expectedExpiresAt": ends, "reason": "r"}))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": null, "reason": "hired"}))).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(store.list_workspace_members(ORG, "proj-1").await.unwrap().iter().find(|m| m.user_id == bob().as_str()).unwrap().expires_at, None);

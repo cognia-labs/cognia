@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use cognia_tenant_auth::rls::SET_TENANT_SQL;
+pub mod access;
 pub mod directory;
 use cognia_tenant_auth::{OrgRole, WorkspaceRole};
 use deadpool_postgres::{ManagerConfig, Pool, RecyclingMethod};
@@ -371,6 +372,7 @@ fn memory_purge_workspace(tables: &mut Tables, org_id: &str, workspace_id: &str,
     tables.invitations.retain(|_, (_, invitation)| {
         !(invitation.org_id == org_id && invitation.workspace_id.as_deref() == Some(workspace_id))
     });
+    tables.access_requests.retain(|_, request| !in_workspace(&request.org_id, &request.workspace_id));
     let mut seats: Vec<String> = tables
         .workspace_memberships
         .keys()
@@ -1259,7 +1261,7 @@ pub fn ended_at_for(terminal: bool, previous: Option<i64>, now: i64) -> Option<i
 }
 
 #[async_trait]
-pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory::DirectoryStore {
+pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory::DirectoryStore + access::AccessStore {
     /// A memory store has no external dependency to probe.
     async fn ready(&self) -> Result<(), StoreError> {
         Ok(())
@@ -1567,7 +1569,10 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
     /// seat went; `None` when it was restored meanwhile or is not due.
     async fn purge_workspace(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<Option<Vec<String>>, StoreError>;
 
-    /// Give a seat an end, move it, or clear it (`None`). Judged like
+    /// Give a seat an end, move it, or clear it (`None`). A context whose
+    /// `source` carries `expectedExpiresAt` (a time, or null for a seat that
+    /// lasted) names the end the caller saw: `Refused("seat_expiry_changed")`
+    /// when it is no longer the seat's, judged under the seat's lock. Judged like
     /// any change to that seat: `workspace.members.manage`, and only org
     /// managers touch a maintainer's seat.
     async fn set_workspace_seat_expiry(
@@ -1758,7 +1763,7 @@ pub(crate) struct Tables {
     pub(crate) objects: crate::object_layer::MemoryObjectTables,
     pub(crate) team_files: crate::team_files_store::MemoryTeamFiles,
     pub(crate) org_memberships: HashMap<(String, String), OrgRole>,
-    paused_members: HashMap<(String, String), i64>,
+    pub(crate) paused_members: HashMap<(String, String), i64>,
     /// `org_id -> display name`, for the account membership listing.
     org_names: HashMap<String, String>,
     provisioning: HashMap<String, ProvisioningOperation>,
@@ -1781,6 +1786,8 @@ pub(crate) struct Tables {
     pub(crate) reminder_days: HashMap<(String,String), i32>,
     pub(crate) reminder_acks: HashMap<(String,String,String), i64>,
     pub(crate) seat_expiry: HashMap<(String, String, String), i64>,
+    /// `request id -> request` ([`access`]).
+    access_requests: HashMap<String, access::AccessRequest>,
     invitations: HashMap<String, (String, Invitation)>,
     pub(crate) authorization_audit: Vec<AuthorizationAuditEvent>,
     /// ADR-0253 §2 and §4.
@@ -2091,6 +2098,161 @@ async fn pg_authorize_workspace_mutation(
     Ok(target_seat)
 }
 
+/// A seat granted with an end says so in its audit row, beside the role.
+fn seat_grant_context(mut context: AuthorizationContext, expires_at: Option<i64>) -> AuthorizationContext {
+    if let Some(at) = expires_at {
+        if !context.source.is_object() {
+            context.source = serde_json::json!({});
+        }
+        context.source["expiresAt"] = serde_json::json!(at);
+    }
+    context
+}
+
+/// Write one seat in the in-memory tables: every rule
+/// [`Store::set_workspace_member`] states, plus an end for a seat granted now.
+fn memory_write_workspace_seat(
+    tables: &mut Tables, org_id: &str, workspace_id: &str, user_id: &str, role: WorkspaceRole,
+    expires_at: Option<i64>, context: AuthorizationContext,
+) -> Result<Vec<String>, StoreError> {
+    if !tables.users.contains_key(user_id)
+        || !tables
+            .workspaces
+            .contains_key(&(org_id.to_owned(), workspace_id.to_owned()))
+    {
+        return Err(StoreError::NotFound);
+    }
+    let actor_org = tables.active_org_role(org_id, &context.actor_user_id);
+    let actor_workspace = tables.active_workspace_role(org_id, workspace_id, &context.actor_user_id, context.now);
+    if tables.member_paused(org_id, user_id) {
+        return Err(StoreError::Refused("member_paused"));
+    }
+    let target_workspace = tables.workspace_memberships.get(&(org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned())).copied();
+    authorize_workspace_role_mutation(actor_org, actor_workspace, target_workspace, Some(role))?;
+    let old = tables.active_workspace_role(org_id, workspace_id, user_id, context.now);
+    if context.source["updateOnly"] == true && old.is_none() {
+        return Err(StoreError::Refused("seat_changed"));
+    }
+    if context.source["createOnly"] == true {
+        if context.source["admitGuest"] != true && !tables.org_memberships.contains_key(&(org_id.to_owned(), user_id.to_owned())) {
+            return Err(StoreError::NotFound);
+        }
+        if old.is_some() {
+            return Err(StoreError::Refused("seat_already_exists"));
+        }
+    }
+    // Seats are granted and changed only in an active workspace;
+    // removing one (or leaving) stays possible in any state.
+    workspace_refusal(&tables.workspaces, org_id, workspace_id)?;
+    let key = (
+        org_id.to_owned(),
+        workspace_id.to_owned(),
+        user_id.to_owned(),
+    );
+    // If the target row has already lapsed (waiting for the sweeper),
+    // re-granting it clears the stale expiry instead of leaving the seat
+    // immediately rejected and slated for deletion.
+    tables.workspace_memberships.insert(key.clone(), role);
+    if old.is_none() {
+        match expires_at {
+            Some(at) => tables.seat_expiry.insert(key, at),
+            None => tables.seat_expiry.remove(&key),
+        };
+    }
+    let lowered = old.is_some_and(|old| old.capability().permits(role.capability()) && old != role);
+    if lowered {
+        tables.standing.record(org_id, Some(user_id), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, context.now);
+    }
+    let affected = if lowered {
+        crate::chat_store::memory_cleanup_standing(tables, org_id, Some(workspace_id), user_id, false, &context)
+    } else { Vec::new() };
+    tables.authorization_audit.push(membership_audit_event(
+        org_id,
+        Some(workspace_id.to_owned()),
+        user_id,
+        "workspace.member.changed",
+        old.map(|value| value.as_str().to_owned()),
+        Some(role.as_str().to_owned()),
+        seat_grant_context(context, expires_at),
+    ));
+    Ok(affected)
+}
+
+/// Write one seat inside the caller's transaction: every rule
+/// [`Store::set_workspace_member`] states, plus an end for a seat granted now.
+/// The caller commits, so a review can resolve its request with the seat.
+async fn pg_write_workspace_seat(
+    transaction: &deadpool_postgres::Transaction<'_>, org_id: &str, workspace_id: &str, user_id: &str, role: WorkspaceRole,
+    expires_at: Option<i64>, context: AuthorizationContext,
+) -> Result<Vec<String>, StoreError> {
+    let old = pg_authorize_workspace_mutation(transaction, org_id, workspace_id, &context.actor_user_id, user_id, Some(role), context.now).await?
+        .filter(|seat| seat.active)
+        .map(|seat| seat.role.as_str().to_owned());
+    // Seats are granted and changed only in an active workspace.
+    pg_workspace_writable(transaction, org_id, workspace_id).await?;
+    // A role change names a seat that is held now. One removed or lapsed
+    // since the caller read the roster is not granted again.
+    if context.source["updateOnly"] == true && old.is_none() {
+        return Err(StoreError::Refused("seat_changed"));
+    }
+    // The membership locks above keep the org seat stable until commit.
+    let create_only = context.source["createOnly"] == true;
+    if create_only && context.source["admitGuest"] != true && transaction.query_opt(
+        "SELECT 1 FROM org_memberships WHERE org_id = $1 AND user_id = $2",
+        &[&org_id, &user_id],
+    ).await.map_err(|error| StoreError::Database(error.to_string()))?.is_none() {
+        return Err(StoreError::NotFound);
+    }
+    // Re-granting an expired-but-unswept seat clears the stale expiry.
+    let changed = transaction
+        .execute(
+            "INSERT INTO workspace_memberships \
+               (org_id, workspace_id, user_id, role, created_at, updated_at, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $5, $7) \
+             ON CONFLICT (org_id, workspace_id, user_id) DO UPDATE \
+               SET role = EXCLUDED.role, \
+                   updated_at = EXCLUDED.updated_at, \
+                   expires_at = CASE \
+                     WHEN workspace_memberships.expires_at IS NOT NULL \
+                          AND workspace_memberships.expires_at <= $5 THEN EXCLUDED.expires_at \
+                     ELSE workspace_memberships.expires_at \
+                   END \
+             WHERE NOT $6::boolean OR workspace_memberships.expires_at <= $5",
+            &[
+                &org_id,
+                &workspace_id,
+                &user_id,
+                &role.as_str(),
+                &context.now,
+                &create_only,
+                &expires_at,
+            ],
+        )
+        .await
+        .map_err(|error| StoreError::Database(error.to_string()))?;
+    if changed == 0 {
+        return Err(StoreError::Refused("seat_already_exists"));
+    }
+    let lowered = old.as_deref().and_then(|old| WorkspaceRole::parse(old).ok()).is_some_and(|old| old.capability().permits(role.capability()) && old != role);
+    if lowered {
+        crate::standing::pg_record(transaction, org_id, Some(user_id), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, context.now).await?;
+    }
+    let affected = if lowered {
+        crate::chat_store::pg_cleanup_standing(transaction, org_id, Some(workspace_id), user_id, false, &context).await?
+    } else { Vec::new() };
+    let event = membership_audit_event(
+        org_id,
+        Some(workspace_id.to_owned()),
+        user_id,
+        "workspace.member.changed",
+        old,
+        Some(role.as_str().to_owned()),
+        seat_grant_context(context, expires_at),
+    );
+    insert_authorization_audit(transaction, &event).await?;
+    Ok(affected)
+}
+
 /// The context the seat-expiry sweeper writes its rows under: nobody acted,
 /// the seat's end came.
 pub(crate) fn seat_expiry_context(now: i64, seat: &LapsedSeat) -> AuthorizationContext {
@@ -2132,6 +2294,15 @@ fn seat_expiry_audit_event(
         (!removed).then(|| role.as_str().to_owned()),
         context,
     )
+}
+
+/// Whether the seat still ends when the caller last saw it end. A caller
+/// that does not say is not checked.
+fn check_expected_expiry(context: &AuthorizationContext, current: Option<i64>) -> Result<(), StoreError> {
+    match context.source.get("expectedExpiresAt") {
+        Some(expected) if expected.as_i64() != current => Err(StoreError::Refused("seat_expiry_changed")),
+        _ => Ok(()),
+    }
 }
 
 /// One seat as a leave sees it: the holder's org role (None = guest) and
@@ -3231,65 +3402,7 @@ impl Store for InMemoryStore {
         role: WorkspaceRole,
         context: AuthorizationContext,
     ) -> Result<Vec<String>, StoreError> {
-        let mut tables = self.tables.write();
-        if !tables.users.contains_key(user_id)
-            || !tables
-                .workspaces
-                .contains_key(&(org_id.to_owned(), workspace_id.to_owned()))
-        {
-            return Err(StoreError::NotFound);
-        }
-        let actor_org = tables.active_org_role(org_id, &context.actor_user_id);
-        let actor_workspace = tables.active_workspace_role(org_id, workspace_id, &context.actor_user_id, context.now);
-        if tables.member_paused(org_id, user_id) {
-            return Err(StoreError::Refused("member_paused"));
-        }
-        let target_workspace = tables.workspace_memberships.get(&(org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned())).copied();
-        authorize_workspace_role_mutation(actor_org, actor_workspace, target_workspace, Some(role))?;
-        let old = tables.active_workspace_role(org_id, workspace_id, user_id, context.now);
-        if context.source["updateOnly"] == true && old.is_none() {
-            return Err(StoreError::Refused("seat_changed"));
-        }
-        if context.source["createOnly"] == true {
-            if !tables.org_memberships.contains_key(&(org_id.to_owned(), user_id.to_owned())) {
-                return Err(StoreError::NotFound);
-            }
-            if old.is_some() {
-                return Err(StoreError::Refused("seat_already_exists"));
-            }
-        }
-        // Seats are granted and changed only in an active workspace;
-        // removing one (or leaving) stays possible in any state.
-        workspace_refusal(&tables.workspaces, org_id, workspace_id)?;
-        let key = (
-            org_id.to_owned(),
-            workspace_id.to_owned(),
-            user_id.to_owned(),
-        );
-        // If the target row has already lapsed (waiting for the sweeper),
-        // re-granting it clears the stale expiry instead of leaving the seat
-        // immediately rejected and slated for deletion.
-        tables.workspace_memberships.insert(key.clone(), role);
-        if old.is_none() {
-            tables.seat_expiry.remove(&key);
-        }
-        let lowered = old.is_some_and(|old| old.capability().permits(role.capability()) && old != role);
-        if lowered {
-            tables.standing.record(org_id, Some(user_id), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, context.now);
-        }
-        let affected = if lowered {
-            crate::chat_store::memory_cleanup_standing(&mut tables, org_id, Some(workspace_id), user_id, false, &context)
-        } else { Vec::new() };
-        tables.authorization_audit.push(membership_audit_event(
-            org_id,
-            Some(workspace_id.to_owned()),
-            user_id,
-            "workspace.member.changed",
-            old.map(|value| value.as_str().to_owned()),
-            Some(role.as_str().to_owned()),
-            context,
-        ));
-        Ok(affected)
+        memory_write_workspace_seat(&mut self.tables.write(), org_id, workspace_id, user_id, role, None, context)
     }
 
     async fn remove_workspace_member(
@@ -3453,6 +3566,7 @@ impl Store for InMemoryStore {
         authorize_workspace_role_mutation(actor_org, actor_workspace, seat, seat)?;
         let seat = seat.ok_or(StoreError::NotFound)?;
         workspace_refusal(&tables.workspaces, org_id, workspace_id)?;
+        check_expected_expiry(&context, tables.seat_expiry.get(&key).copied())?;
         let previous = match expires_at {
             Some(at) => tables.seat_expiry.insert(key, at),
             None => tables.seat_expiry.remove(&key),
@@ -4430,9 +4544,20 @@ impl PgStore {
         transaction
             .batch_execute(include_str!("../migrations/0030_member_pause.sql"))
             .await?;
-        transaction
-            .batch_execute(include_str!("../migrations/0031_seat_reminders.sql"))
-            .await?;
+        // 0031 narrows the same check again, which would reject rows of the
+        // kinds 0037 added.
+        if !transaction
+            .query_one(
+                "SELECT to_regclass('workspace_access_requests') IS NOT NULL",
+                &[],
+            )
+            .await?
+            .get::<_, bool>(0)
+        {
+            transaction
+                .batch_execute(include_str!("../migrations/0031_seat_reminders.sql"))
+                .await?;
+        }
         transaction
             .batch_execute(include_str!("../migrations/0032_directory.sql"))
             .await?;
@@ -4443,6 +4568,9 @@ impl PgStore {
             .await?;
         transaction
             .batch_execute(include_str!("../migrations/0036_change_listing_indexes.sql"))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0037_workspace_access_requests.sql"))
             .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
@@ -6532,70 +6660,7 @@ impl Store for PgStore {
     ) -> Result<Vec<String>, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, org_id).await?;
-        let old = pg_authorize_workspace_mutation(&transaction, org_id, workspace_id, &context.actor_user_id, user_id, Some(role), context.now).await?
-            .filter(|seat| seat.active)
-            .map(|seat| seat.role.as_str().to_owned());
-        // Seats are granted and changed only in an active workspace.
-        pg_workspace_writable(&transaction, org_id, workspace_id).await?;
-        // A role change names a seat that is held now. One removed or lapsed
-        // since the caller read the roster is not granted again.
-        if context.source["updateOnly"] == true && old.is_none() {
-            return Err(StoreError::Refused("seat_changed"));
-        }
-        // The membership locks above keep the org seat stable until commit.
-        let create_only = context.source["createOnly"] == true;
-        if create_only && transaction.query_opt(
-            "SELECT 1 FROM org_memberships WHERE org_id = $1 AND user_id = $2",
-            &[&org_id, &user_id],
-        ).await.map_err(|error| StoreError::Database(error.to_string()))?.is_none() {
-            return Err(StoreError::NotFound);
-        }
-        // Re-granting an expired-but-unswept seat clears the stale expiry.
-        let changed = transaction
-            .execute(
-                "INSERT INTO workspace_memberships \
-                   (org_id, workspace_id, user_id, role, created_at, updated_at) \
-                 VALUES ($1, $2, $3, $4, $5, $5) \
-                 ON CONFLICT (org_id, workspace_id, user_id) DO UPDATE \
-                   SET role = EXCLUDED.role, \
-                       updated_at = EXCLUDED.updated_at, \
-                       expires_at = CASE \
-                         WHEN workspace_memberships.expires_at IS NOT NULL \
-                              AND workspace_memberships.expires_at <= $5 THEN NULL \
-                         ELSE workspace_memberships.expires_at \
-                       END \
-                 WHERE NOT $6::boolean OR workspace_memberships.expires_at <= $5",
-                &[
-                    &org_id,
-                    &workspace_id,
-                    &user_id,
-                    &role.as_str(),
-                    &context.now,
-                    &create_only,
-                ],
-            )
-            .await
-            .map_err(|error| StoreError::Database(error.to_string()))?;
-        if changed == 0 {
-            return Err(StoreError::Refused("seat_already_exists"));
-        }
-        let lowered = old.as_deref().and_then(|old| WorkspaceRole::parse(old).ok()).is_some_and(|old| old.capability().permits(role.capability()) && old != role);
-        if lowered {
-            crate::standing::pg_record(&transaction, org_id, Some(user_id), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, context.now).await?;
-        }
-        let affected = if lowered {
-            crate::chat_store::pg_cleanup_standing(&transaction, org_id, Some(workspace_id), user_id, false, &context).await?
-        } else { Vec::new() };
-        let event = membership_audit_event(
-            org_id,
-            Some(workspace_id.to_owned()),
-            user_id,
-            "workspace.member.changed",
-            old,
-            Some(role.as_str().to_owned()),
-            context,
-        );
-        insert_authorization_audit(&transaction, &event).await?;
+        let affected = pg_write_workspace_seat(&transaction, org_id, workspace_id, user_id, role, None, context).await?;
         transaction
             .commit()
             .await
@@ -6874,6 +6939,8 @@ impl Store for PgStore {
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?
             .get("expires_at");
+        // The seat's row is locked above, so nobody moves its end after this.
+        check_expected_expiry(&context, previous)?;
         transaction
             .execute(
                 "UPDATE workspace_memberships SET expires_at=$4, updated_at=$5 \

@@ -4,7 +4,7 @@ use crate::{
     api::{authorization, AppState, Failure},
     auth::{authorize_workspace_role_mutation, readable_scope, verify_grant},
     notifications::{NewNotification, NotificationKind, NotificationSubject},
-    store::{InMemoryStore, PgStore, StoreError},
+    store::{InMemoryStore, PgStore, StoreError, WorkspaceState},
 };
 use async_trait::async_trait;
 use axum::{
@@ -24,6 +24,8 @@ pub struct Reminder {
     holder: String,
     end: i64,
     recipient: String,
+    /// Read with the seat, never stored: it can change before the end does.
+    pub(crate) workspace_state: WorkspaceState,
 }
 impl Reminder {
     pub fn key(&self) -> String {
@@ -122,6 +124,10 @@ impl ReminderStore for InMemoryStore {
                     holder: h.clone(),
                     end,
                     recipient: user.clone(),
+                    workspace_state: t
+                        .workspaces
+                        .get(&(o.clone(), w.clone()))
+                        .map_or(WorkspaceState::Active, |workspace| workspace.state),
                 };
                 if reader.is_some()
                     || !t
@@ -215,7 +221,8 @@ impl ReminderStore for PgStore {
                JOIN org_memberships m ON m.org_id=w.org_id AND m.user_id=w.user_id AND m.paused_at IS NULL
                WHERE d.role<>'maintainer' AND (w.expires_at IS NULL OR w.expires_at>$2)
            )
-           SELECT r.workspace_id,r.user_id,r.expires_at,r.recipient FROM recipients r
+           SELECT r.workspace_id,r.user_id,r.expires_at,r.recipient,ws.state FROM recipients r
+           JOIN workspaces ws ON ws.org_id=$1 AND ws.id=r.workspace_id
            LEFT JOIN seat_reminder_preferences p ON p.org_id=$1 AND p.user_id=r.recipient
            WHERE r.expires_at<=$2+COALESCE(p.days,7)::bigint*86400000
              AND (($4::text IS NOT NULL AND r.recipient=$4) OR ($4 IS NULL AND NOT EXISTS (
@@ -223,15 +230,17 @@ impl ReminderStore for PgStore {
                  AND a.dedupe_key='seat:'||r.workspace_id||':'||r.user_id||':'||r.expires_at)))",
             &[&org,&now,&(now+30*DAY),&reader]).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(rows
-            .iter()
-            .map(|r| Reminder {
-                workspace: r.get(0),
-                holder: r.get(1),
-                end: r.get(2),
-                recipient: r.get(3),
+        rows.iter()
+            .map(|r| {
+                Ok(Reminder {
+                    workspace: r.get(0),
+                    holder: r.get(1),
+                    end: r.get(2),
+                    recipient: r.get(3),
+                    workspace_state: WorkspaceState::parse(r.get(4))?,
+                })
             })
-            .collect())
+            .collect()
     }
     async fn acknowledge_reminder(&self, org: &str, row: &Reminder) -> Result<(), StoreError> {
         let mut client = self.client().await?;

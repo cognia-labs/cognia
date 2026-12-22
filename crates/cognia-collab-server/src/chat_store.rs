@@ -657,24 +657,24 @@ pub trait ChatStore: Send + Sync {
     async fn list_break_glass_grants(&self, org_id: &str, session_id: &str) -> Result<Vec<BreakGlassGrant>, StoreError>;
     /// Sessions in the org that no member currently owns; deleting ones are
     /// skipped.
-    async fn list_ownerless_sessions(&self, org_id: &str) -> Result<Vec<OwnerlessSession>, StoreError> {
-        self.ownerless_sessions_in(org_id, None).await
-    }
     async fn ownerless_sessions_in(
         &self, org_id: &str, workspace_id: Option<&str>,
     ) -> Result<Vec<OwnerlessSession>, StoreError>;
-    /// How many live sessions each person holds the stored Owner role in: what
-    /// offboarding them would hand on (F04 roster). Deleting ones are skipped.
-    async fn owned_session_counts(&self, org_id: &str) -> Result<HashMap<String, usize>, StoreError>;
+    /// How many live sessions each of `user_ids` holds the stored Owner role
+    /// in: what offboarding them would hand on (F04 roster). People without
+    /// one are absent. Deleting sessions are skipped.
+    async fn owned_session_counts(&self, org_id: &str, user_ids: &[String]) -> Result<HashMap<String, usize>, StoreError>;
     /// Make `user_id` the owner of a session nobody owns, under the session
-    /// lock. `Conflict` when a member owns it again, `Policy` when the caller's
-    /// standing may not be granted Owner.
+    /// lock, and commit `audit` with it: a takeover the audit cannot record
+    /// does not happen. `Refused("session_has_owner")` when a member owns it
+    /// again, `Policy` when the caller's standing may not be granted Owner.
     async fn reclaim_session_ownership(
         &self,
         org_id: &str,
         session_id: &str,
         user_id: &str,
         now: i64,
+        audit: AuthorizationAuditEvent,
     ) -> Result<SessionMembership, StoreError>;
     async fn valid_break_glass_grant(
         &self,
@@ -2819,13 +2819,13 @@ impl ChatStore for InMemoryChatStore {
         Ok(ownerless)
     }
 
-    async fn owned_session_counts(&self, org_id: &str) -> Result<HashMap<String, usize>, StoreError> {
+    async fn owned_session_counts(&self, org_id: &str, user_ids: &[String]) -> Result<HashMap<String, usize>, StoreError> {
         let tables = self.tables.read();
         let mut counts: HashMap<String, usize> = HashMap::new();
         for ((session_id, user_id), member) in &tables.chat.memberships {
             let live = tables.chat.sessions.get(session_id)
                 .is_some_and(|session| session.org_id == org_id && session.status != SessionStatus::Deleting);
-            if live && member.role == SessionRole::Owner {
+            if live && member.role == SessionRole::Owner && user_ids.contains(user_id) {
                 *counts.entry(user_id.clone()).or_default() += 1;
             }
         }
@@ -2838,6 +2838,7 @@ impl ChatStore for InMemoryChatStore {
         session_id: &str,
         user_id: &str,
         now: i64,
+        audit: AuthorizationAuditEvent,
     ) -> Result<SessionMembership, StoreError> {
         let mut tables = self.tables.write();
         let session = tables.chat.sessions.get(session_id)
@@ -2846,7 +2847,7 @@ impl ChatStore for InMemoryChatStore {
             .ok_or(StoreError::NotFound)?;
         admission::memory_chat(&tables, org_id, session_id, FeatureKey::SharedChat, Requirement::Write)?;
         if owner_plan(&memory_members_with_standing(&tables, org_id, &session)) == OwnerPlan::Owned {
-            return Err(StoreError::Conflict(serde_json::json!({"reason": "session_has_owner"})));
+            return Err(StoreError::Refused("session_has_owner"));
         }
         if !grant_role_allowed(memory_standing(&tables, org_id, &session.workspace_id, user_id), SessionRole::Owner, false) {
             return Err(StoreError::Policy("session role exceeds grant ceiling".into()));
@@ -2868,6 +2869,7 @@ impl ChatStore for InMemoryChatStore {
             session.policy_revision += 1;
             session.updated_at = now;
         }
+        tables.authorization_audit.push(audit);
         Ok(member)
     }
 
@@ -3459,6 +3461,11 @@ fn qualified_session_columns() -> String {
 
 const SESSION_COLUMNS: &str = "id, org_id, workspace_id, title, status, isolation_scope, created_by_user_id, created_at, updated_at, revision, policy_revision, contract_version, tool_detail, tool_detail_revision, reply_mode, room_instructions, room_settings_revision";
 pub(crate) const MEMBER_JOINS: &str = "FROM chat_session_memberships m JOIN chat_sessions s ON s.org_id=m.org_id AND s.id=m.session_id LEFT JOIN users u ON u.id=m.user_id LEFT JOIN org_memberships om ON om.org_id=s.org_id AND om.user_id=m.user_id AND om.paused_at IS NULL LEFT JOIN unpaused_workspace_memberships wm ON wm.org_id=s.org_id AND wm.workspace_id=s.workspace_id AND wm.user_id=m.user_id AND (wm.expires_at IS NULL OR wm.expires_at > (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint)";
+
+/// A stored owner of `s` whose role survives `cap_session_member`: a session
+/// guest keeps it, an org owner or admin traverses, and a live workspace seat
+/// above viewer has the Owner ceiling.
+const OWNED_SQL: &str = "SELECT 1 FROM chat_session_memberships o WHERE o.org_id=s.org_id AND o.session_id=s.id AND o.role='owner' AND (o.guest OR EXISTS (SELECT 1 FROM org_memberships om WHERE om.org_id=s.org_id AND om.user_id=o.user_id AND om.paused_at IS NULL AND om.role IN ('owner','admin')) OR EXISTS (SELECT 1 FROM unpaused_workspace_memberships wm WHERE wm.org_id=s.org_id AND wm.workspace_id=s.workspace_id AND wm.user_id=o.user_id AND wm.role IN ('maintainer','member') AND (wm.expires_at IS NULL OR wm.expires_at > (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint)))";
 
 pub(crate) fn effective_member_from_row(row: &Row) -> Result<Option<SessionMembership>, StoreError> {
     Ok(crate::chat::cap_session_member(member_from_row(row)?, standing_from_row(row)?))
@@ -4650,9 +4657,15 @@ impl ChatStore for PgStore {
     ) -> Result<Vec<OwnerlessSession>, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
-        let sessions = tx.query(&format!("SELECT {SESSION_COLUMNS} FROM chat_sessions WHERE org_id=$1 AND status<>'deleting' AND ($2::text IS NULL OR workspace_id=$2)"), &[&org_id, &workspace_id])
+        // Only sessions no stored owner still stands behind: `OWNED_SQL` states
+        // when `owner_plan` answers Owned, and `owner_plan` still decides below.
+        // Reading every session and member here made the people page grow with
+        // unrelated conversations.
+        let sessions = tx.query(&format!("SELECT {} FROM chat_sessions s WHERE s.org_id=$1 AND s.status<>'deleting' AND ($2::text IS NULL OR s.workspace_id=$2) AND NOT EXISTS ({OWNED_SQL})", qualified_session_columns()), &[&org_id, &workspace_id])
             .await.map_err(|e| StoreError::Database(e.to_string()))?;
-        let rows = tx.query(&format!("SELECT {MEMBER_COLUMNS}, om.role AS org_role, wm.role AS workspace_role {MEMBER_JOINS} WHERE m.org_id=$1 AND ($2::text IS NULL OR s.workspace_id=$2) ORDER BY m.session_id, m.user_id"), &[&org_id, &workspace_id])
+        if sessions.is_empty() { return Ok(Vec::new()); }
+        let ids: Vec<String> = sessions.iter().map(|row| row.get("id")).collect();
+        let rows = tx.query(&format!("SELECT {MEMBER_COLUMNS}, om.role AS org_role, wm.role AS workspace_role {MEMBER_JOINS} WHERE m.org_id=$1 AND m.session_id=ANY($2) ORDER BY m.session_id, m.user_id"), &[&org_id, &ids])
             .await.map_err(|e| StoreError::Database(e.to_string()))?;
         let mut members: HashMap<String, Vec<_>> = HashMap::new();
         for row in &rows {
@@ -4671,15 +4684,15 @@ impl ChatStore for PgStore {
         Ok(ownerless)
     }
 
-    async fn owned_session_counts(&self, org_id: &str) -> Result<HashMap<String, usize>, StoreError> {
+    async fn owned_session_counts(&self, org_id: &str, user_ids: &[String]) -> Result<HashMap<String, usize>, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         let rows = tx.query(
             "SELECT m.user_id, count(*) AS owned FROM chat_session_memberships m \
              JOIN chat_sessions s ON s.id = m.session_id \
-             WHERE m.org_id = $1 AND m.role = 'owner' AND s.status <> 'deleting' \
+             WHERE m.org_id = $1 AND m.user_id = ANY($2) AND m.role = 'owner' AND s.status <> 'deleting' \
              GROUP BY m.user_id",
-            &[&org_id],
+            &[&org_id, &user_ids],
         ).await.map_err(|e| StoreError::Database(e.to_string()))?;
         Ok(rows.iter().map(|row| (row.get::<_, String>("user_id"), usize::try_from(row.get::<_, i64>("owned")).unwrap_or(0))).collect())
     }
@@ -4690,6 +4703,7 @@ impl ChatStore for PgStore {
         session_id: &str,
         user_id: &str,
         now: i64,
+        audit: AuthorizationAuditEvent,
     ) -> Result<SessionMembership, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
@@ -4699,7 +4713,7 @@ impl ChatStore for PgStore {
             .get(0);
         self.admit_chat(&tx, org_id, session_id, FeatureKey::SharedChat, Requirement::Write).await?;
         if owner_plan(&pg_members_with_standing(&tx, org_id, session_id).await?) == OwnerPlan::Owned {
-            return Err(StoreError::Conflict(serde_json::json!({"reason": "session_has_owner"})));
+            return Err(StoreError::Refused("session_has_owner"));
         }
         if !pg_grant_allowed(&tx, org_id, session_id, user_id, SessionRole::Owner, false).await? {
             return Err(StoreError::Policy("session role exceeds grant ceiling".into()));
@@ -4711,6 +4725,7 @@ impl ChatStore for PgStore {
         let row = tx.query_one(&format!("SELECT {MEMBER_COLUMNS} FROM chat_session_memberships m LEFT JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.session_id=$2 AND m.user_id=$3"), &[&org_id, &session_id, &user_id])
             .await.map_err(|e| StoreError::Database(e.to_string()))?;
         let member = member_from_row(&row)?;
+        crate::store::insert_authorization_audit(&tx, &audit).await?;
         tx.commit().await.map_err(|e| StoreError::Database(e.to_string()))?;
         Ok(member)
     }
@@ -5481,6 +5496,20 @@ mod tests {
         }
     }
 
+    fn people() -> Vec<String> {
+        ["creator", "writer", "senior", "member", "usr_owner"].map(str::to_owned).to_vec()
+    }
+
+    fn reclaim_audit(session_id: &str, user_id: &str) -> AuthorizationAuditEvent {
+        AuthorizationAuditEvent {
+            id: format!("aud_reclaim_{}", uuid::Uuid::new_v4().simple()), org_id: "org_1".into(), workspace_id: Some("ws_1".into()),
+            actor_user_id: user_id.into(), target_user_id: Some(user_id.into()), invitation_id: None,
+            action: "session.ownership.reclaimed".into(), old_role: None, new_role: Some("owner".into()),
+            reason: "the team needs an owner".into(), request_id: "reclaim".into(), grant_id: None,
+            source: serde_json::json!({"resourceId": session_id}), created_at: 7,
+        }
+    }
+
     #[test]
     fn f4_the_heir_may_be_granted_owner_and_ranks_by_role_then_tenure() {
         use cognia_tenant_auth::{membership::resolve_workspace_access, OrgRole, WorkspaceRole};
@@ -5528,7 +5557,7 @@ mod tests {
         assert!(change(false).await.unwrap().is_empty());
         let session = chat.admin_session("org_1", "ses_1").await.unwrap();
         assert_eq!(session.created_by_user_id, "member");
-        let owners = chat.owned_session_counts("org_1").await.unwrap();
+        let owners = chat.owned_session_counts("org_1", &people()).await.unwrap();
         assert_eq!(owners, HashMap::from([("usr_owner".to_owned(), 1)]));
         assert!(store.membership("org_1", "member", Some("ws_1")).await.unwrap().workspace_role.is_some());
     }
@@ -5554,12 +5583,14 @@ mod tests {
         chat.put_member("org_1", "ses_1", "ws_1", "guest", SessionRole::Member, false, true, "creator", 3).await.unwrap();
 
         // The roster counts what offboarding would hand on.
-        assert_eq!(chat.owned_session_counts("org_1").await.unwrap(), HashMap::from([("creator".to_owned(), 2)]));
-        assert!(chat.owned_session_counts("org_other").await.unwrap().is_empty());
+        assert_eq!(chat.owned_session_counts("org_1", &people()).await.unwrap(), HashMap::from([("creator".to_owned(), 2)]));
+        assert!(chat.owned_session_counts("org_other", &people()).await.unwrap().is_empty());
+        // K02: only the people asked about are counted.
+        assert!(chat.owned_session_counts("org_1", &["senior".to_owned()]).await.unwrap().is_empty());
 
         let affected = store.offboard_org_member("org_1", "creator", standing_context()).await.unwrap();
         assert_eq!(affected, ["ses_1", "ses_2"]);
-        assert_eq!(chat.owned_session_counts("org_1").await.unwrap(), HashMap::from([("senior".to_owned(), 1)]));
+        assert_eq!(chat.owned_session_counts("org_1", &people()).await.unwrap(), HashMap::from([("senior".to_owned(), 1)]));
         let members = chat.list_members("org_1", "ses_1").await.unwrap();
         let senior = members.iter().find(|member| member.user_id == "senior").unwrap();
         assert_eq!((senior.role, senior.approver), (SessionRole::Owner, true));
@@ -5575,19 +5606,23 @@ mod tests {
         let vacated = audit.iter().find(|event| event.action == "session.ownership.vacated").unwrap();
         assert_eq!((vacated.target_user_id.as_deref(), vacated.source["resourceId"].as_str()), (Some("creator"), Some("ses_2")));
 
-        let ownerless = chat.list_ownerless_sessions("org_1").await.unwrap();
+        let ownerless = chat.ownerless_sessions_in("org_1", None).await.unwrap();
         assert_eq!(ownerless.iter().map(|s| (s.session_id.as_str(), s.member_count, s.created_by_user_id.as_str())).collect::<Vec<_>>(), [("ses_2", 1, "creator")]);
         // A plain workspace writer may not be granted Owner, even of a vacant session.
-        assert!(matches!(chat.reclaim_session_ownership("org_1", "ses_2", "writer", 7).await, Err(StoreError::Policy(_))));
-        assert!(matches!(chat.reclaim_session_ownership("org_1", "ses_1", "usr_owner", 7).await, Err(StoreError::Conflict(_))));
+        assert!(matches!(chat.reclaim_session_ownership("org_1", "ses_2", "writer", 7, reclaim_audit("ses_2", "writer")).await, Err(StoreError::Policy(_))));
+        assert!(matches!(chat.reclaim_session_ownership("org_1", "ses_1", "usr_owner", 7, reclaim_audit("ses_1", "usr_owner")).await, Err(StoreError::Refused("session_has_owner"))));
         let revision = chat.admin_session("org_1", "ses_2").await.unwrap().policy_revision;
-        let reclaimed = chat.reclaim_session_ownership("org_1", "ses_2", "usr_owner", 7).await.unwrap();
+        let reclaimed = chat.reclaim_session_ownership("org_1", "ses_2", "usr_owner", 7, reclaim_audit("ses_2", "usr_owner")).await.unwrap();
         assert_eq!((reclaimed.role, reclaimed.approver, reclaimed.guest), (SessionRole::Owner, true, false));
         assert_eq!(chat.admin_session("org_1", "ses_2").await.unwrap().policy_revision, revision + 1);
         assert!(chat.visible_session("org_1", "ses_2", "usr_owner").await.unwrap().is_some());
-        assert!(chat.list_ownerless_sessions("org_1").await.unwrap().is_empty());
-        assert!(matches!(chat.reclaim_session_ownership("org_1", "ses_2", "usr_owner", 8).await, Err(StoreError::Conflict(_))));
-        assert!(matches!(chat.reclaim_session_ownership("org_1", "missing", "usr_owner", 8).await, Err(StoreError::NotFound)));
+        assert!(chat.ownerless_sessions_in("org_1", None).await.unwrap().is_empty());
+        // H01: the takeover's record is committed with it, once; refusals leave none.
+        let reclaims = store.list_authorization_audit("org_1", 200).await.unwrap().into_iter()
+            .filter(|event| event.action == "session.ownership.reclaimed").count();
+        assert_eq!(reclaims, 1);
+        assert!(matches!(chat.reclaim_session_ownership("org_1", "ses_2", "usr_owner", 8, reclaim_audit("ses_2", "usr_owner")).await, Err(StoreError::Refused("session_has_owner"))));
+        assert!(matches!(chat.reclaim_session_ownership("org_1", "missing", "usr_owner", 8, reclaim_audit("missing", "usr_owner")).await, Err(StoreError::NotFound)));
     }
 
     #[tokio::test]

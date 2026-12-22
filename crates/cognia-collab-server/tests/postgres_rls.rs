@@ -925,12 +925,13 @@ async fn assert_force_rls(client: &Client) {
                 "session_file_grants",
                 "session_file_hosts",
                 "workspaces",
+                "workspace_access_requests",
                 "workspace_memberships",
             ]],
         )
         .await
         .expect("RLS metadata must be readable");
-    assert_eq!(rows.len(), 14);
+    assert_eq!(rows.len(), 15);
     for row in rows {
         assert!(
             row.get::<_, bool>(1),
@@ -1810,6 +1811,16 @@ fn standing_context(actor: &str) -> cognia_collab_server::store::AuthorizationCo
     }
 }
 
+fn reclaim_audit(scope: &OperatorBootstrap, session_id: &str, user_id: &str) -> cognia_collab_server::store::AuthorizationAuditEvent {
+    cognia_collab_server::store::AuthorizationAuditEvent {
+        id: format!("aud_{}", uuid::Uuid::new_v4().simple()), org_id: scope.org_id.clone(), workspace_id: Some(scope.workspace_id.clone()),
+        actor_user_id: user_id.into(), target_user_id: Some(user_id.into()), invitation_id: None,
+        action: "session.ownership.reclaimed".into(), old_role: None, new_role: Some("owner".into()),
+        reason: "the team needs an owner".into(), request_id: "reclaim".into(), grant_id: None,
+        source: serde_json::json!({"resourceType": "chat_session", "resourceId": session_id}), created_at: 11,
+    }
+}
+
 async fn standing_fixture() -> (TestDatabase, PgStore, OperatorBootstrap, OperatorBootstrap, OperatorBootstrap) {
     use cognia_collab_server::{chat::{SessionRole, SessionStatus}, chat_store::{ChatStore, NewSharedSession}, Store};
     use cognia_tenant_auth::{OrgRole, WorkspaceRole};
@@ -1872,25 +1883,40 @@ async fn f4_offboarding_the_last_owner_hands_the_session_on_or_leaves_it_to_recl
     let heir = store.list_members(org, "f4_heir").await.unwrap().into_iter().find(|m| m.user_id == member.user_id).unwrap();
     assert_eq!((heir.role, heir.approver), (SessionRole::Owner, true));
     assert!(store.list_members(org, "f4_vacant").await.unwrap().iter().all(|m| m.role != SessionRole::Owner));
-    let ownerless = store.list_ownerless_sessions(org).await.unwrap();
+    let ownerless = store.ownerless_sessions_in(org, None).await.unwrap();
     assert_eq!(ownerless.iter().map(|s| (s.session_id.as_str(), s.member_count)).collect::<Vec<_>>(), [("f4_vacant", 1)]);
 
-    assert!(matches!(store.reclaim_session_ownership(org, "f4_vacant", &writer.user_id, 11).await, Err(StoreError::Policy(_))));
-    assert!(matches!(store.reclaim_session_ownership(org, "f4_heir", &owner.user_id, 11).await, Err(StoreError::Conflict(_))));
-    let reclaimed = store.reclaim_session_ownership(org, "f4_vacant", &owner.user_id, 11).await.unwrap();
+    assert!(matches!(store.reclaim_session_ownership(org, "f4_vacant", &writer.user_id, 11, reclaim_audit(&owner, "f4_vacant", &writer.user_id)).await, Err(StoreError::Policy(_))));
+    assert!(matches!(store.reclaim_session_ownership(org, "f4_heir", &owner.user_id, 11, reclaim_audit(&owner, "f4_heir", &owner.user_id)).await, Err(StoreError::Refused("session_has_owner"))));
+    // H01: when the audit cannot be written the takeover does not happen.
+    let (saboteur, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+    let saboteur_task = tokio::spawn(async move { connection.await.unwrap() });
+    saboteur.batch_execute(
+        "CREATE FUNCTION refuse_reclaim() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF NEW.action = 'session.ownership.reclaimed' THEN RAISE EXCEPTION 'audit unavailable'; END IF; RETURN NEW; END $$; \
+         CREATE TRIGGER refuse_reclaim BEFORE INSERT ON authorization_audit_events FOR EACH ROW EXECUTE FUNCTION refuse_reclaim()",
+    ).await.unwrap();
+    assert!(matches!(store.reclaim_session_ownership(org, "f4_vacant", &owner.user_id, 11, reclaim_audit(&owner, "f4_vacant", &owner.user_id)).await, Err(StoreError::Database(_))));
+    assert!(store.list_members(org, "f4_vacant").await.unwrap().iter().all(|m| m.role != SessionRole::Owner));
+    assert_eq!(store.ownerless_sessions_in(org, None).await.unwrap().len(), 1);
+    saboteur.batch_execute("DROP TRIGGER refuse_reclaim ON authorization_audit_events; DROP FUNCTION refuse_reclaim()").await.unwrap();
+    drop(saboteur);
+    saboteur_task.await.unwrap();
+    let reclaimed = store.reclaim_session_ownership(org, "f4_vacant", &owner.user_id, 11, reclaim_audit(&owner, "f4_vacant", &owner.user_id)).await.unwrap();
     assert_eq!((reclaimed.role, reclaimed.approver, reclaimed.guest), (SessionRole::Owner, true, false));
     assert!(store.visible_session(org, "f4_vacant", &owner.user_id).await.unwrap().is_some());
-    assert!(store.list_ownerless_sessions(org).await.unwrap().is_empty());
-    assert!(matches!(store.reclaim_session_ownership(org, "f4_vacant", &owner.user_id, 12).await, Err(StoreError::Conflict(_))));
+    assert!(store.ownerless_sessions_in(org, None).await.unwrap().is_empty());
+    assert!(matches!(store.reclaim_session_ownership(org, "f4_vacant", &owner.user_id, 12, reclaim_audit(&owner, "f4_vacant", &owner.user_id)).await, Err(StoreError::Refused("session_has_owner"))));
 
     let (admin, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
     let admin_task = tokio::spawn(async move { connection.await.unwrap() });
-    let rows = admin.query("SELECT session_id, action, target_user_id, old_role, new_role, actor_user_id FROM authorization_audit_events WHERE action LIKE 'session.ownership.%' ORDER BY session_id", &[]).await.unwrap();
-    let audit: Vec<(String, String, String, String, Option<String>, String)> = rows.iter()
+    let rows = admin.query("SELECT session_id, action, target_user_id, old_role, new_role, actor_user_id FROM authorization_audit_events WHERE action LIKE 'session.ownership.%' ORDER BY session_id, action", &[]).await.unwrap();
+    let audit: Vec<(String, String, String, Option<String>, Option<String>, String)> = rows.iter()
         .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5))).collect();
     assert_eq!(audit, [
-        ("f4_heir".into(), "session.ownership.succeeded".into(), member.user_id.clone(), "member".into(), Some("owner".into()), owner.user_id.clone()),
-        ("f4_vacant".into(), "session.ownership.vacated".into(), creator.user_id.clone(), "owner".into(), None, owner.user_id.clone()),
+        ("f4_heir".into(), "session.ownership.succeeded".into(), member.user_id.clone(), Some("member".into()), Some("owner".into()), owner.user_id.clone()),
+        ("f4_vacant".into(), "session.ownership.reclaimed".into(), owner.user_id.clone(), None, Some("owner".into()), owner.user_id.clone()),
+        ("f4_vacant".into(), "session.ownership.vacated".into(), creator.user_id.clone(), Some("owner".into()), None, owner.user_id.clone()),
     ]);
     drop((admin, store));
     admin_task.await.unwrap();

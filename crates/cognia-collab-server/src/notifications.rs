@@ -76,6 +76,12 @@ pub enum NotificationKind {
     /// (break-glass) grant. One per grant, on its first raw read.
     #[serde(rename = "chat.break_glass_read")]
     ChatBreakGlassRead,
+    /// Someone asked for a seat in a workspace the recipient may manage.
+    #[serde(rename = "workspace.access_requested")]
+    AccessRequested,
+    /// The recipient's own request was approved or denied.
+    #[serde(rename = "workspace.access_decided")]
+    AccessDecided,
 }
 
 impl NotificationKind {
@@ -87,6 +93,8 @@ impl NotificationKind {
             Self::ChatApprovalRequested => "chat.approval_requested",
             Self::ChatInvited => "chat.invited",
             Self::ChatBreakGlassRead => "chat.break_glass_read",
+            Self::AccessRequested => "workspace.access_requested",
+            Self::AccessDecided => "workspace.access_decided",
         }
     }
 
@@ -98,6 +106,8 @@ impl NotificationKind {
             "chat.approval_requested" => Some(Self::ChatApprovalRequested),
             "chat.invited" => Some(Self::ChatInvited),
             "chat.break_glass_read" => Some(Self::ChatBreakGlassRead),
+            "workspace.access_requested" => Some(Self::AccessRequested),
+            "workspace.access_decided" => Some(Self::AccessDecided),
             _ => None,
         }
     }
@@ -107,7 +117,7 @@ impl NotificationKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationSubject {
-    /// `issue`, `chat_session` or `chat_invite`.
+    /// `issue`, `chat_session`, `chat_invite`, `workspace_seat` or `access_request`.
     pub entity: String,
     pub id: String,
 }
@@ -716,33 +726,46 @@ pub async fn deliver(
         if !may_read(state, org_id, &draft.recipient_user_id, workspace_id).await {
             continue;
         }
-        let recorded = state
-            .notification_store
-            .record(NewNotification {
-                id: format!("ntf_{}", Uuid::new_v4().simple()),
-                org_id: org_id.to_owned(),
-                recipient_user_id: draft.recipient_user_id.clone(),
-                workspace_id: Some(workspace_id.to_owned()),
-                kind: draft.kind,
-                subject: draft.subject,
-                actor_user_id: Some(actor_user_id.to_owned()),
-                dedupe_key: draft.dedupe_key,
-                created_at: (state.now)(),
-            })
-            .await;
-        match recorded {
-            Ok((row, true)) => crate::feed::publish(
-                state,
-                org_id,
-                crate::feed::FeedFrame::Notification {
-                    recipient_user_id: draft.recipient_user_id,
-                    seq: row.seq,
-                },
-            ),
-            Ok((_, false)) => {}
-            Err(error) => {
-                tracing::warn!(%error, kind = draft.kind.as_str(), "notification not recorded");
-            }
+        deliver_to_one(state, org_id, Some(workspace_id), actor_user_id, draft).await;
+    }
+}
+
+/// Record and announce one row without asking whether its recipient may open
+/// `workspace_id`: [`deliver`] has, and an answer to someone's own request
+/// reaches a person with no access at all (it then names no workspace).
+pub(crate) async fn deliver_to_one(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: Option<&str>,
+    actor_user_id: &str,
+    draft: Draft,
+) {
+    let recorded = state
+        .notification_store
+        .record(NewNotification {
+            id: format!("ntf_{}", Uuid::new_v4().simple()),
+            org_id: org_id.to_owned(),
+            recipient_user_id: draft.recipient_user_id.clone(),
+            workspace_id: workspace_id.map(str::to_owned),
+            kind: draft.kind,
+            subject: draft.subject,
+            actor_user_id: Some(actor_user_id.to_owned()),
+            dedupe_key: draft.dedupe_key,
+            created_at: (state.now)(),
+        })
+        .await;
+    match recorded {
+        Ok((row, true)) => crate::feed::publish(
+            state,
+            org_id,
+            crate::feed::FeedFrame::Notification {
+                recipient_user_id: draft.recipient_user_id,
+                seq: row.seq,
+            },
+        ),
+        Ok((_, false)) => {}
+        Err(error) => {
+            tracing::warn!(%error, kind = draft.kind.as_str(), "notification not recorded");
         }
     }
 }
@@ -800,8 +823,19 @@ struct ListParams {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ListedNotification {
+    #[serde(flatten)]
+    row: CollabNotification,
+    /// For a seat about to end: where its workspace stands now, since a seat
+    /// can only be renewed in an active one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_state: Option<crate::store::WorkspaceState>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ListResponse {
-    notifications: Vec<CollabNotification>,
+    notifications: Vec<ListedNotification>,
     /// Where the next pull starts. Past every row this page covered,
     /// including any withheld because the reader lost the workspace.
     next_after_seq: i64,
@@ -839,11 +873,16 @@ async fn list_notifications(
 
     // Advance past obsolete entries as well. Renewed or departed seats
     // must not produce an offline notification on the next connection.
+    let mut seats = HashMap::new();
     if rows.iter().any(|r| r.kind == NotificationKind::SeatExpiring) {
         let current = state.store.seat_reminders(&org_id, Some(reader), (state.now)()).await?;
-        let keys: BTreeSet<_> = current.into_iter().map(|r| r.key()).collect();
-        rows.retain(|r| r.kind != NotificationKind::SeatExpiring || keys.contains(&r.dedupe_key));
+        seats.extend(current.into_iter().map(|r| (r.key(), r.workspace_state)));
+        rows.retain(|r| r.kind != NotificationKind::SeatExpiring || seats.contains_key(&r.dedupe_key));
     }
+    let notifications = rows
+        .into_iter()
+        .map(|row| ListedNotification { workspace_state: seats.get(&row.dedupe_key).copied(), row })
+        .collect();
     let after = ReadCursor {
         at: params.read_at,
         seq: params.read_seq,
@@ -860,7 +899,7 @@ async fn list_notifications(
     });
 
     Ok(Json(ListResponse {
-        notifications: rows,
+        notifications,
         next_after_seq,
         has_more,
         reads,

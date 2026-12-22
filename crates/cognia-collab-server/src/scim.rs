@@ -323,6 +323,36 @@ fn announce(state: &AppState, org: &str, changes: &[crate::store::directory::Cha
     }
 }
 
+/// One workspace whose role a group's reviewed mapping changes. A group with
+/// no members changes too, though nobody's seat follows from it yet.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MappingDetail {
+    group_id: String,
+    group_name: String,
+    workspace_id: String,
+    /// `None` when the mapping names a workspace that is not there.
+    workspace_name: Option<String>,
+    old_role: Option<WorkspaceRole>,
+    new_role: Option<WorkspaceRole>,
+}
+fn mapping_details(before: &Directory, next: &Directory) -> Vec<MappingDetail> {
+    let mut details = Vec::new();
+    for (id, group) in &next.groups {
+        let old = &before.groups[id].mapping;
+        for workspace in old.keys().chain(group.mapping.keys()).collect::<BTreeSet<_>>() {
+            let (old_role, new_role) = (old.get(workspace).copied(), group.mapping.get(workspace).copied());
+            if old_role != new_role {
+                details.push(MappingDetail {
+                    group_id: id.clone(), group_name: group.display.clone(), workspace_id: workspace.clone(),
+                    workspace_name: None, old_role, new_role,
+                });
+            }
+        }
+    }
+    details
+}
+
 #[derive(Deserialize)]
 struct Confirmation {
     plan: String,
@@ -360,6 +390,16 @@ async fn review_or_apply(
         .iter()
         .filter(|(id, group)| before.groups[*id].mapping != group.mapping)
         .count();
+    let mut mapping_details = mapping_details(&before, &next);
+    let named: Vec<String> = mapping_details.iter().map(|detail| detail.workspace_id.clone())
+        .collect::<BTreeSet<_>>().into_iter().collect();
+    if !named.is_empty() {
+        let names: BTreeMap<String, String> = state.store.list_workspaces(&org, Some(&named)).await?
+            .into_iter().map(|workspace| (workspace.id, workspace.name)).collect();
+        for detail in &mut mapping_details {
+            detail.workspace_name = names.get(&detail.workspace_id).cloned();
+        }
+    }
     let tenant = state
         .store
         .org_logto_id(&org)
@@ -384,7 +424,7 @@ async fn review_or_apply(
     Ok(Json(
         json!({"configured":true,"users":next.users.len(),"groups":next.groups.len(),
         "unmapped":next.groups.values().filter(|g|!config.groups.contains_key(&g.external)).map(|g|&g.display).collect::<Vec<_>>(),
-        "mappingChanges":mapping_changes,"changes":changes,"plan":crate::store::directory::fingerprint(&next,&changes)}),
+        "mappingChanges":mapping_changes,"mappingDetails":mapping_details,"changes":changes,"plan":crate::store::directory::fingerprint(&next,&changes)}),
     ))
 }
 
@@ -847,6 +887,43 @@ mod tests {
         assert_eq!(pending.users["user"].seats["one"], WorkspaceRole::Member);
     }
     #[tokio::test]
+    async fn a_review_names_every_changed_mapping_of_an_empty_group_too() {
+        const MANAGER: &str = "usr_aaaaaaaaaaaaaaaaaaaaaaaa";
+        let store = InMemoryStore::new();
+        store.add_user(ACTOR, "Connector");
+        store.add_user(MANAGER, "Manager");
+        store.add_org_member(ORG, ACTOR, OrgRole::Owner);
+        store.add_org_member(ORG, MANAGER, OrgRole::Admin);
+        store.link_org_to_logto(ORG, TENANT);
+        store.add_workspace(ORG, "one", "One");
+        store.add_workspace(ORG, "two", "Two");
+        let mut s = state(Arc::new(store));
+        let group = call(&api::router(s.clone()), "POST", "Groups", json!({"externalId":"engineering","displayName":"Engineers","members":[]}), 201).await;
+        s.directories = Arc::new(configure(Some(&json!({(ORG):{"actorUserId":ACTOR,"tokenSha256":api::sha256_hex("test-directory"),
+            "groups":{"engineering":{"one":"viewer","two":"member","ghost":"viewer"}}}}).to_string())).unwrap());
+        let grant = cognia_tenant_auth::grant::GrantClaims::issue(
+            cognia_tenant_auth::UserId::parse(MANAGER).unwrap(), cognia_tenant_auth::OrgId::parse(ORG).unwrap(), None,
+            std::time::Duration::from_secs(60),
+        ).unwrap();
+        let token = s.signer.sign(&grant).unwrap();
+        let response = api::router(s).oneshot(
+            axum::http::Request::builder().uri(format!("/v1/orgs/{ORG}/directory/reconciliation"))
+                .header("authorization", format!("Bearer {token}")).body(axum::body::Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+        assert_eq!(body["mappingChanges"], 1);
+        let detail = |workspace: &str, name: Option<&str>, old: Option<&str>, new: Option<&str>| json!({
+            "groupId": group["id"], "groupName": "Engineers", "workspaceId": workspace, "workspaceName": name, "oldRole": old, "newRole": new,
+        });
+        assert_eq!(body["mappingDetails"], json!([
+            detail("ghost", None, None, Some("viewer")),
+            detail("one", Some("One"), Some("member"), Some("viewer")),
+            detail("two", Some("Two"), None, Some("member")),
+        ]));
+        assert_eq!(body["changes"], json!([]));
+    }
+    #[tokio::test]
     async fn directory_user_group_lifecycle() {
         let store = InMemoryStore::new();
         store.add_user(ACTOR, "Owner");
@@ -901,6 +978,28 @@ mod tests {
         );
         let mut s = state(pg.clone()).with_notification_store(pg.clone());
         exercise(s.clone()).await;
+        // K09: a preview waits for no writer holding the rows it reads.
+        let (mut writer, connection) = tokio_postgres::connect(&admin, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let held = writer.transaction().await.unwrap();
+        held.batch_execute(
+            "SELECT 1 FROM collab_directories FOR UPDATE; SELECT 1 FROM orgs FOR UPDATE; \
+             SELECT 1 FROM org_memberships FOR UPDATE; SELECT 1 FROM workspace_memberships FOR UPDATE; \
+             SELECT 1 FROM workspaces FOR UPDATE",
+        )
+        .await
+        .unwrap();
+        let app_router = api::router(s.clone());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            call(&app_router, "GET", "Reconcile", Value::Null, 200),
+        )
+        .await
+        .expect("a preview takes no row lock");
+        held.rollback().await.unwrap();
+        drop(writer);
         let uid = pg
             .user_for_external_identity(ORG, "logto", Some(TENANT), "subject-42")
             .await
