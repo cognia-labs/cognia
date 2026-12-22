@@ -301,7 +301,6 @@ describe("buildAgentTeamRuntimeDeps", () => {
     // loop is reachable when a team enables it.
     expect(typeof deps.resolveTeamRepo).toBe("function")
     expect(typeof deps.resolvePrObserveOctokit).toBe("function")
-    expect(typeof deps.runPrReview).toBe("function")
   })
 })
 

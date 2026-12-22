@@ -6,7 +6,7 @@ import {
   type TimerHandle,
 } from "./observer"
 import { teammateIdentity, type TeammatePrBinding } from "./binding"
-import type { NudgeIntent, PrNudge } from "./reactions"
+import type { PrNudge } from "./reactions"
 import type { PrObservation } from "@/lib/github/pr-observe/types"
 
 // ── deterministic async timer harness ─────────────────────────────────────────
@@ -193,38 +193,6 @@ describe("PrFeedbackController", () => {
     controller.dispose()
   })
 
-  it("runs the reviewer once per head commit and routes changes_requested", async () => {
-    const reviewer = jest.fn(async (): Promise<NudgeIntent | null> => ({
-      key: "review:https://gh/acme/app/pull/5:ao:run-1",
-      sig: "s1",
-      message: "AO reviewer requests changes",
-      maxAttempts: 3,
-      category: "review",
-    }))
-    let call = 0
-    const { controller, captured, tick } = makeController({
-      reviewer,
-      fetch: async () => {
-        call += 1
-        // poll 1 & 2 share head s1; poll 3 advances to s2.
-        const sha = call >= 3 ? "s2" : "s1"
-        return mkObs({
-          pr: { ...mkObs().pr, headSha: sha },
-          ci: { summary: "passing", headSha: sha, failedChecks: [] },
-        })
-      },
-    })
-    controller.track(binding)
-    await tick() // s1 → reviewer runs
-    await tick() // s1 again → reviewer skipped (same head)
-    await tick() // s2 → reviewer runs again
-    expect(reviewer).toHaveBeenCalledTimes(2)
-    // The reviewer mock returns the same verdict signature both times, so the
-    // second is deduped by the shared engine ledger — one review nudge total.
-    expect(captured.filter((n) => n.category === "review")).toHaveLength(1)
-    controller.dispose()
-  })
-
   it("keeps a refused nudge pending: unrecorded, and offered again while the PR is unchanged", async () => {
     let accept = false
     const offered: PrNudge[] = []
@@ -262,30 +230,31 @@ describe("PrFeedbackController", () => {
     controller.dispose()
   })
 
-  it("re-offers a refused reviewer verdict without running the reviewer again", async () => {
-    const reviewer = jest.fn(async (): Promise<NudgeIntent | null> => ({
-      key: "review:https://gh/acme/app/pull/5:ao:run-1",
-      sig: "s1",
-      message: "AO reviewer requests changes",
-      maxAttempts: 3,
-      category: "review",
-    }))
-    let accept = false
-    const taken: PrNudge[] = []
-    const { controller, tick } = makeController({
-      reviewer,
-      fetch: async () => mkObs({ changed: { metadata: false, ci: false, review: false } }),
-      deliver: async (_b, n) => {
-        if (accept) taken.push(n)
-        return accept
+  it("offers postponed feedback again although the pull request did not change", async () => {
+    let call = 0
+    const { controller, captured, tick } = makeController({
+      pollIntervalMs: 6 * 60_000,
+      fetch: async () => {
+        call += 1
+        const sha = call === 1 ? "s1" : "s2"
+        return failingObs({
+          ci: {
+            summary: "failing",
+            headSha: sha,
+            failedChecks: [
+              { name: "build", status: "completed", conclusion: "failure", commitHash: sha },
+            ],
+          },
+          ...(call > 2 ? { changed: { metadata: false, ci: false, review: false } } : {}),
+        })
       },
     })
     controller.track(binding)
-    await tick() // first observation: reviewer runs, its verdict is refused
-    accept = true
-    await tick()
-    expect(reviewer).toHaveBeenCalledTimes(1)
-    expect(taken.map((n) => n.category)).toEqual(["review"])
+    await tick() // s1 → sent, cooldown starts
+    await tick() // s2 → within the cooldown
+    expect(captured).toHaveLength(1)
+    for (let polls = 0; polls < 4 && captured.length < 2; polls += 1) await tick()
+    expect(captured).toHaveLength(2)
     controller.dispose()
   })
 
@@ -373,51 +342,6 @@ describe("PrFeedbackController", () => {
     controller.dispose()
     await run()
     expect(fetch).not.toHaveBeenCalled()
-  })
-})
-
-describe("PrFeedbackController.settle", () => {
-  it("resolves immediately when nothing is tracked", async () => {
-    const { controller } = makeController({})
-    await expect(controller.settle(1000)).resolves.toBeUndefined()
-  })
-
-  it("settle(0) resolves after each binding's first poll", async () => {
-    const { controller, tick } = makeController({
-      fetch: async () => ({ ...mkObs(), fetched: false }),
-    })
-    controller.track(binding)
-    const settled = controller.settle(0)
-    await tick() // first poll completes
-    await expect(settled).resolves.toBeUndefined()
-    controller.dispose()
-  })
-
-  it("resolves at the timeout when no PR reaches a terminal state", async () => {
-    const { controller, run } = makeController({ fetch: async () => mkObs() }) // open, non-terminal
-    controller.track(binding)
-    const settled = controller.settle(500)
-    await run(8)
-    await expect(settled).resolves.toBeUndefined()
-    controller.dispose()
-  })
-
-  it("resolves early when all PRs are terminal", async () => {
-    const { controller, tick } = makeController({
-      fetch: async () => mkObs({ pr: { ...mkObs().pr, merged: true, state: "closed" } }),
-    })
-    controller.track(binding)
-    const settled = controller.settle(1_000_000)
-    await tick() // merged → terminal → settle resolves
-    await expect(settled).resolves.toBeUndefined()
-  })
-
-  it("dispose resolves a pending settle", async () => {
-    const { controller } = makeController({ fetch: async () => mkObs() })
-    controller.track(binding)
-    const settled = controller.settle(1_000_000)
-    controller.dispose()
-    await expect(settled).resolves.toBeUndefined()
   })
 })
 

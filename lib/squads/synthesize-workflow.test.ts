@@ -1,3 +1,4 @@
+import { STACKED_DELIVERY_DEFAULTS } from "@/lib/stack/team-policy"
 import {
   classifyTeamTaskAccess,
   synthesizeTeamWorkflow,
@@ -226,6 +227,16 @@ describe("synthesizeTeamWorkflow — merge-all integration (ADR-0227)", () => {
     // `a` is depended on by `b`, so only the terminal `b` and `c` gate it.
     expect(into.sort()).toEqual(["b", "c"])
     expect(nodeIdToTaskId.has(teamReconcileNodeId(["c", "a", "b"]))).toBe(false)
+  })
+
+  it("integrates a stacked delivery's tasks too, whatever the reconcile mode (R08)", () => {
+    const stacked = {
+      ...team,
+      config: { ...team.config, githubDeliveryPolicy: STACKED_DELIVERY_DEFAULTS },
+    } as AgentTeam
+    expect(synth(stacked, [task("a"), task("b")]).workflow.nodes.at(-1)?.type).toBe(
+      "action.team.reconcile"
+    )
   })
 
   it("gates on the review node when lead review is on", () => {

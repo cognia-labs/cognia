@@ -3,12 +3,12 @@
 // Uses fake-indexeddb so the real Dexie query path runs in memory.
 
 import {
-  clearTeamPrObservationsForRun,
   getTeamPrObservation,
+  listTeamPrObservationsByRun,
   listTeamPrObservationsByTeam,
   recordTeamPrObservation,
   teamPrObservationId,
-  updateTeamPrNudgeSignature,
+  updateTeamPrRework,
   type TeamPrObservationRow,
 } from "./team-pr-observations"
 import { getDb } from "./schema"
@@ -92,34 +92,25 @@ describe("teamPrObservations CRUD", () => {
     expect(rows.map((r) => r.prUrl)).toEqual(["pr-b", "pr-c", "pr-a"])
   })
 
-  it("updates the nudge signature and updatedAt", async () => {
+  it("keeps the rework beside the observation without touching it", async () => {
     const row = makeRow()
     await recordTeamPrObservation(row)
-    await updateTeamPrNudgeSignature(
-      row.id,
-      { seen: { "ci:x": "sig" }, attempts: { "ci:x": 1 } },
-      99
-    )
-    const got = await getTeamPrObservation(row.id)
-    expect(got?.lastNudgeSignature).toEqual({ seen: { "ci:x": "sig" }, attempts: { "ci:x": 1 } })
-    expect(got?.updatedAt).toBe(99)
+    const rework = {
+      attempts: 1,
+      category: "ci" as const,
+      active: { runId: "run-9", taskId: "t9", startedAt: 5 },
+    }
+    await updateTeamPrRework(row.id, rework)
+    expect(await getTeamPrObservation(row.id)).toEqual({ ...row, rework })
   })
 
-  it("clears only the given run's observations", async () => {
+  it("lists only the given run's observations", async () => {
     await recordTeamPrObservation(
       makeRow({ runId: "run-1", prUrl: "pr-a", id: teamPrObservationId("run-1", "pr-a") })
     )
     await recordTeamPrObservation(
-      makeRow({
-        runId: "run-2",
-        prUrl: "pr-b",
-        id: teamPrObservationId("run-2", "pr-b"),
-        teamId: "team-b",
-      })
+      makeRow({ runId: "run-2", prUrl: "pr-b", id: teamPrObservationId("run-2", "pr-b") })
     )
-    const deleted = await clearTeamPrObservationsForRun("run-1")
-    expect(deleted).toBe(1)
-    expect(await getDb().teamPrObservations.count()).toBe(1)
-    expect((await getDb().teamPrObservations.toArray())[0].runId).toBe("run-2")
+    expect((await listTeamPrObservationsByRun("run-1")).map((row) => row.prUrl)).toEqual(["pr-a"])
   })
 })

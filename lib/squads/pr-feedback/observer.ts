@@ -1,27 +1,20 @@
 /**
- * Run-scoped PR observation controller — the loop half of the Agent Team PR
- * feedback feature. Modeled on {@link import("../durable/rate-limit-resume").RateLimitResumeController}:
+ * PR observation controller — the loop half of PR feedback, for a Squad's
+ * stacked pull requests and for project threads. Modeled on {@link import("../durable/rate-limit-resume").RateLimitResumeController}:
  * the clock and timers are injected so it is deterministic under fake timers, and
- * `dispose()` (called in the team run's `finally`) cancels every pending poll so
- * a scheduled fetch never fires after the run ends.
+ * `dispose()` cancels every pending poll so a scheduled fetch never fires after
+ * the owner is gone.
  *
  * Per tracked binding it polls on an interval, semantic-diffs against the prior
  * snapshot, and on a change: reacts (guarded `review_pickup` nudges via
- * {@link PrReactionEngine}), optionally runs the internal reviewer (routing its
- * verdict through the same engine so dedup/rate-limit are shared), persists the
- * facts + derived status + dedup ledger, and stops polling once the PR is
- * merged/closed. A not-fetched poll (no PR yet) simply reschedules, so a teammate
- * that opens its PR mid-run is picked up on a later tick.
+ * {@link PrReactionEngine}), persists the facts + derived status + dedup ledger,
+ * and stops polling once the PR is merged/closed. A not-fetched poll (no PR yet)
+ * simply reschedules, so a PR opened later is picked up on a later tick.
  */
 
 import type { PrWatchIdentity, PrWatchTarget, TeammatePrBinding } from "./binding"
 import { derivePrStatus } from "./derive-status"
-import {
-  PrReactionEngine,
-  type NudgeIntent,
-  type PrNudge,
-  type PrReactionSignature,
-} from "./reactions"
+import { PrReactionEngine, type PrNudge, type PrReactionSignature } from "./reactions"
 import type { PrDerivedStatus, PrObservation } from "@/lib/github/pr-observe/types"
 
 /** A persisted observation record (facts + cached derivation + dedup ledger). */
@@ -58,18 +51,14 @@ export interface PrFeedbackDeps<B extends PrWatchTarget = TeammatePrBinding> {
   loadSignature?: (
     binding: B
   ) => PrReactionSignature | undefined | Promise<PrReactionSignature | undefined>
-  /**
-   * Internal reviewer pass. Invoked at most once per new head commit for an open
-   * PR; returns a nudge intent when it requests changes, else null. Its intent is
-   * routed through the same engine so it shares dedup + the hourly cap.
-   */
-  reviewer?: (binding: B, obs: PrObservation) => Promise<NudgeIntent | null>
   /** Surface a fetch/persist error without killing the loop. */
   onError?: (binding: B, err: unknown) => void
   /** Last tool-activity timestamp for the busy-signal guard. */
   lastToolActivityAt?: (binding: B) => number | undefined
   maxPerHour?: number
   busyWindowMs?: number
+  /** See {@link PrReactionEngine}; 0 when the recipient limits itself. */
+  reviewMaxNudge?: number
 }
 
 interface TrackState<B extends PrWatchTarget> {
@@ -79,72 +68,16 @@ interface TrackState<B extends PrWatchTarget> {
   handle: TimerHandle | null
   terminal: boolean
   hydrated: boolean
-  lastReviewedSha: string | null
-  pollCount: number
-  /** A nudge passed every guard but its delivery was refused: offer it again. */
+  /** A nudge was refused, or postponed by the guard: offer it again. */
   undelivered: boolean
-  /** The reviewer's verdict for the current head, while its delivery is refused. */
-  pendingReview?: NudgeIntent
-}
-
-interface SettleWaiter {
-  resolve: () => void
-  /** When true (maxWaitMs<=0), one completed poll per binding is enough. */
-  needFirstPoll: boolean
 }
 
 export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
   private readonly states = new Map<string, TrackState<B>>()
   private readonly handles = new Set<TimerHandle>()
   private disposed = false
-  private settleWaiter: SettleWaiter | null = null
-  private settleTimer: TimerHandle | null = null
 
   constructor(private readonly deps: PrFeedbackDeps<B>) {}
-
-  /**
-   * Resolve when every tracked PR is terminal (merged/closed), or — with
-   * `maxWaitMs <= 0` — once each binding has completed at least one poll, or when
-   * `maxWaitMs` elapses. Lets the runtime bound the post-DAG observe window.
-   */
-  settle(maxWaitMs: number): Promise<void> {
-    return new Promise<void>((resolve) => {
-      this.settleWaiter = { resolve, needFirstPoll: maxWaitMs <= 0 }
-      if (this.trySettle()) return
-      if (maxWaitMs > 0 && !this.disposed) {
-        const h = this.deps.setTimer(() => this.finishSettle(), maxWaitMs)
-        this.settleTimer = h
-        this.handles.add(h)
-      }
-    })
-  }
-
-  private trySettle(): boolean {
-    const w = this.settleWaiter
-    if (!w) return false
-    const states = [...this.states.values()]
-    const done =
-      this.disposed ||
-      states.length === 0 ||
-      states.every((s) => s.terminal || (w.needFirstPoll && s.pollCount > 0))
-    if (done) {
-      this.finishSettle()
-      return true
-    }
-    return false
-  }
-
-  private finishSettle(): void {
-    const w = this.settleWaiter
-    if (!w) return
-    this.settleWaiter = null
-    if (this.settleTimer) {
-      this.deps.clearTimer(this.settleTimer)
-      this.handles.delete(this.settleTimer)
-      this.settleTimer = null
-    }
-    w.resolve()
-  }
 
   /** Begin observing a PR. Idempotent per binding identity. */
   track(binding: B): void {
@@ -155,6 +88,7 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
       now: this.deps.now,
       maxPerHour: this.deps.maxPerHour,
       busyWindowMs: this.deps.busyWindowMs,
+      reviewMaxNudge: this.deps.reviewMaxNudge,
     })
     const state: TrackState<B> = {
       binding,
@@ -162,8 +96,6 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
       handle: null,
       terminal: false,
       hydrated: false,
-      lastReviewedSha: null,
-      pollCount: 0,
       undelivered: false,
     }
     this.states.set(key, state)
@@ -182,7 +114,6 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
       state.handle = null
     }
     this.states.delete(key)
-    this.trySettle()
   }
 
   /** Tracked binding count (diagnostics / tests). */
@@ -190,13 +121,11 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
     return this.states.size
   }
 
-  /** Cancel every pending poll. Idempotent. Called in the run's `finally`. */
+  /** Cancel every pending poll. Idempotent. */
   dispose(): void {
     this.disposed = true
     for (const h of this.handles) this.deps.clearTimer(h)
     this.handles.clear()
-    this.settleTimer = null
-    this.finishSettle() // never leave an awaiting settle hanging
   }
 
   private schedule(state: TrackState<B>, ms: number): void {
@@ -223,9 +152,7 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
     } catch (err) {
       this.deps.onError?.(state.binding, err)
     } finally {
-      state.pollCount += 1
       if (!this.disposed && !state.terminal) this.schedule(state, this.deps.pollIntervalMs)
-      this.trySettle()
     }
   }
 
@@ -252,32 +179,8 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
       deliver: (n: PrNudge) => this.deps.deliver(state.binding, n),
     }
 
-    // Observation-derived nudges (CI / review / conflict).
     const reaction = await state.engine.react(obs, ctx)
-    let refused = reaction.refused.length > 0
-
-    // Internal reviewer: at most once per new head commit for an open PR.
-    if (
-      this.deps.reviewer &&
-      !obs.pr.merged &&
-      !obs.pr.closed &&
-      !obs.pr.draft &&
-      obs.pr.headSha &&
-      obs.pr.headSha !== state.lastReviewedSha
-    ) {
-      state.lastReviewedSha = obs.pr.headSha
-      state.pendingReview = (await this.deps.reviewer(state.binding, obs)) ?? undefined
-    }
-    if (state.pendingReview && (obs.pr.merged || obs.pr.closed || obs.pr.draft)) {
-      state.pendingReview = undefined
-    }
-    if (state.pendingReview) {
-      // Reviewed once per head; its verdict is re-offered until it is taken.
-      const review = await state.engine.reactIntents([state.pendingReview], ctx)
-      if (review.refused.length > 0) refused = true
-      else state.pendingReview = undefined
-    }
-    state.undelivered = refused
+    state.undelivered = reaction.postponed || reaction.refused.length > 0
 
     await this.deps.persist({
       binding: state.binding,

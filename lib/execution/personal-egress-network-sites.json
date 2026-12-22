@@ -7175,6 +7175,19 @@
       "basis": ["lib/squads/pr-feedback/observer.ts#pollOnce>obs"]
     },
     {
+      "key": "lib/squads/pr-feedback/stack-watch.ts::observe>fetched::network::7555094627eb:1",
+      "file": "lib/squads/pr-feedback/stack-watch.ts",
+      "owner": "observe>fetched",
+      "kind": "network",
+      "primitive": "this.deps.fetch",
+      "line": 263,
+      "lexicalGate": null,
+      "classification": "host-system",
+      "authority": "lib/squads/pr-feedback/stack-watch.ts#observe>fetched",
+      "reason": "Reads the pull requests a Squad published after its outbound authorization; fetch here is the pr-observe dependency, a read through the repository's own Octokit.",
+      "basis": ["lib/squads/pr-feedback/stack-watch.ts#observe>fetched"]
+    },
+    {
       "key": "lib/squads/room-handoff/decide-client.ts::requestRoomSquadHandoffDecision>result::network::3d59123a5c71:1",
       "file": "lib/squads/room-handoff/decide-client.ts",
       "owner": "requestRoomSquadHandoffDecision>result",

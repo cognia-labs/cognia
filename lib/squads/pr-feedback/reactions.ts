@@ -65,6 +65,11 @@ export interface PrReactionSignature {
 
 export interface PrReactionDeps {
   now: () => number
+  /**
+   * How often one pull request's reviews are passed on, {@link REVIEW_MAX_NUDGE}
+   * when absent. 0 is no limit, for a recipient that has its own.
+   */
+  reviewMaxNudge?: number
   maxPerHour?: number
   busyWindowMs?: number
 }
@@ -90,6 +95,8 @@ export interface PrReaction {
   delivered: PrNudge[]
   /** Nudges that passed every guard but whose delivery was refused; still pending. */
   refused: PrNudge[]
+  /** The guard put one off (cooldown, hourly cap); it is still owed. */
+  postponed: boolean
 }
 
 /**
@@ -99,11 +106,13 @@ export interface PrReaction {
  *
  * INVARIANT: the returned `message` is control-char-sanitized but NOT PII-gated.
  * It carries attacker-influenced PR text (CI logs, review comments), so it MUST
- * only be delivered through {@link PrReactionEngine.reactIntents} / `sendOnce`,
- * which applies the `hasNoLeakingPii` → `redactText` gate before it leaves the
- * device. Do not deliver `.message` to any sink directly.
+ * only be delivered through {@link PrReactionEngine.react}, which applies the
+ * `hasNoLeakingPii` → `redactText` gate before it leaves the device. Do not deliver `.message` to any sink directly.
  */
-export function buildNudgeIntents(obs: PrObservation): NudgeIntent[] {
+export function buildNudgeIntents(
+  obs: PrObservation,
+  reviewMaxNudge: number = REVIEW_MAX_NUDGE
+): NudgeIntent[] {
   if (!obs.fetched || obs.pr.number === 0) return []
   // Terminal / draft PRs never receive a fix nudge.
   if (obs.pr.merged || obs.pr.closed || obs.pr.draft) return []
@@ -139,9 +148,7 @@ export function buildNudgeIntents(obs: PrObservation): NudgeIntent[] {
       "A reviewer left feedback on your PR. Address it and push." +
       (commentsText ? `\n\n${commentsText}` : "")
     const sig = ids.length > 0 ? [...ids].sort().join(",") : obs.review.decision
-    return [
-      { key: `review:${url}`, sig, message, maxAttempts: REVIEW_MAX_NUDGE, category: "review" },
-    ]
+    return [{ key: `review:${url}`, sig, message, maxAttempts: reviewMaxNudge, category: "review" }]
   }
 
   // 3) Merge conflict.
@@ -149,7 +156,8 @@ export function buildNudgeIntents(obs: PrObservation): NudgeIntent[] {
     return [
       {
         key: `merge-conflict:${url}`,
-        sig: obs.mergeability.state,
+        // Per head: a branch that was fixed and conflicts again is a new conflict.
+        sig: `${obs.mergeability.state}:${obs.pr.headSha}`,
         message: "Your PR has merge conflicts. Rebase onto the base branch and resolve them.",
         maxAttempts: 0,
         category: "conflict",
@@ -194,19 +202,16 @@ export class PrReactionEngine {
 
   /** React to one observation. Returns the nudges actually delivered. */
   react(obs: PrObservation, ctx: PrReactionContext): Promise<PrReaction> {
-    return this.reactIntents(buildNudgeIntents(obs), ctx)
+    return this.reactIntents(buildNudgeIntents(obs, this.deps.reviewMaxNudge), ctx)
   }
 
-  /**
-   * Run a set of pre-built intents through the same dedup / attempt-cap / guard /
-   * PII pipeline as observation-derived nudges. Used by the internal reviewer to
-   * route a `changes_requested` verdict through one shared ledger.
-   */
-  async reactIntents(intents: NudgeIntent[], ctx: PrReactionContext): Promise<PrReaction> {
-    const reaction: PrReaction = { delivered: [], refused: [] }
+  /** Every intent goes through dedup, the attempt cap, the guard and the PII gate. */
+  private async reactIntents(intents: NudgeIntent[], ctx: PrReactionContext): Promise<PrReaction> {
+    const reaction: PrReaction = { delivered: [], refused: [], postponed: false }
     for (const intent of intents) {
       const outcome = await this.sendOnce(intent, ctx)
-      if (outcome) reaction[outcome.accepted ? "delivered" : "refused"].push(outcome.nudge)
+      if (outcome === "postponed") reaction.postponed = true
+      else if (outcome) reaction[outcome.accepted ? "delivered" : "refused"].push(outcome.nudge)
     }
     return reaction
   }
@@ -214,7 +219,7 @@ export class PrReactionEngine {
   private async sendOnce(
     intent: NudgeIntent,
     ctx: PrReactionContext
-  ): Promise<{ nudge: PrNudge; accepted: boolean } | null> {
+  ): Promise<{ nudge: PrNudge; accepted: boolean } | "postponed" | null> {
     const { key, sig, message, maxAttempts, category } = intent
 
     // Exact-content dedup (persisted): identical feedback never re-fires.
@@ -223,7 +228,7 @@ export class PrReactionEngine {
     const priorAttempts = this.attempts.get(key) ?? 0
     if (maxAttempts > 0 && priorAttempts >= maxAttempts) return null
 
-    // Shared per-member rate / busy / cooldown guard. A distinct sig for the same
+    // Shared per-recipient rate / busy / cooldown guard. A distinct sig for the same
     // key is a fresh fingerprint, so a new failure is allowed (subject to the cap).
     const decision = canNudge({
       memberId: ctx.memberId,
@@ -235,7 +240,9 @@ export class PrReactionEngine {
       lastToolActivityAt: ctx.lastToolActivityAt,
       busyWindowMs: this.deps.busyWindowMs,
     })
-    if (!decision.allow) return null
+    // A cooldown or the hourly cap only postpones it. The PR will not change
+    // again on its own, so dropping it here would lose the feedback for good.
+    if (!decision.allow) return decision.reason === "duplicate" ? null : "postponed"
 
     // PII gate: a nudge carrying PR-comment text must not leak PII to the model.
     const safeMessage = hasNoLeakingPii(message) ? message : redactText(message).redacted

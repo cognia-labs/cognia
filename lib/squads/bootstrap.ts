@@ -78,6 +78,8 @@ export interface SquadBootstrapDeps {
   countRecoveryCandidates?: () => Promise<number>
   /** Put the delegations parked for an approval back (`restoreParkedDelegations`). */
   restoreParkedDelegations?: () => Promise<RestoreParkedDelegationsResult>
+  /** Watch the stacked pull requests Squads published; returns the stop. */
+  watchPullRequests?: () => Promise<() => void>
   onStage?: (stage: SquadBootstrapStage) => void
   now?: () => number
 }
@@ -202,6 +204,11 @@ async function defaultCountRecoveryCandidates(): Promise<number> {
   return (await listAgentTeamRecoveryCandidates()).length
 }
 
+async function defaultWatchPullRequests() {
+  const { startStackPrWatch } = await import("./pr-feedback/stack-watch")
+  return startStackPrWatch()
+}
+
 async function defaultRestoreParkedDelegations() {
   const { restoreParkedDelegations } = await import("./delegation-orchestrator")
   return restoreParkedDelegations()
@@ -219,6 +226,17 @@ export function runSquadBootstrap(deps: SquadBootstrapDeps = {}): SquadBootstrap
   const recoveryController = new AbortController()
   activeRecoveryController = recoveryController
   const stale = () => myGeneration !== generation
+  // After recovery, so a rework the last process left is read as it ended, and
+  // held with it: feedback starts runs. Squads work without it.
+  const watchPullRequests = async () => {
+    try {
+      const stop = await (deps.watchPullRequests ?? defaultWatchPullRequests)()
+      if (stale() || recoveryController.signal.aborted) stop()
+      else recoveryController.signal.addEventListener("abort", stop, { once: true })
+    } catch (error) {
+      console.warn("stacked PR watch failed", { error })
+    }
+  }
   state = "starting"
   readySignal = signal()
   const mySignal = readySignal
@@ -265,6 +283,7 @@ export function runSquadBootstrap(deps: SquadBootstrapDeps = {}): SquadBootstrap
         if (stale()) return { recovered }
         // After the coordinator's own pass, so a run it just parked is included.
         const recoveries = await (deps.armRecoveries ?? defaultArmRecoveries)()
+        if (!stale()) await watchPullRequests()
         return { recovered, recoveries }
       }
       const bootReplayHeld = !bootReplayAllowed()

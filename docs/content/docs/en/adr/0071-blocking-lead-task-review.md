@@ -14,7 +14,7 @@ from being built on. The three mechanisms that existed all miss in the same way:
 
 | Mechanism                                        | What it does                                                       | Why it doesn't block                                                                                                |
 | ------------------------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `prFeedback.reviewer` (PR feedback loop)         | Real reviewer role with an `approved`/`changes_requested` verdict.  | Runs **after** the DAG settles, observes and nudges. Also requires GitHub creds + a published PR; fail-closed off-desktop. |
+| `prFeedback.reviewer` (PR feedback loop, since removed) | Real reviewer role with an `approved`/`changes_requested` verdict.  | Runs **after** the DAG settles, observes and nudges. Also requires GitHub creds + a published PR; fail-closed off-desktop. |
 | `governancePolicy.approval.requireResultReview`  | Routes a finished task to the board's `review` column.              | A **human** gate, and the wave runner's dependency progression ignores it — dependents consume the output regardless. |
 | `pattern.*` ultracode nodes                      | Adversarial verify / judge panel / completeness critic.             | Gated on ultracode being active, and shaped as verification of a *finding*, not review of a teammate's diff.          |
 

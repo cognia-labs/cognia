@@ -93,6 +93,8 @@ Roughly fifty fields, too many to print. They fall into six groups.
 
 `riskGating` (ADR-0070) only ever *raises* the plan gate. An operator-set `requirePlanApproval` is never lowered by a risk assessment. `allowedTools`, `disallowedTools`, `defaultPermissionMode` and `sandboxPolicy` are ceilings: a teammate may narrow them and never widen past them.
 
+`githubDeliveryPolicy` with stacked pull requests on makes the end of a run integrate each task onto its own branch and publish the chain. `prFeedback.enabled` only has an effect on those pull requests: failing checks, comments from the repository's people and merge conflicts go back to the teammate who did the layer, for up to five reworks in a row. See the 2026-12-23 amendment of [ADR-0151](/en/docs/adr/0151-stacks-as-first-class).
+
 ### `AgentTeam`
 
 The aggregate is identity plus config plus id lists plus a roll-up.

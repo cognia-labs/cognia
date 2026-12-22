@@ -162,6 +162,24 @@ describe("buildSquadStartInput", () => {
     })
   })
 
+  it("starts a rework of a stacked pull request as nobody's, on gates that wait (R08)", () => {
+    const stackLayer = { repositoryId: "primary", branch: "agent/r/stack/001-a" }
+    const input = buildSquadStartInput({
+      squadId: "s1",
+      surface: { kind: "pull-request" },
+      stackLayer,
+      taskScope: ["t1"],
+    })
+    expect(input).toEqual({
+      squadId: "s1",
+      goal: "",
+      origin: "interactive",
+      triggeredFrom: { source: "trigger" },
+      stackLayer,
+      taskScope: ["t1"],
+    })
+  })
+
   it("records a scheduled run as the schedule's", () => {
     expect(build({ kind: "scheduler" })).toMatchObject({
       origin: "scheduler",

@@ -994,6 +994,7 @@
         "lib/stack/forge/github.ts",
         "lib/stack/forge/remote.ts",
         "lib/stack/model.ts",
+        "lib/stack/restack.ts",
         "lib/stack/team-policy.ts",
         "lib/stack/topology.ts",
         "lib/stack/validate.ts"

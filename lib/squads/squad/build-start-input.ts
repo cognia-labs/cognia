@@ -38,7 +38,7 @@ import type {
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SquadPlanApprovalDelegate, StartSquadRunInput } from "./start-squad-run"
-import type { SquadDelivery } from "./delivery-run"
+import type { SquadDelivery, SquadStackLayer } from "./delivery-run"
 
 /** An IM conversation a run fans its progress back to. */
 export interface SquadImConversation {
@@ -111,6 +111,8 @@ export type SquadStartSurface =
   | { kind: "plugin" }
   /** The CLI bridge (`agent_team_run`). */
   | { kind: "remote" }
+  /** Feedback on a stacked pull request the Squad published. */
+  | { kind: "pull-request" }
   /** An evaluation case. */
   | { kind: "evaluation" }
   /**
@@ -156,6 +158,8 @@ export interface SquadStartRequest {
   authorityParentRunId?: string
   /** The delivery worktree the run works in (ADR-0264 §5). */
   delivery?: SquadDelivery
+  /** The layer of a published stack the run reworks. */
+  stackLayer?: SquadStackLayer
   /** The Squad tasks the run is for. Absent: the whole board. */
   taskScope?: readonly string[]
 }
@@ -262,6 +266,10 @@ function surfaceInput(
       return { origin: "api", triggeredFrom: { source: "api" } }
     case "remote":
       return { origin: "remote", triggeredFrom: { source: "api" } }
+    case "pull-request":
+      // Nobody chose to start it, but a gate it meets can wait: the pull
+      // request is not going anywhere, and the review reaches a person.
+      return { origin: "interactive", triggeredFrom: { source: "trigger" } }
     case "evaluation":
       return { origin: "evaluation", triggeredFrom: { source: "api" } }
     case "retry":
@@ -301,6 +309,7 @@ export function buildSquadStartInput(request: SquadStartRequest): StartSquadRunI
     ...surfaceInput(request.surface),
     ...(request.authorityParentRunId ? { authorityParentRunId: request.authorityParentRunId } : {}),
     ...(request.delivery ? { delivery: request.delivery } : {}),
+    ...(request.stackLayer ? { stackLayer: request.stackLayer } : {}),
     ...(request.taskScope ? { taskScope: request.taskScope } : {}),
   }
 }

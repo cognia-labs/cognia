@@ -89,6 +89,8 @@ description: packages/plugin-contract/src/types/agent/agent-team.ts 中的小队
 
 `riskGating`（ADR-0070）只会*抬高*计划闸门。操作者设置的 `requirePlanApproval` 永远不会被风险评估降下来。`allowedTools`、`disallowedTools`、`defaultPermissionMode` 和 `sandboxPolicy` 都是上限：队友只能收窄，永远不能突破。
 
+`githubDeliveryPolicy` 开启堆叠 PR 后，运行收尾时会把每个任务集成到自己的分支，再发布整条链。`prFeedback.enabled` 只作用于这些 PR：检查失败、仓库成员的评论和合并冲突会交还给完成该层的队友，最多连续返工五次。见 [ADR-0151](/zh/docs/adr/0151-stacks-as-first-class) 2026-12-23 的修订。
+
 ### `AgentTeam`
 
 这个聚合体由身份、配置、id 列表和汇总构成。

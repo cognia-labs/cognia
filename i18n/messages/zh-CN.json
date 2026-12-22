@@ -4605,28 +4605,11 @@
         "intro": "这些插件能力将被小队所有队友继承。在队员配置中可以单独覆盖。"
       },
       "prFeedback": {
-        "caveat": "在小队运行期间及结束后的短暂窗口内生效；需要 GitHub 远程与可解析的凭据（例如 gh auth）。",
-        "description": "观测每个成员的拉取请求（CI、评审意见、合并冲突），并将反馈作为受控 nudge 回灌给小队。默认关闭；仅桌面应用 + 已配置凭据的 GitHub 仓库可用。",
-        "enabled": "启用 PR 反馈",
-        "observeWindow": {
-          "hint": "任务列表完成后，对每个 PR 继续轮询多久。单次仅捕获当前状态；设置窗口则持续监控 CI/评审（会延长运行）。",
-          "label": "运行结束后继续观测",
-          "option": {
-            "fiveMin": "5 分钟",
-            "onePass": "单次（不等待）",
-            "tenMin": "10 分钟",
-            "twoMin": "2 分钟"
-          }
-        },
-        "publishPr": {
-          "hint": "自动 push 每个成员的分支并开拉取请求。关闭时仅观测成员自己开的 PR。",
-          "label": "为每个成员自动开 PR"
-        },
-        "reviewer": {
-          "hint": "对每个 PR 的 diff 自动跑一次评审，并在请求修改时把结论回灌给成员。",
-          "label": "内置 reviewer Agent"
-        },
-        "title": "PR 反馈闭环"
+        "caveat": "桌面应用打开期间，大约每分钟检查一次。同一个 PR 连续返工 5 次仍未解决，就停下来等你处理。只有仓库成员和协作者的评论才算数。",
+        "description": "这个小队的分栈 PR 出现检查失败、评审要求修改或合并冲突时，会作为任务交回给当初完成这部分工作的队友；任务完成后 PR 随之更新。",
+        "enabled": "把反馈交回小队",
+        "needsStack": "请先打开分栈投递，这里关注的 PR 由它创建。",
+        "title": "PR 反馈"
       },
       "requirePlanApproval": "需要计划审批",
       "riskGating": "按风险要求计划审批",
@@ -4644,12 +4627,12 @@
       "sectionControls": "控制项",
       "sectionExecution": "执行",
       "stackedDelivery": {
-        "caveat": "仅桌面端，且仅适用于能解析出默认分支的 GitHub 远端。无法分栈的运行会按现有方式发布。",
+        "caveat": "仅桌面端，且仅适用于能解析出默认分支的 GitHub 远端。某个任务需要批准或有冲突时，叠在它上面的任务会等你处理完再继续。",
         "consent": {
           "covers": "无人值守时直接发布到：{repositories}。之后再绑定的仓库，每次发布都等人批准。",
           "none": "每次发布都等人批准：当前绑定的仓库还没有人在这里开启过。关掉再打开一次，小队即可无人值守地发布到这些仓库。"
         },
-        "description": "当一次运行在同一个仓库里产出多个分支时，把它们发成一条 PR 链而不是一堆平铺的 PR——每一层基于下面一层，于是每个 PR 的评审只看到它自己的改动。",
+        "description": "把一次运行里的每个任务放到各自的分支上，依次叠在前一个任务之上，再发成一条 PR 链。每个 PR 的评审只看到它自己的改动。",
         "enabled": {
           "hint": "默认关闭。打开后会改变运行结束时提交到 GitHub 的方式。",
           "label": "把这个小队的 PR 分栈"
@@ -4663,7 +4646,7 @@
           "label": "合并顺序"
         },
         "minLayers": {
-          "hint": "分支数少于下限的运行按平铺方式发布。超出上限的分支不会进入栈，但也不会被丢弃。",
+          "hint": "层数少于下限的运行不会开 PR，分支留在你的仓库里。超出上限的层不进入栈，分支同样保留。",
           "label": "最少层数"
         },
         "title": "分栈投递"
@@ -63525,14 +63508,6 @@
       "team__pattern__synthesize__report-schema": {
         "description": "由解析器读取的协议文本：最终报告必须返回的 JSON 结构。",
         "title": "模式：最终报告结构"
-      },
-      "team__pr-feedback__reviewer": {
-        "description": "小队内部审查者的角色设定：只审查该 Pull Request 的改动。",
-        "title": "小队：PR 审查者"
-      },
-      "team__pr-feedback__reviewer-task": {
-        "description": "指明要审查的 Pull Request，并要求内部审查者给出 JSON 结论。",
-        "title": "小队：PR 审查请求"
       },
       "team__rate-limit__nudge": {
         "description": "限流冷却结束后发到小队，提醒成员从中断处继续。",

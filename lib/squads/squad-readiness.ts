@@ -387,7 +387,7 @@ export async function evaluateSquadReadiness(
         detail: { repositoryIds: (config.repositories ?? []).map((repository) => repository.id) },
       })
     }
-    if (config.githubDeliveryPolicy || config.prFeedback?.enabled) {
+    if (config.githubDeliveryPolicy) {
       blockers.push({ code: "remote_github_delivery", action: "configure_delivery" })
     }
     if ((config.workspaceIsolation?.integration?.requiredChecks?.length ?? 0) > 0) {

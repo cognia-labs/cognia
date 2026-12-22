@@ -66,6 +66,7 @@ import { isUltracodeActive, type UltracodeOverride } from "./ultracode/ultracode
 import { teamPromptContext } from "./team-prompts"
 import { squadRunReportText } from "./squad/squad-run-report"
 import { isTaskInRunScope } from "./squad/task-scope"
+import { integratesAtEnd } from "@/lib/stack/team-policy"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import { isTerminalTeamStatus, teamRunOutcome } from "@cognia/agent-orchestration/rules"
@@ -234,12 +235,9 @@ export interface RunTeamLifecycleDeps {
    */
   triggerChainDepth?: number
   /**
-   * PR feedback loop seams (ADR — team PR feedback). Wired by
-   * `configureAgentTeamRuntime` on desktop; absence disables the loop (so it is
-   * inert on web / when unconfigured). `resolveTeamRepo` maps the team's
-   * workingDir to its GitHub repo + default branch (from the origin remote);
-   * `resolvePrObserveOctokit` mints a request-ready client for that repo;
-   * `runPrReview` runs the internal reviewer (dispatchStructured-backed).
+   * The repository a working directory publishes to, and a client for it.
+   * Stacked delivery reads both; absent on web and when unconfigured, where
+   * nothing is published.
    */
   resolveTeamRepo?: (workingDir: string) => Promise<{
     fullName: string
@@ -252,7 +250,6 @@ export interface RunTeamLifecycleDeps {
     host?: import("@/lib/github/host").GithubHost,
     credentialContext?: import("@/lib/execution/personal-credential").PersonalCredentialContext
   ) => Promise<import("@/lib/github/pr-observe/types").OctokitLike | null>
-  runPrReview?: import("./pr-feedback/reviewer").RunReview
   /**
    * Optional filter applied to the team's task list before synthesis — used
    * by a resume and a child retry to skip already-done work. Filtered-out
@@ -322,67 +319,6 @@ async function settleDurableRunStatus(
     if (updated) return updated
     // A control decision or usage update raced us. Read its result before
     // choosing the canonical journal event; never publish our stale status.
-  }
-}
-
-/**
- * Resolve + build the PR feedback controller for a run (ADR — team PR feedback).
- *
- * Returns `undefined` (inert) unless a GitHub repo + credentials resolve and the
- * controller builds. Best-effort: any failure is reported via `onWarn` and
- * yields `undefined` — it never throws to the run. Extracted from
- * {@link runTeamLifecycle} so the resolve→build wiring is unit-testable; the
- * module loaders are injectable and default to dynamic `import()` so the
- * pr-feedback code stays out of the main bundle until the loop is used.
- */
-export async function buildRunPrFeedback(opts: {
-  runId: string
-  teamId: string
-  config: NonNullable<AgentTeam["config"]["prFeedback"]>
-  workingDir: string
-  leadId?: string
-  nudges?: AgentTeam["config"]["nudges"]
-  teammates: Array<{ id: string; name: string }>
-  tasks: Array<{ id: string; title?: string }>
-  resolveTeamRepo: NonNullable<RunTeamLifecycleDeps["resolveTeamRepo"]>
-  resolvePrObserveOctokit: NonNullable<RunTeamLifecycleDeps["resolvePrObserveOctokit"]>
-  runPrReview?: RunTeamLifecycleDeps["runPrReview"]
-  notify: (n: import("./pr-feedback/runtime").PrFeedbackNotifyInput) => void
-  addMessage: (m: import("./pr-feedback/runtime").PrFeedbackMailboxInput) => void
-  onWarn: (message: string) => void
-  loadRuntime?: () => Promise<Pick<typeof import("./pr-feedback/runtime"), "buildTeamPrFeedback">>
-  loadGit?: () => Promise<Pick<typeof import("@/lib/git/commands"), "gitPush">>
-}): Promise<import("./pr-feedback/runtime").TeamPrFeedback | undefined> {
-  const loadRuntime = opts.loadRuntime ?? (() => import("./pr-feedback/runtime"))
-  const loadGit = opts.loadGit ?? (() => import("@/lib/git/commands"))
-  try {
-    const resolved = await opts.resolveTeamRepo(opts.workingDir)
-    if (!resolved) return undefined
-    const { agentTeamExecutionRunId } = await import("@/lib/execution/agent-team-bridge")
-    const octokit = await opts.resolvePrObserveOctokit(resolved.fullName, resolved.host, {
-      executionRunId: agentTeamExecutionRunId(opts.runId),
-    })
-    if (!octokit) return undefined
-    const [{ buildTeamPrFeedback }, { gitPush }] = await Promise.all([loadRuntime(), loadGit()])
-    return buildTeamPrFeedback({
-      runId: opts.runId,
-      teamId: opts.teamId,
-      ...(opts.leadId ? { leadId: opts.leadId } : {}),
-      repo: resolved.fullName,
-      baseBranch: resolved.defaultBranch,
-      octokit,
-      config: opts.config,
-      ...(opts.nudges ? { nudges: opts.nudges } : {}),
-      teammates: opts.teammates,
-      tasks: opts.tasks,
-      notify: opts.notify,
-      addMessage: opts.addMessage,
-      git: { push: (cwd, branch) => gitPush(cwd, { remote: "origin", branch, setUpstream: true }) },
-      ...(opts.config.reviewer?.enabled && opts.runPrReview ? { runReview: opts.runPrReview } : {}),
-    })
-  } catch (err) {
-    opts.onWarn(err instanceof Error ? err.message : String(err))
-    return undefined
   }
 }
 
@@ -597,7 +533,7 @@ export async function runTeamLifecycle(
       deps.origin ?? (deps.triggeredFrom?.source === "im" ? "im" : "interactive")
     const isoCfg = team.config.workspaceIsolation
     // The same condition the synthesized workflow ends in an integration on.
-    const integratesAtEnd = isoCfg?.reconcile === "merge-all" && !ultracodeActive
+    const integratesRunAtEnd = integratesAtEnd(team.config) && !ultracodeActive
     const configuredRoots =
       team.config.repositories && team.config.repositories.length > 0
         ? team.config.repositories
@@ -778,7 +714,7 @@ export async function runTeamLifecycle(
               await listAgentTeamChildRuns(runId),
               (teammateId) => allMembers.find((member) => member.id === teammateId)?.name
             )
-          } else if (deps.resume && integratesAtEnd && registryController) {
+          } else if (deps.resume && integratesRunAtEnd && registryController) {
             // The tasks an earlier leg completed still owe their integration.
             const { listAgentTeamChildRuns } = await import("@/lib/db/agent-team-runtime")
             await registryController.recover(
@@ -1374,37 +1310,21 @@ export async function runTeamLifecycle(
     // ── Workspace isolation: one Registry/Bundle authority ──
     // A tool-capable local dispatch may only receive a Registry alias. Browser
     // text-only execution does not touch the filesystem and needs no controller.
-    // `merge-all` is applied by the synthesized reconcile node (ADR-0227) of
-    // the task DAG; an ultracode pattern workflow has no task gates to hang it
-    // on, so there it is promoted for review like `select`.
-    if (
-      isoCfg?.enabled &&
-      (isoCfg.reconcile === "select" || (isoCfg.reconcile === "merge-all" && ultracodeActive))
-    ) {
+    // `merge-all` and a stack's layers are applied by the synthesized
+    // reconcile node (ADR-0227) of the task DAG; an ultracode pattern workflow
+    // has no task gates to hang it on, so there it is promoted for review like
+    // `select`.
+    const unattended = ultracodeActive && integratesAtEnd(team.config)
+    if (unattended || (isoCfg?.enabled && isoCfg.reconcile === "select")) {
       notifier.notify({
         level: "warn",
         title: "Workspace promotion requires review",
-        body:
-          isoCfg.reconcile === "merge-all"
-            ? "Ultracode runs do not integrate teammate workspaces automatically. Review the agent changes and integrate them explicitly."
-            : `The ${isoCfg.reconcile} reconcile mode is not applied automatically to detached Registry environments. Review and promote the result explicitly.`,
+        body: unattended
+          ? "Ultracode runs do not integrate teammate workspaces automatically. Review the agent changes and integrate them explicitly."
+          : `The ${isoCfg?.reconcile} reconcile mode is not applied automatically to detached Registry environments. Review and promote the result explicitly.`,
         runId,
         teamId,
         dedupeKey: `wsiso-promotion:${runId}`,
-      })
-    }
-
-    // PR feedback remains a promotion-only compatibility feature. Managed
-    // environments are detached, so the runtime must not invent branches or
-    // PR bindings before the user explicitly promotes one.
-    if (team.config.prFeedback?.enabled && workspaceController) {
-      notifier.notify({
-        level: "warn",
-        title: "PR feedback awaits branch promotion",
-        body: "Detached Registry environments do not create pull-request branches automatically.",
-        runId,
-        teamId,
-        dedupeKey: `prfeedback-promotion:${runId}`,
       })
     }
 
@@ -1601,7 +1521,7 @@ export async function runTeamLifecycle(
         const { getDb } = await import("@/lib/db/schema")
         // The answers of the tasks are on the run's row from the earlier leg.
         const earlier = (await getDb().workflowRuns.get(runId))?.output
-        const integrated = integratesAtEnd
+        const integrated = integratesRunAtEnd
           ? await runOneWorkflow(
               synthesizeTeamIntegration({
                 team,

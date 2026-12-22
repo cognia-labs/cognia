@@ -19,18 +19,17 @@ jest.mock("@/stores/squads/agent-team-store/store", () => ({
 }))
 
 import { PrFeedbackSection } from "./section-pr-feedback"
-import type { AgentTeam, AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
+import { STACKED_DELIVERY_DEFAULTS } from "@/lib/stack/team-policy"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
-function makeTeam(prFeedback?: AgentTeamConfig["prFeedback"]): AgentTeam {
+function makeTeam(options: { stacked?: boolean; enabled?: boolean } = {}): AgentTeam {
   return {
     id: "team1",
     name: "T",
     config: {
       maxTeammates: 5,
-      maxConcurrentTeammates: 3,
-      executionMode: "coordinated",
-      displayMode: "expanded",
-      ...(prFeedback ? { prFeedback } : {}),
+      ...(options.stacked === false ? {} : { githubDeliveryPolicy: STACKED_DELIVERY_DEFAULTS }),
+      ...(options.enabled !== undefined ? { prFeedback: { enabled: options.enabled } } : {}),
     },
   } as unknown as AgentTeam
 }
@@ -41,52 +40,29 @@ beforeEach(() => {
 })
 
 describe("PrFeedbackSection", () => {
-  it("enabling the switch patches prFeedback.enabled and marks saved", () => {
-    render(<PrFeedbackSection team={makeTeam()} />)
-    // The first switch is the master enable toggle.
-    fireEvent.click(screen.getAllByRole("switch")[0])
-    expect(updateTeamConfigMock).toHaveBeenCalledWith(
+  it("turns feedback on and off for the Squad", () => {
+    const { rerender } = render(<PrFeedbackSection team={makeTeam()} />)
+    fireEvent.click(screen.getByRole("switch", { name: "enabled" }))
+    expect(updateTeamConfigMock).toHaveBeenLastCalledWith(
       "team1",
-      expect.objectContaining({ prFeedback: expect.objectContaining({ enabled: true }) })
+      expect.objectContaining({ prFeedback: { enabled: true }, maxTeammates: 5 })
     )
-    expect(markSavedMock).toHaveBeenCalled()
-  })
+    expect(markSavedMock).toHaveBeenCalledTimes(1)
 
-  it("disables publishPr, reviewer, and the observe-window select until enabled", () => {
-    render(<PrFeedbackSection team={makeTeam()} />)
-    const switches = screen.getAllByRole("switch")
-    expect(switches[1]).toBeDisabled() // publishPr
-    expect(switches[2]).toBeDisabled() // reviewer
-    expect(screen.getByRole("combobox")).toHaveAttribute("data-disabled")
-  })
-
-  it("renders the observe-window select enabled once PR feedback is on", () => {
-    render(<PrFeedbackSection team={makeTeam({ enabled: true, observeWindowMs: 300_000 })} />)
-    expect(screen.getByRole("combobox")).not.toHaveAttribute("data-disabled")
-  })
-
-  it("reflects checked publishPr and reviewer states", () => {
-    render(
-      <PrFeedbackSection
-        team={makeTeam({ enabled: true, publishPr: true, reviewer: { enabled: true } })}
-      />
-    )
-    const switches = screen.getAllByRole("switch")
-    expect(switches[0]).toBeChecked() // enabled
-    expect(switches[1]).toBeChecked() // publishPr
-    expect(switches[2]).toBeChecked() // reviewer
-  })
-
-  it("patches the reviewer toggle when enabled", () => {
-    render(<PrFeedbackSection team={makeTeam({ enabled: true })} />)
-    const switches = screen.getAllByRole("switch")
-    expect(switches[2]).not.toBeDisabled()
-    fireEvent.click(switches[2])
-    expect(updateTeamConfigMock).toHaveBeenCalledWith(
+    rerender(<PrFeedbackSection team={makeTeam({ enabled: true })} />)
+    expect(screen.getByRole("switch")).toBeChecked()
+    expect(screen.getByText("caveat")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("switch"))
+    expect(updateTeamConfigMock).toHaveBeenLastCalledWith(
       "team1",
-      expect.objectContaining({
-        prFeedback: expect.objectContaining({ reviewer: { enabled: true } }),
-      })
+      expect.objectContaining({ prFeedback: { enabled: false } })
     )
+  })
+
+  it("is unavailable without stacked delivery, and says so", () => {
+    render(<PrFeedbackSection team={makeTeam({ stacked: false, enabled: true })} />)
+    expect(screen.getByRole("switch")).toBeDisabled()
+    expect(screen.getByRole("switch")).not.toBeChecked()
+    expect(screen.getByText("needsStack")).toBeInTheDocument()
   })
 })

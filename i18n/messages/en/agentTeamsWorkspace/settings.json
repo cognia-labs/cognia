@@ -214,28 +214,11 @@
     "intro": "These plugin capabilities are inherited by every teammate. Use per-teammate overlays to override them on a specific member."
   },
   "prFeedback": {
-    "caveat": "Runs while the Squad run is active and for a short window after; needs a GitHub remote and resolvable credentials (e.g. gh auth).",
-    "description": "Observe each teammate's pull request (CI, review comments, merge conflicts) and route the feedback back to the Squad as a guarded nudge. Off by default; desktop app + a GitHub repository with credentials only.",
-    "enabled": "Enable PR feedback",
-    "observeWindow": {
-      "hint": "How long to keep polling each PR after the task list finishes. One pass captures the current state; a window keeps monitoring CI/reviews (and extends the run).",
-      "label": "Keep observing after the run",
-      "option": {
-        "fiveMin": "5 minutes",
-        "onePass": "One pass (no wait)",
-        "tenMin": "10 minutes",
-        "twoMin": "2 minutes"
-      }
-    },
-    "publishPr": {
-      "hint": "Push each teammate's branch and open a pull request automatically. Off = only observe PRs teammates open themselves.",
-      "label": "Auto-open a PR per teammate"
-    },
-    "reviewer": {
-      "hint": "Run an automated reviewer over each PR's diff and route a changes-requested verdict back to the teammate.",
-      "label": "Internal reviewer agent"
-    },
-    "title": "PR feedback loop"
+    "caveat": "Checked about once a minute while the desktop app is open. After five tries in a row on one pull request, it waits for you. Only comments from people with access to the repository count.",
+    "description": "When a check fails, a reviewer asks for changes or a merge conflict appears on one of this Squad's stacked pull requests, the teammate who did that work gets it back as a task. The pull request is updated when the task is done.",
+    "enabled": "Send feedback back to the Squad",
+    "needsStack": "Turn on stacked delivery first. It opens the pull requests this watches.",
+    "title": "PR feedback"
   },
   "requirePlanApproval": "Require plan approval",
   "riskGating": "Risk-based plan approval",
@@ -253,12 +236,12 @@
   "sectionControls": "Controls",
   "sectionExecution": "Execution",
   "stackedDelivery": {
-    "caveat": "Desktop app only, and only for a GitHub remote whose default branch can be resolved. A run that cannot be stacked is published as it is today.",
+    "caveat": "Desktop app only, and only for a GitHub remote whose default branch can be resolved. A task that needs approval or conflicts holds back the ones above it until you settle it.",
     "consent": {
       "covers": "Published to these with nobody watching: {repositories}. A repository bound later waits for a person to approve each publish.",
       "none": "Each publish waits for a person to approve it, because nobody turned this on here for the repositories bound now. Turn it off and on again to let the Squad publish to them unattended."
     },
-    "description": "When a completed run produced several branches in one repository, open them as a chain of pull requests instead of a flat set — each based on the one below it, so every review shows only its own change.",
+    "description": "Put each task of a run on its own branch, on top of the task before it, and open them as a chain of pull requests. Every review shows only its own change.",
     "enabled": {
       "hint": "Off by default. Turning it on changes how a finished run reaches GitHub.",
       "label": "Stack this Squad's pull requests"
@@ -272,7 +255,7 @@
       "label": "Merge order"
     },
     "minLayers": {
-      "hint": "Runs with fewer branches than the minimum are published flat. Extra branches beyond the maximum are left out of the stack rather than dropped.",
+      "hint": "A run with fewer layers opens no pull requests; its branches stay in your repository. Layers beyond the maximum are left out of the stack and stay there too.",
       "label": "Fewest layers"
     },
     "title": "Stacked delivery"

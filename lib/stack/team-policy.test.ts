@@ -6,6 +6,7 @@ import {
   teamBindingPaths,
   withDeliveryConsent,
   withoutDeliveryConsent,
+  integratesAtEnd,
 } from "./team-policy"
 import type { AgentTeamGithubDeliveryPolicy } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 
@@ -42,6 +43,20 @@ describe("stackedDeliveryOn", () => {
     )
     expect(STACKED_DELIVERY_DEFAULTS.mergeMode).toBe("approved-bottom-up")
     expect(stackedDeliveryOn(STACKED_DELIVERY_DEFAULTS)).toBe(true)
+  })
+})
+
+describe("integratesAtEnd", () => {
+  it("is on for merge-all and for a stack, whatever the reconcile mode", () => {
+    expect(integratesAtEnd(undefined)).toBe(false)
+    expect(integratesAtEnd({ workspaceIsolation: { reconcile: "manual" } })).toBe(false)
+    expect(integratesAtEnd({ workspaceIsolation: { reconcile: "merge-all" } })).toBe(true)
+    expect(
+      integratesAtEnd({
+        workspaceIsolation: { reconcile: "manual" },
+        githubDeliveryPolicy: STACKED_DELIVERY_DEFAULTS,
+      })
+    ).toBe(true)
   })
 })
 

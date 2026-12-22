@@ -35,7 +35,6 @@ import {
 import type { LeadPlanResult, RunTeamLifecycleDeps } from "./agent-team-runtime"
 import type { TeamNotifierDeps } from "./team-notifier"
 import { createResolveOctokit, createResolveTeamRepo } from "@/lib/github/repository-access"
-import { createRunPrReview } from "./pr-feedback/resolvers"
 import { buildLeadExecutionConfig, readAppSettings } from "./squad/lead-execution"
 import { resolveTeammateCapabilities } from "./teammate/capability-resolver"
 import { teammateBaseAgentId } from "./teammate/teammate-character"
@@ -166,7 +165,6 @@ export function buildAgentTeamRuntimeDeps(
   | "notifierDeps"
   | "resolveTeamRepo"
   | "resolvePrObserveOctokit"
-  | "runPrReview"
 > {
   const executeAgent = opts.executeAgent ?? defaultExecuteAgent
   const firer = opts.firer ?? defaultLifecycleFirer
@@ -400,11 +398,9 @@ export function buildAgentTeamRuntimeDeps(
     runLeadPlanning,
     runLeadReview,
     notifierDeps: opts.notifierDeps ?? defaultNotifierDeps,
-    // PR feedback loop resolvers (ADR — team PR feedback). Fail-closed: each
-    // returns null off-desktop / without creds, so the loop stays inert unless a
-    // team enables `prFeedback` on a GitHub repo with resolvable credentials.
+    // Stacked delivery's repository and client. Each returns null off-desktop
+    // or without credentials, so nothing is published there.
     resolveTeamRepo: createResolveTeamRepo(),
     resolvePrObserveOctokit: createResolveOctokit(),
-    runPrReview: createRunPrReview(),
   }
 }

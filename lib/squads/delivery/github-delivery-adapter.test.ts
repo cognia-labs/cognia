@@ -104,6 +104,7 @@ describe("GitHub draft publication recovery", () => {
           }),
           resolveOctokit: async () => ({ request }),
           recordParent,
+          pushLayers: async () => {},
           validateLayers: async () => [
             {
               branch: "a",
@@ -442,6 +443,7 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
     } as AgentTeam
     const github = request()
     const pushHold = jest.fn(async () => undefined)
+    const pushLayers = jest.fn(async (_root: string, _remote: string, _branches: string[]) => {})
     const options = {
       resolveTeamRepo: async () => ({
         fullName: "acme/repo",
@@ -456,8 +458,9 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
       ],
       planDeps: { settings: () => enforce },
       pushHold,
+      pushLayers,
     }
-    return { team, github, pushHold, options }
+    return { team, github, pushHold, pushLayers, options }
   }
 
   /** The run as its own lifecycle publishes it: working, not waiting for a person. */
@@ -468,10 +471,11 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
     github.mock.calls.filter(([route]) => String(route).startsWith("POST"))
 
   it("holds a publish nobody consented to, keeps the draft, and pushes it to a person", async () => {
-    const { team, github, pushHold, options } = await setup(STACKED_DELIVERY_DEFAULTS)
+    const { team, github, pushHold, pushLayers, options } = await setup(STACKED_DELIVERY_DEFAULTS)
     await expect(prepareAndPublishGithubStack(team, "run-1", options)).rejects.toEqual(
       new StackPublishHeldError("held")
     )
+    expect(pushLayers).not.toHaveBeenCalled()
     expect(posted(github)).toHaveLength(0)
     expect((await getDb().agentTeamDeliveryGraphs.get("graph-1"))?.status).toBe("draft")
     expect(pushHold).toHaveBeenCalledWith(
@@ -506,6 +510,77 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
       outcome: "allow",
       grant: { scope: "policy", policyRef: "team-delivery:team-1" },
     })
+  })
+
+  it("pushes every layer together before the first pull request names one (R08)", async () => {
+    const { team, github, pushLayers, options } = await setup({
+      ...STACKED_DELIVERY_DEFAULTS,
+      consent: { by: "local-user", at: 1, repositoryPaths: ["/repo"] },
+    })
+    await working()
+    pushLayers.mockImplementation(async () => {
+      expect(posted(github)).toHaveLength(0)
+    })
+    await prepareAndPublishGithubStack(team, "run-1", options)
+    expect(pushLayers.mock.calls).toEqual([["/repo", "origin", ["a", "b"]]])
+  })
+
+  it("opens nothing when the push fails, or would go to another repository (R08)", async () => {
+    const { team, github, pushLayers, options } = await setup({
+      ...STACKED_DELIVERY_DEFAULTS,
+      consent: { by: "local-user", at: 1, repositoryPaths: ["/repo"] },
+    })
+    await working()
+    pushLayers.mockRejectedValueOnce(new Error("rejected"))
+    await expect(prepareAndPublishGithubStack(team, "run-1", options)).rejects.toThrow("rejected")
+    await expect(
+      prepareAndPublishGithubStack(team, "run-1", {
+        ...options,
+        resolveTeamRepo: async () => ({ ...(await options.resolveTeamRepo()), pushMismatch: true }),
+      })
+    ).rejects.toThrow(/pushes to another repository/)
+    expect(posted(github)).toHaveLength(0)
+    expect((await getDb().agentTeamDeliveryGraphs.get("graph-1"))?.status).toBe("draft")
+  })
+
+  it("orders a run's layers by their place in the stack, not by who finished first (R08)", async () => {
+    const { team, options } = await setup({
+      ...STACKED_DELIVERY_DEFAULTS,
+      consent: { by: "local-user", at: 1, repositoryPaths: ["/repo"] },
+    })
+    await working()
+    await getDb().agentTeamDeliveryGraphs.clear()
+    await getDb().agentTeamDeliveryNodes.clear()
+    const child = (id: string, branch: string, createdAt: number) => ({
+      id,
+      runId: "run-1",
+      taskId: id,
+      teammateId: "m",
+      repositoryId: "primary",
+      status: "completed",
+      branch,
+      createdAt,
+      updatedAt: createdAt,
+    })
+    await getDb().agentTeamChildRuns.bulkPut([
+      child("late", "agent/run-1/stack/001-late", 9),
+      child("early", "agent/run-1/stack/002-early", 1),
+    ] as never)
+    const asked: string[][] = []
+    await prepareAndPublishGithubStack(team, "run-1", {
+      ...options,
+      validateLayers: async (_root, branches) => {
+        asked.push(branches)
+        return branches.map((branch, index) => ({
+          branch,
+          parent: index === 0 ? "main" : branches[index - 1]!,
+          head: `sha-${index}`,
+          containsParent: true,
+          checkedOutIn: null,
+        }))
+      },
+    })
+    expect(asked).toEqual([["agent/run-1/stack/001-late", "agent/run-1/stack/002-early"]])
   })
 
   it("publishes a held stack on a person's approval, and finishes the run", async () => {

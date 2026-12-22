@@ -686,6 +686,12 @@ export interface AgentTeamConfig {
       strategy?: "merge" | "rebase"
       onConflict?: "skip" | "stop"
       requiredChecks?: string[]
+      /**
+       * An existing branch to integrate into, in place of `target`. The host
+       * freezes it on a run that reworks one layer of a stack; it is not a
+       * setting.
+       */
+      branch?: string
     }
   }
   /**
@@ -743,27 +749,14 @@ export interface AgentTeamConfig {
     busySignalWindowMs?: number
   }
   /**
-   * GitHub PR feedback loop (ADR — team PR feedback; ported from
-   * agent-orchestrator). When `enabled` and the run has worktree isolation on a
-   * git repo with resolvable GitHub credentials, each teammate's PR is observed
-   * (CI / review / merge-conflict) and actionable feedback is routed back to the
-   * team as a guarded `review_pickup` nudge; a derived PR status shows in the
-   * workspace. Default OFF; inert (silent) when the gate isn't met.
-   *
-   * The loop is run-scoped: it observes during the run and for `observeWindowMs`
-   * after the task DAG completes, then is disposed. A teammate only gets a PR if
-   * it opens one itself (via its git/gh tools) or `publishPr` is on.
+   * Feedback on the Squad's stacked pull requests (`githubDeliveryPolicy`).
+   * When `enabled`, failing checks, review comments and merge conflicts on an
+   * open layer go back to the teammate who did its task, and the pull request
+   * is updated once the rework is integrated. Off by default; without stacked
+   * delivery there is no pull request to watch.
    */
   prFeedback?: {
     enabled?: boolean
-    /** Auto-push each teammate's branch and open a PR (else observe self-opened PRs). */
-    publishPr?: boolean
-    /** PR observation poll interval (ms). Default 30000. */
-    pollIntervalMs?: number
-    /** How long to keep observing after the task DAG completes (ms). Default 0 (one pass). */
-    observeWindowMs?: number
-    /** Run the internal reviewer agent against each PR and route its verdict. */
-    reviewer?: { enabled?: boolean }
   }
 }
 

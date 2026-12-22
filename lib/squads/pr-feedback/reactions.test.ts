@@ -93,6 +93,7 @@ describe("buildNudgeIntents", () => {
     const [intent] = buildNudgeIntents(obs)
     expect(intent.category).toBe("review")
     expect(intent.maxAttempts).toBe(REVIEW_MAX_NUDGE)
+    expect(buildNudgeIntents(obs, 0)[0]!.maxAttempts).toBe(0)
     expect(intent.message).toContain("A reviewer left feedback")
     expect(intent.message).toContain("please fix")
     expect(intent.sig).toBe("c1")
@@ -129,7 +130,10 @@ describe("buildNudgeIntents", () => {
     const [intent] = buildNudgeIntents(obs)
     expect(intent.category).toBe("conflict")
     expect(intent.message).toContain("merge conflicts")
-    expect(intent.sig).toBe("conflicting")
+    // A branch that was fixed and conflicts again is a new conflict.
+    expect(intent.sig).toBe("conflicting:s")
+    const again = buildNudgeIntents({ ...obs, pr: { ...obs.pr, headSha: "later" } })
+    expect(again[0]!.sig).not.toBe(intent.sig)
   })
 
   it("CI failure short-circuits ahead of review and conflict", () => {
@@ -217,6 +221,19 @@ describe("PrReactionEngine", () => {
       advance(ELEVEN_MIN)
     }
     expect(captured).toHaveLength(REVIEW_MAX_NUDGE)
+  })
+
+  it("keeps feedback the cooldown put off owed, and sends it once the cooldown is over", async () => {
+    const { engine, captured, ctx, advance } = makeEngine()
+    await engine.react(mkObs({ ci: failingCi("c1") }), ctx)
+    // The next commit fails too, within the cooldown.
+    expect(await engine.react(mkObs({ ci: failingCi("c2") }), ctx)).toMatchObject({
+      delivered: [],
+      postponed: true,
+    })
+    advance(ELEVEN_MIN)
+    expect((await engine.react(mkObs({ ci: failingCi("c2") }), ctx)).postponed).toBe(false)
+    expect(captured.map((nudge) => nudge.generation)).toEqual([1, 2])
   })
 
   it("respects the per-member hourly cap", async () => {

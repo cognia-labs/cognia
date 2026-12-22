@@ -10,6 +10,8 @@ import {
   integrateTeamRun,
   integrationBranchName,
   orderByDependencies,
+  stackLayerBranchName,
+  stackLayerPosition,
   teamIntegrationGap,
   type AgentTeamIntegrationDeps,
   type TeamIntegrationCandidate,
@@ -75,6 +77,7 @@ function scenario(
         ownerRef: "run-1",
         state: "draft",
         headSha: `h-${task}`,
+        targetRef: input.targetRef,
         dependsOn: input.dependsOn ?? [],
         requiredChecks: input.requiredChecks ?? [],
         checks: [],
@@ -766,6 +769,126 @@ describe("integrateTeamRun: a later leg of the run (D08)", () => {
       ["app", ["cs-b"]],
     ])
     expect(teamIntegrationGap(result)).toBeNull()
+  })
+})
+
+describe("integrateTeamRun: one layer per task (R08)", () => {
+  const stack = {
+    ...DEFAULT_AGENT_TEAM_INTEGRATION,
+    stack: { startPoint: jest.fn(async () => "origin/main") },
+  }
+  const layer = (position: number, task: string) => `agent/run-1/stack/00${position}-${task}`
+  const run = (
+    s: ReturnType<typeof scenario>,
+    tasks: string[],
+    dependencies: Record<string, string[]> = { b: ["a"] }
+  ) =>
+    integrateTeamRun(
+      "run-1",
+      tasks.map((task) => candidate(task)),
+      dependencies,
+      stack,
+      s.deps
+    )
+
+  it("starts at the pull request's base and puts each task on the one before it", async () => {
+    const s = scenario()
+    const result = await run(s, ["b", "a", "c"])
+    expect(s.createBranch.mock.calls).toEqual([
+      ["/repo/app", layer(1, "a"), "origin/main"],
+      ["/repo/app", layer(2, "b"), layer(1, "a")],
+      ["/repo/app", layer(3, "c"), layer(2, "b")],
+    ])
+    expect(s.integrate.mock.calls.map(([input]) => [input.targetRef, input.changesetIds])).toEqual([
+      [`refs/heads/${layer(1, "a")}`, ["cs-a"]],
+      [`refs/heads/${layer(2, "b")}`, ["cs-b"]],
+      [`refs/heads/${layer(3, "c")}`, ["cs-c"]],
+    ])
+    expect(result.roots[0].layers).toEqual([
+      { taskId: "a", changesetId: "cs-a", branch: layer(1, "a") },
+      { taskId: "b", changesetId: "cs-b", branch: layer(2, "b") },
+      { taskId: "c", changesetId: "cs-c", branch: layer(3, "c") },
+    ])
+    expect(teamIntegrationGap(result)).toBeNull()
+  })
+
+  it("stops at a layer that waits for a person, and says what waits above it", async () => {
+    const s = scenario({ verdicts: { a: "human" } })
+    const result = await run(s, ["a", "b", "c"])
+    expect(s.integrate).not.toHaveBeenCalled()
+    expect(s.captured).toHaveLength(1)
+    expect(result.roots[0]).toMatchObject({
+      awaitingApproval: ["cs-a"],
+      waitingForLayer: ["app:b", "app:c"],
+      layers: [],
+    })
+    expect(teamIntegrationGap(result)).toEqual({
+      reason: "integration_awaiting_approval",
+      outstanding: 3,
+      detail: "app: 1 awaiting approval, 2 waiting for the layer below",
+    })
+  })
+
+  it("stops at a layer that conflicts", async () => {
+    const s = scenario({ conflicting: ["cs-b"] })
+    const result = await run(s, ["a", "b", "c"])
+    expect(result.roots[0].layers!.map((each) => each.taskId)).toEqual(["a"])
+    expect(result.roots[0].waitingForLayer).toEqual(["app:c"])
+    expect(teamIntegrationGap(result)?.reason).toBe("integration_blocked")
+  })
+
+  it("drops the branch of a task that changed nothing and keeps its position free", async () => {
+    const s = scenario({ unchanged: ["a"] })
+    const deleteBranch = jest.fn(async () => undefined)
+    s.deps.deleteBranch = deleteBranch
+    const result = await run(s, ["a", "c"])
+    expect(deleteBranch).toHaveBeenCalledWith("/repo/app", layer(1, "a"))
+    expect(result.roots[0].layers!.map((each) => each.branch)).toEqual([layer(1, "c")])
+  })
+
+  it("goes on from the layers an earlier leg landed, the waiting one first", async () => {
+    const s = scenario({
+      earlier: [
+        earlier("a", { state: "merged", targetRef: `refs/heads/${layer(1, "a")}` }),
+        earlier("b", { ...approved("b"), targetRef: `refs/heads/${layer(2, "b")}` }),
+      ],
+    })
+    ;(s.deps.branchExists as jest.Mock).mockImplementation(async (_root: string, name: string) =>
+      [layer(1, "a"), layer(2, "b")].includes(name)
+    )
+    const result = await run(s, ["c", "a", "b"], {})
+    expect(s.createBranch.mock.calls).toEqual([["/repo/app", layer(3, "c"), layer(2, "b")]])
+    expect(result.roots[0].layers!.map((each) => each.branch)).toEqual([
+      layer(1, "a"),
+      layer(2, "b"),
+      layer(3, "c"),
+    ])
+    expect(teamIntegrationGap(result)).toBeNull()
+  })
+
+  it("names layers per repository when there are several, and reads the position back", () => {
+    expect(stackLayerBranchName("run-1", "sdk", true, 12, "t 1")).toBe(
+      "agent/run-1/stack/sdk/012-t-1"
+    )
+    expect(stackLayerPosition("agent/run-1/stack/sdk/012-t-1")).toBe(12)
+    expect(stackLayerPosition(layer(1, "a"))).toBe(1)
+    expect(stackLayerPosition("agent/run-1/integrated")).toBeNull()
+  })
+})
+
+describe("integrateTeamRun: into a named branch (R08)", () => {
+  const config = { ...DEFAULT_AGENT_TEAM_INTEGRATION, branch: "agent/run-0/stack/001-a" }
+
+  it("lands on that branch, and refuses when it is gone", async () => {
+    const s = scenario({ existingBranch: true })
+    const result = await integrateTeamRun("run-1", [candidate("a")], {}, config, s.deps)
+    expect(s.createBranch).not.toHaveBeenCalled()
+    expect(result.roots[0]).toMatchObject({
+      targetRef: "refs/heads/agent/run-0/stack/001-a",
+      merged: ["cs-a"],
+    })
+    const gone = await integrateTeamRun("run-1", [candidate("a")], {}, config, scenario().deps)
+    expect(gone.roots[0]).toMatchObject({ outcome: "blocked", reason: "branch_missing" })
   })
 })
 

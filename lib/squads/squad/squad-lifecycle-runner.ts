@@ -56,7 +56,6 @@ export type ConfiguredSquadRuntimeDeps = Pick<
   | "notifierDeps"
   | "resolveTeamRepo"
   | "resolvePrObserveOctokit"
-  | "runPrReview"
 >
 
 let configuredDeps: ConfiguredSquadRuntimeDeps | null = null
@@ -542,7 +541,6 @@ export async function runSquadLifecycle(
       ...(runtimeDeps.resolvePrObserveOctokit
         ? { resolvePrObserveOctokit: runtimeDeps.resolvePrObserveOctokit }
         : {}),
-      ...(runtimeDeps.runPrReview ? { runPrReview: runtimeDeps.runPrReview } : {}),
       ...(input.origin ? { origin: input.origin as TeamRunOrigin } : {}),
       ...(input.triggeredFrom ? { triggeredFrom: input.triggeredFrom } : {}),
       ...(input.taskFilter ? { taskFilter: input.taskFilter } : {}),

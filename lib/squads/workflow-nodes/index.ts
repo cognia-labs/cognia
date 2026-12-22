@@ -721,6 +721,9 @@ async function mergeAllOptions(
     { useAgentTeamStore },
     { useProjectStore },
     { declaredDependencyDepsFor, resolveDeclaredDependencies, unionRepositoryEdges },
+    { stackedDeliveryOn },
+    { stackStartPoint },
+    { gitDeleteBranch },
   ] = await Promise.all([
     import("@/lib/scm/runtime"),
     import("@/lib/squads/workspace/integrate-team-run"),
@@ -728,6 +731,9 @@ async function mergeAllOptions(
     import("@/stores/squads/agent-team-store/store"),
     import("@/stores/project/project-store"),
     import("@/lib/squads/workspace/declared-dependencies"),
+    import("@/lib/stack/team-policy"),
+    import("@/lib/squads/delivery/stack-layers"),
+    import("@/lib/git/commands"),
   ])
   const configured = team.config.workspaceIsolation?.integration ?? {}
   const config = {
@@ -735,6 +741,16 @@ async function mergeAllOptions(
     strategy: configured.strategy ?? DEFAULT_AGENT_TEAM_INTEGRATION.strategy,
     onConflict: configured.onConflict ?? DEFAULT_AGENT_TEAM_INTEGRATION.onConflict,
     requiredChecks: configured.requiredChecks ?? [],
+    ...(configured.branch ? { branch: configured.branch } : {}),
+    // Stacked delivery publishes from this desktop only (squad readiness).
+    ...(!remote && stackedDeliveryOn(team.config.githubDeliveryPolicy)
+      ? {
+          stack: {
+            startPoint: (logicalRootId: string, sourceRoot: string) =>
+              stackStartPoint(team, logicalRootId, sourceRoot),
+          },
+        }
+      : {}),
   }
   const dependencies: Record<string, string[]> = {}
   for (const task of useAgentTeamStore.getState().getTeamTasks(team.id)) {
@@ -798,6 +814,8 @@ async function mergeAllOptions(
       review: (changesetId, options) => runtime.review(changesetId, ctx.signal, options),
       integrate: (input) => runtime.integrate(input),
       ...scmGitPortsFor(),
+      // Only a layer branch nothing landed on: it still names the layer below.
+      deleteBranch: (sourceRoot, name) => gitDeleteBranch(sourceRoot, name, true),
       signal: ctx.signal,
     },
   }
@@ -829,6 +847,18 @@ export async function reconcileTeamRun(ctx: StepExecutionContext): Promise<StepE
     })
     if (result.integration) {
       ctx.signal.throwIfAborted()
+      const { recordStackLayers } = await import("@/lib/squads/delivery/stack-layers")
+      const unclaimed = await recordStackLayers(teamCtx.runId, result.integration)
+      if (unclaimed.length > 0) {
+        teamCtx.notifier.notify({
+          level: "warn",
+          title: "Some changes are left out of the pull requests",
+          body: `A task changed a repository it was not assigned to. Those changes stay on ${unclaimed.join(", ")}.`,
+          runId: teamCtx.runId,
+          teamId: teamCtx.team.id,
+          dedupeKey: `stack-unclaimed:${teamCtx.runId}`,
+        })
+      }
       const { teamIntegrationGap } = await import("@/lib/squads/workspace/integrate-team-run")
       const gap = teamIntegrationGap(result.integration)
       if (gap) {

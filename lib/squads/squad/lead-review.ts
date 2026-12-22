@@ -2,10 +2,7 @@
  * The lead's side of the blocking task review (ADR-0071): prompt + verdict
  * schema, kept pure so it unit-tests without a runtime.
  *
- * Mirrors `pr-feedback/reviewer.ts` — same two-verdict vocabulary, so the two
- * review surfaces read alike — but deliberately does NOT reuse it: that
- * reviewer tells the model to go diff a GitHub PR with its own tools, whereas
- * this lead has no tools at all and is handed the diff (see review-evidence.ts).
+ * The lead has no tools here: it is handed the diff (see review-evidence.ts).
  */
 
 import { z } from "zod"

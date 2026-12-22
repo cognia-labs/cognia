@@ -10,9 +10,19 @@
  * Table declared in `lib/db/schema.ts` v103.
  */
 
-import type { PrReactionSignature } from "@/lib/squads/pr-feedback/reactions"
+import type { PrNudgeCategory, PrReactionSignature } from "@/lib/squads/pr-feedback/reactions"
 import type { PrDerivedStatus, PrObservation } from "@/lib/github/pr-observe/types"
 import { getDb } from "./schema"
+
+/** The rework of a stacked pull request, kept beside what was observed on it. */
+export interface TeamPrRework {
+  /** Reworks started since the pull request was last in order. */
+  attempts: number
+  /** What the last one was about. */
+  category: PrNudgeCategory
+  /** The run working on it now, or whose result is not on GitHub yet. */
+  active?: { runId: string; taskId: string; startedAt: number }
+}
 
 export interface TeamPrObservationRow {
   /** `${runId}:${prUrl}` — one row per (run, PR). */
@@ -31,6 +41,7 @@ export interface TeamPrObservationRow {
   derivedStatus: PrDerivedStatus
   /** Persisted reaction dedup ledger (restart-safe). */
   lastNudgeSignature: PrReactionSignature
+  rework?: TeamPrRework
   observedAt: number
   updatedAt: number
 }
@@ -57,16 +68,10 @@ export async function listTeamPrObservationsByTeam(
   return rows.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-/** Persist the reaction dedup ledger after a delivery (restart-safe dedup). */
-export async function updateTeamPrNudgeSignature(
-  id: string,
-  lastNudgeSignature: PrReactionSignature,
-  updatedAt: number
-): Promise<void> {
-  await getDb().teamPrObservations.update(id, { lastNudgeSignature, updatedAt })
+export async function listTeamPrObservationsByRun(runId: string): Promise<TeamPrObservationRow[]> {
+  return getDb().teamPrObservations.where("runId").equals(runId).toArray()
 }
 
-/** Drop every observation for a finished run (called on run cleanup). */
-export async function clearTeamPrObservationsForRun(runId: string): Promise<number> {
-  return getDb().teamPrObservations.where("runId").equals(runId).delete()
+export async function updateTeamPrRework(id: string, rework: TeamPrRework): Promise<void> {
+  await getDb().teamPrObservations.update(id, { rework })
 }

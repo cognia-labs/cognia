@@ -33,6 +33,24 @@ export function stackedDeliveryOn(policy: AgentTeamGithubDeliveryPolicy | undefi
   return policy?.enabled === true && policy.stackedPullRequests === true
 }
 
+/**
+ * Whether a run ends by integrating its teammates' workspaces: a Squad set to
+ * `merge-all`, or one whose tasks become the layers of a stack.
+ */
+export function integratesAtEnd(
+  config:
+    | {
+        githubDeliveryPolicy?: AgentTeamGithubDeliveryPolicy
+        workspaceIsolation?: { reconcile?: string }
+      }
+    | undefined
+): boolean {
+  return (
+    config?.workspaceIsolation?.reconcile === "merge-all" ||
+    stackedDeliveryOn(config?.githubDeliveryPolicy)
+  )
+}
+
 // ── A person's consent to unattended publishing (ADR-0239) ─────────
 
 /** The config fields consent reads: the policy and the repository bindings. */

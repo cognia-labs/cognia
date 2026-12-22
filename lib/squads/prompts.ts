@@ -12,7 +12,6 @@ import { COMPOSE_ROSTER_PROMPT } from "./auto/compose-roster"
 import { DECOMPOSE_TASKS_PROMPT } from "./auto/decompose-tasks"
 import { NUDGE_CONTINUE_PROMPT } from "./durable/rate-limit-resume"
 import { PATTERN_PROMPTS } from "./patterns/pattern-prompts"
-import { REVIEWER_SYSTEM_PROMPT, REVIEWER_TASK_PROMPT } from "./pr-feedback/reviewer"
 import { LEAD_REVIEW_PROMPT } from "./squad/lead-review"
 import {
   LEAD_PLANNING_PROMPT,
@@ -49,8 +48,6 @@ export const prompts: ModulePromptsModule["prompts"] = [
   ULTRACODE_PLANNER_PROMPT,
   ULTRACODE_PLAN_HINT_PROMPT,
   DEFAULT_TEAMMATE_IDENTITY_PROMPT,
-  REVIEWER_SYSTEM_PROMPT,
-  REVIEWER_TASK_PROMPT,
   NUDGE_CONTINUE_PROMPT,
   ...PATTERN_PROMPTS,
 ]

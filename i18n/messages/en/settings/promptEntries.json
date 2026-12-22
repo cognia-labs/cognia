@@ -911,14 +911,6 @@
     "title": "Pattern: final report schema",
     "description": "Protocol text read by the parser: the JSON shape the final report must return."
   },
-  "team__pr-feedback__reviewer": {
-    "title": "Squad: PR reviewer",
-    "description": "The internal reviewer's role for a Squad: review only the pull request's changes."
-  },
-  "team__pr-feedback__reviewer-task": {
-    "title": "Squad: PR review request",
-    "description": "Names the pull request to review and asks the internal reviewer for a JSON verdict."
-  },
   "team__rate-limit__nudge": {
     "title": "Squad: rate limit resume",
     "description": "Posted to the Squad after a rate-limit cooldown, telling members to pick up where they stopped."

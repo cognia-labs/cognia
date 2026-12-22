@@ -911,14 +911,6 @@
     "title": "模式：最终报告结构",
     "description": "由解析器读取的协议文本：最终报告必须返回的 JSON 结构。"
   },
-  "team__pr-feedback__reviewer": {
-    "title": "小队：PR 审查者",
-    "description": "小队内部审查者的角色设定：只审查该 Pull Request 的改动。"
-  },
-  "team__pr-feedback__reviewer-task": {
-    "title": "小队：PR 审查请求",
-    "description": "指明要审查的 Pull Request，并要求内部审查者给出 JSON 结论。"
-  },
   "team__rate-limit__nudge": {
     "title": "小队：限流后恢复",
     "description": "限流冷却结束后发到小队，提醒成员从中断处继续。"

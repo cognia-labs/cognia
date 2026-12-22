@@ -2,6 +2,7 @@ import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/type
 import {
   checkSquadDelivery,
   deliveryRunTeamConfig,
+  layerReworkTeamConfig,
   squadDeliveryConfigRefusal,
 } from "./delivery-run"
 import type { CheckoutState } from "@/lib/scm/runtime"
@@ -123,6 +124,51 @@ describe("deliveryRunTeamConfig", () => {
       )
     ).toEqual({ ok: false, reason: "multiple_writable_repositories" })
     expect(() => deliveryRunTeamConfig({}, { workingDir: " " })).toThrow(/delivery worktree/)
+  })
+})
+
+describe("layerReworkTeamConfig (R08)", () => {
+  const layer = { repositoryId: "app", branch: "agent/run-1/stack/001-a" }
+
+  it("starts at the layer's branch and lands on it, in that repository alone", () => {
+    const own: FrozenTeamConfig = {
+      repositories: [repository("app", true), repository("sdk", true, "dependency")],
+      githubDeliveryPolicy: {
+        enabled: true,
+        stackedPullRequests: true,
+        minLayers: 2,
+        maxLayers: 10,
+        mergeMode: "approved-bottom-up",
+      },
+      workspaceIsolation: {
+        reconcile: "select",
+        integration: { target: "base", requiredChecks: ["ci"] },
+      },
+    }
+    const result = layerReworkTeamConfig(own, layer)
+    expect(result).toEqual({
+      ok: true,
+      teamConfig: {
+        repositories: [repository("app", true), repository("sdk", false, "dependency")],
+        workspaceIsolation: {
+          enabled: true,
+          reconcile: "merge-all",
+          baseRef: layer.branch,
+          integration: { target: "branch", branch: layer.branch, requiredChecks: ["ci"] },
+        },
+      },
+    })
+  })
+
+  it("refuses a layer in a repository the Squad cannot write to any more", () => {
+    const refused = { ok: false, reason: "no_writable_repository" }
+    expect(layerReworkTeamConfig({ repositories: [repository("app", false)] }, layer)).toEqual(
+      refused
+    )
+    expect(layerReworkTeamConfig({ repositories: [repository("sdk", true)] }, layer)).toEqual(
+      refused
+    )
+    expect(layerReworkTeamConfig({ workingDir: "/repos/app" }, layer).ok).toBe(true)
   })
 })
 

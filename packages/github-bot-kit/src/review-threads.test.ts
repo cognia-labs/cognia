@@ -1,4 +1,4 @@
-import { groupReviewThreads, isBotUser } from "./review-threads"
+import { groupReviewThreads, isBotUser, isRepositoryComment } from "./review-threads"
 
 describe("groupReviewThreads", () => {
   it("groups replies under their root and flags bot-only threads", () => {
@@ -38,6 +38,20 @@ describe("groupReviewThreads", () => {
     const threads = groupReviewThreads([{ id: 1 }])
     expect(threads[0]).toMatchObject({ path: "", line: 0, isBot: false })
     expect(threads[0].comments[0]).toMatchObject({ author: "", body: "" })
+  })
+})
+
+describe("isRepositoryComment", () => {
+  it("accepts the repository's own people, never a passer-by or an unreported relation", () => {
+    const [thread] = groupReviewThreads([
+      { id: 1, body: "fix", user: { login: "a" }, author_association: "COLLABORATOR" },
+      { id: 2, in_reply_to_id: 1, body: "do x", user: { login: "b" }, author_association: "NONE" },
+      { id: 3, in_reply_to_id: 1, body: "?", user: { login: "c" } },
+    ])
+    expect(thread.comments.map(isRepositoryComment)).toEqual([true, false, false])
+    expect(isRepositoryComment({ association: "OWNER" })).toBe(true)
+    expect(isRepositoryComment({ association: "MEMBER" })).toBe(true)
+    expect(isRepositoryComment({ association: "CONTRIBUTOR" })).toBe(false)
   })
 })
 

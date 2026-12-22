@@ -14,6 +14,7 @@
 
 import { isTaskReviewEnabled, resolveMaxRevisions, reviewNodeId } from "./gates/task-review-policy"
 import { buildTeamWorkflowId } from "./team-workflow-id"
+import { integratesAtEnd } from "@/lib/stack/team-policy"
 import type {
   AgentTeam,
   AgentTeamConfig,
@@ -285,15 +286,12 @@ export function synthesizeTeamWorkflow(input: SynthesizeInput): SynthesizeResult
     }
   }
 
-  // `merge-all` integrates through the host queue once every task of this
-  // workflow has passed its gate (ADR-0227 §5). One node, depending on every
-  // terminal gate, so the scheduler runs it last; under `errorPolicy: "stop"` a
+  // `merge-all`, and a stacked delivery's layers, go through the host queue
+  // once every task of this workflow has passed its gate (ADR-0227 §5). One
+  // node, depending on every terminal gate, so the scheduler runs it last; under `errorPolicy: "stop"` a
   // failed task stops the run before anything is integrated. With adaptive
   // waves each wave integrates its own candidates onto the same run branch.
-  if (
-    input.team.config?.workspaceIsolation?.reconcile === "merge-all" &&
-    (input.tasks.length > 0 || input.integrateOnly)
-  ) {
+  if (integratesAtEnd(input.team.config) && (input.tasks.length > 0 || input.integrateOnly)) {
     const reconcileId = teamReconcileNodeId(input.tasks.map((t) => t.id))
     const dependedOn = new Set(input.tasks.flatMap((t) => t.dependencies.filter(isIntra)))
     nodes.push({

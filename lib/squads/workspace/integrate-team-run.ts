@@ -39,6 +39,11 @@
  *   unattended team never moves a branch nobody named. `target: "base"`
  *   integrates into the branch the source checkout is on, and only when it is
  *   on one.
+ * - **As a stack.** A team that delivers stacked pull requests lands each
+ *   task on a branch of its own, `agent/<run>/stack/<position>-<task>`, which
+ *   starts at the layer below it. The queue composes and verifies one layer at
+ *   a time. A layer that cannot go in keeps its place: everything above it
+ *   waits, so no layer is ever built on a base that later changes under it.
  */
 
 import type { ChangesetReviewResult } from "@/lib/scm/review/review-changeset"
@@ -65,6 +70,20 @@ export interface AgentTeamIntegrationConfig {
   onConflict: IntegrationConflictPolicy
   /** Profiles every changeset of the run owes, on top of each target's policy. */
   requiredChecks: string[]
+  /** An existing branch to integrate into, in place of `target` (a stack layer's rework). */
+  branch?: string
+  /** Land each task on its own layer of a stack, in place of `target`. */
+  stack?: {
+    /** Where a repository's bottom layer starts: the base its pull request opens against. */
+    startPoint: (logicalRootId: string, sourceRoot: string) => Promise<string>
+  }
+}
+
+/** One layer a run's stack has in a repository. */
+export interface TeamStackLayer {
+  taskId: string
+  changesetId: string
+  branch: string
 }
 
 export const DEFAULT_AGENT_TEAM_INTEGRATION: Readonly<AgentTeamIntegrationConfig> = Object.freeze({
@@ -100,6 +119,8 @@ export interface AgentTeamIntegrationDeps {
   createBranch: (sourceRoot: string, name: string, from: string) => Promise<void>
   /** Whether a local branch exists already. */
   branchExists: (sourceRoot: string, name: string) => Promise<boolean>
+  /** Drop a layer branch made for a task that then had nothing to land. */
+  deleteBranch?: (sourceRoot: string, name: string) => Promise<void>
   signal: AbortSignal
 }
 
@@ -182,6 +203,10 @@ export interface TeamRootIntegrationResult {
   failed: Array<{ key: string; reason: string }>
   /** Changesets held for a prerequisite, each with the one it waits on. */
   holds: TeamIntegrationHold[]
+  /** The stack's landed layers, bottom first, when the run builds one. */
+  layers?: TeamStackLayer[]
+  /** Candidates whose layer waits for the one below it to land. */
+  waitingForLayer?: string[]
   reason?: string
 }
 
@@ -221,6 +246,8 @@ const APPROVAL_HOLDS: ReadonlySet<TeamIntegrationHoldCause> = new Set([
 export function teamIntegrationGap(result: AgentTeamIntegrationResult): TeamIntegrationGap | null {
   let awaiting = 0
   let blocked = 0
+  // Never the reason itself: the layer they wait for is counted above.
+  let waitingLayers = 0
   const detail: string[] = []
   for (const root of result.roots) {
     const approvalHeld = root.holds.filter((hold) => APPROVAL_HOLDS.has(hold.cause)).length
@@ -234,6 +261,8 @@ export function teamIntegrationGap(result: AgentTeamIntegrationResult): TeamInte
       root.dropped.length
     const refused = ["blocked", "failed", "conflicted"].includes(root.outcome)
     blocked += refused ? Math.max(problems, 1) : problems
+    const layersWaiting = root.waitingForLayer?.length ?? 0
+    waitingLayers += layersWaiting
     const parts = [
       root.awaitingApproval.length ? `${root.awaitingApproval.length} awaiting approval` : "",
       root.changesRequested.length ? `${root.changesRequested.length} sent back for changes` : "",
@@ -242,6 +271,7 @@ export function teamIntegrationGap(result: AgentTeamIntegrationResult): TeamInte
       root.failed.length
         ? `${root.failed.length} not captured or reviewed (${root.failed.map((f) => f.reason).join(", ")})`
         : "",
+      layersWaiting ? `${layersWaiting} waiting for the layer below` : "",
       refused ? `integration ${root.outcome}${root.reason ? `: ${root.reason}` : ""}` : "",
     ].filter(Boolean)
     if (parts.length > 0) detail.push(`${root.logicalRootId}: ${parts.join(", ")}`)
@@ -249,7 +279,7 @@ export function teamIntegrationGap(result: AgentTeamIntegrationResult): TeamInte
   if (awaiting + blocked === 0) return null
   return {
     reason: blocked > 0 ? "integration_blocked" : "integration_awaiting_approval",
-    outstanding: awaiting + blocked,
+    outstanding: awaiting + blocked + waitingLayers,
     detail: detail.join("; "),
   }
 }
@@ -266,6 +296,31 @@ export function integrationBranchName(
 ): string {
   const base = `agent/${sanitizePromotionSegment(runId)}/integrated`
   return multiRoot ? `${base}-${sanitizePromotionSegment(logicalRootId)}` : base
+}
+
+const STACK_LAYER_BRANCH = /^agent\/[^/]+\/stack\/(?:[^/]+\/)?(\d{3,})-[^/]+$/
+
+/**
+ * `agent/<run>/stack/<position>-<task>`, prefixed per repository when the run
+ * has several.
+ *
+ * @internal Test seam: exported for its unit tests, not for production callers.
+ */
+export function stackLayerBranchName(
+  runId: string,
+  logicalRootId: string,
+  multiRoot: boolean,
+  position: number,
+  taskId: string
+): string {
+  const root = multiRoot ? `${sanitizePromotionSegment(logicalRootId)}/` : ""
+  return `agent/${sanitizePromotionSegment(runId)}/stack/${root}${String(position).padStart(3, "0")}-${sanitizePromotionSegment(taskId)}`
+}
+
+/** A layer branch's position in its stack, or null for any other branch. */
+export function stackLayerPosition(branch: string): number | null {
+  const match = STACK_LAYER_BRANCH.exec(branch)
+  return match ? Number(match[1]) : null
 }
 
 /**
@@ -339,6 +394,10 @@ async function resolveTarget(
   config: AgentTeamIntegrationConfig,
   deps: AgentTeamIntegrationDeps
 ): Promise<{ targetRef: string; createdBranch: string | null } | { refused: string }> {
+  if (config.branch) {
+    if (!(await deps.branchExists(sourceRoot, config.branch))) return { refused: "branch_missing" }
+    return { targetRef: `refs/heads/${config.branch}`, createdBranch: null }
+  }
   const current = await deps.currentBranch(sourceRoot)
   if (config.target === "base") {
     if (!current) return { refused: "base_detached" }
@@ -531,10 +590,240 @@ export async function integrateTeamRun(
       .at(-1)
   const personApproved = new Set<string>()
 
+  /**
+   * One layer per task, each on the layer below it. A layer an earlier leg
+   * left unlanded comes first: its branch already starts at the current tip,
+   * and nothing went in above it.
+   */
+  const buildStack = async (
+    logicalRootId: string,
+    sourceRoot: string,
+    ordered: readonly TeamIntegrationCandidate[],
+    stack: NonNullable<AgentTeamIntegrationConfig["stack"]>,
+    result: TeamRootIntegrationResult,
+    integrateBatch: (batch: readonly TeamIntegrationCandidate[], targetRef: string) => Promise<void>
+  ): Promise<void> => {
+    const layerOf = (changeset: AgentChangeset | undefined): string | null => {
+      const branch = changeset?.targetRef.replace(/^refs\/heads\//, "")
+      return branch && stackLayerPosition(branch) !== null ? branch : null
+    }
+    const settled = (candidate: TeamIntegrationCandidate) =>
+      ["merged", "abandoned", "rolledBack"].includes(earlierOf(candidate)?.state ?? "")
+    const landed = ordered.flatMap((candidate) => {
+      const changeset = earlierOf(candidate)
+      const branch = layerOf(changeset)
+      return changeset?.state === "merged" && branch
+        ? [{ taskId: candidate.taskId, changesetId: changeset.changesetId, branch }]
+        : []
+    })
+    landed.sort((a, b) => stackLayerPosition(a.branch)! - stackLayerPosition(b.branch)!)
+    const layers: TeamStackLayer[] = [...landed]
+    const waiting: string[] = []
+    result.layers = layers
+    result.waitingForLayer = waiting
+    const top = layers.at(-1)
+    if (top) result.targetRef = `refs/heads/${top.branch}`
+
+    // Decided by an earlier leg: only read back, nothing is captured.
+    await integrateBatch(ordered.filter(settled), result.targetRef)
+    const open = ordered.filter((candidate) => !settled(candidate))
+    open.sort((a, b) => Number(!layerOf(earlierOf(a))) - Number(!layerOf(earlierOf(b))))
+    for (const [index, candidate] of open.entries()) {
+      if (deps.signal.aborted) return
+      const below = layers.at(-1)
+      const name =
+        layerOf(earlierOf(candidate)) ??
+        stackLayerBranchName(
+          runId,
+          logicalRootId,
+          multiRoot,
+          (below ? stackLayerPosition(below.branch)! : 0) + 1,
+          candidate.taskId
+        )
+      const created = !(await deps.branchExists(sourceRoot, name))
+      if (created) {
+        const from = below?.branch ?? (await stack.startPoint(logicalRootId, sourceRoot))
+        await deps.createBranch(sourceRoot, name, from)
+      }
+      const targetRef = `refs/heads/${name}`
+      await integrateBatch([candidate], targetRef)
+      const state = states.get(candidate.key)
+      if (state?.kind === "unchanged") {
+        await deps.deleteBranch?.(sourceRoot, name).catch(() => undefined)
+        continue
+      }
+      if (state?.kind === "captured" && merged.has(state.changesetId)) {
+        layers.push({ taskId: candidate.taskId, changesetId: state.changesetId, branch: name })
+        result.targetRef = targetRef
+        if (created) result.createdBranch ??= name
+        continue
+      }
+      for (const above of open.slice(index + 1)) {
+        waiting.push(above.key)
+        states.set(above.key, { kind: "blocked" })
+      }
+      return
+    }
+  }
+
   for (const logicalRootId of orderRoots([...roots.keys()], rootEdges)) {
     const rootCandidates = roots.get(logicalRootId) ?? []
     const result = results.get(logicalRootId)!
     const sourceRoot = rootCandidates[0].sourceRoot
+
+    const ordered = orderByDependencies(rootCandidates, dependencies)
+    const changesetByTask = new Map<string, string[]>()
+    const requiredChecks = new Set(config.requiredChecks)
+
+    /** Capture, review and integrate `batch` into `targetRef`, as one transaction. */
+    const integrateBatch = async (
+      batch: readonly TeamIntegrationCandidate[],
+      targetRef: string
+    ): Promise<void> => {
+      // ── capture, in dependency order ─────────────────────────────────────────
+      // A changeset declares only the prerequisites the host can compose with
+      // it: those in its own repository.
+      const captured: AgentChangeset[] = []
+      for (const candidate of batch) {
+        if (deps.signal.aborted) break
+        const dependsOn = (dependencies[candidate.taskId] ?? []).flatMap(
+          (taskId) => changesetByTask.get(taskId) ?? []
+        )
+        const previous = earlierOf(candidate)
+        if (previous?.state === "merged") {
+          changesetByKey[candidate.key] = previous.changesetId
+          states.set(candidate.key, { kind: "captured", changesetId: previous.changesetId })
+          merged.add(previous.changesetId)
+          continue
+        }
+        if (previous?.state === "abandoned" || previous?.state === "rolledBack") {
+          result.abandoned.push(previous.changesetId)
+          states.set(candidate.key, { kind: "unchanged" })
+          continue
+        }
+        try {
+          const capture = {
+            workspaceId: candidate.workspaceId,
+            targetRef,
+            title: `${candidate.teammateName}: ${candidate.taskId}`,
+            dependsOn,
+            requiredChecks: config.requiredChecks,
+          }
+          let changeset = await deps.host.captureChangeset({
+            ...capture,
+            ...(previous ? { changesetId: previous.changesetId } : {}),
+          })
+          if (changeset.state === "conflicted" || changeset.state === "failed") {
+            // Nothing changed since the queue gave it back, and no review can be
+            // recorded on it: try the same content again as a new changeset.
+            await deps.host.abandonChangeset(changeset.changesetId)
+            changeset = await deps.host.captureChangeset(capture)
+          }
+          captured.push(changeset)
+          if (approvedByPerson(changeset)) personApproved.add(changeset.changesetId)
+          changesetByKey[candidate.key] = changeset.changesetId
+          candidateByChangeset.set(changeset.changesetId, candidate)
+          states.set(candidate.key, { kind: "captured", changesetId: changeset.changesetId })
+          changesetByTask.set(candidate.taskId, [
+            ...(changesetByTask.get(candidate.taskId) ?? []),
+            changeset.changesetId,
+          ])
+        } catch (error) {
+          if (scmErrorCode(error) === "nothing_to_capture") {
+            result.unchanged.push(candidate.key)
+            states.set(candidate.key, { kind: "unchanged" })
+          } else {
+            result.failed.push({
+              key: candidate.key,
+              reason: scmErrorCode(error) ?? "capture_failed",
+            })
+            states.set(candidate.key, { kind: "failed" })
+          }
+        }
+      }
+
+      // ── review; hold back what owes a person, and what depends on it ─────────
+      for (const changeset of captured) {
+        let reviewed: ChangesetReviewResult
+        try {
+          reviewed = await deps.review(
+            changeset.changesetId,
+            ...(personApproved.has(changeset.changesetId) ? [{ keepPersonVerdict: true }] : [])
+          )
+        } catch (error) {
+          result.failed.push({
+            key: candidateByChangeset.get(changeset.changesetId)?.key ?? changeset.changesetId,
+            reason: scmErrorCode(error) ?? "review_failed",
+          })
+          held.set(changeset.changesetId, "failed")
+          continue
+        }
+        for (const profile of requiredChecksFor(reviewed.changeset, reviewed.policy))
+          requiredChecks.add(profile)
+        const waiting = isWaiting(reviewed)
+        if (waiting === "changes") {
+          result.changesRequested.push(changeset.changesetId)
+          held.set(changeset.changesetId, "changes")
+        } else if (waiting === "approval") {
+          result.awaitingApproval.push(changeset.changesetId)
+          held.set(changeset.changesetId, "approval")
+        } else {
+          ready.add(changeset.changesetId)
+        }
+      }
+      // Anything whose prerequisite is not going in waits with it, until no
+      // more changes: a hold can make another changeset's prerequisite held.
+      let changed = true
+      while (changed) {
+        changed = false
+        for (const changeset of captured) {
+          if (!ready.has(changeset.changesetId)) continue
+          const candidate = candidateByChangeset.get(changeset.changesetId)!
+          const hold = prerequisiteHold(candidate, personApproved.has(changeset.changesetId))
+          if (!hold) continue
+          ready.delete(changeset.changesetId)
+          held.set(changeset.changesetId, "dependency")
+          result.awaitingApproval.push(changeset.changesetId)
+          result.holds.push({ key: candidate.key, changesetId: changeset.changesetId, ...hold })
+          changed = true
+        }
+      }
+
+      const integrable = captured
+        .filter((changeset) => ready.has(changeset.changesetId))
+        .map((c) => c.changesetId)
+      if (integrable.length === 0 || deps.signal.aborted) return
+
+      const outcome = await deps.integrate({
+        changesetIds: integrable,
+        targetRef,
+        strategy: config.strategy,
+        onConflict: config.onConflict,
+        requiredChecks: [...requiredChecks],
+        signal: deps.signal,
+      })
+      result.outcome = outcome.kind
+      result.integrationId = outcome.run?.integrationId ?? null
+      result.resultSha = outcome.run?.resultSha ?? null
+      result.dropped.push(...outcome.dropped)
+      if (outcome.reason) result.reason = outcome.reason
+      for (const item of outcome.run?.items ?? []) {
+        if (
+          outcome.kind === "published" &&
+          (item.outcome === "merged" || item.outcome === "rerereResolved")
+        ) {
+          result.merged.push(item.changesetId)
+          merged.add(item.changesetId)
+        }
+        if (item.outcome === "conflicted") result.conflicted.push(item.changesetId)
+      }
+    }
+
+    if (config.stack) {
+      await buildStack(logicalRootId, sourceRoot, ordered, config.stack, result, integrateBatch)
+      doneRoots.add(logicalRootId)
+      continue
+    }
 
     const target = await resolveTarget(runId, logicalRootId, sourceRoot, multiRoot, config, deps)
     if ("refused" in target) {
@@ -546,149 +835,7 @@ export async function integrateTeamRun(
     }
     result.targetRef = target.targetRef
     result.createdBranch = target.createdBranch
-
-    // ── capture, in dependency order ─────────────────────────────────────────
-    // A changeset declares only the prerequisites the host can compose with
-    // it: those in its own repository.
-    const changesetByTask = new Map<string, string[]>()
-    const captured: AgentChangeset[] = []
-    for (const candidate of orderByDependencies(rootCandidates, dependencies)) {
-      if (deps.signal.aborted) break
-      const dependsOn = (dependencies[candidate.taskId] ?? []).flatMap(
-        (taskId) => changesetByTask.get(taskId) ?? []
-      )
-      const previous = earlierOf(candidate)
-      if (previous?.state === "merged") {
-        changesetByKey[candidate.key] = previous.changesetId
-        states.set(candidate.key, { kind: "captured", changesetId: previous.changesetId })
-        merged.add(previous.changesetId)
-        continue
-      }
-      if (previous?.state === "abandoned" || previous?.state === "rolledBack") {
-        result.abandoned.push(previous.changesetId)
-        states.set(candidate.key, { kind: "unchanged" })
-        continue
-      }
-      try {
-        const capture = {
-          workspaceId: candidate.workspaceId,
-          targetRef: target.targetRef,
-          title: `${candidate.teammateName}: ${candidate.taskId}`,
-          dependsOn,
-          requiredChecks: config.requiredChecks,
-        }
-        let changeset = await deps.host.captureChangeset({
-          ...capture,
-          ...(previous ? { changesetId: previous.changesetId } : {}),
-        })
-        if (changeset.state === "conflicted" || changeset.state === "failed") {
-          // Nothing changed since the queue gave it back, and no review can be
-          // recorded on it: try the same content again as a new changeset.
-          await deps.host.abandonChangeset(changeset.changesetId)
-          changeset = await deps.host.captureChangeset(capture)
-        }
-        captured.push(changeset)
-        if (approvedByPerson(changeset)) personApproved.add(changeset.changesetId)
-        changesetByKey[candidate.key] = changeset.changesetId
-        candidateByChangeset.set(changeset.changesetId, candidate)
-        states.set(candidate.key, { kind: "captured", changesetId: changeset.changesetId })
-        changesetByTask.set(candidate.taskId, [
-          ...(changesetByTask.get(candidate.taskId) ?? []),
-          changeset.changesetId,
-        ])
-      } catch (error) {
-        if (scmErrorCode(error) === "nothing_to_capture") {
-          result.unchanged.push(candidate.key)
-          states.set(candidate.key, { kind: "unchanged" })
-        } else {
-          result.failed.push({
-            key: candidate.key,
-            reason: scmErrorCode(error) ?? "capture_failed",
-          })
-          states.set(candidate.key, { kind: "failed" })
-        }
-      }
-    }
-
-    // ── review; hold back what owes a person, and what depends on it ─────────
-    const requiredChecks = new Set(config.requiredChecks)
-    for (const changeset of captured) {
-      let reviewed: ChangesetReviewResult
-      try {
-        reviewed = await deps.review(
-          changeset.changesetId,
-          ...(personApproved.has(changeset.changesetId) ? [{ keepPersonVerdict: true }] : [])
-        )
-      } catch (error) {
-        result.failed.push({
-          key: candidateByChangeset.get(changeset.changesetId)?.key ?? changeset.changesetId,
-          reason: scmErrorCode(error) ?? "review_failed",
-        })
-        held.set(changeset.changesetId, "failed")
-        continue
-      }
-      for (const profile of requiredChecksFor(reviewed.changeset, reviewed.policy))
-        requiredChecks.add(profile)
-      const waiting = isWaiting(reviewed)
-      if (waiting === "changes") {
-        result.changesRequested.push(changeset.changesetId)
-        held.set(changeset.changesetId, "changes")
-      } else if (waiting === "approval") {
-        result.awaitingApproval.push(changeset.changesetId)
-        held.set(changeset.changesetId, "approval")
-      } else {
-        ready.add(changeset.changesetId)
-      }
-    }
-    // Anything whose prerequisite is not going in waits with it, until no
-    // more changes: a hold can make another changeset's prerequisite held.
-    let changed = true
-    while (changed) {
-      changed = false
-      for (const changeset of captured) {
-        if (!ready.has(changeset.changesetId)) continue
-        const candidate = candidateByChangeset.get(changeset.changesetId)!
-        const hold = prerequisiteHold(candidate, personApproved.has(changeset.changesetId))
-        if (!hold) continue
-        ready.delete(changeset.changesetId)
-        held.set(changeset.changesetId, "dependency")
-        result.awaitingApproval.push(changeset.changesetId)
-        result.holds.push({ key: candidate.key, changesetId: changeset.changesetId, ...hold })
-        changed = true
-      }
-    }
-
-    const integrable = captured
-      .filter((changeset) => ready.has(changeset.changesetId))
-      .map((c) => c.changesetId)
-    if (integrable.length === 0 || deps.signal.aborted) {
-      doneRoots.add(logicalRootId)
-      continue
-    }
-
-    const outcome = await deps.integrate({
-      changesetIds: integrable,
-      targetRef: target.targetRef,
-      strategy: config.strategy,
-      onConflict: config.onConflict,
-      requiredChecks: [...requiredChecks],
-      signal: deps.signal,
-    })
-    result.outcome = outcome.kind
-    result.integrationId = outcome.run?.integrationId ?? null
-    result.resultSha = outcome.run?.resultSha ?? null
-    result.dropped = outcome.dropped
-    if (outcome.reason) result.reason = outcome.reason
-    for (const item of outcome.run?.items ?? []) {
-      if (
-        outcome.kind === "published" &&
-        (item.outcome === "merged" || item.outcome === "rerereResolved")
-      ) {
-        result.merged.push(item.changesetId)
-        merged.add(item.changesetId)
-      }
-      if (item.outcome === "conflicted") result.conflicted.push(item.changesetId)
-    }
+    await integrateBatch(ordered, target.targetRef)
     doneRoots.add(logicalRootId)
   }
 

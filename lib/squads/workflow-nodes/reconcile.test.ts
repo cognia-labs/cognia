@@ -19,6 +19,11 @@ jest.mock("@/lib/squads/workspace/declared-dependencies", () => ({
     remoteOf: async (path: string) => mockRemotes[path] ?? null,
   }),
 }))
+const mockRecordStackLayers = jest.fn(async (..._args: unknown[]): Promise<string[]> => [])
+jest.mock("@/lib/squads/delivery/stack-layers", () => ({
+  stackStartPoint: async () => "origin/main",
+  recordStackLayers: (...args: unknown[]) => mockRecordStackLayers(...args),
+}))
 jest.mock("@/lib/squads/team-run-context", () => ({
   getTeamRunContext: (...a: unknown[]) => getTeamRunContextMock(...a),
 }))
@@ -193,6 +198,63 @@ describe("action.team.reconcile executor", () => {
       expect(options.mergeAll.deps[port]).toBeDefined()
     }
   })
+
+  it("stacks a layer per task when the Squad delivers a stack, and records the branches (R08)", async () => {
+    const root = {
+      logicalRootId: "primary",
+      outcome: "published",
+      awaitingApproval: [],
+      changesRequested: [],
+      conflicted: [],
+      dropped: [],
+      failed: [],
+      holds: [],
+      layers: [{ taskId: "t1", branch: "agent/run_test/stack/001-t1" }],
+    }
+    const reconcile = jest.fn(async () => ({
+      mode: "merge-all",
+      branches: [],
+      handles: [],
+      summary: "",
+      integration: { roots: [root], changesets: {} },
+    }))
+    const notify = jest.fn()
+    mockRecordStackLayers.mockResolvedValue(["agent/run_test/stack/001-t1"])
+    const { STACKED_DELIVERY_DEFAULTS } = await import("@/lib/stack/team-policy")
+    getTeamRunContextMock.mockReturnValue({
+      runId: "run_test",
+      team: {
+        id: "team-1",
+        config: { workingDir: "/repo", githubDeliveryPolicy: STACKED_DELIVERY_DEFAULTS },
+      },
+      workspaceController: { reconcile },
+      notifier: { notify },
+    })
+    await getExecutor("action.team.reconcile", 1)!.execute(
+      makeCtx("action.team.reconcile", { mode: "merge-all" })
+    )
+    const [options] = reconcile.mock.calls[0] as unknown as [
+      {
+        mergeAll: {
+          config: { stack: { startPoint: (id: string, root: string) => Promise<string> } }
+          deps: Record<string, unknown>
+        }
+      },
+    ]
+    await expect(options.mergeAll.config.stack.startPoint("primary", "/repo")).resolves.toBe(
+      "origin/main"
+    )
+    expect(options.mergeAll.deps.deleteBranch).toBeDefined()
+    expect(mockRecordStackLayers).toHaveBeenCalledWith("run_test", expect.anything())
+    // A layer no pull request can carry is said, not dropped.
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "warn",
+        body: expect.stringContaining("agent/run_test/stack/001-t1"),
+      })
+    )
+  })
+
   it("adds the edges each repository declares itself, and says which did not resolve", async () => {
     // ADR-0147, 2026-11-08 amendment: the app's approved file names the SDK
     // and a UI kit by remote; only the SDK is in the run.

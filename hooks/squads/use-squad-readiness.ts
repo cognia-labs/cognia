@@ -64,7 +64,6 @@ export function useSquadReadiness(
           remoteWorkspace.remoteRoot,
           team?.config.workspaceIsolation ?? null,
           team?.config.githubDeliveryPolicy ?? null,
-          team?.config.prFeedback?.enabled ?? null,
           roster.map((member) => [member.config?.runtime, member.config?.fusionAction]),
         ]
       : null,

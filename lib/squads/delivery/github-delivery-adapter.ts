@@ -16,6 +16,7 @@ import type {
 } from "./delivery-graph"
 import { getDb } from "@/lib/db/schema"
 import type { ResolvedTeamRepo } from "@/lib/github/repository-access"
+import { stackLayerPosition } from "../workspace/integrate-team-run"
 import { stackedDeliveryOn } from "@/lib/stack/team-policy"
 import { baseBranches, type Stack } from "@/lib/stack/model"
 import { validateStack } from "@/lib/stack/validate"
@@ -401,6 +402,8 @@ export interface ApproveAndMergeGithubStackOptions {
   recordParent?: (repositoryRoot: string, branch: string, parent: string) => Promise<void>
   /** Ask git what is actually true about a chain of branches. */
   validateLayers?: (repositoryRoot: string, branches: string[]) => Promise<GitStackLayerState[]>
+  /** Push the layers' branches, all or none. */
+  pushLayers?: (repositoryRoot: string, remote: string, branches: string[]) => Promise<void>
   /** Record the person's merge as a human receipt (ADR-0239). */
   recordWrite?: (write: HumanGithubWrite) => Promise<void>
 }
@@ -467,7 +470,15 @@ export async function assertPublishableStack(
 export type ResolvedTeamRepoLike = {
   fullName: string
 } & Partial<
-  Pick<ResolvedTeamRepo, "host" | "defaultBranch" | "defaultBranchSource" | "defaultBranchExists">
+  Pick<
+    ResolvedTeamRepo,
+    | "host"
+    | "defaultBranch"
+    | "defaultBranchSource"
+    | "defaultBranchExists"
+    | "remote"
+    | "pushMismatch"
+  >
 >
 
 /**
@@ -701,23 +712,29 @@ async function recordStackReceipt(
   }
 }
 
+export interface StackWriteBinding {
+  id?: string
+  path: string
+  fullName: string
+  host?: string
+}
+
 /**
- * Plan a stack publish (ADR-0239): every repository the stack opens
- * pull requests on, as the team's, in the request of the session that created
- * the team. The team's consented repositories (`teamDeliveryGrants`) and the
- * GitHub accounts' lists grant them; a person's approval is recorded as
- * theirs. Returns when the publish may go ahead (shadow mode always), and
- * throws {@link StackPublishHeldError} when it may not, after pushing a held
- * publish to a person.
+ * Ask the outbound policy whether the team may write to these repositories'
+ * stacks (ADR-0239), and record the receipt. The caller acts on the decision:
+ * a first publish parks its run, an update of an open pull request asks.
  */
-async function planStackPublish(args: {
+export async function planStackWrite(args: {
   team: AgentTeam
   runId: string
-  graphId: string
-  bindings: ReadonlyArray<{ id?: string; path: string; fullName: string; host?: string }>
-  options: PrepareAndPublishGithubStackOptions
-}): Promise<void> {
-  const { team, runId, graphId, bindings, options } = args
+  bindings: readonly StackWriteBinding[]
+  decidedBy: NonNullable<PrepareAndPublishGithubStackOptions["publishedBy"]>
+  planDeps?: PrepareAndPublishGithubStackOptions["planDeps"]
+}): Promise<{
+  decision: import("@/lib/policy/action-review/plan-integration").IntegrationWriteDecision
+  targets: OutboundTarget[]
+}> {
+  const { team, runId, bindings, decidedBy } = args
   const [
     { planIntegrationWrite },
     { teamDeliveryGrants },
@@ -731,7 +748,6 @@ async function planStackPublish(args: {
   const targets = bindings.map(
     (binding) => repositoryOnHost(binding.fullName, binding.host) ?? unknownGithubTarget()
   )
-  const publishedBy = options.publishedBy ?? { by: "run" }
   const host = bindings.find((binding) => binding.host)?.host
   const decision = await planIntegrationWrite(
     {
@@ -743,14 +759,41 @@ async function planStackPublish(args: {
         teamId: team.id,
         runId,
         ...(team.sessionId ? { sessionId: team.sessionId } : {}),
-        decidedBy: publishedBy.by,
-        ...(publishedBy.by === "person" && publishedBy.forRequest ? { forRequest: true } : {}),
+        decidedBy: decidedBy.by,
+        ...(decidedBy.by === "person" && decidedBy.forRequest ? { forRequest: true } : {}),
         policyGrants: teamDeliveryGrants(team, bindings),
       },
     },
-    options.planDeps
+    args.planDeps
   )
   await recordStackReceipt(decision.receipt)
+  return { decision, targets }
+}
+
+/**
+ * Plan a stack publish (ADR-0239): every repository the stack opens
+ * pull requests on, as the team's, in the request of the session that created
+ * the team. The team's consented repositories (`teamDeliveryGrants`) and the
+ * GitHub accounts' lists grant them; a person's approval is recorded as
+ * theirs. Returns when the publish may go ahead (shadow mode always), and
+ * throws {@link StackPublishHeldError} when it may not, after pushing a held
+ * publish to a person.
+ */
+async function planStackPublish(args: {
+  team: AgentTeam
+  runId: string
+  graphId: string
+  bindings: readonly StackWriteBinding[]
+  options: PrepareAndPublishGithubStackOptions
+}): Promise<void> {
+  const { team, runId, graphId, bindings, options } = args
+  const { decision, targets } = await planStackWrite({
+    team,
+    runId,
+    bindings,
+    decidedBy: options.publishedBy ?? { by: "run" },
+    ...(options.planDeps ? { planDeps: options.planDeps } : {}),
+  })
   if (decision.action === "proceed") return
   if (decision.action === "deny") throw new StackPublishHeldError("refused")
 
@@ -872,16 +915,8 @@ export async function declineGithubStackPublish(
   > = {},
   options: { skipNotification?: boolean } = {}
 ): Promise<void> {
-  const { heldJobAnswerReceipt, teamDeliveryOutbound } =
-    await import("@/lib/policy/action-review/plan-integration")
-  const outbound = await teamDeliveryOutbound(
-    { teamId: team.id, runId, ...(team.sessionId ? { sessionId: team.sessionId } : {}) },
-    deps
-  )
   pendingStackNotificationHolds.delete(runId)
-  await recordStackReceipt(
-    heldJobAnswerReceipt({ outbound, targets, operation: "github.publishStack", answer: "denied" })
-  )
+  await recordStackRefusal({ team, runId }, targets, deps)
   await settleHeldRun(team.id, runId, "refused")
   if (!options.skipNotification) {
     const graph = await getDb()
@@ -892,6 +927,27 @@ export async function declineGithubStackPublish(
     const layers = await readStackLayers(graph?.id ?? `delivery:${runId}`, {})
     void notifyStackDeliveryState({ team, runId, state: "refused", layers })
   }
+}
+
+/** Record that a person refused a write to the team's stack for this request. */
+export async function recordStackRefusal(
+  run: { team: AgentTeam; runId: string },
+  targets: readonly OutboundTarget[],
+  deps: Pick<
+    import("@/lib/policy/action-review/plan-integration").PlanIntegrationDeps,
+    "resolveSessionOrigin"
+  > = {}
+): Promise<void> {
+  const { team, runId } = run
+  const { heldJobAnswerReceipt, teamDeliveryOutbound } =
+    await import("@/lib/policy/action-review/plan-integration")
+  const outbound = await teamDeliveryOutbound(
+    { teamId: team.id, runId, ...(team.sessionId ? { sessionId: team.sessionId } : {}) },
+    deps
+  )
+  await recordStackReceipt(
+    heldJobAnswerReceipt({ outbound, targets, operation: "github.publishStack", answer: "denied" })
+  )
 }
 
 /** Move a run a held publish parked: finished, or refused by a person. */
@@ -1018,9 +1074,14 @@ export async function prepareAndPublishGithubStack(
   const repositories: Record<string, string> = {}
   const hosts: Record<string, string | undefined> = {}
   const defaults: Record<string, string> = {}
+  const remotes: Record<string, string> = {}
   for (const binding of stackBindings) {
     const resolved = await resolveTeamRepo(binding.path)
     if (!resolved) throw new Error(`Repository ${binding.id} has no GitHub remote`)
+    // Branches pushed elsewhere are not there for a pull request to name.
+    if (resolved.pushMismatch)
+      throw new Error(`Repository ${binding.id} pushes to another repository than it fetches from`)
+    remotes[binding.id] = resolved.remote ?? "origin"
     repositories[binding.id] = resolved.fullName
     hosts[binding.id] = resolved.host?.id
     const persistedBase = persistedNodes?.find(
@@ -1047,7 +1108,12 @@ export async function prepareAndPublishGithubStack(
               (child) =>
                 child.repositoryId === binding.id && child.status === "completed" && child.branch
             )
-            .sort((a, b) => a.createdAt - b.createdAt)
+            .sort(
+              (a, b) =>
+                (stackLayerPosition(a.branch!) ?? Number.MAX_SAFE_INTEGER) -
+                  (stackLayerPosition(b.branch!) ?? Number.MAX_SAFE_INTEGER) ||
+                a.createdAt - b.createdAt
+            )
             .slice(0, maxLayers)
             .map((child, index) => ({
               id: `delivery:${child.id}`,
@@ -1128,8 +1194,23 @@ export async function prepareAndPublishGithubStack(
   const service = createDeliveryGraphService({
     adapter: createGithubDeliveryAdapter({ octokit, repositories }),
   })
+  const pushLayers =
+    options.pushLayers ??
+    (async (repositoryRoot: string, remote: string, branches: string[]) => {
+      const { gitStackPush } = await import("@/lib/git/commands")
+      await gitStackPush(repositoryRoot, remote, branches)
+    })
   try {
     const by = options.publishedBy?.by ?? "run"
+    await assertPublishWanted(runId, by)
+    // A pull request can only name branches the repository has.
+    for (const binding of stackBindings) {
+      await pushLayers(
+        binding.path,
+        remotes[binding.id]!,
+        (layersByBinding.get(binding.id) ?? []).map((layer) => layer.branch)
+      )
+    }
     await service.publish(graphId, () => assertPublishWanted(runId, by))
   } catch (error) {
     if (error instanceof StackPublishNotWantedError) throw error
@@ -1150,5 +1231,8 @@ export async function prepareAndPublishGithubStack(
     state: "completed",
     layers: publishedLayers,
   })
+  void import("../pr-feedback/stack-watch")
+    .then(({ watchPublishedStack }) => watchPublishedStack(runId))
+    .catch((error) => console.warn("[agent-team] watching the stack failed", { runId, error }))
   return graphId
 }

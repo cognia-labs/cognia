@@ -70,6 +70,10 @@ function harness(over: Partial<SquadBootstrapDeps> = {}) {
       calls.push("parked")
       return { restored: 1, withheld: 0, dropped: 0 }
     },
+    watchPullRequests: async () => {
+      calls.push("watch")
+      return () => calls.push("unwatch")
+    },
     onStage: (s) => stages.push(s),
     now: () => 1_000,
     ...over,
@@ -235,6 +239,7 @@ describe("runSquadBootstrap", () => {
       "interrupts",
       "runs",
       "recoveries",
+      "watch",
       "parked",
     ])
     expect(h.stages).toEqual(["hydrate", "adapters", "recover", "ready"])
@@ -270,13 +275,36 @@ describe("runSquadBootstrap", () => {
       expect(readTopic("recovery.bootReplayHolds")?.["squad-recovery"]).toBe(2)
 
       publishTopic("recovery.boot", { allowed: true })
-      for (let i = 0; i < 50 && !h.calls.includes("recoveries"); i += 1)
+      for (let i = 0; i < 50 && !h.calls.includes("watch"); i += 1)
         await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(h.calls.slice(-2)).toEqual(["runs", "recoveries"])
+      expect(h.calls.slice(-3)).toEqual(["runs", "recoveries", "watch"])
       handle.dispose()
     } finally {
       __resetTopicsForTesting()
     }
+  })
+
+  it("stops watching pull requests with the runtime (R08)", async () => {
+    const h = harness()
+    const handle = runSquadBootstrap(h.deps)
+    await handle.done
+    expect(h.calls).not.toContain("unwatch")
+    handle.dispose()
+    expect(h.calls.filter((call) => call === "unwatch")).toHaveLength(1)
+  })
+
+  it("is ready without the pull request watch when it cannot start (R08)", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    const h = harness({
+      watchPullRequests: async () => {
+        throw new Error("no store")
+      },
+    })
+    const handle = runSquadBootstrap(h.deps)
+    expect(await handle.done).toMatchObject({ ok: true })
+    expect(warn).toHaveBeenCalledWith("stacked PR watch failed", expect.anything())
+    handle.dispose()
+    warn.mockRestore()
   })
 
   it("makes an early launch wait for readiness instead of racing it", async () => {

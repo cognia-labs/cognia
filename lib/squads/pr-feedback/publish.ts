@@ -1,8 +1,7 @@
 /**
- * Optional auto-publish: push a teammate's worktree branch and open a PR so the
- * observer has something to watch. Off by default (`config.prFeedback.publishPr`);
- * when a team doesn't publish, teammates may still open PRs themselves via their
- * git/gh tools and the observer discovers those by branch.
+ * Push a project thread's worktree branch and open its pull request
+ * (`lib/project-coordinator/pr-actions.ts`). A Squad's pull requests are
+ * published by `delivery/github-delivery-adapter.ts` instead.
  *
  * Idempotent: if a PR already exists for the head branch (opened earlier this run
  * or by the teammate), it is returned without pushing or re-creating — and a 422

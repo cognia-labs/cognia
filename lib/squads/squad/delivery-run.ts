@@ -105,6 +105,55 @@ export function deliveryRunTeamConfig(
   }
 }
 
+/** One layer of a stack a run reworks. */
+export interface SquadStackLayer {
+  /** The repository binding the layer is in; `primary` for a Squad that names none. */
+  repositoryId: string
+  branch: string
+}
+
+/**
+ * The frozen team config of a run that reworks one layer of a published
+ * stack: teammates start at the layer's branch, `merge-all` lands their work
+ * back on it, and nothing else is writable. Stacked delivery is off because
+ * the layer already has its pull request; whoever started the run updates it.
+ */
+export function layerReworkTeamConfig(
+  config: FrozenTeamConfig,
+  layer: SquadStackLayer
+): DeliveryRunTeamConfig {
+  const repositories = config.repositories ?? []
+  if (
+    repositories.length > 0 &&
+    !repositories.some((repository) => repository.id === layer.repositoryId && repository.writable)
+  ) {
+    return { ok: false, reason: "no_writable_repository" }
+  }
+  const isolation = config.workspaceIsolation ?? {}
+  const { githubDeliveryPolicy: _stacked, ...rest } = config
+  return {
+    ok: true,
+    teamConfig: {
+      ...rest,
+      ...(repositories.length > 0
+        ? {
+            repositories: repositories.map((repository) => ({
+              ...repository,
+              writable: repository.id === layer.repositoryId,
+            })),
+          }
+        : {}),
+      workspaceIsolation: {
+        ...isolation,
+        enabled: true,
+        reconcile: "merge-all",
+        baseRef: layer.branch,
+        integration: { ...isolation.integration, target: "branch", branch: layer.branch },
+      },
+    },
+  }
+}
+
 export interface CheckSquadDeliveryDeps {
   readWorktree: (workingDir: string) => Promise<CheckoutState>
 }

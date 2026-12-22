@@ -44,7 +44,9 @@ import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/age
 import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import {
   deliveryRunTeamConfig,
+  layerReworkTeamConfig,
   type SquadDelivery,
+  type SquadStackLayer,
   type SquadDeliveryRefusal,
 } from "./delivery-run"
 import { AGENT_TEAM_SECURITY_CONFIG_KEYS } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
@@ -158,6 +160,11 @@ export interface StartSquadRunInput {
    * `executionConstraints`, which are already frozen.
    */
   delivery?: SquadDelivery
+  /**
+   * The run reworks one layer of a published stack and lands on its branch
+   * (`layerReworkTeamConfig`); otherwise as `delivery`.
+   */
+  stackLayer?: SquadStackLayer
   /**
    * The Squad tasks this run is for, frozen with its authority. The run then
    * takes the task graph even when the Squad prefers ultracode: an ultracode
@@ -637,9 +644,13 @@ export async function startSquadRun(
     AGENT_TEAM_SECURITY_CONFIG_KEYS.map((key) => [key, squad.config?.[key]])
   ) as NonNullable<AgentTeamExecutionConstraints["teamConfig"]>
   const delivery =
-    input.delivery && !input.executionConstraints
-      ? deliveryRunTeamConfig(ownTeamConfig, input.delivery)
-      : undefined
+    input.executionConstraints !== undefined
+      ? undefined
+      : input.delivery
+        ? deliveryRunTeamConfig(ownTeamConfig, input.delivery)
+        : input.stackLayer
+          ? layerReworkTeamConfig(ownTeamConfig, input.stackLayer)
+          : undefined
   if (delivery && !delivery.ok) {
     return {
       started: false,

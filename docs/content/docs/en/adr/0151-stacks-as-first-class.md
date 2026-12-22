@@ -182,3 +182,36 @@ asserted to be.
   consulted before the "no client target means local host" branch. The existing
   audit only checked descriptor→handler, so a general guard was added in the
   other direction; it immediately found two pre-existing gaps.
+
+## Amendment — 2026-12-23: a Squad's run builds its layers, and feedback comes back
+
+The settings switch for `githubDeliveryPolicy` could not produce a pull request
+from an ordinary run. Managed workspaces are detached, so a teammate's work
+never sat on a branch, nothing pushed one, and `prepareAndPublishGithubStack`
+found no layers and returned. `prFeedback` watched for pull requests that
+therefore never existed. Both are now one path.
+
+- **The run makes the branches.** With stacked delivery on, the end of the run
+  integrates each task onto its own layer, `agent/<run>/stack/<NNN>-<task>`,
+  based on the remote's copy of the base branch
+  (`lib/squads/workspace/integrate-team-run.ts`). A layer whose changes cannot
+  land yet makes the ones above it wait, and the run waits with them.
+- **Pushing is part of publishing.** The outbound policy is asked first
+  (ADR-0239). Every layer is then pushed in one step, before the first pull
+  request names one.
+- **Feedback goes to whoever did the work.** While the app runs, it polls each
+  open layer of a Squad with PR feedback on. A failing check, a comment from
+  someone with access to the repository, or a merge conflict becomes a follow-up
+  task for the layer's teammate, in a run that starts at the layer's branch and
+  lands on it again. The layers above are restacked, and all moved branches are
+  pushed together. Earlier approvals of those commits no longer count.
+- **A person is asked when it does not converge.** After five reworks in a row
+  the Squad stops on that pull request. A layer above that conflicts, a branch
+  that differs from what GitHub has, and a push that fails are reported and left
+  as they are.
+
+The delivery graph is still not `lib/stack`, but the restack after a rework is
+`restackStack`, with the reworked layer as the trunk.
+
+The run-scoped observer, its separate model reviewer and the per-run "publish PR"
+option are removed. The lead's task review (ADR-0071) covers the reviewer's part.

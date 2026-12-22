@@ -696,7 +696,11 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
           const stopping = controlSquadRun({ runId }, "stop")
           await started
           try {
-            await approveAndPublishGithubStack(team, runId, { resolveTeamRepo, resolveOctokit })
+            await approveAndPublishGithubStack(team, runId, {
+              resolveTeamRepo,
+              resolveOctokit,
+              pushLayers: async () => {},
+            })
           } finally {
             release()
           }
@@ -709,6 +713,7 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
           const publish = approveAndPublishGithubStack(team, runId, {
             resolveTeamRepo,
             resolveOctokit,
+            pushLayers: async () => {},
           })
           if (outcome === "failure") await expect(publish).rejects.toThrow("publish unavailable")
           else await expect(publish).resolves.toBe(`graph-${runId}`)
@@ -939,6 +944,7 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
                 return token ? { request } : null
               },
               recordParent: async () => {},
+              pushLayers: async () => {},
               validateLayers: async () => [
                 {
                   branch: "a",

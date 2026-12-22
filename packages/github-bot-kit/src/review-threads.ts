@@ -7,6 +7,8 @@ export interface ReviewCommentData {
   original_line?: number | null
   in_reply_to_id?: number | null
   user?: { login?: string; type?: string }
+  /** The commenter's relation to the repository, as GitHub reports it. */
+  author_association?: string
 }
 
 /** One normalized review comment inside a thread. */
@@ -15,6 +17,16 @@ export interface ReviewThreadComment {
   author: string
   body: string
   isBot: boolean
+  /** The commenter's relation to the repository, when GitHub reported it. */
+  association?: string
+}
+
+/** Relations that come with write access to the repository, or stand for its owner. */
+const REPOSITORY_ASSOCIATIONS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABORATOR"])
+
+/** Whether a comment comes from the repository's own people. An unreported relation does not. */
+export function isRepositoryComment(comment: Pick<ReviewThreadComment, "association">): boolean {
+  return comment.association !== undefined && REPOSITORY_ASSOCIATIONS.has(comment.association)
 }
 
 /**
@@ -88,6 +100,7 @@ export function groupReviewThreads(comments: ReviewCommentData[]): ReviewThread[
       author: c.user?.login ?? "",
       body: c.body ?? "",
       isBot: bot,
+      ...(c.author_association ? { association: c.author_association } : {}),
     })
     if (!bot) thread.isBot = false
   }

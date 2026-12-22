@@ -615,6 +615,38 @@ describe("startSquadRun: a delivery's run (ADR-0264 §5)", () => {
     expect(h.runCalls[0]).toMatchObject({ ultracode: false, colocateTeammates: true })
   })
 
+  it("freezes a stacked layer's rework onto that layer's branch (R08)", async () => {
+    const h = harness()
+    withConfig(h, {
+      workingDir: "/repos/app",
+      githubDeliveryPolicy: {
+        enabled: true,
+        stackedPullRequests: true,
+        minLayers: 1,
+        maxLayers: 2,
+        mergeMode: "approved-bottom-up",
+      },
+    })
+    const stackLayer = { repositoryId: "primary", branch: "agent/run-1/stack/001-a" }
+    const result = await start(h, { stackLayer, taskScope: ["t9"], ultracode: true })
+    expect(result.started).toBe(true)
+    const frozen = h.seeds[0].executionConstraints!
+    expect(frozen).toMatchObject({
+      ultracode: false,
+      taskScope: ["t9"],
+      teamConfig: {
+        workspaceIsolation: {
+          enabled: true,
+          reconcile: "merge-all",
+          baseRef: stackLayer.branch,
+          integration: { target: "branch", branch: stackLayer.branch },
+        },
+      },
+    })
+    // It lands on an open pull request's branch, so it opens no stack of its own.
+    expect(frozen.teamConfig).not.toHaveProperty("githubDeliveryPolicy")
+  })
+
   it("refuses a Squad that writes to several repositories, writing nothing", async () => {
     const h = harness()
     withConfig(h, {
