@@ -9,6 +9,7 @@
 
 import { z } from "zod"
 
+import { issueRunDispatchOutcome } from "@/lib/issues/run/dispatch-outcome"
 import { registerBuiltInSkill } from "../registry"
 import { resolveBuiltInSkillRunScope } from "../context"
 import type { BuiltInSkill } from "../types"
@@ -92,7 +93,7 @@ const skill: BuiltInSkill<typeof schema> = {
         origin,
       })
       return {
-        status: "started",
+        status: issueRunDispatchOutcome(run),
         runId: run.id,
         adapterId: run.adapterId,
         kind: run.kind,

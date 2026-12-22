@@ -4267,6 +4267,7 @@
       "delivery": {
         "approveMerge": "Approve and merge stack",
         "approvePublish": "Approve and publish",
+        "changedSinceReview": "The stack changed after you opened it. Nothing was merged; check the updated revisions and approve again.",
         "empty": "No delivery stack prepared.",
         "merged": "Delivery stack merged.",
         "publishHeld": "The stacked pull requests are ready but not opened: nothing authorized publishing to these repositories with nobody watching. Approve to open them.",
@@ -28792,6 +28793,7 @@
       "steerUnavailable": "This run's engine does not take input while it works. Leave a comment, or cancel and run again.",
       "stopUnconfirmedHint": "The engine did not confirm stopping, so the run lock remains held to prevent overlapping runs. Retry Cancel, or record a reason to force-release and take over.",
       "stopUnconfirmedTitle": "Stop not yet confirmed",
+      "stoppingDuringDispatch": "{identifier}: the run was cancelled, but its engine has not confirmed it stopped yet.",
       "submit": "Run",
       "takenOver": "Run lock released by manual takeover",
       "takeoverReasonLabel": "Takeover reason",

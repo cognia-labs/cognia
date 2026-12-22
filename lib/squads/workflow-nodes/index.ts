@@ -155,6 +155,10 @@ export async function assertTeamDispatchRetry(
   throw Object.assign(nonRetryable(reason), { name: "NeedsHumanError", needsHuman: true })
 }
 
+/** What the evidence gate will ask of a UI task, said before the work rather than after it. */
+const UI_EVIDENCE_NOTE =
+  "\nThis task changes the UI. After your last edit, open the result and take a screenshot with your browser or screenshot tool: the task is not accepted without one."
+
 export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepExecutionResult> {
   const params = ctx.params as {
     teamId?: string
@@ -315,7 +319,11 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
       // prefixed with any upstream dependency results.
       prompt: (teammate) => {
         const base = buildTeammatePrompt(teamCtx.team, teammate, task, { snapshot: promptSnapshot })
-        return upstreamBlock ? `${upstreamBlock}\n${base}` : base
+        const wantsPicture =
+          taskKind === "ui" && teamCtx.team.config?.evidencePolicy?.requireVisualForUi !== false
+        return [upstreamBlock, base, wantsPicture ? UI_EVIDENCE_NOTE : ""]
+          .filter(Boolean)
+          .join("\n")
       },
       signal: ctx.signal,
       validateOutput: true,

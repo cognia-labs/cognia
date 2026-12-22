@@ -1,7 +1,12 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
-import { createDeliveryGraphService, type ScmDeliveryAdapter } from "./delivery-graph"
+import {
+  createDeliveryGraphService,
+  DeliveryReviewStaleError,
+  reviewedLayerOf,
+  type ScmDeliveryAdapter,
+} from "./delivery-graph"
 
 function adapter(): jest.Mocked<ScmDeliveryAdapter> {
   return {
@@ -42,6 +47,49 @@ describe("AgentTeam stacked delivery graph", () => {
     })
     return service
   }
+
+  it("approves only the revisions the person reviewed (D21)", async () => {
+    const scm = adapter()
+    const service = await draft(scm)
+    const shown = (await service.publish("graph")).map(reviewedLayerOf)
+    const inspect = scm.observe.getMockImplementation()!
+    scm.observe.mockImplementation(async (node) => ({
+      ...(await inspect(node)),
+      ...(node.id === "a" ? { headSha: "pushed-after-the-look" } : {}),
+    }))
+
+    const refusal = await service.approve("graph", shown).catch((error: unknown) => error)
+    expect(refusal).toBeInstanceOf(DeliveryReviewStaleError)
+    expect((refusal as DeliveryReviewStaleError).nodeIds).toEqual(["a"])
+    const stored = (await getDb().agentTeamDeliveryNodes.get("a"))!
+    // Nothing is approved, and the next look shows the revision there is now.
+    expect(stored).toMatchObject({ headSha: "pushed-after-the-look" })
+    expect(stored.approvedHeadSha).toBeUndefined()
+    expect((await getDb().agentTeamDeliveryGraphs.get("graph"))?.approvedAt).toBeUndefined()
+    await expect(service.merge("graph")).rejects.toThrow(/requires user approval/)
+
+    // A layer that was not on screen, or was on another target, is not reviewed either.
+    const current = [{ ...shown[0]!, headSha: "pushed-after-the-look" }, shown[1]!]
+    await expect(service.approve("graph", current.slice(0, 1))).rejects.toThrow(/review it again/)
+    await expect(
+      service.approve("graph", [current[0]!, { ...current[1]!, baseBranch: "release" }])
+    ).rejects.toThrow(/review it again/)
+    await expect(service.approve("graph", current)).resolves.toBeUndefined()
+  })
+
+  it("asks again before each pull request whether the publish is still wanted (R10)", async () => {
+    const scm = adapter()
+    const service = await draft(scm)
+    let asked = 0
+    await expect(
+      service.publish("graph", async () => {
+        asked += 1
+        if (asked === 2) throw new Error("stopped")
+      })
+    ).rejects.toThrow("stopped")
+    expect(scm.createPullRequest).toHaveBeenCalledTimes(1)
+    expect((await getDb().agentTeamDeliveryGraphs.get("graph"))?.status).toBe("draft")
+  })
 
   it("invalidates approval when the observed head changes", async () => {
     const scm = adapter()

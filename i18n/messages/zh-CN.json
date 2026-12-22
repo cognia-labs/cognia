@@ -4267,6 +4267,7 @@
       "delivery": {
         "approveMerge": "批准并合并交付栈",
         "approvePublish": "批准并发布",
+        "changedSinceReview": "交付栈在你查看后有了变化，未合并任何内容；请查看更新后的版本，再次批准。",
         "empty": "尚未准备交付栈。",
         "merged": "交付栈已合并。",
         "publishHeld": "堆叠 PR 已就绪但尚未打开：没有授权允许在无人值守时发布到这些仓库。批准后即打开。",
@@ -28792,6 +28793,7 @@
       "steerUnavailable": "这次运行的引擎在工作时不接受输入。请留言，或取消后重新运行。",
       "stopUnconfirmedHint": "未能确认底层引擎已停止，因此运行锁继续保持以防并发重跑。请重试取消，或填写原因后强制释放并接管。",
       "stopUnconfirmedTitle": "尚未确认引擎停止",
+      "stoppingDuringDispatch": "{identifier}：运行已被取消，但执行引擎尚未确认停止。",
       "submit": "运行",
       "takenOver": "已通过人工接管释放运行锁",
       "takeoverReasonLabel": "接管原因",

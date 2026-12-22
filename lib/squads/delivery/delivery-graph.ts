@@ -62,6 +62,31 @@ export interface CreateDeliveryGraphInput {
   }>
 }
 
+/** One layer as the person saw it when they approved the merge. */
+export interface ReviewedDeliveryLayer {
+  nodeId: string
+  pullRequestNumber?: number
+  headSha?: string
+  baseBranch: string
+}
+
+export function reviewedLayerOf(node: AgentTeamDeliveryNode): ReviewedDeliveryLayer {
+  return {
+    nodeId: node.id,
+    ...(node.pullRequestNumber !== undefined ? { pullRequestNumber: node.pullRequestNumber } : {}),
+    ...(node.headSha !== undefined ? { headSha: node.headSha } : {}),
+    baseBranch: node.baseBranch,
+  }
+}
+
+/** The stack moved on after the person looked at it. Nothing was approved or merged. */
+export class DeliveryReviewStaleError extends Error {
+  constructor(readonly nodeIds: readonly string[]) {
+    super(`Delivery changed since it was reviewed (${nodeIds.join(", ")}); review it again`)
+    this.name = "DeliveryReviewStaleError"
+  }
+}
+
 export interface DeliveryGraphServiceOptions {
   adapter?: ScmDeliveryAdapter
   remediate?: (
@@ -182,13 +207,21 @@ export function createDeliveryGraphService(options: DeliveryGraphServiceOptions)
       return graph
     },
 
-    async publish(graphId: string): Promise<AgentTeamDeliveryNode[]> {
+    /**
+     * `assertCurrent` runs right before each pull request is opened, so a run
+     * stopped or answered meanwhile writes nothing more to GitHub.
+     */
+    async publish(
+      graphId: string,
+      assertCurrent?: () => Promise<void>
+    ): Promise<AgentTeamDeliveryNode[]> {
       if (!options.adapter) throw new Error("Publishing a delivery graph requires an SCM adapter")
       const graph = await loadGraph(graphId)
       if (graph.status !== "draft") throw new Error("Only draft delivery graphs can publish")
       const nodes = topological(await listAgentTeamDeliveryNodes(graphId))
       for (const node of nodes) {
         if (node.pullRequestNumber && node.pullRequestUrl && node.headSha) continue
+        await assertCurrent?.()
         const created = await options.adapter.createPullRequest({
           repositoryId: node.repositoryId,
           branch: node.branch,
@@ -209,7 +242,14 @@ export function createDeliveryGraphService(options: DeliveryGraphServiceOptions)
       return nodes
     },
 
-    async approve(graphId: string): Promise<void> {
+    /**
+     * Approve every layer at the revision the person reviewed. `reviewed` is
+     * what they were shown; the stored rows stand in for it when a caller read
+     * nothing else. A layer whose pull request, target or head differs from it
+     * is refused with {@link DeliveryReviewStaleError}, and its current head is
+     * stored so the next look shows what there is to review.
+     */
+    async approve(graphId: string, reviewed?: readonly ReviewedDeliveryLayer[]): Promise<void> {
       if (!options.adapter) throw new Error("Approving a delivery graph requires an SCM adapter")
       const graph = await loadGraph(graphId)
       if (!["running", "awaiting_approval", "failed"].includes(graph.status)) {
@@ -221,17 +261,43 @@ export function createDeliveryGraphService(options: DeliveryGraphServiceOptions)
       const bases = new Map(
         nodes.filter((node) => node.order === 0).map((node) => [node.repositoryId, node.baseBranch])
       )
+      const seen = new Map(
+        (reviewed ?? nodes.map(reviewedLayerOf)).map((layer) => [layer.nodeId, layer])
+      )
+      const stale: Array<{ id: string; headSha: string }> = []
       for (const node of nodes) {
         if (node.status === "merged") continue
         const observation = await options.adapter.observe(node)
         if (!observation.headSha)
           throw new Error(`Cannot approve ${node.id}: current head is unknown`)
+        const layer = seen.get(node.id)
+        if (
+          !layer ||
+          layer.headSha !== observation.headSha ||
+          layer.pullRequestNumber !== node.pullRequestNumber ||
+          layer.baseBranch !== node.baseBranch
+        ) {
+          stale.push({ id: node.id, headSha: observation.headSha })
+          continue
+        }
         node.headSha = observation.headSha
         node.approvedHeadSha = observation.headSha
         node.approvedBaseBranch = bases.get(node.repositoryId)
         node.updatedAt = at
       }
       const db = getDb()
+      if (stale.length > 0) {
+        await db.transaction("rw", db.agentTeamDeliveryNodes, async () => {
+          for (const { id, headSha } of stale) {
+            await db.agentTeamDeliveryNodes.update(id, {
+              headSha,
+              approvedHeadSha: undefined,
+              updatedAt: at,
+            })
+          }
+        })
+        throw new DeliveryReviewStaleError(stale.map((entry) => entry.id))
+      }
       await db.transaction(
         "rw",
         [db.agentTeamDeliveryGraphs, db.agentTeamDeliveryNodes],

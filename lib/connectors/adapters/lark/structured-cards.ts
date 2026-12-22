@@ -657,6 +657,7 @@ async function renderIssueDetailCard(
   const priority = str(issue.priority) || "none"
   const isTriage = str(issue.triage) === "pending"
   const runActive = dm.runActive === true
+  const acceptancePending = dm.acceptancePending === true
   const project = isRecord(dm.project) ? dm.project : null
   const assignee = isRecord(issue.assignee) ? issue.assignee : null
   const githubRef = isRecord(issue.githubRef) ? issue.githubRef : null
@@ -775,6 +776,14 @@ async function renderIssueDetailCard(
         LARK_ICON.waiting
       )
     )
+  } else if (acceptancePending) {
+    elements.push(
+      larkCallout(
+        "**等待验收** · 此 Issue 需有交付被验收后才会完成；也可由你跳过验收直接完成，该操作会被记录。",
+        "warning",
+        LARK_ICON.info
+      )
+    )
   }
 
   // Action buttons (strictly reusing A2UI nodes' exact callback bindings!)
@@ -825,7 +834,9 @@ async function renderIssueDetailCard(
       ? "接受并移入待办"
       : isReopen
         ? "重新打开"
-        : (ISSUE_STATUS_STYLE[target]?.moveVerb ?? `移至 ${target}`)
+        : acceptancePending && target === "done"
+          ? "跳过验收并完成"
+          : (ISSUE_STATUS_STYLE[target]?.moveVerb ?? `移至 ${target}`)
     actionCols.push({
       tag: "column",
       width: "auto",

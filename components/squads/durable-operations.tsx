@@ -29,6 +29,7 @@ import {
   STACK_PUBLISH_HELD_REASON,
   STACK_PUBLISH_REFUSED_REASON,
 } from "@/lib/squads/delivery/github-delivery-adapter"
+import { DeliveryReviewStaleError, reviewedLayerOf } from "@/lib/squads/delivery/delivery-graph"
 import { createLocalTauriExecutionEnvironment } from "@/lib/ai/agent/execution/local-tauri-environment"
 import { getRunRetrospectiveBundle } from "@/lib/db/run-retrospectives"
 import { generateConfiguredRunRetrospective } from "@/lib/execution/run-retrospective"
@@ -132,7 +133,8 @@ export function DurableOperations({
       await operation()
       toast.success(success)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error))
+      if (error instanceof DeliveryReviewStaleError) toast.error(t("delivery.changedSinceReview"))
+      else toast.error(error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -544,7 +546,12 @@ export function DurableOperations({
               size="sm"
               onClick={() =>
                 void invoke(
-                  () => approveAndMergeGithubStack(team, data.graph!.id),
+                  () =>
+                    approveAndMergeGithubStack(
+                      team,
+                      data.graph!.id,
+                      data.deliveryNodes.map(reviewedLayerOf)
+                    ),
                   t("delivery.merged")
                 )
               }
@@ -569,9 +576,34 @@ export function DurableOperations({
               key={node.id}
               className="flex items-center justify-between rounded-md border p-3 text-sm"
             >
-              <span>
-                {node.repositoryId} · {node.title}
-              </span>
+              <div className="min-w-0">
+                <p className="truncate">
+                  {node.repositoryId} · {node.title}
+                </p>
+                {/* What an approval binds to: this pull request at this commit. */}
+                {node.pullRequestNumber && node.headSha ? (
+                  <p
+                    className="truncate text-xs text-muted-foreground"
+                    data-testid={`delivery-revision-${node.id}`}
+                  >
+                    {node.pullRequestUrl ? (
+                      <a
+                        className="underline underline-offset-2"
+                        href={node.pullRequestUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        #{node.pullRequestNumber}
+                      </a>
+                    ) : (
+                      <>#{node.pullRequestNumber}</>
+                    )}{" "}
+                    <span className="font-mono">
+                      {node.headSha.slice(0, 7)} → {node.baseBranch}
+                    </span>
+                  </p>
+                ) : null}
+              </div>
               <Badge variant="outline">{t(`deliveryNodeStatus.${node.status}`)}</Badge>
             </div>
           ))

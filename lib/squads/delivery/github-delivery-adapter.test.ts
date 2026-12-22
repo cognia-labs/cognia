@@ -3,6 +3,7 @@ import type { AgentTeamDeliveryNode } from "@cognia/plugin-contract/types/agent/
 import type { GitStackLayerState } from "@cognia/plugin-contract/types/git/index"
 import type { Stack } from "@/lib/stack/model"
 import { repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
+import { fetchPrObservation } from "@/lib/github/pr-observe/fetch"
 import {
   approveAndMergeGithubStack,
   approveAndPublishGithubStack,
@@ -11,8 +12,14 @@ import {
   declineGithubStackPublish,
   prepareAndPublishGithubStack,
   StackPublishHeldError,
+  StackPublishNotWantedError,
   stackRootBase,
 } from "./github-delivery-adapter"
+
+jest.mock("@/lib/github/pr-observe/fetch", () => {
+  const actual = jest.requireActual("@/lib/github/pr-observe/fetch")
+  return { ...actual, fetchPrObservation: jest.fn(actual.fetchPrObservation) }
+})
 
 const node: AgentTeamDeliveryNode = {
   id: "layer-1",
@@ -453,6 +460,9 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
     return { team, github, pushHold, options }
   }
 
+  /** The run as its own lifecycle publishes it: working, not waiting for a person. */
+  const working = () =>
+    getDb().agentTeamRuns.update("run-1", { status: "running", recoveryReason: undefined })
   const receipts = () => getDb().actionReviewReceipts.toArray()
   const posted = (github: jest.Mock) =>
     github.mock.calls.filter(([route]) => String(route).startsWith("POST"))
@@ -488,6 +498,7 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
       ...STACKED_DELIVERY_DEFAULTS,
       consent: { by: "local-user", at: 1, repositoryPaths: ["/repo"] },
     })
+    await working()
     await expect(prepareAndPublishGithubStack(team, "run-1", options)).resolves.toBe("graph-1")
     expect(posted(github)).toHaveLength(2)
     expect(pushHold).not.toHaveBeenCalled()
@@ -511,6 +522,61 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
     })
     expect((await getDb().agentTeamRuns.get("run-1"))?.recoveryReason).toBeUndefined()
     expect((await receipts()).map((r) => r.decision.authority)).toContain("human")
+  })
+
+  it("keeps the run waiting when an approval publishes nothing (R09)", async () => {
+    const { team, github, options } = await setup(STACKED_DELIVERY_DEFAULTS)
+    const switchedOff = {
+      ...team,
+      config: { ...team.config, githubDeliveryPolicy: undefined },
+    } as AgentTeam
+    await expect(approveAndPublishGithubStack(switchedOff, "run-1", options)).rejects.toThrow(
+      /Nothing was published/
+    )
+    expect(posted(github)).toHaveLength(0)
+    expect(await getDb().agentTeamRuns.get("run-1")).toMatchObject({
+      status: "needs_input",
+      recoveryReason: "delivery_awaiting_approval",
+    })
+  })
+
+  it("writes nothing for a run that no longer waits for the publish (R10)", async () => {
+    const { team, github, options } = await setup(STACKED_DELIVERY_DEFAULTS)
+    await getDb().agentTeamRuns.update("run-1", { status: "cancelled" })
+    await expect(approveAndPublishGithubStack(team, "run-1", options)).rejects.toBeInstanceOf(
+      StackPublishNotWantedError
+    )
+    expect(github).not.toHaveBeenCalled()
+    expect(await receipts()).toEqual([])
+    expect(await getDb().agentTeamRuns.get("run-1")).toMatchObject({ status: "cancelled" })
+  })
+
+  it("stops opening pull requests when the run is stopped mid-publish (R10)", async () => {
+    const { team, github, options } = await setup(STACKED_DELIVERY_DEFAULTS)
+    const respond = github.getMockImplementation()!
+    github.mockImplementation(async (route: string) => {
+      if (route.startsWith("POST")) {
+        await getDb().agentTeamRuns.update("run-1", { status: "cancelled" })
+      }
+      return respond(route)
+    })
+    await expect(approveAndPublishGithubStack(team, "run-1", options)).rejects.toBeInstanceOf(
+      StackPublishNotWantedError
+    )
+    expect(posted(github)).toHaveLength(1)
+    expect(await getDb().agentTeamRuns.get("run-1")).toMatchObject({ status: "cancelled" })
+  })
+
+  it("publishes once for two approvals at the same time (R10)", async () => {
+    const { team, github, options } = await setup(STACKED_DELIVERY_DEFAULTS)
+    const [first, second] = await Promise.allSettled([
+      approveAndPublishGithubStack(team, "run-1", options),
+      approveAndPublishGithubStack(team, "run-1", options),
+    ])
+    expect(first).toMatchObject({ status: "fulfilled", value: "graph-1" })
+    expect(second).toMatchObject({ status: "rejected" })
+    expect(posted(github)).toHaveLength(2)
+    expect(await getDb().agentTeamRuns.get("run-1")).toMatchObject({ status: "completed" })
   })
 
   it("round 4: rolls back durable completion when execution settlement cannot commit", async () => {
@@ -554,6 +620,7 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
 
   it("changes nothing in shadow mode but records what enforcement would have held", async () => {
     const { team, github, pushHold, options } = await setup(STACKED_DELIVERY_DEFAULTS)
+    await working()
     await expect(
       prepareAndPublishGithubStack(team, "run-1", {
         ...options,
@@ -604,9 +671,14 @@ describe("approveAndMergeGithubStack records the person's merge (ADR-0239 phase 
   })
 
   it("files a human receipt naming every repository before GitHub is written", async () => {
-    const github = jest.fn(async () => {
-      throw new Error("offline")
+    await getDb().agentTeamDeliveryGraphs.put({
+      id: "graph-m",
+      runId: "run-m",
+      status: "running",
+      createdAt: 1,
+      updatedAt: 1,
     })
+    const github = jest.fn()
     const recordWrite = jest.fn(async () => {
       expect(github).not.toHaveBeenCalled()
     })
@@ -621,14 +693,14 @@ describe("approveAndMergeGithubStack records the person's merge (ADR-0239 phase 
       },
     } as AgentTeam
     const resolveOctokit = jest.fn(async () => ({ request: github }) as never)
-    await approveAndMergeGithubStack(team, "graph-m", {
+    await approveAndMergeGithubStack(team, "graph-m", [], {
       resolveTeamRepo: async (path) =>
         path === "/web"
           ? { fullName: "acme/web", host: { id: "github.com" } as never }
           : { fullName: "acme/api", host: { id: "ghe.corp.io" } as never },
       resolveOctokit,
       recordWrite,
-    }).catch(() => undefined)
+    })
     expect(resolveOctokit).toHaveBeenCalledWith("acme/web", undefined, {
       localAuthorization: LOCAL_PERSON_RUN,
     })
@@ -639,11 +711,59 @@ describe("approveAndMergeGithubStack records the person's merge (ADR-0239 phase 
     })
   })
 
+  it("records no merge for a stack that changed since it was reviewed (D21)", async () => {
+    await getDb().agentTeamDeliveryGraphs.put({
+      id: "graph-s",
+      runId: "run-s",
+      status: "running",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await getDb().agentTeamDeliveryNodes.put({
+      id: "layer",
+      graphId: "graph-s",
+      runId: "run-s",
+      repositoryId: "primary",
+      title: "A",
+      order: 0,
+      dependsOn: [],
+      branch: "a",
+      baseBranch: "main",
+      status: "ci_pending",
+      pullRequestNumber: 4,
+      headSha: "now",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    jest.mocked(fetchPrObservation).mockResolvedValueOnce({
+      fetched: true,
+      pr: { headSha: "now", merged: false },
+      ci: { headSha: "now", summary: "passing" },
+      review: { decision: "approved" },
+      mergeability: { mergeable: true, conflict: false },
+    } as never)
+    const recordWrite = jest.fn()
+    const team = { id: "t", name: "T", config: { workingDir: "/repo" } } as AgentTeam
+    await expect(
+      approveAndMergeGithubStack(
+        team,
+        "graph-s",
+        [{ nodeId: "layer", pullRequestNumber: 4, headSha: "seen", baseBranch: "main" }],
+        {
+          resolveTeamRepo: async () => ({ fullName: "acme/repo" }),
+          resolveOctokit: async () => ({ request: jest.fn() }) as never,
+          recordWrite,
+        }
+      )
+    ).rejects.toThrow(/review it again/)
+    expect(recordWrite).not.toHaveBeenCalled()
+  })
+
   it("records nothing when a repository cannot be resolved", async () => {
     const recordWrite = jest.fn()
     const team = { id: "t", name: "T", config: { workingDir: "/repo" } } as AgentTeam
     await expect(
-      approveAndMergeGithubStack(team, "graph-x", {
+      approveAndMergeGithubStack(team, "graph-x", [], {
         resolveTeamRepo: async () => null,
         resolveOctokit: async () => ({ request: jest.fn() }) as never,
         recordWrite,

@@ -31,10 +31,21 @@ import type {
   IssueProject,
   IssueStatus,
 } from "@cognia/plugin-contract/types/issues/index"
+import { isAcceptancePending, type IssueCompletionHoldRef } from "@/lib/issues/state-machine"
 
 /** What one issue-card button does. Persisted as the binding payload. */
 export type IssueActionPayload =
-  | { action: "move"; issueId: string; to: IssueStatus }
+  | {
+      action: "move"
+      issueId: string
+      to: IssueStatus
+      /**
+       * On a "done" button that says it skips the acceptance: the requirement
+       * it was drawn for. A plain button never completes past one, so a card
+       * from before the requirement cannot either.
+       */
+      overrideHold?: IssueCompletionHoldRef
+    }
   /**
    * `adapterId` is present only on a CHOICE card's buttons. Its absence means
    * "run this issue" and is answered by the handler; its presence means "run it
@@ -69,6 +80,8 @@ export interface IssueCardLabels {
   run: string
   open: string
   runtimeOwned: string
+  acceptancePending: string
+  completeUnaccepted: string
   statuses: Record<IssueStatus, string>
   actors: Record<IssueActor["kind"], string>
 }
@@ -82,6 +95,8 @@ export const DEFAULT_ISSUE_CARD_LABELS: IssueCardLabels = {
   run: "▶ Run",
   open: "Open on the board",
   runtimeOwned: "A run is in progress — the runtime owns this issue until it finishes.",
+  acceptancePending: "This issue waits for an accepted delivery.",
+  completeUnaccepted: "Mark done without acceptance",
   statuses: {
     backlog: "Backlog",
     todo: "Todo",
@@ -104,7 +119,7 @@ export interface IssueCardSurfaceInput {
     Issue,
     "id" | "identifier" | "title" | "description" | "status" | "priority" | "assignee"
   > &
-    Partial<Pick<Issue, "triage" | "githubRef" | "externalRefs">>
+    Partial<Pick<Issue, "triage" | "githubRef" | "externalRefs" | "completionHold">>
   project?: Pick<IssueProject, "name" | "key">
   /** Human-legal move targets, already filtered by the state machine. */
   moveTargets: readonly IssueStatus[]
@@ -177,16 +192,31 @@ export function buildIssueCardSurface(input: IssueCardSurfaceInput): A2UISegment
     children.push("runtimeOwned")
     mirror.push(labels.runtimeOwned)
   }
+  const hold = isAcceptancePending(issue.completionHold) ? issue.completionHold : undefined
+  if (hold) {
+    components.acceptancePending = { component: "Text", text: labels.acceptancePending }
+    children.push("acceptancePending")
+    mirror.push(labels.acceptancePending)
+  }
   for (const to of input.moveTargets) {
     const id = `move_${to}`
+    const override = to === "done" ? hold : undefined
+    const text = override ? labels.completeUnaccepted : `${labels.moveTo} ${labels.statuses[to]}`
     components[id] = {
       component: "Button",
-      text: `${labels.moveTo} ${labels.statuses[to]}`,
+      text,
       action: `move:${to}`,
-      ...issuePayloadHint({ action: "move", issueId: issue.id, to }),
+      ...issuePayloadHint({
+        action: "move",
+        issueId: issue.id,
+        to,
+        ...(override
+          ? { overrideHold: { rootRunId: override.rootRunId, since: override.since } }
+          : {}),
+      }),
     }
     actionIds.push(id)
-    mirror.push(`${numeric++}. ${labels.moveTo} ${labels.statuses[to]}`)
+    mirror.push(`${numeric++}. ${text}`)
   }
   if (input.canRun) {
     components.run = {
@@ -253,6 +283,7 @@ export function buildIssueCardSurface(input: IssueCardSurfaceInput): A2UISegment
       moveTargets: [...input.moveTargets],
       canRun: input.canRun,
       runActive: input.runActive === true,
+      acceptancePending: hold !== undefined,
       openHref: input.openHref,
     },
     rootId: "root",

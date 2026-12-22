@@ -53,6 +53,7 @@
   },
   "delivery": {
     "approveMerge": "Approve and merge stack",
+    "changedSinceReview": "The stack changed after you opened it. Nothing was merged; check the updated revisions and approve again.",
     "approvePublish": "Approve and publish",
     "empty": "No delivery stack prepared.",
     "merged": "Delivery stack merged.",

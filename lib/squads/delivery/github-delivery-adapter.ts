@@ -9,7 +9,11 @@ import {
 import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
 import type { AgentTeamDeliveryNode } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
-import type { ScmDeliveryAdapter, ScmDeliveryObservation } from "./delivery-graph"
+import type {
+  ReviewedDeliveryLayer,
+  ScmDeliveryAdapter,
+  ScmDeliveryObservation,
+} from "./delivery-graph"
 import { getDb } from "@/lib/db/schema"
 import type { ResolvedTeamRepo } from "@/lib/github/repository-access"
 import { stackedDeliveryOn } from "@/lib/stack/team-policy"
@@ -470,10 +474,13 @@ export type ResolvedTeamRepoLike = {
  * Resolve real GitHub bindings, persist the single stack approval, then merge
  * fail-stop. Only a person's click calls this, so the merge is recorded as
  * theirs (a human receipt naming every repository) before anything is written.
+ * `reviewed` is every layer as the person saw it: a stack that changed since
+ * is not approved, recorded or merged.
  */
 export async function approveAndMergeGithubStack(
   team: AgentTeam,
   graphId: string,
+  reviewed: readonly ReviewedDeliveryLayer[],
   options: ApproveAndMergeGithubStackOptions = {}
 ): Promise<void> {
   let resolveTeamRepo = options.resolveTeamRepo
@@ -506,15 +513,15 @@ export async function approveAndMergeGithubStack(
   if (!first) throw new Error("GitHub delivery requires a repository binding")
   const octokit = await resolveOctokit(first, undefined, { localAuthorization: LOCAL_PERSON_RUN })
   if (!octokit) throw new Error("GitHub delivery credentials are unavailable")
-  const record =
-    options.recordWrite ??
-    (await import("@/lib/policy/action-review/human-github-write")).recordHumanGithubWrite
-  await record({ targets, operation: "github.mergeStack", surface: "agent-team-operations" })
   const { createDeliveryGraphService } = await import("./delivery-graph")
   const service = createDeliveryGraphService({
     adapter: createGithubDeliveryAdapter({ octokit, repositories }),
   })
-  await service.approve(graphId)
+  await service.approve(graphId, reviewed)
+  const record =
+    options.recordWrite ??
+    (await import("@/lib/policy/action-review/human-github-write")).recordHumanGithubWrite
+  await record({ targets, operation: "github.mergeStack", surface: "agent-team-operations" })
   // Snapshot approved Head SHAs before merge because `delivery-graph.ts` wipes
   // `approvedHeadSha` on drift before throwing.
   const preMergeNodes = await getDb()
@@ -638,6 +645,43 @@ export interface PrepareAndPublishGithubStackOptions extends ApproveAndMergeGith
   pushHold?: (
     push: import("@/lib/integrations/outbound-hold").HeldIntegrationJobPush
   ) => Promise<void>
+}
+
+/**
+ * The publish is not wanted any more: the run was stopped, or its hold was
+ * already answered. Nothing (more) was written to GitHub.
+ */
+export class StackPublishNotWantedError extends Error {
+  constructor(readonly runId: string) {
+    super("This stack publish is no longer waiting: the run was stopped or already answered")
+    this.name = "StackPublishNotWantedError"
+  }
+}
+
+/** Runs a person's approval is publishing right now, in this process. */
+const publishingHeldRuns = new Set<string>()
+
+/**
+ * Throws unless the publish may still write. A person's approval answers a
+ * hold, so the run must still carry it; a run publishing on its own must not
+ * have been stopped or paused.
+ */
+async function assertPublishWanted(runId: string, by: "run" | "person"): Promise<void> {
+  const [{ getAgentTeamRun }, { controlDecisionStands }] = await Promise.all([
+    import("@/lib/db/agent-team-runtime"),
+    import("../squad/squad-lifecycle-runner"),
+  ])
+  const run = await getAgentTeamRun(runId)
+  const stopping = run?.stop?.state === "requested" || run?.stop?.state === "unconfirmed"
+  const wanted =
+    by === "person"
+      ? run?.status === "needs_input" && isHeldPublishReason(run.recoveryReason) && !stopping
+      : !run || !(controlDecisionStands(run.status) || stopping)
+  if (!wanted) throw new StackPublishNotWantedError(runId)
+}
+
+function isHeldPublishReason(reason: string | undefined): boolean {
+  return reason === STACK_PUBLISH_HELD_REASON || reason === STACK_PUBLISH_REFUSED_REASON
 }
 
 /** What a held publish is pushed as, and withdrawn by. */
@@ -771,29 +815,44 @@ async function currentTeam(team: AgentTeam): Promise<AgentTeam> {
 /**
  * A person approved a held stack publish (the run's "approve and publish", or
  * the pushed card): publish the draft graph the run left, as theirs, and
- * finish the run it held. Nothing else releases a held publish.
+ * finish the run it held. Nothing else releases a held publish. The run
+ * finishes on what was published, never on the click: a team whose stacked
+ * delivery was switched off meanwhile publishes nothing, and its run keeps
+ * waiting.
  */
 export async function approveAndPublishGithubStack(
   team: AgentTeam,
   runId: string,
   options: Omit<PrepareAndPublishGithubStackOptions, "publishedBy"> & { forRequest?: boolean } = {}
-): Promise<string | undefined> {
+): Promise<string> {
   const { forRequest, ...rest } = options
   const { withdrawHeldIntegrationJob } = await import("@/lib/integrations/outbound-hold")
   withdrawHeldIntegrationJob(stackHoldId(runId))
   pendingStackNotificationHolds.delete(runId)
-  let graphId: string | undefined
+  if (publishingHeldRuns.has(runId)) throw new StackPublishNotWantedError(runId)
+  publishingHeldRuns.add(runId)
   try {
-    graphId = await prepareAndPublishGithubStack(team, runId, {
-      ...rest,
-      publishedBy: { by: "person", ...(forRequest ? { forRequest: true } : {}) },
-    })
-  } catch (error) {
-    await settleHeldRun(team.id, runId, "failed")
-    throw error
+    await assertPublishWanted(runId, "person")
+    let graphId: string | undefined
+    try {
+      graphId = await prepareAndPublishGithubStack(team, runId, {
+        ...rest,
+        publishedBy: { by: "person", ...(forRequest ? { forRequest: true } : {}) },
+      })
+    } catch (error) {
+      await settleHeldRun(team.id, runId, "failed")
+      throw error
+    }
+    if (!graphId) {
+      throw new Error(
+        "Nothing was published: this Squad's stacked delivery is off. Turn it on again to publish, or stop the run."
+      )
+    }
+    await settleHeldRun(team.id, runId, "completed")
+    return graphId
+  } finally {
+    publishingHeldRuns.delete(runId)
   }
-  await settleHeldRun(team.id, runId, "completed")
-  return graphId
 }
 
 /**
@@ -860,8 +919,7 @@ async function settleHeldRun(
         !run ||
         run.teamId !== teamId ||
         run.status !== "needs_input" ||
-        (run.recoveryReason !== STACK_PUBLISH_HELD_REASON &&
-          run.recoveryReason !== STACK_PUBLISH_REFUSED_REASON)
+        !isHeldPublishReason(run.recoveryReason)
       )
         return false
       if (outcome === "refused") {
@@ -1071,8 +1129,10 @@ export async function prepareAndPublishGithubStack(
     adapter: createGithubDeliveryAdapter({ octokit, repositories }),
   })
   try {
-    await service.publish(graphId)
+    const by = options.publishedBy?.by ?? "run"
+    await service.publish(graphId, () => assertPublishWanted(runId, by))
   } catch (error) {
+    if (error instanceof StackPublishNotWantedError) throw error
     const layers = await readStackLayers(graphId, repositories)
     void notifyStackDeliveryState({
       team,

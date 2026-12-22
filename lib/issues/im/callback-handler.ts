@@ -9,7 +9,11 @@
  * Actions (payload shapes in `./card.ts`):
  *   - `move`          → `moveIssue` through the SAME guard the desktop board
  *                       uses (`lib/issues/state-machine.ts`); a denial is
- *                       replied, never silently dropped.
+ *                       replied, never silently dropped. A card outlives what
+ *                       it showed, so its "done" button completes past an
+ *                       acceptance requirement only when it was drawn for that
+ *                       requirement and says so; any other answers with a
+ *                       fresh card.
  *   - `run`           → `startIssueRun` with `origin: "im"` and the thread
  *                       itself, on the first engine that can run it. The
  *                       thread is what lets a Squad ask for plan approval
@@ -38,6 +42,11 @@ import { getDb } from "@/lib/db/schema"
 import { patchConversationOverride } from "@/lib/db/conversation-overrides"
 import { createIssue, getIssue, moveIssue } from "@/lib/db/issues"
 import { IssueRunRefusedError, listIssueRunOptions, startIssueRun } from "@/lib/issues/run/registry"
+import {
+  issueRunDispatchOutcome,
+  type IssueRunDispatchOutcome,
+} from "@/lib/issues/run/dispatch-outcome"
+import type { IssueCompletionHoldRef } from "@/lib/issues/state-machine"
 import { issueRunOptionLabel, type IssueActionPayload, type IssueDraft } from "./card"
 import { pushIssueCard, pushIssueRunChoice, pushIssueText, type IssueImPushDeps } from "./push"
 
@@ -96,7 +105,15 @@ export function readIssueActionPayload(
   const action = payload.action
   if (action === "move") {
     if (typeof payload.issueId !== "string" || !STATUS_SET.has(String(payload.to))) return null
-    return { action, issueId: payload.issueId, to: payload.to as IssueStatus }
+    const hold = payload.overrideHold as Partial<IssueCompletionHoldRef> | undefined
+    return {
+      action,
+      issueId: payload.issueId,
+      to: payload.to as IssueStatus,
+      ...(typeof hold?.rootRunId === "string" && typeof hold.since === "number"
+        ? { overrideHold: { rootRunId: hold.rootRunId, since: hold.since } }
+        : {}),
+    }
   }
   if (action === "run") {
     if (typeof payload.issueId !== "string") return null
@@ -194,6 +211,8 @@ export type IssueActionOutcome =
   | { kind: "move_denied"; reason: string }
   | { kind: "run_started"; issue: Issue; adapterId: string }
   | { kind: "run_refused"; reason: string }
+  /** Cancelled while the engine was accepting it, or still being stopped. */
+  | { kind: "run_stopped"; issue: Issue; adapterId: string; outcome: "cancelled" | "stopping" }
   /** More than one engine could take it; the person was asked which. */
   | { kind: "run_choice"; adapterIds: string[] }
   | { kind: "created"; issue: Issue }
@@ -243,10 +262,35 @@ export async function handleIssueActionCallback(
       fields: { action: payload.action, ...fields },
     })
 
+  /** Post the issue's card again, over the clicked one when it is a live issue card. */
+  const refreshCard = async (issue: Issue) => {
+    const inPlace = Boolean(
+      input.originatingMessageId && input.binding.surfaceId.startsWith("issue:")
+    )
+    const pushed = await pushIssueCard(
+      {
+        personalContext: explicitHostPersonalSinkContext("background-service"),
+        adapterId: input.adapterId,
+        conversationKey,
+        issue,
+        ...(inPlace ? { editTargetMessageId: input.originatingMessageId } : {}),
+      },
+      deps.push
+    )
+    if (inPlace && pushed.status === "sent") {
+      await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
+    }
+  }
+
   switch (payload.action) {
     case "move": {
       // `moveIssue` reads whether a run holds the issue itself, in its write.
-      const denial = await moveIssue({ id: payload.issueId, to: payload.to, by })
+      const denial = await moveIssue({
+        id: payload.issueId,
+        to: payload.to,
+        by,
+        seenHold: payload.overrideHold ?? null,
+      })
       if (denial) {
         await audit(
           "issue.card_action_denied",
@@ -257,26 +301,14 @@ export async function handleIssueActionCallback(
           `✗ Cannot move to ${payload.to}: ${denial}`,
           `issue-move-denied:${payload.issueId}:${deps.now()}`
         )
+        // The card predates the requirement: show it, with the explicit choice.
+        const held = denial === "acceptance-required" && (await getIssue(payload.issueId))
+        if (held) await refreshCard(held)
         return { kind: "move_denied", reason: denial }
       }
       const issue = (await getIssue(payload.issueId))!
       await audit("issue.card_action", { issueId: issue.id, to: payload.to })
-      const inPlaceMove = Boolean(
-        input.originatingMessageId && input.binding.surfaceId.startsWith("issue:")
-      )
-      const movePush = await pushIssueCard(
-        {
-          personalContext: explicitHostPersonalSinkContext("background-service"),
-          adapterId: input.adapterId,
-          conversationKey,
-          issue,
-          ...(inPlaceMove ? { editTargetMessageId: input.originatingMessageId } : {}),
-        },
-        deps.push
-      )
-      if (inPlaceMove && movePush.status === "sent") {
-        await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
-      }
+      await refreshCard(issue)
       return { kind: "moved", issue }
     }
     case "run": {
@@ -320,8 +352,9 @@ export async function handleIssueActionCallback(
         await reply(`✗ Cannot run: ${reason}`, `issue-run-refused:${payload.issueId}:${deps.now()}`)
         return { kind: "run_refused", reason }
       }
+      let outcome: IssueRunDispatchOutcome
       try {
-        await startIssueRun({
+        const run = await startIssueRun({
           issueId: payload.issueId,
           adapterId: first.adapter.id,
           by,
@@ -332,6 +365,7 @@ export async function handleIssueActionCallback(
             ...(input.user?.remoteUserId ? { initiatorUserId: input.user.remoteUserId } : {}),
           },
         })
+        outcome = issueRunDispatchOutcome(run)
       } catch (error) {
         if (error instanceof IssueRunRefusedError) {
           await audit("issue.card_action_denied", { issueId: payload.issueId }, error.reason)
@@ -347,28 +381,23 @@ export async function handleIssueActionCallback(
       if (input.binding.surfaceId.startsWith("issue-run-choice:")) {
         await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
       }
-      await audit("issue.card_action", { issueId: issue.id, adapterId: first.adapter.id })
+      await audit("issue.card_action", {
+        issueId: issue.id,
+        adapterId: first.adapter.id,
+        ...(outcome === "started" ? {} : { outcome }),
+      })
       await reply(
-        `▶ ${issue.identifier} dispatched to ${first.adapter.id}`,
-        `issue-run-started:${issue.id}:${deps.now()}`
+        outcome === "started"
+          ? `▶ ${issue.identifier} dispatched to ${first.adapter.id}`
+          : outcome === "cancelled"
+            ? `⊘ ${issue.identifier} was cancelled before ${first.adapter.id} started it`
+            : `⏳ ${issue.identifier} was cancelled; waiting for ${first.adapter.id} to confirm it stopped`,
+        `issue-run-${outcome}:${issue.id}:${deps.now()}`
       )
-      const inPlaceRun = Boolean(
-        input.originatingMessageId && input.binding.surfaceId.startsWith("issue:")
-      )
-      const runPush = await pushIssueCard(
-        {
-          personalContext: explicitHostPersonalSinkContext("background-service"),
-          adapterId: input.adapterId,
-          conversationKey,
-          issue,
-          ...(inPlaceRun ? { editTargetMessageId: input.originatingMessageId } : {}),
-        },
-        deps.push
-      )
-      if (inPlaceRun && runPush.status === "sent") {
-        await deleteSiblingBindings(input.adapterId, input.binding.surfaceId)
-      }
-      return { kind: "run_started", issue, adapterId: first.adapter.id }
+      await refreshCard(issue)
+      return outcome === "started"
+        ? { kind: "run_started", issue, adapterId: first.adapter.id }
+        : { kind: "run_stopped", issue, adapterId: first.adapter.id, outcome }
     }
     case "create": {
       const workspaceId = await deps.resolveWorkspaceId()

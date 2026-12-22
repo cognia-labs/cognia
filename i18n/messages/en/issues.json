@@ -554,6 +554,7 @@
     "started": "{identifier} dispatched to {adapter}",
     "dispatchFailed": "The engine did not accept the run: {error}",
     "cancelledDuringDispatch": "{identifier}: the run was cancelled before its engine accepted it.",
+    "stoppingDuringDispatch": "{identifier}: the run was cancelled, but its engine has not confirmed it stopped yet.",
     "baseBranch": "Base branch",
     "baseBranchHint": "The branch the pull request targets; the head branch is derived from the issue identifier.",
     "reviewRule": "When the run ends the issue moves to In review — never straight to Done.",

@@ -82,6 +82,41 @@ describe("buildIssueCardSurface", () => {
   })
 })
 
+describe("an issue waiting for acceptance (D20)", () => {
+  const card = (completionHold?: Issue["completionHold"]) =>
+    buildIssueCardSurface({
+      surfaceId: "s3",
+      issue: { ...issue, ...(completionHold ? { completionHold } : {}) },
+      moveTargets: ["done", "todo"],
+      canRun: false,
+      openHref: "/issues?id=iss-1",
+    })
+  const hold = { rootRunId: "root", profile: "merged", since: 7 }
+
+  it("says so, and its done button names what it skips", () => {
+    const surface = card(hold)
+    const c = surface.components as Record<string, Record<string, unknown>>
+    expect(c.root.children).toContain("acceptancePending")
+    expect(c.move_done).toMatchObject({
+      text: "Mark done without acceptance",
+      bindingPayload: { to: "done", overrideHold: { rootRunId: "root", since: 7 } },
+    })
+    expect(c.move_todo.bindingPayload).toEqual({ action: "move", issueId: "iss-1", to: "todo" })
+    expect(surface.dataModel).toMatchObject({ acceptancePending: true })
+    expect(String(surface.widget?.fallbackText)).toContain("1. Mark done without acceptance")
+  })
+
+  it("is an ordinary done button once accepted", () => {
+    const accepted = { at: 8, by: { kind: "human" }, runId: "r", deliveryId: "d", digest: "x" }
+    const c = card({ ...hold, accepted } as Issue["completionHold"]).components as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(c.move_done.text).toBe("Move to Done")
+    expect(c.move_done.bindingPayload).not.toHaveProperty("overrideHold")
+  })
+})
+
 describe("buildCreateIssueConfirmSurface", () => {
   it("lists the remembered project first, one hinted button per project, and cancel", () => {
     const surface = buildCreateIssueConfirmSurface({

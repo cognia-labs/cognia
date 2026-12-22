@@ -554,6 +554,7 @@
     "started": "{identifier} 已派发给 {adapter}",
     "dispatchFailed": "执行引擎没有接受这次运行：{error}",
     "cancelledDuringDispatch": "{identifier}：运行在执行引擎接受之前已被取消。",
+    "stoppingDuringDispatch": "{identifier}：运行已被取消，但执行引擎尚未确认停止。",
     "baseBranch": "基线分支",
     "baseBranchHint": "Pull request 的目标分支；源分支由议题编号自动推导。",
     "reviewRule": "运行结束后议题进入「待审阅」—— 绝不会直接置为「完成」。",

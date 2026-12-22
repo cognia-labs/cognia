@@ -675,7 +675,7 @@ async function closeSquadRunSpan(
  * delivery result must not replace it. A completed run is the one terminal
  * status delivery still acts on.
  */
-function controlDecisionStands(status: AgentTeamRunStatus): boolean {
+export function controlDecisionStands(status: AgentTeamRunStatus): boolean {
   return isParkedTeamStatus(status) || (isTerminalTeamStatus(status) && status !== "completed")
 }
 

@@ -28,6 +28,7 @@ import type { DurableChildControl, DurableTeamCoordinator } from "./durable-runt
 import { isStoredChildReplaySafe } from "@cognia/agent-orchestration/coordinator"
 import { tokenize } from "@/lib/terminal/completion/tokenize"
 import { sleepUnlessAborted } from "@/lib/network/http-retry"
+import { isUiInspectionTool, visualEvidenceOf, type VisualEvidence } from "./visual-evidence"
 
 export interface BeginDurableDispatchInput {
   coordinator: DurableTeamCoordinator
@@ -662,11 +663,20 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
     // checks; a failed latest check cannot be hidden by a different passing one.
     const statuses = new Map<number, "passed" | "failed" | "unknown">()
     const latestChecks = new Map<string, "passed" | "failed" | "unknown">()
+    // Pictures of the result: those taken after the last edit.
+    const visuals = new Map<number, VisualEvidence>()
     let changedLater = false
     for (let index = toolResults.length - 1; index >= 0; index--) {
       const event = toolResults[index]
       if (!isVerificationCommand(event)) {
-        if (!/^(Read|Glob|Grep|Search|WebSearch|WebFetch)$/i.test(event.toolName))
+        const visual = changedLater ? undefined : visualEvidenceOf(event)
+        if (visual) visuals.set(index, visual)
+        // Looking at the page does not change what the checks before it covered.
+        if (
+          !visual &&
+          !isUiInspectionTool(event.toolName) &&
+          !/^(Read|Glob|Grep|Search|WebSearch|WebFetch)$/i.test(event.toolName)
+        )
           changedLater = true
         continue
       }
@@ -704,6 +714,16 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
           content,
           mimeType: "application/json",
           status: status === "passed" && hasUnverifiedCheck ? "unknown" : status,
+          ...(revision ? { revision } : {}),
+        })
+      }
+      const visual = visuals.get(index)
+      if (visual) {
+        await evidence.record({
+          kind: "screenshot",
+          title: event.toolName,
+          content: visual.content,
+          mimeType: visual.mimeType,
           ...(revision ? { revision } : {}),
         })
       }

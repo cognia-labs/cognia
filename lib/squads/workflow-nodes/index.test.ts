@@ -524,7 +524,7 @@ describe("dispatchTeamTask", () => {
     })
     const prompt = options.prompt({ id: "mate" })
     expect(prompt).toContain("### Research (by Ada)\nfound it")
-    expect(prompt.endsWith("base prompt")).toBe(true)
+    expect(prompt.indexOf("base prompt")).toBeGreaterThan(prompt.indexOf("found it"))
     expect(autoPublishTaskResult).toHaveBeenCalledWith(
       { id: "team-1" },
       { id: "t1", title: "Build" },
@@ -584,6 +584,21 @@ describe("dispatchTeamTask", () => {
     await dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1", dependencies: ["dep"] }))
     const prompt = dispatchTeammate.mock.calls[0][1].prompt({ id: "m" })
     expect(prompt).toContain("### dep\n(The result of this finished task is not available to you.")
+  })
+
+  it("asks a UI task for the screenshot its evidence gate requires", async () => {
+    dispatchTeammate.mockResolvedValue({ text: "done", teammateId: "m", teammateName: "M" })
+    const promptFor = async (taskKind: string, config: Record<string, unknown> = {}) => {
+      dispatchTeammate.mockClear()
+      getTeamRunContext.mockReturnValue({ team: { ...team, config }, storeWriter: {} })
+      await dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1", taskKind }))
+      return dispatchTeammate.mock.calls[0][1].prompt({ id: "m" })
+    }
+    expect(await promptFor("ui")).toContain("take a screenshot")
+    expect(await promptFor("code")).toBe("base prompt")
+    expect(await promptFor("ui", { evidencePolicy: { requireVisualForUi: false } })).toBe(
+      "base prompt"
+    )
   })
 
   it("heads upstream results with the project's customized wording, from one frozen snapshot (ADR-0236)", async () => {

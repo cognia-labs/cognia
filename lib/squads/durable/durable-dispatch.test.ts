@@ -1673,6 +1673,70 @@ describe("durable dispatch bridge", () => {
     }
   )
 
+  describe("a UI task", () => {
+    const PNG = "iVBORw0KGgo="
+
+    async function runUiTask(events: Array<"test" | "screenshot" | "edit">, runId: string) {
+      const coordinator = createDurableTeamCoordinator()
+      await coordinator.prepareRun(team, runId)
+      const dispatch = await beginDurableDispatch({
+        coordinator,
+        team,
+        runId,
+        teammateId: "mate",
+        taskId: "task",
+        access: "write",
+        taskKind: "ui",
+        repositoryId: "primary",
+      })
+      for (const event of events) {
+        dispatch.capture({
+          type: "tool-result",
+          isError: false,
+          ...(event === "test"
+            ? { toolName: "Bash", input: { command: "pnpm test" }, result: "passed" }
+            : event === "edit"
+              ? { toolName: "Edit", input: { file_path: "a.tsx" }, result: "edited" }
+              : {
+                  toolName: "mcp__cognia-plugin-tools__browser_screenshot",
+                  input: {},
+                  result: [{ type: "image", data: PNG, mimeType: "image/png" }],
+                }),
+        })
+      }
+      const done = completeDisposed(dispatch, {
+        text: "done",
+        diffContent: "changes",
+        workspaceRevision: "workspace:sha256:ui",
+      })
+      return { dispatch, done }
+    }
+
+    it("is accepted with the screenshot its own browser tool took after the tests", async () => {
+      const { dispatch, done } = await runUiTask(["edit", "test", "screenshot"], "run-ui")
+      await done
+      const evidence = await getDb()
+        .agentTeamEvidence.where("childRunId")
+        .equals(dispatch.childRunId)
+        .toArray()
+      expect(evidence.filter((item) => item.kind === "screenshot")).toEqual([
+        expect.objectContaining({
+          revision: "workspace:sha256:ui",
+          contentHash: expect.any(String),
+        }),
+      ])
+      expect(evidence.find((item) => item.kind === "test")).toMatchObject({ status: "passed" })
+    })
+
+    it.each([
+      ["no screenshot", ["edit", "test"] as const],
+      ["a screenshot of an earlier version", ["screenshot", "edit", "test"] as const],
+    ])("is not accepted with %s", async (_name, events) => {
+      const { done } = await runUiTask([...events], "run-ui-missing")
+      await expect(done).rejects.toThrow("Evidence gate requires: visual")
+    })
+  })
+
   it("keeps steering replayable until the turn completes", async () => {
     const coordinator = createDurableTeamCoordinator()
     await coordinator.prepareRun(team, "run-steering")

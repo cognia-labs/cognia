@@ -53,6 +53,7 @@
   },
   "delivery": {
     "approveMerge": "批准并合并交付栈",
+    "changedSinceReview": "交付栈在你查看后有了变化，未合并任何内容；请查看更新后的版本，再次批准。",
     "approvePublish": "批准并发布",
     "empty": "尚未准备交付栈。",
     "merged": "交付栈已合并。",

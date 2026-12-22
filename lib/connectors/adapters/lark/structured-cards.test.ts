@@ -219,6 +219,32 @@ describe("structured-cards (Batch 3: Issue 3 Surfaces + 7-state Lifecycle + GitH
     expect(serialized).toContain("标记完成")
   })
 
+  it("says an Issue waits for acceptance and labels the button that skips it (D20)", async () => {
+    const surface = buildIssueCardSurface({
+      surfaceId: "issue:iss_held",
+      issue: {
+        id: "iss_held",
+        identifier: "COG-7",
+        title: "等待验收",
+        status: "in_review",
+        priority: "none",
+        completionHold: { rootRunId: "root", profile: "merged", since: 1 },
+      },
+      moveTargets: ["done", "todo"],
+      canRun: false,
+      openHref: "https://app.cognia.local/issues?id=iss_held",
+    })
+    const body = await buildLarkA2UICard({
+      adapterId: "lark-main",
+      conversationKey: "lark:lark-main:oc_eng",
+      surfaceId: "issue:iss_held",
+      surface,
+    })
+    expect(body.content).toContain("等待验收")
+    expect(body.content).toContain("跳过验收并完成")
+    expect(body.content).not.toContain("标记完成")
+  })
+
   it("renders Issue triage state with warning callout and accept action", async () => {
     const surface = buildIssueCardSurface({
       surfaceId: "issue:iss_triage",

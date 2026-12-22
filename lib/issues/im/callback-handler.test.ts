@@ -14,10 +14,15 @@ import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { patchConversationOverride, readForResolution } from "@/lib/db/conversation-overrides"
 import { createIssueProject } from "@/lib/db/issue-projects"
-import { createIssue, getIssue } from "@/lib/db/issues"
+import { createIssue, getIssue, holdIssueCompletion } from "@/lib/db/issues"
+import { listIssueEvents } from "@/lib/db/issue-events"
 import { getDb } from "@/lib/db/schema"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
-import { getIssueRunRegistry, resetIssueRunRegistry } from "@/lib/issues/run/registry"
+import {
+  cancelIssueRun,
+  getIssueRunRegistry,
+  resetIssueRunRegistry,
+} from "@/lib/issues/run/registry"
 import { claimIssueRun } from "@/lib/db/issue-runs"
 import {
   actorFromUser,
@@ -231,6 +236,75 @@ describe("handleIssueActionCallback", () => {
       reason: "runtime-owned",
     })
   })
+
+  it("never completes past an acceptance requirement the card did not show (D20)", async () => {
+    const { issue } = await seed("in_review")
+    await holdIssueCompletion(issue.id, { rootRunId: "root", profile: "merged" }, 7)
+    const { deps, sent } = harness()
+    const click = (payload: Record<string, unknown>) =>
+      handleIssueActionCallback(
+        {
+          binding: binding({ action: "move", issueId: issue.id, to: "done", ...payload }),
+          adapterId: "lark-1",
+          user: { remoteUserId: "u1" },
+        },
+        deps
+      )
+    const refusal = { kind: "move_denied", reason: "acceptance-required" }
+    await expect(click({})).resolves.toEqual(refusal)
+    // An override drawn for an earlier requirement is not one for this.
+    const stale = { overrideHold: { rootRunId: "root", since: 3 } }
+    await expect(click(stale)).resolves.toEqual(refusal)
+    expect((await getIssue(issue.id))!).toMatchObject({
+      status: "in_review",
+      completionHold: { rootRunId: "root" },
+    })
+    // The denial comes with a fresh card that offers the explicit choice.
+    expect(sent.slice(0, 2)).toEqual([
+      { text: "✗ Cannot move to done: acceptance-required" },
+      { card: true },
+    ])
+
+    await expect(click({ overrideHold: { rootRunId: "root", since: 7 } })).resolves.toMatchObject({
+      kind: "moved",
+    })
+    const trail = await listIssueEvents({ issueId: issue.id })
+    expect(trail.map((entry) => entry.kind)).toContain("completion_overridden")
+  })
+
+  it.each([
+    ["cancelled", async () => {}, "⊘ MERC-1 was cancelled before fake started it"],
+    [
+      "stopping",
+      async () => {
+        throw new Error("engine unreachable")
+      },
+      "⏳ MERC-1 was cancelled; waiting for fake to confirm it stopped",
+    ],
+  ])(
+    "does not report a run %s while its engine accepted it as dispatched (D18)",
+    async (outcome, cancel, text) => {
+      const { issue } = await seed("todo")
+      getIssueRunRegistry().register({
+        id: "fake",
+        kind: "agent-task",
+        canRun: async () => ({ ok: true }),
+        start: async (_target, ctx) => {
+          await cancelIssueRun(ctx.runId)
+          return { targetId: "t", status: "running" }
+        },
+        poll: async () => null,
+        cancel,
+      })
+      const { deps, sent } = harness()
+      const out = await handleIssueActionCallback(
+        { binding: binding({ action: "run", issueId: issue.id }), adapterId: "lark-1" },
+        deps
+      )
+      expect(out).toMatchObject({ kind: "run_stopped", outcome, adapterId: "fake" })
+      expect(sent[0]).toEqual({ text })
+    }
+  )
 
   it("runs on the first engine that can, with the im origin, or replies the refusal", async () => {
     const { issue } = await seed("todo")

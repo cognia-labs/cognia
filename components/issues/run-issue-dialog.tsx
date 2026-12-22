@@ -48,6 +48,7 @@ import {
   stackCandidatesFrom,
   type GithubLoopStackCandidate,
 } from "@/lib/issues/run/github-loop-adapter"
+import { issueRunDispatchOutcome } from "@/lib/issues/run/dispatch-outcome"
 import {
   IssueRunRefusedError,
   listIssueRunOptions,
@@ -173,10 +174,12 @@ export function RunIssueDialog({
             }
           : {}),
       })
-      if (run.status === "cancelled") {
-        // A cancel landed while the engine was accepting; the bridge already
-        // cancelled what the engine created.
+      // A cancel can land while the engine is still accepting.
+      const outcome = issueRunDispatchOutcome(run)
+      if (outcome === "cancelled") {
         toast.info(t("run.cancelledDuringDispatch", { identifier }))
+      } else if (outcome === "stopping") {
+        toast.warning(t("run.stoppingDuringDispatch", { identifier }))
       } else {
         toast.success(
           t("run.started", { identifier, adapter: t(`run.adapter.${run.adapterId}.name`) })

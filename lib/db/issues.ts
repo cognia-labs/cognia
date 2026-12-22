@@ -48,6 +48,7 @@ import {
   COMPLETION_OVERRIDE_REASON_MAX,
   isAcceptancePending,
   statusTimestampPatch,
+  type IssueCompletionHoldRef,
   type IssueMoveError,
 } from "@/lib/issues/state-machine"
 import { FULL_ISSUE_CAPABILITIES } from "@/types/issues/unified"
@@ -347,6 +348,13 @@ export interface MoveIssueInput {
    * any other move.
    */
   overrideReason?: string
+  /**
+   * The pending acceptance requirement the person was looking at, `null` for
+   * none. For a door whose control outlives what it showed (a card in a chat):
+   * completing past a requirement placed since then is refused as
+   * `acceptance-required`. Omitted by a live view.
+   */
+  seenHold?: IssueCompletionHoldRef | null
 }
 
 function overrideReasonOf(raw: string | undefined): string | undefined {
@@ -380,6 +388,14 @@ export async function moveIssue(input: MoveIssueInput): Promise<IssueMoveError |
       actorKind: input.by.kind,
     })
     if (!verdict.allowed) return verdict.reason
+    if (
+      input.to === "done" &&
+      acceptancePending &&
+      input.seenHold !== undefined &&
+      !(input.seenHold?.rootRunId === hold?.rootRunId && input.seenHold?.since === hold?.since)
+    ) {
+      return "acceptance-required"
+    }
 
     if (existing.status === input.to) return null
 

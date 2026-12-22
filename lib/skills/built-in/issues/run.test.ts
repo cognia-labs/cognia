@@ -19,7 +19,11 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue, getIssue } from "@/lib/db/issues"
 import { listIssueRuns } from "@/lib/db/issue-runs"
-import { registerIssueRunAdapter, resetIssueRunRegistry } from "@/lib/issues/run/registry"
+import {
+  cancelIssueRun,
+  registerIssueRunAdapter,
+  resetIssueRunRegistry,
+} from "@/lib/issues/run/registry"
 import "./run"
 
 const dbFixture = createDbTestFixture()
@@ -64,6 +68,18 @@ function makeIssue(over: Record<string, unknown> = {}) {
 }
 
 describe("issue.run", () => {
+  it("tells the model a run was cancelled while its engine accepted it (D18)", async () => {
+    registerIssueRunAdapter({
+      ...fakeAdapter("engine-a", { ok: true }),
+      start: async (_target, context) => {
+        await cancelIssueRun(context.runId)
+        return { targetId: "t", status: "running" }
+      },
+    })
+    await makeIssue()
+    await expect(run({ issue: "MERC-1" })).resolves.toMatchObject({ status: "cancelled" })
+  })
+
   it("dispatches to the only engine that accepts the issue", async () => {
     registerIssueRunAdapter(fakeAdapter("engine-a", { ok: true }))
     const issue = await makeIssue()

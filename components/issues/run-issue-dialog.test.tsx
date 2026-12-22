@@ -25,10 +25,12 @@ jest.mock("@/lib/issues/run/registry", () => {
 })
 const mockToastSuccess = jest.fn()
 const mockToastInfo = jest.fn()
+const mockToastWarning = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
     success: (...a: unknown[]) => mockToastSuccess(...a),
     info: (...a: unknown[]) => mockToastInfo(...a),
+    warning: (...a: unknown[]) => mockToastWarning(...a),
   },
 }))
 
@@ -141,6 +143,22 @@ describe("RunIssueDialog", () => {
     await user.click(screen.getByTestId("run-issue-submit"))
     await waitFor(() => expect(mockToastInfo).toHaveBeenCalled())
     expect(String(mockToastInfo.mock.calls[0][0])).toContain("run.cancelledDuringDispatch")
+    expect(mockToastSuccess).not.toHaveBeenCalled()
+  })
+
+  it("does not call a dispatch started while its engine still has to confirm the stop", async () => {
+    const user = userEvent.setup()
+    mockStart.mockResolvedValueOnce({
+      id: "run-1",
+      adapterId: "agent-team",
+      status: "running",
+      stopUnconfirmed: { at: 1, reason: "x", stopRequested: { reason: "x" } },
+    })
+    renderDialog()
+    await screen.findByTestId("run-issue-adapter-agent-team")
+    await user.click(screen.getByTestId("run-issue-submit"))
+    await waitFor(() => expect(mockToastWarning).toHaveBeenCalled())
+    expect(String(mockToastWarning.mock.calls[0][0])).toContain("run.stoppingDuringDispatch")
     expect(mockToastSuccess).not.toHaveBeenCalled()
   })
 

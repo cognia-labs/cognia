@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { act, render, screen, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
@@ -16,12 +16,16 @@ jest.mock("@/lib/ai/agent/execution/local-tauri-environment", () => ({
   createLocalTauriExecutionEnvironment: () => ({ preflight: () => ({ ok: true, missing: [] }) }),
 }))
 
+const approveAndMergeMock = jest.fn(async (..._args: unknown[]) => undefined)
 const approveAndPublishMock = jest.fn(async (..._args: unknown[]) => "graph-1")
 jest.mock("@/lib/squads/delivery/github-delivery-adapter", () => ({
   ...jest.requireActual("@/lib/squads/delivery/github-delivery-adapter"),
   approveAndPublishGithubStack: (...args: unknown[]) => approveAndPublishMock(...args),
+  approveAndMergeGithubStack: (...args: unknown[]) => approveAndMergeMock(...args),
 }))
 
+import { toast } from "sonner"
+import { DeliveryReviewStaleError } from "@/lib/squads/delivery/delivery-graph"
 import { DurableOperations } from "./durable-operations"
 
 const team = (): AgentTeam =>
@@ -97,6 +101,50 @@ describe("DurableOperations", () => {
       />
     )
     expect(screen.getByText(/no durable run/i)).toBeInTheDocument()
+  })
+
+  it("approves the merge of exactly the revisions on screen (D21)", async () => {
+    const user = userEvent.setup()
+    const layer = (id: string, order: number, headSha: string) => ({
+      id,
+      graphId: "graph-1",
+      runId: "run-1",
+      repositoryId: "primary",
+      title: `Layer ${id}`,
+      order,
+      dependsOn: [],
+      branch: id,
+      baseBranch: order === 0 ? "main" : "a",
+      status: "ci_pending",
+      pullRequestNumber: 40 + order,
+      pullRequestUrl: `https://github.com/acme/repo/pull/${40 + order}`,
+      headSha,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    liveValue = {
+      ...operationsData({ status: "completed" }, { status: "completed" }),
+      graph: { id: "graph-1", runId: "run-1", status: "running", createdAt: 1, updatedAt: 1 },
+      deliveryNodes: [layer("a", 0, "aaaaaaaaaa"), layer("b", 1, "bbbbbbbbbb")],
+    }
+    renderOperations()
+    expect(screen.getByTestId("delivery-revision-a")).toHaveTextContent("#40 aaaaaaa → main")
+    expect(screen.getByRole("link", { name: "#41" })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/repo/pull/41"
+    )
+
+    approveAndMergeMock.mockRejectedValueOnce(new DeliveryReviewStaleError(["a"]))
+    await user.click(screen.getByRole("button", { name: /approve and merge/i }))
+    expect(approveAndMergeMock).toHaveBeenCalledWith(expect.anything(), "graph-1", [
+      { nodeId: "a", pullRequestNumber: 40, headSha: "aaaaaaaaaa", baseBranch: "main" },
+      { nodeId: "b", pullRequestNumber: 41, headSha: "bbbbbbbbbb", baseBranch: "a" },
+    ])
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringMatching(/changed after you opened it/i)
+      )
+    )
   })
 
   describe("a stack publish the outbound policy held (ADR-0239 phase 2)", () => {

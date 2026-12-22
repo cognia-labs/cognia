@@ -63,6 +63,9 @@ export interface IssueMoveContext {
 /** Longest completion-override reason kept on the trail; the rest is cut. */
 export const COMPLETION_OVERRIDE_REASON_MAX = 2_000
 
+/** Which acceptance requirement: the root that placed it, and when. */
+export type IssueCompletionHoldRef = Pick<IssueCompletionHold, "rootRunId" | "since">
+
 /**
  * Whether a completion hold still waits for acceptance: it exists and no
  * `deliverable_accepted` receipt of its cycle has satisfied it.
