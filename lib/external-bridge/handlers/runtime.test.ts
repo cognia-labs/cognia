@@ -10,6 +10,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listSkills } from "@/lib/db/skills"
 import { listCharacters } from "@/lib/db/characters"
 import { listTeams } from "@/lib/db/teams"
+import { createTwin } from "@/lib/db/twins"
 
 const dbFixture = createDbTestFixture()
 
@@ -57,10 +58,19 @@ describe("runtimeQuery — list", () => {
     expect(Array.isArray(out.entries)).toBe(true)
   })
 
-  it("lists twins via character.twinId values", async () => {
+  it("lists every active twin by name, and an archived one a character still uses", async () => {
+    await createTwin({ id: "twn_unbound", name: "Unbound" })
+    await createTwin({ id: "twn_archived", name: "Archived", archived: true })
+    await createTwin({ id: "twn_in_use", name: "In use", archived: true })
+    const [character] = await listCharacters()
+    await getDb().characters.update(character.id, { twinId: "twn_in_use" })
+
     const out = await runtimeQuery({ entityType: "twin", op: "list" })
     if (out.op !== "list") throw new Error("expected list op")
-    expect(Array.isArray(out.entries)).toBe(true)
+    const names = new Map(out.entries.map((entry) => [entry.id, entry.name]))
+    expect(names.get("twn_unbound")).toBe("Unbound")
+    expect(names.get("twn_in_use")).toBe("In use")
+    expect(names.has("twn_archived")).toBe(false)
   })
 })
 
@@ -158,6 +168,13 @@ describe("runtimeQuery — get", () => {
     if (out.op !== "get") throw new Error("expected get op")
     expect(out.entity?.twinId).toBe("twin_test")
     expect(out.entity?.sourceCount).toBe(1)
+  })
+
+  it("returns a twin that has no sources yet", async () => {
+    await createTwin({ id: "twn_new", name: "New" })
+    const out = await runtimeQuery({ entityType: "twin", op: "get", id: "twn_new" })
+    if (out.op !== "get") throw new Error("expected get op")
+    expect(out.entity).toEqual({ twinId: "twn_new", name: "New", sourceCount: 0, sources: [] })
   })
 
   it("returns undefined for an unknown twin", async () => {

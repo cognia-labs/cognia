@@ -21,6 +21,7 @@ import { listCharacters, resolveCharacterVariants, resolveCharacterById } from "
 import { listTeams, getTeam } from "@/lib/db/teams"
 import { listPlugins, getPlugin } from "@/lib/db/plugins"
 import { listTwinSourcesByTwin } from "@/lib/db/twin-sources"
+import { getTwin, listTwins } from "@/lib/db/twins"
 
 export type RuntimeEntityType = "skill" | "character" | "twin" | "plugin" | "agent-team"
 
@@ -110,19 +111,17 @@ async function listEntries(entityType: RuntimeEntityType): Promise<RuntimeListEn
       }))
     }
     case "twin": {
-      // Twin "list" surfaces the unique twinIds across `twinSources` rows.
-      // We don't have a `twins` table — twinId is the implicit key.
-      const seen = new Set<string>()
-      // Best-effort: walk known character.twinId values via a quick listing.
-      // For Phase 1 we return nothing if no characters declared a twinId;
-      // a real `twins` index lands with Phase 4 inbound write tools.
+      const twins = await listTwins({ includeArchived: true })
+      const names = new Map(twins.map((twin) => [twin.id, twin.name]))
+      const ids = new Set(twins.filter((twin) => !twin.archived).map((twin) => twin.id))
+      // A character stays bound to a twin after it is archived.
       const characters = await resolveCharacterVariants(await listCharacters())
       for (const c of characters) {
-        if (c.twinId) seen.add(c.twinId)
+        if (c.twinId) ids.add(c.twinId)
       }
-      return Array.from(seen).map((twinId) => ({
-        id: twinId,
-        name: twinId,
+      return Array.from(ids).map((id) => ({
+        id,
+        name: names.get(id) ?? id,
         meta: { kind: "twin" },
       }))
     }
@@ -146,10 +145,11 @@ async function fetchOne(
     case "plugin":
       return (await getPlugin(id)) as unknown as Record<string, unknown> | undefined
     case "twin": {
-      const sources = await listTwinSourcesByTwin(id)
-      if (sources.length === 0) return undefined
+      const [twin, sources] = await Promise.all([getTwin(id), listTwinSourcesByTwin(id)])
+      if (!twin && sources.length === 0) return undefined
       return {
         twinId: id,
+        ...(twin ? { name: twin.name } : {}),
         sourceCount: sources.length,
         sources: sources.map((s) => ({
           id: s.id,

@@ -46,18 +46,12 @@ import type { Goal, GoalEvent } from "@cognia/plugin-contract/types/goal"
 const translator = () => getRuntimeTranslator("goal")
 
 /**
- * Result returned to the chat composer. When `dispatchPrompt` is set, the
- * caller is expected to send that text as a (silent) user message — used
- * by `/goal update` to fire the objective-changed notification to the
- * model. `system` is always pushed via `ctx.pushSystemMessage`; the two
- * are independent so a `/goal status` can render system text without
- * dispatching anything.
+ * Result returned to the chat composer. `/goal update` sends nothing itself:
+ * the goal's system section carries the new objective into the next turn.
  */
 export interface GoalCommandResult {
   /** Markdown to push into the chat as a system message (always). */
   system?: string
-  /** When set, the caller dispatches this as the next prompt (rare). */
-  dispatchPrompt?: string
   /** When true, the caller should open the Goals settings tab. */
   openGoalsSettings?: boolean
 }
@@ -363,7 +357,6 @@ async function commandUpdate(
   }
   return {
     system: `${t("commands.objectiveUpdated")}\n\n> ${updated.goal.safeObjective}`,
-    dispatchPrompt: updated.updatePrompt,
   }
 }
 

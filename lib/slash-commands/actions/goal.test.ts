@@ -254,7 +254,6 @@ describe("dispatchGoalSubcommand — update", () => {
     await getGoalRuntime().createGoal({ sessionId: "ses_a", rawObjective: "old objective" })
     const out = await dispatchGoalSubcommand(ctx({ args: "update new objective" }))
     expect(out?.system).toMatch(/Objective updated/)
-    expect(out?.dispatchPrompt).toMatch(/<untrusted_objective>/)
     const updated = await getGoalRuntime().getActiveGoalForSession("ses_a")
     expect(updated?.rawObjective).toBe("new objective")
   })
@@ -263,7 +262,6 @@ describe("dispatchGoalSubcommand — update", () => {
     await getGoalRuntime().createGoal({ sessionId: "ses_a", rawObjective: "same" })
     const out = await dispatchGoalSubcommand(ctx({ args: "update same" }))
     expect(out?.system).toMatch(/unchanged/)
-    expect(out?.dispatchPrompt).toBeUndefined()
   })
 })
 
@@ -635,7 +633,6 @@ describe("dispatchGoalSubcommand — on a paired phone", () => {
     const out = await dispatchGoalSubcommand(ctx({ args: "update ship v2" }))
     expect(out?.system).toMatch(/Objective updated/)
     expect(out?.system).toContain("> ship v2")
-    expect(out?.dispatchPrompt).toBe("The objective changed.")
     expect(mockCall).toHaveBeenCalledWith("goal_update", {
       goalId: "g-desk",
       rawObjective: "ship v2",
