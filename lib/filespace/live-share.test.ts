@@ -37,7 +37,7 @@ describe("createLiveFileShare", () => {
   it("asks the plane first for a shared conversation", async () => {
     const d = deps({ getSession: jest.fn(async () => shared) })
     await createLiveFileShare(request, undefined, d)
-    expect(d.authorizeSharedSession).toHaveBeenCalledWith(shared)
+    expect(d.authorizeSharedSession).toHaveBeenCalledWith(shared, undefined, "credentials")
     expect(d.createLiveGrant).toHaveBeenCalled()
   })
 
@@ -89,6 +89,7 @@ describe("createLiveFileShare", () => {
     }
     await createLiveFileShare(members, { hostId: "host-a" }, d, { hostLabel: " Studio " })
     expect(order).toEqual(["authorize", "register", "create"])
+    expect(d.authorizeSharedSession).toHaveBeenCalledWith(shared, undefined, "live")
     expect(d.ensureCollabFileHost).toHaveBeenCalledWith(shared, "Studio", { hostId: "host-a" })
     expect(d.createLiveGrant).toHaveBeenCalledWith(members, { hostId: "host-a" })
   })

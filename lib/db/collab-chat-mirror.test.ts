@@ -5,7 +5,9 @@ import {
   listCollabChatEvents,
   listCollabChatSessions,
   purgeCollabChatSession,
+  replaceCollabChatMembers,
   replaceCollabChatSessions,
+  scrubCollabChatEvents,
   putCollabChatAttachment,
   removeCollabChatAttachment,
 } from "./collab-chat-mirror"
@@ -89,6 +91,121 @@ describe("collab chat mirror", () => {
     expect(await getDb().collabChatSyncStates.get("ses_1")).toBeUndefined()
     await appendCollabChatEvents([{ ...base, id: "evt_2", sequence: 2, operationId: "op_2" }])
     expect(await getDb().collabChatSyncStates.get("ses_1")).toBeUndefined()
+  })
+
+  describe("content a redaction withdrew (C07)", () => {
+    const event = (
+      id: string,
+      sequence: number,
+      kind: string,
+      payload: Record<string, unknown>
+    ) => ({
+      id,
+      orgId: "org_1",
+      sessionId: "ses_1",
+      sequence,
+      kind: kind as "message.created",
+      actor: { kind: "human" as const, id: "usr_1" },
+      payload,
+      createdAt: sequence,
+      operationId: `op_${id}`,
+      fetchedAt: 2,
+    })
+    const secret = [{ type: "text", text: "secret" }]
+    const created = event("e1", 1, "message.created", {
+      messageId: "m1",
+      role: "user",
+      parts: secret,
+    })
+    const corrected = event("e2", 2, "message.corrected", { targetMessageId: "m1", parts: secret })
+    const other = event("e3", 3, "message.created", {
+      messageId: "m2",
+      role: "user",
+      parts: secret,
+    })
+    const redacted = event("e4", 4, "message.redacted", { targetMessageId: "m1" })
+    const expected = [
+      { ...created, payload: { messageId: "m1", redacted: true } },
+      { ...corrected, payload: { targetMessageId: "m1", redacted: true } },
+      other,
+      { ...redacted, payload: { targetMessageId: "m1", redacted: true } },
+    ]
+
+    it.each([
+      ["after the message", [[created, corrected, other], [redacted]]],
+      ["in the same batch", [[created, corrected, other, redacted]]],
+      ["before the message is received again", [[redacted], [created, corrected, other]]],
+      [
+        "and the whole log is replayed",
+        [
+          [created, corrected, other, redacted],
+          [created, corrected, other, redacted],
+        ],
+      ],
+    ])("leaves the cache when it arrives %s", async (_when, batches) => {
+      for (const batch of batches) await appendCollabChatEvents(batch)
+      expect(await listCollabChatEvents("ses_1")).toEqual(expected)
+    })
+
+    it("touches only the session it was redacted in", async () => {
+      const elsewhere = { ...created, id: "x1", sessionId: "ses_2" }
+      await appendCollabChatEvents([elsewhere, created])
+      await appendCollabChatEvents([redacted])
+      expect(await listCollabChatEvents("ses_2")).toEqual([elsewhere])
+    })
+
+    it("does not read the transcript to add a new message to it", async () => {
+      await appendCollabChatEvents([created])
+      const table = getDb().collabChatEvents
+      const read = jest.fn((value: unknown) => value)
+      table.hook("reading", read as never)
+      try {
+        await appendCollabChatEvents([other])
+        expect(read).not.toHaveBeenCalled()
+      } finally {
+        table.hook("reading").unsubscribe(read as never)
+      }
+    })
+
+    it("scrubs a cache filled before the rule existed", async () => {
+      await getDb().collabChatEvents.bulkPut([created, corrected, other, redacted])
+      await scrubCollabChatEvents("ses_1")
+      expect(await listCollabChatEvents("ses_1")).toEqual(expected)
+    })
+  })
+
+  it("rewrites only the members that changed", async () => {
+    const member = (userId: string, role: "member" | "viewer") => ({
+      sessionId: "ses_1",
+      orgId: "org_1",
+      userId,
+      role,
+      approver: false,
+      guest: false,
+      createdAt: 1,
+      updatedAt: 1,
+      fetchedAt: 1,
+    })
+    await replaceCollabChatMembers("org_1", "ses_1", [
+      member("a", "member"),
+      member("b", "member"),
+      member("c", "member"),
+    ])
+    const put = jest.spyOn(getDb().collabChatMemberships, "bulkPut")
+    try {
+      await replaceCollabChatMembers("org_1", "ses_1", [
+        { ...member("a", "member"), fetchedAt: 9 },
+        member("b", "viewer"),
+      ])
+      expect(put.mock.calls.flatMap(([rows]) => rows.map((row) => row.userId))).toEqual(["b"])
+    } finally {
+      put.mockRestore()
+    }
+    const rows = await getDb().collabChatMemberships.where("sessionId").equals("ses_1").toArray()
+    expect(rows.map((row) => [row.userId, row.role]).sort()).toEqual([
+      ["a", "member"],
+      ["b", "viewer"],
+    ])
   })
 
   it("purges every cached resource immediately after access is revoked", async () => {

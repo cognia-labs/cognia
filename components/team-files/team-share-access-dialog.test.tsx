@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
 import enFiles from "@/i18n/messages/en/files.json"
 import enTeamFiles from "@/i18n/messages/en/teamFiles.json"
+import { notifyCollabScopeChanged } from "@/lib/collab/scope-events"
 import { TeamFilesClient } from "@/lib/team-files/client"
 import { forgetTeamWorkspaces } from "@/lib/team-files/session"
 import { FakeTeamFilesServer } from "@/lib/team-files/testing/fake-team-files-server"
@@ -89,5 +90,178 @@ describe("TeamShareAccessDialog (F11b)", () => {
     )
     await user.click(screen.getByTestId(`team-access-approve-${req.id}`))
     await waitFor(() => expect(server.accessRequests.get(req.id)?.status).toBe("approved"))
+  })
+})
+
+type Role = "viewer" | "member" | "maintainer"
+const ME = "usr_fake000000000000000000"
+
+function open(server: FakeTeamFilesServer, entry: { id: string; path: string }, name = "plan.md") {
+  const context = server.collabContext()
+  const resolveContext = async () => context
+  const dialog = (next: { id: string; path: string }) => (
+    <NextIntlClientProvider
+      locale="en"
+      timeZone="UTC"
+      messages={{ files: enFiles, teamFiles: enTeamFiles }}
+    >
+      <TeamShareAccessDialog
+        open
+        onOpenChange={jest.fn()}
+        resolveContext={resolveContext}
+        target={{
+          workspaceId: WS,
+          resourceKind: "entry",
+          resourceId: next.id,
+          name,
+          path: next.path,
+        }}
+      />
+    </NextIntlClientProvider>
+  )
+  const view = render(dialog(entry))
+  return { ...view, show: (next: { id: string; path: string }) => view.rerender(dialog(next)) }
+}
+
+function serverAs(role: Role) {
+  const server = new FakeTeamFilesServer({
+    orgId: ORG,
+    workspaces: [{ id: WS, name: "Design", role, featureState: "available" }],
+  })
+  return server
+}
+
+function seedGrant(
+  server: FakeTeamFilesServer,
+  resourceId: string,
+  input: { id: string; grantee: string; by: string; permission?: "read" | "write" }
+) {
+  server.grants.set(input.id, {
+    id: input.id,
+    workspaceId: WS,
+    resourceKind: "entry",
+    resourceId,
+    granteeUserId: input.grantee,
+    permission: input.permission ?? "read",
+    grantedByUserId: input.by,
+    grantedAt: 1,
+  })
+}
+
+describe("what the dialog offers follows what the server allows", () => {
+  beforeEach(() => forgetTeamWorkspaces())
+  const bytes = new Uint8Array([1])
+
+  it("shows a reader who has access, without a way to change it", async () => {
+    const server = serverAs("viewer")
+    const entry = server.seed(WS, "Docs/plan.md", bytes)
+    seedGrant(server, entry.id, { id: "g_other", grantee: "usr_bob", by: "usr_lead" })
+    open(server, entry)
+    expect(await screen.findByTestId("team-access-cannot-share")).toHaveTextContent(
+      /only read this/
+    )
+    expect(await screen.findByTestId("team-access-grant-g_other")).toBeInTheDocument()
+    expect(screen.queryByTestId("team-access-grant-revoke-g_other")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("team-access-recipient-input")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("team-access-tab-requests")).not.toBeInTheDocument()
+    expect(screen.getByText(/See who was given access/)).toBeInTheDocument()
+  })
+
+  it("lets a member share and take back what they gave, and nothing else", async () => {
+    const server = serverAs("member")
+    const entry = server.seed(WS, "Docs/plan.md", bytes)
+    seedGrant(server, entry.id, { id: "g_mine", grantee: "usr_bob", by: ME })
+    seedGrant(server, entry.id, { id: "g_other", grantee: "usr_cy", by: "usr_lead" })
+    open(server, entry)
+    expect(await screen.findByTestId("team-access-recipient-input")).toBeInTheDocument()
+    expect(await screen.findByTestId("team-access-grant-revoke-g_mine")).toBeInTheDocument()
+    expect(screen.getByTestId("team-access-grant-g_other")).toBeInTheDocument()
+    expect(screen.queryByTestId("team-access-grant-revoke-g_other")).not.toBeInTheDocument()
+  })
+
+  it("tells a writer in a restricted folder that only a maintainer lets others in", async () => {
+    const server = serverAs("member")
+    server.seedFolder(WS, "Board").restricted = true
+    const entry = server.seed(WS, "Board/plan.md", bytes)
+    seedGrant(server, entry.id, { id: "g_me", grantee: ME, by: "usr_lead", permission: "write" })
+    open(server, entry)
+    expect(await screen.findByTestId("team-access-cannot-share")).toHaveTextContent(
+      /restricted folder/
+    )
+    expect(screen.queryByTestId("team-access-grant-submit")).not.toBeInTheDocument()
+  })
+
+  it("leaves the decision to a server that cannot say", async () => {
+    const server = serverAs("viewer")
+    const entry = server.seed(WS, "Docs/plan.md", bytes)
+    server.failNext(1, 404, /\/access\?/)
+    open(server, entry)
+    expect(await screen.findByTestId("team-access-recipient-input")).toBeInTheDocument()
+    expect(screen.queryByTestId("team-access-cannot-share")).not.toBeInTheDocument()
+  })
+})
+
+describe("a list that cannot be read", () => {
+  beforeEach(() => forgetTeamWorkspaces())
+  const bytes = new Uint8Array([1])
+
+  it("says the first read failed instead of loading forever, and reads again on Retry", async () => {
+    const user = userEvent.setup()
+    const server = serverAs("maintainer")
+    const entry = server.seed(WS, "Docs/plan.md", bytes)
+    seedGrant(server, entry.id, { id: "g_1", grantee: "usr_bob", by: ME })
+    server.failNext(1, 503, /\/grants\?/)
+    server.failNext(1, 503, /\/access-requests\?/)
+    open(server, entry)
+    const failed = await screen.findByTestId("team-access-grants-error")
+    expect(failed).toHaveTextContent("Couldn’t load this list")
+    expect(screen.queryByTestId("team-access-grants-loading")).not.toBeInTheDocument()
+    // Not reading it is not the same as nobody having access.
+    expect(screen.queryByTestId("team-access-grants-empty")).not.toBeInTheDocument()
+    await user.click(screen.getByTestId("team-access-grants-retry"))
+    expect(await screen.findByTestId("team-access-grant-g_1")).toBeInTheDocument()
+    expect(screen.queryByTestId("team-access-grants-error")).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId("team-access-tab-requests"))
+    expect(await screen.findByTestId("team-access-requests-error")).toBeInTheDocument()
+    await user.click(screen.getByTestId("team-access-requests-retry"))
+    expect(await screen.findByTestId("team-access-requests-empty")).toBeInTheDocument()
+  })
+
+  it("keeps the list when a refresh fails, marked with when it was true", async () => {
+    const user = userEvent.setup()
+    const server = serverAs("maintainer")
+    const entry = server.seed(WS, "Docs/plan.md", bytes)
+    seedGrant(server, entry.id, { id: "g_1", grantee: "usr_bob", by: ME })
+    seedGrant(server, entry.id, { id: "g_2", grantee: "usr_cy", by: ME })
+    open(server, entry)
+    await screen.findByTestId("team-access-grant-g_1")
+    server.failNext(1, 503, /^GET .*\/grants\?/)
+    await user.click(await screen.findByTestId("team-access-grant-revoke-g_1"))
+    const stale = await screen.findByTestId("team-access-grants-stale")
+    expect(stale).toHaveTextContent(/This is the list as of \d/)
+    expect(screen.getByTestId("team-access-grant-g_2")).toBeInTheDocument()
+    await user.click(within(stale).getByTestId("team-access-grants-retry"))
+    await waitFor(() =>
+      expect(screen.queryByTestId("team-access-grants-stale")).not.toBeInTheDocument()
+    )
+    expect(screen.queryByTestId("team-access-grant-g_1")).not.toBeInTheDocument()
+    expect(screen.getByTestId("team-access-grant-g_2")).toBeInTheDocument()
+  })
+
+  it("never shows one file's list under another", async () => {
+    const server = serverAs("maintainer")
+    const first = server.seed(WS, "Docs/plan.md", bytes)
+    const second = server.seed(WS, "Docs/other.md", bytes)
+    seedGrant(server, first.id, { id: "g_1", grantee: "usr_bob", by: ME })
+    const { show } = open(server, first)
+    await screen.findByTestId("team-access-grant-g_1")
+    server.failNext(1, 503, /\/grants\?/)
+    show(second)
+    expect(await screen.findByTestId("team-access-grants-error")).toBeInTheDocument()
+    expect(screen.queryByTestId("team-access-grant-g_1")).not.toBeInTheDocument()
+    // Another account starts over too.
+    act(() => notifyCollabScopeChanged())
+    expect(await screen.findByTestId("team-access-grants-empty")).toBeInTheDocument()
   })
 })

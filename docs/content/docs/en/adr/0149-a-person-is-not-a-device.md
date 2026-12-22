@@ -796,12 +796,21 @@ audit.
   (`?successorUserId=`), somebody already seated there who belongs to the org,
   and the server moves the maintainer role in the same transaction. A guest
   maintainer neither counts as the one who stays nor may be named, since a
-  guest cannot manage the roster; leaving never seats anyone new. Refusals are
+  guest cannot manage the roster; leaving never seats anyone new. For the
+  same reason a guest maintainer who leaves owes no successor and may not name
+  one (2026-12-22). Refusals are
   409 with `reason` `last_maintainer` or `successor_ineligible`. The leave is
   audited as `workspace.member.left`, a handover as `workspace.member.changed`
   with `source.handoverFrom`, both publish membership frames, and coming back
   takes a fresh invitation. The roster shows "Leave workspace" on the reader's
   own row and asks the last maintainer for the successor.
+- **Adding a seat and changing one are different requests** (2026-12-22).
+  On `/v1/orgs/{org}/workspaces/{ws}/members/{user}`, `PUT` seats an org
+  member who holds no seat (409 `seat_already_exists` otherwise) and `PATCH`
+  changes the role of a seat held now. A `PATCH` for a seat that was removed
+  or ran out since the roster was read is refused with 409 `seat_changed`: a
+  role picked from an old list never lets a removed person back in. `POST`
+  stays the upsert that older clients send.
 - **The org's people in one place.** `GET /v1/orgs/{org}/members` answers
   the org's owners and admins, with an org-wide grant, and nobody else: every
   person holding standing in the org (members and guests), each with their

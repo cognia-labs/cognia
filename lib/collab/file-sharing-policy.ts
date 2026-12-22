@@ -3,12 +3,13 @@
 //
 // The plane is authoritative; this cache only saves a round trip per share
 // dialog. It is keyed by endpoint, org and account, so switching any of them
-// can never serve another tenant's policy, and it is refreshed whenever the
-// server reports a newer revision than the one held (the file-share
-// authorization answer carries it), so a tightened policy is seen on the very
-// next share rather than after some expiry.
+// can never serve another tenant's policy. A held policy is dropped when it is
+// known to be out of date: the change feed names a policy save, this device
+// saves one, or an authorization answer carries a newer revision. The one
+// reader that must follow changes made while the feed was down, the file host
+// sync, asks for a fresh read every time.
 
-import type { CollabFileSharingPolicy, CollabFileSharingSettings } from "./client"
+import { CollabError, type CollabFileSharingPolicy, type CollabFileSharingSettings } from "./client"
 import type { CurrentCollabContext } from "./runtime-client"
 
 type PolicyContext = Pick<CurrentCollabContext, "orgId" | "localAccountId"> & {
@@ -18,10 +19,64 @@ type PolicyContext = Pick<CurrentCollabContext, "orgId" | "localAccountId"> & {
   >
 }
 
-const cache = new Map<string, CollabFileSharingPolicy>()
+interface HeldPolicy {
+  policy: CollabFileSharingPolicy
+  /** When the plane last confirmed it. */
+  readAt: number
+}
+
+const cache = new Map<string, HeldPolicy>()
+/** Bumped when a held policy is dropped or replaced, so an older read cannot restore it. */
+const epochs = new Map<string, number>()
+const listeners = new Set<() => void>()
+
+function orgKey(target: { localAccountId: string; orgId: string }): string {
+  return `${target.localAccountId}\n${target.orgId}`
+}
 
 function cacheKey(context: PolicyContext): string {
-  return `${context.client.baseUrl}\n${context.localAccountId}\n${context.orgId}`
+  return `${context.client.baseUrl}\n${orgKey(context)}`
+}
+
+const epochOf = (context: PolicyContext) => epochs.get(orgKey(context)) ?? 0
+const bumpEpoch = (target: { localAccountId: string; orgId: string }) =>
+  epochs.set(orgKey(target), (epochs.get(orgKey(target)) ?? 0) + 1)
+
+function announce(): void {
+  for (const listener of [...listeners]) listener()
+}
+
+/** Hear that an org policy changed, so what was derived from it is derived again. */
+export function onOrgFileSharingPolicyChange(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/** The plane answered, and the answer was a refusal rather than an outage. */
+function isRefusal(error: unknown): boolean {
+  return (
+    error instanceof CollabError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
+  )
+}
+
+export interface GetOrgFileSharingPolicyOptions {
+  /** Do not serve a held policy older than this revision. */
+  minRevision?: number
+  /** Ask the plane even when a policy is held. */
+  refresh?: boolean
+  /**
+   * When the plane cannot be reached, answer with the held policy as long as
+   * it was confirmed within this many milliseconds. Never applies to a
+   * refusal, nor to a policy known to have changed since. Absent: the failure
+   * is thrown.
+   */
+  staleOnOutageMs?: number
 }
 
 /**
@@ -30,16 +85,34 @@ function cacheKey(context: PolicyContext): string {
  */
 export async function getOrgFileSharingPolicy(
   context: PolicyContext,
-  options: { minRevision?: number; refresh?: boolean } = {}
+  options: GetOrgFileSharingPolicyOptions = {}
 ): Promise<CollabFileSharingPolicy> {
   const key = cacheKey(context)
-  const cached = cache.get(key)
-  if (cached && !options.refresh && cached.revision >= (options.minRevision ?? 0)) {
-    return cached
+  const acceptable = (held: HeldPolicy | undefined): held is HeldPolicy =>
+    held !== undefined && held.policy.revision >= (options.minRevision ?? 0)
+  const held = cache.get(key)
+  if (acceptable(held) && !options.refresh) return held.policy
+  for (;;) {
+    const epoch = epochOf(context)
+    let fresh: CollabFileSharingPolicy
+    try {
+      fresh = await context.client.getFileSharingPolicy(context.orgId)
+    } catch (error) {
+      const last = cache.get(key)
+      if (
+        acceptable(last) &&
+        !isRefusal(error) &&
+        Date.now() - last.readAt <= (options.staleOnOutageMs ?? -1)
+      ) {
+        return last.policy
+      }
+      throw error
+    }
+    // The policy changed while this read was on its way: read again.
+    if (epoch !== epochOf(context)) continue
+    cache.set(key, { policy: fresh, readAt: Date.now() })
+    return fresh
   }
-  const fresh = await context.client.getFileSharingPolicy(context.orgId)
-  cache.set(key, fresh)
-  return fresh
 }
 
 /**
@@ -58,12 +131,38 @@ export async function saveOrgFileSharingPolicy(
       ...settings,
       baseRevision,
     })
-    cache.set(key, saved)
+    bumpEpoch(context)
+    cache.set(key, { policy: saved, readAt: Date.now() })
+    announce()
     return saved
   } catch (error) {
+    bumpEpoch(context)
     cache.delete(key)
     throw error
   }
+}
+
+/**
+ * The plane said this org's policy changed (`file_sharing_policy` on the
+ * change feed): drop what is held and tell the listeners. A frame for the
+ * revision already held, this device's own save, changes nothing.
+ */
+export function invalidateOrgFileSharingPolicy(
+  target: { localAccountId: string; orgId: string },
+  revision?: number
+): void {
+  const suffix = `\n${orgKey(target)}`
+  const keys = [...cache.keys()].filter((key) => key.endsWith(suffix))
+  if (
+    revision !== undefined &&
+    keys.length > 0 &&
+    keys.every((key) => cache.get(key)!.policy.revision >= revision)
+  ) {
+    return
+  }
+  bumpEpoch(target)
+  for (const key of keys) cache.delete(key)
+  announce()
 }
 
 /**
@@ -72,4 +171,5 @@ export async function saveOrgFileSharingPolicy(
  */
 export function forgetOrgFileSharingPolicies(): void {
   cache.clear()
+  epochs.clear()
 }

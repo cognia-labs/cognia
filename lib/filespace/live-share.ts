@@ -8,8 +8,9 @@
  * floor on its own. What it cannot know is the collaboration plane: a
  * conversation shared through an org may have its files published only by a
  * member the server allows (`files.share` plus the org policy). That answer is
- * asked here, before the host is asked for anything, exactly as
- * `createFileShare` does for snapshot links.
+ * asked here, before the host is asked for anything, as `createFileShare` does
+ * for snapshot links, but about this way of sharing: an org may forbid public
+ * links and still let members open each other's files live.
  *
  * A share for the conversation's members (`audience.kind === "collab"`, P3)
  * needs one more thing first: the host must be registered as the shared
@@ -89,7 +90,7 @@ export async function createLiveFileShare(
   if (forMembers && !session?.collaboration) throw refused("collab_host_unregistered")
   if (session?.collaboration) {
     try {
-      await deps.authorizeSharedSession(session)
+      await deps.authorizeSharedSession(session, undefined, forMembers ? "live" : "credentials")
     } catch (error) {
       throw refused(
         error instanceof SharedSessionAccessError && error.reason === "forbidden"

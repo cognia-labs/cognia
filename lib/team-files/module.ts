@@ -21,7 +21,7 @@ export default defineHostModule({
   kind: "module",
   stage: "beta",
   acceptance: { realSmoke: "pending" },
-  dependsOn: ["collab", "files-library"],
+  dependsOn: ["collab", "data", "files-library"],
   provides: [
     { port: "team-files", load: () => import("./ports/team-files") },
     { port: "team-file-run-inputs", load: () => import("./ports/run-inputs") },

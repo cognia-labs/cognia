@@ -1,5 +1,7 @@
-import { CollabConflictError, type CollabFileSharingPolicy } from "./client"
+import { CollabConflictError, CollabError, type CollabFileSharingPolicy } from "./client"
 import {
+  invalidateOrgFileSharingPolicy,
+  onOrgFileSharingPolicyChange,
   forgetOrgFileSharingPolicies,
   getOrgFileSharingPolicy,
   saveOrgFileSharingPolicy,
@@ -89,5 +91,81 @@ describe("saveOrgFileSharingPolicy", () => {
     )
     await getOrgFileSharingPolicy(a)
     expect(a.client.getFileSharingPolicy).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("an outage while a fresh read is asked for", () => {
+  afterEach(() => jest.useRealTimers())
+
+  it("keeps the last confirmed policy for the grace period only", async () => {
+    jest.useFakeTimers()
+    const a = context()
+    await getOrgFileSharingPolicy(a)
+    a.client.getFileSharingPolicy.mockRejectedValue(new TypeError("fetch failed"))
+    const read = () => getOrgFileSharingPolicy(a, { refresh: true, staleOnOutageMs: 1_000 })
+    await expect(getOrgFileSharingPolicy(a, { refresh: true })).rejects.toThrow("fetch failed")
+    jest.setSystemTime(Date.now() + 1_000)
+    await expect(read()).resolves.toEqual(policy(1))
+    // An answer from the cache does not renew it.
+    jest.setSystemTime(Date.now() + 1)
+    await expect(read()).rejects.toThrow("fetch failed")
+  })
+
+  it("treats a server error as an outage and a refusal as an answer", async () => {
+    const a = context()
+    await getOrgFileSharingPolicy(a)
+    const read = () => getOrgFileSharingPolicy(a, { refresh: true, staleOnOutageMs: 60_000 })
+    a.client.getFileSharingPolicy.mockRejectedValueOnce(new CollabError(503, "down"))
+    await expect(read()).resolves.toEqual(policy(1))
+    a.client.getFileSharingPolicy.mockRejectedValueOnce(new CollabError(403, "left the org"))
+    await expect(read()).rejects.toThrow("left the org")
+  })
+})
+
+describe("invalidateOrgFileSharingPolicy", () => {
+  const target = { localAccountId: "acct", orgId: "org_a" }
+
+  it("drops the held policy and tells listeners, for that org only", async () => {
+    const [a, b] = [context(), context({ orgId: "org_b" })]
+    await getOrgFileSharingPolicy(a)
+    await getOrgFileSharingPolicy(b)
+    const heard = jest.fn()
+    const stop = onOrgFileSharingPolicyChange(heard)
+    invalidateOrgFileSharingPolicy(target, 2)
+    expect(heard).toHaveBeenCalledTimes(1)
+    // The policy is known to have changed: an outage must not bring it back.
+    a.client.getFileSharingPolicy.mockRejectedValueOnce(new TypeError("fetch failed"))
+    await expect(getOrgFileSharingPolicy(a, { staleOnOutageMs: 60_000 })).rejects.toThrow()
+    await getOrgFileSharingPolicy(b)
+    expect(b.client.getFileSharingPolicy).toHaveBeenCalledTimes(1)
+    stop()
+    invalidateOrgFileSharingPolicy(target, 3)
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+
+  it("ignores the frame for this device's own save, which listeners already heard", async () => {
+    const a = context()
+    const heard = jest.fn()
+    const stop = onOrgFileSharingPolicyChange(heard)
+    const { revision: _revision, ...settings } = policy(0, false)
+    await saveOrgFileSharingPolicy(a, settings, 1)
+    expect(heard).toHaveBeenCalledTimes(1)
+    invalidateOrgFileSharingPolicy(target, 2)
+    expect(heard).toHaveBeenCalledTimes(1)
+    await getOrgFileSharingPolicy(a)
+    expect(a.client.getFileSharingPolicy).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it("does not let a read that began before the change restore the old policy", async () => {
+    const a = context()
+    let answer!: (value: CollabFileSharingPolicy) => void
+    a.client.getFileSharingPolicy
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValueOnce(policy(2, false))
+    const read = getOrgFileSharingPolicy(a)
+    invalidateOrgFileSharingPolicy(target, 2)
+    answer(policy(1))
+    await expect(read).resolves.toEqual(policy(2, false))
   })
 })

@@ -1079,6 +1079,8 @@ pub struct IssueQuery {
     /// caller who traverses the whole org may ask for; the route decides that,
     /// and passing `Some(vec![])` legitimately yields nothing.
     pub workspace_scope: Option<Vec<String>>,
+    /// Only rows whose `updated_at` is at or after this.
+    pub updated_since: Option<i64>,
     pub after: Option<(f64, i64, String)>,
     pub limit: Option<i64>,
 }
@@ -1139,6 +1141,8 @@ pub struct PlanQuery {
     pub status: Option<PlanStatus>,
     /// Restrict to these workspaces, exactly as [`IssueQuery::workspace_scope`].
     pub workspace_scope: Option<Vec<String>>,
+    /// Only rows whose `updated_at` is at or after this.
+    pub updated_since: Option<i64>,
     pub after: Option<(f64, i64, String)>,
     pub limit: Option<i64>,
 }
@@ -1178,6 +1182,8 @@ pub struct RunQuery {
     /// Only `queued`/`running`, for the "N agents working" question.
     pub active_only: bool,
     pub workspace_scope: Option<Vec<String>>,
+    /// Only rows whose `updated_at` is at or after this.
+    pub updated_since: Option<i64>,
     pub after: Option<(f64, i64, String)>,
     pub limit: Option<i64>,
 }
@@ -1875,6 +1881,15 @@ impl InMemoryStore {
         self.tables.read().now_ms()
     }
 
+    /// Move the write stamp of one issue, plan or run.
+    #[cfg(test)]
+    pub(crate) fn stamp_row(&self, id: &str, updated_at: i64) {
+        let mut tables = self.tables.write();
+        if let Some(row) = tables.issues.get_mut(id) { row.updated_at = updated_at; }
+        if let Some(row) = tables.plans.get_mut(id) { row.updated_at = updated_at; }
+        if let Some(row) = tables.runs.get_mut(id) { row.updated_at = updated_at; }
+    }
+
     pub fn add_org_member(&self, org_id: &str, user_id: &str, role: OrgRole) {
         self.tables
             .write()
@@ -2131,19 +2146,25 @@ pub(crate) type SeatStanding = (Option<OrgRole>, Option<WorkspaceRole>);
 /// must never mint a seat. The handover is one for one, so leaving never
 /// grows the maintainer count. Without a successor, a maintainer leaves only
 /// while another org member still holds a maintainer seat.
+///
+/// The same rule reads the leaver: a guest holding a maintainer seat never
+/// managed the roster, so they owe nobody a handover and have none to give.
 pub(crate) fn plan_workspace_leave(
+    leaver_org_role: Option<OrgRole>,
     seat: WorkspaceRole,
     other_managing_maintainers: usize,
     successor: Option<SeatStanding>,
 ) -> Result<(), StoreError> {
+    let managing = seat == WorkspaceRole::Maintainer
+        && cognia_tenant_auth::actions::may_manage_workspace_members(leaver_org_role, Some(seat));
     match successor {
         Some((org_role, workspace_role)) => {
-            if seat != WorkspaceRole::Maintainer || org_role.is_none() || workspace_role.is_none() {
+            if !managing || org_role.is_none() || workspace_role.is_none() {
                 return Err(StoreError::Refused("successor_ineligible"));
             }
             Ok(())
         }
-        None if seat == WorkspaceRole::Maintainer && other_managing_maintainers == 0 => {
+        None if managing && other_managing_maintainers == 0 => {
             Err(StoreError::Refused("last_maintainer"))
         }
         None => Ok(()),
@@ -3226,6 +3247,9 @@ impl Store for InMemoryStore {
         let target_workspace = tables.workspace_memberships.get(&(org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned())).copied();
         authorize_workspace_role_mutation(actor_org, actor_workspace, target_workspace, Some(role))?;
         let old = tables.active_workspace_role(org_id, workspace_id, user_id, context.now);
+        if context.source["updateOnly"] == true && old.is_none() {
+            return Err(StoreError::Refused("seat_changed"));
+        }
         if context.source["createOnly"] == true {
             if !tables.org_memberships.contains_key(&(org_id.to_owned(), user_id.to_owned())) {
                 return Err(StoreError::NotFound);
@@ -3500,7 +3524,7 @@ impl Store for InMemoryStore {
                 && !tables.is_seat_expired(key, context.now)
                 && tables.active_org_role(org_id, &key.2).is_some()
         }).count();
-        plan_workspace_leave(seat, other_managing_maintainers, successor.map(|(_, org, ws)| (org, ws)))?;
+        plan_workspace_leave(tables.active_org_role(org_id, user_id), seat, other_managing_maintainers, successor.map(|(_, org, ws)| (org, ws)))?;
         tables.workspace_memberships.remove(&seat_key(user_id));
         tables.seat_expiry.remove(&seat_key(user_id));
         tables.standing.record(org_id, Some(user_id), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, context.now);
@@ -3594,6 +3618,7 @@ impl Store for InMemoryStore {
                     .as_ref()
                     .is_none_or(|id| issue.assignee.as_ref().is_some_and(|actor| &actor.id == id))
             })
+            .filter(|issue| query.updated_since.is_none_or(|since| issue.updated_at >= since))
             .cloned()
             .collect();
         rows.sort_by(|a, b| {
@@ -3784,6 +3809,7 @@ impl Store for InMemoryStore {
                     .is_none_or(|id| &plan.workspace_id == id)
             })
             .filter(|plan| query.status.is_none_or(|status| plan.status == status))
+            .filter(|plan| query.updated_since.is_none_or(|since| plan.updated_at >= since))
             // A listing carries no steps, matching what Postgres returns from
             // the header-only query.
             .map(|plan| Plan {
@@ -3966,6 +3992,7 @@ impl Store for InMemoryStore {
                     .is_none_or(|id| run.plan_id.as_ref() == Some(id))
             })
             .filter(|run| !query.active_only || run.status.is_active())
+            .filter(|run| query.updated_since.is_none_or(|since| run.updated_at >= since))
             .cloned()
             .collect();
         rows.sort_by(|a, b| {
@@ -4413,6 +4440,9 @@ impl PgStore {
             .batch_execute(include_str!(
                 "../migrations/0033_multi_user_isolation_ledger.sql"
             ))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0036_change_listing_indexes.sql"))
             .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
@@ -5785,6 +5815,16 @@ impl Store for PgStore {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, &input.org_id).await?;
         crate::chat_store::pg_lock_invite_standing(&transaction, &input.org_id, false).await?;
+        // One person at a time: two invitations accepted at once by the same
+        // new subject would each find no identity below and create a user
+        // apiece. Waiting here makes the second read the first one's row.
+        transaction
+            .query_one(
+                "SELECT pg_advisory_xact_lock(hashtextextended('cognia.collab.identity:' || jsonb_build_array($1::text, $2::text, $3::text)::text, 0))",
+                &[&input.identity_provider, &input.identity_tenant, &input.identity_subject],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
         // The final word on suspension is in the redeeming transaction.
         let suspended: bool = transaction
             .query_one("SELECT EXISTS (SELECT 1 FROM org_suspensions WHERE org_id = $1)", &[&input.org_id])
@@ -5834,8 +5874,7 @@ impl Store for PgStore {
         transaction
             .execute(
                 "INSERT INTO users (id, display_name, created_at, updated_at) \
-                 VALUES ($1, $2, $3, $3) \
-                 ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name, updated_at = EXCLUDED.updated_at",
+                 VALUES ($1, $2, $3, $3) ON CONFLICT DO NOTHING",
                 &[&user_id, &input.display_name, &input.now],
             )
             .await
@@ -5904,6 +5943,16 @@ impl Store for PgStore {
         } else {
             (None, None)
         };
+        // After the seat, not before: row-level security shows a person to an
+        // org only while they hold one, so somebody who gave up their last
+        // seat could not be updated until this invitation seated them again.
+        transaction
+            .execute(
+                "UPDATE users SET display_name = $2, updated_at = $3 WHERE id = $1",
+                &[&user_id, &input.display_name, &input.now],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
         transaction
             .execute(
                 "INSERT INTO external_identities \
@@ -6237,7 +6286,7 @@ impl Store for PgStore {
             .map_err(|error| StoreError::Database(error.to_string()))?;
         transaction
             .execute(
-                "INSERT INTO users (id, display_name, email, created_at, updated_at)                  VALUES ($1, $2, $3, $4, $4)                  ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name,                    email = COALESCE(EXCLUDED.email, users.email), updated_at = EXCLUDED.updated_at",
+                "INSERT INTO users (id, display_name, email, created_at, updated_at)                  VALUES ($1, $2, $3, $4, $4) ON CONFLICT DO NOTHING",
                 &[&input.user_id, &input.display_name, &input.email, &input.now],
             )
             .await
@@ -6246,6 +6295,15 @@ impl Store for PgStore {
             .execute(
                 "INSERT INTO org_memberships (org_id, user_id, role, created_at, updated_at)                  VALUES ($1, $2, 'owner', $3, $3)                  ON CONFLICT (org_id, user_id) DO UPDATE SET role = 'owner', updated_at = EXCLUDED.updated_at",
                 &[&input.org_id, &input.user_id, &input.now],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        // Only now is the person visible to this org, so only now can an
+        // upsert's update half pass `users`' policy (a resumed claim).
+        transaction
+            .execute(
+                "UPDATE users SET display_name = $2, email = COALESCE($3, email), updated_at = $4 WHERE id = $1",
+                &[&input.user_id, &input.display_name, &input.email, &input.now],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
@@ -6479,6 +6537,11 @@ impl Store for PgStore {
             .map(|seat| seat.role.as_str().to_owned());
         // Seats are granted and changed only in an active workspace.
         pg_workspace_writable(&transaction, org_id, workspace_id).await?;
+        // A role change names a seat that is held now. One removed or lapsed
+        // since the caller read the roster is not granted again.
+        if context.source["updateOnly"] == true && old.is_none() {
+            return Err(StoreError::Refused("seat_changed"));
+        }
         // The membership locks above keep the org seat stable until commit.
         let create_only = context.source["createOnly"] == true;
         if create_only && transaction.query_opt(
@@ -6949,7 +7012,7 @@ impl Store for PgStore {
             Some(successor) => Some((successor, locked_org_role(&org_rows, successor)?, active_role_of(successor)?)),
             None => None,
         };
-        plan_workspace_leave(seat, other_managing_maintainers as usize, successor.map(|(_, org, ws)| (org, ws)))?;
+        plan_workspace_leave(locked_org_role(&org_rows, user_id)?, seat, other_managing_maintainers as usize, successor.map(|(_, org, ws)| (org, ws)))?;
         transaction.execute(
             "DELETE FROM workspace_memberships WHERE org_id=$1 AND workspace_id=$2 AND user_id=$3",
             &[&org_id, &workspace_id, &user_id],
@@ -7086,6 +7149,7 @@ impl Store for PgStore {
                        AND ($4::text IS NULL OR assignee_id = $4) \
                        AND ($5::text[] IS NULL OR workspace_id = ANY($5)) \
                        AND ($6::float8 IS NULL OR board_order > $6 OR (board_order = $6 AND (updated_at < $7 OR (updated_at = $7 AND id COLLATE \"C\" > $8::text)))) \
+                       AND ($10::bigint IS NULL OR updated_at >= $10) \
                      ORDER BY board_order ASC, updated_at DESC, id COLLATE \"C\" ASC LIMIT $9"
                 ),
                 &[
@@ -7098,6 +7162,7 @@ impl Store for PgStore {
                     &query.after.as_ref().map(|key| key.1),
                     &query.after.as_ref().map(|key| key.2.as_str()),
                     &query.limit,
+                    &query.updated_since,
                 ],
             )
             .await
@@ -7376,6 +7441,7 @@ impl Store for PgStore {
                        AND ($3::text IS NULL OR status = $3) \
                        AND ($4::text[] IS NULL OR workspace_id = ANY($4)) \
                        AND ($5::bigint IS NULL OR updated_at < $5 OR (updated_at = $5 AND id COLLATE \"C\" > $6::text)) \
+                       AND ($8::bigint IS NULL OR updated_at >= $8) \
                      ORDER BY updated_at DESC, id COLLATE \"C\" ASC LIMIT $7"
                 ),
                 &[
@@ -7386,6 +7452,7 @@ impl Store for PgStore {
                     &query.after.as_ref().map(|key| key.1),
                     &query.after.as_ref().map(|key| key.2.as_str()),
                     &query.limit,
+                    &query.updated_since,
                 ],
             )
             .await
@@ -7631,6 +7698,7 @@ impl Store for PgStore {
                        AND ($5::text[] IS NULL OR workspace_id = ANY($5)) \
                        AND (NOT $6::bool OR status IN ('queued', 'running')) \
                        AND ($7::bigint IS NULL OR started_at < $7 OR (started_at = $7 AND id COLLATE \"C\" > $8::text)) \
+                       AND ($10::bigint IS NULL OR updated_at >= $10) \
                      ORDER BY started_at DESC, id COLLATE \"C\" ASC LIMIT $9"
                 ),
                 &[
@@ -7643,6 +7711,7 @@ impl Store for PgStore {
                     &query.after.as_ref().map(|key| key.1),
                     &query.after.as_ref().map(|key| key.2.as_str()),
                     &query.limit,
+                    &query.updated_since,
                 ],
             )
             .await

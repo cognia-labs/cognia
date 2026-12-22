@@ -291,3 +291,9 @@ collaboration server.
 - The workspace mounts become the top-level roots of the **Workspace** tab. A folder row is no longer handed from one tab to another.
 
 Snapshot links, live network-drive grants and team access are offered from one Share dialog. For each way, the dialog states who can read, whether it is a snapshot or live, when it expires and how to revoke it. The upload and artifact projection in `lib/filespace/sources.ts` is shared with the Files library instead of kept as a second copy.
+
+## Amendment — 2026-12-22 (organization policy reaches running shares)
+
+- **Propagation.** Saving the organization's file-sharing policy publishes a `file_sharing_policy` feed frame. It drops the cached policy on every connected client, and a running host pushes the new policy at once. The host sync also reads the policy from the server on every pass, so a lost frame costs at most one interval. When the server cannot be reached, the last policy read stays in force for five minutes. After that, or on a refusal, the policy counts as unreadable and organization grants are suspended until it can be read again.
+- **One switch per way of sharing.** The export authorization takes three scopes: `files` (public snapshots), `files-live` (members) and `files-credentials` (network-drive credentials). Live sharing no longer depends on public snapshots being allowed. A server that does not know the live scopes is asked for `files` instead, which can refuse more than the policy meant but never less.
+- **Cleanup follows the registration.** The host asks the collaboration server about every conversation it is registered for, not only those with an open grant, so a registration without grants also ends when its conversation is deleted.

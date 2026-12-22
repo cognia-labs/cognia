@@ -217,6 +217,7 @@ export function membershipFailureMessage(failure: MembershipAdminFailure): {
 
 /** Membership and lifecycle decisions named by the collaboration server. */
 const MEMBERSHIP_REFUSALS: Record<string, string> = {
+  seat_changed: "errors.seatChanged",
   last_maintainer: "errors.lastMaintainer",
   successor_ineligible: "errors.successorIneligible",
   recipient_unverifiable: "errors.recipientUnverifiable",

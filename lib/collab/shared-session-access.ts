@@ -5,7 +5,7 @@ import {
   SHARED_SESSION_READ_REFUSED,
   SHARED_SESSION_SERVER_REQUIRED,
 } from "@/types/modules/ports/shared-session-access"
-import { CollabError } from "./client"
+import { CollabError, type SessionFileShareUse } from "./client"
 import { authorizeSessionAction } from "./session-permissions"
 import { resolveCurrentCollabContext, type CurrentCollabContext } from "./runtime-client"
 
@@ -77,7 +77,9 @@ async function assertSharedSessionAccess(
 }
 
 /**
- * May the current person publish a shared conversation's files (ADR-0222)?
+ * May the current person share a shared conversation's files this way: as a
+ * public snapshot (the default), live to its members, or live to credential
+ * holders (ADR-0222)?
  * Resolves to `null` for a conversation that is not shared — local policy
  * alone decides there — or to the org and the policy revision the server
  * decided under. A refusal by role or by org policy is `forbidden`; an
@@ -86,7 +88,8 @@ async function assertSharedSessionAccess(
  */
 export async function assertSharedSessionFileShare(
   session: Pick<ChatSession, "collaboration">,
-  resolveContext: () => Promise<CurrentCollabContext | null> = resolveCurrentCollabContext
+  resolveContext: () => Promise<CurrentCollabContext | null> = resolveCurrentCollabContext,
+  use: SessionFileShareUse = "snapshot"
 ): Promise<{ orgId: string; policyRevision: number } | null> {
   const binding = session.collaboration
   if (!binding) return null
@@ -100,7 +103,7 @@ export async function assertSharedSessionFileShare(
   }
   let decided: { policyRevision: number }
   try {
-    decided = await context.client.authorizeSessionFileShare(binding.orgId, binding.sessionId)
+    decided = await context.client.authorizeSessionFileShare(binding.orgId, binding.sessionId, use)
   } catch (error) {
     throw new SharedSessionAccessError(
       error instanceof CollabError && error.status === 403 ? "forbidden" : "not_found"

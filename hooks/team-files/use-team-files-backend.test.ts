@@ -429,4 +429,97 @@ describe("useTeamFilesBackend", () => {
     expect(result.current.source.contentMatches?.has(hit.key)).toBe(true)
     expect(result.current.source.searchSnippets?.get(hit.key)).toBe("Deep/Nested")
   })
+
+  describe("paging a search", () => {
+    const searching = (
+      deps: ReturnType<typeof setup>["deps"],
+      input: { search: string; searchScope?: "workspace" | "org" }
+    ) =>
+      renderHook(
+        (props: { search: string; searchScope?: "workspace" | "org" }) =>
+          useTeamFilesBackend(place(), "suggested", { ...deps, searchDebounceMs: 0, ...props }),
+        { initialProps: input }
+      )
+    const matched = (result: { current: ReturnType<typeof useTeamFilesBackend> }) =>
+      result.current.source.contentMatches?.size ?? 0
+    const searches = (server: FakeTeamFilesServer) =>
+      server.requests.filter((request) => request.includes("/search?"))
+
+    it("reaches matches past the first hundred by the search's own cursor", async () => {
+      const { server, deps } = setup()
+      for (let index = 0; index < 205; index++) {
+        server.seed(WS, `Deep/report-${String(index).padStart(3, "0")}.md`, bytes("r"))
+      }
+      const { result } = searching(deps, { search: "report" })
+      await waitFor(() => expect(matched(result)).toBe(100))
+      expect(result.current.source.hasMoreEntries).toBe(true)
+      // Nothing is cut off, so nothing says so.
+      expect(result.current.source.searchTruncated).toBeUndefined()
+
+      await act(() => result.current.source.loadMoreEntries!())
+      expect(matched(result)).toBe(200)
+      // Two clicks before the page answers ask once.
+      await act(async () => {
+        await Promise.all([
+          result.current.source.loadMoreEntries!(),
+          result.current.source.loadMoreEntries!(),
+        ])
+      })
+      expect(matched(result)).toBe(205)
+      expect(result.current.source.hasMoreEntries).toBe(false)
+      expect(searches(server)).toHaveLength(3)
+      expect(searches(server).at(-1)).toContain("cursor=200")
+      expect(result.current.source.entries!.some((e) => e.title === "report-204.md")).toBe(true)
+    })
+
+    it("offers no folder page under the matches of a finished search", async () => {
+      const { server, deps } = setup()
+      for (const name of ["a.txt", "b.txt", "c.txt"]) server.seed(WS, name, bytes(name))
+      const { result, rerender } = searching({ ...deps, pageLimit: 1 } as typeof deps, {
+        search: "b.txt",
+      })
+      await waitFor(() => expect(matched(result)).toBe(1))
+      expect(result.current.source.hasMoreEntries).toBe(false)
+      rerender({ search: "" })
+      await waitFor(() => expect(result.current.source.hasMoreEntries).toBe(true))
+    })
+
+    it("drops a page of the scope that was left", async () => {
+      const { server, deps } = setup()
+      for (let index = 0; index < 150; index++) {
+        server.seed(WS, `report-${String(index).padStart(3, "0")}.md`, bytes("r"))
+      }
+      const { result, rerender } = searching(deps, { search: "report" })
+      await waitFor(() => expect(matched(result)).toBe(100))
+      let late!: Promise<void>
+      act(() => {
+        late = result.current.source.loadMoreEntries!()
+      })
+      rerender({ search: "report", searchScope: "org" })
+      await act(() => late)
+      await waitFor(() => expect(matched(result)).toBe(100))
+      expect(result.current.source.hasMoreEntries).toBe(true)
+      expect(result.current.source.loadingMoreEntries).toBe(false)
+      await act(() => result.current.source.loadMoreEntries!())
+      expect(matched(result)).toBe(150)
+      expect(searches(server).at(-1)).toContain(`/v1/orgs/${ORG}/team-files/search`)
+    })
+
+    it("keeps the matches when the next page fails, and retries that page", async () => {
+      const { server, deps } = setup()
+      for (let index = 0; index < 120; index++) {
+        server.seed(WS, `report-${String(index).padStart(3, "0")}.md`, bytes("r"))
+      }
+      const { result } = searching(deps, { search: "report" })
+      await waitFor(() => expect(matched(result)).toBe(100))
+      server.failNext(1, 503, /\/search\?/)
+      await act(() => result.current.source.loadMoreEntries!())
+      expect(result.current.source.searchError).toBe("team_files_unavailable")
+      expect(matched(result)).toBe(100)
+      act(() => result.current.source.retrySearch!())
+      await waitFor(() => expect(matched(result)).toBe(120))
+      expect(result.current.source.searchError).toBeUndefined()
+      expect(searches(server).at(-1)).toContain("cursor=100")
+    })
+  })
 })

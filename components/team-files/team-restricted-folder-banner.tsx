@@ -3,10 +3,11 @@
 /**
  * Inline restricted-folder banner: shown when opening a restricted team
  * folder returns 403 `restricted_folder`, allowing the person to submit an
- * access request directly to workspace maintainers.
+ * access request directly to workspace maintainers. A request already made for
+ * it shows where it stands instead of the empty form.
  */
 
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { CheckCircle2Icon, LockIcon, SendIcon } from "lucide-react"
@@ -26,7 +27,9 @@ import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { isTeamFilesError } from "@/lib/team-files/errors"
 import { teamFilesErrorCode } from "@/lib/team-files/files-entries"
 import type { TeamRestrictedFolderBannerProps } from "@/types/modules/ports/team-files"
-import type { TeamFileGrantPermission } from "@/types/team-files"
+import type { TeamFileAccessRequest, TeamFileGrantPermission } from "@/types/team-files"
+
+import { TeamAccessRequestsDialog } from "./team-access-requests-dialog"
 
 export interface TeamRestrictedFolderBannerInternalProps extends TeamRestrictedFolderBannerProps {
   resolveContext?: () => Promise<CurrentCollabContext | null>
@@ -44,7 +47,41 @@ export function TeamRestrictedFolderBanner({
   const [permission, setPermission] = useState<TeamFileGrantPermission>("read")
   const [reason, setReason] = useState("")
   const [busy, setBusy] = useState(false)
-  const [submitted, setSubmitted] = useState(false)
+  /** The folder a request was just sent for: the banner outlives a change of folder. */
+  const [submittedFor, setSubmittedFor] = useState<string | null>(null)
+  const [requestsOpen, setRequestsOpen] = useState(false)
+  const [earlier, setEarlier] = useState<{
+    folderId: string
+    request: TeamFileAccessRequest | undefined
+  } | null>(null)
+
+  /** This person's newest request for this folder. Not knowing it leaves the form as it is. */
+  const readEarlier = useCallback(async () => {
+    if (!session) return undefined
+    const requests = await session.client.listAccessRequests(workspaceId)
+    return requests
+      .filter(
+        (request) =>
+          request.requesterUserId === session.userId &&
+          request.resourceKind === "folder" &&
+          request.resourceId === folderId
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)[0]
+  }, [session, workspaceId, folderId])
+  useEffect(() => {
+    let cancelled = false
+    readEarlier().then(
+      (request) => {
+        if (!cancelled) setEarlier({ folderId, request })
+      },
+      () => undefined
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [readEarlier, folderId])
+  const last = earlier?.folderId === folderId ? earlier.request : undefined
+  const waiting = submittedFor === folderId || last?.status === "pending"
 
   const submit = async () => {
     if (!session) return
@@ -56,11 +93,11 @@ export function TeamRestrictedFolderBanner({
         requestedPermission: permission,
         ...(reason.trim() ? { reason: reason.trim() } : {}),
       })
-      setSubmitted(true)
+      setSubmittedFor(folderId)
       toast.success(t("access.requestSubmitted"))
     } catch (error) {
       if (isTeamFilesError(error) && error.reason === "access_request_exists") {
-        setSubmitted(true)
+        setSubmittedFor(folderId)
         toast.info(tFiles("errors.team_files_access_request_exists"))
         return
       }
@@ -88,13 +125,30 @@ export function TeamRestrictedFolderBanner({
         </div>
       </div>
 
-      {submitted ? (
+      {!waiting && last?.status === "denied" ? (
+        <p className="text-xs text-muted-foreground" data-testid="team-restricted-request-denied">
+          {last.reviewNote
+            ? t("requests.deniedWithNote", { note: last.reviewNote })
+            : t("requests.denied")}
+        </p>
+      ) : null}
+
+      {waiting ? (
         <div
-          className="flex items-center gap-2 text-sm text-emerald-600 dark:text-emerald-400"
+          className="flex flex-wrap items-center gap-2 text-sm text-emerald-600 dark:text-emerald-400"
           data-testid="team-restricted-request-sent"
         >
           <CheckCircle2Icon className="size-4" aria-hidden />
           <span>{t("access.requestPendingNotice")}</span>
+          <Button
+            variant="link"
+            size="sm"
+            className="h-auto p-0"
+            onClick={() => setRequestsOpen(true)}
+            data-testid="team-restricted-view-requests"
+          >
+            {t("requests.viewMine")}
+          </Button>
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
@@ -130,6 +184,12 @@ export function TeamRestrictedFolderBanner({
           </Button>
         </div>
       )}
+      <TeamAccessRequestsDialog
+        open={requestsOpen}
+        onOpenChange={setRequestsOpen}
+        initialTab="mine"
+        {...(resolveContext ? { resolveContext } : {})}
+      />
     </Surface>
   )
 }

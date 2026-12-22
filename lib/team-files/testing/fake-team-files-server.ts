@@ -26,6 +26,7 @@ import type {
   TeamFileListItem,
   TeamFilePin,
   TeamFileRecipient,
+  TeamFileResourceAccess,
   TeamFileResourceKind,
   TeamFileRetentionMode,
   TeamFileSearchHit,
@@ -460,6 +461,46 @@ export class FakeTeamFilesServer {
     return granted ? null : deepestRestricted
   }
 
+  /**
+   * What the person may do with a resource, as the server decides it; the
+   * folder that shuts them out, or null when there is no such resource.
+   */
+  private accessTo(
+    workspaceId: string,
+    kind: TeamFileResourceKind,
+    id: string
+  ): TeamFileResourceAccess | TeamFileFolder | null {
+    const path = kind === "folder" ? this.folders.get(id)?.path : this.entries.get(id)?.entry.path
+    if (path === undefined) return null
+    const now = this.now()
+    const chain = path
+      .split("/")
+      .map((_, index, all) => this.liveFolder(workspaceId, all.slice(0, index + 1).join("/")))
+      .filter((folder): folder is TeamFileFolder => Boolean(folder))
+    const restricted = chain.filter((folder) => folder.restricted).at(-1)
+    // Inside a restricted folder only what was granted there, or deeper, counts.
+    const counting = restricted ? chain.slice(chain.indexOf(restricted)) : chain
+    const role = this.workspaces.find((w) => w.id === workspaceId)?.role ?? "member"
+    const permissions = [...this.grants.values()]
+      .filter(
+        (grant) =>
+          grant.workspaceId === workspaceId &&
+          grant.granteeUserId === this.userId &&
+          !grant.revokedAt &&
+          (!grant.expiresAt || grant.expiresAt > now) &&
+          (grant.resourceId === id || counting.some((folder) => folder.id === grant.resourceId))
+      )
+      .map((grant) => grant.permission)
+    if (restricted && role !== "maintainer" && permissions.length === 0) return restricted
+    const writes = permissions.includes("write") || (role === "member" && restricted === undefined)
+    return {
+      access: role === "maintainer" ? "manage" : writes ? "write" : "read",
+      canShare: role === "maintainer" || (writes && restricted === undefined),
+      canManage: role === "maintainer",
+      ...(restricted ? { restrictedFolderId: restricted.id } : {}),
+    }
+  }
+
   private defaultSettings(workspaceId: string): TeamFileSettings {
     let s = this.workspaceSettings.get(workspaceId)
     if (!s) {
@@ -680,6 +721,16 @@ export class FakeTeamFilesServer {
     }
     if (parts[0] === "folders" && rest !== "/folders/move" && rest !== "/folders/trash") {
       return this.folderRoute(workspaceId, parts.slice(1), method, url, body)
+    }
+    if (rest === "/access" && method === "GET") {
+      if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+      const access = this.accessTo(
+        workspaceId,
+        url.searchParams.get("resourceKind") as TeamFileResourceKind,
+        url.searchParams.get("resourceId") ?? ""
+      )
+      if (access === null) return json({ error: "not found" }, 404)
+      return "id" in access ? this.restrictedError(access) : json(access)
     }
     if (parts[0] === "grants") {
       if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
@@ -1358,6 +1409,12 @@ export class FakeTeamFilesServer {
         permission: TeamFileGrantPermission
         expiresAt?: number
       }
+      const access = this.accessTo(workspaceId, fields.resourceKind, fields.resourceId)
+      if (access === null) return json({ error: "not found" }, 404)
+      if ("id" in access) return this.restrictedError(access)
+      if (!access.canShare) {
+        return json({ error: "forbidden", reason: "maintainer_required" }, 403)
+      }
       const existing = [...this.grants.values()].find(
         (g) =>
           g.workspaceId === workspaceId &&
@@ -1400,6 +1457,10 @@ export class FakeTeamFilesServer {
     if (rest.length === 1 && method === "DELETE") {
       const grant = this.grants.get(rest[0]!)
       if (!grant || grant.workspaceId !== workspaceId) return json({ error: "not found" }, 404)
+      const role = this.workspaces.find((w) => w.id === workspaceId)?.role ?? "member"
+      if (role !== "maintainer" && grant.grantedByUserId !== this.userId) {
+        return json({ error: "forbidden", reason: "maintainer_required" }, 403)
+      }
       grant.revokedAt = this.now()
       grant.revokedByUserId = this.userId
       this.recordAudit(workspaceId, "workspace.teamFiles.grant.revoke", {
@@ -1422,6 +1483,12 @@ export class FakeTeamFilesServer {
       const status = url.searchParams.get("status")
       const list = [...this.accessRequests.values()]
         .filter((r) => r.workspaceId === workspaceId && (!status || r.status === status))
+        // Everybody else sees only what they asked for themselves.
+        .filter(
+          (r) =>
+            r.requesterUserId === this.userId ||
+            this.workspaces.find((w) => w.id === workspaceId)?.role === "maintainer"
+        )
         .sort((a, b) => b.createdAt - a.createdAt)
       return json(list)
     }

@@ -19,6 +19,8 @@ import {
   getActiveAccountId,
   getOpenAccountDatabaseId,
   captureAccountScope,
+  notifyAccountScopeChanged,
+  subscribeAccountScopeChanged,
   AccountScopeChangedError,
 } from "./active-account-id"
 
@@ -28,6 +30,91 @@ afterEach(() => {
   mockSelectedDb = null
   if (originalEnv === undefined) delete process.env.COGNIA_LOCAL_ACCOUNT_ID
   else process.env.COGNIA_LOCAL_ACCOUNT_ID = originalEnv
+})
+
+/** One BroadcastChannel implementation shared by every "window" of a test. */
+function installBroadcast() {
+  const open = new Set<FakeChannel>()
+  class FakeChannel {
+    onmessage: ((event: { data: unknown }) => void) | null = null
+    constructor(readonly name: string) {
+      open.add(this)
+    }
+    postMessage(data: unknown) {
+      for (const other of open) {
+        if (other !== this && other.name === this.name) other.onmessage?.({ data })
+      }
+    }
+  }
+  const previous = globalThis.BroadcastChannel
+  globalThis.BroadcastChannel = FakeChannel as unknown as typeof BroadcastChannel
+  return {
+    open,
+    restore: () => {
+      globalThis.BroadcastChannel = previous
+    },
+  }
+}
+
+describe("account scope changes", () => {
+  function loadWindow(): typeof import("./active-account-id") {
+    let loaded!: typeof import("./active-account-id")
+    jest.isolateModules(() => {
+      loaded = jest.requireActual("./active-account-id")
+    })
+    return loaded
+  }
+
+  it("reach the other windows of the profile, once each (C08)", () => {
+    const broadcast = installBroadcast()
+    try {
+      const here = loadWindow()
+      const there = loadWindow()
+      const heardHere = jest.fn()
+      const heardThere = jest.fn()
+      here.subscribeAccountScopeChanged(heardHere)
+      const unsubscribe = there.subscribeAccountScopeChanged(heardThere)
+      here.notifyAccountScopeChanged()
+      expect(heardHere).toHaveBeenCalledTimes(1)
+      expect(heardThere).toHaveBeenCalledTimes(1)
+      unsubscribe()
+      here.notifyAccountScopeChanged()
+      expect(heardThere).toHaveBeenCalledTimes(1)
+      expect(broadcast.open.size).toBe(2)
+    } finally {
+      broadcast.restore()
+    }
+  })
+
+  it("still reach this window without a channel, past a listener that throws", () => {
+    const heard = jest.fn()
+    const unsubscribeBroken = subscribeAccountScopeChanged(() => {
+      throw new Error("boom")
+    })
+    const unsubscribe = subscribeAccountScopeChanged(heard)
+    notifyAccountScopeChanged()
+    expect(heard).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    unsubscribeBroken()
+  })
+
+  it("survive a page that may not open a channel", () => {
+    const previous = globalThis.BroadcastChannel
+    globalThis.BroadcastChannel = class {
+      constructor() {
+        throw new Error("opaque origin")
+      }
+    } as unknown as typeof BroadcastChannel
+    try {
+      const page = loadWindow()
+      const heard = jest.fn()
+      page.subscribeAccountScopeChanged(heard)
+      page.notifyAccountScopeChanged()
+      expect(heard).toHaveBeenCalledTimes(1)
+    } finally {
+      globalThis.BroadcastChannel = previous
+    }
+  })
 })
 
 describe("captureAccountScope", () => {

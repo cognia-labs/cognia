@@ -50,14 +50,49 @@ export function getActiveAccountId(): string {
 }
 
 /**
- * In-process broadcast for active account / cloud identity / org scope changes
- *. Owned by the kernel `account` layer so kernel auth/profile transitions
- * publish without depending upward on `collab`, while `lib/collab/scope-events`
- * subscribes to and re-exports the same channel.
+ * Broadcast for active account / cloud identity / org scope changes. Owned by
+ * the kernel `account` layer so kernel auth/profile transitions publish without
+ * depending upward on `collab`, while `lib/collab/scope-events` subscribes to
+ * and re-exports the same channel.
+ *
+ * It reaches every window of this origin. A second window has the same profile
+ * open, reads the same stored binding, and has no refresh of its own that would
+ * notice the change: it kept acting in the org the first one had left. The
+ * message carries nothing. Each window re-reads what is stored.
  */
+const ACCOUNT_SCOPE_CHANNEL = "cognia:account-scope"
 const scopeListeners = new Set<() => void>()
+let scopeChannel: BroadcastChannel | null = null
+
+/** Opened on first use; `null` where there is no other window to reach. */
+function openScopeChannel(): BroadcastChannel | null {
+  if (scopeChannel) return scopeChannel
+  if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return null
+  try {
+    scopeChannel = new BroadcastChannel(ACCOUNT_SCOPE_CHANNEL)
+    // A channel never hears its own posts, so this is always another window,
+    // and it is not posted on: that would bounce between windows forever.
+    scopeChannel.onmessage = () => notifyScopeListeners()
+    // The headless Host has a `window` shim, and Node's channel would keep its
+    // process alive. Browsers have no `unref`.
+    ;(scopeChannel as { unref?: () => void }).unref?.()
+  } catch {
+    // An opaque origin refuses the constructor; this window still works alone.
+    scopeChannel = null
+  }
+  return scopeChannel
+}
 
 export function notifyAccountScopeChanged(): void {
+  notifyScopeListeners()
+  try {
+    openScopeChannel()?.postMessage(null)
+  } catch {
+    // The change itself is already stored and this window already follows it.
+  }
+}
+
+function notifyScopeListeners(): void {
   for (const listener of [...scopeListeners]) {
     try {
       listener()
@@ -69,6 +104,7 @@ export function notifyAccountScopeChanged(): void {
 
 export function subscribeAccountScopeChanged(listener: () => void): () => void {
   scopeListeners.add(listener)
+  openScopeChannel()
   return () => {
     scopeListeners.delete(listener)
   }

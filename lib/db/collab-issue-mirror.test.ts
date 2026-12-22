@@ -116,7 +116,7 @@ describe("listCollabIssues", () => {
 })
 
 describe("replaceCollabIssues", () => {
-  it("selects stale keys without reading bodies and isolates same-named workspaces across orgs", async () => {
+  it("removes stale rows without reading their bodies and isolates same-named workspaces across orgs", async () => {
     const db = getDb()
     await db.collabIssues.bulkPut([
       row({ id: "stale" }),
@@ -124,16 +124,19 @@ describe("replaceCollabIssues", () => {
       row({ id: "sibling", workspaceId: "proj-2" }),
       row({ id: "foreign", orgId: OTHER_ORG }),
     ])
-    const readBody = jest.fn(() => {
-      throw new Error("stale selection must not read issue bodies")
-    })
+    const read: string[] = []
+    const readBody = (value: CollabIssueMirrorRow | undefined) => {
+      if (value) read.push(value.id)
+      return value
+    }
     db.collabIssues.hook("reading", readBody)
     try {
       await replaceCollabIssues({ orgId: ORG, workspaceId: "proj-1" }, [
         row({ id: "retained", title: "Updated", body: "New body", revision: 2 }),
         row({ id: "new" }),
       ])
-      expect(readBody).not.toHaveBeenCalled()
+      // Only the row that is still listed is read, to see whether it changed.
+      expect(read).toEqual(["retained"])
     } finally {
       db.collabIssues.hook("reading").unsubscribe(readBody)
     }

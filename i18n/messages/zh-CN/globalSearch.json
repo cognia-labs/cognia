@@ -202,5 +202,8 @@
     "noNavigationPage": "当前页面不在导航中。",
     "navigationUpdateFailed": "无法更新导航：{message}"
   },
-  "untitledConversation": "未命名对话"
+  "untitledConversation": "未命名对话",
+  "workspaces": {
+    "shared": "与你共享"
+  }
 }

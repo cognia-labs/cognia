@@ -304,6 +304,19 @@ describe("TeamFilesClient routes", () => {
     await expect(failing.client.lookup(WS, "a")).rejects.toMatchObject({ kind: "unauthorized" })
   })
 
+  it("asks what the caller may do, and takes a server that cannot say for unknown", async () => {
+    const access = { access: "write", canShare: true, canManage: false }
+    const { sent, client } = recording(json(access), json({ error: "not found" }, 404))
+    const target = { resourceKind: "entry" as const, resourceId: "tfe_1" }
+    expect(await client.resourceAccess(WS, target)).toEqual(access)
+    expect(sent[0].path).toBe(`${BASE}/access?resourceKind=entry&resourceId=tfe_1`)
+    expect(await client.resourceAccess(WS, target)).toBeNull()
+    const failing = recording(json({ error: "busy" }, 503))
+    await expect(failing.client.resourceAccess(WS, target)).rejects.toMatchObject({
+      kind: "unavailable",
+    })
+  })
+
   it("walks every page of a listing", async () => {
     const { sent, client } = recording(
       json({ items: [{ kind: "folder", name: "a", path: "a" }], nextCursor: "c1" }),

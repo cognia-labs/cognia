@@ -318,6 +318,20 @@ export interface TeamFileGrant {
   revokedByUserId?: string
 }
 
+/**
+ * What the caller may do with one file or folder, so a surface offers only
+ * that. The server judges every write again when it is made.
+ */
+export interface TeamFileResourceAccess {
+  access: "read" | "write" | "manage"
+  /** May give somebody access to it. */
+  canShare: boolean
+  /** May revoke any grant on it, review requests and restrict it. */
+  canManage: boolean
+  /** The innermost restricted folder it is in, or is. */
+  restrictedFolderId?: string
+}
+
 export type TeamFileAccessRequestStatus = "pending" | "approved" | "denied"
 
 export interface TeamFileAccessRequest {

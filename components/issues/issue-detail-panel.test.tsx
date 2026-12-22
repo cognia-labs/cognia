@@ -55,7 +55,7 @@ let liveValue: unknown = []
 let runsValue: unknown[] = []
 let collabWorkspaceValue: { id: string; orgId: string } | undefined
 let localIssueValue: unknown
-let collabIssueValue: { orgId: string; workspaceId: string; fetchedAt?: number } | undefined
+let collabIssueValue: { orgId: string; workspaceId: string } | undefined
 jest.mock("@/hooks/data", () => ({
   // Several live queries share the hook: the activity trail, the run history,
   // the collab workspace and the stored issue row.
@@ -168,12 +168,14 @@ jest.mock("@/components/plugins/plugin-extension-slot", () => ({
 }))
 
 import userEvent from "@testing-library/user-event"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { LabelRow } from "@/types/labels"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { requestCollabRefresh } from "@/lib/collab/refresh-scheduler"
 import { IssueDetailPanel } from "./issue-detail-panel"
 import { __resetCommentDraftsForTesting } from "./issue-comment-composer"
 
@@ -906,7 +908,7 @@ describe("editing", () => {
     })
 
     it("refreshes a read-only member's comments on mirror invalidation", async () => {
-      collabIssueValue = { orgId: "org-1", workspaceId: "ws-shared", fetchedAt: 1 }
+      collabIssueValue = { orgId: "org-1", workspaceId: "ws-shared" }
       const shared = item({ kind: "collab", unifiedId: "collab:issue-1" })
       const { rerender } = render(<IssueDetailPanel item={shared} />)
       await waitFor(() => expect(mockSharedEvents).toHaveBeenCalledTimes(1))
@@ -920,8 +922,21 @@ describe("editing", () => {
           payload: { body: "remote update" },
         },
       ])
-      collabIssueValue = { ...collabIssueValue, fetchedAt: 2 }
-      rerender(<IssueDetailPanel item={shared} />)
+      // A comment leaves the issue row as it was; the pull it caused is the signal.
+      await act(async () => {
+        await requestCollabRefresh(getActiveAccountId(), async () => ({
+          status: "refreshed",
+          orgId: "org-1",
+          userId: "usr_1",
+          issues: 1,
+          workspaces: 1,
+          members: 0,
+          orgMember: true,
+          plans: 0,
+          runs: 0,
+          legs: ["issues"],
+        }))
+      })
       expect(await screen.findByText("remote update")).toBeInTheDocument()
       rerender(<IssueDetailPanel item={{ ...shared, unifiedId: "collab:issue-2" }} />)
       expect(screen.queryByText("remote update")).not.toBeInTheDocument()

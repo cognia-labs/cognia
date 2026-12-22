@@ -41,7 +41,8 @@ function stubClient() {
       createdAt: 1,
       token: "one-time",
     })),
-    setWorkspaceMember: jest.fn(async () => undefined),
+    addWorkspaceMember: jest.fn(async () => undefined),
+    changeWorkspaceMemberRole: jest.fn(async () => undefined),
     removeWorkspaceMember: jest.fn(async () => undefined),
     leaveWorkspace: jest.fn(async () => undefined),
     setWorkspaceSeatExpiry: jest.fn(async () => undefined),
@@ -469,7 +470,7 @@ describe("useMembershipAdmin", () => {
     await act(async () => {
       await result.current.changeWorkspaceRole({ userId: "usr_cleo", role: "viewer", reason: "r" })
     })
-    expect(client.setWorkspaceMember).toHaveBeenCalledWith(ORG, WORKSPACE, "usr_cleo", {
+    expect(client.changeWorkspaceMemberRole).toHaveBeenCalledWith(ORG, WORKSPACE, "usr_cleo", {
       role: "viewer",
       reason: "r",
     })
@@ -569,6 +570,14 @@ describe("membershipFailureMessage", () => {
         reason: "last_maintainer",
       })
     ).toEqual({ key: "errors.lastMaintainer" })
+    expect(
+      membershipFailureMessage({
+        kind: "refused",
+        status: 409,
+        message: "seat_changed",
+        reason: "seat_changed",
+      })
+    ).toEqual({ key: "errors.seatChanged" })
     expect(
       membershipFailureMessage({
         kind: "refused",

@@ -227,13 +227,22 @@ export async function startHeadlessCollabReader(input: {
   }
   saveCollabConnection(input.localAccountId, { baseUrl: input.config.url })
 
-  const refresh: HeadlessCollabAdapter["refresh"] = (localAccountId, legs) =>
+  const refresh: HeadlessCollabAdapter["refresh"] = (
+    localAccountId,
+    legs,
+    rosterWorkspaceIds,
+    rows
+  ) =>
     refreshCollabPlaneQuietly({
       localAccountId: localAccountId,
       registry,
       fetchImpl,
       accessToken: async () => accessToken(),
       legs,
+      // What the feed knows about the change; after a dropped socket, that it
+      // knows too little and the rows have to be compared as a whole.
+      ...(rosterWorkspaceIds ? { rosterWorkspaceIds } : {}),
+      ...(rows ? { rows } : {}),
       ...(deps.now ? { now: deps.now } : {}),
     })
   const refreshAll = () => refresh(input.localAccountId, ALL_COLLAB_REFRESH_LEGS)

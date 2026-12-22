@@ -43,5 +43,7 @@ export interface CollabChatSyncStateRow {
   policyRevision: number
   connected: boolean
   lastError?: string
+  /** The cached events were checked for content a redaction withdrew. */
+  redactionsScrubbed?: boolean
   updatedAt: number
 }

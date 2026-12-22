@@ -8,14 +8,22 @@
  *   nothing else; locking or switching stops every listener and connection.
  * - **The policy.** The effective file-sharing policy (the person's own,
  *   intersected with the org's) is pushed whenever it may have changed; the
- *   host stamps a revision and re-checks every grant against it.
+ *   host stamps a revision and re-checks every grant against it. The org half
+ *   is read from the plane on every push, not from the share dialogs' cache:
+ *   an admin's change reaches the host when the change feed names it, and
+ *   within one interval when the feed is down. A plane that cannot be reached
+ *   leaves the last confirmed policy in force for
+ *   {@link ORG_POLICY_OUTAGE_GRACE_MS}; after that, or when the plane refuses
+ *   the read, live sharing is suspended until it can be read again.
  * - **The mount tables.** What each conversation's FileSpace resolves to:
  *   which directories `/workspace` and `/roots/*` are, and which uploads and
- *   artifacts are listed. They are pushed for the conversations that have
- *   grants when the service activates, and the host pulls them itself
- *   whenever it needs one fresh (`companion://filespace-mounts-request`,
- *   answered from `./mount-table.ts`): on every grant creation, on a resume,
- *   and once a minute for every conversation with a grant.
+ *   artifacts are listed. They are pushed for the conversations the host
+ *   serves (those with grants, and those it is registered for as the file
+ *   host of a shared conversation) when the service activates, and the host
+ *   pulls them itself whenever it needs one fresh
+ *   (`companion://filespace-mounts-request`, answered from
+ *   `./mount-table.ts`): on every grant creation, on a resume, and once a
+ *   minute for every conversation it serves.
  *
  * The same code runs in the desktop WebView (against this machine's host) and
  * in the headless Node backend (against its own server). In both cases the host
@@ -30,6 +38,7 @@ import {
   syncFileSpaces,
   type FileShareTarget,
 } from "@/lib/filespace/grants-client"
+import { onOrgFileSharingPolicyChange } from "@/lib/collab/file-sharing-policy"
 import {
   loadEffectiveFileSharingPolicy,
   type EffectiveFileSharingPolicy,
@@ -39,6 +48,14 @@ import type { FileShareStatus, SessionMountsInput } from "@/types/filespace/live
 
 /** How often the controller re-reads the host (and re-pushes the policy). */
 export const HOST_SYNC_INTERVAL_MS = 60_000
+
+/**
+ * How long the host keeps serving under the org policy it last confirmed while
+ * the plane is unreachable. Long enough that a dropped request or a plane
+ * restart does not disconnect every network drive, short enough that cutting
+ * this machine off from the plane does not keep a tightened policy at bay.
+ */
+export const ORG_POLICY_OUTAGE_GRACE_MS = 5 * HOST_SYNC_INTERVAL_MS
 
 export interface FileShareHostSyncDeps extends MountTableDeps {
   /** Which host to talk to: this machine's on the desktop, the brain's own server. */
@@ -58,8 +75,8 @@ export interface FileShareHostSync {
   syncSessions(sessionIds: readonly string[]): Promise<void>
   /**
    * These conversations were archived, restored or deleted: push the tables
-   * of those the host has grants for, so it suspends, resumes or revokes now
-   * rather than on its next refresh (`./lifecycle.ts`).
+   * of those the host serves, so it suspends, resumes, revokes or unregisters
+   * now rather than on its next refresh (`./lifecycle.ts`).
    */
   sessionsChanged(sessionIds: readonly string[]): Promise<void>
   /** Re-read the host and push what it serves from. */
@@ -83,8 +100,14 @@ export function createFileShareHostSync(deps: FileShareHostSyncDeps): FileShareH
     return run
   }
 
+  let orgWasUnavailable = false
   const pushPolicy = async () => {
     const effective = await deps.loadPolicy()
+    const orgUnavailable = effective.orgUnavailable === true
+    if (orgUnavailable && !orgWasUnavailable) {
+      log("warn", "file share: the org policy cannot be read; live sharing is off until it can")
+    }
+    orgWasUnavailable = orgUnavailable
     await pushFileSharingPolicy(
       {
         policy: effective.policy,
@@ -136,8 +159,8 @@ export function createFileShareHostSync(deps: FileShareHostSyncDeps): FileShareH
     const status = await getFileShareStatus(deps.target)
     const { accountId: hostLocalAccountId } = status
     if (!status.active || hostLocalAccountId !== deps.localAccountId()) return
-    const granted = new Set(status.sessionsWithGrants)
-    await syncSessions(sessionIds.filter((sessionId) => granted.has(sessionId)))
+    const served = new Set(status.sessionsWithGrants)
+    await syncSessions(sessionIds.filter((sessionId) => served.has(sessionId)))
   }
 
   const guarded =
@@ -157,11 +180,20 @@ export function createFileShareHostSync(deps: FileShareHostSyncDeps): FileShareH
     start: ({ intervalMs = HOST_SYNC_INTERVAL_MS } = {}) => {
       void guarded("activation", activate)()
       const timer = setInterval(() => void guarded("refresh", refresh)(), intervalMs)
-      return () => clearInterval(timer)
+      const unsubscribe = onOrgFileSharingPolicyChange(() => {
+        if (deps.localAccountId()) void guarded("policy push", pushPolicy)()
+      })
+      return () => {
+        clearInterval(timer)
+        unsubscribe()
+      }
     },
   }
 }
 
 /** The policy loader the controllers use by default. */
 export const defaultLoadPolicy = (): Promise<EffectiveFileSharingPolicy> =>
-  loadEffectiveFileSharingPolicy()
+  loadEffectiveFileSharingPolicy({
+    refreshOrg: true,
+    orgOutageGraceMs: ORG_POLICY_OUTAGE_GRACE_MS,
+  })

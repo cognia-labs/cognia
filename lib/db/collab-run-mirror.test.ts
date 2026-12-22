@@ -37,7 +37,7 @@ function row(overrides: Partial<CollabRunMirrorRow> = {}): CollabRunMirrorRow {
 
 describe("collab run mirror", () => {
   it("lists the most recently started first", async () => {
-    await replaceCollabRuns("org_acme", [
+    await replaceCollabRuns({ orgId: "org_acme" }, [
       row({ id: "run_old", startedAt: 1 }),
       row({ id: "run_new", startedAt: 9 }),
     ])
@@ -45,7 +45,7 @@ describe("collab run mirror", () => {
   })
 
   it("answers who is working right now", async () => {
-    await replaceCollabRuns("org_acme", [
+    await replaceCollabRuns({ orgId: "org_acme" }, [
       row({ id: "run_queued", status: "queued" }),
       row({ id: "run_running", status: "running" }),
       row({ id: "run_done", status: "succeeded" }),
@@ -58,7 +58,7 @@ describe("collab run mirror", () => {
 
   it("keeps an unattached run reachable from its workspace", async () => {
     // Neither an issue nor a plan — the whole reason it carries a title.
-    await replaceCollabRuns("org_acme", [
+    await replaceCollabRuns({ orgId: "org_acme" }, [
       row({ id: "run_adhoc", issueId: undefined, title: "Ad-hoc sweep" }),
     ])
     const rows = await listCollabRuns({ orgId: "org_acme", workspaceId: "proj-1" })
@@ -67,14 +67,14 @@ describe("collab run mirror", () => {
 
   it("narrows a workspace listing to the org that was asked about (F25)", async () => {
     // The same workspace id in another org is another workspace.
-    await replaceCollabRuns("org_acme", [row({ id: "run_acme" })])
-    await replaceCollabRuns("org_other", [row({ id: "run_other", orgId: "org_other" })])
+    await replaceCollabRuns({ orgId: "org_acme" }, [row({ id: "run_acme" })])
+    await replaceCollabRuns({ orgId: "org_other" }, [row({ id: "run_other", orgId: "org_other" })])
     const rows = await listCollabRuns({ orgId: "org_acme", workspaceId: "proj-1" })
     expect(rows.map((run) => run.id)).toEqual(["run_acme"])
   })
 
   it("carries its artifacts inline", async () => {
-    await replaceCollabRuns("org_acme", [
+    await replaceCollabRuns({ orgId: "org_acme" }, [
       row({ artifacts: [{ label: "PR #12", href: "https://example.com/pr/12" }] }),
     ])
     expect((await getCollabRun("run_1"))?.artifacts).toEqual([
@@ -83,9 +83,9 @@ describe("collab run mirror", () => {
   })
 
   it("replaces one org's rows without touching another's", async () => {
-    await replaceCollabRuns("org_acme", [row({ id: "run_a" })])
-    await replaceCollabRuns("org_other", [row({ id: "run_b", orgId: "org_other" })])
-    await replaceCollabRuns("org_acme", [row({ id: "run_c" })])
+    await replaceCollabRuns({ orgId: "org_acme" }, [row({ id: "run_a" })])
+    await replaceCollabRuns({ orgId: "org_other" }, [row({ id: "run_b", orgId: "org_other" })])
+    await replaceCollabRuns({ orgId: "org_acme" }, [row({ id: "run_c" })])
 
     expect((await listCollabRuns()).map((run) => run.id).sort()).toEqual(["run_b", "run_c"])
     await clearCollabRuns()

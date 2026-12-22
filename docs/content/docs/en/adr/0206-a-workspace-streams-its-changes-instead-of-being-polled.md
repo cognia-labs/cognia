@@ -104,8 +104,12 @@ ticket for every connection attempt. While the feed is connected:
 - frames are coalesced for 250 ms per leg, then drive `requestCollabRefresh`
   with a leg filter. `refreshCollabPlane` gains an optional
   `legs: CollabRefreshLeg[]`, and its default is still every leg;
-- `Lagged`, or any close other than a normal one, means a full refresh, then a
-  reconnect with the scheduler's existing backoff.
+- `Lagged` means a full refresh. A close means a reconnect with the scheduler's
+  existing backoff, then a full refresh once the socket is open again. A refresh
+  at the close would miss what changes later in the outage (corrected 2026-12-22).
+- An `issue`, `plan` or `run` frame reads `?updatedSince=` the newest row already
+  held. The listing answers `delta: true`; a server that does not is asked for the
+  named workspaces only.
 
 While the feed is down, the 60 s poll resumes unchanged. The stale badge
 (`components/issues/collab-refresh-stale-badge.tsx`) keeps reading

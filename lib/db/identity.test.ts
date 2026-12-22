@@ -3,6 +3,7 @@ import {
   findUserIdByProviderSubject,
   listWorkspaceRoster,
   replaceWorkspaceRoster,
+  replaceWorkspaceRosters,
   resolvePersonStanding,
   getOrg,
   getOrgMembership,
@@ -415,6 +416,35 @@ describe("workspace roster", () => {
       })
       expect((await getOrgMembership(ORG, seat.userId))?.role).toBe(role)
     }
+  })
+
+  it("writes several rosters in order, all or none", async () => {
+    const seat = { userId: "usr_ada", displayName: "Ada", role: "viewer" as const, orgMember: true }
+    const rosters = [
+      { workspaceId: "proj_1", members: [{ ...seat, orgRole: "member" as const }] },
+      { workspaceId: "proj_2", members: [{ ...seat, orgRole: "admin" as const }] },
+    ]
+    await replaceWorkspaceRosters({ orgId: ORG, rosters: [] })
+    const put = jest
+      .spyOn(getDb().workspaceMemberships, "bulkPut")
+      .mockImplementationOnce(
+        getDb().workspaceMemberships.bulkPut.bind(getDb().workspaceMemberships)
+      )
+      .mockRejectedValueOnce(new Error("storage failed"))
+    try {
+      await expect(replaceWorkspaceRosters({ orgId: ORG, rosters })).rejects.toThrow(
+        "storage failed"
+      )
+    } finally {
+      put.mockRestore()
+    }
+    expect(await getWorkspaceMembership(ORG, "proj_1", seat.userId)).toBeUndefined()
+
+    await replaceWorkspaceRosters({ orgId: ORG, rosters })
+    expect(await getWorkspaceMembership(ORG, "proj_1", seat.userId)).toBeDefined()
+    expect(await getWorkspaceMembership(ORG, "proj_2", seat.userId)).toBeDefined()
+    // The last roster to name a person decides their org role.
+    expect((await getOrgMembership(ORG, seat.userId))?.role).toBe("admin")
   })
 
   it("commits only changed rows and preserves timestamps across identical pulls", async () => {

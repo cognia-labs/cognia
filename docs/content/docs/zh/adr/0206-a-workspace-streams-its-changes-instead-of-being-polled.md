@@ -67,7 +67,8 @@ description: "协同平面为每个组织提供 WebSocket 变更流，仅携带�
 - `installCollabRefreshScheduler` 停掉 60 秒定时器；
 - 启动、获得焦点和恢复联网时照常刷新，以补上连接断开期间漏掉的变更；
 - 帧按段合并 250 ms 后，带着段过滤调用 `requestCollabRefresh`。`refreshCollabPlane` 新增可选参数 `legs: CollabRefreshLeg[]`，默认仍刷新全部段；
-- 遇到 `Lagged`，或任何非正常关闭，先做一次全量刷新，再按调度器现有的退避重连。
+- 遇到 `Lagged` 做一次全量刷新。连接关闭后按调度器现有的退避重连，等 socket 重新打开后再做一次全量刷新。在关闭时刷新会漏掉断线后期发生的变更（2026-12-22 更正）。
+- `issue`、`plan`、`run` 帧用 `?updatedSince=` 从本地已有的最新一行开始读取。列表以 `delta: true` 应答；不支持的服务器只读取帧中指明的工作区。
 
 推送流断开期间，60 秒轮询原样恢复。过期徽标（`components/issues/collab-refresh-stale-badge.tsx`）依旧读取 `lastSuccessAt`，无论哪种方式在运行都准确。
 

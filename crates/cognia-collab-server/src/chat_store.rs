@@ -414,6 +414,13 @@ pub trait ChatStore: Send + Sync {
         user_id: &str,
         workspace_id: Option<&str>,
     ) -> Result<Vec<SharedSession>, StoreError>;
+    /// The sequence of the newest event of each named session, 0 for one
+    /// without any. A session this org does not have is absent.
+    async fn session_last_sequences(
+        &self,
+        org_id: &str,
+        session_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, StoreError>;
     async fn patch_session(
         &self,
         org_id: &str,
@@ -1547,6 +1554,31 @@ impl ChatStore for InMemoryChatStore {
             .collect();
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
         Ok(sessions)
+    }
+
+    async fn session_last_sequences(
+        &self,
+        org_id: &str,
+        session_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, StoreError> {
+        let tables = self.tables.read();
+        Ok(session_ids
+            .iter()
+            .filter(|id| {
+                tables
+                    .chat.sessions
+                    .get(id.as_str())
+                    .is_some_and(|session| session.org_id == org_id)
+            })
+            .map(|id| {
+                let last = tables
+                    .chat.events
+                    .get(id.as_str())
+                    .and_then(|events| events.last())
+                    .map_or(0, |event| event.sequence);
+                (id.clone(), last)
+            })
+            .collect())
     }
 
     async fn patch_session(
@@ -3716,6 +3748,20 @@ impl ChatStore for PgStore {
             }
         }
         Ok(sessions)
+    }
+
+    async fn session_last_sequences(
+        &self,
+        org_id: &str,
+        session_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let rows = tx.query("SELECT id, next_sequence-1 AS last_sequence FROM chat_sessions WHERE org_id=$1 AND id=ANY($2)", &[&org_id,&session_ids]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+        Ok(rows
+            .iter()
+            .map(|row| (row.get("id"), row.get("last_sequence")))
+            .collect())
     }
 
     async fn patch_session(

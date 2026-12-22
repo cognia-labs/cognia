@@ -278,6 +278,20 @@ interface MintedGrant {
 
 export type CollabFetch = (input: string, init?: RequestInit) => Promise<Response>
 
+/**
+ * How a shared conversation's files would leave it: copied into a public share
+ * link, served live to its members, or served live to whoever holds a
+ * network-drive credential. Each follows its own switch of the org's
+ * file-sharing policy.
+ */
+export type SessionFileShareUse = "snapshot" | "live" | "credentials"
+
+const SESSION_FILE_SHARE_SCOPES: Record<SessionFileShareUse, string> = {
+  snapshot: "files",
+  live: "files-live",
+  credentials: "files-credentials",
+}
+
 export class CollabError extends Error {
   constructor(
     readonly status: number,
@@ -292,6 +306,20 @@ export class CollabError extends Error {
   /** True when re-exchanging the grant might help. */
   get isExpiredCredential(): boolean {
     return this.status === 401
+  }
+
+  /**
+   * True when the whole org is suspended (ADR-0253 §4). It refuses everybody
+   * until it is resumed and says nothing about this person's standing, so it is
+   * never a reason to forget what they were given access to.
+   */
+  get isOrgSuspended(): boolean {
+    return this.status === 403 && this.message === "org_suspended"
+  }
+
+  /** True when the server says this person may not see, or cannot find, the thing asked for. */
+  get isAccessLost(): boolean {
+    return (this.status === 403 || this.status === 404) && !this.isOrgSuspended
   }
 }
 
@@ -812,8 +840,6 @@ export interface SetCollabOrgMemberRoleInput {
 }
 
 export interface SetCollabWorkspaceMemberInput {
-  /** Refuse a batch assignment if this person already holds the seat. */
-  createOnly?: boolean
   role: WorkspaceRole
   reason: string
 }
@@ -918,6 +944,20 @@ function reasonHeaders(reason?: string): Record<string, string> {
   return value ? { "x-cognia-reason": encodeReasonHeader(value) } : {}
 }
 
+/** A session listing row. */
+export interface ListedSharedSession extends SharedSession {
+  /** Sequence of its newest event, 0 without any. Absent from older servers. */
+  lastSequence?: number
+}
+
+/** The listings the read-only mirrors are filled from. */
+export type CollabRowResource = "issues" | "plans" | "runs"
+export interface CollabRowOf {
+  issues: CollabIssue
+  plans: CollabPlan
+  runs: CollabRun
+}
+
 export class CollabClient {
   readonly baseUrl: string
   private readonly accessToken: () => Promise<string | null>
@@ -1020,40 +1060,68 @@ export class CollabClient {
     )
   }
 
-  private async listAll<T>(
+  /**
+   * Every row of a listing, or `null` when `updatedSince` was asked for and the
+   * server did not say it honoured it (one that predates the parameter ignores
+   * it and answers with an ordinary page).
+   *
+   * The walk ends on progress, not on a page budget: an org can hold any number
+   * of rows, but a server that repeats a cursor, or keeps handing out cursors
+   * for pages without a new row, would never end it.
+   */
+  private async listAll<T extends { id: string }>(
     orgId: string,
-    resource: "issues" | "plans" | "runs",
+    resource: CollabRowResource,
     query: Record<string, string | boolean | undefined>
-  ): Promise<T[]> {
-    const MAX_LIST_ALL_PAGES = 500
-    const items: T[] = []
-    let cursor: string | undefined
+  ): Promise<T[] | null> {
+    // By id: a row touched while the pages are read moves in the order and can
+    // be listed twice. The later page has the newer version.
+    const rows = new Map<string, T>()
     const seenCursors = new Set<string>()
-    for (let pages = 0; pages < MAX_LIST_ALL_PAGES; pages += 1) {
+    let cursor: string | undefined
+    for (;;) {
       const suffix = searchSuffix({ ...query, limit: "200", cursor })
-      const page: T[] | { items: T[]; nextCursor?: string } = await this.json(
+      const page: T[] | { items: T[]; nextCursor?: string; delta?: boolean } = await this.json(
         orgId,
         "/v1/orgs/" + encodeURIComponent(orgId) + "/" + resource + suffix
       )
+      if (query.updatedSince !== undefined && (Array.isArray(page) || page.delta !== true)) {
+        return null
+      }
       // Older servers ignore limit and return the complete array.
       if (Array.isArray(page)) return page
-      items.push(...page.items)
-      if (!page.nextCursor) return items
+      const before = rows.size
+      for (const row of page.items) rows.set(row.id, row)
+      if (!page.nextCursor) return [...rows.values()]
       // Mirror replacement needs a complete snapshot, never a prefix.
-      if (seenCursors.has(page.nextCursor)) {
+      if (seenCursors.has(page.nextCursor) || rows.size === before) {
         throw new CollabError(502, `The ${resource} cursor did not advance.`)
       }
       seenCursors.add(page.nextCursor)
       cursor = page.nextCursor
     }
-    throw new CollabError(502, `The ${resource} list exceeded ${MAX_LIST_ALL_PAGES} pages.`)
+  }
+
+  /**
+   * The rows of one listing written at or after `since` (server clock, ms), or
+   * `null` when this server cannot answer that and the caller has to read the
+   * whole listing.
+   */
+  async listUpdatedSince<R extends CollabRowResource>(
+    orgId: string,
+    resource: R,
+    since: number
+  ): Promise<CollabRowOf[R][] | null> {
+    return this.listAll<CollabRowOf[R]>(orgId, resource, {
+      updatedSince: String(Math.max(0, Math.floor(since))),
+    })
   }
 
   async listIssues(
     orgId: string,
     query: { workspaceId?: string; issueProjectId?: string; assigneeId?: string } = {}
   ): Promise<CollabIssue[]> {
-    return this.listAll<CollabIssue>(orgId, "issues", query)
+    return (await this.listAll<CollabIssue>(orgId, "issues", query)) ?? []
   }
 
   /**
@@ -1265,20 +1333,38 @@ export class CollabClient {
     )
   }
 
-  /** Seat somebody in a workspace, or change the seat they hold. */
-  async setWorkspaceMember(
+  /**
+   * Seat an org member who holds no seat here. Never touches a seat they do
+   * hold: the server answers 409 `seat_already_exists`.
+   */
+  async addWorkspaceMember(
     orgId: string,
     workspaceId: string,
     userId: string,
     input: SetCollabWorkspaceMemberInput
   ): Promise<void> {
-    // An older server must reject an assignment instead of treating it as
-    // an upsert that can overwrite a seat changed by another administrator.
-    const { createOnly, ...body } = input
     await this.json<unknown>(
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
-      { method: createOnly ? "PUT" : "POST", body: JSON.stringify(body) }
+      { method: "PUT", body: JSON.stringify(input) }
+    )
+  }
+
+  /**
+   * Change the role of a seat somebody holds now. Never grants one: a seat
+   * removed or expired since the roster was read is answered with 409
+   * `seat_changed`.
+   */
+  async changeWorkspaceMemberRole(
+    orgId: string,
+    workspaceId: string,
+    userId: string,
+    input: SetCollabWorkspaceMemberInput
+  ): Promise<void> {
+    await this.json<unknown>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: JSON.stringify(input) }
     )
   }
 
@@ -1390,8 +1476,8 @@ export class CollabClient {
     }
   }
 
-  async listSharedSessions(orgId: string, workspaceId: string): Promise<SharedSession[]> {
-    return this.json<SharedSession[]>(
+  async listSharedSessions(orgId: string, workspaceId: string): Promise<ListedSharedSession[]> {
+    return this.json<ListedSharedSession[]>(
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/chat-sessions`
     )
@@ -1425,20 +1511,32 @@ export class CollabClient {
   }
 
   /**
-   * May the caller publish this shared conversation's files (ADR-0222)? The
-   * server checks `files.share` and the org's file-sharing policy; a refusal
-   * throws a {@link CollabError}. Resolves to the policy revision the answer
-   * was decided under, so a cached policy older than it can be refetched.
+   * May the caller share this shared conversation's files this way (ADR-0222)?
+   * The server checks `files.share` and the org's file-sharing policy; a
+   * refusal throws a {@link CollabError}. Resolves to the policy revision the
+   * answer was decided under, so a cached policy older than it can be
+   * refetched.
+   *
+   * A server that predates the live scopes rejects them as unknown (422). It
+   * is then asked the one question it knows, public snapshots: it still checks
+   * the role, and refuses more than the policy meant, never less.
    */
   async authorizeSessionFileShare(
     orgId: string,
-    sessionId: string
+    sessionId: string,
+    use: SessionFileShareUse = "snapshot"
   ): Promise<{ policyRevision: number }> {
-    const response = await this.request(
-      orgId,
-      `/v1/orgs/${encodeURIComponent(orgId)}/chat-sessions/${encodeURIComponent(sessionId)}/export-authorization?scope=files`,
-      { cache: "no-store" }
-    )
+    const ask = (scope: string) =>
+      this.request(
+        orgId,
+        `/v1/orgs/${encodeURIComponent(orgId)}/chat-sessions/${encodeURIComponent(sessionId)}/export-authorization?scope=${scope}`,
+        { cache: "no-store" }
+      )
+    const scope = SESSION_FILE_SHARE_SCOPES[use]
+    let response = await ask(scope)
+    if (response.status === 422 && use !== "snapshot") {
+      response = await ask(SESSION_FILE_SHARE_SCOPES.snapshot)
+    }
     await readJson<void>(response)
     const revision = Number(response.headers.get("x-cognia-file-policy-revision"))
     return { policyRevision: Number.isSafeInteger(revision) && revision >= 0 ? revision : 0 }
@@ -2457,7 +2555,7 @@ export class CollabClient {
     orgId: string,
     query: { workspaceId?: string; status?: PlanStatus } = {}
   ): Promise<CollabPlan[]> {
-    return this.listAll<CollabPlan>(orgId, "plans", query)
+    return (await this.listAll<CollabPlan>(orgId, "plans", query)) ?? []
   }
 
   /**
@@ -2479,7 +2577,7 @@ export class CollabClient {
     orgId: string,
     query: { workspaceId?: string; issueId?: string; planId?: string; active?: boolean } = {}
   ): Promise<CollabRun[]> {
-    return this.listAll<CollabRun>(orgId, "runs", query)
+    return (await this.listAll<CollabRun>(orgId, "runs", query)) ?? []
   }
 
   async listEvents(orgId: string, issueId: string): Promise<CollabIssueEvent[]> {

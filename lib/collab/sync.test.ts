@@ -2,11 +2,15 @@
  * @jest-environment jsdom
  */
 
+import Dexie from "dexie"
+
 import { listCollabIssues, replaceCollabIssues } from "@/lib/db/collab-issue-mirror"
 import { listCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
+import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { sharedWorkspaceStateOf } from "./shared-workspaces"
 
+import { forgetMirrorPullState } from "./mirror-pull"
 import { pullCollabIssues, pullCollabWorkspaces, toMirrorRow } from "./sync"
 
 import type { CollabClient, CollabIssue, CollabWorkspace } from "./client"
@@ -40,7 +44,10 @@ function clientReturning(issues: CollabIssue[] | (() => Promise<never>)): Collab
 const dbFixture = createDbTestFixture()
 
 beforeAll(dbFixture.initialize)
-beforeEach(dbFixture.restore)
+beforeEach(async () => {
+  await dbFixture.restore()
+  forgetMirrorPullState()
+})
 afterAll(dbFixture.dispose)
 
 describe("toMirrorRow", () => {
@@ -166,6 +173,51 @@ describe("pullCollabWorkspaces", () => {
     })
     expect(order).toEqual(["proj-39", "batch-20", "batch-19"])
     expect(result.rosters.updated).toHaveLength(40)
+  })
+  it("commits a page of rosters at once, not one workspace at a time (P03)", async () => {
+    const workspaces = Array.from({ length: 41 }, (_, i) => ({
+      id: `proj-${i}`,
+      name: "One",
+      orgId: ORG,
+      createdAt: 1,
+      updatedAt: 2,
+      rosterBatch: true,
+    }))
+    const seat = (id: string) => ({
+      workspaceId: id,
+      userId: `usr_${id}`,
+      displayName: id,
+      role: "member" as const,
+      orgMember: true,
+      orgRole: "member" as const,
+    })
+    const client = {
+      listWorkspaces: async () => workspaces,
+      listWorkspaceMembers: async (_: string, id: string) => [seat(id)],
+      listWorkspaceRosters: async (_: string, ids: string[]) =>
+        // One workspace left the caller's reach between the two reads.
+        Object.fromEntries(ids.filter((id) => id !== "proj-7").map((id) => [id, [seat(id)]])),
+    } as unknown as CollabClient
+    const db = getDb()
+    // What wakes a live query over the seats: a commit that wrote one.
+    let commits = 0
+    const onCommit = (parts: Record<string, unknown>) => {
+      if (Object.keys(parts).some((part) => part.includes("/workspaceMemberships/"))) commits += 1
+    }
+    Dexie.on("storagemutated", onCommit)
+    try {
+      const result = await pullCollabWorkspaces(client, {
+        orgId: ORG,
+        priorityWorkspaceId: "proj-40",
+      })
+      expect(result.members).toBe(40)
+      expect(result.rosters.removed).toEqual(["proj-7"])
+    } finally {
+      Dexie.on.storagemutated.unsubscribe(onCommit)
+    }
+    // The open workspace, then one per page of 20.
+    expect(commits).toBe(3)
+    expect(await db.workspaceMemberships.count()).toBe(40)
   })
   it("bounds concurrent roster reads and returns every workspace outcome", async () => {
     const workspaces = Array.from({ length: 12 }, (_, i) => ({

@@ -11,6 +11,11 @@ const mockPush = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: mockPush }) }))
 jest.mock("@/hooks/team-files/use-team-workspaces", () => ({ useTeamWorkspaces: jest.fn() }))
 
+jest.mock("./team-access-requests-dialog", () => ({
+  TeamAccessRequestsDialog: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="requests-dialog" /> : null,
+}))
+
 const retry = jest.fn()
 function showing(view: TeamWorkspacesView) {
   jest.mocked(useTeamWorkspaces).mockReturnValue({ view, retry })
@@ -71,6 +76,23 @@ describe("TeamFilesPlaces", () => {
     expect(screen.queryByTestId("team-files-place-trash-ws_design")).toBeNull()
     fireEvent.click(screen.getByTestId("team-files-place-ws_design"))
     expect(select).toHaveBeenCalledWith({ kind: "team", workspaceId: "ws_design", path: "" })
+  })
+
+  it("opens the access requests of every workspace, only where there is one (G03)", () => {
+    showing({ status: "ready", workspaces: [] })
+    const { unmount } = render(
+      <TeamFilesPlaces section={{ kind: "all" }} select={jest.fn()} touch={false} />
+    )
+    expect(screen.queryByTestId("team-files-place-requests")).toBeNull()
+    unmount()
+
+    showing(WORKSPACES)
+    const select = jest.fn()
+    render(<TeamFilesPlaces section={{ kind: "all" }} select={select} touch={false} />)
+    expect(screen.queryByTestId("requests-dialog")).toBeNull()
+    fireEvent.click(screen.getByTestId("team-files-place-requests"))
+    expect(screen.getByTestId("requests-dialog")).toBeInTheDocument()
+    expect(select).not.toHaveBeenCalled()
   })
 
   it("marks the place in view and shows its Trash", () => {

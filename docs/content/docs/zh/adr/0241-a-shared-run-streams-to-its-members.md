@@ -159,7 +159,7 @@ parts 级别的实时协议已经存在。`lib/chat/transcript/live-frames.ts` �
 - **级别变化时保留编码器。** 成员端 reducer 会丢弃同一消息中 `seq` 不大于当前值的帧，所以收到 `409 tool_detail_stale` 后若新建编码器，其帧会被忽略。Run 保留原编码器；重新投影后的部件引用都是新的，下一帧会从下标 0 起替换全部部件。
 - **`afterRevision` 等于最终 correction 的 sequence 减一。** `settledReplyCaughtUp` 在时间线 revision 大于 `afterRevision` 时放开已结束的回复；成员的 revision 是其同步游标，即最后应用的 sequence。
 - **截断点从不拆开占位符。** `translateOffsetsThroughRedaction` 新增可选的 `snap`，把落在脱敏区间内的偏移移到占位符边缘。没有它时，比原文短的占位符会让区间内的偏移看起来落在占位符之后。
-- **引用 URL 凭据的文本部件整体隐藏。** PII 检查即使在脱敏后也会刻意拒绝 `user:<占位符>@`（由 `packages/redact` 的测试固定）。无界起始标记的保留规则会忽略已被脱敏的 URL 凭据，因此回复的其余部分不会被它卡住。
+- **引用 URL 凭据的文本部件在密码脱敏后共享。** 脱敏器只替换密码，PII 检查接受该位置上自己的占位符（`user:<API_KEY_001>@`，由 `packages/redact` 的测试固定）；其他任何密码仍无法通过。2026-12-15 之前检查连占位符也会拒绝，整个部件因此被隐藏。无界起始标记的保留规则会忽略已被脱敏的 URL 凭据，因此回复的其余部分不会被它卡住。
 - **成员端的新鲜度规则以帧的形式实现。** 静默、撤回、Run 结束、已结束回复和 socket 关闭这些规则集中在 `lib/collab/shared-live-frames.ts`，通过拒绝帧或发出编解码器自带的 `reset` 生效。`useTranscriptLiveTurn` 和编解码器原样复用；`withLiveReply` 是配对 transcript 与共享成员共用的唯一尾部规则。
 - **缺省 `toolDetailRevision` 会被接受。** 早于 D18 的执行端完全不共享工具输入，比 `summary` 更严格。
 - **输入框行为不变。** 实时回复生成期间，成员的消息列表显示为生成中。其他成员持有租约时，本成员发送的消息仍像以前一样在服务端排队。

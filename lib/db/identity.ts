@@ -545,6 +545,28 @@ export async function replaceWorkspaceRoster(input: {
 }
 
 /**
+ * Replace several rosters of one org in one commit, in the order given (a
+ * person can sit in more than one, and the last answer about them wins).
+ *
+ * Every view of people and seats re-reads on a commit, so an org of hundreds of
+ * workspaces written one by one re-read them hundreds of times.
+ */
+export async function replaceWorkspaceRosters(input: {
+  orgId: string
+  rosters: readonly { workspaceId: string; members: readonly RosterMemberInput[] }[]
+  now?: number
+}): Promise<void> {
+  if (input.rosters.length === 0) return
+  const now = input.now ?? Date.now()
+  const db = getDb()
+  await db.transaction("rw", db.users, db.orgMemberships, db.workspaceMemberships, async () => {
+    for (const roster of input.rosters) {
+      await replaceWorkspaceRoster({ ...roster, orgId: input.orgId, now })
+    }
+  })
+}
+
+/**
  * Where this person stands across every Org on this machine.
  *
  * The Lark principals card reads it to say what a bound IM sender actually

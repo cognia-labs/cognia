@@ -1,12 +1,15 @@
 import type { SessionEvent, SharedSession } from "@cognia/agent-config-types"
+import { replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { CollabError } from "./client"
 import {
   connectSharedSessionStream,
   listAndCacheSharedSessions,
+  SHARED_SESSION_RECHECK_MS,
   sharedMessageLocalId,
   syncSharedSession,
+  syncSharedSessionDirectory,
 } from "./shared-chat-sync"
 import type { PlatformWebSocketHandlers } from "@/lib/network/platform-websocket"
 import { subscribeSharedLive } from "./shared-live-frames"
@@ -1041,6 +1044,30 @@ describe("shared chat synchronization", () => {
     }
   })
 
+  it("keeps the history of a suspended org and goes on once it is resumed (C06)", async () => {
+    const client = { ...readerFor(messageEvent), openSessionStream: jest.fn() }
+    await syncSharedSession(client, session.orgId, session.id)
+    const suspended = new CollabError(403, "org_suspended")
+    client.getSharedSession.mockRejectedValue(suspended)
+    await expect(syncSharedSession(client, session.orgId, session.id)).rejects.toBe(suspended)
+    client.openSessionStream.mockRejectedValue(suspended)
+    const stream = await connectSharedSessionStream(client, session.orgId, session.id)
+    try {
+      expect(await getDb().sessions.count()).toBe(1)
+      expect(await getDb().messages.count()).toBe(1)
+      expect(await getDb().collabChatSyncStates.toArray()).toEqual([
+        expect.objectContaining({ connected: false, lastError: "org_suspended" }),
+      ])
+      // Retried like an outage, not closed like a revoked room.
+      const calls = client.getSharedSession.mock.calls.length
+      for (let i = 0; i < 400 && client.getSharedSession.mock.calls.length === calls; i++)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(client.getSharedSession.mock.calls.length).toBeGreaterThan(calls)
+    } finally {
+      stream.close()
+    }
+  })
+
   it("does not mark a socket connected if it closes during its handshake", async () => {
     const close = jest.fn(async () => {})
     const client = {
@@ -1573,6 +1600,231 @@ describe("shared chat synchronization", () => {
     ).toMatchObject({
       senderId: "run:abc",
       collaboration: { author: { kind: "agent", id: "run:abc" } },
+    })
+  })
+
+  it("does not keep withdrawn content in the event cache, old rows included (C07)", async () => {
+    const cached = async () =>
+      JSON.stringify(await getDb().collabChatEvents.orderBy("sequence").toArray())
+    const redaction: SessionEvent = {
+      ...messageEvent,
+      id: "redact",
+      sequence: 2,
+      kind: "message.redacted",
+      payload: { targetMessageId: "message_1" },
+    }
+    const client = readerFor(messageEvent)
+    await syncSharedSession(client, session.orgId, session.id)
+    expect(await cached()).toContain("hello")
+    client.listSessionEvents.mockResolvedValue([redaction])
+    await syncSharedSession(client, session.orgId, session.id)
+    expect(await cached()).not.toContain("hello")
+    expect(await getDb().collabChatEvents.count()).toBe(2)
+
+    // A cache written before that rule: checked once, on the next pull.
+    await getDb()
+      .collabChatEvents.toCollection()
+      .modify((row) => {
+        if (row.sequence === 1) row.payload = messageEvent.payload
+      })
+    await getDb().collabChatSyncStates.update(session.id, { redactionsScrubbed: undefined })
+    client.listSessionEvents.mockResolvedValue([])
+    await syncSharedSession(client, session.orgId, session.id)
+    expect(await cached()).not.toContain("hello")
+  })
+
+  describe("syncSharedSessionDirectory", () => {
+    const ENDPOINT = "https://one.example"
+    let now: jest.SpyInstance
+    let clock = 1_000_000
+    beforeEach(() => {
+      // Each test is a later process as far as the re-check window goes.
+      clock += 10 * SHARED_SESSION_RECHECK_MS
+      now = jest.spyOn(Date, "now").mockImplementation(() => clock)
+    })
+    afterEach(() => now.mockRestore())
+
+    type Listed = SharedSession & { lastSequence?: number }
+    function plane(...listed: Listed[]) {
+      const state = { listed, rooms: new Map(listed.map((row) => [row.id, row])) }
+      const event = (id: string, sequence: number): SessionEvent => ({
+        ...messageEvent,
+        id: `${id}_${sequence}`,
+        sessionId: id,
+        sequence,
+        payload: { ...messageEvent.payload, messageId: `${id}_${sequence}` },
+      })
+      const client = {
+        baseUrl: ENDPOINT,
+        listSharedSessions: jest.fn(async () => state.listed),
+        getSharedSession: jest.fn(async (_org: string, id: string) => {
+          const room = state.rooms.get(id)
+          if (!room) throw new CollabError(404, "not found")
+          const { lastSequence: _last, ...row } = room
+          return row
+        }),
+        listSessionMembers: jest.fn(async (_org: string, id: string) => [
+          {
+            sessionId: id,
+            userId: "user_1",
+            role: "owner" as const,
+            approver: true,
+            guest: false,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ]),
+        listSessionEvents: jest.fn(async (_org: string, id: string, after: number) =>
+          Array.from({ length: state.rooms.get(id)?.lastSequence ?? 0 }, (_, i) =>
+            event(id, i + 1)
+          ).filter((row) => row.sequence > after)
+        ),
+      }
+      const read = () => client.getSharedSession.mock.calls.map(([, id]) => id)
+      return {
+        state,
+        client,
+        /** One pass; answers which rooms it read. */
+        pass: async () => {
+          client.getSharedSession.mockClear()
+          await syncSharedSessionDirectory(client, session.orgId, session.workspaceId)
+          return read()
+        },
+      }
+    }
+    const room = (id: string, overrides: Partial<Listed> = {}): Listed => ({
+      ...session,
+      id,
+      lastSequence: 1,
+      ...overrides,
+    })
+    const projected = async () =>
+      (await getDb().sessions.toArray()).map((row) => row.collaboration!.sessionId).sort()
+
+    it("reads only the rooms that changed (P04)", async () => {
+      const p = plane(room("a"), room("b"), room("c"))
+      expect(await p.pass()).toEqual(["a", "b", "c"])
+      const write = jest.spyOn(getDb().collabChatSessions, "bulkPut")
+      try {
+        expect(await p.pass()).toEqual([])
+        expect(write).not.toHaveBeenCalled()
+      } finally {
+        write.mockRestore()
+      }
+      // A new event in one, a settings or membership change in another.
+      p.state.listed = [
+        room("a", { lastSequence: 2 }),
+        room("b", { policyRevision: session.policyRevision + 1 }),
+        room("c"),
+      ]
+      p.state.rooms = new Map(p.state.listed.map((row) => [row.id, row]))
+      expect(await p.pass()).toEqual(["a", "b"])
+      expect(await p.pass()).toEqual([])
+      expect(await getDb().messages.count()).toBe(4)
+    })
+
+    it("still asks about an unchanged room now and then", async () => {
+      const p = plane(room("a"))
+      await p.pass()
+      clock += SHARED_SESSION_RECHECK_MS
+      expect(await p.pass()).toEqual(["a"])
+    })
+
+    it("reads a room again after a failed pull", async () => {
+      const p = plane(room("a"))
+      await p.pass()
+      p.client.listSessionMembers.mockRejectedValueOnce(new Error("offline"))
+      await expect(syncSharedSession(p.client, session.orgId, "a")).rejects.toThrow("offline")
+      expect(await p.pass()).toEqual(["a"])
+    })
+
+    it("reads every room from a server that does not say how far each goes", async () => {
+      const p = plane(room("a", { lastSequence: undefined }))
+      await p.pass()
+      expect(await p.pass()).toEqual(["a"])
+    })
+
+    it("does not let one failing room starve the rest", async () => {
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+      const p = plane(room("a"), room("b"))
+      p.client.listSessionMembers.mockRejectedValueOnce(new Error("offline"))
+      try {
+        expect(await p.pass()).toEqual(["a", "b"])
+        expect(warn).toHaveBeenCalledTimes(1)
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it("asks room by room once the listing is refused: a guest stays, the rest go (C06)", async () => {
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+      const p = plane(room("guest_of"), room("revoked"))
+      try {
+        await p.pass()
+        clock += SHARED_SESSION_RECHECK_MS
+        p.client.listSharedSessions.mockRejectedValue(new CollabError(403, "forbidden"))
+        p.state.rooms.delete("revoked")
+        await p.pass()
+        expect(await projected()).toEqual(["guest_of"])
+        expect(await p.pass()).toEqual([])
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it("settles the rooms of a workspace that left the directory (C06)", async () => {
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+      const p = plane(room("here"))
+      const directory = (...ids: string[]) =>
+        replaceCollabWorkspaces(
+          session.orgId,
+          ids.map((id) => ({
+            id,
+            orgId: session.orgId,
+            name: id,
+            createdAt: 1,
+            updatedAt: 1,
+            fetchedAt: 1,
+          }))
+        )
+      try {
+        await directory(session.workspaceId, "workspace_2")
+        for (const id of ["gone", "guest_of"])
+          p.state.rooms.set(id, room(id, { workspaceId: "workspace_2" }))
+        await syncSharedSession(p.client, session.orgId, "gone")
+        await syncSharedSession(p.client, session.orgId, "guest_of")
+        clock += SHARED_SESSION_RECHECK_MS
+        // Still in the directory: its own listing answers for it.
+        expect(await p.pass()).toEqual(["here"])
+        await directory(session.workspaceId)
+        p.state.rooms.delete("gone")
+        expect((await p.pass()).sort()).toEqual(["gone", "guest_of"])
+        expect(await projected()).toEqual(["guest_of", "here"])
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it("purges nothing when the listing merely fails", async () => {
+      const p = plane(room("a"))
+      await p.pass()
+      p.client.listSharedSessions.mockRejectedValue(new CollabError(503, "busy"))
+      await expect(p.pass()).rejects.toMatchObject({ status: 503 })
+      expect(await projected()).toEqual(["a"])
+    })
+
+    it("stops between rooms when aborted", async () => {
+      const abort = new AbortController()
+      const p = plane(room("a"), room("b"))
+      p.client.listSessionMembers.mockImplementationOnce(async () => {
+        abort.abort()
+        return []
+      })
+      await syncSharedSessionDirectory(p.client, session.orgId, session.workspaceId, {
+        signal: abort.signal,
+      })
+      expect(p.client.getSharedSession).toHaveBeenCalledTimes(1)
+      expect(await projected()).toEqual([])
     })
   })
 

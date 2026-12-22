@@ -522,6 +522,7 @@
       "server": "协作服务器返回：{message}",
       "directoryPaused": "请先在企业目录中恢复该成员的访问权限。",
       "memberPaused": "该成员已暂停访问，请先在组织人员列表中恢复访问。",
+      "seatChanged": "该席位已被移除或已到期，因此没有修改角色。如仍需访问，请重新邀请。",
       "lastMaintainer": "你持有最后一个维护者席位。退出前请指定接任者。",
       "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。",
       "recipientUnverifiable": "此服务器无法核对接收人的已验证邮箱，因此不能把邀请绑定到某个邮箱。请留空邮箱。",
@@ -868,7 +869,7 @@
     "back": "返回工作区",
     "description": "与你共享的工作区。本设备上没有它的文件夹。",
     "readOnlyTitle": "共享工作区，此处只读",
-    "readOnlyDescription": "你可以查看访问权限、近期动态、共享事项和共享对话。文件、终端和 Agent 需要本设备上的文件夹。",
+    "readOnlyDescription": "你可以查看访问权限、近期动态、共享事项、共享对话和团队文件。本地文件、终端和 Agent 需要本设备上的文件夹。",
     "state": {
       "archived": "已归档",
       "retired": "已停用"
@@ -894,7 +895,7 @@
     "issuesTitle": "共享事项",
     "issuesDescription": "按最新排序，以服务器最近一次报告为准。",
     "issuesEmpty": "暂无共享事项。",
-    "issuesMore": "{count, plural, other {还有 # 个事项}}",
+    "issuesMore": "显示更多（剩余 {count} 个）",
     "conversationsTitle": "共享对话",
     "conversationsUnavailable": "此处未向你提供共享对话。",
     "conversationsFailed": "无法加载共享对话。",
@@ -906,7 +907,9 @@
     "untitledConversation": "未命名对话",
     "openConversation": "打开",
     "conversationOpenFailed": "无法打开该对话。",
-    "refresh": "刷新"
+    "refresh": "刷新",
+    "teamFiles": "团队文件",
+    "issueReadOnly": "共享事项，此处只读。"
   },
   "acceptanceProfiles": {
     "approve": "批准",

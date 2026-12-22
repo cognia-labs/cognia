@@ -83,10 +83,28 @@ describe("text", () => {
     expect(part!.text).toBe("open https://host:8080/a ")
   })
 
-  it("withholds a text part quoting a URL credential, even once redacted", () => {
-    // The gate refuses `user:<placeholder>@` on purpose (packages/redact).
-    const parts = settled([{ type: "text", text: "use postgres://bob:hunter2-long@db.local/x" }])
-    expect(parts).toEqual([{ type: "data-shared-withheld", data: { reason: "pii" } }])
+  it("shares a URL with its password redacted, never the password", () => {
+    // The redactor takes the password alone and the gate accepts its
+    // placeholder, so what the URL points at still reaches the room.
+    const text = "use postgres://bob:hunter2-long@db.local/x"
+    expect(settled([{ type: "text", text }])).toEqual([
+      { type: "text", text: "use postgres://bob:<API_KEY_001>@db.local/x" },
+    ])
+  })
+
+  it("never streams part of a URL's password", () => {
+    const projector = createSharedAssistantProjector()
+    const text = "use postgres://bob:hunter2-long@db.local/x and then some"
+    for (let end = 1; end <= text.length; end += 1) {
+      const parts = projector.project(
+        "m",
+        [{ type: "text", text: text.slice(0, end) }],
+        "streaming"
+      )
+      expect(JSON.stringify(parts)).not.toMatch(/hun|er2|long/)
+    }
+    const parts = projector.project("m", [{ type: "text", text }], "settled")
+    expect(JSON.stringify(parts)).not.toContain("hunter2")
   })
 
   it("keeps the identity of parts that did not change", () => {

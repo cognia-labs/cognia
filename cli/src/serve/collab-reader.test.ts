@@ -1,3 +1,4 @@
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { LogtoRefreshError, type LogtoSession } from "@/lib/logto/client"
 
 import { officialDeployment } from "@/lib/identity/official-deployment"
@@ -101,6 +102,72 @@ it("binds the server identity and hands its own credentials to the registered ru
   session.remove("/home/logto.json")
   expect(await reader.runtime!.resolve("acct-1")).toBeNull()
   reader.stop()
+})
+
+describe("refreshes the feed asks for", () => {
+  const dbFixture = createDbTestFixture()
+  beforeAll(dbFixture.initialize)
+  const stored = new Map<string, string>()
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  beforeEach(async () => {
+    await dbFixture.restore()
+    // The Brain installs one; the connection is read back from it.
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => stored.set(key, value),
+        removeItem: (key: string) => stored.delete(key),
+      },
+    })
+  })
+  afterEach(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous)
+    else Reflect.deleteProperty(globalThis, "localStorage")
+  })
+  afterAll(dbFixture.dispose)
+
+  it("passes on what the feed knows about a change, so a gap is read in full", async () => {
+    const issueReads: string[] = []
+    const reader = await startHeadlessCollabReader({
+      localAccountId: "acct-1",
+      cliHome: "/home",
+      config: { url: "https://collab.test", orgId: ORG },
+      person: pinned("logto-subject"),
+      deps: {
+        sessionFs: sessionFs({
+          issuer: ISSUER,
+          clientId: "brain",
+          resource: "collab",
+          accessToken: sessionToken("logto-subject"),
+          expiresAt: 100_000,
+          scopes: [],
+        }),
+        now: () => 1_000,
+        registry: {
+          bind: jest.fn().mockResolvedValue({}),
+          getOwner: jest.fn().mockResolvedValue(null),
+          get: jest.fn().mockResolvedValue({ orgId: ORG, userId: USER }),
+        } as never,
+        fetchImpl: (url: string) => {
+          if (url.endsWith("/memberships/me"))
+            return Promise.resolve(
+              Response.json({ userId: USER, orgId: ORG, orgRole: "owner", workspaces: [] })
+            )
+          if (!url.includes("/issues")) return fetchImpl(url)
+          issueReads.push(new URL(url).search)
+          return Promise.resolve(
+            Response.json({ items: [], ...(url.includes("updatedSince") ? { delta: true } : {}) })
+          )
+        },
+      },
+    })
+    if (reader.status !== "active") throw new Error(reader.status)
+    issueReads.length = 0
+    await reader.runtime!.refresh("acct-1", ["issues"])
+    await reader.runtime!.refresh("acct-1", ["issues"], undefined, { full: true })
+    expect(issueReads).toEqual(["?updatedSince=0&limit=200", "?limit=200"])
+  })
 })
 
 it("never acts under this profile with a token for another person signed in since", async () => {

@@ -7,8 +7,7 @@
  * is the one signal those hooks subscribe to so they re-resolve instead: the
  * org switch publishes it, and nothing else needs to know who listens.
  *
- * In-process only. A second window learns about the switch through its own
- * refresh, which reads the binding afresh.
+ * Every window of the app hears it, not only the one that switched.
  */
 
 import {

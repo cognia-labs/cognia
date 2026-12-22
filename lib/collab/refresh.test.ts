@@ -55,6 +55,8 @@ interface Routes {
   rosterStatus?: Record<string, number>
   /** Answer the grant exchange with this status instead of a grant. */
   grantStatus?: number
+  /** The body that goes with `grantStatus`. */
+  grantBody?: unknown
   plans?: unknown[]
   runs?: unknown[]
 }
@@ -72,7 +74,8 @@ function fetchReturning(routes: Routes) {
   const impl = async (input: string): Promise<Response> => {
     calls.push(input)
     if (input.endsWith("/grants")) {
-      if (routes.grantStatus) return new Response("{}", { status: routes.grantStatus })
+      if (routes.grantStatus)
+        return new Response(JSON.stringify(routes.grantBody ?? {}), { status: routes.grantStatus })
       return jsonResponse({
         grant: "g",
         userId: ADA,
@@ -539,6 +542,90 @@ describe("refreshCollabPlane — an org that refuses this person (F35)", () => {
     expect(await listWorkspaceRoster(ORG, "proj-1")).toEqual([])
     expect(await listCollabPlans({ orgId: ORG })).toEqual([])
     expect(await resolvePersonStanding(ADA)).toBe("unaffiliated")
+  })
+
+  it("drops the org's shared conversations with it, and no one else's (C06)", async () => {
+    const endpoint = "https://collab.example"
+    const seed = async (localId: string, orgId: string, at?: string) => {
+      const sharedId = `remote_${localId}`
+      await getDb().sessions.put({
+        id: localId,
+        title: localId,
+        kind: "direct",
+        createdAt: 1,
+        updatedAt: 1,
+        ...(orgId
+          ? {
+              collaboration: {
+                ...(at ? { endpoint: at } : {}),
+                orgId,
+                workspaceId: "proj-1",
+                sessionId: sharedId,
+                policyRevision: 1,
+                syncCursor: 1,
+              },
+            }
+          : {}),
+      })
+      await getDb().messages.put({
+        id: `message_${localId}`,
+        sessionId: localId,
+        role: "user",
+        parts: [{ type: "text", text: "private" }],
+        createdAt: 1,
+      })
+      await getDb().collabChatSyncStates.put({
+        sessionId: JSON.stringify([at ?? "", orgId, sharedId]),
+        orgId,
+        lastSequence: 1,
+        policyRevision: 1,
+        connected: false,
+        updatedAt: 1,
+      })
+    }
+    await seed("revoked", ORG, endpoint)
+    await seed("other-org", "org_other", endpoint)
+    await seed("other-server", ORG, "https://elsewhere.example")
+    await seed("private", "")
+    // Cached without ever being projected.
+    const cached = JSON.stringify([endpoint, ORG, "remote_cached"])
+    await getDb().collabChatSyncStates.put({
+      sessionId: cached,
+      orgId: ORG,
+      lastSequence: 0,
+      policyRevision: 1,
+      connected: false,
+      updatedAt: 1,
+    })
+
+    await expect(
+      refreshCollabPlane(deps({ ...seededRoutes, grantStatus: 503 }).options)
+    ).rejects.toMatchObject({ status: 503 })
+    expect(await getDb().sessions.count()).toBe(4)
+
+    // Suspension keeps membership and data; only the directory mirror goes.
+    await expect(
+      refreshCollabPlane(
+        deps({
+          ...seededRoutes,
+          grantStatus: 403,
+          grantBody: { error: "org_suspended", code: "org_suspended" },
+        }).options
+      )
+    ).rejects.toMatchObject({ status: 403, isOrgSuspended: true })
+    expect(await getDb().sessions.count()).toBe(4)
+    expect(await getDb().collabChatSyncStates.count()).toBe(5)
+
+    await expect(
+      refreshCollabPlane(deps({ ...seededRoutes, grantStatus: 403 }).options)
+    ).rejects.toMatchObject({ status: 403 })
+    const kept = ["other-org", "other-server", "private"]
+    expect((await getDb().sessions.toCollection().primaryKeys()).sort()).toEqual(kept)
+    expect((await getDb().messages.toCollection().primaryKeys()).sort()).toEqual(
+      kept.map((id) => `message_${id}`)
+    )
+    expect(await getDb().collabChatSyncStates.count()).toBe(3)
+    expect(await getDb().collabChatSyncStates.get(cached)).toBeUndefined()
   })
 
   it("keeps the mirror when the grant exchange merely fails", async () => {

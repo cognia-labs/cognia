@@ -12,8 +12,7 @@ import {
 } from "@/lib/collab/shared-run-coordinator"
 import {
   connectSharedSessionStream,
-  listAndCacheSharedSessions,
-  syncSharedSession,
+  syncSharedSessionDirectory,
 } from "@/lib/collab/shared-chat-sync"
 import { getDb } from "@/lib/db/schema"
 import { UserBindingRegistry } from "@/lib/identity/user-binding"
@@ -89,24 +88,9 @@ export function SharedChatLifecycleInitializer() {
         if (!navigator.onLine || document.visibilityState === "hidden") return
         const context = await resolveCurrentCollabContext({ localAccountId })
         if (!context || abort.signal.aborted) return
-        const sessions = await listAndCacheSharedSessions(
-          context.client,
-          context.orgId,
-          workspaceId,
-          { signal: abort.signal }
-        )
-        for (const shared of sessions) {
-          if (abort.signal.aborted) return
-          try {
-            // One revoked conversation must not starve the rest of the workspace.
-            await syncSharedSession(context.client, context.orgId, shared.id, {
-              signal: abort.signal,
-            })
-          } catch (error) {
-            if (!abort.signal.aborted)
-              console.warn("shared chat session refresh unavailable", error)
-          }
-        }
+        await syncSharedSessionDirectory(context.client, context.orgId, workspaceId, {
+          signal: abort.signal,
+        })
       } catch (error) {
         if (!abort.signal.aborted) console.warn("shared chat discovery unavailable", error)
       } finally {

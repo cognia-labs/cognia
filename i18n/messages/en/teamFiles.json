@@ -2,8 +2,12 @@
   "access": {
     "addPersonLabel": "Grant access to a colleague",
     "approve": "Approve",
+    "cannotShareNow": "You can’t give others access to this right now.",
+    "cannotShareReadOnly": "You can only read this, so you can’t give others access. Ask someone who can edit it.",
+    "cannotShareRestricted": "This is in a restricted folder. Only workspace maintainers can give others access.",
     "deny": "Deny",
     "description": "Manage who can access {path}.",
+    "descriptionReadOnly": "See who was given access to {path}.",
     "expiry": {
       "days": "{days} days",
       "never": "No expiration"
@@ -11,6 +15,9 @@
     "grantButton": "Grant access",
     "grantRevoked": "Access revoked.",
     "grantSaved": "Access granted.",
+    "listFailed": "Couldn’t load this list",
+    "listRetry": "Retry",
+    "listStale": "Couldn’t refresh. This is the list as of {time}",
     "noGrants": "No direct grants yet.",
     "noRequests": "No pending access requests.",
     "permissions": {
@@ -35,7 +42,13 @@
       "people": "People",
       "requests": "Access requests"
     },
-    "title": "Share & access · {name}"
+    "title": "Share & access · {name}",
+    "review": {
+      "permission": "Permission to give",
+      "expiry": "When it ends",
+      "note": "Optional note to the requester…",
+      "options": "Options"
+    }
   },
   "inputs": {
     "confirm": "{count, plural, =0 {Add to message} one {Add # file to message} other {Add # files to message}}",
@@ -153,5 +166,28 @@
   "settingsSection": {
     "description": "Manage workspace storage quota, version retention, access tokens, and file activity.",
     "label": "Team files"
+  },
+  "requests": {
+    "title": "Access requests",
+    "description": "Requests to open restricted team files, in every workspace you belong to.",
+    "tabs": {
+      "review": "To review",
+      "mine": "My requests"
+    },
+    "noneToReview": "Nothing is waiting for you.",
+    "noneMine": "You haven’t asked for access to anything.",
+    "unread": "Couldn’t read the requests of: {workspaces}",
+    "gone": "no longer there",
+    "status": {
+      "pending": "Waiting",
+      "approved": "Approved",
+      "denied": "Denied"
+    },
+    "askedOn": "Asked on {date}",
+    "decidedOn": "Decided on {date}",
+    "note": "Reviewer’s note: {note}",
+    "viewMine": "View my requests",
+    "denied": "Your last request for this folder was denied. You can ask again.",
+    "deniedWithNote": "Your last request for this folder was denied: {note}"
   }
 }

@@ -24202,15 +24202,23 @@
           "stale": "需重新绑定",
           "suspended": "已暂停"
         },
+        "incomplete": "可能还有其他共享。未能检查：{sources}。",
         "liveGrantDefault": "实时文件空间授权",
         "liveGrantMeta": "{protocols} · {permissions} · {date} 到期",
         "loading": "正在检查共享与访问权限…",
         "manageOnDesktop": "请在桌面端管理或撤销共享。",
-        "private": "仅自己可见——当前没有生效中的分享链接或实时文件空间授权。",
+        "private": "未共享：当前没有生效中的分享链接或实时文件空间授权。",
+        "retry": "重新检查",
         "revoke": "撤销",
         "revokeFailedToast": "无法撤销分享链接，请重试。",
         "revokedToast": "已撤销分享链接。",
-        "title": "访问权限与共享"
+        "source": {
+          "live-grants": "实时文件空间授权",
+          "share-links": "分享链接"
+        },
+        "title": "访问权限与共享",
+        "unavailable": "无法检查谁能看到这个文件。",
+        "unconfirmed": "没有找到共享，但这个文件仍可能已被共享。未能检查：{sources}。"
       },
       "close": "关闭预览",
       "conversations": "所在对话",
@@ -24320,9 +24328,15 @@
       "title": "编辑标签"
     },
     "team": {
-      "access": "工作区里的所有人都能看到。团队文件不提供分享链接。",
+      "access": {
+        "directRead": "直接共享给你，你可以查看。其他人也可能有访问权限。",
+        "directWrite": "直接共享给你，你可以查看和编辑。其他人也可能有访问权限。",
+        "folder": "能打开所在文件夹的人都能看到，被直接共享的人也能看到。受限文件夹只对指定的人开放。",
+        "noLinks": "团队文件不提供分享链接。",
+        "workspace": "工作区里的所有人都能看到，被直接共享的人也能看到。"
+      },
       "deleteFolderDescription": "这个文件夹和其中的全部文件会移到工作区的回收站，30 天内可以恢复。",
-      "description": "工作区里所有人都能看到的文件，每个版本都会保留。",
+      "description": "通过这个工作区共享的文件，每个版本都会保留。受限文件夹只对指定的人显示。",
       "groupLabel": "团队文件",
       "manageSettings": "工作区设置",
       "newFolderHint": "团队文件夹只有在里面有文件时才存在。这个文件夹会先留在本页，放入文件后才会保存。",
@@ -25281,7 +25295,10 @@
       "updateFailed": "检查更新失败：{message}",
       "updatesDesktopOnly": "仅桌面端支持检查更新。"
     },
-    "untitledConversation": "未命名对话"
+    "untitledConversation": "未命名对话",
+    "workspaces": {
+      "shared": "与你共享"
+    }
   },
   "goal": {
     "acceptance": {
@@ -66313,13 +66330,18 @@
         "workflow-png": "工作流图片",
         "workflow-result": "工作流结果"
       },
+      "linkUnavailable": "无法在此设备上读取这个链接的密钥。",
       "open": "打开",
+      "openFailed": "无法打开链接。",
       "passphraseBadge": "口令保护",
       "renew": "延长有效期",
       "renewError": "无法延长链接有效期。",
       "renewed": "有效期已更新：{date}。",
       "renewedUnknown": "有效期已更新，服务器未返回过期时间。",
       "revoke": "撤销",
+      "revokeFailed": "撤销失败，链接仍然有效，请重试。",
+      "revokedToast": "已撤销链接。",
+      "showMore": "显示更多",
       "statsError": "无法加载查看统计。",
       "title": "我的分享链接",
       "untitledConversation": "未命名对话",
@@ -66423,12 +66445,15 @@
     "scanHint": "扫码打开",
     "settings": {
       "clear": "清除",
+      "clearFailed": "无法删除已保存的密钥，请重试。",
       "cleared": "已清除",
       "description": "在 Cloudflare 自部署分享 worker，然后让应用指向它。上传密钥保存在操作系统钥匙串中。",
       "save": "保存",
+      "saveFailed": "保存失败，仍在使用原来的分享服务。",
       "saved": "已保存",
       "secretLabel": "上传密钥",
       "secretPlaceholder": "用于创建链接的 Bearer 密钥",
+      "secretScope": "密钥只用于对应的服务地址。更换地址后，请填写新服务自己的密钥。",
       "secretSet": "已保存密钥",
       "title": "公开分享链接",
       "urlLabel": "分享 worker 地址",
@@ -70355,8 +70380,12 @@
     "access": {
       "addPersonLabel": "向同事授予访问权限",
       "approve": "批准",
+      "cannotShareNow": "你目前无法授予他人访问权限。",
+      "cannotShareReadOnly": "你对此内容只有读取权限，无法授予他人访问权限。请联系可以编辑它的人。",
+      "cannotShareRestricted": "此内容位于受限文件夹中，只有工作区维护者可以授予他人访问权限。",
       "deny": "拒绝",
       "description": "管理谁可以访问 {path}。",
+      "descriptionReadOnly": "查看谁获得了 {path} 的访问权限。",
       "expiry": {
         "days": "{days} 天",
         "never": "永不过期"
@@ -70364,6 +70393,9 @@
       "grantButton": "授予权限",
       "grantRevoked": "已撤销访问权限。",
       "grantSaved": "已授予访问权限。",
+      "listFailed": "无法加载此列表",
+      "listRetry": "重试",
+      "listStale": "刷新失败，以下是 {time} 的列表",
       "noGrants": "暂无定向授权。",
       "noRequests": "暂无待审批的访问申请。",
       "permissions": {
@@ -70383,6 +70415,12 @@
       "restrictedEnabled": "已将文件夹设为受限。",
       "restrictedHint": "仅工作区维护者和被明确授权的人员可以打开此文件夹。",
       "restrictedTitle": "设为受限文件夹",
+      "review": {
+        "expiry": "到期时间",
+        "note": "可选：给申请人的备注…",
+        "options": "选项",
+        "permission": "授予的权限"
+      },
       "revokeButton": "撤销权限",
       "tabs": {
         "people": "已授权人员",
@@ -70423,6 +70461,29 @@
       "signIn": "登录",
       "signedOut": "登录组织账户后可查看团队文件。",
       "trash": "回收站"
+    },
+    "requests": {
+      "askedOn": "提交于 {date}",
+      "decidedOn": "处理于 {date}",
+      "denied": "你上次对此文件夹的申请已被拒绝，可以重新申请。",
+      "deniedWithNote": "你上次对此文件夹的申请已被拒绝：{note}",
+      "description": "你所在全部工作区中，对受限团队文件的访问申请。",
+      "gone": "已不存在",
+      "noneMine": "你还没有提交过访问申请。",
+      "noneToReview": "没有等待你处理的申请。",
+      "note": "审批备注：{note}",
+      "status": {
+        "approved": "已批准",
+        "denied": "已拒绝",
+        "pending": "等待审批"
+      },
+      "tabs": {
+        "mine": "我的申请",
+        "review": "待我处理"
+      },
+      "title": "访问申请",
+      "unread": "无法读取以下工作区的申请：{workspaces}",
+      "viewMine": "查看我的申请"
     },
     "save": {
       "back": "返回",
@@ -81253,6 +81314,7 @@
         "notAvailable": "此配置文件上没有可用的协作平面。",
         "notSignedIn": "请重新登录后再管理成员。",
         "recipientUnverifiable": "此服务器无法核对接收人的已验证邮箱，因此不能把邀请绑定到某个邮箱。请留空邮箱。",
+        "seatChanged": "该席位已被移除或已到期，因此没有修改角色。如仍需访问，请重新邀请。",
         "server": "协作服务器返回：{message}",
         "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。",
         "workspaceArchived": "这个工作区已归档，处于只读状态。组织所有者或管理员可以恢复它。",
@@ -81486,9 +81548,10 @@
       "goneTitle": "该工作区已不再与你共享",
       "invalidDescription": "请从切换器的「与你共享」列表打开工作区。",
       "invalidTitle": "此链接未指向工作区",
+      "issueReadOnly": "共享事项，此处只读。",
       "issuesDescription": "按最新排序，以服务器最近一次报告为准。",
       "issuesEmpty": "暂无共享事项。",
-      "issuesMore": "{count, plural, other {还有 # 个事项}}",
+      "issuesMore": "显示更多（剩余 {count} 个）",
       "issuesTitle": "共享事项",
       "localArchived": "此工作区已在本机归档。请先在工作区设置中恢复，再打开它。",
       "localDescription": "你有这个工作区的文件夹，它会作为你自己的工作区打开。",
@@ -81500,7 +81563,7 @@
       "openLocal": "打开工作区",
       "otherOrgDescription": "它共享在 {org} 中。切换到该组织后即可打开。",
       "otherOrgTitle": "该工作区属于另一个组织",
-      "readOnlyDescription": "你可以查看访问权限、近期动态、共享事项和共享对话。文件、终端和 Agent 需要本设备上的文件夹。",
+      "readOnlyDescription": "你可以查看访问权限、近期动态、共享事项、共享对话和团队文件。本地文件、终端和 Agent 需要本设备上的文件夹。",
       "readOnlyTitle": "共享工作区，此处只读",
       "refresh": "刷新",
       "state": {
@@ -81511,6 +81574,7 @@
         "archived": "该工作区已归档，其中的内容仍可查看。",
         "retired": "该工作区正在停用，剩余内容在移除前仍可查看。"
       },
+      "teamFiles": "团队文件",
       "untitledConversation": "未命名对话"
     },
     "switcher": {

@@ -77,7 +77,7 @@ describe("WorkspaceActivity", () => {
   })
 
   it("shows a plan's progress as counts, because the steps are not mirrored", async () => {
-    await replaceCollabPlans(ORG, [
+    await replaceCollabPlans({ orgId: ORG }, [
       {
         id: "plan_1",
         orgId: ORG,
@@ -111,8 +111,10 @@ describe("WorkspaceActivity", () => {
       updatedAt: 2,
       fetchedAt: 3,
     }
-    await replaceCollabPlans(ORG, [{ ...plan, id: "plan_ours", orgId: ORG, title: "Ours" }])
-    await replaceCollabPlans("org_other", [
+    await replaceCollabPlans({ orgId: ORG }, [
+      { ...plan, id: "plan_ours", orgId: ORG, title: "Ours" },
+    ])
+    await replaceCollabPlans({ orgId: "org_other" }, [
       { ...plan, id: "plan_theirs", orgId: "org_other", title: "Theirs" },
     ])
 
@@ -132,7 +134,7 @@ describe("WorkspaceActivity", () => {
   })
 
   it("says a plan with no steps has none rather than showing 0 of 0", async () => {
-    await replaceCollabPlans(ORG, [
+    await replaceCollabPlans({ orgId: ORG }, [
       {
         id: "plan_empty",
         orgId: ORG,
@@ -153,7 +155,7 @@ describe("WorkspaceActivity", () => {
   })
 
   it("links a run's artifacts and names who started it", async () => {
-    await replaceCollabRuns(ORG, [
+    await replaceCollabRuns({ orgId: ORG }, [
       {
         id: "run_1",
         orgId: ORG,
@@ -182,7 +184,7 @@ describe("WorkspaceActivity", () => {
 
   it("falls back to the raw usr_ id when nobody cached a name", async () => {
     // An id somebody can search for beats "unknown person".
-    await replaceCollabRuns(ORG, [
+    await replaceCollabRuns({ orgId: ORG }, [
       {
         id: "run_2",
         orgId: ORG,

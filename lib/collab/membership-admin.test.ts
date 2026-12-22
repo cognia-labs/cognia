@@ -44,7 +44,8 @@ function stubClient(overrides: Partial<MembershipAdminClient> = {}) {
     createInvitation: jest.fn(async () => issued),
     listInvitations: jest.fn(async () => [issued]),
     revokeInvitation: jest.fn(async () => ({ ...issued, revokedAt: 2 })),
-    setWorkspaceMember: jest.fn(async () => undefined),
+    addWorkspaceMember: jest.fn(async () => undefined),
+    changeWorkspaceMemberRole: jest.fn(async () => undefined),
     removeWorkspaceMember: jest.fn(async () => undefined),
     leaveWorkspace: jest.fn(async () => undefined),
     setWorkspaceSeatExpiry: jest.fn(async () => undefined),
@@ -84,7 +85,7 @@ function context(client: ReturnType<typeof stubClient>): CurrentCollabContext {
 describe("membership administration", () => {
   it("adds missing seats without replacing existing terms, reports partial results and refreshes once", async () => {
     const client = stubClient({
-      setWorkspaceMember: jest
+      addWorkspaceMember: jest
         .fn()
         .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(new Error("failed"))
@@ -117,11 +118,10 @@ describe("membership administration", () => {
       { refresh }
     )
     expect(rows.map((row) => row.status)).toEqual(["existing", "assigned", "failed", "assigned"])
-    expect(client.setWorkspaceMember).toHaveBeenCalledTimes(3)
-    expect(client.setWorkspaceMember).toHaveBeenNthCalledWith(1, ORG, "w2", "usr_a", {
+    expect(client.addWorkspaceMember).toHaveBeenCalledTimes(3)
+    expect(client.addWorkspaceMember).toHaveBeenNthCalledWith(1, ORG, "w2", "usr_a", {
       role: "member",
       reason: "project",
-      createOnly: true,
     })
     expect(refresh).toHaveBeenCalledTimes(1)
   })
@@ -291,7 +291,7 @@ describe("membership administration", () => {
     await changeOrgRole(ctx, { userId: "usr_cleo", role: "admin", reason: "promoted" }, { refresh })
     await offboardFromOrg(ctx, { userId: "usr_cleo", reason: "left" }, { refresh })
 
-    expect(client.setWorkspaceMember).toHaveBeenCalledWith(ORG, "proj_1", "usr_cleo", {
+    expect(client.changeWorkspaceMemberRole).toHaveBeenCalledWith(ORG, "proj_1", "usr_cleo", {
       role: "maintainer",
       reason: "lead",
     })
@@ -303,6 +303,36 @@ describe("membership administration", () => {
     expect(client.offboardOrgMember).toHaveBeenCalledWith(ORG, "usr_cleo", "left")
     expect(refresh).toHaveBeenCalledTimes(4)
     expect(refresh).toHaveBeenCalledWith("acct_a")
+  })
+
+  it("re-pulls the roster when the seat it meant to change is gone, and still fails", async () => {
+    const gone = new CollabError(409, "seat changed", "seat_changed")
+    const client = stubClient({
+      changeWorkspaceMemberRole: jest.fn(async () => Promise.reject(gone)),
+    })
+    const input = {
+      workspaceId: "proj_1",
+      userId: "usr_cleo",
+      role: "maintainer" as const,
+      reason: "lead",
+    }
+    const refresh = jest.fn(async () => null)
+    await expect(changeWorkspaceRole(context(client), input, { refresh })).rejects.toBe(gone)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    // A refresh that fails too does not hide why the change was refused.
+    const offline = jest.fn(async () => Promise.reject(new Error("offline")))
+    await expect(changeWorkspaceRole(context(client), input, { refresh: offline })).rejects.toBe(
+      gone
+    )
+    // Any other refusal says nothing about the roster being out of date.
+    const denied = stubClient({
+      changeWorkspaceMemberRole: jest.fn(async () =>
+        Promise.reject(new CollabError(403, "forbidden"))
+      ),
+    })
+    const quiet = jest.fn(async () => null)
+    await expect(changeWorkspaceRole(context(denied), input, { refresh: quiet })).rejects.toThrow()
+    expect(quiet).not.toHaveBeenCalled()
   })
 
   it("refreshes every affected roster only after a pause is saved", async () => {

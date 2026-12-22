@@ -202,5 +202,8 @@
     "noNavigationPage": "This page isn't part of the navigation.",
     "navigationUpdateFailed": "Couldn't update the navigation: {message}"
   },
-  "untitledConversation": "Untitled conversation"
+  "untitledConversation": "Untitled conversation",
+  "workspaces": {
+    "shared": "Shared with you"
+  }
 }

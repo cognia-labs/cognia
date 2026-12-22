@@ -39,6 +39,7 @@ import type {
   TeamFilePin,
   TeamFilePrecondition,
   TeamFileRecipient,
+  TeamFileResourceAccess,
   TeamFileResourceKind,
   TeamFileRetentionMode,
   TeamFileReviewedAccessRequest,
@@ -57,7 +58,7 @@ import type {
   TeamFileView,
 } from "@/types/team-files"
 
-import { TeamFilesError, teamFilesErrorFrom } from "./errors"
+import { isTeamFilesError, TeamFilesError, teamFilesErrorFrom } from "./errors"
 
 /** The collaboration protocol these routes are spoken in (`x-cognia-collab-protocol`). */
 export const TEAM_FILES_PROTOCOL_VERSION = "2"
@@ -766,6 +767,30 @@ export class TeamFilesClient {
   }
 
   // ── Grants & Direct Recipient Sharing ─────────────────────────────
+
+  /**
+   * What the caller may do with one file or folder, or `null` when the server
+   * does not say: one that predates the question answers 404. Unknown is not
+   * "no"; the write itself is then where they find out.
+   */
+  async resourceAccess(
+    workspaceId: string,
+    input: { resourceKind: TeamFileResourceKind; resourceId: string },
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileResourceAccess | null> {
+    try {
+      return await this.json<TeamFileResourceAccess>(
+        `${this.base(workspaceId)}/access${query({
+          resourceKind: input.resourceKind,
+          resourceId: input.resourceId,
+        })}`,
+        options.signal ? { signal: options.signal } : {}
+      )
+    } catch (error) {
+      if (isTeamFilesError(error) && error.kind === "not_found") return null
+      throw error
+    }
+  }
 
   listGrants(
     workspaceId: string,

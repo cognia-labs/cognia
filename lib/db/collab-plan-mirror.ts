@@ -14,6 +14,7 @@
  */
 
 import type { CollabPlanMirrorRow } from "./collab-plan-mirror-types"
+import { mergeCollabRows, replaceCollabRows, type CollabMirrorScope } from "./collab-mirror-rows"
 import { getDb } from "./schema"
 
 /**
@@ -52,23 +53,27 @@ export async function getCollabPlan(id: string): Promise<CollabPlanMirrorRow | u
 }
 
 /**
- * Replace one org's plans wholesale.
+ * Replace one org's (or one workspace's) plans wholesale.
  *
- * Scoped to the org, so a client that belongs to two never has one pull delete
+ * Scoped, so a client that belongs to two never has one pull delete
  * the other's rows. Wholesale within that scope because the server's answer IS
  * the set: a plan it stopped listing is one this person can no longer see, and
  * keeping it would show work they have lost access to.
  */
 export async function replaceCollabPlans(
-  orgId: string,
+  scope: CollabMirrorScope,
   rows: readonly CollabPlanMirrorRow[]
 ): Promise<void> {
-  const db = getDb()
-  await db.transaction("rw", db.collabPlans, async () => {
-    const stale = await db.collabPlans.where("orgId").equals(orgId).primaryKeys()
-    if (stale.length > 0) await db.collabPlans.bulkDelete(stale)
-    if (rows.length > 0) await db.collabPlans.bulkPut([...rows])
-  })
+  await replaceCollabRows(getDb().collabPlans, scope, rows)
+}
+
+/** Add or update rows from a pull that named only what changed. */
+export async function mergeCollabPlans(rows: readonly CollabPlanMirrorRow[]): Promise<void> {
+  await mergeCollabRows(getDb().collabPlans, rows)
+}
+
+export async function countCollabPlans(orgId: string): Promise<number> {
+  return getDb().collabPlans.where("orgId").equals(orgId).count()
 }
 
 export async function clearCollabPlans(): Promise<void> {

@@ -14,6 +14,7 @@
 import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 
 import type { CollabRunMirrorRow } from "./collab-run-mirror-types"
+import { mergeCollabRows, replaceCollabRows, type CollabMirrorScope } from "./collab-mirror-rows"
 import { getDb } from "./schema"
 
 /**
@@ -50,18 +51,22 @@ export async function getCollabRun(id: string): Promise<CollabRunMirrorRow | und
 }
 
 /**
- * Replace one org's runs wholesale — same scoping rule as the plan mirror.
+ * Replace one org's (or one workspace's) runs wholesale — same scoping rule as the plan mirror.
  */
 export async function replaceCollabRuns(
-  orgId: string,
+  scope: CollabMirrorScope,
   rows: readonly CollabRunMirrorRow[]
 ): Promise<void> {
-  const db = getDb()
-  await db.transaction("rw", db.collabRuns, async () => {
-    const stale = await db.collabRuns.where("orgId").equals(orgId).primaryKeys()
-    if (stale.length > 0) await db.collabRuns.bulkDelete(stale)
-    if (rows.length > 0) await db.collabRuns.bulkPut([...rows])
-  })
+  await replaceCollabRows(getDb().collabRuns, scope, rows)
+}
+
+/** Add or update rows from a pull that named only what changed. */
+export async function mergeCollabRuns(rows: readonly CollabRunMirrorRow[]): Promise<void> {
+  await mergeCollabRows(getDb().collabRuns, rows)
+}
+
+export async function countCollabRuns(orgId: string): Promise<number> {
+  return getDb().collabRuns.where("orgId").equals(orgId).count()
 }
 
 export async function clearCollabRuns(): Promise<void> {

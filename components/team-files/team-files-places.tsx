@@ -5,18 +5,22 @@
  * workspace this person belongs to where team files are on, and under the
  * selected one its Trash. The group never disappears without a word: with no
  * collaboration session it says how to sign in, a failed read offers Retry,
- * and no enabled workspace says so.
+ * and no enabled workspace says so. Access requests, made and waiting, open
+ * from here too, whichever workspace they are about.
  */
 
+import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { CloudIcon, LogInIcon, RotateCwIcon, Share2Icon, Trash2Icon } from "lucide-react"
+import { CloudIcon, InboxIcon, LogInIcon, RotateCwIcon, Share2Icon, Trash2Icon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useTeamWorkspaces } from "@/hooks/team-files/use-team-workspaces"
 import { cn } from "@/lib/utils"
 import type { TeamFilesPlacesProps } from "@/types/modules/ports/team-files"
+
+import { TeamAccessRequestsDialog } from "./team-access-requests-dialog"
 
 /** Where a person signs in to their organization's account. */
 export const TEAM_FILES_SIGN_IN_HREF = "/me/cloud-account"
@@ -27,6 +31,7 @@ export function TeamFilesPlaces({ section, select, touch }: TeamFilesPlacesProps
   const t = useTranslations("teamFiles")
   const router = useRouter()
   const { view, retry } = useTeamWorkspaces()
+  const [requestsOpen, setRequestsOpen] = useState(false)
 
   return (
     <div className="flex flex-col" data-testid="team-files-places">
@@ -91,6 +96,23 @@ export function TeamFilesPlaces({ section, select, touch }: TeamFilesPlacesProps
               <span className="truncate">{t("places.sharedWithMe")}</span>
             </button>
           </li>
+          {view.workspaces.length > 0 ? (
+            <li>
+              <button
+                type="button"
+                onClick={() => setRequestsOpen(true)}
+                className={cn(
+                  "flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                  rowHeight(touch)
+                )}
+                data-testid="team-files-place-requests"
+              >
+                <InboxIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="truncate">{t("requests.title")}</span>
+              </button>
+              <TeamAccessRequestsDialog open={requestsOpen} onOpenChange={setRequestsOpen} />
+            </li>
+          ) : null}
           {view.workspaces.length === 0 ? (
             <li>
               <p

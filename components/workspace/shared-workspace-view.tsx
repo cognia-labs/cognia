@@ -23,7 +23,7 @@ import type { ReactNode } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { ArchiveIcon, InfoIcon, UsersRoundIcon } from "lucide-react"
+import { ArchiveIcon, CloudIcon, InfoIcon, UsersRoundIcon } from "lucide-react"
 
 import {
   FeaturePageHeader,
@@ -41,12 +41,14 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useCollabFeature } from "@/hooks/collab/use-collab-feature"
 import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { sharedWorkspaceStateOf, type SharedWorkspaceState } from "@/lib/collab/shared-workspaces"
 import { getCollabWorkspace, removeCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
 import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
 import { getOrg } from "@/lib/db/identity"
+import { filesLocationHref } from "@/lib/files-library/deep-link"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { useProjectStore } from "@/stores/project/project-store"
 
@@ -79,6 +81,8 @@ export function SharedWorkspaceView({ orgId, workspaceId, renewal }: SharedWorks
   const local = useProjectStore((state) =>
     workspaceId ? state.projects.find((project) => project.id === workspaceId) : undefined
   )
+  // Unknown (an older server, offline) keeps the entry: the server decides there.
+  const teamFiles = useCollabFeature("team-files", workspaceId)
   const setActiveProject = useProjectStore((state) => state.setActiveProject)
   const row = useClientLiveQuery<CollabWorkspaceMirrorRow | null | undefined>(
     async () =>
@@ -191,6 +195,21 @@ export function SharedWorkspaceView({ orgId, workspaceId, renewal }: SharedWorks
           context={orgName ?? undefined}
           status={status}
           testId="shared-workspace-header"
+          secondaryActions={
+            teamFiles.canRead
+              ? [
+                  {
+                    id: "team-files",
+                    label: t("teamFiles"),
+                    icon: CloudIcon,
+                    href: filesLocationHref({
+                      section: { kind: "team", workspaceId, path: "" },
+                    }),
+                    testId: "shared-workspace-team-files",
+                  },
+                ]
+              : []
+          }
         />
       }
     >

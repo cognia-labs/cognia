@@ -147,7 +147,9 @@ it("authorizes a file share on the server and tells a refusal from a missing ses
     orgId: "org",
     policyRevision: 3,
   })
-  expect(client.authorizeSessionFileShare).toHaveBeenCalledWith("org", "shared")
+  expect(client.authorizeSessionFileShare).toHaveBeenCalledWith("org", "shared", "snapshot")
+  await assertSharedSessionFileShare({ collaboration: binding }, resolve, "live")
+  expect(client.authorizeSessionFileShare).toHaveBeenLastCalledWith("org", "shared", "live")
 
   client.authorizeSessionFileShare.mockRejectedValueOnce(new CollabError(403, "forbidden"))
   await expect(

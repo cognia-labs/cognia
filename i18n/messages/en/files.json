@@ -456,7 +456,15 @@
       "liveGrantMeta": "{protocols} · {permissions} · expires {date}",
       "loading": "Checking sharing & access…",
       "manageOnDesktop": "Manage or revoke shares from the desktop app.",
-      "private": "Private — no active share links or live FileSpace grants.",
+      "private": "Not shared: no active share links or live FileSpace grants.",
+      "retry": "Check again",
+      "source": {
+        "live-grants": "live FileSpace grants",
+        "share-links": "share links"
+      },
+      "unavailable": "Couldn’t check who can see this file.",
+      "unconfirmed": "No shares found, but this file may still be shared. Couldn’t check: {sources}.",
+      "incomplete": "There may be more shares. Couldn’t check: {sources}.",
       "revoke": "Revoke",
       "revokeFailedToast": "Couldn’t revoke the share link. Try again.",
       "revokedToast": "Share link revoked.",
@@ -570,9 +578,15 @@
     "title": "Edit tags"
   },
   "team": {
-    "access": "Everyone in this workspace can see it. Share links are not offered for team files.",
+    "access": {
+      "directRead": "Shared with you directly. You can view it. Other people may have access too.",
+      "directWrite": "Shared with you directly. You can view and edit it. Other people may have access too.",
+      "folder": "People who can open its folder can see it, and so can anyone it was shared with directly. A restricted folder is open only to the people chosen for it.",
+      "noLinks": "Share links are not offered for team files.",
+      "workspace": "Everyone in this workspace can see it, and so can anyone it was shared with directly."
+    },
     "deleteFolderDescription": "The folder and every file in it go to the workspace’s Trash, where they can be restored for 30 days.",
-    "description": "Files everyone in this workspace can see, kept with every version.",
+    "description": "Files shared through this workspace, kept with every version. Restricted folders show only to the people chosen for them.",
     "groupLabel": "Team files",
     "manageSettings": "Workspace settings",
     "newFolderHint": "A team folder exists only while it holds a file. This one stays on this page until you put something in it.",

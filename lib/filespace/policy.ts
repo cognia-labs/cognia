@@ -134,10 +134,12 @@ export const defaultEffectivePolicyDeps: EffectivePolicyDeps = {
 /**
  * Load the effective policy. `minOrgRevision` comes from a server answer that
  * named a newer revision than the cached one (see
- * `assertSharedSessionFileShare`).
+ * `assertSharedSessionFileShare`). `orgOutageGraceMs` lets a caller that asks
+ * all the time keep the org policy it last confirmed through a short outage
+ * (see `getOrgFileSharingPolicy`).
  */
 export async function loadEffectiveFileSharingPolicy(
-  options: { minOrgRevision?: number; refreshOrg?: boolean } = {},
+  options: { minOrgRevision?: number; refreshOrg?: boolean; orgOutageGraceMs?: number } = {},
   deps: EffectivePolicyDeps = defaultEffectivePolicyDeps
 ): Promise<EffectiveFileSharingPolicy> {
   // A lookup that fails (rather than finding no connection) cannot say the
@@ -158,6 +160,9 @@ export async function loadEffectiveFileSharingPolicy(
     const org = await deps.readOrgPolicy(context, {
       minRevision: options.minOrgRevision,
       refresh: options.refreshOrg,
+      ...(options.orgOutageGraceMs !== undefined
+        ? { staleOnOutageMs: options.orgOutageGraceMs }
+        : {}),
     })
     return {
       policy: intersectFileSharingPolicies(local, org),

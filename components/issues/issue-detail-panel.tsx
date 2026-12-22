@@ -13,7 +13,7 @@
  * refresh. Comments are activity entries — see `lib/db/issue-events.ts`.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import {
   CircleSlashIcon,
   ExternalLinkIcon,
@@ -39,7 +39,9 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { collectFileReferences } from "@/lib/issues/editor-links"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { publishRunToCollab } from "@/lib/collab/publish"
+import { getCollabRefreshState, subscribeCollabRefreshState } from "@/lib/collab/refresh-scheduler"
 import { Separator } from "@/components/ui/separator"
 import { useClientLiveQuery } from "@/hooks/data"
 import { parseGithubMirrorId } from "@/lib/db/github-issue-mirror"
@@ -198,6 +200,13 @@ export function IssueDetailPanel({
   )
   const orgId = collabIssue?.orgId
   const [commentRevision, setCommentRevision] = useState(0)
+  // A comment does not touch the issue itself, so its mirror row is not
+  // rewritten: that the issues were pulled again is the only news of one.
+  const issuesPulledAt = useSyncExternalStore(
+    subscribeCollabRefreshState,
+    () => getCollabRefreshState(getActiveAccountId(), { orgId, leg: "issues" }).lastSuccessAt,
+    () => null
+  )
   const [sharedActivity, setSharedActivity] = useState<{
     orgId: string
     issueId: string
@@ -236,7 +245,7 @@ export function IssueDetailPanel({
     return () => {
       current = false
     }
-  }, [orgId, collabIssueId, collabIssue?.fetchedAt, commentRevision])
+  }, [orgId, collabIssueId, issuesPulledAt, commentRevision])
   const events = collabIssueId
     ? sharedActivity?.issueId === collabIssueId && sharedActivity.orgId === orgId
       ? sharedActivity.events

@@ -148,6 +148,7 @@ async fn single_connection_search_and_directory_listing_reach_the_last_page() {
             IssueQuery {
                 after: after.clone(),
                 limit,
+                updated_since: Some(1),
                 ..Default::default()
             },
         )
@@ -159,6 +160,7 @@ async fn single_connection_search_and_directory_listing_reach_the_last_page() {
             PlanQuery {
                 after: after.clone(),
                 limit,
+                updated_since: Some(1),
                 ..Default::default()
             },
         )
@@ -170,6 +172,7 @@ async fn single_connection_search_and_directory_listing_reach_the_last_page() {
             RunQuery {
                 after,
                 limit,
+                updated_since: Some(1),
                 ..Default::default()
             },
         )
@@ -386,6 +389,7 @@ async fn shared_chat_claim_is_atomic_and_survives_pool_reconnect() {
     let session_id = format!("session_{}", uuid::Uuid::new_v4());
     store
         .create_session(NewSharedSession {
+            isolation_scope: cognia_collab_server::chat::SessionIsolationScope::WorkspaceShared,
             id: session_id.clone(),
             org_id: scope.org_id.clone(),
             workspace_id: scope.workspace_id.clone(),
@@ -1325,6 +1329,7 @@ async fn a_targeted_invite_is_accepted_by_its_target_alone_in_postgres() {
     let session_id = format!("session_{}", uuid::Uuid::new_v4().simple());
     store
         .create_session(NewSharedSession {
+            isolation_scope: cognia_collab_server::chat::SessionIsolationScope::WorkspaceShared,
             id: session_id.clone(),
             org_id: scope.org_id.clone(),
             workspace_id: scope.workspace_id.clone(),
@@ -1547,6 +1552,7 @@ async fn session_files_flow_through_postgres_under_rls() {
     let session_id = format!("session_{}", uuid::Uuid::new_v4());
     store
         .create_session(NewSharedSession {
+            isolation_scope: cognia_collab_server::chat::SessionIsolationScope::WorkspaceShared,
             id: session_id.clone(),
             org_id: scope.org_id.clone(),
             workspace_id: scope.workspace_id.clone(),
@@ -1624,6 +1630,7 @@ async fn session_files_flow_through_postgres_under_rls() {
     let other_session = format!("session_{}", uuid::Uuid::new_v4());
     store
         .create_session(NewSharedSession {
+            isolation_scope: cognia_collab_server::chat::SessionIsolationScope::WorkspaceShared,
             id: other_session.clone(),
             org_id: other.org_id.clone(),
             workspace_id: other.workspace_id.clone(),
@@ -1821,6 +1828,7 @@ async fn standing_fixture() -> (TestDatabase, PgStore, OperatorBootstrap, Operat
         store.set_workspace_member(&owner.org_id, &owner.workspace_id, &participant.user_id, WorkspaceRole::Maintainer, standing_context(&owner.user_id)).await.unwrap();
     }
     store.create_session(NewSharedSession {
+        isolation_scope: cognia_collab_server::chat::SessionIsolationScope::WorkspaceShared,
         id: "standing_session".into(), org_id: owner.org_id.clone(), workspace_id: owner.workspace_id.clone(), title: "Standing".into(),
         status: SessionStatus::Active, created_by_user_id: owner.user_id.clone(), now: 1, operation_id: "standing-create".into(),
     }).await.unwrap();
@@ -1850,6 +1858,7 @@ async fn f4_offboarding_the_last_owner_hands_the_session_on_or_leaves_it_to_recl
     let (creator, writer) = (&joined[0], &joined[1]);
     for id in ["f4_heir", "f4_vacant"] {
         store.create_session(NewSharedSession {
+            isolation_scope: cognia_collab_server::chat::SessionIsolationScope::WorkspaceShared,
             id: id.into(), org_id: org.clone(), workspace_id: owner.workspace_id.clone(), title: "Private".into(),
             status: SessionStatus::Active, created_by_user_id: creator.user_id.clone(), now: 1, operation_id: format!("{id}-create"),
         }).await.unwrap();
@@ -2201,6 +2210,7 @@ async fn writer_creator_keeps_ownership_but_another_manager_cannot_grant_it_in_p
     assert!(store.set_workspace_member(org, &owner.workspace_id, &member.user_id, WorkspaceRole::Member, standing_context(&owner.user_id)).await.unwrap().is_empty());
     assert!(matches!(store.put_member(org, "standing_session", &owner.workspace_id, &member.user_id, SessionRole::Owner, true, false, &owner.user_id, 3).await, Err(StoreError::Policy(reason)) if reason == "session role exceeds grant ceiling"));
     store.create_session(NewSharedSession {
+        isolation_scope: cognia_collab_server::chat::SessionIsolationScope::WorkspaceShared,
         id: "writer-created".into(), org_id: org.clone(), workspace_id: owner.workspace_id.clone(), title: "Writer import".into(),
         status: SessionStatus::Importing, created_by_user_id: member.user_id.clone(), now: 3, operation_id: "writer-created-op".into(),
     }).await.unwrap();
@@ -3594,6 +3604,14 @@ async fn member_pause_preserves_history_and_the_role_until_resume_or_offboarding
         app.set_workspace_member(org, workspace, target, WorkspaceRole::Member, ctx)
     };
     assert!(matches!(enroll(19).await, Err(StoreError::Refused("seat_already_exists"))));
+    // C02: at that deadline a role change is refused by name, not a re-grant.
+    let mut reroll = context();
+    reroll.now = 20;
+    reroll.source["updateOnly"] = serde_json::json!(true);
+    assert!(matches!(
+        app.set_workspace_member(org, workspace, target, WorkspaceRole::Viewer, reroll).await,
+        Err(StoreError::Refused("seat_changed"))
+    ));
     enroll(20).await.unwrap();
     assert_eq!(app.membership(org, target, Some(workspace)).await.unwrap().workspace_role, Some(WorkspaceRole::Member));
     assert!(matches!(enroll(21).await, Err(StoreError::Refused("seat_already_exists"))));
@@ -3831,6 +3849,7 @@ async fn object_layer_binds_accounts_and_reaps_under_rls_in_postgres() {
     for (tenant, id) in [(&scope, session_id), (&other, "objects_session_b")] {
         store
             .create_session(NewSharedSession {
+                isolation_scope: cognia_collab_server::chat::SessionIsolationScope::WorkspaceShared,
                 id: id.into(),
                 org_id: tenant.org_id.clone(),
                 workspace_id: tenant.workspace_id.clone(),
@@ -4060,6 +4079,7 @@ async fn object_layer_migration_registers_committed_attachments_in_postgres() {
     store.bootstrap_operator(&scope).await.unwrap();
     store
         .create_session(NewSharedSession {
+            isolation_scope: cognia_collab_server::chat::SessionIsolationScope::WorkspaceShared,
             id: "backfill_session".into(),
             org_id: scope.org_id.clone(),
             workspace_id: scope.workspace_id.clone(),
@@ -5192,5 +5212,424 @@ async fn shared_workspace_lifecycle_seat_expiry_and_purge_in_postgres() {
 
     drop(store);
     drop(admin_store);
+    database.cleanup().await;
+}
+
+async fn issue_workspace_invitation(store: &PgStore, owner: &OperatorBootstrap, id: &str, now: i64) {
+    use cognia_collab_server::store::{Invitation, NewInvitation};
+    use cognia_tenant_auth::WorkspaceRole;
+    store.create_invitation(NewInvitation {
+        invitation: Invitation {
+            id: id.into(),
+            org_id: owner.org_id.clone(),
+            workspace_id: Some(owner.workspace_id.clone()),
+            org_role: None,
+            workspace_role: Some(WorkspaceRole::Member),
+            created_by: owner.user_id.clone(),
+            expires_at: 1_000,
+            redeemed_at: None,
+            redeemed_by: None,
+            revoked_at: None,
+            created_at: now,
+            recipient_email: None,
+            seat_expires_at: None,
+        },
+        token_hash: format!("hash-{id}"),
+        context: standing_context(&owner.user_id),
+    }).await.unwrap();
+}
+
+fn accept_as(owner: &OperatorBootstrap, invitation: &str, subject: &str, now: i64) -> cognia_collab_server::store::AcceptInvitation {
+    cognia_collab_server::store::AcceptInvitation {
+        org_id: owner.org_id.clone(),
+        token_hash: format!("hash-{invitation}"),
+        identity_provider: "logto".into(),
+        identity_tenant: owner.logto_organization_id.clone(),
+        identity_subject: subject.into(),
+        display_name: format!("Name {now}"),
+        now,
+        request_id: format!("accept-{invitation}"),
+        source: serde_json::json!({}),
+    }
+}
+
+/// C03: two different invitations, one new person, both transactions past the
+/// identity read before either writes. One person must come out of it.
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
+async fn concurrent_acceptances_by_one_new_person_create_one_user_in_postgres() {
+    let database = TestDatabase::create().await;
+    let admin_store = PgStore::connect_admin(&database.url, 1).await.unwrap();
+    let owner = bootstrap("accept_race");
+    admin_store.bootstrap_operator(&owner).await.unwrap();
+    let app_url = TestDatabase::url_for(&std::env::var("COLLAB_RLS_APP_DATABASE_URL").unwrap(), &database.name);
+    let app = PgStore::connect_with_options(&app_url, 3, PgConnectOptions {
+        migration_database_url: Some(&database.url),
+        ..PgConnectOptions::default()
+    }).await.unwrap();
+    issue_workspace_invitation(&app, &owner, "inv-a", 2).await;
+    issue_workspace_invitation(&app, &owner, "inv-b", 2).await;
+
+    // Holds back every write to `users`, not the reads before it, so both
+    // acceptances are in flight together before either can create the person.
+    let (mut blocker, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+    let blocker_task = tokio::spawn(async move { connection.await.unwrap() });
+    let hold = blocker.transaction().await.unwrap();
+    hold.batch_execute("LOCK TABLE users IN SHARE MODE").await.unwrap();
+    let race = async {
+        tokio::join!(
+            app.accept_invitation(accept_as(&owner, "inv-a", "racer", 5)),
+            app.accept_invitation(accept_as(&owner, "inv-b", "racer", 5)),
+        )
+    };
+    let release = async {
+        let mut waiting = 0;
+        for _ in 0..200 {
+            waiting = database.cluster_admin.query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock'",
+                &[&database.name],
+            ).await.unwrap().get::<_, i64>(0);
+            if waiting == 2 { break }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(waiting, 2, "both acceptances are in flight");
+        hold.commit().await.unwrap();
+    };
+    let ((a, b), ()) = tokio::join!(race, release);
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.user_id, b.user_id, "both invitations name the same person");
+    assert_eq!(app.user_for_external_identity(&owner.org_id, "logto", Some(&owner.logto_organization_id), "racer").await.unwrap(), Some(a.user_id.clone()));
+    let people: i64 = blocker.query_one("SELECT count(*) FROM workspace_memberships WHERE user_id <> $1", &[&owner.user_id]).await.unwrap().get(0);
+    assert_eq!(people, 1, "one seat, one person");
+    let strays: i64 = blocker.query_one(
+        "SELECT count(*) FROM users u WHERE NOT EXISTS (SELECT 1 FROM external_identities e WHERE e.user_id=u.id)", &[],
+    ).await.unwrap().get(0);
+    assert_eq!(strays, 0, "no user is left without an identity");
+
+    drop(blocker);
+    blocker_task.await.unwrap();
+    drop(app);
+    drop(admin_store);
+    database.cleanup().await;
+}
+
+/// C04: a person who gave up their only seat is a stranger to RLS again, yet
+/// a fresh invitation brings the same person back.
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
+async fn leaving_the_last_seat_and_accepting_again_restores_the_same_person_in_postgres() {
+    let database = TestDatabase::create().await;
+    let admin_store = PgStore::connect_admin(&database.url, 1).await.unwrap();
+    let owner = bootstrap("rejoin");
+    admin_store.bootstrap_operator(&owner).await.unwrap();
+    let app_url = TestDatabase::url_for(&std::env::var("COLLAB_RLS_APP_DATABASE_URL").unwrap(), &database.name);
+    let app = PgStore::connect_with_options(&app_url, 2, PgConnectOptions {
+        migration_database_url: Some(&database.url),
+        ..PgConnectOptions::default()
+    }).await.unwrap();
+    issue_workspace_invitation(&app, &owner, "inv-first", 2).await;
+    let first = app.accept_invitation(accept_as(&owner, "inv-first", "returner", 5)).await.unwrap();
+    app.leave_workspace(&owner.org_id, &owner.workspace_id, &first.user_id, None, standing_context(&first.user_id)).await.unwrap();
+    assert_eq!(app.membership(&owner.org_id, &first.user_id, Some(&owner.workspace_id)).await.unwrap().workspace_role, None);
+
+    issue_workspace_invitation(&app, &owner, "inv-again", 12).await;
+    let again = app.accept_invitation(accept_as(&owner, "inv-again", "returner", 13)).await.unwrap();
+    assert_eq!(again.user_id, first.user_id);
+    let roster = app.list_workspace_members(&owner.org_id, &owner.workspace_id).await.unwrap();
+    let back = roster.iter().find(|person| person.user_id == first.user_id).expect("seated again");
+    assert_eq!(back.display_name, "Name 13", "the name they came back with");
+
+    drop(app);
+    drop(admin_store);
+    database.cleanup().await;
+}
+
+/// The same policy guards the first owner: claiming a deployment writes their
+/// `users` row before any seat exists, and a resumed claim writes it again.
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
+async fn the_first_owner_claims_and_resumes_under_rls_in_postgres() {
+    use cognia_collab_server::store::{BootstrapAccount, SubjectRef};
+    let database = TestDatabase::create().await;
+    let app_url = TestDatabase::url_for(&std::env::var("COLLAB_RLS_APP_DATABASE_URL").unwrap(), &database.name);
+    let app = PgStore::connect_with_options(&app_url, 2, PgConnectOptions {
+        migration_database_url: Some(&database.url),
+        ..PgConnectOptions::default()
+    }).await.unwrap();
+    for (email, now) in [(Some("first@example.test".to_owned()), 5), (None, 6)] {
+        app.bootstrap_account(BootstrapAccount {
+            operation_id: "op-claim".into(),
+            org_id: "org_claim".into(),
+            org_name: "Claimed".into(),
+            logto_organization_id: "logto_org_claim".into(),
+            user_id: "usr_claim".into(),
+            display_name: format!("First {now}"),
+            email,
+            subject: SubjectRef { provider: "logto".into(), tenant: Some("logto_org_claim".into()), subject: "first".into() },
+            now,
+            request_id: "claim".into(),
+            source: serde_json::json!({}),
+        }).await.unwrap();
+    }
+    let (client, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+    let task = tokio::spawn(async move { connection.await.unwrap() });
+    let row = client.query_one("SELECT display_name, email FROM users WHERE id='usr_claim'", &[]).await.unwrap();
+    assert_eq!((row.get::<_, String>(0).as_str(), row.get::<_, Option<String>>(1).as_deref()), ("First 6", Some("first@example.test")));
+    drop(client);
+    task.await.unwrap();
+    drop(app);
+    database.cleanup().await;
+}
+
+/// Folders, entries and grants written straight into the tables: the object
+/// layer behind the versions is not what these tests are about, so its foreign
+/// keys are off for the writes.
+struct TeamFileRows {
+    client: Client,
+    task: tokio::task::JoinHandle<()>,
+    org_id: String,
+}
+
+impl TeamFileRows {
+    async fn open(database: &TestDatabase, org_id: &str) -> Self {
+        let (client, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+        let task = tokio::spawn(async move { connection.await.unwrap() });
+        client.batch_execute("SET session_replication_role = replica").await.unwrap();
+        Self { client, task, org_id: org_id.to_owned() }
+    }
+
+    async fn workspace(&self, id: &str) {
+        self.client
+            .execute(
+                "INSERT INTO workspaces (id, org_id, name, created_at, updated_at) VALUES ($1, $2, 'Name ' || $1, 1, 1)",
+                &[&id, &self.org_id],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn folder(&self, id: &str, workspace: &str, path: &str, restricted: bool, trashed_at: Option<i64>) {
+        self.client
+            .execute(
+                "INSERT INTO team_file_folders \
+                 (id, org_id, workspace_id, name, path, path_key, restricted, trashed_at, created_at, updated_at) \
+                 VALUES ($1, $2, $3, $4, $4, lower($4), $5, $6, 1, 1)",
+                &[&id, &self.org_id, &workspace, &path, &restricted, &trashed_at],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn entry(&self, id: &str, workspace: &str, path: &str, trashed_at: Option<i64>) {
+        let version = format!("version_{id}");
+        self.client
+            .execute(
+                "INSERT INTO team_file_entries \
+                 (id, org_id, workspace_id, path, path_key, current_version_id, revision, trashed_at, created_at, updated_at) \
+                 VALUES ($1, $2, $3, $4, lower($4), $5, 1, $6, 1, 1)",
+                &[&id, &self.org_id, &workspace, &path, &version, &trashed_at],
+            )
+            .await
+            .unwrap();
+        self.client
+            .execute(
+                "INSERT INTO team_file_versions \
+                 (id, org_id, workspace_id, entry_id, entry_revision, object_id, byte_length, sha256, media_type, \
+                  upload_method, created_at) \
+                 VALUES ($1, $2, $3, $4, 1, 'object', 1, repeat('0', 64), 'text/plain', 'person', 1)",
+                &[&version, &self.org_id, &workspace, &id],
+            )
+            .await
+            .unwrap();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn grant(
+        &self,
+        id: &str,
+        workspace: &str,
+        (kind, resource): (&str, &str),
+        grantee: &str,
+        granted_at: i64,
+        expires_at: Option<i64>,
+        revoked_at: Option<i64>,
+    ) {
+        self.client
+            .execute(
+                "INSERT INTO team_file_grants \
+                 (id, org_id, workspace_id, resource_kind, resource_id, grantee_user_id, permission, granted_at, \
+                  expires_at, revoked_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, 'read', $7, $8, $9)",
+                &[&id, &self.org_id, &workspace, &kind, &resource, &grantee, &granted_at, &expires_at, &revoked_at],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn close(self) {
+        drop(self.client);
+        self.task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
+async fn org_search_pages_across_many_workspaces_in_one_order_in_postgres() {
+    use cognia_collab_server::{team_files_acl::SearchOrgQuery, team_files_store::TeamFileStore};
+    use cognia_tenant_auth::WorkspaceCapability;
+    use std::collections::HashMap;
+
+    let database = TestDatabase::create().await;
+    let store = PgStore::connect_admin(&database.url, 1).await.unwrap();
+    let scope = bootstrap("org_search");
+    store.bootstrap_operator(&scope).await.unwrap();
+    let rows = TeamFileRows::open(&database, &scope.org_id).await;
+    let reader = scope.user_id.clone();
+
+    // Names that only a bytewise order of `workspace:path` keeps apart.
+    let mut workspaces: Vec<String> = ["a", "a-b", "a:b", "B", "ab"].map(str::to_owned).to_vec();
+    workspaces.extend((0..35).map(|i| format!("ws{i:02}")));
+    let mut expected: Vec<String> = Vec::new();
+    for (index, ws) in workspaces.iter().enumerate() {
+        rows.workspace(ws).await;
+        rows.folder(&format!("notes{index}"), ws, "Notes", false, None).await;
+        rows.folder(&format!("board{index}"), ws, "Board", true, None).await;
+        rows.folder(&format!("reports{index}"), ws, "Reports", index % 5 == 0, None).await;
+        rows.entry(&format!("open{index}"), ws, "Notes/Report.md", None).await;
+        rows.entry(&format!("bin{index}"), ws, "Notes/Report-old.md", Some(1)).await;
+        // Enough matches nobody may read to outrun a page of candidates.
+        for hidden in 0..6 {
+            rows.entry(&format!("hidden{index}_{hidden}"), ws, &format!("Board/report-{hidden}.md"), None).await;
+        }
+        expected.push(format!("e:{ws}:notes/report.md"));
+        if index % 7 == 0 {
+            rows.grant(&format!("one{index}"), ws, ("entry", &format!("hidden{index}_3")), &reader, 1, None, None).await;
+            expected.push(format!("e:{ws}:board/report-3.md"));
+        }
+        if index % 5 != 0 {
+            expected.push(format!("f:{ws}:reports"));
+        }
+    }
+    // Reached through a grant alone, and not reached at all.
+    for ws in ["guest", "lapsed", "unrelated"] {
+        rows.workspace(ws).await;
+        rows.folder(&format!("folder_{ws}"), ws, "Reports", false, None).await;
+        rows.entry(&format!("shared_{ws}"), ws, "Reports/a.md", None).await;
+        rows.entry(&format!("private_{ws}"), ws, "report.md", None).await;
+    }
+    rows.grant("guest_grant", "guest", ("folder", "folder_guest"), &reader, 1, None, None).await;
+    rows.grant("lapsed_grant", "lapsed", ("folder", "folder_lapsed"), &reader, 1, Some(5), None).await;
+    expected.extend(["e:guest:reports/a.md".to_owned(), "f:guest:reports".to_owned()]);
+    rows.close().await;
+    expected.sort();
+
+    for limit in [1, 7, 50, 200] {
+        let mut query = SearchOrgQuery {
+            org_id: scope.org_id.clone(),
+            query: "REPORT".into(),
+            actor_user_id: reader.clone(),
+            workspace_caps: workspaces
+                .iter()
+                .map(|ws| (ws.clone(), (format!("Name {ws}"), WorkspaceCapability::Read)))
+                .collect(),
+            workspace_names: HashMap::from([("guest".to_owned(), "Guest room".to_owned())]),
+            now: 10,
+            cursor: None,
+            limit,
+        };
+        let mut found = Vec::new();
+        loop {
+            let page = store.search_org(query.clone()).await.unwrap();
+            assert!(page.items.len() <= limit);
+            assert!(page.next_cursor.is_none() || page.items.len() == limit, "only the last page is short");
+            for hit in &page.items {
+                let name = hit.workspace_name.as_deref();
+                assert_eq!(name, Some(if hit.workspace_id == "guest" { "Guest room".into() } else { format!("Name {}", hit.workspace_id) }.as_str()));
+                found.push(match (&hit.entry, &hit.folder) {
+                    (Some(entry), None) => format!("e:{}:{}", hit.workspace_id, entry.path_key),
+                    (None, Some(folder)) => format!("f:{}:{}", hit.workspace_id, folder.path_key),
+                    other => panic!("{other:?}"),
+                });
+            }
+            match page.next_cursor {
+                Some(cursor) => query.cursor = Some(cursor),
+                None => break,
+            }
+        }
+        assert_eq!(found, expected, "limit {limit}");
+        query.cursor = None;
+        query.query = "nothing is called this".into();
+        let none = store.search_org(query).await.unwrap();
+        assert!(none.items.is_empty() && none.next_cursor.is_none());
+    }
+    drop(store);
+    database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
+async fn shared_with_me_pages_newest_first_without_gaps_in_postgres() {
+    use cognia_collab_server::{store::StoreError, team_files_store::TeamFileStore};
+
+    let database = TestDatabase::create().await;
+    let store = PgStore::connect_admin(&database.url, 1).await.unwrap();
+    let scope = bootstrap("shared_inbox");
+    store.bootstrap_operator(&scope).await.unwrap();
+    let rows = TeamFileRows::open(&database, &scope.org_id).await;
+    let reader = scope.user_id.clone();
+    let mut expected: Vec<(i64, String)> = Vec::new();
+    for ws in ["one", "two"] {
+        rows.workspace(ws).await;
+        for index in 0..24_i64 {
+            let (id, resource) = (format!("Grant{}_{ws}", 99 - index), format!("{ws}_{index}"));
+            // Four grants share every millisecond.
+            let granted_at = 100 + index / 2;
+            let (kind, trashed) = (if index % 3 == 0 { "folder" } else { "entry" }, (index % 6 == 5).then_some(1));
+            if kind == "folder" {
+                rows.folder(&resource, ws, &format!("Folder {index}"), false, trashed).await;
+            } else {
+                rows.entry(&resource, ws, &format!("file-{index}.md"), trashed).await;
+            }
+            let expires_at = (index % 8 == 1).then_some(5);
+            let revoked_at = (index % 8 == 2).then_some(5);
+            rows.grant(&id, ws, (kind, &resource), &reader, granted_at, expires_at, revoked_at).await;
+            if trashed.is_none() && expires_at.is_none() && revoked_at.is_none() {
+                expected.push((-granted_at, id));
+            }
+        }
+    }
+    rows.grant("gone", "one", ("entry", "purged_entry"), &reader, 500, None, None).await;
+    rows.grant("theirs", "one", ("entry", "one_1"), "usr_somebody_else", 501, None, None).await;
+    rows.close().await;
+    expected.sort();
+    let expected: Vec<String> = expected.into_iter().map(|(_, id)| id).collect();
+
+    for limit in [1, 3, 10, 100] {
+        let (mut cursor, mut found) = (None::<String>, Vec::new());
+        loop {
+            let page = store
+                .shared_with_me(&scope.org_id, &reader, 10, cursor.as_deref(), limit)
+                .await
+                .unwrap();
+            assert!(page.items.len() <= limit);
+            assert!(page.next_cursor.is_none() || page.items.len() == limit, "only the last page is short");
+            for item in page.items {
+                assert_eq!(item.workspace_name, Some(format!("Name {}", item.workspace_id)));
+                let resource = item.entry.map(|entry| entry.id).or(item.folder.map(|folder| folder.id));
+                assert_eq!(resource.as_ref(), Some(&item.grant.resource_id));
+                found.push(item.grant.id);
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(found, expected, "limit {limit}");
+    }
+    assert!(matches!(
+        store.shared_with_me(&scope.org_id, &reader, 10, Some("nonsense"), 10).await,
+        Err(StoreError::Refused("invalid_cursor"))
+    ));
+    drop(store);
     database.cleanup().await;
 }

@@ -2,8 +2,12 @@
   "access": {
     "addPersonLabel": "向同事授予访问权限",
     "approve": "批准",
+    "cannotShareNow": "你目前无法授予他人访问权限。",
+    "cannotShareReadOnly": "你对此内容只有读取权限，无法授予他人访问权限。请联系可以编辑它的人。",
+    "cannotShareRestricted": "此内容位于受限文件夹中，只有工作区维护者可以授予他人访问权限。",
     "deny": "拒绝",
     "description": "管理谁可以访问 {path}。",
+    "descriptionReadOnly": "查看谁获得了 {path} 的访问权限。",
     "expiry": {
       "days": "{days} 天",
       "never": "永不过期"
@@ -11,6 +15,9 @@
     "grantButton": "授予权限",
     "grantRevoked": "已撤销访问权限。",
     "grantSaved": "已授予访问权限。",
+    "listFailed": "无法加载此列表",
+    "listRetry": "重试",
+    "listStale": "刷新失败，以下是 {time} 的列表",
     "noGrants": "暂无定向授权。",
     "noRequests": "暂无待审批的访问申请。",
     "permissions": {
@@ -35,7 +42,13 @@
       "people": "已授权人员",
       "requests": "访问申请"
     },
-    "title": "共享与访问权限 · {name}"
+    "title": "共享与访问权限 · {name}",
+    "review": {
+      "permission": "授予的权限",
+      "expiry": "到期时间",
+      "note": "可选：给申请人的备注…",
+      "options": "选项"
+    }
   },
   "inputs": {
     "confirm": "{count, plural, =0 {添加到消息} other {添加 # 个文件到消息}}",
@@ -153,5 +166,28 @@
   "settingsSection": {
     "description": "管理工作区存储配额、版本保留策略、访问令牌与文件活动审计。",
     "label": "团队文件"
+  },
+  "requests": {
+    "title": "访问申请",
+    "description": "你所在全部工作区中，对受限团队文件的访问申请。",
+    "tabs": {
+      "review": "待我处理",
+      "mine": "我的申请"
+    },
+    "noneToReview": "没有等待你处理的申请。",
+    "noneMine": "你还没有提交过访问申请。",
+    "unread": "无法读取以下工作区的申请：{workspaces}",
+    "gone": "已不存在",
+    "status": {
+      "pending": "等待审批",
+      "approved": "已批准",
+      "denied": "已拒绝"
+    },
+    "askedOn": "提交于 {date}",
+    "decidedOn": "处理于 {date}",
+    "note": "审批备注：{note}",
+    "viewMine": "查看我的申请",
+    "denied": "你上次对此文件夹的申请已被拒绝，可以重新申请。",
+    "deniedWithNote": "你上次对此文件夹的申请已被拒绝：{note}"
   }
 }

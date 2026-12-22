@@ -673,11 +673,22 @@ async fn create_session(
     Ok((StatusCode::CREATED, Json(session)))
 }
 
+/// One row of the session listing. `last_sequence` is what lets a client that
+/// already holds the room skip its event page: nothing newer than what it has.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedSession {
+    #[serde(flatten)]
+    session: crate::chat::SharedSession,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_sequence: Option<i64>,
+}
+
 async fn list_sessions(
     State(state): State<AppState>,
     Path((org_id, workspace_id)): Path<(String, String)>,
     headers: HeaderMap,
-) -> Result<Json<Vec<crate::chat::SharedSession>>, ChatFailure> {
+) -> Result<Json<Vec<ListedSession>>, ChatFailure> {
     let grant = claims(&state, &headers, &org_id).await?;
     authorize_workspace(
         state.store.as_ref(),
@@ -687,12 +698,27 @@ async fn list_sessions(
     )
     .await
     .map_err(|_| ChatFailure::Forbidden)?;
+    let sessions = state
+        .chat_store
+        .list_sessions(&org_id, grant.user_id.as_str(), Some(&workspace_id))
+        .await
+        .map_err(ChatFailure::Store)?;
+    // Read after the rows, so a message posted in between makes the sequence
+    // newer than the row and the client reads the room, never the reverse.
+    let ids: Vec<String> = sessions.iter().map(|session| session.id.clone()).collect();
+    let sequences = state
+        .chat_store
+        .session_last_sequences(&org_id, &ids)
+        .await
+        .map_err(ChatFailure::Store)?;
     Ok(Json(
-        state
-            .chat_store
-            .list_sessions(&org_id, grant.user_id.as_str(), Some(&workspace_id))
-            .await
-            .map_err(ChatFailure::Store)?,
+        sessions
+            .into_iter()
+            .map(|session| ListedSession {
+                last_sequence: sequences.get(&session.id).copied(),
+                session,
+            })
+            .collect(),
     ))
 }
 async fn get_session(
@@ -710,16 +736,48 @@ async fn get_session(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportAuthorizationQuery {
-    /// `transcript` (the default) or `files` (ADR-0222).
+    /// `transcript` (the default), or how the files would be shared
+    /// (ADR-0222): `files`, `files-live` or `files-credentials`.
     scope: Option<String>,
+}
+
+/// How a conversation's files would leave it. Each way has its own switch in
+/// the org's file-sharing policy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileShareScope {
+    /// Copied into a public share link.
+    Snapshot,
+    /// Served live to the conversation's own members.
+    Live,
+    /// Served live to whoever holds a network-drive credential.
+    Credentials,
+}
+
+impl FileShareScope {
+    fn allowed_by(self, settings: &crate::file_sharing::FileSharingSettings) -> bool {
+        match self {
+            Self::Snapshot => settings.allow_public_snapshots,
+            Self::Live => settings.allow_live_grants,
+            Self::Credentials => settings.allow_live_grants && settings.allow_protocol_credentials,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Snapshot => "files",
+            Self::Live => "files-live",
+            Self::Credentials => "files-credentials",
+        }
+    }
 }
 
 /// May the caller take a copy of this conversation out of the org right now?
 /// Never cached: membership and policy are read on every call.
 ///
-/// `scope=files` asks about publishing the conversation's files, which needs
-/// `files.share` and an org file-sharing policy that allows public snapshots;
-/// the answer then names the policy revision it was decided under.
+/// The `files` scopes ask about sharing the conversation's files, which needs
+/// `files.share` and an org file-sharing policy that allows that way of
+/// sharing them ([`FileShareScope`]); the answer then names the policy
+/// revision it was decided under.
 async fn authorize_export(
     State(state): State<AppState>,
     Path((org_id, session_id)): Path<(String, String)>,
@@ -727,15 +785,17 @@ async fn authorize_export(
     headers: HeaderMap,
 ) -> Result<Response, ChatFailure> {
     let files = match query.scope.as_deref() {
-        None | Some("transcript") => false,
-        Some("files") => true,
+        None | Some("transcript") => None,
+        Some("files") => Some(FileShareScope::Snapshot),
+        Some("files-live") => Some(FileShareScope::Live),
+        Some("files-credentials") => Some(FileShareScope::Credentials),
         Some(other) => {
             return Err(ChatFailure::BadRequest(format!(
                 "unknown export scope {other:?}"
             )))
         }
     };
-    if !files {
+    let Some(scope) = files else {
         visible(
             &state,
             &headers,
@@ -745,7 +805,7 @@ async fn authorize_export(
         )
         .await?;
         return Ok(([("cache-control", "no-store")], StatusCode::NO_CONTENT).into_response());
-    }
+    };
     let (session, _) = visible(
         &state,
         &headers,
@@ -757,7 +817,7 @@ async fn authorize_export(
     let policy = crate::file_sharing::effective_policy(state.file_sharing_store.as_ref(), &org_id)
         .await
         .map_err(ChatFailure::Store)?;
-    if !policy.settings.allow_public_snapshots {
+    if !scope.allowed_by(&policy.settings) {
         let claims = claims(&state, &headers, &org_id).await?;
         state
             .store
@@ -781,6 +841,7 @@ async fn authorize_export(
                 source: serde_json::json!({
                     "resourceType": "chat_session",
                     "resourceId": session_id,
+                    "scope": scope.as_str(),
                     "policyRevision": policy.revision,
                     "allowed": false,
                 }),
@@ -4579,6 +4640,75 @@ mod tests {
         // Exporting the transcript is a different question.
         let response = app.oneshot(ask(ADA, "")).await.unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn each_way_of_sharing_files_follows_its_own_org_switch() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let (state, grant) = notification_fixture().await;
+        let app = routes().with_state(state.clone());
+        let mut revision = 0;
+        for (public, live, credentials) in [
+            (true, true, true),
+            (true, true, false),
+            (true, false, false),
+            (false, true, true),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            state
+                .file_sharing_store
+                .put_file_sharing_policy(
+                    NOTICE_ORG,
+                    crate::file_sharing::FileSharingSettings {
+                        allow_public_snapshots: public,
+                        allow_live_grants: live,
+                        allow_protocol_credentials: credentials,
+                        ..Default::default()
+                    },
+                    revision,
+                    ADA,
+                    5,
+                )
+                .await
+                .unwrap();
+            revision += 1;
+            for (scope, allowed) in [
+                ("files", public),
+                ("files-live", live),
+                ("files-credentials", credentials),
+            ] {
+                let ask = |user: &str| {
+                    Request::builder()
+                        .uri(format!(
+                            "/v1/orgs/{NOTICE_ORG}/chat-sessions/session/export-authorization?scope={scope}"
+                        ))
+                        .header("authorization", grant(user))
+                        .header(
+                            "x-cognia-collab-protocol",
+                            SHARED_CHAT_PROTOCOL_VERSION.to_string(),
+                        )
+                        .body(Body::empty())
+                        .unwrap()
+                };
+                let expected = if allowed {
+                    StatusCode::NO_CONTENT
+                } else {
+                    StatusCode::FORBIDDEN
+                };
+                let response = app.clone().oneshot(ask(ADA)).await.unwrap();
+                assert_eq!(
+                    response.status(),
+                    expected,
+                    "{scope} with public={public} live={live} credentials={credentials}"
+                );
+                // The policy never stands in for the role.
+                let response = app.clone().oneshot(ask(BOB)).await.unwrap();
+                assert!(!response.status().is_success(), "{scope} as a plain participant");
+            }
+        }
     }
 
     /// A store and state with Ada (owner of `session`), Bob and Cy all in

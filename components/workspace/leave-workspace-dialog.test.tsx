@@ -42,6 +42,13 @@ describe("planLeave", () => {
     expect(plan.candidates.map((row) => row.membership.userId)).toEqual(["usr_cleo"])
   })
 
+  it("never asks a guest maintainer, who has no roster to hand over", () => {
+    const alone = [entry("usr_gus", "maintainer", true), entry("usr_hal", "member", true)]
+    expect(planLeave(alone, ["usr_gus"])).toMatchObject({ hasSeat: true, needsSuccessor: false })
+    const seated = [entry("usr_gus", "maintainer", true), entry("usr_cleo", "member")]
+    expect(planLeave(seated, ["usr_gus"]).needsSuccessor).toBe(false)
+  })
+
   it("ignores expired maintainers and successor candidates at the exact deadline", () => {
     const old = entry("old", "maintainer")
     old.membership.expiresAt = 42
@@ -100,6 +107,23 @@ describe("LeaveWorkspaceDialog", () => {
     await waitFor(() => expect(screen.getByTestId("workspace-leave-confirm")).not.toBeDisabled())
     fireEvent.click(screen.getByTestId("workspace-leave-confirm"))
     expect(onConfirm).toHaveBeenCalledWith({ successorUserId: "usr_cleo" })
+  })
+
+  it("lets a guest maintainer go when nobody from the org is seated", () => {
+    const onConfirm = jest.fn()
+    render(
+      <LeaveWorkspaceDialog
+        open
+        roster={[entry("usr_gus", "maintainer", true), entry("usr_hal", "member", true)]}
+        selfUserIds={["usr_gus"]}
+        busy={false}
+        onCancel={jest.fn()}
+        onConfirm={onConfirm}
+      />
+    )
+    expect(screen.queryByTestId("workspace-leave-no-candidates")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("workspace-leave-confirm"))
+    expect(onConfirm).toHaveBeenCalledWith({})
   })
 
   it("says why it cannot leave when nobody here could take over", () => {

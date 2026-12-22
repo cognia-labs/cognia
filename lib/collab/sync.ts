@@ -13,11 +13,15 @@
  * the error and decides whether to show a stale badge.
  */
 
-import { replaceCollabIssues } from "@/lib/db/collab-issue-mirror"
+import {
+  countCollabIssues,
+  mergeCollabIssues,
+  replaceCollabIssues,
+} from "@/lib/db/collab-issue-mirror"
 import type { CollabIssueMirrorRow } from "@/lib/db/collab-issue-mirror-types"
-import { replaceCollabPlans } from "@/lib/db/collab-plan-mirror"
+import { countCollabPlans, mergeCollabPlans, replaceCollabPlans } from "@/lib/db/collab-plan-mirror"
 import type { CollabPlanMirrorRow } from "@/lib/db/collab-plan-mirror-types"
-import { replaceCollabRuns } from "@/lib/db/collab-run-mirror"
+import { countCollabRuns, mergeCollabRuns, replaceCollabRuns } from "@/lib/db/collab-run-mirror"
 import type { CollabRunMirrorRow } from "@/lib/db/collab-run-mirror-types"
 import { removeCollabWorkspace, replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
 import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
@@ -25,7 +29,7 @@ import {
   pruneWorkspaceRosters,
   removeOrgMembershipProjection,
   removeWorkspaceRoster,
-  replaceWorkspaceRoster,
+  replaceWorkspaceRosters,
   replaceUserMemberships,
 } from "@/lib/db/identity"
 
@@ -37,6 +41,7 @@ import {
   type CollabRun,
   type CollabWorkspaceMember,
 } from "./client"
+import { forgetMirrorPullState, pullMirror, type MirrorPullScope } from "./mirror-pull"
 
 /**
  * Whether a failed read is the server's answer rather than a failure to get
@@ -86,28 +91,30 @@ export function toMirrorRow(issue: CollabIssue, fetchedAt: number): CollabIssueM
  * Refresh the mirror for one org, optionally narrowed to one workspace.
  *
  * The narrowing is passed through to the replace, so a workspace-scoped pull
- * never deletes rows belonging to a workspace it did not ask about.
+ * never deletes rows belonging to a workspace it did not ask about. How much of
+ * an org-wide pull is read is `pullMirror`'s to decide.
  */
 export async function pullCollabIssues(
   client: CollabClient,
-  scope: { orgId: string; workspaceId?: string },
+  scope: MirrorPullScope,
   deps: PullCollabIssuesDeps = {}
 ): Promise<PullCollabIssuesResult> {
   const now = deps.now ?? (() => Date.now())
   const fetchedAt = now()
-
-  const issues = await client.listIssues(scope.orgId, {
-    ...(scope.workspaceId ? { workspaceId: scope.workspaceId } : {}),
-  })
-
-  // Defensive: the replace is scoped by org, so a server that answered with
-  // another org's rows would otherwise plant them in this org's mirror.
-  const rows = issues
-    .filter((issue) => issue.orgId === scope.orgId)
-    .map((issue) => toMirrorRow(issue, fetchedAt))
-
-  await replaceCollabIssues(scope, rows)
-  return { count: rows.length, fetchedAt }
+  const count = await pullMirror(
+    client,
+    scope,
+    {
+      resource: "issues",
+      list: (query) => client.listIssues(scope.orgId, query),
+      toRow: (issue) => toMirrorRow(issue, fetchedAt),
+      replace: replaceCollabIssues,
+      merge: mergeCollabIssues,
+      count: countCollabIssues,
+    },
+    now
+  )
+  return { count, fetchedAt }
 }
 
 export interface PullCollabMembershipsResult {
@@ -261,16 +268,25 @@ export async function pullCollabRosters(
 ): Promise<{ members: number; rosters: RosterRefresh }> {
   const rosters: RosterRefresh = { targeted, updated: [], failed: [], removed: [] }
   let members = 0
-  async function apply(workspaceId: string, people: CollabWorkspaceMember[] | undefined) {
-    if (people === undefined) {
+  // One commit per page of answers. A commit per workspace woke every view of
+  // the people and seats once for each workspace in the org.
+  async function apply(answers: readonly [string, CollabWorkspaceMember[] | undefined][]) {
+    const readable: { workspaceId: string; members: CollabWorkspaceMember[] }[] = []
+    const refused: string[] = []
+    for (const [workspaceId, people] of answers) {
+      if (people) readable.push({ workspaceId, members: people })
+      else refused.push(workspaceId)
+    }
+    await replaceWorkspaceRosters({ orgId, rosters: readable, now: fetchedAt })
+    for (const roster of readable) {
+      rosters.updated.push(roster.workspaceId)
+      members += roster.members.length
+    }
+    for (const workspaceId of refused) {
       await removeWorkspaceRoster(orgId, workspaceId)
       await removeCollabWorkspace(orgId, workspaceId)
       rosters.removed.push(workspaceId)
-      return
     }
-    await replaceWorkspaceRoster({ workspaceId, orgId, members: people, now: fetchedAt })
-    rosters.updated.push(workspaceId)
-    members += people.length
   }
   async function singles(ids: readonly string[]) {
     for (let i = 0; i < ids.length; i += ROSTER_CONCURRENCY) {
@@ -278,12 +294,14 @@ export async function pullCollabRosters(
       const results = await Promise.allSettled(
         batch.map(async (id) => client.listWorkspaceMembers(orgId, id))
       )
+      const answers: [string, CollabWorkspaceMember[] | undefined][] = []
       for (const [index, result] of results.entries()) {
         const id = batch[index]
-        if (result.status === "fulfilled") await apply(id, result.value)
-        else if (isAccessRefusal(result.reason)) await apply(id, undefined)
+        if (result.status === "fulfilled") answers.push([id, result.value])
+        else if (isAccessRefusal(result.reason)) answers.push([id, undefined])
         else rosters.failed.push(id)
       }
+      await apply(answers)
     }
   }
   // Publish the open workspace before waiting for any unrelated roster.
@@ -304,7 +322,7 @@ export async function pullCollabRosters(
         else rosters.failed.push(...ids)
         continue
       }
-      for (const id of ids) await apply(id, Object.hasOwn(page, id) ? page[id] : undefined)
+      await apply(ids.map((id) => [id, Object.hasOwn(page, id) ? page[id] : undefined]))
     }
   } else await singles(rest)
   return { members, rosters }
@@ -323,8 +341,9 @@ export async function forgetCollabOrg(orgId: string): Promise<void> {
   await replaceCollabWorkspaces(orgId, [])
   await removeOrgMembershipProjection(orgId)
   await replaceCollabIssues({ orgId }, [])
-  await replaceCollabPlans(orgId, [])
-  await replaceCollabRuns(orgId, [])
+  await replaceCollabPlans({ orgId }, [])
+  await replaceCollabRuns({ orgId }, [])
+  forgetMirrorPullState(orgId)
 }
 
 export interface PullCollabActivityResult {
@@ -390,30 +409,42 @@ export function toRunMirrorRow(run: CollabRun, fetchedAt: number): CollabRunMirr
  * the opposite answer, because a roster is what makes a guest visible to
  * anybody and a step list currently makes nobody see anything.
  *
- * Both replaces are org-scoped, so a client in two orgs never has one pull
+ * Both writes are org-scoped, so a client in two orgs never has one pull
  * delete the other's rows.
  */
 export async function pullCollabActivity(
   client: CollabClient,
-  scope: { orgId: string },
+  scope: Omit<MirrorPullScope, "workspaceId">,
   deps: PullCollabIssuesDeps = {}
 ): Promise<PullCollabActivityResult> {
   const now = deps.now ?? (() => Date.now())
   const fetchedAt = now()
 
-  const plans = await client.listPlans(scope.orgId)
-  const planRows = plans
-    // Defensive, like the issue pull: a server answering about another org
-    // must not have its answer filed under this one.
-    .filter((plan) => plan.orgId === scope.orgId)
-    .map((plan) => toPlanMirrorRow(plan, fetchedAt))
-  await replaceCollabPlans(scope.orgId, planRows)
-
-  const runs = await client.listRuns(scope.orgId)
-  const runRows = runs
-    .filter((run) => run.orgId === scope.orgId)
-    .map((run) => toRunMirrorRow(run, fetchedAt))
-  await replaceCollabRuns(scope.orgId, runRows)
-
-  return { plans: planRows.length, runs: runRows.length, fetchedAt }
+  const plans = await pullMirror(
+    client,
+    scope,
+    {
+      resource: "plans",
+      list: (query) => client.listPlans(scope.orgId, query),
+      toRow: (plan) => toPlanMirrorRow(plan, fetchedAt),
+      replace: replaceCollabPlans,
+      merge: mergeCollabPlans,
+      count: countCollabPlans,
+    },
+    now
+  )
+  const runs = await pullMirror(
+    client,
+    scope,
+    {
+      resource: "runs",
+      list: (query) => client.listRuns(scope.orgId, query),
+      toRow: (run) => toRunMirrorRow(run, fetchedAt),
+      replace: replaceCollabRuns,
+      merge: mergeCollabRuns,
+      count: countCollabRuns,
+    },
+    now
+  )
+  return { plans, runs, fetchedAt }
 }

@@ -2,7 +2,6 @@ import { act, render, waitFor } from "@testing-library/react"
 
 const mockConnect = jest.fn()
 const mockDiscover = jest.fn()
-const mockSync = jest.fn()
 const mockResolve = jest.fn()
 const mockClose = jest.fn()
 const mockRecover = jest.fn()
@@ -74,8 +73,7 @@ jest.mock("@/lib/collab/runtime-client", () => ({
 }))
 jest.mock("@/lib/collab/shared-chat-sync", () => ({
   connectSharedSessionStream: (...args: unknown[]) => mockConnect(...args),
-  listAndCacheSharedSessions: (...args: unknown[]) => mockDiscover(...args),
-  syncSharedSession: (...args: unknown[]) => mockSync(...args),
+  syncSharedSessionDirectory: (...args: unknown[]) => mockDiscover(...args),
 }))
 import { SharedChatLifecycleInitializer } from "./shared-chat-lifecycle-initializer"
 
@@ -93,17 +91,16 @@ beforeEach(() => {
     collaboration: { orgId: "org", sessionId: "shared", endpoint: "https://collab.test" },
   }
   mockResolve.mockResolvedValue({ orgId: "org", client: { baseUrl: "https://collab.test" } })
-  mockDiscover.mockResolvedValue([{ id: "one" }, { id: "two" }])
-  mockSync.mockResolvedValue({})
+  mockDiscover.mockResolvedValue(undefined)
   mockConnect.mockResolvedValue({ close: mockClose })
 })
 
 it("discovers and projects workspace sessions without opening settings and owns one stream", async () => {
   const view = render(<SharedChatLifecycleInitializer />)
-  await waitFor(() => expect(mockSync).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(mockConnect).toHaveBeenCalledTimes(1))
+  expect(mockDiscover.mock.calls.map((call) => call.slice(1, 3))).toEqual([["org", "workspace"]])
   expect(mockConnect).toHaveBeenCalledTimes(1)
   expect(mockRecover).toHaveBeenCalledWith(mockSession)
-  expect(mockSync.mock.calls.map((call) => call[2])).toEqual(["one", "two"])
   view.unmount()
   expect(mockClose).toHaveBeenCalledTimes(1)
   expect(mockConnect.mock.calls[0][3].signal.aborted).toBe(true)
@@ -165,7 +162,7 @@ it("recovers discovery on foreground and reports connection failures without bre
   mockConnect.mockRejectedValue(new Error("offline"))
   render(<SharedChatLifecycleInitializer />)
   await waitFor(() => expect(warn).toHaveBeenCalledTimes(2))
-  mockDiscover.mockResolvedValue([])
+  mockDiscover.mockResolvedValue(undefined)
   mockConnect.mockResolvedValue({ close: mockClose })
   act(() => document.dispatchEvent(new Event("visibilitychange")))
   await waitFor(() => expect(mockConnect).toHaveBeenCalledTimes(2))
@@ -201,18 +198,9 @@ it("closes existing streams immediately when shared chat is disabled", async () 
   expect(mockConnect.mock.calls[0][3].signal.aborted).toBe(true)
 })
 
-it("continues discovering other sessions when one session loses access", async () => {
-  const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
-  mockSync.mockRejectedValueOnce(new Error("revoked"))
-  render(<SharedChatLifecycleInitializer />)
-  await waitFor(() => expect(mockSync).toHaveBeenCalledTimes(2))
-  expect(mockSync.mock.calls.map((call) => call[2])).toEqual(["one", "two"])
-  warn.mockRestore()
-})
-
 it("refreshes workspace discovery in the background without overlapping pulls", async () => {
   jest.useFakeTimers()
-  let finish!: (sessions: { id: string }[]) => void
+  let finish!: (value?: unknown) => void
   mockDiscover.mockImplementationOnce(
     () =>
       new Promise((resolve) => {
@@ -228,7 +216,7 @@ it("refreshes workspace discovery in the background without overlapping pulls", 
     })
     expect(mockDiscover).toHaveBeenCalledTimes(1)
     await act(async () => {
-      finish([])
+      finish()
     })
     await act(async () => {
       await jest.advanceTimersByTimeAsync(30_000)

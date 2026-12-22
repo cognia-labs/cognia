@@ -115,6 +115,19 @@ export interface RefreshCollabPlaneDeps {
   legs?: readonly CollabRefreshLeg[]
   /** Limit a workspace leg to the seats touched by a membership write. */
   rosterWorkspaceIds?: readonly string[]
+  /** What the caller knows about the rows behind the issue and activity legs. */
+  rows?: CollabRowScope
+}
+
+/**
+ * Narrows (or widens) what the issue and activity legs read. Without it a leg
+ * reads the least `pullMirror` can prove sufficient.
+ */
+export interface CollabRowScope {
+  /** Change frames were lost: compare against the whole listing. */
+  full?: boolean
+  /** The only workspaces whose rows are known to have changed. */
+  workspaceIds?: readonly string[]
 }
 
 /**
@@ -173,17 +186,33 @@ export async function resolveCollabClient(
  * org's mirror if the org refuses.
  *
  * A 403 on the grant or on `memberships/me` is the org saying "you are not one
- * of us" (offboarded, or the org suspended), not a failed request. Everything
- * mirrored for that org stops being this person's to see. Only these two steps
+ * of us", not a failed request. Everything mirrored for that org stops being
+ * this person's to see. A suspended org refuses everybody the same way, and is
+ * different: its directory mirror is cleared, because the next refresh after it
+ * resumes restores that, while the person's shared conversations are kept, since
+ * suspension keeps membership and data (ADR-0253 §4). Only these two steps
  * qualify: a 403 on a later listing can be a paused feature, which says nothing
  * about standing. A transient failure leaves the mirror as it was.
  */
-async function forgettingRefusedOrg<T>(orgId: string, step: () => Promise<T>): Promise<T> {
+async function forgettingRefusedOrg<T>(
+  client: CollabClient,
+  orgId: string,
+  step: () => Promise<T>
+): Promise<T> {
   try {
     return await step()
   } catch (cause) {
     if (cause instanceof CollabError && cause.status === 403) {
       await forgetCollabOrg(orgId)
+      if (cause.isOrgSuspended) {
+        log.info("collab: the org is suspended; its mirror was cleared", { orgId })
+        throw cause
+      }
+      // The shared conversations are the org's too. Their own sync only drops a
+      // room it can still list or ask about, and an org that refuses the grant
+      // answers neither.
+      const { purgeRevokedOrgSharedSessions } = await import("./shared-chat-sync")
+      await purgeRevokedOrgSharedSessions(orgId, client.baseUrl)
       log.info("collab: the org refused this person; its mirror was cleared", { orgId })
     }
     throw cause
@@ -217,7 +246,9 @@ async function runRefresh(
   // before the server existed carries a derived id, and every row the pulls
   // below write would otherwise land under a different person. Reconciling
   // FIRST is what makes those rows, and "assigned to me", line up.
-  const identity = await forgettingRefusedOrg(binding.orgId, () => client.identity(binding.orgId))
+  const identity = await forgettingRefusedOrg(client, binding.orgId, () =>
+    client.identity(binding.orgId)
+  )
   let reconciledFrom: string | undefined
   if (binding.userId && identity.userId !== binding.userId) {
     const token = await readToken(localAccountId)
@@ -239,7 +270,7 @@ async function runRefresh(
     })
   }
 
-  const memberships = await forgettingRefusedOrg(binding.orgId, () =>
+  const memberships = await forgettingRefusedOrg(client, binding.orgId, () =>
     pullCollabMemberships(
       client,
       { orgId: binding.orgId },
@@ -287,14 +318,18 @@ async function runRefresh(
     }
   )
   if (workspaces.rosters?.failed.length) failedLegs.push("workspaces")
+  const rowScope = {
+    orgId: binding.orgId,
+    ...(deps.rows?.full ? { full: true } : {}),
+    ...(deps.rows?.workspaceIds ? { changedWorkspaceIds: deps.rows.workspaceIds } : {}),
+  }
   const issues = await run<{ count: number }>("issues", { count: 0 }, () =>
-    pullCollabIssues(client, { orgId: binding.orgId }, ...(deps.now ? [{ now: deps.now }] : []))
+    pullCollabIssues(client, rowScope, ...(deps.now ? [{ now: deps.now }] : []))
   )
   const activity = await run<{ plans: number; runs: number }>(
     "activity",
     { plans: 0, runs: 0 },
-    () =>
-      pullCollabActivity(client, { orgId: binding.orgId }, ...(deps.now ? [{ now: deps.now }] : []))
+    () => pullCollabActivity(client, rowScope, ...(deps.now ? [{ now: deps.now }] : []))
   )
   return {
     status: failedLegs.length ? "partial" : "refreshed",

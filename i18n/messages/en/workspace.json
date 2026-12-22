@@ -522,6 +522,7 @@
       "server": "The collaboration server answered: {message}",
       "directoryPaused": "Restore this member in the company directory first.",
       "memberPaused": "This member is paused. Resume their access in Organization people first.",
+      "seatChanged": "This seat was removed or has expired, so its role was not changed. Invite them again if they still need access.",
       "lastMaintainer": "You hold the last maintainer seat. Name a successor before you leave.",
       "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization.",
       "recipientUnverifiable": "This server cannot check a recipient's verified email, so it cannot bind an invitation to one. Leave the email empty.",
@@ -868,7 +869,7 @@
     "back": "Back to workspaces",
     "description": "A workspace shared with you. It has no folder on this device.",
     "readOnlyTitle": "Shared, read-only here",
-    "readOnlyDescription": "You can see who has access, recent activity, shared issues and shared conversations. Files, the terminal and agents need a folder on this device.",
+    "readOnlyDescription": "You can see who has access, recent activity, shared issues, shared conversations and team files. Local files, the terminal and agents need a folder on this device.",
     "state": {
       "archived": "Archived",
       "retired": "Retired"
@@ -894,7 +895,7 @@
     "issuesTitle": "Shared issues",
     "issuesDescription": "Newest first, as the server last reported them.",
     "issuesEmpty": "No shared issues yet.",
-    "issuesMore": "{count, plural, one {# more issue} other {# more issues}}",
+    "issuesMore": "Show more ({count} left)",
     "conversationsTitle": "Shared conversations",
     "conversationsUnavailable": "Shared conversations are not offered to you here.",
     "conversationsFailed": "The shared conversations could not be loaded.",
@@ -906,7 +907,9 @@
     "untitledConversation": "Untitled conversation",
     "openConversation": "Open",
     "conversationOpenFailed": "The conversation could not be opened.",
-    "refresh": "Refresh"
+    "refresh": "Refresh",
+    "teamFiles": "Team files",
+    "issueReadOnly": "A shared issue, read-only here."
   },
   "acceptanceProfiles": {
     "approve": "Approve",

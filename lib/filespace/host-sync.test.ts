@@ -2,8 +2,27 @@ import type { ChatSession } from "@cognia/agent-config-types"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 
-import { createFileShareHostSync, type FileShareHostSyncDeps } from "./host-sync"
+import {
+  forgetOrgFileSharingPolicies,
+  getOrgFileSharingPolicy,
+  invalidateOrgFileSharingPolicy,
+} from "@/lib/collab/file-sharing-policy"
+
+import {
+  createFileShareHostSync,
+  defaultLoadPolicy,
+  ORG_POLICY_OUTAGE_GRACE_MS,
+  type FileShareHostSyncDeps,
+} from "./host-sync"
 import { DEFAULT_FILE_SHARING_POLICY } from "./policy"
+
+const mockResolveContext = jest.fn()
+jest.mock("@/lib/collab/runtime-client", () => ({
+  resolveCurrentCollabContext: () => mockResolveContext(),
+}))
+jest.mock("@/lib/db/settings", () => ({
+  getSettings: jest.fn(async () => ({ fileSharing: { allowProtocolCredentials: true } })),
+}))
 
 function status(patch: Record<string, unknown> = {}) {
   return {
@@ -190,5 +209,96 @@ describe("createFileShareHostSync", () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(log).toHaveBeenCalledWith("warn", expect.stringContaining("host down"))
     stop()
+  })
+})
+
+describe("following the org's policy", () => {
+  const orgPolicy = (revision: number, allowProtocolCredentials: boolean) => ({
+    ...DEFAULT_FILE_SHARING_POLICY,
+    allowProtocolCredentials,
+    revision,
+  })
+
+  function orgSetup() {
+    const read = jest.fn(async () => orgPolicy(1, true))
+    const context = {
+      orgId: "org-1",
+      localAccountId: "acct-1",
+      client: { baseUrl: "https://collab.example", getFileSharingPolicy: read },
+    }
+    mockResolveContext.mockResolvedValue(context)
+    const log = jest.fn()
+    const { call, deps } = setup()
+    const sync = createFileShareHostSync({ ...deps, loadPolicy: defaultLoadPolicy, log })
+    const pushed = () =>
+      call.mock.calls
+        .filter(([name]) => name === "file_share_policy_set")
+        .map(([, args]) => {
+          const { policy, orgRevision } = (
+            args as {
+              push: { policy: { allowProtocolCredentials: boolean }; orgRevision?: number }
+            }
+          ).push
+          return [policy.allowProtocolCredentials, orgRevision]
+        })
+    return { read, context, sync, pushed, log }
+  }
+
+  beforeEach(() => {
+    forgetOrgFileSharingPolicies()
+    jest.useFakeTimers()
+  })
+  afterEach(() => jest.useRealTimers())
+
+  it("pushes a policy tightened since the last refresh", async () => {
+    const { read, sync, pushed } = orgSetup()
+    await sync.refresh()
+    read.mockResolvedValue(orgPolicy(2, false))
+    await sync.refresh()
+    expect(pushed()).toEqual([
+      [true, 1],
+      [false, 2],
+    ])
+  })
+
+  it("rides out a short outage, then stops serving until the policy can be read", async () => {
+    const { read, sync, pushed, log } = orgSetup()
+    await sync.refresh()
+    read.mockRejectedValue(new TypeError("fetch failed"))
+    await sync.refresh()
+    jest.setSystemTime(Date.now() + ORG_POLICY_OUTAGE_GRACE_MS + 1)
+    await sync.refresh()
+    await sync.refresh()
+    expect(
+      log.mock.calls.filter(([, text]) => /org policy cannot be read/.test(text))
+    ).toHaveLength(1)
+    read.mockResolvedValue(orgPolicy(1, true))
+    await sync.refresh()
+    expect(pushed()).toEqual([
+      [true, 1],
+      [true, 1],
+      [false, undefined],
+      [false, undefined],
+      [true, 1],
+    ])
+  })
+
+  it("pushes at once when the change feed names a new policy, until stopped", async () => {
+    const { read, context, sync, pushed } = orgSetup()
+    const stop = sync.start({ intervalMs: 60_000 })
+    await jest.advanceTimersByTimeAsync(0)
+    read.mockResolvedValue(orgPolicy(2, false))
+    invalidateOrgFileSharingPolicy({ localAccountId: "acct-1", orgId: "org-1" }, 2)
+    await jest.advanceTimersByTimeAsync(0)
+    expect(pushed()).toEqual([
+      [true, 1],
+      [false, 2],
+    ])
+    // Any other reader of the policy sees the new one too.
+    await expect(getOrgFileSharingPolicy(context as never)).resolves.toMatchObject({ revision: 2 })
+    stop()
+    invalidateOrgFileSharingPolicy({ localAccountId: "acct-1", orgId: "org-1" }, 3)
+    await jest.advanceTimersByTimeAsync(0)
+    expect(pushed()).toHaveLength(2)
   })
 })

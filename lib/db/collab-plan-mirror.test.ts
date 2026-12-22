@@ -36,7 +36,7 @@ function row(overrides: Partial<CollabPlanMirrorRow> = {}): CollabPlanMirrorRow 
 
 describe("collab plan mirror", () => {
   it("lists newest activity first, within one workspace", async () => {
-    await replaceCollabPlans("org_acme", [
+    await replaceCollabPlans({ orgId: "org_acme" }, [
       row({ id: "plan_old", updatedAt: 10 }),
       row({ id: "plan_new", updatedAt: 20 }),
       row({ id: "plan_elsewhere", workspaceId: "proj-2", updatedAt: 30 }),
@@ -54,10 +54,10 @@ describe("collab plan mirror", () => {
 
   it("replaces one org's rows without touching another's", async () => {
     // A client can belong to two orgs; one pull must not blank the other.
-    await replaceCollabPlans("org_acme", [row({ id: "plan_a" })])
-    await replaceCollabPlans("org_other", [row({ id: "plan_b", orgId: "org_other" })])
+    await replaceCollabPlans({ orgId: "org_acme" }, [row({ id: "plan_a" })])
+    await replaceCollabPlans({ orgId: "org_other" }, [row({ id: "plan_b", orgId: "org_other" })])
 
-    await replaceCollabPlans("org_acme", [row({ id: "plan_c" })])
+    await replaceCollabPlans({ orgId: "org_acme" }, [row({ id: "plan_c" })])
 
     const ids = (await listCollabPlans()).map((plan) => plan.id).sort()
     expect(ids).toEqual(["plan_b", "plan_c"])
@@ -69,15 +69,15 @@ describe("collab plan mirror", () => {
   it("narrows a workspace listing to the org that was asked about", async () => {
     // Two orgs can name the same local workspace id — `projectId` is not
     // globally unique, only unique on one machine.
-    await replaceCollabPlans("org_acme", [row({ id: "plan_a" })])
-    await replaceCollabPlans("org_other", [row({ id: "plan_b", orgId: "org_other" })])
+    await replaceCollabPlans({ orgId: "org_acme" }, [row({ id: "plan_a" })])
+    await replaceCollabPlans({ orgId: "org_other" }, [row({ id: "plan_b", orgId: "org_other" })])
 
     const rows = await listCollabPlans({ orgId: "org_acme", workspaceId: "proj-1" })
     expect(rows.map((plan) => plan.id)).toEqual(["plan_a"])
   })
 
   it("clears everything", async () => {
-    await replaceCollabPlans("org_acme", [row()])
+    await replaceCollabPlans({ orgId: "org_acme" }, [row()])
     await clearCollabPlans()
     expect(await listCollabPlans()).toEqual([])
   })

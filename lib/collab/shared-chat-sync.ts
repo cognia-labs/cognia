@@ -17,13 +17,22 @@ import { getDb } from "@/lib/db/schema"
 import {
   appendCollabChatEvents,
   purgeCollabChatSession,
+  putCollabChatSession,
   putCollabChatSyncState,
   replaceCollabChatMembers,
   replaceCollabChatSessions,
+  scrubCollabChatEvents,
   sharedChatCacheKey,
 } from "@/lib/db/collab-chat-mirror"
 import type { PlatformWebSocket } from "@/lib/network/platform-websocket"
-import { CollabError, readSharedSessionStreamMessage, type CollabClient } from "./client"
+import { listCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
+import {
+  CollabError,
+  readSharedSessionStreamMessage,
+  type CollabClient,
+  type ListedSharedSession,
+} from "./client"
+import { isAccessRefusal } from "./sync"
 import { assertSharedChatClientEnabled } from "./shared-chat-feature"
 import { resolveSharedAttachmentParts } from "./shared-chat-conversion"
 import { sharedAttachmentId } from "./shared-attachment-part"
@@ -539,7 +548,7 @@ export async function listAndCacheSharedSessions(
   orgId: string,
   workspaceId: string,
   options: SharedChatSyncOptions = {}
-): Promise<SharedSession[]> {
+): Promise<ListedSharedSession[]> {
   assertSharedChatClientEnabled()
   const db = getDb()
   const sessions = await client.listSharedSessions(orgId, workspaceId)
@@ -553,7 +562,8 @@ export async function listAndCacheSharedSessions(
   await replaceCollabChatSessions(
     scopeOrg,
     workspaceId,
-    sessions.map((row) => ({
+    // `lastSequence` is what the server has, not what is cached here.
+    sessions.map(({ lastSequence: _lastSequence, ...row }) => ({
       ...row,
       id: sharedChatCacheKey(orgId, row.id, client.baseUrl),
       orgId: scopeOrg,
@@ -577,6 +587,141 @@ export async function listAndCacheSharedSessions(
     await purgeRevokedSharedSession(projection.collaboration!.sessionId, orgId, client.baseUrl)
   }
   return sessions
+}
+
+/**
+ * Forget every shared conversation of an org that refused this person.
+ *
+ * Dropping rooms one at a time needs an org that still answers: a listing the
+ * room is missing from, or a refusal for the room itself. An org that refuses
+ * the grant gives neither, and its transcripts stayed readable in the sidebar.
+ */
+export async function purgeRevokedOrgSharedSessions(
+  orgId: string,
+  endpoint?: string
+): Promise<void> {
+  const db = getDb()
+  const base = endpoint?.replace(/\/+$/, "")
+  const sessionIds = new Set<string>()
+  // A cache key names its endpoint; one that belongs to another is kept.
+  const addKey = (key: string) => {
+    if (!base) {
+      sessionIds.add(key)
+      return
+    }
+    try {
+      const [keyEndpoint, keyOrg, sessionId] = JSON.parse(key) as string[]
+      if (keyEndpoint === base && keyOrg === orgId && sessionId) sessionIds.add(sessionId)
+    } catch {
+      // Not an endpoint-scoped key: another plane's row, not this one's.
+    }
+  }
+  const scopeOrg = base ? sharedChatCacheKey(orgId, "", base) : orgId
+  for (const key of await db.collabChatSessions.where("orgId").equals(scopeOrg).primaryKeys())
+    addKey(key)
+  for (const key of await db.collabChatSyncStates.where("orgId").equals(orgId).primaryKeys())
+    addKey(key)
+  for (const projection of await listOrgProjections(orgId, endpoint))
+    sessionIds.add(projection.collaboration!.sessionId)
+  for (const sessionId of sessionIds) await purgeRevokedSharedSession(sessionId, orgId, endpoint)
+}
+
+async function listOrgProjections(orgId: string, endpoint?: string): Promise<ChatSession[]> {
+  return getDb()
+    .sessions.filter(
+      (row) =>
+        row.collaboration?.orgId === orgId &&
+        (row.collaboration.endpoint ?? "") === (endpoint ?? "")
+    )
+    .toArray()
+}
+
+/**
+ * How long a room is trusted without asking about it. Its listing row says when
+ * its events or settings changed, but not when a workspace seat changed what a
+ * member of it may do.
+ */
+export const SHARED_SESSION_RECHECK_MS = 10 * 60_000
+
+/** The last complete sync of each room in this process, by cache key. */
+const checkedSessions = new Map<string, { settings: string; at: number }>()
+
+function settingsOf(session: SharedSession): string {
+  return JSON.stringify([
+    session.title,
+    session.status,
+    session.revision,
+    session.policyRevision,
+    session.toolDetailRevision ?? null,
+    session.roomSettingsRevision ?? null,
+  ])
+}
+
+/**
+ * Bring the shared conversations of one workspace up to date, reading only the
+ * ones that changed.
+ *
+ * Also settles rooms no listing can: when this person's seat in a workspace is
+ * gone its listing is refused, or its workspace leaves the directory, and a room
+ * that is merely missing says nothing. Those are asked about one by one. A guest
+ * of the conversation itself keeps it; a refusal removes it.
+ */
+export async function syncSharedSessionDirectory(
+  client: SharedChatReader & Pick<CollabClient, "listSharedSessions">,
+  orgId: string,
+  workspaceId: string,
+  options: SharedChatSyncOptions = {}
+): Promise<void> {
+  const db = getDb()
+  let listed: ListedSharedSession[] = []
+  let refused = false
+  try {
+    listed = await listAndCacheSharedSessions(client, orgId, workspaceId, options)
+  } catch (error) {
+    if (!isAccessRefusal(error)) throw error
+    refused = true
+  }
+  assertCurrent(db, options.signal)
+  const projections = new Map(
+    (await listOrgProjections(orgId, client.baseUrl)).map((row) => [
+      row.collaboration!.sessionId,
+      row,
+    ])
+  )
+  const checkedAt = (sessionId: string) =>
+    checkedSessions.get(`${db.name}:${sharedChatCacheKey(orgId, sessionId, client.baseUrl)}`)
+  const due: string[] = []
+  for (const session of listed) {
+    const checked = checkedAt(session.id)
+    const applied = projections.get(session.id)?.collaboration?.syncCursor
+    const current =
+      session.lastSequence !== undefined &&
+      applied !== undefined &&
+      applied >= session.lastSequence &&
+      checked !== undefined &&
+      checked.settings === settingsOf(session) &&
+      Date.now() - checked.at < SHARED_SESSION_RECHECK_MS
+    if (!current) due.push(session.id)
+  }
+  const visible = new Set((await listCollabWorkspaces(orgId)).map((row) => row.id))
+  const answered = new Set(listed.map((session) => session.id))
+  for (const [sessionId, projection] of projections) {
+    if (answered.has(sessionId)) continue
+    const home = projection.collaboration!.workspaceId
+    const unlisted = home === workspaceId ? refused : !visible.has(home)
+    const checked = checkedAt(sessionId)
+    if (unlisted && !(checked && Date.now() - checked.at < SHARED_SESSION_RECHECK_MS))
+      due.push(sessionId)
+  }
+  for (const sessionId of due) {
+    if (options.signal?.aborted) return
+    try {
+      // One revoked conversation must not starve the rest of the workspace.
+      await syncSharedSession(client, orgId, sessionId, options)
+    } catch (error) {
+      if (!options.signal?.aborted) console.warn("shared chat session refresh unavailable", error)
+    }
+  }
 }
 
 const synchronizations = new Map<string, Promise<SharedChatSyncResult>>()
@@ -613,6 +758,8 @@ async function synchronize(
   const db = getDb()
   const endpoint = client.baseUrl
   const key = sharedChatCacheKey(orgId, sharedSessionId, endpoint)
+  // Until this pull succeeds the room is not known to be current.
+  checkedSessions.delete(`${db.name}:${key}`)
   const previous = await db.collabChatSyncStates.get(key)
   // The projection is the authority for the applied cursor, including recovery
   // from older versions that advanced the event cache before projecting it.
@@ -682,7 +829,7 @@ async function synchronize(
       ],
       async () => {
         assertCurrent(db, options.signal)
-        await db.collabChatSessions.put({
+        await putCollabChatSession({
           ...remote,
           id: key,
           orgId: endpoint ? sharedChatCacheKey(orgId, "", endpoint) : orgId,
@@ -702,6 +849,7 @@ async function synchronize(
             fetchedAt,
           }))
         )
+        if (!previous?.redactionsScrubbed) await scrubCollabChatEvents(key)
         const local = await ensureLocalProjection(remote, endpoint)
         const cursor = await projectEvents(local, remote, projectedEvents)
         await putCollabChatSyncState({
@@ -711,12 +859,14 @@ async function synchronize(
           policyRevision: remote.policyRevision,
           // The socket may have connected while the network pull was pending.
           connected: (await db.collabChatSyncStates.get(key))?.connected ?? false,
+          redactionsScrubbed: true,
           updatedAt: fetchedAt,
         })
         assertCurrent(db, options.signal)
         return { session: remote, members, events, localSessionId: local.id, cursor }
       }
     )
+    checkedSessions.set(`${db.name}:${key}`, { settings: settingsOf(remote), at: fetchedAt })
     // Synced rows carry `metadata.mentions` now — reproject so the shared
     // transcript's citations reach the search text and mention-link indexes
     // like a locally written row's would.
@@ -760,7 +910,7 @@ async function synchronize(
     return result
   } catch (error) {
     assertCurrent(db, options.signal)
-    if (error instanceof CollabError && (error.status === 403 || error.status === 404)) {
+    if (error instanceof CollabError && error.isAccessLost) {
       await purgeRevokedSharedSession(sharedSessionId, orgId, endpoint)
     } else {
       await putCollabChatSyncState({
@@ -770,6 +920,7 @@ async function synchronize(
         policyRevision: previous?.policyRevision ?? 0,
         connected: false,
         lastError: error instanceof Error ? error.message : String(error),
+        ...(previous?.redactionsScrubbed ? { redactionsScrubbed: true } : {}),
         updatedAt: Date.now(),
       })
     }
@@ -818,9 +969,11 @@ export async function connectSharedSessionStream(
   }
   const fail = async (error: unknown) => {
     if (stopped) return
-    if (error instanceof CollabError && [401, 403, 404].includes(error.status)) {
+    // A suspended org is retried like an outage: the room is still this person's
+    // once the org is resumed.
+    if (error instanceof CollabError && (error.status === 401 || error.isAccessLost)) {
       close()
-      if (error.status === 403 || error.status === 404) {
+      if (error.isAccessLost) {
         assertCurrent(db, options.signal)
         await purgeRevokedSharedSession(sharedSessionId, orgId, client.baseUrl)
       }

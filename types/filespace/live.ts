@@ -280,7 +280,11 @@ export interface FileShareStatus {
   policy: HostFileSharingPolicy
   listener: LiveListenerStatus
   sftpgo: SftpgoStatus
-  /** Conversations whose mount tables the app keeps pushing. */
+  /**
+   * Conversations whose mount tables the app keeps pushing: those with a grant
+   * to serve or resume, and those the host is registered for as a shared
+   * conversation's file host, even with no grant left.
+   */
   sessionsWithGrants: string[]
   activeGrants: number
   liveConnections: number

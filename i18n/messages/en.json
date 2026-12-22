@@ -24202,15 +24202,23 @@
           "stale": "Stale",
           "suspended": "Suspended"
         },
+        "incomplete": "There may be more shares. Couldn’t check: {sources}.",
         "liveGrantDefault": "Live FileSpace grant",
         "liveGrantMeta": "{protocols} · {permissions} · expires {date}",
         "loading": "Checking sharing & access…",
         "manageOnDesktop": "Manage or revoke shares from the desktop app.",
-        "private": "Private — no active share links or live FileSpace grants.",
+        "private": "Not shared: no active share links or live FileSpace grants.",
+        "retry": "Check again",
         "revoke": "Revoke",
         "revokeFailedToast": "Couldn’t revoke the share link. Try again.",
         "revokedToast": "Share link revoked.",
-        "title": "Access & Sharing"
+        "source": {
+          "live-grants": "live FileSpace grants",
+          "share-links": "share links"
+        },
+        "title": "Access & Sharing",
+        "unavailable": "Couldn’t check who can see this file.",
+        "unconfirmed": "No shares found, but this file may still be shared. Couldn’t check: {sources}."
       },
       "close": "Close preview",
       "conversations": "Conversations",
@@ -24320,9 +24328,15 @@
       "title": "Edit tags"
     },
     "team": {
-      "access": "Everyone in this workspace can see it. Share links are not offered for team files.",
+      "access": {
+        "directRead": "Shared with you directly. You can view it. Other people may have access too.",
+        "directWrite": "Shared with you directly. You can view and edit it. Other people may have access too.",
+        "folder": "People who can open its folder can see it, and so can anyone it was shared with directly. A restricted folder is open only to the people chosen for it.",
+        "noLinks": "Share links are not offered for team files.",
+        "workspace": "Everyone in this workspace can see it, and so can anyone it was shared with directly."
+      },
       "deleteFolderDescription": "The folder and every file in it go to the workspace’s Trash, where they can be restored for 30 days.",
-      "description": "Files everyone in this workspace can see, kept with every version.",
+      "description": "Files shared through this workspace, kept with every version. Restricted folders show only to the people chosen for them.",
       "groupLabel": "Team files",
       "manageSettings": "Workspace settings",
       "newFolderHint": "A team folder exists only while it holds a file. This one stays on this page until you put something in it.",
@@ -25281,7 +25295,10 @@
       "updateFailed": "Update check failed: {message}",
       "updatesDesktopOnly": "Updates are only available in the desktop build."
     },
-    "untitledConversation": "Untitled conversation"
+    "untitledConversation": "Untitled conversation",
+    "workspaces": {
+      "shared": "Shared with you"
+    }
   },
   "goal": {
     "acceptance": {
@@ -66313,13 +66330,18 @@
         "workflow-png": "Workflow image",
         "workflow-result": "Workflow result"
       },
+      "linkUnavailable": "Couldn’t read this link’s key on this device.",
       "open": "Open",
+      "openFailed": "Couldn’t open the link.",
       "passphraseBadge": "Passphrase",
       "renew": "Extend expiry",
       "renewError": "Could not extend the link.",
       "renewed": "Expiry updated: {date}.",
       "renewedUnknown": "Expiry updated; the server did not return an expiry timestamp.",
       "revoke": "Revoke",
+      "revokeFailed": "Couldn’t revoke the link, so it still works. Try again.",
+      "revokedToast": "Link revoked.",
+      "showMore": "Show more",
       "statsError": "Could not load view stats.",
       "title": "My shared links",
       "untitledConversation": "Untitled conversation",
@@ -66423,12 +66445,15 @@
     "scanHint": "Scan to open",
     "settings": {
       "clear": "Clear",
+      "clearFailed": "Couldn’t remove the saved secret. Try again.",
       "cleared": "Cleared",
       "description": "Self-host the share worker on Cloudflare, then point the app at it. The upload secret is stored in your OS keyring.",
       "save": "Save",
+      "saveFailed": "Couldn’t save. The previous share service is still in use.",
       "saved": "Saved",
       "secretLabel": "Upload secret",
       "secretPlaceholder": "Bearer secret for creating links",
+      "secretScope": "A secret is kept for one service address only. After changing the address, enter that service’s own secret.",
       "secretSet": "A secret is saved",
       "title": "Public share links",
       "urlLabel": "Share worker URL",
@@ -70355,8 +70380,12 @@
     "access": {
       "addPersonLabel": "Grant access to a colleague",
       "approve": "Approve",
+      "cannotShareNow": "You can’t give others access to this right now.",
+      "cannotShareReadOnly": "You can only read this, so you can’t give others access. Ask someone who can edit it.",
+      "cannotShareRestricted": "This is in a restricted folder. Only workspace maintainers can give others access.",
       "deny": "Deny",
       "description": "Manage who can access {path}.",
+      "descriptionReadOnly": "See who was given access to {path}.",
       "expiry": {
         "days": "{days} days",
         "never": "No expiration"
@@ -70364,6 +70393,9 @@
       "grantButton": "Grant access",
       "grantRevoked": "Access revoked.",
       "grantSaved": "Access granted.",
+      "listFailed": "Couldn’t load this list",
+      "listRetry": "Retry",
+      "listStale": "Couldn’t refresh. This is the list as of {time}",
       "noGrants": "No direct grants yet.",
       "noRequests": "No pending access requests.",
       "permissions": {
@@ -70383,6 +70415,12 @@
       "restrictedEnabled": "Folder is now restricted.",
       "restrictedHint": "Only workspace maintainers and explicitly granted people can open this folder.",
       "restrictedTitle": "Restrict folder access",
+      "review": {
+        "expiry": "When it ends",
+        "note": "Optional note to the requester…",
+        "options": "Options",
+        "permission": "Permission to give"
+      },
       "revokeButton": "Revoke access",
       "tabs": {
         "people": "People",
@@ -70423,6 +70461,29 @@
       "signIn": "Sign in",
       "signedOut": "Sign in to your organization’s account to see team files.",
       "trash": "Trash"
+    },
+    "requests": {
+      "askedOn": "Asked on {date}",
+      "decidedOn": "Decided on {date}",
+      "denied": "Your last request for this folder was denied. You can ask again.",
+      "deniedWithNote": "Your last request for this folder was denied: {note}",
+      "description": "Requests to open restricted team files, in every workspace you belong to.",
+      "gone": "no longer there",
+      "noneMine": "You haven’t asked for access to anything.",
+      "noneToReview": "Nothing is waiting for you.",
+      "note": "Reviewer’s note: {note}",
+      "status": {
+        "approved": "Approved",
+        "denied": "Denied",
+        "pending": "Waiting"
+      },
+      "tabs": {
+        "mine": "My requests",
+        "review": "To review"
+      },
+      "title": "Access requests",
+      "unread": "Couldn’t read the requests of: {workspaces}",
+      "viewMine": "View my requests"
     },
     "save": {
       "back": "Back",
@@ -81253,6 +81314,7 @@
         "notAvailable": "The collaboration plane is not available on this profile.",
         "notSignedIn": "Sign in again to manage members.",
         "recipientUnverifiable": "This server cannot check a recipient's verified email, so it cannot bind an invitation to one. Leave the email empty.",
+        "seatChanged": "This seat was removed or has expired, so its role was not changed. Invite them again if they still need access.",
         "server": "The collaboration server answered: {message}",
         "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization.",
         "workspaceArchived": "This workspace is archived and read-only. An organization owner or admin can restore it.",
@@ -81486,9 +81548,10 @@
       "goneTitle": "This workspace is no longer shared with you",
       "invalidDescription": "Open the workspace from the switcher's \"Shared with you\" list.",
       "invalidTitle": "This link does not name a workspace",
+      "issueReadOnly": "A shared issue, read-only here.",
       "issuesDescription": "Newest first, as the server last reported them.",
       "issuesEmpty": "No shared issues yet.",
-      "issuesMore": "{count, plural, one {# more issue} other {# more issues}}",
+      "issuesMore": "Show more ({count} left)",
       "issuesTitle": "Shared issues",
       "localArchived": "This workspace is archived on this device. Restore it in workspace settings to open it.",
       "localDescription": "You have a folder for this workspace, so it opens as your own.",
@@ -81500,7 +81563,7 @@
       "openLocal": "Open workspace",
       "otherOrgDescription": "It is shared in {org}. Switch to that organization to open it.",
       "otherOrgTitle": "This workspace belongs to another organization",
-      "readOnlyDescription": "You can see who has access, recent activity, shared issues and shared conversations. Files, the terminal and agents need a folder on this device.",
+      "readOnlyDescription": "You can see who has access, recent activity, shared issues, shared conversations and team files. Local files, the terminal and agents need a folder on this device.",
       "readOnlyTitle": "Shared, read-only here",
       "refresh": "Refresh",
       "state": {
@@ -81511,6 +81574,7 @@
         "archived": "This workspace is archived. What it holds stays readable.",
         "retired": "This workspace is being retired. What is left here stays readable until it is removed."
       },
+      "teamFiles": "Team files",
       "untitledConversation": "Untitled conversation"
     },
     "switcher": {

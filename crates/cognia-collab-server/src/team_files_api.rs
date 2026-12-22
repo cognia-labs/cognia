@@ -169,6 +169,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route(&at("/folders/move"), post(move_folder))
         .route(&at("/folders/trash"), post(trash_folder))
+        .route(&at("/access"), get(resource_access))
         .route(&at("/grants"), get(list_grants).post(upsert_grant))
         .route(&at("/grants/{grant_id}"), delete(revoke_grant))
         .route(
@@ -2824,6 +2825,121 @@ async fn list_grants(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceAccessParams {
+    resource_kind: TeamFileResourceKind,
+    resource_id: String,
+}
+
+/// What the caller may do with one resource, so a client offers only that.
+/// Every write is judged again when it is made.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceAccess {
+    /// `read`, `write` or `manage`.
+    access: &'static str,
+    /// May grant somebody access to it ([`require_share`]).
+    can_share: bool,
+    /// May revoke any grant on it, review requests and restrict it. Anyone may
+    /// revoke a grant they gave.
+    can_manage: bool,
+    /// The innermost restricted folder it is in (or is): the workspace's own
+    /// members reach it only through a grant or as maintainers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restricted_folder_id: Option<String>,
+}
+
+async fn resource_access(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    Query(params): Query<ResourceAccessParams>,
+    headers: HeaderMap,
+) -> Result<Json<ResourceAccess>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
+    let (kind, id) = (params.resource_kind, params.resource_id.as_str());
+    let level = match kind {
+        TeamFileResourceKind::Entry => {
+            require_entry_access(&state, &org_id, &workspace_id, id, &caller, TeamFileAccessLevel::Read).await?
+        }
+        TeamFileResourceKind::Folder => {
+            require_folder_access(&state, &org_id, &workspace_id, id, &caller, TeamFileAccessLevel::Read).await?
+        }
+    };
+    let enabled = require_enabled(&state, &org_id).await.is_ok();
+    let can_share = enabled
+        && match require_share(&state, &org_id, &workspace_id, kind, id, &caller).await {
+            Ok(()) => true,
+            Err(TeamFailure::Forbidden(_) | TeamFailure::ResourceDenied { .. }) => false,
+            Err(error) => return Err(error),
+        };
+    let restricted = restricted_folder_of(&state, &org_id, &workspace_id, kind, id).await?;
+    Ok(Json(ResourceAccess {
+        access: match level {
+            TeamFileAccessLevel::Manage => "manage",
+            TeamFileAccessLevel::Write => "write",
+            TeamFileAccessLevel::Read | TeamFileAccessLevel::None => "read",
+        },
+        can_share,
+        can_manage: caller.is_maintainer(),
+        restricted_folder_id: restricted.map(|folder| folder.id),
+    }))
+}
+
+/// The innermost restricted folder a resource is in, or is.
+async fn restricted_folder_of(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    kind: TeamFileResourceKind,
+    resource_id: &str,
+) -> Result<Option<TeamFileFolder>> {
+    let (path_key, include_self) = match kind {
+        TeamFileResourceKind::Folder => {
+            let folder = state
+                .team_file_store
+                .folder(org_id, workspace_id, resource_id)
+                .await?
+                .ok_or(TeamFailure::Hidden)?;
+            (folder.path_key, true)
+        }
+        TeamFileResourceKind::Entry => {
+            let entry = state.team_file_store.entry(org_id, workspace_id, resource_id).await?;
+            (entry.path_key, false)
+        }
+    };
+    find_deepest_restricted_folder(state, org_id, workspace_id, &path_key, include_self).await
+}
+
+/// May the caller give somebody access to this resource? Under a restricted
+/// folder only a Maintainer may; elsewhere anyone who can write it (a Member
+/// or a Maintainer).
+async fn require_share(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    kind: TeamFileResourceKind,
+    resource_id: &str,
+    caller: &ResolvedActor,
+) -> Result<()> {
+    if restricted_folder_of(state, org_id, workspace_id, kind, resource_id).await?.is_some() {
+        return if caller.is_maintainer() {
+            Ok(())
+        } else {
+            Err(TeamFailure::Forbidden(Some("maintainer_required")))
+        };
+    }
+    match kind {
+        TeamFileResourceKind::Folder => {
+            require_folder_access(state, org_id, workspace_id, resource_id, caller, TeamFileAccessLevel::Write).await?
+        }
+        TeamFileResourceKind::Entry => {
+            require_entry_access(state, org_id, workspace_id, resource_id, caller, TeamFileAccessLevel::Write).await?
+        }
+    };
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpsertGrantBody {
     resource_kind: TeamFileResourceKind,
@@ -2865,71 +2981,15 @@ async fn upsert_grant(
             ));
         }
     }
-    // Restricted folder grants require Maintainer; non-restricted resources
-    // may be shared by anyone with Write access (Member or Maintainer).
-    match body.resource_kind {
-        TeamFileResourceKind::Folder => {
-            let folder = state
-                .team_file_store
-                .folder(&org_id, &workspace_id, &body.resource_id)
-                .await?
-                .ok_or(TeamFailure::Hidden)?;
-            let is_under_restricted = find_deepest_restricted_folder(
-                &state,
-                &org_id,
-                &workspace_id,
-                &folder.path_key,
-                true,
-            )
-            .await?
-            .is_some();
-            if is_under_restricted {
-                if !caller.is_maintainer() {
-                    return Err(TeamFailure::Forbidden(Some("maintainer_required")));
-                }
-            } else {
-                require_folder_access(
-                    &state,
-                    &org_id,
-                    &workspace_id,
-                    &body.resource_id,
-                    &caller,
-                    TeamFileAccessLevel::Write,
-                )
-                .await?;
-            }
-        }
-        TeamFileResourceKind::Entry => {
-            let entry = state
-                .team_file_store
-                .entry(&org_id, &workspace_id, &body.resource_id)
-                .await?;
-            let is_under_restricted = find_deepest_restricted_folder(
-                &state,
-                &org_id,
-                &workspace_id,
-                &entry.path_key,
-                false,
-            )
-            .await?
-            .is_some();
-            if is_under_restricted {
-                if !caller.is_maintainer() {
-                    return Err(TeamFailure::Forbidden(Some("maintainer_required")));
-                }
-            } else {
-                require_entry_access(
-                    &state,
-                    &org_id,
-                    &workspace_id,
-                    &body.resource_id,
-                    &caller,
-                    TeamFileAccessLevel::Write,
-                )
-                .await?;
-            }
-        }
-    }
+    require_share(
+        &state,
+        &org_id,
+        &workspace_id,
+        body.resource_kind,
+        &body.resource_id,
+        &caller,
+    )
+    .await?;
     let audit = caller.audit(&state, &headers);
     let grant = state
         .team_file_store
@@ -3223,6 +3283,9 @@ async fn shared_with_me(
 ) -> Result<Json<TeamFileSharedPage>> {
     let (user_id, _, _) = require_org_person(&state, &headers, &org_id).await?;
     let limit = params.limit.unwrap_or(100).clamp(1, 200);
+    if params.cursor.as_deref().is_some_and(|raw| crate::team_files_acl::parse_shared_cursor(raw).is_none()) {
+        return Err(TeamFailure::BadRequest("cursor is not one this server issued".into()));
+    }
     let page = state
         .team_file_store
         .shared_with_me(
@@ -6887,5 +6950,99 @@ mod tests {
             .call("GET", &format!("/entries/{shared_id}"), &outsider, Value::Null)
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn resource_access_names_only_what_the_caller_may_do() {
+        let f = Fixture::new();
+        let (owner, member, viewer, outsider) =
+            (f.grant(OWNER), f.grant(MEMBER), f.grant(VIEWER), f.grant(OUTSIDER));
+        let open = f.put("Reports/open.md", b"open").await["entry"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let inside = f.put("Board/minutes.md", b"minutes").await["entry"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let access = |kind: &str, id: &str| format!("/access?resourceKind={kind}&resourceId={id}");
+        let facts = |body: &Value| {
+            (
+                body["access"].as_str().unwrap_or_default().to_owned(),
+                body["canShare"] == true,
+                body["canManage"] == true,
+            )
+        };
+
+        let (status, body) = f.call("GET", &access("entry", &open), &viewer, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(facts(&body), ("read".into(), false, false));
+        assert!(body.get("restrictedFolderId").is_none());
+        let (_, body) = f.call("GET", &access("entry", &open), &member, Value::Null).await;
+        assert_eq!(facts(&body), ("write".into(), true, false));
+        let (_, body) = f.call("GET", &access("entry", &open), &owner, Value::Null).await;
+        assert_eq!(facts(&body), ("manage".into(), true, true));
+        let (status, _) = f.call("GET", &access("entry", &open), &outsider, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Restricted: a writer let in by a grant still may not let anybody else in.
+        let (_, page) = f.call("GET", "", &owner, Value::Null).await;
+        let board = page["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{page}"))
+            .iter()
+            .find(|folder| folder["path"] == "Board")
+            .unwrap_or_else(|| panic!("{page}"))
+            .clone();
+        let board_id = board["id"].as_str().unwrap().to_owned();
+        let (status, body) = f
+            .call(
+                "PATCH",
+                &format!("/folders/{board_id}"),
+                &owner,
+                json!({"restricted": true, "baseRevision": board["revision"]}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = f.call("GET", &access("entry", &inside), &member, Value::Null).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let grant = |resource: &str, grantee: &str| {
+            json!({
+                "resourceKind": "entry",
+                "resourceId": resource,
+                "granteeUserId": grantee,
+                "permission": "write"
+            })
+        };
+        let (status, body) = f.call("POST", "/grants", &owner, grant(&inside, MEMBER)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let (status, body) =
+            f.call("GET", &access("entry", &inside), &member, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(facts(&body), ("write".into(), false, false));
+        assert_eq!(body["restrictedFolderId"], board_id);
+        let (status, _) = f.call("POST", "/grants", &member, grant(&inside, VIEWER)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "the answer matches the write");
+        let (_, body) = f.call("GET", &access("folder", &board_id), &owner, Value::Null).await;
+        assert_eq!(facts(&body), ("manage".into(), true, true));
+        assert_eq!(body["restrictedFolderId"], board_id);
+    }
+
+    #[tokio::test]
+    async fn shared_with_me_refuses_a_cursor_it_did_not_make() {
+        let f = Fixture::new();
+        let response = crate::router(f.state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/v1/orgs/{ORG}/team-files/shared-with-me?cursor=nonsense"
+                    ))
+                    .header("authorization", f.grant(OUTSIDER))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

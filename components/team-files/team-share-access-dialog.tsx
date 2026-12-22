@@ -3,12 +3,18 @@
 /**
  * Direct recipient sharing, restricted folder toggle, and access request review
  * dialog for Team Files entries and persistent folders.
+ *
+ * - It offers what the server says this person may do (`resourceAccess`).
+ *   Somebody who can only read sees who has access and why they cannot add
+ *   anyone; a grant can be revoked by whoever gave it, or a Maintainer.
+ * - A list that could not be read says so and offers Retry. One that was read
+ *   before stays, marked with when it was true.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { CheckIcon, LockIcon, ShieldIcon, Trash2Icon, UserPlusIcon, XIcon } from "lucide-react"
+import { LockIcon, ShieldIcon, Trash2Icon, UserPlusIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -30,17 +36,18 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { usePersonNames } from "@/hooks/team-files/use-person-names"
+import { useServerRead } from "@/hooks/team-files/use-server-read"
 import { useTeamFilesSession } from "@/hooks/team-files/use-team-files-client"
 import { useTeamWorkspaces } from "@/hooks/team-files/use-team-workspaces"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
+import { isTeamFilesError } from "@/lib/team-files/errors"
 import { teamFilesErrorCode } from "@/lib/team-files/files-entries"
 import type { TeamShareAccessDialogProps } from "@/types/modules/ports/team-files"
-import type {
-  TeamFileAccessRequest,
-  TeamFileGrant,
-  TeamFileGrantPermission,
-  TeamFileRecipient,
-} from "@/types/team-files"
+import type { TeamFileGrant, TeamFileGrantPermission, TeamFileRecipient } from "@/types/team-files"
+
+import { AccessRequestReview, type AccessRequestDecision } from "./access-request-review"
+import { ServerList } from "./server-list"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -72,7 +79,6 @@ export function TeamShareAccessDialog({
     target && workspacesView.status === "ready"
       ? workspacesView.workspaces.find((w) => w.id === target.workspaceId)
       : undefined
-  const isMaintainer = workspace?.role === "maintainer"
 
   const [tab, setTab] = useState("grants")
   const targetKey = target
@@ -89,11 +95,6 @@ export function TeamShareAccessDialog({
     folderOverride?.for === targetKey ? folderOverride.revision : target?.folderRevision
   const [togglingRestricted, setTogglingRestricted] = useState(false)
 
-  const [grantsState, setGrantsState] = useState<{
-    for: string
-    items: TeamFileGrant[]
-  } | null>(null)
-  const [grantsReload, setGrantsReload] = useState(0)
   const [recipientQuery, setRecipientQuery] = useState("")
   const [recipients, setRecipients] = useState<TeamFileRecipient[]>([])
   const [selectedGranteeId, setSelectedGranteeId] = useState("")
@@ -101,108 +102,80 @@ export function TeamShareAccessDialog({
   const [expiryDays, setExpiryDays] = useState("never")
   const [submittingGrant, setSubmittingGrant] = useState(false)
 
-  const [requestsState, setRequestsState] = useState<{
-    for: string
-    items: TeamFileAccessRequest[]
-  } | null>(null)
-  const [requestsReload, setRequestsReload] = useState(0)
   const [reviewingId, setReviewingId] = useState<string | null>(null)
-
-  const grants = grantsState?.for === targetKey ? grantsState.items : []
-  const grantsLoading = open && Boolean(session && targetKey) && grantsState?.for !== targetKey
-  const requests = requestsState?.for === targetKey ? requestsState.items : []
-  const requestsLoading =
-    open && isMaintainer && Boolean(session && targetKey) && requestsState?.for !== targetKey
 
   const targetWorkspaceId = target?.workspaceId ?? null
   const targetKind = target?.resourceKind ?? null
   const targetResourceId = target?.resourceId ?? null
 
-  const tFilesRef = useRef(tFiles)
-  useEffect(() => {
-    tFilesRef.current = tFiles
-  }, [tFiles])
+  const codeText = (code: string) =>
+    tFiles.has(`errors.${code}`) ? tFiles(`errors.${code}`) : tFiles("errors.unknown")
+  const errorText = (error: unknown) => codeText(teamFilesErrorCode(error))
 
-  const errorText = useCallback((error: unknown) => {
-    const code = teamFilesErrorCode(error)
-    const translate = tFilesRef.current
-    return translate.has(`errors.${code}`)
-      ? translate(`errors.${code}`)
-      : translate("errors.unknown")
-  }, [])
-
-  useEffect(() => {
-    if (!open || !session || !targetWorkspaceId || !targetKind || !targetResourceId || !targetKey)
-      return
-    let cancelled = false
-    session.client
-      .listGrants(targetWorkspaceId, {
-        resourceKind: targetKind,
-        resourceId: targetResourceId,
-      })
-      .then((list) => {
-        if (!cancelled) setGrantsState({ for: targetKey, items: list })
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) toast.error(errorText(error))
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [
-    open,
-    session,
-    targetWorkspaceId,
-    targetKind,
-    targetResourceId,
-    targetKey,
-    grantsReload,
-    errorText,
-  ])
-
-  useEffect(() => {
-    if (
-      !open ||
-      !session ||
-      !targetWorkspaceId ||
-      !targetKind ||
-      !targetResourceId ||
-      !targetKey ||
-      !isMaintainer
+  const resource = useMemo(
+    () =>
+      open && session && targetWorkspaceId && targetKind && targetResourceId
+        ? {
+            client: session.client,
+            workspaceId: targetWorkspaceId,
+            resourceKind: targetKind,
+            resourceId: targetResourceId,
+          }
+        : null,
+    [open, session, targetWorkspaceId, targetKind, targetResourceId]
+  )
+  const access = useServerRead(
+    useMemo(
+      () => resource && (() => resource.client.resourceAccess(resource.workspaceId, resource)),
+      [resource]
     )
-      return
-    let cancelled = false
-    session.client
-      .listAccessRequests(targetWorkspaceId, { status: "pending" })
-      .then((list) => {
-        if (cancelled) return
-        setRequestsState({
-          for: targetKey,
-          items: list.filter(
-            (req) => req.resourceKind === targetKind && req.resourceId === targetResourceId
-          ),
-        })
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) toast.error(errorText(error))
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [
-    open,
-    session,
-    targetWorkspaceId,
-    targetKind,
-    targetResourceId,
-    targetKey,
-    isMaintainer,
-    requestsReload,
-    errorText,
-  ])
+  )
+  // `undefined` is "not known": the server did not say, and refuses what is
+  // not allowed when it is asked to do it.
+  const canShare = access.value?.canShare
+  const canManage =
+    access.value?.canManage ?? (workspace?.role ? workspace.role === "maintainer" : undefined)
+  const isMaintainer = canManage === true
 
+  const grants = useServerRead(
+    useMemo(
+      () =>
+        resource &&
+        (() =>
+          resource.client.listGrants(resource.workspaceId, {
+            resourceKind: resource.resourceKind,
+            resourceId: resource.resourceId,
+          })),
+      [resource]
+    )
+  )
+  const requests = useServerRead(
+    useMemo(
+      () =>
+        resource && isMaintainer
+          ? async () => {
+              const pending = await resource.client.listAccessRequests(resource.workspaceId, {
+                status: "pending",
+              })
+              return pending.filter(
+                (req) =>
+                  req.resourceKind === resource.resourceKind &&
+                  req.resourceId === resource.resourceId
+              )
+            }
+          : null,
+      [resource, isMaintainer]
+    )
+  )
+  /** Say why a write failed; a refusal means what it was offered on is out of date. */
+  const failed = (error: unknown) => {
+    toast.error(errorText(error))
+    if (isTeamFilesError(error) && error.kind === "forbidden") access.reload()
+  }
+
+  const mayShare = canShare !== false
   useEffect(() => {
-    if (!open || !session) return
+    if (!open || !session || !mayShare) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       void session.client
@@ -220,7 +193,7 @@ export function TeamShareAccessDialog({
       clearTimeout(timer)
       controller.abort()
     }
-  }, [open, session, recipientQuery])
+  }, [open, session, recipientQuery, mayShare])
 
   const toggleRestricted = async (next: boolean) => {
     if (!session || !target || target.resourceKind !== "folder") return
@@ -240,7 +213,7 @@ export function TeamShareAccessDialog({
       )
       onChanged?.()
     } catch (error) {
-      toast.error(errorText(error))
+      failed(error)
     } finally {
       setTogglingRestricted(false)
     }
@@ -263,10 +236,10 @@ export function TeamShareAccessDialog({
       setSelectedGranteeId("")
       setRecipientQuery("")
       toast.success(t("access.grantSaved"))
-      setGrantsReload((n) => n + 1)
+      grants.reload()
       onChanged?.()
     } catch (error) {
-      toast.error(errorText(error))
+      failed(error)
     } finally {
       setSubmittingGrant(false)
     }
@@ -277,30 +250,38 @@ export function TeamShareAccessDialog({
     try {
       await session.client.revokeGrant(target.workspaceId, grantId)
       toast.success(t("access.grantRevoked"))
-      setGrantsReload((n) => n + 1)
+      grants.reload()
       onChanged?.()
     } catch (error) {
-      toast.error(errorText(error))
+      failed(error)
     }
   }
 
-  const review = async (requestId: string, decision: "approve" | "deny") => {
+  const requesterNames = usePersonNames(requests.value?.map((req) => req.requesterUserId) ?? [])
+
+  const review = async (requestId: string, decision: AccessRequestDecision) => {
     if (!session || !target) return
     setReviewingId(requestId)
     try {
-      await session.client.reviewAccessRequest(target.workspaceId, requestId, { decision })
+      await session.client.reviewAccessRequest(target.workspaceId, requestId, decision)
       toast.success(
-        decision === "approve" ? t("access.requestApproved") : t("access.requestDenied")
+        decision.decision === "approve" ? t("access.requestApproved") : t("access.requestDenied")
       )
-      setRequestsReload((n) => n + 1)
-      setGrantsReload((n) => n + 1)
+      requests.reload()
+      grants.reload()
       onChanged?.()
     } catch (error) {
-      toast.error(errorText(error))
+      failed(error)
     } finally {
       setReviewingId(null)
     }
   }
+
+  const readOnly = !mayShare && !isMaintainer
+  const mayRevoke = (grant: TeamFileGrant) =>
+    isMaintainer ||
+    grant.grantedByUserId === session?.userId ||
+    (canManage === undefined && !access.pending)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -314,7 +295,11 @@ export function TeamShareAccessDialog({
             {target ? t("access.title", { name: target.name }) : null}
           </DialogTitle>
           <DialogDescription>
-            {target ? t("access.description", { path: target.path }) : null}
+            {target
+              ? t(readOnly ? "access.descriptionReadOnly" : "access.description", {
+                  path: target.path,
+                })
+              : null}
           </DialogDescription>
         </DialogHeader>
 
@@ -339,7 +324,7 @@ export function TeamShareAccessDialog({
           </div>
         ) : null}
 
-        <Tabs value={tab} onValueChange={setTab}>
+        <Tabs value={isMaintainer ? tab : "grants"} onValueChange={setTab}>
           <TabsList>
             <TabsTrigger value="grants" data-testid="team-access-tab-grants">
               {t("access.tabs.people")}
@@ -347,9 +332,9 @@ export function TeamShareAccessDialog({
             {isMaintainer ? (
               <TabsTrigger value="requests" data-testid="team-access-tab-requests">
                 {t("access.tabs.requests")}
-                {requests.length > 0 ? (
+                {requests.value?.length ? (
                   <Badge variant="secondary" className="ml-1.5 h-4 px-1 text-[10px]">
-                    {requests.length}
+                    {requests.value.length}
                   </Badge>
                 ) : null}
               </TabsTrigger>
@@ -357,178 +342,165 @@ export function TeamShareAccessDialog({
           </TabsList>
 
           <TabsContent value="grants" className="mt-3 flex flex-col gap-4">
-            <div className="flex flex-col gap-2 rounded-lg border p-3">
-              <Label htmlFor="team-access-recipient-input">{t("access.addPersonLabel")}</Label>
-              <Input
-                id="team-access-recipient-input"
-                value={recipientQuery}
-                placeholder={t("access.recipientPlaceholder")}
-                onChange={(e) => {
-                  setRecipientQuery(e.target.value)
-                  setSelectedGranteeId("")
-                }}
-                data-testid="team-access-recipient-input"
-              />
-              {recipients.length > 0 ? (
-                <div className="flex flex-wrap gap-1">
-                  {recipients.slice(0, 6).map((person) => (
-                    <Button
-                      key={person.userId}
-                      type="button"
-                      size="sm"
-                      variant={selectedGranteeId === person.userId ? "secondary" : "outline"}
-                      className="h-6 px-2 text-xs"
-                      onClick={() => {
-                        setSelectedGranteeId(person.userId)
-                        setRecipientQuery(person.displayName)
-                      }}
-                      data-testid={`team-access-recipient-${person.userId}`}
-                    >
-                      {person.displayName}
-                    </Button>
-                  ))}
-                </div>
-              ) : null}
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Select
-                  value={permission}
-                  onValueChange={(value) => setPermission(value as TeamFileGrantPermission)}
-                >
-                  <SelectTrigger className="w-32" data-testid="team-access-permission">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="read">{t("access.permissions.read")}</SelectItem>
-                    <SelectItem value="write">{t("access.permissions.write")}</SelectItem>
-                  </SelectContent>
-                </Select>
-
-                <Select value={expiryDays} onValueChange={setExpiryDays}>
-                  <SelectTrigger className="w-36" data-testid="team-access-expiry">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="never">{t("access.expiry.never")}</SelectItem>
-                    <SelectItem value="7">{t("access.expiry.days", { days: 7 })}</SelectItem>
-                    <SelectItem value="30">{t("access.expiry.days", { days: 30 })}</SelectItem>
-                    <SelectItem value="90">{t("access.expiry.days", { days: 90 })}</SelectItem>
-                  </SelectContent>
-                </Select>
-
-                <Button
-                  size="sm"
-                  disabled={submittingGrant || !(selectedGranteeId || recipientQuery).trim()}
-                  onClick={() => void addGrant()}
-                  data-testid="team-access-grant-submit"
-                >
-                  <UserPlusIcon className="mr-1.5 size-3.5" aria-hidden />
-                  {t("access.grantButton")}
-                </Button>
-              </div>
-            </div>
-
-            {grantsLoading ? (
-              <p className="text-sm text-muted-foreground">{t("places.loading")}</p>
-            ) : grants.length === 0 ? (
-              <p className="text-sm text-muted-foreground" data-testid="team-access-grants-empty">
-                {t("access.noGrants")}
+            {session === null || !access.settled ? null : !mayShare ? (
+              <p
+                className="rounded-lg border p-3 text-sm text-muted-foreground"
+                data-testid="team-access-cannot-share"
+              >
+                {t(
+                  access.value?.restrictedFolderId && !isMaintainer
+                    ? "access.cannotShareRestricted"
+                    : access.value?.access === "read"
+                      ? "access.cannotShareReadOnly"
+                      : "access.cannotShareNow"
+                )}
               </p>
             ) : (
-              <ul className="flex flex-col gap-2" data-testid="team-access-grants-list">
-                {grants.map((grant) => (
-                  <li
-                    key={grant.id}
-                    className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
-                    data-testid={`team-access-grant-${grant.id}`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate font-medium">{grant.granteeUserId}</span>
-                        <Badge variant="outline">
-                          {t(`access.permissions.${grant.permission}`)}
-                        </Badge>
-                      </div>
-                      {grant.expiresAt ? (
-                        <p className="text-xs text-muted-foreground">
-                          {t("settings.tokens.expiresAt", {
-                            date: format.dateTime(grant.expiresAt, { dateStyle: "medium" }),
-                          })}
-                        </p>
-                      ) : null}
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="text-destructive hover:text-destructive"
-                      onClick={() => void revoke(grant.id)}
-                      aria-label={t("access.revokeButton")}
-                      data-testid={`team-access-grant-revoke-${grant.id}`}
-                    >
-                      <Trash2Icon className="size-3.5" aria-hidden />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </TabsContent>
+              <div className="flex flex-col gap-2 rounded-lg border p-3">
+                <Label htmlFor="team-access-recipient-input">{t("access.addPersonLabel")}</Label>
+                <Input
+                  id="team-access-recipient-input"
+                  value={recipientQuery}
+                  placeholder={t("access.recipientPlaceholder")}
+                  onChange={(e) => {
+                    setRecipientQuery(e.target.value)
+                    setSelectedGranteeId("")
+                  }}
+                  data-testid="team-access-recipient-input"
+                />
+                {recipients.length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {recipients.slice(0, 6).map((person) => (
+                      <Button
+                        key={person.userId}
+                        type="button"
+                        size="sm"
+                        variant={selectedGranteeId === person.userId ? "secondary" : "outline"}
+                        className="h-6 px-2 text-xs"
+                        onClick={() => {
+                          setSelectedGranteeId(person.userId)
+                          setRecipientQuery(person.displayName)
+                        }}
+                        data-testid={`team-access-recipient-${person.userId}`}
+                      >
+                        {person.displayName}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
 
-          {isMaintainer ? (
-            <TabsContent value="requests" className="mt-3 flex flex-col gap-2">
-              {requestsLoading ? (
-                <p className="text-sm text-muted-foreground">{t("places.loading")}</p>
-              ) : requests.length === 0 ? (
-                <p
-                  className="text-sm text-muted-foreground"
-                  data-testid="team-access-requests-empty"
-                >
-                  {t("access.noRequests")}
-                </p>
-              ) : (
-                <ul className="flex flex-col gap-2" data-testid="team-access-requests-list">
-                  {requests.map((req) => (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Select
+                    value={permission}
+                    onValueChange={(value) => setPermission(value as TeamFileGrantPermission)}
+                  >
+                    <SelectTrigger className="w-32" data-testid="team-access-permission">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="read">{t("access.permissions.read")}</SelectItem>
+                      <SelectItem value="write">{t("access.permissions.write")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+
+                  <Select value={expiryDays} onValueChange={setExpiryDays}>
+                    <SelectTrigger className="w-36" data-testid="team-access-expiry">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="never">{t("access.expiry.never")}</SelectItem>
+                      <SelectItem value="7">{t("access.expiry.days", { days: 7 })}</SelectItem>
+                      <SelectItem value="30">{t("access.expiry.days", { days: 30 })}</SelectItem>
+                      <SelectItem value="90">{t("access.expiry.days", { days: 90 })}</SelectItem>
+                    </SelectContent>
+                  </Select>
+
+                  <Button
+                    size="sm"
+                    disabled={submittingGrant || !(selectedGranteeId || recipientQuery).trim()}
+                    onClick={() => void addGrant()}
+                    data-testid="team-access-grant-submit"
+                  >
+                    <UserPlusIcon className="mr-1.5 size-3.5" aria-hidden />
+                    {t("access.grantButton")}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <ServerList
+              read={grants}
+              testId="team-access-grants"
+              emptyText={t("access.noGrants")}
+              signedOut={session === null}
+              codeText={codeText}
+            >
+              {(items) => (
+                <ul className="flex flex-col gap-2" data-testid="team-access-grants-list">
+                  {items.map((grant) => (
                     <li
-                      key={req.id}
-                      className="flex items-start justify-between gap-2 rounded-md border p-3 text-sm"
-                      data-testid={`team-access-request-${req.id}`}
+                      key={grant.id}
+                      className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
+                      data-testid={`team-access-grant-${grant.id}`}
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="font-medium">{req.requesterUserId}</span>
+                          <span className="truncate font-medium">{grant.granteeUserId}</span>
                           <Badge variant="outline">
-                            {t(`access.permissions.${req.requestedPermission}`)}
+                            {t(`access.permissions.${grant.permission}`)}
                           </Badge>
                         </div>
-                        {req.reason ? (
-                          <p className="mt-1 text-xs text-muted-foreground">{req.reason}</p>
+                        {grant.expiresAt ? (
+                          <p className="text-xs text-muted-foreground">
+                            {t("settings.tokens.expiresAt", {
+                              date: format.dateTime(grant.expiresAt, { dateStyle: "medium" }),
+                            })}
+                          </p>
                         ) : null}
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={reviewingId !== null}
-                          onClick={() => void review(req.id, "approve")}
-                          data-testid={`team-access-approve-${req.id}`}
-                        >
-                          <CheckIcon className="mr-1 size-3.5" aria-hidden />
-                          {t("access.approve")}
-                        </Button>
+                      {mayRevoke(grant) ? (
                         <Button
                           size="sm"
                           variant="ghost"
-                          disabled={reviewingId !== null}
-                          onClick={() => void review(req.id, "deny")}
-                          data-testid={`team-access-deny-${req.id}`}
+                          className="text-destructive hover:text-destructive"
+                          onClick={() => void revoke(grant.id)}
+                          aria-label={t("access.revokeButton")}
+                          data-testid={`team-access-grant-revoke-${grant.id}`}
                         >
-                          <XIcon className="mr-1 size-3.5" aria-hidden />
-                          {t("access.deny")}
+                          <Trash2Icon className="size-3.5" aria-hidden />
                         </Button>
-                      </div>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
               )}
+            </ServerList>
+          </TabsContent>
+
+          {isMaintainer ? (
+            <TabsContent value="requests" className="mt-3 flex flex-col gap-2">
+              <ServerList
+                read={requests}
+                testId="team-access-requests"
+                emptyText={t("access.noRequests")}
+                signedOut={session === null}
+                codeText={codeText}
+              >
+                {(items) => (
+                  <ul className="flex flex-col gap-2" data-testid="team-access-requests-list">
+                    {items.map((req) => (
+                      <li key={req.id} data-testid={`team-access-request-${req.id}`}>
+                        <AccessRequestReview
+                          request={req}
+                          requesterName={requesterNames.get(req.requesterUserId)}
+                          busy={reviewingId !== null}
+                          onDecide={(decision) => void review(req.id, decision)}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </ServerList>
             </TabsContent>
           ) : null}
         </Tabs>

@@ -11,8 +11,10 @@
  * server moves the role in the same write as the leave. A candidate is
  * somebody already seated here who belongs to the org: a guest could not
  * manage the roster (`workspace.members.manage` is not guest-allowed), and
- * leaving never seats anyone new. The choice offered here is an affordance;
- * the server re-checks every part of it under its locks.
+ * leaving never seats anyone new. For the same reason a guest holding a
+ * maintainer seat is never asked: they have no roster to hand over. The choice
+ * offered here is an affordance; the server re-checks every part of it under
+ * its locks.
  *
  * # What leaving costs
  *
@@ -72,7 +74,8 @@ export function planLeave(
   )
   return {
     hasSeat: !!self,
-    needsSuccessor: self?.membership.role === "maintainer" && !otherManagingMaintainer,
+    needsSuccessor:
+      self?.membership.role === "maintainer" && !self.guest && !otherManagingMaintainer,
     candidates: others.filter((entry) => !entry.guest),
   }
 }

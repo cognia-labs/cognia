@@ -456,7 +456,15 @@
       "liveGrantMeta": "{protocols} · {permissions} · {date} 到期",
       "loading": "正在检查共享与访问权限…",
       "manageOnDesktop": "请在桌面端管理或撤销共享。",
-      "private": "仅自己可见——当前没有生效中的分享链接或实时文件空间授权。",
+      "private": "未共享：当前没有生效中的分享链接或实时文件空间授权。",
+      "retry": "重新检查",
+      "source": {
+        "live-grants": "实时文件空间授权",
+        "share-links": "分享链接"
+      },
+      "unavailable": "无法检查谁能看到这个文件。",
+      "unconfirmed": "没有找到共享，但这个文件仍可能已被共享。未能检查：{sources}。",
+      "incomplete": "可能还有其他共享。未能检查：{sources}。",
       "revoke": "撤销",
       "revokeFailedToast": "无法撤销分享链接，请重试。",
       "revokedToast": "已撤销分享链接。",
@@ -570,9 +578,15 @@
     "title": "编辑标签"
   },
   "team": {
-    "access": "工作区里的所有人都能看到。团队文件不提供分享链接。",
+    "access": {
+      "directRead": "直接共享给你，你可以查看。其他人也可能有访问权限。",
+      "directWrite": "直接共享给你，你可以查看和编辑。其他人也可能有访问权限。",
+      "folder": "能打开所在文件夹的人都能看到，被直接共享的人也能看到。受限文件夹只对指定的人开放。",
+      "noLinks": "团队文件不提供分享链接。",
+      "workspace": "工作区里的所有人都能看到，被直接共享的人也能看到。"
+    },
     "deleteFolderDescription": "这个文件夹和其中的全部文件会移到工作区的回收站，30 天内可以恢复。",
-    "description": "工作区里所有人都能看到的文件，每个版本都会保留。",
+    "description": "通过这个工作区共享的文件，每个版本都会保留。受限文件夹只对指定的人显示。",
     "groupLabel": "团队文件",
     "manageSettings": "工作区设置",
     "newFolderHint": "团队文件夹只有在里面有文件时才存在。这个文件夹会先留在本页，放入文件后才会保存。",

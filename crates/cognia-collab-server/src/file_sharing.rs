@@ -15,8 +15,9 @@
 //!
 //! The client greys out what the effective policy forbids, and the server
 //! re-checks the parts it can see: authorizing a file share from a shared
-//! conversation (`export-authorization?scope=files`) is refused here when the
-//! org forbids public snapshots, whatever the client believed.
+//! conversation (`export-authorization?scope=files`, `files-live` or
+//! `files-credentials`) is refused here when the org forbids that way of
+//! sharing, whatever the client believed.
 //!
 //! # Revisions
 //!
@@ -459,6 +460,13 @@ async fn put_policy(
             (state.now)(),
         )
         .await?;
+    // Hosts serving live shares re-read it at once instead of on their next
+    // poll, so a tightened policy suspends what it no longer allows.
+    crate::feed::publish(
+        &state,
+        &org_id,
+        crate::feed::FeedFrame::file_sharing_policy(&org_id, saved.revision),
+    );
     state
         .store
         .append_authorization_audit(AuthorizationAuditEvent {
@@ -668,9 +676,14 @@ mod tests {
         let (status, _) = call(&state, "PUT", &grant(MEMBER), Some(put_body(0))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
 
+        let mut feed = state.feed_hub.subscribe_for_test(ORG);
         let (status, body) = call(&state, "PUT", &grant(OWNER), Some(put_body(0))).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["revision"], 1);
+        assert_eq!(
+            feed.try_recv().unwrap(),
+            crate::feed::FeedFrame::file_sharing_policy(ORG, 1)
+        );
         assert_eq!(body["allowPublicSnapshots"], false);
         assert_eq!(body["updatedBy"], OWNER);
 

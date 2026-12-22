@@ -12,6 +12,8 @@
  *   role and the device: a phone reads only, a Viewer reads only, ending a
  *   trashed file for good takes a Maintainer, and what the first version does
  *   not offer is held back with its reason (`TEAM_FILES_HELD_BACK`).
+ * - A toolbar search is its own paged read: while its matches are on screen,
+ *   "load more" continues the search (query and scope), not the folder.
  * - Folders made on the page stay pending until something lands in them.
  */
 
@@ -52,6 +54,7 @@ import type {
   TeamFileFolder,
   TeamFileListPage,
   TeamFileSearchHit,
+  TeamFileSearchPage,
   TeamFileSharedItem,
 } from "@/types/team-files"
 
@@ -133,6 +136,31 @@ function toTrashedFolder(folder: TeamFileFolder): FilesTrashedFolder {
     revision: folder.revision,
     ...(folder.restricted ? { restricted: true } : {}),
   }
+}
+
+/** Matches a search returns at a time. */
+const TEAM_SEARCH_PAGE_LIMIT = 100
+
+interface ServerSearch {
+  /** The session, place, scope and query it answers. */
+  for: string
+  hits?: TeamFileSearchHit[]
+  /** Where the next page of `hits` starts; absent after the last one. */
+  nextCursor?: string
+  /** The last read failed: the first page, or the one after `hits`. */
+  error?: string
+}
+
+/** `next` after `hits`, without what a move between two pages listed twice. */
+function appendSearchHits(
+  hits: readonly TeamFileSearchHit[],
+  next: readonly TeamFileSearchHit[]
+): TeamFileSearchHit[] {
+  const keyOf = (hit: TeamFileSearchHit) =>
+    `${hit.workspaceId}|${hit.kind}|${hit.entry?.id ?? hit.folder?.id ?? ""}`
+  const byKey = new Map(hits.map((hit) => [keyOf(hit), hit]))
+  for (const hit of next) byKey.set(keyOf(hit), hit)
+  return [...byKey.values()]
 }
 
 function mergeListPage(
@@ -310,37 +338,35 @@ export function useTeamFilesBackend(
     trimmedSearch,
   ])
   const [searchReload, setSearchReload] = useState(0)
-  const [serverSearch, setServerSearch] = useState<{
-    for: string
-    hits?: TeamFileSearchHit[]
-    truncated?: boolean
-    error?: string
-  } | null>(null)
-  const retrySearch = useCallback(() => setSearchReload((n) => n + 1), [])
+  const [serverSearch, setServerSearch] = useState<ServerSearch | null>(null)
+  const [searchingMoreFor, setSearchingMoreFor] = useState<string | null>(null)
+  /** Aborted when the search is replaced, so no page of an old one lands. */
+  const searchAbortRef = useRef<AbortController | null>(null)
+  const searchMoreRef = useRef<{ controller: AbortController; promise: Promise<void> } | null>(null)
+  const searchPage = (signal: AbortSignal, cursor?: string): Promise<TeamFileSearchPage> => {
+    const input = {
+      q: trimmedSearch,
+      limit: TEAM_SEARCH_PAGE_LIMIT,
+      signal,
+      ...(cursor !== undefined ? { cursor } : {}),
+    }
+    return teamSearchScope === "org"
+      ? session!.client.searchOrg(input)
+      : session!.client.searchWorkspace(section.workspaceId, input)
+  }
 
   useEffect(() => {
     if (!session || !serverSearchEnabled) return
     const controller = new AbortController()
+    searchAbortRef.current = controller
     const timer = setTimeout(() => {
-      const request =
-        teamSearchScope === "org"
-          ? session.client.searchOrg({
-              q: trimmedSearch,
-              limit: 100,
-              signal: controller.signal,
-            })
-          : session.client.searchWorkspace(section.workspaceId, {
-              q: trimmedSearch,
-              limit: 100,
-              signal: controller.signal,
-            })
-      void request.then(
+      void searchPage(controller.signal).then(
         (page) => {
           if (controller.signal.aborted) return
           setServerSearch({
             for: searchKey,
             hits: page.items,
-            truncated: Boolean(page.nextCursor),
+            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
           })
         },
         (caught: unknown) => {
@@ -355,10 +381,57 @@ export function useTeamFilesBackend(
     return () => {
       clearTimeout(timer)
       controller.abort()
+      if (searchAbortRef.current === controller) searchAbortRef.current = null
     }
     // `searchKey` captures session, workspace, scope and query text.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchKey, serverSearchEnabled, searchDebounceMs, searchReload])
+
+  const activeSearch =
+    serverSearchEnabled && serverSearch && serverSearch.for === searchKey ? serverSearch : null
+  const searchCursor = activeSearch?.hits ? activeSearch.nextCursor : undefined
+
+  const loadMoreHits = useCallback((): Promise<void> => {
+    const controller = searchAbortRef.current
+    if (!controller || searchCursor === undefined) return Promise.resolve()
+    if (searchMoreRef.current?.controller === controller) return searchMoreRef.current.promise
+    setSearchingMoreFor(searchKey)
+    const promise = searchPage(controller.signal, searchCursor)
+      .then(
+        (page) => {
+          if (controller.signal.aborted) return
+          setServerSearch((prev) =>
+            prev?.for === searchKey && prev.hits
+              ? {
+                  for: searchKey,
+                  hits: appendSearchHits(prev.hits, page.items),
+                  ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+                }
+              : prev
+          )
+        },
+        (caught: unknown) => {
+          if (controller.signal.aborted || isAbortError(caught)) return
+          // The matches found so far stay, and so does where to go on from.
+          setServerSearch((prev) =>
+            prev?.for === searchKey ? { ...prev, error: teamFilesErrorCode(caught) } : prev
+          )
+        }
+      )
+      .finally(() => {
+        if (searchMoreRef.current?.promise === promise) searchMoreRef.current = null
+        setSearchingMoreFor((current) => (current === searchKey ? null : current))
+      })
+    searchMoreRef.current = { controller, promise }
+    return promise
+    // `searchKey` captures session, workspace, scope and query text.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchKey, searchCursor])
+
+  const retrySearch = useCallback(() => {
+    if (searchCursor !== undefined) void loadMoreHits()
+    else setSearchReload((n) => n + 1)
+  }, [searchCursor, loadMoreHits])
 
   const [listing, setListing] = useState<Listing | null>(null)
   const [loadingMoreState, setLoadingMoreState] = useState<{ for: string; loading: boolean }>({
@@ -817,8 +890,6 @@ export function useTeamFilesBackend(
   // A held-back lens lists nothing (the store never lands on one here).
   const heldBackLens = typeof view !== "string" && section.sharedWithMe !== true
   const activeListing = listing && listing.for === readKey ? listing : null
-  const activeSearch =
-    serverSearchEnabled && serverSearch && serverSearch.for === searchKey ? serverSearch : null
   const currentFiles = heldBackLens ? EMPTY_FILES : activeListing?.files
   const currentFolders = heldBackLens ? EMPTY_FOLDERS : (activeListing?.folders ?? EMPTY_FOLDERS)
   const hasCurrent = heldBackLens || activeListing !== null
@@ -993,7 +1064,12 @@ export function useTeamFilesBackend(
     section.trash === true
       ? (activeListing?.trashedFolders ?? EMPTY_TRASHED_FOLDERS)
       : EMPTY_TRASHED_FOLDERS
-  const hasMoreEntries = Boolean(activeListing?.nextCursor)
+  // Search matches on screen page by the search's own cursor: the folder's next
+  // page would put unrelated rows, or none at all, under them.
+  const searching = activeSearch?.hits !== undefined
+  const hasMoreEntries = searching ? searchCursor !== undefined : Boolean(activeListing?.nextCursor)
+  const loadMore = searching ? loadMoreHits : loadMoreEntries
+  const loadingMoreEntries = searching ? searchingMoreFor === searchKey : loadingMore
 
   return useMemo<FilesBackend>(
     () => ({
@@ -1004,13 +1080,12 @@ export function useTeamFilesBackend(
         folders,
         refresh,
         hasMoreEntries,
-        loadMoreEntries,
-        loadingMoreEntries: loadingMore,
+        loadMoreEntries: loadMore,
+        loadingMoreEntries,
         ...(currentError ? { error: currentError } : {}),
         ...(currentRestricted ? { restrictedFolder: currentRestricted } : {}),
         ...(contentMatches ? { contentMatches } : {}),
         ...(searchSnippets ? { searchSnippets } : {}),
-        ...(activeSearch?.truncated ? { searchTruncated: true } : {}),
         ...(activeSearch?.error ? { searchError: activeSearch.error, retrySearch } : {}),
         folderMeta,
         ...(trashedFolders.length > 0 ? { trashedFolders } : {}),
@@ -1032,8 +1107,8 @@ export function useTeamFilesBackend(
       trashedFolders,
       refresh,
       hasMoreEntries,
-      loadMoreEntries,
-      loadingMore,
+      loadMore,
+      loadingMoreEntries,
       visiblePending,
       ops,
     ]

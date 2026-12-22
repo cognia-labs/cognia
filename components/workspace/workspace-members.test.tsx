@@ -289,7 +289,7 @@ describe("WorkspaceMembers", () => {
     const client = {
       removeWorkspaceMember: jest.fn(async () => undefined),
       offboardOrgMember: jest.fn(async () => undefined),
-      setWorkspaceMember: jest.fn(async () => undefined),
+      changeWorkspaceMemberRole: jest.fn(async () => undefined),
     }
     const refresh = jest.fn(async () => null)
     render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps(client, refresh)} />)
@@ -467,7 +467,7 @@ describe("WorkspaceMembers", () => {
       now: 1,
     })
     const client = {
-      setWorkspaceMember: jest.fn(async () => undefined),
+      changeWorkspaceMemberRole: jest.fn(async () => undefined),
       setOrgMemberRole: jest.fn(async () => undefined),
     }
     const user = userEvent.setup()
@@ -476,7 +476,7 @@ describe("WorkspaceMembers", () => {
     await user.click(await screen.findByTestId("workspace-member-role-usr_cleo"))
     await user.click(await screen.findByRole("option", { name: "role.viewer" }))
     await waitFor(() =>
-      expect(client.setWorkspaceMember).toHaveBeenCalledWith(ORG, WORKSPACE, "usr_cleo", {
+      expect(client.changeWorkspaceMemberRole).toHaveBeenCalledWith(ORG, WORKSPACE, "usr_cleo", {
         role: "viewer",
         reason: "reason.roleChanged",
       })
@@ -493,6 +493,36 @@ describe("WorkspaceMembers", () => {
       })
     )
     expect(toast.success).toHaveBeenCalledWith("toast.orgRoleChanged")
+  })
+
+  it("says a seat is gone and re-pulls the list instead of seating the person again", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "owner", now: 1 })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
+        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+      ],
+      now: 1,
+    })
+    const client = {
+      changeWorkspaceMemberRole: jest.fn(async () => {
+        throw new CollabError(409, "seat_changed", "seat_changed")
+      }),
+    }
+    const refresh = jest.fn(async () => null)
+    const user = userEvent.setup()
+    render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps(client, refresh)} />)
+    await user.click(await screen.findByTestId("workspace-member-role-usr_cleo"))
+    await user.click(await screen.findByRole("option", { name: "role.viewer" }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("toast.failed", {
+        description: "errors.seatChanged",
+      })
+    )
+    expect(refresh).toHaveBeenCalledWith("local_acct_a")
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   /** `org.admins.manage` is the owner's: an admin never touches an admin or owner (F23). */

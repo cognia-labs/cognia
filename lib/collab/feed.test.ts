@@ -12,6 +12,7 @@ import {
   subscribeCollabNotificationSignals,
   type CollabNotificationSignal,
 } from "./feed"
+import { onOrgFileSharingPolicyChange } from "./file-sharing-policy"
 import { isCollabFeedLive, requestCollabRefresh } from "./refresh-scheduler"
 
 const ORG = "org_acme"
@@ -90,6 +91,13 @@ describe("installCollabFeed", () => {
           refreshLegs,
           ...(onNotification ? { onNotification } : {}),
         }),
+      /** Installed, connected, and past the catch-up every connect runs. */
+      async settle(account: string) {
+        const stop = this.install(account)
+        await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+        refreshLegs.mockClear()
+        return stop
+      },
     }
   }
 
@@ -97,8 +105,7 @@ describe("installCollabFeed", () => {
 
   it("goes live, coalesces a burst into one refresh of the union of legs, and stops cleanly", async () => {
     const h = harness()
-    const stop = h.install("acct-burst")
-    await jest.advanceTimersByTimeAsync(0)
+    const stop = await h.settle("acct-burst")
     expect(isCollabFeedLive("acct-burst")).toBe(true)
 
     h.handlers[0]!.onMessage!(frame("issue"))
@@ -113,10 +120,26 @@ describe("installCollabFeed", () => {
     expect(h.closed).toHaveBeenCalled()
   })
 
+  it("drops the cached file-sharing policy on its frame and refreshes no mirror", async () => {
+    const heard = jest.fn()
+    const unsubscribe = onOrgFileSharingPolicyChange(heard)
+    const h = harness()
+    const stop = h.install("acct-policy")
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    h.refreshLegs.mockClear()
+    h.handlers[0]!.onMessage!(
+      JSON.stringify({ kind: "invalidate", entity: "file_sharing_policy", id: ORG, revision: 2 })
+    )
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    expect(heard).toHaveBeenCalledTimes(1)
+    expect(h.refreshLegs).not.toHaveBeenCalled()
+    stop()
+    unsubscribe()
+  })
+
   it("backs off failed reads separately from fresh frames and stops retrying on teardown", async () => {
     const h = harness()
-    const stop = h.install("acct-backoff")
-    await jest.advanceTimersByTimeAsync(0)
+    const stop = await h.settle("acct-backoff")
     h.refreshLegs.mockResolvedValueOnce(null as never)
     h.handlers[0]!.onMessage!(frame("issue"))
     await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
@@ -137,8 +160,7 @@ describe("installCollabFeed", () => {
 
   it("keeps the backoff when an unrelated refresh finishes after a retry becomes due", async () => {
     const h = harness()
-    const stop = h.install("acct-overlap")
-    await jest.advanceTimersByTimeAsync(0)
+    const stop = await h.settle("acct-overlap")
     let finish!: (value: never) => void
     h.refreshLegs
       .mockResolvedValue(null as never)
@@ -163,8 +185,7 @@ describe("installCollabFeed", () => {
 
   it("retains the targeted roster scope when retrying a partial refresh", async () => {
     const h = harness()
-    const stop = h.install("acct-roster")
-    await jest.advanceTimersByTimeAsync(0)
+    const stop = await h.settle("acct-roster")
     h.refreshLegs.mockResolvedValueOnce({
       status: "partial",
       legs: ["workspaces", "issues"],
@@ -190,8 +211,7 @@ describe("installCollabFeed", () => {
 
   it("groups peer seat changes by workspace and broadens to a full read when my own seat changes", async () => {
     const h = harness()
-    const stop = h.install("acct-peer")
-    await jest.advanceTimersByTimeAsync(0)
+    const stop = await h.settle("acct-peer")
     const emit = (userId: string, workspaceId: string) =>
       h.handlers[0]!.onMessage!(
         JSON.stringify({
@@ -220,8 +240,7 @@ describe("installCollabFeed", () => {
 
   it("waits out a refresh already running before it starts its own", async () => {
     const h = harness()
-    const stop = h.install("acct-wait")
-    await jest.advanceTimersByTimeAsync(0)
+    const stop = await h.settle("acct-wait")
     let finishOlder!: (value: never) => void
     const older = requestCollabRefresh(
       "acct-wait",
@@ -240,25 +259,87 @@ describe("installCollabFeed", () => {
     stop()
   })
 
-  it("on close: stops being live, refreshes everything, and reconnects", async () => {
+  it("catches up once connected: the gap before the subscription reached nobody", async () => {
     const h = harness()
-    const stop = h.install("acct-close")
-    await jest.advanceTimersByTimeAsync(0)
+    const stop = h.install("acct-first")
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    // Nothing is known to be lost yet, so the legs read as little as they can.
+    expect(h.refreshLegs.mock.calls).toEqual([["acct-first", ["workspaces", "issues", "activity"]]])
+    stop()
+  })
+
+  it("reads everything after a reconnect, not at the close (C01)", async () => {
+    const h = harness()
+    const stop = await h.settle("acct-close")
     h.handlers[0]!.onClose!({ code: 1006, reason: null })
     expect(isCollabFeedLive("acct-close")).toBe(false)
-    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
-    expect(h.refreshLegs).toHaveBeenCalledWith("acct-close", ["workspaces", "issues", "activity"])
-    await jest.advanceTimersByTimeAsync(feedReconnectDelay(0))
+    // A refresh here would finish before the outage does, and miss the rest of it.
+    await jest.advanceTimersByTimeAsync(feedReconnectDelay(0) - 1)
+    expect(h.refreshLegs).not.toHaveBeenCalled()
+
+    await jest.advanceTimersByTimeAsync(1)
     expect(h.client.openWorkspaceFeed).toHaveBeenCalledTimes(2)
     expect(isCollabFeedLive("acct-close")).toBe(true)
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    expect(h.refreshLegs.mock.calls).toEqual([
+      ["acct-close", ["workspaces", "issues", "activity"], undefined, { full: true }],
+    ])
+    stop()
+  })
+
+  it("names the workspaces a batch touched, and widens when a frame cannot (P01)", async () => {
+    const h = harness()
+    const stop = await h.settle("acct-scope")
+    const emit = (entity: string, workspaceId?: string) =>
+      h.handlers[0]!.onMessage!(
+        JSON.stringify({ kind: "invalidate", entity, id: "x", workspaceId })
+      )
+    emit("issue", "a")
+    emit("run", "b")
+    emit("issue_event", "a")
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    expect(h.refreshLegs).toHaveBeenLastCalledWith(
+      "acct-scope",
+      ["issues", "activity"],
+      undefined,
+      { workspaceIds: ["a", "b"] }
+    )
+    emit("issue", "a")
+    emit("issue")
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    expect(h.refreshLegs).toHaveBeenLastCalledWith("acct-scope", ["issues"])
+    emit("issue", "a")
+    h.handlers[0]!.onMessage!(JSON.stringify({ kind: "resync" }))
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    expect(h.refreshLegs).toHaveBeenLastCalledWith(
+      "acct-scope",
+      ["issues", "workspaces", "activity"],
+      undefined,
+      { full: true }
+    )
+    stop()
+  })
+
+  it("retries a failed scoped refresh with the scope it had", async () => {
+    const h = harness()
+    const stop = await h.settle("acct-scope-retry")
+    h.refreshLegs.mockResolvedValueOnce(null as never)
+    h.handlers[0]!.onMessage!(
+      JSON.stringify({ kind: "invalidate", entity: "issue", id: "x", workspaceId: "a" })
+    )
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    await jest.advanceTimersByTimeAsync(feedReconnectDelay(0) + FEED_COALESCE_MS)
+    expect(h.refreshLegs).toHaveBeenCalledTimes(2)
+    expect(h.refreshLegs).toHaveBeenLastCalledWith("acct-scope-retry", ["issues"], undefined, {
+      workspaceIds: ["a"],
+    })
     stop()
   })
 
   it("hands a notification frame to the notification sync without refreshing a leg", async () => {
     const signals: CollabNotificationSignal[] = []
     const h = harness(undefined, (signal) => signals.push(signal))
-    const stop = h.install("acct-notify")
-    await jest.advanceTimersByTimeAsync(0)
+    const stop = await h.settle("acct-notify")
     // Connecting is itself a signal: frames sent while the socket was down reached nobody.
     expect(signals).toEqual([{ reason: "connected" }])
 

@@ -50,6 +50,9 @@ pub enum FeedEntity {
     Run,
     Workspace,
     Membership,
+    /// The org's file-sharing policy (ADR-0222): org-wide, so it names no
+    /// workspace and every member hears it, as every member may read it.
+    FileSharingPolicy,
 }
 
 /// One frame on the feed.
@@ -100,6 +103,17 @@ impl FeedFrame {
         }
     }
 
+    /// The org's file-sharing policy was saved.
+    pub fn file_sharing_policy(org_id: &str, revision: i64) -> Self {
+        Self::Invalidate {
+            entity: FeedEntity::FileSharingPolicy,
+            id: org_id.to_owned(),
+            workspace_id: None,
+            revision: Some(revision),
+            user_id: None,
+        }
+    }
+
     /// Whether this frame changes what `user_id` may see.
     fn concerns_membership_of(&self, user_id: &str) -> bool {
         matches!(
@@ -145,6 +159,10 @@ pub fn frame_visible(frame: &FeedFrame, reader: &str, scope: &WorkspaceScope) ->
             workspace_id,
             ..
         } => sees(workspace_id.as_deref().unwrap_or(id)),
+        FeedFrame::Invalidate {
+            entity: FeedEntity::FileSharingPolicy,
+            ..
+        } => true,
         FeedFrame::Invalidate { workspace_id, .. } => workspace_id.as_deref().is_some_and(sees),
     }
 }
@@ -500,6 +518,22 @@ mod tests {
             "an admin"
         );
         assert!(!frame_visible(&org, "usr_1", &only(&["ws_a"])));
+    }
+
+    #[test]
+    fn a_file_sharing_policy_change_reaches_every_member() {
+        let frame = FeedFrame::file_sharing_policy("org_1", 2);
+        assert!(frame_visible(&frame, "usr_1", &only(&[])));
+        assert!(frame_visible(&frame, "usr_1", &WorkspaceScope::All));
+        assert_eq!(
+            serde_json::to_value(&frame).unwrap(),
+            serde_json::json!({
+                "kind": "invalidate",
+                "entity": "file_sharing_policy",
+                "id": "org_1",
+                "revision": 2
+            })
+        );
     }
 
     #[test]

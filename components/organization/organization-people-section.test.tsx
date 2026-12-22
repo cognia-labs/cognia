@@ -486,7 +486,7 @@ describe("OrganizationPeopleSection", () => {
         { id: "proj_2", name: "Mars" },
         { id: "old", name: "Venus", state: "retired" },
       ]),
-      setWorkspaceMember: jest
+      addWorkspaceMember: jest
         .fn()
         .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(new Error("failed")),
@@ -504,7 +504,7 @@ describe("OrganizationPeopleSection", () => {
     expect(await screen.findByText(/assignFailure/)).toBeVisible()
     expect(screen.getByText(/assignExisting/)).toBeVisible()
     expect(screen.getAllByText(/assignSuccess/)).toHaveLength(2)
-    expect(client.setWorkspaceMember).toHaveBeenCalledTimes(3)
+    expect(client.addWorkspaceMember).toHaveBeenCalledTimes(3)
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 })

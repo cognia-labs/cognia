@@ -15,6 +15,14 @@ let mockOrgId: string | null | undefined = "org_a"
 jest.mock("@/hooks/collab/use-current-collab-org", () => ({
   useCurrentCollabOrgId: () => mockOrgId,
 }))
+let mockTeamFilesReadable = true
+const featureScopes: unknown[] = []
+jest.mock("@/hooks/collab/use-collab-feature", () => ({
+  useCollabFeature: (key: string, workspaceId: string | null) => {
+    featureScopes.push([key, workspaceId])
+    return { canRead: mockTeamFilesReadable }
+  },
+}))
 jest.mock("@/components/feature-shell/feature-page-shell", () => ({
   FeaturePageShell: (props: { header: React.ReactNode; children: React.ReactNode }) => (
     <div>
@@ -29,11 +37,17 @@ jest.mock("@/components/feature-shell/feature-page-header", () => ({
     context?: React.ReactNode
     status?: { label: string; testId?: string }
     back?: { href?: string }
+    secondaryActions?: readonly { label: string; href?: string; testId?: string }[]
   }) => (
     <header data-testid="shared-header" data-back={props.back?.href}>
       <h1>{props.title}</h1>
       {props.context ? <span data-testid="shared-header-context">{props.context}</span> : null}
       {props.status ? <span data-testid={props.status.testId}>{props.status.label}</span> : null}
+      {props.secondaryActions?.map((action) => (
+        <a key={action.testId} href={action.href} data-testid={action.testId}>
+          {action.label}
+        </a>
+      ))}
     </header>
   ),
 }))
@@ -69,6 +83,7 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 import type React from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 
+import { parseFilesLocation } from "@/lib/files-library/deep-link"
 import { replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
 import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
 import { upsertOrg } from "@/lib/db/identity"
@@ -154,6 +169,36 @@ describe("SharedWorkspaceView (F30)", () => {
       })
     }
   )
+
+  it.each(["active", "archived"] as const)(
+    "leads to the team files of this very workspace, without a local folder, when it is %s (G02)",
+    async (state) => {
+      await replaceCollabWorkspaces("org_a", [
+        { ...row(), state } as Parameters<typeof replaceCollabWorkspaces>[1][number],
+      ])
+      render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" />)
+      const link = await screen.findByTestId("shared-workspace-team-files")
+      const href = new URL(link.getAttribute("href")!, "https://cognia.example")
+      expect(parseFilesLocation(href.searchParams).location.section).toEqual({
+        kind: "team",
+        workspaceId: "ws-1",
+        path: "",
+      })
+      expect(featureScopes).toContainEqual(["team-files", "ws-1"])
+    }
+  )
+
+  it("offers no team files where the server has them off (G02)", async () => {
+    mockTeamFilesReadable = false
+    try {
+      await replaceCollabWorkspaces("org_a", [row()])
+      render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" />)
+      expect(await screen.findByRole("heading", { name: "Mercury" })).toBeInTheDocument()
+      expect(screen.queryByTestId("shared-workspace-team-files")).toBeNull()
+    } finally {
+      mockTeamFilesReadable = true
+    }
+  })
 
   it("drops the local mirror immediately when the member leaves the shared workspace (F29/F30)", async () => {
     await replaceCollabWorkspaces("org_a", [row()])

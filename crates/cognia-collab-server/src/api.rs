@@ -952,6 +952,10 @@ impl From<ArtifactError> for Failure {
 pub struct ListIssuesParams {
     pub limit: Option<usize>,
     pub cursor: Option<String>,
+    /// Only rows written at or after this server time: what a mirror that
+    /// already holds the rest needs. Issues, plans and runs are never deleted
+    /// one by one, so a change list has no removals to carry.
+    pub updated_since: Option<i64>,
     pub workspace_id: Option<String>,
     pub issue_project_id: Option<String>,
     pub assignee_id: Option<String>,
@@ -1057,6 +1061,8 @@ pub struct AppendEventBody {
 pub struct ListPlansParams {
     pub limit: Option<usize>,
     pub cursor: Option<String>,
+    /// See [`ListIssuesParams::updated_since`].
+    pub updated_since: Option<i64>,
     pub workspace_id: Option<String>,
     pub status: Option<PlanStatus>,
 }
@@ -1120,6 +1126,8 @@ pub struct PatchPlanBody {
 pub struct ListRunsParams {
     pub limit: Option<usize>,
     pub cursor: Option<String>,
+    /// See [`ListIssuesParams::updated_since`].
+    pub updated_since: Option<i64>,
     pub workspace_id: Option<String>,
     pub issue_id: Option<String>,
     pub plan_id: Option<String>,
@@ -2623,9 +2631,13 @@ async fn set_workspace_member(
     authorize_workspace_member_mutation(&state, &claims, &workspace_id, &user_id, Some(body.role))
         .await?;
     let mut context = authorization_context(&claims, &headers, body.reason, (state.now)());
-    // Only roster enrollment (PUT) creates a seat without replacing an existing one.
+    // The method says what the caller means. PUT enrolls and never replaces a
+    // seat; PATCH changes the role of a seat held now and never grants one
+    // (409 `seat_changed`). POST does either, for clients that predate PATCH.
     if method == axum::http::Method::PUT {
         context.source["createOnly"] = serde_json::Value::Bool(true);
+    } else if method == axum::http::Method::PATCH {
+        context.source["updateOnly"] = serde_json::Value::Bool(true);
     }
     let affected = state
         .store
@@ -3276,6 +3288,10 @@ enum Listing<T> {
         items: Vec<T>,
         #[serde(rename = "nextCursor", skip_serializing_if = "Option::is_none")]
         next_cursor: Option<String>,
+        /// Set when `updatedSince` narrowed this answer. A client that asked
+        /// for changes and does not see it is reading a whole listing.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        delta: bool,
     },
 }
 
@@ -3295,6 +3311,7 @@ fn list_cursor(cursor: Option<String>) -> Result<Option<(f64, i64, String)>, Fai
 fn listing<T>(
     mut items: Vec<T>,
     limit: Option<usize>,
+    delta: bool,
     key: impl Fn(&T) -> (u64, i64, &str),
 ) -> Json<Listing<T>> {
     let Some(limit) = limit else {
@@ -3307,7 +3324,7 @@ fn listing<T>(
     } else {
         None
     };
-    Json(Listing::Page { items, next_cursor })
+    Json(Listing::Page { items, next_cursor, delta })
 }
 
 async fn list_issues(
@@ -3319,6 +3336,7 @@ async fn list_issues(
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     let workspace_scope = listing_scope(&state, &claims, params.workspace_id.as_deref()).await?;
     let limit = params.limit.map(|n| n.clamp(1, 500));
+    let delta = params.updated_since.is_some();
     let items = state
         .store
         .list_issues(
@@ -3328,12 +3346,13 @@ async fn list_issues(
                 issue_project_id: params.issue_project_id,
                 assignee_id: params.assignee_id,
                 workspace_scope,
+                updated_since: params.updated_since,
                 after: list_cursor(params.cursor)?,
                 limit: limit.map(|n| (n + 1) as i64),
             },
         )
         .await?;
-    Ok(listing(items, limit, |row| {
+    Ok(listing(items, limit, delta, |row| {
         (row.board_order.to_bits(), row.updated_at, row.id.as_str())
     }))
 }
@@ -3628,6 +3647,7 @@ async fn list_plans(
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     let workspace_scope = listing_scope(&state, &claims, params.workspace_id.as_deref()).await?;
     let limit = params.limit.map(|n| n.clamp(1, 500));
+    let delta = params.updated_since.is_some();
     let items = state
         .store
         .list_plans(
@@ -3636,12 +3656,13 @@ async fn list_plans(
                 workspace_id: params.workspace_id,
                 status: params.status,
                 workspace_scope,
+                updated_since: params.updated_since,
                 after: list_cursor(params.cursor)?,
                 limit: limit.map(|n| (n + 1) as i64),
             },
         )
         .await?;
-    Ok(listing(items, limit, |row| {
+    Ok(listing(items, limit, delta, |row| {
         (0, row.updated_at, row.id.as_str())
     }))
 }
@@ -3807,6 +3828,7 @@ async fn list_runs(
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     let workspace_scope = listing_scope(&state, &claims, params.workspace_id.as_deref()).await?;
     let limit = params.limit.map(|n| n.clamp(1, 500));
+    let delta = params.updated_since.is_some();
     let items = state
         .store
         .list_runs(
@@ -3817,12 +3839,13 @@ async fn list_runs(
                 plan_id: params.plan_id,
                 active_only: params.active,
                 workspace_scope,
+                updated_since: params.updated_since,
                 after: list_cursor(params.cursor)?,
                 limit: limit.map(|n| (n + 1) as i64),
             },
         )
         .await?;
-    Ok(listing(items, limit, |row| {
+    Ok(listing(items, limit, delta, |row| {
         (0, row.started_at, row.id.as_str())
     }))
 }
@@ -5739,6 +5762,59 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{run}");
         run
+    }
+
+    #[tokio::test]
+    async fn updated_since_lists_only_what_was_written_since_and_says_so() {
+        let store = seeded();
+        let plan = create_plan_as_ada(&store).await;
+        let run = create_run_as_ada(
+            &store,
+            serde_json::json!({ "workspaceId": "proj-1", "title": "Run", "kind": "agent-task", "status": "running" }),
+        )
+        .await;
+        let mut issues = Vec::new();
+        let auth = token_for(&ada());
+        for _ in 0..2 {
+            let (status, issue) = call(
+                app(store.clone()),
+                post(&format!("/v1/orgs/{ORG}/issues"), &auth, create_body()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            issues.push(issue["id"].as_str().unwrap().to_owned());
+        }
+        // Spread the rows out: one issue, the plan and the run are old.
+        for id in [issues[0].as_str(), plan["id"].as_str().unwrap(), run["id"].as_str().unwrap()] {
+            store.stamp_row(id, 100);
+        }
+        store.stamp_row(&issues[1], 200);
+        let list = |path: String| call(app(store.clone()), get(&path, &auth));
+
+        let (status, page) = list(format!("/v1/orgs/{ORG}/issues?limit=200&updatedSince=150")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["delta"], true);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["id"], issues[1].as_str());
+        for resource in ["plans", "runs"] {
+            let (_, none) = list(format!("/v1/orgs/{ORG}/{resource}?limit=200&updatedSince=101")).await;
+            assert_eq!(none["delta"], true, "{none}");
+            assert_eq!(none["items"], serde_json::json!([]));
+            // The bound is inclusive: a row stamped in that millisecond counts.
+            let (_, one) = list(format!("/v1/orgs/{ORG}/{resource}?limit=200&updatedSince=100")).await;
+            assert_eq!(one["items"].as_array().unwrap().len(), 1, "{one}");
+        }
+
+        // It pages like any other listing, and a full one never claims to be one.
+        let (_, first) = list(format!("/v1/orgs/{ORG}/issues?limit=1&updatedSince=100")).await;
+        let cursor = first["nextCursor"].as_str().unwrap();
+        let (_, last) =
+            list(format!("/v1/orgs/{ORG}/issues?limit=1&updatedSince=100&cursor={cursor}")).await;
+        assert_ne!(first["items"][0]["id"], last["items"][0]["id"]);
+        assert_eq!(last["delta"], true);
+        let (_, full) = list(format!("/v1/orgs/{ORG}/issues?limit=200")).await;
+        assert!(full.get("delta").is_none(), "{full}");
+        assert_eq!(full["items"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -7856,6 +7932,71 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
 
+    /// C05: a guest maintainer never managed the roster, so with no org
+    /// maintainer around there is nothing to hand over, and nothing they may.
+    #[tokio::test]
+    async fn a_guest_maintainer_owes_no_successor_and_cannot_appoint_one() {
+        let dan = UserId::parse("usr_dddddddddddddddddddddddd").unwrap();
+        let store = InMemoryStore::new();
+        for (user, name) in [(bob(), "Bob"), (dan.clone(), "Dan")] {
+            store.add_user(user.as_str(), name);
+        }
+        store.add_workspace(ORG, "proj-1", "Apollo");
+        store.add_org_member(ORG, bob().as_str(), OrgRole::Member);
+        store.add_workspace_member(ORG, "proj-1", bob().as_str(), WorkspaceRole::Member);
+        store.add_workspace_member(ORG, "proj-1", dan.as_str(), WorkspaceRole::Maintainer);
+        let (status, body) = call(app(store.clone()), leave(&token_for(&dan), Some(&bob()))).await;
+        assert_eq!((status, body["reason"].clone()), (StatusCode::CONFLICT, serde_json::json!("successor_ineligible")));
+        let (status, body) = call(app(store.clone()), leave(&token_for(&dan), None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        assert_eq!(
+            store.membership(ORG, bob().as_str(), Some("proj-1")).await.unwrap().workspace_role,
+            Some(WorkspaceRole::Member),
+        );
+    }
+
+    /// C02: PATCH names a seat that is held. One removed or lapsed since the
+    /// manager read the roster is answered, never granted again.
+    #[tokio::test]
+    async fn a_role_change_never_grants_a_seat_that_is_gone() {
+        let store = maintained();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        let set = |method: &str, role: &str| request_with_body(
+            method,
+            &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", bob().as_str()),
+            &token_for(&ada()),
+            serde_json::json!({ "role": role, "reason": "role changed" }),
+        );
+        let role = |store: InMemoryStore| async move {
+            store.membership(ORG, bob().as_str(), Some("proj-1")).await.unwrap().workspace_role
+        };
+        assert_eq!(call(app(store.clone()), set("PATCH", "viewer")).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(role(store.clone()).await, Some(WorkspaceRole::Viewer));
+
+        // Lapsed, not yet swept: its end is kept for the sweeper.
+        store.add_workspace_member_until(ORG, "proj-1", bob().as_str(), WorkspaceRole::Viewer, 900);
+        let (status, body) = call(app(store.clone()), set("PATCH", "member")).await;
+        assert_eq!((status, body["reason"].clone()), (StatusCode::CONFLICT, serde_json::json!("seat_changed")));
+        assert_eq!(role(store.clone()).await, None);
+        assert_eq!(store.lapsed_seats(1_000, 10).await.unwrap().len(), 1);
+
+        // Removed by another manager meanwhile.
+        let remove = request_with_body(
+            "DELETE",
+            &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", bob().as_str()),
+            &token_for(&ada()),
+            serde_json::json!({}),
+        );
+        assert_eq!(call(app(store.clone()), remove).await.0, StatusCode::NO_CONTENT);
+        let (status, body) = call(app(store.clone()), set("PATCH", "member")).await;
+        assert_eq!((status, body["reason"].clone()), (StatusCode::CONFLICT, serde_json::json!("seat_changed")));
+        assert_eq!(role(store.clone()).await, None);
+
+        // A client that predates the split still grants with POST.
+        assert_eq!(call(app(store.clone()), set("POST", "member")).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(role(store).await, Some(WorkspaceRole::Member));
+    }
+
     #[tokio::test]
     async fn a_leave_needs_a_grant_that_reaches_the_workspace() {
         let store = maintained();
@@ -8355,7 +8496,7 @@ mod tests {
         let (status, _) = call(
             router_now.clone(),
             request_with_body(
-                "PATCH",
+                "POST",
                 &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", bob().as_str()),
                 &token_for(&ada()),
                 serde_json::json!({ "role": "member", "reason": "restore standing" }),

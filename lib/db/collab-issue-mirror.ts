@@ -16,6 +16,7 @@
 
 import Dexie from "dexie"
 import type { CollabIssueMirrorRow } from "./collab-issue-mirror-types"
+import { mergeCollabRows, replaceCollabRows, type CollabMirrorScope } from "./collab-mirror-rows"
 import { getDb } from "./schema"
 
 /**
@@ -118,22 +119,19 @@ export async function getCollabIssue(id: string): Promise<CollabIssueMirrorRow |
  * partial refresh never deletes rows it did not ask about.
  */
 export async function replaceCollabIssues(
-  scope: { orgId: string; workspaceId?: string },
+  scope: CollabMirrorScope,
   rows: CollabIssueMirrorRow[]
 ): Promise<void> {
-  const db = getDb()
-  await db.transaction("rw", db.collabIssues, async () => {
-    // Stale detection needs identities, not decrypted bodies or board order.
-    const existing = await (
-      scope.workspaceId !== undefined
-        ? db.collabIssues.where("[orgId+workspaceId]").equals([scope.orgId, scope.workspaceId])
-        : db.collabIssues.where("orgId").equals(scope.orgId)
-    ).primaryKeys()
-    const incoming = new Set(rows.map((row) => row.id))
-    const stale = existing.filter((id) => !incoming.has(id))
-    if (stale.length > 0) await db.collabIssues.bulkDelete(stale)
-    if (rows.length > 0) await db.collabIssues.bulkPut(rows)
-  })
+  await replaceCollabRows(getDb().collabIssues, scope, rows)
+}
+
+/** Add or update rows from a pull that named only what changed. */
+export async function mergeCollabIssues(rows: CollabIssueMirrorRow[]): Promise<void> {
+  await mergeCollabRows(getDb().collabIssues, rows)
+}
+
+export async function countCollabIssues(orgId: string): Promise<number> {
+  return getDb().collabIssues.where("orgId").equals(orgId).count()
 }
 
 /** Forget everything mirrored for an org — used on sign-out. */

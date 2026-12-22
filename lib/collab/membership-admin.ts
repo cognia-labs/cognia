@@ -23,6 +23,7 @@
 
 import { refreshCollabPlaneQuietly, type RefreshCollabPlaneResult } from "./refresh"
 import { requestFreshCollabRefresh } from "./refresh-scheduler"
+import { CollabError } from "./client"
 import type {
   CollabClient,
   CollabWorkspace,
@@ -137,16 +138,28 @@ export interface ChangeWorkspaceRoleInput {
   reason: string
 }
 
-/** Set (or change) somebody's seat in a workspace, then re-pull the roster. */
+/**
+ * Change the role of a seat somebody holds, then re-pull the roster. The
+ * server refuses with `seat_changed` when the seat was removed or ran out
+ * since this roster was read; the list that offered the change is re-pulled
+ * then too, so it stops showing a seat that is gone.
+ */
 export async function changeWorkspaceRole(
   context: CurrentCollabContext,
   input: ChangeWorkspaceRoleInput,
   deps: MembershipAdminDeps = {}
 ): Promise<void> {
-  await context.client.setWorkspaceMember(context.orgId, input.workspaceId, input.userId, {
-    role: input.role,
-    reason: input.reason,
-  })
+  try {
+    await context.client.changeWorkspaceMemberRole(context.orgId, input.workspaceId, input.userId, {
+      role: input.role,
+      reason: input.reason,
+    })
+  } catch (cause) {
+    if (cause instanceof CollabError && cause.reason === "seat_changed") {
+      await refreshAfter(context, deps, [input.workspaceId]).catch(() => null)
+    }
+    throw cause
+  }
   await refreshAfter(context, deps, [input.workspaceId])
 }
 
@@ -183,10 +196,9 @@ export async function assignWorkspaceSeats(
         continue
       }
       try {
-        await context.client.setWorkspaceMember(context.orgId, workspaceId, person.userId, {
+        await context.client.addWorkspaceMember(context.orgId, workspaceId, person.userId, {
           role: "member",
           reason: input.reason,
-          createOnly: true,
         })
         changed.add(workspaceId)
         results.push({ ...seat, status: "assigned" })
@@ -397,7 +409,8 @@ export type MembershipAdminClient = Pick<
   | "createInvitation"
   | "listInvitations"
   | "revokeInvitation"
-  | "setWorkspaceMember"
+  | "addWorkspaceMember"
+  | "changeWorkspaceMemberRole"
   | "removeWorkspaceMember"
   | "leaveWorkspace"
   | "setWorkspaceSeatExpiry"

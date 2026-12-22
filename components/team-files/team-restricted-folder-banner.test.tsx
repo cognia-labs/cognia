@@ -56,4 +56,46 @@ describe("TeamRestrictedFolderBanner (F11b)", () => {
       }),
     ])
   })
+
+  it("shows where an earlier request stands instead of the empty form (G03)", async () => {
+    const server = new FakeTeamFilesServer({
+      orgId: ORG,
+      workspaces: [{ id: WS, name: "Design", role: "member", featureState: "available" }],
+    })
+    const client = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
+    const secret = await client.createFolder(WS, { path: "Executive", restricted: true })
+    const first = await client.createAccessRequest(WS, {
+      resourceKind: "folder",
+      resourceId: secret.id,
+    })
+    const ctx = server.collabContext()
+    const resolveContext = async () => ctx
+    const show = () =>
+      render(
+        <NextIntlClientProvider locale="en" messages={{ files: enFiles, teamFiles: enTeamFiles }}>
+          <TeamRestrictedFolderBanner
+            workspaceId={WS}
+            folderId={secret.id}
+            path="Executive"
+            resolveContext={resolveContext}
+          />
+        </NextIntlClientProvider>
+      )
+
+    const pending = show()
+    expect(await screen.findByTestId("team-restricted-request-sent")).toBeInTheDocument()
+    expect(screen.queryByTestId("team-restricted-submit")).toBeNull()
+    fireEvent.click(screen.getByTestId("team-restricted-view-requests"))
+    expect(await screen.findByTestId(`team-requests-mine-${first.id}`)).toHaveTextContent("Waiting")
+    pending.unmount()
+
+    Object.assign(server.accessRequests.get(first.id)!, {
+      status: "denied",
+      reviewNote: "Ask Ada",
+    })
+    show()
+    expect(await screen.findByTestId("team-restricted-request-denied")).toHaveTextContent("Ask Ada")
+    // A refusal is not the end: the form is there to ask again.
+    expect(screen.getByTestId("team-restricted-submit")).toBeInTheDocument()
+  })
 })

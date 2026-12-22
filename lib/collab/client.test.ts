@@ -256,6 +256,52 @@ describe("CollabClient", () => {
     })
   })
 
+  it.each([
+    ["live", "files-live"],
+    ["credentials", "files-credentials"],
+  ] as const)("asks about %s sharing by its own scope", async (use, scope) => {
+    const answer = async (statuses: Record<string, number>) => {
+      const asked: string[] = []
+      const { fetchImpl } = harness()
+      const client = new CollabClient({
+        baseUrl: "https://collab.test",
+        accessToken: async () => "logto-token",
+        fetchImpl: async (url, init) => {
+          const sent = new URL(url).searchParams.get("scope")
+          if (!sent) return fetchImpl(url, init)
+          asked.push(sent)
+          return statuses[sent] === 204
+            ? new Response(null, { status: 204 })
+            : jsonResponse({ error: "no" }, statuses[sent])
+        },
+        now: () => 0,
+      })
+      const outcome = await client.authorizeSessionFileShare(ORG, "s", use).then(
+        () => 204,
+        (error) => error.status
+      )
+      return { asked, outcome }
+    }
+    // Public snapshots are off, and that does not matter here.
+    await expect(answer({ [scope]: 204, files: 403 })).resolves.toEqual({
+      asked: [scope],
+      outcome: 204,
+    })
+    await expect(answer({ [scope]: 403, files: 204 })).resolves.toEqual({
+      asked: [scope],
+      outcome: 403,
+    })
+    // A server that predates the scope is asked what it knows.
+    await expect(answer({ [scope]: 422, files: 204 })).resolves.toEqual({
+      asked: [scope, "files"],
+      outcome: 204,
+    })
+    await expect(answer({ [scope]: 422, files: 403 })).resolves.toEqual({
+      asked: [scope, "files"],
+      outcome: 403,
+    })
+  })
+
   it("speaks the file-host and file-request routes of a shared conversation", async () => {
     const calls: Call[] = []
     const answers: Record<string, () => Response> = {
@@ -1445,7 +1491,10 @@ describe("membership administration (grant routes)", () => {
       return new Response(null, { status: 204 })
     }
     const c = client(fetchImpl)
-    await c.setWorkspaceMember(ORG, "proj_1", "usr_cleo", { role: "maintainer", reason: "lead" })
+    await c.changeWorkspaceMemberRole(ORG, "proj_1", "usr_cleo", {
+      role: "maintainer",
+      reason: "lead",
+    })
     await c.removeWorkspaceMember(ORG, "proj_1", "usr_cleo", "left the team")
     await c.setOrgMemberRole(ORG, "usr_cleo", { role: "admin", reason: "promoted" })
     await c.offboardOrgMember(ORG, "usr_cleo", "离职")
@@ -1457,13 +1506,11 @@ describe("membership administration (grant routes)", () => {
 
     const [, set, remove, patch, offboard] = seen
     expect(set!.url).toBe(`https://collab.test/v1/orgs/${ORG}/workspaces/proj_1/members/usr_cleo`)
-    expect(set!.init?.method).toBe("POST")
+    // PATCH changes a held seat and PUT adds a missing one. Neither may be the
+    // POST upsert, which grants a removed person their seat back.
+    expect(set!.init?.method).toBe("PATCH")
     expect(JSON.parse(String(set!.init?.body))).toEqual({ role: "maintainer", reason: "lead" })
-    await c.setWorkspaceMember(ORG, "proj_2", "usr_ada", {
-      role: "member",
-      reason: "invite",
-      createOnly: true,
-    })
+    await c.addWorkspaceMember(ORG, "proj_2", "usr_ada", { role: "member", reason: "invite" })
     const assignment = seen.at(-1)!
     expect(assignment.url).toBe(
       `https://collab.test/v1/orgs/${ORG}/workspaces/proj_2/members/usr_ada`
@@ -1711,7 +1758,7 @@ describe("grantFor single-flight & bounded listAll pagination", () => {
 
   it.each([
     ["repeated cursor", 2],
-    ["page limit", 500],
+    ["a cursor for a page without a new row", 2],
   ] as const)("rejects incomplete snapshots on %s", async (reason, limit) => {
     let pages = 0
     const fetchImpl = async (url: string) => {
@@ -1720,7 +1767,8 @@ describe("grantFor single-flight & bounded listAll pagination", () => {
       }
       pages += 1
       const nextCursor = reason === "repeated cursor" ? "stuck-cursor" : String(pages)
-      return jsonResponse({ items: [{ id: `i-${pages}` }], nextCursor })
+      const id = reason === "repeated cursor" ? `i-${pages}` : "i-same"
+      return jsonResponse({ items: [{ id }], nextCursor })
     }
     const c = new CollabClient({
       baseUrl: "https://collab.test",
@@ -1730,5 +1778,57 @@ describe("grantFor single-flight & bounded listAll pagination", () => {
     })
     await expect(c.listIssues(ORG)).rejects.toBeInstanceOf(CollabError)
     expect(pages).toBe(limit)
+  })
+
+  function pagedClient(answer: (url: URL) => unknown) {
+    return new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "jwt",
+      fetchImpl: (async (url: string) =>
+        url.endsWith("/grants")
+          ? jsonResponse({ grant: "g-1", userId: ADA, orgId: ORG, expiresAt: 10_000 })
+          : jsonResponse(answer(new URL(url)))) as never,
+      now: () => 1_000,
+    })
+  }
+
+  it("reads an org of any size to its end (P02)", async () => {
+    // 100,200 rows: one page past the old 500-page budget, which failed the pull.
+    const total = 501
+    const c = pagedClient((url) => {
+      const page = Number(url.searchParams.get("cursor") ?? 0)
+      return {
+        items: Array.from({ length: 200 }, (_, i) => ({ id: `i-${page * 200 + i}` })),
+        ...(page + 1 < total ? { nextCursor: String(page + 1) } : {}),
+      }
+    })
+    const rows = await c.listIssues(ORG)
+    expect(rows).toHaveLength(total * 200)
+    expect(rows.at(-1)!.id).toBe(`i-${total * 200 - 1}`)
+  })
+
+  it("keeps the newer copy of a row that moved while the pages were read", async () => {
+    const c = pagedClient((url) =>
+      url.searchParams.get("cursor")
+        ? { items: [{ id: "a", title: "after" }, { id: "b" }] }
+        : { items: [{ id: "a", title: "before" }], nextCursor: "2" }
+    )
+    expect(await c.listPlans(ORG)).toEqual([{ id: "a", title: "after" }, { id: "b" }])
+  })
+
+  it("lists what changed since, and says when the server cannot (P01)", async () => {
+    const seen: string[] = []
+    const able = pagedClient((url) => {
+      seen.push(url.search)
+      return { items: [{ id: "a" }], delta: true }
+    })
+    expect(await able.listUpdatedSince(ORG, "runs", 1234.9)).toEqual([{ id: "a" }])
+    expect(seen).toEqual(["?updatedSince=1234&limit=200"])
+    // A server that ignores the parameter answers with an ordinary listing,
+    // which must not pass for "only these changed".
+    const older = pagedClient(() => ({ items: [{ id: "a" }], nextCursor: "2" }))
+    expect(await older.listUpdatedSince(ORG, "issues", 1)).toBeNull()
+    const oldest = pagedClient(() => [{ id: "a" }])
+    expect(await oldest.listUpdatedSince(ORG, "plans", 1)).toBeNull()
   })
 })

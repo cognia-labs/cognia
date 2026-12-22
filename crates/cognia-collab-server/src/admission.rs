@@ -234,6 +234,30 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn the_session_listing_says_how_far_each_log_goes() {
+        let f = Fixture::new().await;
+        let list = || f.call("GET", "workspaces/w/chat-sessions", OWNER, Value::Null, Some(2));
+        let (status, rows) = list().await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let events = f.chat("GET", "/events", OWNER, Value::Null).await.1;
+        let newest = events.as_array().unwrap().last().unwrap()["sequence"].clone();
+        assert_eq!(rows[0]["id"], "s");
+        assert_eq!(rows[0]["lastSequence"], newest);
+        let posted = f.chat("POST", "/events", OWNER, json!({"kind":"message.created", "operationId":"more", "payload":{"messageId":"more", "role":"user", "parts":[]}})).await;
+        assert!(posted.0.is_success(), "{posted:?}");
+        assert_eq!(list().await.1[0]["lastSequence"], posted.1["sequence"]);
+        // A room without a single event says 0, not nothing.
+        f.state.chat_store.create_session(NewSharedSession {
+            id: "empty".into(), org_id: ORG.into(), workspace_id: "w".into(), title: "Empty".into(),
+            status: SessionStatus::Active, isolation_scope: crate::chat::SessionIsolationScope::WorkspaceShared,
+            created_by_user_id: OWNER.into(), now: 1, operation_id: "empty".into(),
+        }).await.unwrap();
+        let rows = list().await.1;
+        let empty = rows.as_array().unwrap().iter().find(|row| row["id"] == "empty").unwrap();
+        assert_eq!(empty["lastSequence"], 0);
+    }
+
+    #[tokio::test]
     async fn live_write_stops_when_deployment_is_off_but_terminal_can_drain() {
         use crate::chat_store::RunWrite;
         let f = Fixture::new().await;

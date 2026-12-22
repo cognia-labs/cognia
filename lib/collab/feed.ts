@@ -10,15 +10,20 @@
  * see it like any other refresh. The mirrors keep their single write path.
  *
  * While the socket is open the timed poll stands down (`setCollabFeedLive`).
- * When it closes the poll resumes, one full refresh catches up whatever was
- * missed, and the socket reconnects with capped backoff. A server without the
- * feed answers 404 on the ticket mint; the client then keeps polling and does
- * not ask again until the next install.
+ * When it closes the poll resumes and the socket reconnects with capped backoff.
+ * Every successful (re)connect refreshes all legs: whatever changed before the
+ * server subscribed this socket was announced to nobody, and the poll that would
+ * have found it has just stood down. The refresh runs after the open and not at
+ * the close, because a refresh taken during the outage cannot see what changes
+ * later in it. A server without the feed answers 404 on the ticket mint; the
+ * client then keeps polling and does not ask again until the next install.
  *
  * `notification` frames (ADR-0207) name no leg. They carry no content either,
  * only "this person has something new or newly read", so the feed hands them
  * to the notification sync (`lib/collab/notifications-sync.ts`) through
- * {@link subscribeCollabNotificationSignals}, which pulls. Every successful
+ * {@link subscribeCollabNotificationSignals}, which pulls. A
+ * `file_sharing_policy` frame (ADR-0222) names no leg either: it drops the
+ * cached org policy (`./file-sharing-policy.ts`), whose readers ask again. Every successful
  * (re)connect is a signal too: frames sent while the socket was down reached
  * nobody.
  */
@@ -28,11 +33,13 @@ import { loggers } from "@cognia/logging"
 import type { PlatformWebSocket } from "@/lib/network/platform-websocket"
 
 import { CollabError, type CollabClient } from "./client"
+import { invalidateOrgFileSharingPolicy } from "./file-sharing-policy"
 import {
   ALL_COLLAB_REFRESH_LEGS,
   refreshCollabPlaneQuietly,
   resolveCollabClient,
   type CollabRefreshLeg,
+  type CollabRowScope,
   type RefreshCollabPlaneDeps,
   type RefreshCollabPlaneResult,
 } from "./refresh"
@@ -44,7 +51,8 @@ export const FEED_COALESCE_MS = 250
 export const FEED_RECONNECT_BASE_MS = 1_000
 export const FEED_RECONNECT_MAX_MS = 60_000
 
-export type FeedEntity = "issue" | "issue_event" | "plan" | "run" | "workspace" | "membership"
+export type FeedEntity =
+  "issue" | "issue_event" | "plan" | "run" | "workspace" | "membership" | "file_sharing_policy"
 
 export type FeedFrame =
   | {
@@ -80,6 +88,49 @@ export function legsForFrame(frame: FeedFrame): readonly CollabRefreshLeg[] | nu
       return ALL_COLLAB_REFRESH_LEGS
     default:
       return null
+  }
+}
+
+/** What a frame says about which rows changed; `undefined` when it does not. */
+export function rowScopeForFrame(frame: FeedFrame): CollabRowScope | undefined {
+  if (frame.kind === "resync") return { full: true }
+  if (frame.kind !== "invalidate" || !frame.workspaceId) return undefined
+  return frame.entity === "membership" ? undefined : { workspaceIds: [frame.workspaceId] }
+}
+
+const isRowLeg = (leg: CollabRefreshLeg) => leg !== "workspaces"
+
+/**
+ * The union of what a batch of frames said about changed rows. One frame that
+ * cannot name its workspace widens the whole batch, and a known gap outranks
+ * both.
+ */
+class RowScopeCollector {
+  private full = false
+  private anywhere = false
+  private readonly workspaceIds = new Set<string>()
+
+  get empty(): boolean {
+    return !this.full && !this.anywhere && this.workspaceIds.size === 0
+  }
+
+  add(scope: CollabRowScope | undefined): void {
+    if (scope?.full) this.full = true
+    else if (scope?.workspaceIds) for (const id of scope.workspaceIds) this.workspaceIds.add(id)
+    else this.anywhere = true
+  }
+
+  /** The collected scope, `undefined` when nothing narrows it. Starts over. */
+  take(): CollabRowScope | undefined {
+    const scope: CollabRowScope | undefined = this.full
+      ? { full: true }
+      : this.anywhere || this.workspaceIds.size === 0
+        ? undefined
+        : { workspaceIds: [...this.workspaceIds] }
+    this.full = false
+    this.anywhere = false
+    this.workspaceIds.clear()
+    return scope
   }
 }
 
@@ -175,7 +226,8 @@ export interface CollabFeedDeps {
   refreshLegs?: (
     localAccountId: string,
     legs: readonly CollabRefreshLeg[],
-    rosterWorkspaceIds?: string[]
+    rosterWorkspaceIds?: string[],
+    rows?: CollabRowScope
   ) => Promise<RefreshCollabPlaneResult | null>
   setTimeout?: (fn: () => void, ms: number) => unknown
   clearTimeout?: (handle: unknown) => void
@@ -214,16 +266,18 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
     ((signal: CollabNotificationSignal) => publishCollabNotificationSignal(localAccountId, signal))
   const refreshLegs =
     deps.refreshLegs ??
-    ((id, legs, rosterWorkspaceIds) =>
+    ((id, legs, rosterWorkspaceIds, rows) =>
       refreshCollabPlaneQuietly({
         ...deps.refreshDeps,
         localAccountId: id,
         legs: [...legs],
         rosterWorkspaceIds,
+        rows,
       }))
 
   let stopped = false
   let socket: PlatformWebSocket | null = null
+  let connectedBefore = false
   let reconnectTimer: unknown = null
   let coalesceTimer: unknown = null
   let retryTimer: unknown = null
@@ -232,14 +286,21 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
   const pending = new Set<CollabRefreshLeg>()
   // A full workspace refresh dominates scoped seat updates in the same batch.
   let rosterScope: Set<string> | null = new Set()
+  const rowScope = new RowScopeCollector()
   let draining: Promise<void> | null = null
 
   // Keep failures out of the live frame queue until their backoff expires.
   const retryLegs = new Set<CollabRefreshLeg>()
   let retryRosters: Set<string> | null = new Set()
-  const scheduleFailedLegRetry = (failedLegs: readonly CollabRefreshLeg[], rosters?: string[]) => {
+  const retryRows = new RowScopeCollector()
+  const scheduleFailedLegRetry = (
+    failedLegs: readonly CollabRefreshLeg[],
+    rosters?: string[],
+    rows?: CollabRowScope
+  ) => {
     if (stopped || failedLegs.length === 0) return
     for (const leg of failedLegs) retryLegs.add(leg)
+    if (failedLegs.some(isRowLeg)) retryRows.add(rows)
     if (failedLegs.includes("workspaces")) {
       if (!rosters) retryRosters = null
       else for (const id of rosters) retryRosters?.add(id)
@@ -253,6 +314,7 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
       if (retryRosters === null) rosterScope = null
       else for (const id of retryRosters) rosterScope?.add(id)
       for (const leg of retryLegs) pending.add(leg)
+      if (!retryRows.empty) rowScope.add(retryRows.take())
       retryLegs.clear()
       retryRosters = new Set()
       invalidate([])
@@ -272,29 +334,39 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
       // A retry timer may fire while this unrelated refresh is in flight.
       const waitingForRetry = retryTimer !== null
       const rosters = rosterScope?.size ? [...rosterScope] : undefined
+      const rows = rowScope.take()
       rosterScope = new Set()
       pending.clear()
       try {
         const result = await requestCollabRefresh(localAccountId, (id) =>
-          rosters ? refreshLegs(id, legs, rosters) : refreshLegs(id, legs)
+          rows
+            ? refreshLegs(id, legs, rosters, rows)
+            : rosters
+              ? refreshLegs(id, legs, rosters)
+              : refreshLegs(id, legs)
         )
         if (result === null) {
-          scheduleFailedLegRetry(legs, rosters)
+          scheduleFailedLegRetry(legs, rosters, rows)
           break
         }
         if (result.status === "partial" && result.failedLegs && result.failedLegs.length > 0) {
-          scheduleFailedLegRetry(result.failedLegs, rosters)
+          scheduleFailedLegRetry(result.failedLegs, rosters, rows)
           break
         }
         if (!waitingForRetry) retryAttempt = 0
       } catch {
-        scheduleFailedLegRetry(legs, rosters)
+        scheduleFailedLegRetry(legs, rosters, rows)
         break
       }
     }
   }
 
-  const invalidate = (legs: readonly CollabRefreshLeg[], peerWorkspace?: string) => {
+  const invalidate = (
+    legs: readonly CollabRefreshLeg[],
+    peerWorkspace?: string,
+    rows?: CollabRowScope
+  ) => {
+    if (legs.some(isRowLeg)) rowScope.add(rows)
     if (peerWorkspace) rosterScope?.add(peerWorkspace)
     else if (legs.includes("workspaces")) rosterScope = null
     for (const leg of legs) pending.add(leg)
@@ -325,8 +397,6 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
     socket = null
     setCollabFeedLive(localAccountId, false)
     if (stopped) return
-    // Whatever changed while the socket was down reached nobody.
-    invalidate(ALL_COLLAB_REFRESH_LEGS)
     scheduleReconnect()
   }
 
@@ -354,6 +424,11 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
             })
             return
           }
+          if (frame.kind === "invalidate" && frame.entity === "file_sharing_policy") {
+            // No mirror holds it: the policy cache does (ADR-0222).
+            invalidateOrgFileSharingPolicy({ localAccountId, orgId: target.orgId }, frame.revision)
+            return
+          }
           if (
             frame.kind === "invalidate" &&
             frame.entity === "membership" &&
@@ -366,7 +441,7 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
             return
           }
           const legs = legsForFrame(frame)
-          if (legs) invalidate(legs)
+          if (legs) invalidate(legs, undefined, rowScopeForFrame(frame))
         },
         onClose: onClosed,
       })
@@ -378,6 +453,11 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
       attempt = 0
       setCollabFeedLive(localAccountId, true)
       onNotification({ reason: "connected" })
+      // The server subscribes the socket before it answers the upgrade, so a
+      // refresh that starts now leaves no gap: a change is either in what it
+      // reads or in a frame. After a drop, frames are known to be lost.
+      invalidate(ALL_COLLAB_REFRESH_LEGS, undefined, connectedBefore ? { full: true } : undefined)
+      connectedBefore = true
     } catch (error) {
       if (error instanceof CollabError && error.status === 404) {
         // No feed on this server: poll, and do not ask again this session.
