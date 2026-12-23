@@ -15,9 +15,7 @@ use chrono::Utc;
 #[cfg(feature = "tauri-host")]
 use tauri::State;
 
-use super::{PermissionGrant, PluginError, PluginRuntimeState, Result};
-
-const HOST_STATE_DIR: &str = ".host-state";
+use super::{PermissionGrant, PluginError, PluginRuntimeState, Result, HOST_STATE_DIR};
 
 /// Run ledger work on the blocking pool. A grant fsyncs the ledger while it
 /// holds the global `permissions` lock, and the renderer mirrors every
@@ -252,6 +250,9 @@ pub fn revoke_permission_for_state(
     write_ledger(state, &plugin_id, &next, local_account_id)?;
     if permission == "process:spawn" {
         crate::process_ops::release_shell_processes(state, &plugin_id);
+    }
+    if permission == "database:write" {
+        state.end_db_transactions(&plugin_id);
     }
     all.insert(plugin_id, next);
     Ok(())

@@ -19291,6 +19291,9 @@
       "properties": {
         "pluginId": {
           "type": "string"
+        },
+        "purgeData": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -19339,6 +19342,9 @@
       "properties": {
         "pluginId": {
           "type": "string"
+        },
+        "purgeData": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

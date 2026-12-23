@@ -230,37 +230,15 @@ fn loaded_instance_parts(
     ))
 }
 
-/// Only this subdirectory is preopened. Replacement and rollback move the
-/// package tree, while ordinary uninstall removes the owning host-state tree.
+/// Only this subdirectory is preopened. It is kept apart from the package, so
+/// replacing, rolling back or uninstalling the package leaves it alone.
 pub(crate) fn wasm_data_dir(
     runtime: &PluginRuntimeState,
     plugin_id: &str,
 ) -> Result<PathBuf, String> {
     crate::validate_plugin_id_path_component(plugin_id).map_err(|e| e.to_string())?;
-    let owner = runtime.plugin_host_state_dir(plugin_id);
-    let data = owner.join("wasm-data");
-    for directory in [&runtime.plugin_state_dir, &owner] {
-        match std::fs::create_dir(directory) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(format!("create WASM data directory: {error}")),
-        }
-        crate::contained_path::resolve_existing_plugin_dir(directory, ".")?;
-    }
-    if !data.try_exists().map_err(|e| e.to_string())? {
-        let package = runtime.plugin_dir(plugin_id);
-        let prior = package.join("data");
-        if prior.try_exists().map_err(|e| e.to_string())? {
-            crate::contained_path::resolve_existing_plugin_dir(&package, ".")?;
-            crate::contained_path::resolve_existing_plugin_dir(&package, "data")?;
-            std::fs::rename(prior, &data).map_err(|e| format!("preserve WASM files: {e}"))?;
-        } else {
-            std::fs::create_dir_all(&data)
-                .map_err(|e| format!("create WASM data directory: {e}"))?;
-        }
-    }
-    crate::contained_path::resolve_existing_plugin_dir(&data, ".")?;
-    Ok(data)
+    crate::plugin_data::ensure_dir(runtime, plugin_id, crate::plugin_data::WASM_DATA_DIR)
+        .map_err(|error| format!("prepare WASM data directory: {error}"))
 }
 
 /// Build a store scoped to the plugin's current grants, instantiate the

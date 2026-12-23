@@ -3074,6 +3074,24 @@ async fn plugin_lifecycle_arms_use_the_headless_process_registry() {
         actions,
         [json!("installed"), json!("restored"), json!("uninstalled")]
     );
+
+    // What the plugin stored stays unless its removal is asked for.
+    let stored = host
+        .headless()
+        .expect("headless services")
+        .plugin_runtime
+        .plugin_state_dir
+        .join("remote-demo/data");
+    std::fs::create_dir_all(&stored).expect("plugin data");
+    for purge_data in [false, true] {
+        call!(
+            "plugin_uninstall",
+            json!({ "pluginId": "remote-demo", "purgeData": purge_data }),
+        )
+        .await
+        .expect("headless plugin uninstall");
+        assert_eq!(stored.exists(), !purge_data);
+    }
 }
 
 #[tokio::test]

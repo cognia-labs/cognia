@@ -343,10 +343,12 @@ pub(super) async fn dispatch(
                 return hand_package_change_to_host(state, name, args, device_id).await;
             }
             let plugin_id: String = required(&args, "pluginId")?;
+            let purge_data = optional(&args, "purgeData")?.unwrap_or(false);
             if let Some(services) = host.headless() {
                 cognia_plugin_runtime::lifecycle::plugin_uninstall_for_state(
                     services.plugin_runtime.as_ref(),
                     plugin_id.clone(),
+                    purge_data,
                 )
                 .await
                 .map_err(|e| RpcError::internal(e.to_string()))?;
@@ -361,7 +363,7 @@ pub(super) async fn dispatch(
                 return Ok(Value::Null);
             }
             let st = host.plugin_runtime();
-            cognia_plugin_runtime::lifecycle::plugin_uninstall_for_state(st, plugin_id)
+            cognia_plugin_runtime::lifecycle::plugin_uninstall_for_state(st, plugin_id, purge_data)
                 .await
                 .map(|_| Value::Null)
                 .map_err(|e| RpcError::internal(e.to_string()))
@@ -1594,6 +1596,7 @@ pub(super) async fn dispatch(
                 services.vscode_plugins.as_ref(),
                 services.plugin_runtime.as_ref(),
                 plugin_id,
+                optional_aliased(&args, "purge_data", "purgeData")?.unwrap_or(false),
             )
             .await
             .map(|_| Value::Null)

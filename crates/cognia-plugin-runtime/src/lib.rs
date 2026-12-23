@@ -54,6 +54,8 @@ pub mod node_runtime;
 #[cfg(feature = "tauri-host")]
 pub mod notification;
 pub mod permissions;
+mod plugin_data;
+mod plugin_db;
 pub mod plugin_tree;
 pub mod process_ops;
 pub mod python;
@@ -75,6 +77,9 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 
 pub use error::{PluginError, Result};
+
+/// Folder of host-owned state inside the plugin install directory.
+pub(crate) const HOST_STATE_DIR: &str = ".host-state";
 
 /// Least-privilege network rule mirrored from `manifest.networkAccess.rules`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,16 +186,13 @@ pub struct PluginRuntimeState {
     /// receives an opaque lifecycle proxy and never imports Node APIs.
     pub node_plugin_processes: Arc<Mutex<HashMap<String, NodePluginProcessState>>>,
     /// Lazily-opened per-plugin SQLite connections for non-transactional
-    /// `ctx.db.*` operations, keyed by plugin id. Each plugin gets a connection
-    /// to its own `<plugin_dir>/data/plugin.db`. The inner `Mutex` serialises
+    /// `ctx.db.*` operations, keyed by plugin id. The inner `Mutex` serialises
     /// access so the connection (which is `!Sync`) can live in shared state.
     pub db_connections: Arc<RwLock<HashMap<String, Arc<Mutex<rusqlite::Connection>>>>>,
-    /// Dedicated SQLite connections for active `ctx.db.transaction()` sessions,
-    /// keyed by `(plugin_id, tx_id)`. Isolating each transaction on its own
-    /// WAL connection prevents concurrent transactions and ordinary queries
-    /// from corrupting or colliding on a shared connection.
-    pub db_transactions:
-        Arc<RwLock<HashMap<(String, String), Arc<Mutex<rusqlite::Connection>>>>>,
+    /// Open `ctx.db.transaction()` sessions, each on its own connection so
+    /// that transactions and ordinary queries never collide. Dropping an entry
+    /// rolls the transaction back.
+    pub(crate) db_transactions: Arc<RwLock<plugin_db::Transactions>>,
     /// Host-owned managed IDE state uses a separate cache and database from
     /// arbitrary plugin SQL, keyed by plugin id and cleared at account teardown.
     pub(crate) managed_ide_connections:
@@ -246,7 +248,7 @@ impl PluginRuntimeState {
     /// exist (the parent is `<app_data>/cognia` which `dirs::data_dir()` may
     /// also report as `None` on stripped platforms).
     pub fn new(install_dir: PathBuf) -> Self {
-        let plugin_state_dir = install_dir.join(".host-state");
+        let plugin_state_dir = install_dir.join(HOST_STATE_DIR);
         let state = Self {
             plugins: Arc::new(RwLock::new(HashMap::new())),
             permissions: Arc::new(RwLock::new(HashMap::new())),
@@ -437,9 +439,6 @@ impl PluginRuntimeState {
             .unwrap_or_default()
     }
 
-    /// Install directory for one plugin. `pub` (not `pub(crate)`) because the
-    /// app-side cli_bridge install/uninstall handlers resolve target dirs
-    /// through it (ADR-0067 extraction widened this from crate-private).
     /// Reclaim every host-side resource owned by `plugin_id` (watchers, DB
     /// connections, shortcuts, context menus, tray items, and tracked
     /// processes). Invoked on disable, unload, and uninstall so OS handles and
@@ -450,11 +449,7 @@ impl PluginRuntimeState {
         self.fs_watchers
             .write()
             .retain(|_, handle| handle.plugin_id != plugin_id);
-        self.db_connections.write().remove(plugin_id);
-        self.db_transactions
-            .write()
-            .retain(|(owner, _), _| owner != plugin_id);
-        self.managed_ide_connections.write().remove(plugin_id);
+        self.close_databases(plugin_id);
         self.shortcuts
             .write()
             .retain(|_, record| record.plugin_id != plugin_id);
@@ -467,6 +462,25 @@ impl PluginRuntimeState {
         self.external_url_schemes.write().remove(plugin_id);
     }
 
+    /// Close every host connection to `plugin_id`'s databases. Whoever replaces
+    /// or deletes the files calls this first: a connection left open would keep
+    /// writing to files that are no longer the plugin's.
+    pub(crate) fn close_databases(&self, plugin_id: &str) {
+        self.db_connections.write().remove(plugin_id);
+        self.end_db_transactions(plugin_id);
+        self.managed_ide_connections.write().remove(plugin_id);
+    }
+
+    /// Roll back every transaction `plugin_id` holds open.
+    pub(crate) fn end_db_transactions(&self, plugin_id: &str) {
+        self.db_transactions
+            .write()
+            .retain(|(owner, _), _| owner != plugin_id);
+    }
+
+    /// Install directory for one plugin. `pub` (not `pub(crate)`) because the
+    /// app-side cli_bridge install/uninstall handlers resolve target dirs
+    /// through it (ADR-0067 extraction widened this from crate-private).
     pub fn plugin_dir(&self, plugin_id: &str) -> PathBuf {
         self.plugin_install_dir.join(sanitize_plugin_id(plugin_id))
     }

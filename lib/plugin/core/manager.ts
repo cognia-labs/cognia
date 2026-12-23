@@ -1324,6 +1324,17 @@ export class PluginManager {
     return Boolean(this.config.nodeHostInvoker) || canUseTauriInvoke()
   }
 
+  /**
+   * Delete the files and native data of a plugin this runtime has no record of:
+   * an earlier uninstall kept them, and nothing here is left to tear down.
+   */
+  async purgeUnregisteredPlugin(pluginId: string): Promise<void> {
+    if (!this.canInvokeNativeHost()) return
+    // Nothing says which type it was. A VS Code extension keeps its state apart.
+    for (const command of ["plugin_vscode_uninstall", "plugin_uninstall"])
+      await this.invokeNativeHost(command, { pluginId, purgeData: true })
+  }
+
   private async invokeNativeHost<T = unknown>(
     command: string,
     args: Record<string, unknown> = {},
@@ -6226,18 +6237,19 @@ export class PluginManager {
         // directory to delete — invoking there threw, and a successful
         // uninstall was recorded as a failure with the plugin left in error.
         if (this.canInvokeNativeHost() && !plugin.path?.startsWith("builtin://")) {
+          // The same choice as the Dexie tables below: `ctx.db`, `ctx.fs` files
+          // and an extension's saved state stay for a reinstall unless purged.
+          const purgeData = options?.purgeData === true
           if (plugin.manifest.type === "vscode-extension") {
             // The extension's own install root and its globalState /
             // workspaceState live beside the plugin directory, not in it;
             // only the VS Code host knows them.
-            await this.invokeNativeHost("plugin_vscode_uninstall", { pluginId })
+            await this.invokeNativeHost("plugin_vscode_uninstall", { pluginId, purgeData })
             const { getVscodeHostSupervisor } =
               await import("@/lib/plugin/vscode-shim/host-supervisor")
             getVscodeHostSupervisor().reset(pluginId)
           }
-          await this.invokeNativeHost("plugin_uninstall", {
-            pluginId,
-          })
+          await this.invokeNativeHost("plugin_uninstall", { pluginId, purgeData })
         }
 
         // Remove from store

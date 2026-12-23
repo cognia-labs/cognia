@@ -825,8 +825,20 @@ export class PluginUpdater {
       } as Plugin)
       signal.throwIfAborted()
 
-      // Step 2: Snapshot package + host-owned state only after package/proxy
-      // validation and the declarative migration dry run succeed.
+      // Step 2: Quiesce the old runtime before the host atomically replaces
+      // its package tree. This also tears down the old managed proxy providers.
+      const manager = getPluginManager()
+      lifecycleManager = manager
+      graphReservation = manager.reservePluginRuntimeGraph(pluginId)
+      resumeState = runtimeResumeStateOf(usePluginStore.getState().plugins[pluginId]?.status)
+      quiesced = true
+      await quiesceRuntime(manager, pluginId, resumeState, "transactional-update")
+      signal.throwIfAborted()
+
+      // Step 3: Snapshot package + host-owned state, after package/proxy
+      // validation and the declarative migration dry run succeeded. The runtime
+      // is stopped by now: restoring this snapshot must not lose what the
+      // plugin saved after it.
       this.emitProgress({
         pluginId,
         stage: "backing_up",
@@ -846,16 +858,6 @@ export class PluginUpdater {
         throw new Error(backupResult.error || "Backup creation failed")
       }
       backupId = backupResult.backup.id
-      signal.throwIfAborted()
-
-      // Step 3: Quiesce the old runtime before the host atomically replaces
-      // its package tree. This also tears down the old managed proxy providers.
-      const manager = getPluginManager()
-      lifecycleManager = manager
-      graphReservation = manager.reservePluginRuntimeGraph(pluginId)
-      resumeState = runtimeResumeStateOf(usePluginStore.getState().plugins[pluginId]?.status)
-      quiesced = true
-      await quiesceRuntime(manager, pluginId, resumeState, "transactional-update")
       signal.throwIfAborted()
 
       // Step 4: Commit the exact staged tree with a same-filesystem rename.

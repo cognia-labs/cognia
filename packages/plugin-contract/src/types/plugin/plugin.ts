@@ -3603,28 +3603,110 @@ export interface ChildProcess {
 }
 
 /**
- * Database API for local database operations
+ * One SQLite database per plugin, on the host's disk (desktop and headless
+ * hosts). It is kept apart from the plugin's package: updating or rolling back
+ * the package leaves it alone, uninstalling keeps it unless the person also
+ * chooses to delete the plugin's data, and restoring a plugin backup puts back
+ * the rows of that backup.
+ *
+ * Values, in parameters and in rows:
+ *
+ * | JavaScript                           | SQLite                            |
+ * | ------------------------------------ | --------------------------------- |
+ * | `string`                             | TEXT                              |
+ * | `number`                             | INTEGER or REAL                   |
+ * | `boolean`                            | INTEGER 0 or 1, read as a number  |
+ * | `null`, `undefined`                  | NULL, read as `null`              |
+ * | `Uint8Array`, `ArrayBuffer`, a view  | BLOB, read as `Uint8Array`        |
+ * | any other object or array            | TEXT, its JSON                    |
+ *
+ * Integers beyond `Number.MAX_SAFE_INTEGER` lose precision; store them as text.
+ *
+ * One statement may run for 30 seconds. A write waits a few seconds for a
+ * transaction that is writing, then fails.
  */
 export interface PluginDatabaseAPI {
-  /** Execute a query */
+  /**
+   * Run one statement that returns rows. Needs `database:read`, and also
+   * `database:write` when it writes (`INSERT … RETURNING`).
+   *
+   * A row is an object keyed by column name, so the names of a result must
+   * differ: give the repeated ones of a join an alias, or the query fails.
+   *
+   * A result may hold about 16 MiB. A larger one fails with
+   * `error.details.reason === "RESULT_TOO_LARGE"` (a write has been applied by
+   * then, unless a transaction rolls it back). Read large tables in pages, by
+   * key instead of `OFFSET`:
+   *
+   * ```ts
+   * let after = 0
+   * for (;;) {
+   *   const page = await ctx.db.query<{ id: number; body: string }>(
+   *     "SELECT id, body FROM notes WHERE id > ? ORDER BY id LIMIT 500",
+   *     [after]
+   *   )
+   *   if (page.length === 0) break
+   *   after = page[page.length - 1].id
+   * }
+   * ```
+   */
   query: <T>(sql: string, params?: unknown[]) => Promise<T[]>
-  /** Execute a statement (insert, update, delete) */
+  /**
+   * Run one statement that returns no rows (needs `database:write`). One with
+   * `RETURNING` belongs in {@link query} and is refused here before it runs.
+   */
   execute: (sql: string, params?: unknown[]) => Promise<DatabaseResult>
-  /** Execute multiple statements in a transaction */
+  /**
+   * Run `fn` in one transaction (needs `database:write`; `tx.query` also needs
+   * `database:read`). The host commits when `fn` resolves and rolls back when
+   * it rejects, so `COMMIT`, `END` and `ROLLBACK` are refused inside it.
+   * Savepoints work.
+   *
+   * - A statement error leaves the transaction open: catch it and go on, or
+   *   let it reject. If SQLite itself rolled everything back
+   *   (`INSERT OR ROLLBACK`, `RAISE(ROLLBACK)`), the error has
+   *   `details.reason === "TRANSACTION_ENDED"` and nothing can be committed.
+   * - The host rolls back when `database:write` is revoked, when the plugin
+   *   stops, and on the plugin's next `ctx.db` call once the transaction has
+   *   run no statement for 60 seconds.
+   * - Only `tx` is part of the transaction. Once `tx` has written, a write
+   *   through `ctx.db` inside `fn` waits for that same transaction and fails.
+   * - A plugin may have 16 transactions open.
+   */
   transaction: <T>(fn: (tx: DatabaseTransaction) => Promise<T>) => Promise<T>
-  /** Create a table */
+  /**
+   * Create a table and its indexes together, or neither. An existing table
+   * keeps its columns and rows and gets the declared indexes it lacks. That
+   * fails when its rows break a unique index, when another index has the name,
+   * or when an indexed column does not exist.
+   */
   createTable: (name: string, schema: TableSchema) => Promise<void>
-  /** Drop a table */
+  /** Drop a table with its indexes. A table that does not exist is not an error. */
   dropTable: (name: string) => Promise<void>
-  /** Check if table exists */
+  /** Whether the table exists. SQLite names ignore ASCII case, and so does this. */
   tableExists: (name: string) => Promise<boolean>
 }
 
 export interface DatabaseResult {
+  /** Rows the statement inserted, updated or deleted; 0 for DDL. */
   rowsAffected: number
+  /**
+   * The rowid of the last row this statement inserted. Absent when it inserted
+   * none: an update, a delete, an ignored insert, an upsert that updated. It
+   * means nothing for a `WITHOUT ROWID` table. To get every id, or a key that
+   * is not the rowid, query with `RETURNING`:
+   *
+   * ```ts
+   * const rows = await ctx.db.query<{ id: number }>(
+   *   "INSERT INTO notes (body) VALUES (?), (?) RETURNING id",
+   *   ["first", "second"]
+   * )
+   * ```
+   */
   lastInsertId?: number
 }
 
+/** The statements of one {@link PluginDatabaseAPI.transaction}, valid until its callback settles. */
 export interface DatabaseTransaction {
   query: <T>(sql: string, params?: unknown[]) => Promise<T[]>
   execute: (sql: string, params?: unknown[]) => Promise<DatabaseResult>
@@ -3638,8 +3720,11 @@ export interface TableSchema {
 
 export interface TableColumn {
   name: string
+  /** `boolean` is stored as INTEGER 0 or 1, and `datetime` as TEXT. */
   type: "text" | "integer" | "real" | "blob" | "boolean" | "datetime"
+  /** `false` adds `NOT NULL`. */
   nullable?: boolean
+  /** A constant for inserts that leave the column out, converted like a parameter. */
   default?: unknown
   unique?: boolean
 }

@@ -14,10 +14,37 @@ pub(crate) const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 pub(crate) const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum archive entries, including directories.
 pub(crate) const MAX_ARCHIVE_ENTRIES: usize = 20_000;
+/// What one plugin backup may hold. The host writes these archives itself, so
+/// the ceiling is far above the one for downloads: a plugin whose data
+/// outgrows it can no longer be backed up, and an update needs a backup.
+pub(crate) const BACKUP_LIMITS: ArchiveLimits = ArchiveLimits {
+    entries: 200_000,
+    unpacked_bytes: 4 * 1024 * 1024 * 1024,
+};
 /// Small detached-signature responses never need to exceed this ceiling.
 pub(crate) const MAX_SIGNATURE_BYTES: u64 = 64 * 1024;
 /// Registry and source-control metadata responses are small JSON documents.
 pub(crate) const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+
+/// The size rule of one kind of archive, applied both when it is written and
+/// when it is unpacked, so nothing is written that cannot be read back.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ArchiveLimits {
+    /// Entries, including directories.
+    pub(crate) entries: usize,
+    /// Cumulative regular-file bytes.
+    pub(crate) unpacked_bytes: u64,
+}
+
+impl ArchiveLimits {
+    pub(crate) fn count_entry(&self, seen: &mut usize) -> Result<(), String> {
+        *seen += 1;
+        if *seen > self.entries {
+            return Err(format!("plugin archive exceeds {} entries", self.entries));
+        }
+        Ok(())
+    }
+}
 
 pub(crate) async fn read_response_limited(
     response: reqwest::Response,

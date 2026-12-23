@@ -1131,9 +1131,9 @@ describe("PluginUpdater", () => {
 
     it("tears down a plugin enabled during staging before committing (U18)", async () => {
       const state = mockGetStoreState()
-      backupModule.__createBackupSpy.mockImplementationOnce(async () => {
+      proxyManagerModule.__stageManagedIdeProxySpy.mockImplementationOnce(async () => {
         state.plugins["plugin-a"].status = "enabled"
-        return { success: true, backup: { id: "before-enable" } }
+        return null
       })
       commitStagedPluginUpdate.mockImplementationOnce(async () => {
         expect(state.plugins["plugin-a"].status).toBe("installed")
@@ -1142,6 +1142,21 @@ describe("PluginUpdater", () => {
       expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({ success: true })
       expect(managerModule.__unloadPluginSpy).toHaveBeenCalledTimes(1)
       expect(managerModule.__enablePluginSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it("brings the stopped plugin back when its backup fails", async () => {
+      mockGetStoreState().plugins["plugin-a"].status = "enabled"
+      backupModule.__createBackupSpy.mockResolvedValueOnce({ success: false, error: "disk full" })
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({
+        success: false,
+        error: expect.stringContaining("disk full"),
+      })
+      expect(managerModule.__enablePluginSpy).toHaveBeenCalledWith(
+        "plugin-a",
+        "transactional-update-restore"
+      )
+      expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
+      expect(discardStagedPluginUpdate).toHaveBeenCalledTimes(1)
     })
 
     it("aborts if activation moved back to a live state before commit (U18)", async () => {
@@ -1268,7 +1283,11 @@ describe("PluginUpdater", () => {
       )
       expect(managerModule.__reservePluginRuntimeGraphSpy).toHaveBeenCalledWith("plugin-a")
       expect(managerModule.__releasePluginRuntimeGraphSpy).toHaveBeenCalledTimes(1)
+      // A row saved after the snapshot would be lost by restoring it.
       expect(managerModule.__unloadPluginSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        backupModule.__createBackupSpy.mock.invocationCallOrder[0]
+      )
+      expect(backupModule.__createBackupSpy.mock.invocationCallOrder[0]).toBeLessThan(
         commitStagedPluginUpdate.mock.invocationCallOrder[0]
       )
       expect(stagePluginUpdate.mock.invocationCallOrder[0]).toBeLessThan(

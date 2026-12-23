@@ -777,6 +777,8 @@ pub(crate) fn atomically_install_tree(
     let backup = parent.join(format!(".plugin-backup-{}", uuid::Uuid::new_v4()));
     let had_previous = plugin_dir.exists();
     if had_previous {
+        crate::plugin_data::preserve_package_data(&parent.join(crate::HOST_STATE_DIR), plugin_dir)
+            .map_err(|error| error.to_string())?;
         std::fs::rename(plugin_dir, &backup)
             .map_err(|e| format!("move prior plugin install to backup: {e}"))?;
     }

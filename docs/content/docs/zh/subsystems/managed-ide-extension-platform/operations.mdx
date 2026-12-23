@@ -15,8 +15,8 @@ relay 挂载在 companion 入口的 `/ide/relay/<opaque-id>/`（`protocol/compan
 
 1. `plugin_stage_version` 下载并校验 checksum/signature，在 host-owned transaction storage 解包并校验 manifest/资源，不触碰工作版本。
 2. Renderer 检查权限扩张与声明式 migration plan，并 stage 确定性 proxy。
-3. Host snapshot 旧 package 与 `.host-state`，包括 Managed IDE SQLite state 和 secret index。
-4. 旧 runtime 被 disable/unload，`plugin_commit_staged_update` 用同文件系统 rename 原子提交 staged package。
+3. 旧 runtime 先被 disable/unload，保证 snapshot 之后不再有写入；随后 Host snapshot 旧 package 与 `.host-state`，包括 Managed IDE SQLite state、secret index，以及插件自己的文件和 `ctx.db` 数据库（`.host-state/<plugin id>/data`）。
+4. `plugin_commit_staged_update` 用同文件系统 rename 原子提交 staged package。
 5. 激活精确 staged proxy。code-server host 先尝试 live activation，仅在需要时 restart extension host；handshake 失败则恢复旧 proxy。
 6. Runtime verification 成功后才 finalize transaction。
 

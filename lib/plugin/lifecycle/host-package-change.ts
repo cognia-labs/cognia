@@ -96,7 +96,9 @@ const requestSchemas = {
       execution: executionSchema,
     })
     .strict(),
-  plugin_uninstall: z.object({ pluginId: pluginIdSchema }).strict(),
+  plugin_uninstall: z
+    .object({ pluginId: pluginIdSchema, purgeData: z.boolean().nullish() })
+    .strict(),
   plugin_commit_staged_update: z
     .object({
       pluginId: pluginIdSchema,
@@ -143,9 +145,13 @@ export interface HostPackageChangeDeps {
    * Uninstall through the one host uninstall path (`uninstallPluginForHost`),
    * which removes the row, origin and scheduled tasks and records the sync
    * tombstone after the package. `removePackage` removes a package the
-   * runtime never registered.
+   * runtime never registered. `purgeData` also deletes what the plugin stored.
    */
-  uninstall: (pluginId: string, removePackage: () => Promise<void>) => Promise<void>
+  uninstall: (
+    pluginId: string,
+    removePackage: () => Promise<void>,
+    purgeData: boolean
+  ) => Promise<void>
   /**
    * Tell the headless Node backend's reconciler that the `plugin://runtime-changed`
    * event this change publishes is already applied. Returns a cancel for a
@@ -271,9 +277,16 @@ export async function hostPackageChangeDeps(): Promise<HostPackageChangeDeps> {
     import("@/lib/tauri"),
   ])
   const manager = getPluginManager()
-  const uninstall: HostPackageChangeDeps["uninstall"] = async (pluginId, removePackage) => {
+  const uninstall: HostPackageChangeDeps["uninstall"] = async (
+    pluginId,
+    removePackage,
+    purgeData
+  ) => {
     const { uninstallPluginForHost } = await import("./uninstall-plugin")
-    await uninstallPluginForHost(pluginId, { removeUnregisteredPackage: removePackage })
+    await uninstallPluginForHost(pluginId, {
+      removeUnregisteredPackage: removePackage,
+      ...(purgeData ? { cascade: true } : {}),
+    })
   }
   if (isTauri()) {
     const { invoke } = await import("@tauri-apps/api/core")
@@ -579,9 +592,10 @@ async function changePackage(
       // runtime never registered it), then the row, origin and scheduled
       // tasks go and the tombstone tells paired clients. The headless Node
       // backend's reconciliation of the event that follows finds nothing left.
-      await d.uninstall(request.pluginId, async () => {
+      const removePackage = async () => {
         await d.native(command, request)
-      })
+      }
+      await d.uninstall(request.pluginId, removePackage, request.purgeData === true)
       return null
     }
   }

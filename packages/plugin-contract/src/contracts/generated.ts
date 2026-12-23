@@ -3213,6 +3213,7 @@ export const PLUGIN_API_WIRE_OPS = {
     resourceEffect: {
       kind: "none",
     },
+    requiredPermissions: ["database:write"],
     scopeBinding: "plugin",
     executionPlacement: "host-service",
     introducedIn: "0.9.0",
@@ -3223,6 +3224,7 @@ export const PLUGIN_API_WIRE_OPS = {
     resourceEffect: {
       kind: "none",
     },
+    requiredPermissions: ["database:write"],
     scopeBinding: "plugin",
     executionPlacement: "host-service",
     introducedIn: "0.9.0",
@@ -3233,6 +3235,7 @@ export const PLUGIN_API_WIRE_OPS = {
     resourceEffect: {
       kind: "none",
     },
+    requiredPermissions: ["database:write"],
     scopeBinding: "plugin",
     executionPlacement: "host-service",
     introducedIn: "0.9.0",
@@ -3243,6 +3246,7 @@ export const PLUGIN_API_WIRE_OPS = {
     resourceEffect: {
       kind: "none",
     },
+    requiredPermissions: ["database:write"],
     scopeBinding: "plugin",
     executionPlacement: "host-service",
     introducedIn: "0.9.0",
@@ -3253,6 +3257,7 @@ export const PLUGIN_API_WIRE_OPS = {
     resourceEffect: {
       kind: "none",
     },
+    requiredPermissions: ["database:read"],
     scopeBinding: "plugin",
     executionPlacement: "host-service",
     introducedIn: "0.9.0",

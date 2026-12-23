@@ -44,10 +44,11 @@ Plugin updates use a durable transaction:
    and leaves the working package untouched.
 2. The renderer validates permission expansion and the declarative migration
    plan, then stages the deterministic proxy.
-3. The host snapshots the old package and `.host-state`, including managed IDE
-   SQLite state and secret indexes.
-4. The old runtime is disabled/unloaded and
-   `plugin_commit_staged_update` atomically renames the staged package into
+3. The old runtime is disabled/unloaded, so nothing is saved after the
+   snapshot. The host then snapshots the old package and `.host-state`,
+   including managed IDE SQLite state, secret indexes and the plugin's own
+   files and `ctx.db` database (`.host-state/<plugin id>/data`).
+4. `plugin_commit_staged_update` atomically renames the staged package into
    place.
 5. The exact staged proxy is activated. The code-server host attempts live
    activation first, restarts only the extension host when required, and

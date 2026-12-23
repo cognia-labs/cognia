@@ -49,6 +49,7 @@ import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { PluginUninstallBlockedError, uninstallPluginForHost } from "./uninstall-plugin"
 
 const uninstallPlugin = jest.fn(async (_id: string, _opts?: { purgeData?: boolean }) => {})
+const purgeUnregisteredPlugin = jest.fn(async (_id: string) => {})
 const permissionsDelete = jest.fn(async () => 0)
 const analyticsDelete = jest.fn(async () => 0)
 
@@ -62,7 +63,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockScope.assertActive.mockReset()
   ;(isMirroredPluginClient as jest.Mock).mockReturnValue(false)
-  ;(getPluginManager as jest.Mock).mockReturnValue({ uninstallPlugin })
+  ;(getPluginManager as jest.Mock).mockReturnValue({ uninstallPlugin, purgeUnregisteredPlugin })
   ;(getDb as jest.Mock).mockReturnValue({
     pluginPermissions: { where: () => ({ equals: () => ({ delete: permissionsDelete }) }) },
     pluginAnalytics: { where: () => ({ equals: () => ({ delete: analyticsDelete }) }) },
@@ -81,6 +82,7 @@ describe("uninstallPluginForHost", () => {
     ;(getPluginManager as jest.Mock).mockReturnValue({
       scanPlugins,
       uninstallPlugin,
+      purgeUnregisteredPlugin,
       hasUnresolvedActivationResources,
     })
     await expect(uninstallPluginForHost("p1", { fromCli: true, cascade: true })).rejects.toThrow(
@@ -160,7 +162,20 @@ describe("uninstallPluginForHost", () => {
     setRuntime([])
     await uninstallPluginForHost("draft")
     expect(uninstallPlugin).not.toHaveBeenCalled()
+    expect(purgeUnregisteredPlugin).not.toHaveBeenCalled()
     expect(deletePlugin).toHaveBeenCalledWith("draft")
+  })
+
+  it("deletes the native data an earlier uninstall kept when asked to (N02)", async () => {
+    setRuntime([])
+    await uninstallPluginForHost("gone", { cascade: true })
+    expect(purgeUnregisteredPlugin).toHaveBeenCalledWith("gone")
+    expect(mockRemoveTables).toHaveBeenCalledWith(expect.any(Function), "gone", "purge")
+
+    purgeUnregisteredPlugin.mockRejectedValueOnce(new Error("EBUSY"))
+    ;(deletePlugin as jest.Mock).mockClear()
+    await expect(uninstallPluginForHost("gone", { cascade: true })).rejects.toThrow("EBUSY")
+    expect(deletePlugin).not.toHaveBeenCalled()
   })
 
   it("refuses on a mirrored client (ADR-0258 mirror clause replaces-nothing)", async () => {

@@ -107,7 +107,9 @@ export async function uninstallPluginForHost(
   }
   scope.assertActive()
   if (!plugin && cascade) {
-    // A prior uninstall may have removed the package before Dexie finished.
+    // An earlier uninstall kept the native data, or was interrupted before
+    // Dexie finished.
+    await getPluginManager().purgeUnregisteredPlugin(pluginId)
     const { removePluginTables } = await import("@/lib/plugin/dexie/bridge")
     await removePluginTables(() => getDb(), pluginId, "purge")
   }

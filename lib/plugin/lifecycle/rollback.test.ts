@@ -190,6 +190,11 @@ describe("PluginRollbackManager", () => {
       { id: "newer", pluginId: "plugin-a", version: "1.0.0" },
       { id: "selected", pluginId: "plugin-a", version: "1.0.0" },
     ])
+    // A row saved after the safety snapshot would be lost by restoring it.
+    mockCreateBackup.mockImplementationOnce(async () => {
+      expect(storeState.plugins["plugin-a"].status).toBe("installed")
+      return { success: true }
+    })
     mockRestore.mockImplementation(async () => {
       expect(storeState.plugins["plugin-a"].status).toBe("installed")
       expect(mockManager.unloadPlugin).toHaveBeenCalledWith("plugin-a")
@@ -197,6 +202,7 @@ describe("PluginRollbackManager", () => {
     })
     const result = await manager.restoreBackup("selected")
     expect(result).toMatchObject({ success: true, requiresRestart: false })
+    expect(mockCreateBackup).toHaveBeenCalledTimes(1)
     expect(mockRestore).toHaveBeenCalledWith("selected", mockManager, "1.0.0")
     expect(mockRestoreToVersion).not.toHaveBeenCalled()
     expect(mockCreateBackup).toHaveBeenCalledWith(
@@ -593,6 +599,19 @@ describe("PluginRollbackManager", () => {
       mockManager.scanPlugins.mockImplementation(async () => {
         storeState.plugins["plugin-a"].manifest.version = safetyRestored ? "2.0.0" : "1.0.0"
       })
+    })
+
+    it("restarts the untouched old runtime when the safety snapshot fails", async () => {
+      mockGetBackups.mockReturnValue([{ id: "b1", pluginId: "plugin-a", version: "1.0.0" }])
+      mockCreateBackup.mockResolvedValueOnce({ success: false, error: "disk full" })
+      expect(await manager.rollback("plugin-a", "1.0.0")).toMatchObject({
+        success: false,
+        requiresRestart: false,
+        error: expect.stringContaining("disk full"),
+        rollback: { attempted: true, succeeded: true },
+      })
+      expect(storeState.plugins["plugin-a"].status).toBe("enabled")
+      expect(mockRestore).not.toHaveBeenCalled()
     })
 
     it("restarts the untouched old runtime when the download fails", async () => {

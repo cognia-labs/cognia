@@ -687,7 +687,16 @@ fn restore_decrypted_archive(
 }
 
 pub fn verify_data_directory(data_directory: &Path) -> Result<VerificationResult, String> {
-    verify_data_directory_with_verifier(data_directory, VerifyMode::HeadlessHost, &verify_brain_root)
+    verify_live_directory(data_directory, VerifyMode::HeadlessHost)
+}
+
+fn verify_live_directory(
+    data_directory: &Path,
+    mode: VerifyMode,
+) -> Result<VerificationResult, String> {
+    let result = verify_data_directory_with_verifier(data_directory, mode, &verify_brain_root)?;
+    check_plugin_databases(data_directory, mode)?;
+    Ok(result)
 }
 
 /// Verify every non-rebuildable SQLite database in a desktop Cognia data
@@ -696,11 +705,9 @@ pub async fn verify_desktop_data_directory(
     data_directory: &Path,
 ) -> Result<VerificationResult, String> {
     let dir = data_directory.to_owned();
-    tokio::task::spawn_blocking(move || {
-        verify_data_directory_with_verifier(&dir, VerifyMode::DesktopHost, &verify_brain_root)
-    })
-    .await
-    .map_err(|error| format!("desktop verification worker panicked: {error}"))?
+    tokio::task::spawn_blocking(move || verify_live_directory(&dir, VerifyMode::DesktopHost))
+        .await
+        .map_err(|error| format!("desktop verification worker panicked: {error}"))?
 }
 
 /// Create an encrypted, verified whole-machine SQLite hot backup of a desktop
@@ -988,6 +995,7 @@ fn build_archive_with_roots_and_hook<H: FnOnce()>(
     // write-pause barriers before verification, compression, encryption, and S3 I/O.
     on_snapshot_complete();
     let verification = verify_data_directory_with_verifier(&staged_data, mode, verifier)?;
+    check_plugin_databases(&staged_data, mode)?;
     let database_count = verification
         .checks
         .iter()
@@ -1407,6 +1415,51 @@ fn sqlite_integrity_smoke(root: &Path, mode: VerifyMode) -> Result<Vec<String>, 
         ));
     }
     Ok(checks)
+}
+
+/// Refuse a plugin database that lost its header. Its name has no SQLite
+/// extension, so [`sqlite_integrity_smoke`] takes an empty or cut one for an
+/// ordinary file. Restoring does not check this: an archive written before
+/// this check must stay restorable.
+fn check_plugin_databases(root: &Path, mode: VerifyMode) -> Result<(), String> {
+    visit_files(root, mode == VerifyMode::HeadlessHost, &mut |path| {
+        if is_plugin_database(path) && !is_sqlite_database(path)? {
+            return Err(format!(
+                "plugin database is empty or damaged: {}; restore a backup of that plugin or \
+                 delete the file, then try again",
+                path.strip_prefix(root).unwrap_or(path).display()
+            ));
+        }
+        Ok(())
+    })
+}
+
+/// The databases the plugin runtime opens (`plugin_data.rs` in
+/// `cognia-plugin-runtime`): `<plugins>/.host-state/<id>/data/plugin.db` and
+/// `<plugins>/.host-state/<id>/managed-ide-state.db`. Until a plugin first runs
+/// under a host with that layout, its database is `<plugins>/<id>/data/plugin.db`;
+/// afterwards a file of that name belongs to the package.
+fn is_plugin_database(path: &Path) -> bool {
+    let Some(folder) = path.parent() else {
+        return false;
+    };
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some("managed-ide-state.db") => folder
+            .parent()
+            .is_some_and(|root| root.ends_with(".host-state")),
+        Some("plugin.db") if folder.ends_with("data") => {
+            let Some((owner, root)) = folder
+                .parent()
+                .and_then(|owner| Some((owner.file_name()?, owner.parent()?)))
+            else {
+                return false;
+            };
+            root.ends_with(".host-state")
+                || (root.ends_with("plugins")
+                    && !root.join(".host-state").join(owner).join("data").is_dir())
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -3408,7 +3461,7 @@ mod tests {
         let _c4 = seed_db("cognia/workflow-runs.sqlite", "workflows");
         let _c5 = seed_db("environment.sqlite", "env");
         let _c6 = seed_db("cognia/accounts/acct_a/file-share.sqlite", "fileshare");
-        let _c7 = seed_db("plugins/demo/data/plugin.db", "plugin");
+        let _c7 = seed_db("plugins/.host-state/demo/data/plugin.db", "plugin");
         let _c8 = seed_db("task-workspaces/task-workspaces.sqlite", "workspaces");
         let _c_vec = seed_db("cognia/vectors.sqlite", "rebuildable-vectors");
 
@@ -3463,7 +3516,7 @@ mod tests {
             ("cognia/workflow-runs.sqlite", "workflows"),
             ("environment.sqlite", "env"),
             ("cognia/accounts/acct_a/file-share.sqlite", "fileshare"),
-            ("plugins/demo/data/plugin.db", "plugin"),
+            ("plugins/.host-state/demo/data/plugin.db", "plugin"),
             ("task-workspaces/task-workspaces.sqlite", "workspaces"),
         ] {
             let conn = Connection::open(restored_dir.join(rel)).unwrap();
@@ -3476,6 +3529,63 @@ mod tests {
         let verify = verify_desktop_data_directory(&restored_dir).await.unwrap();
         assert!(verify.sqlite_integrity);
         assert_eq!(verify.file_count, 8);
+    }
+
+    /// N12: these files have no SQLite extension, so without a header they
+    /// used to be archived and reported as verified.
+    #[tokio::test]
+    async fn a_damaged_plugin_database_stops_the_backup_and_is_named() {
+        let source = tempfile::tempdir().unwrap();
+        let archives = tempfile::tempdir().unwrap();
+        let archive = archives.path().join("machine.cgdh");
+        Connection::open(source.path().join("environment.sqlite"))
+            .unwrap()
+            .execute_batch("CREATE TABLE marker (tag TEXT);")
+            .unwrap();
+        let backup = || {
+            create_desktop_hot_backup_with_iterations(
+                source.path(),
+                &[],
+                &archive,
+                "correct-horse-battery",
+                1_000,
+            )
+        };
+        for name in [
+            "plugins/demo/data/plugin.db",
+            "plugins/.host-state/demo/managed-ide-state.db",
+            "plugins/.host-state/demo/data/plugin.db",
+        ] {
+            let database = source.path().join(name);
+            fs::create_dir_all(database.parent().unwrap()).unwrap();
+            for damaged in [&b""[..], b"SQLite format 3", b"not a database at all"] {
+                fs::write(&database, damaged).unwrap();
+                for error in [
+                    backup().await.unwrap_err(),
+                    verify_desktop_data_directory(source.path())
+                        .await
+                        .unwrap_err(),
+                ] {
+                    assert!(error.contains(name), "{error}");
+                }
+                assert!(!archive.exists());
+                // What a restore runs: archives from before this check hold.
+                verify_data_directory_with_verifier(
+                    source.path(),
+                    VerifyMode::DesktopHost,
+                    &verify_brain_root,
+                )
+                .unwrap();
+            }
+            fs::remove_file(&database).unwrap();
+        }
+        // The data folder left the package, so this file came with the package.
+        fs::write(
+            source.path().join("plugins/demo/data/plugin.db"),
+            b"shipped",
+        )
+        .unwrap();
+        backup().await.unwrap();
     }
 
     #[tokio::test]

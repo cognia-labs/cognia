@@ -28,7 +28,7 @@
 //!     read/write, clipboard read/write, network:fetch). `window:*` is UI-only
 //!     and needs none.
 //!   * **fs path-scoping** — every `fs:*` path resolves inside the plugin's own
-//!     `<install_dir>/<plugin_id>/data` sandbox; `..` / absolute paths are
+//!     data folder ([`crate::plugin_data`]); `..` / absolute paths are
 //!     rejected (mirrors the `files.rs` workspace sandbox).
 //!   * **secret namespacing** — `secrets:*` keys live under the keyring
 //!     namespace `plugin:<plugin_id>`, so one plugin can't read another's.
@@ -51,7 +51,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
@@ -74,6 +73,7 @@ pub type AppHandle = tauri::AppHandle;
 pub enum AppHandle {}
 
 use super::{NetworkAccessRule, PluginError, PluginRuntimeState, Result};
+use crate::plugin_db::handle_db;
 
 const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -136,7 +136,7 @@ impl PluginApiError {
             details: None,
         }
     }
-    fn not_supported(api: &str) -> Self {
+    pub(crate) fn not_supported(api: &str) -> Self {
         Self::new(
             "NOT_SUPPORTED",
             format!("plugin API \"{api}\" has no host backend on this platform yet"),
@@ -255,23 +255,16 @@ fn err_response(
 
 /// Resolve a plugin-supplied path inside the plugin's own data sandbox.
 /// Rejects absolute paths and any `..` component so a plugin can never reach
-/// outside `<install_dir>/<plugin_id>/data`. The base dir is created on demand.
+/// outside its data folder.
 pub(crate) fn resolve_scoped(
     state: &PluginRuntimeState,
     plugin_id: &str,
     raw: &str,
 ) -> std::result::Result<PathBuf, PluginApiError> {
-    let base = state.plugin_dir(plugin_id).join("data");
+    let base = plugin_files_dir(state, plugin_id)?;
     let candidate = crate::contained_path::validate_plugin_relative_path(raw).map_err(|error| {
         PluginApiError::permission_denied(format!("fs path is not contained: {raw}: {error}"))
     })?;
-    if let Ok(metadata) = std::fs::symlink_metadata(&base) {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(PluginApiError::permission_denied(
-                "plugin data root must be a non-symlink directory",
-            ));
-        }
-    }
     let mut cursor = base.clone();
     for component in candidate.components() {
         cursor.push(component.as_os_str());
@@ -294,14 +287,20 @@ pub(crate) fn resolve_scoped(
     Ok(base.join(candidate))
 }
 
-fn data_handle_path(raw: &str) -> std::result::Result<PathBuf, PluginApiError> {
-    let relative = crate::contained_path::validate_plugin_relative_path(raw).map_err(|error| {
-        PluginApiError::permission_denied(format!("fs path is not contained: {raw}: {error}"))
-    })?;
-    Ok(PathBuf::from("data").join(relative))
+/// The folder a plugin's relative paths are resolved in: never a link, and
+/// created on first use.
+fn plugin_files_dir(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+) -> std::result::Result<PathBuf, PluginApiError> {
+    crate::plugin_data::data_dir(state, plugin_id)
+        .map_err(|error| PluginApiError::internal(format!("plugin data folder: {error}")))
 }
 
-fn payload_str(payload: &Value, key: &str) -> std::result::Result<String, PluginApiError> {
+pub(crate) fn payload_str(
+    payload: &Value,
+    key: &str,
+) -> std::result::Result<String, PluginApiError> {
     payload
         .get(key)
         .and_then(Value::as_str)
@@ -374,8 +373,8 @@ fn handle_fs(
             let relative = payload_str(payload, "path")?;
             resolve_scoped(state, plugin_id, &relative)?;
             let bytes = crate::contained_path::read_existing_plugin_file_bounded(
-                &state.plugin_dir(plugin_id),
-                &data_handle_path(&relative)?.to_string_lossy(),
+                &plugin_files_dir(state, plugin_id)?,
+                &relative,
                 MAX_PLUGIN_FS_READ_BYTES,
             )
             .map_err(|e| PluginApiError::internal(format!("fs:readText: {e}")))?;
@@ -387,8 +386,8 @@ fn handle_fs(
             let relative = payload_str(payload, "path")?;
             resolve_scoped(state, plugin_id, &relative)?;
             let bytes = crate::contained_path::read_existing_plugin_file_bounded(
-                &state.plugin_dir(plugin_id),
-                &data_handle_path(&relative)?.to_string_lossy(),
+                &plugin_files_dir(state, plugin_id)?,
+                &relative,
                 MAX_PLUGIN_FS_READ_BYTES,
             )
             .map_err(|e| PluginApiError::internal(format!("fs:readBinary: {e}")))?;
@@ -399,8 +398,8 @@ fn handle_fs(
             resolve_scoped(state, plugin_id, &relative)?;
             let content = payload_str(payload, "content")?;
             crate::contained_path::write_plugin_file(
-                &state.plugin_dir(plugin_id),
-                &data_handle_path(&relative)?.to_string_lossy(),
+                &plugin_files_dir(state, plugin_id)?,
+                &relative,
                 content.as_bytes(),
             )
             .map_err(|e| PluginApiError::internal(format!("fs:writeText: {e}")))?;
@@ -411,8 +410,8 @@ fn handle_fs(
             resolve_scoped(state, plugin_id, &relative)?;
             let content = payload_str(payload, "content")?;
             crate::contained_path::append_plugin_file(
-                &state.plugin_dir(plugin_id),
-                &data_handle_path(&relative)?.to_string_lossy(),
+                &plugin_files_dir(state, plugin_id)?,
+                &relative,
                 content.as_bytes(),
             )
             .map_err(|e| PluginApiError::internal(format!("fs:appendText: {e}")))?;
@@ -428,8 +427,8 @@ fn handle_fs(
                 "fs:writeBinary",
             )?;
             crate::contained_path::write_plugin_file(
-                &state.plugin_dir(plugin_id),
-                &data_handle_path(&relative)?.to_string_lossy(),
+                &plugin_files_dir(state, plugin_id)?,
+                &relative,
                 &content,
             )
             .map_err(|e| PluginApiError::internal(format!("fs:writeBinary: {e}")))?;
@@ -466,14 +465,14 @@ fn handle_fs(
             resolve_scoped(state, plugin_id, &src_rel)?;
             resolve_scoped(state, plugin_id, &dest_rel)?;
             let bytes = crate::contained_path::read_existing_plugin_file_bounded(
-                &state.plugin_dir(plugin_id),
-                &data_handle_path(&src_rel)?.to_string_lossy(),
+                &plugin_files_dir(state, plugin_id)?,
+                &src_rel,
                 MAX_PLUGIN_FS_READ_BYTES,
             )
             .map_err(|e| PluginApiError::internal(format!("fs:copy read: {e}")))?;
             crate::contained_path::write_plugin_file(
-                &state.plugin_dir(plugin_id),
-                &data_handle_path(&dest_rel)?.to_string_lossy(),
+                &plugin_files_dir(state, plugin_id)?,
+                &dest_rel,
                 &bytes,
             )
             .map_err(|e| PluginApiError::internal(format!("fs:copy write: {e}")))?;
@@ -520,347 +519,6 @@ fn handle_fs(
             }))
         }
         _ => Err(PluginApiError::not_supported(&format!("fs:{op}"))),
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// db (per-plugin SQLite)
-// ─────────────────────────────────────────────────────────────────────────────
-
-const MAX_CONCURRENT_DB_TXS_PER_PLUGIN: usize = 16;
-
-/// Open a fresh WAL-configured SQLite connection to `<plugin_dir>/data/plugin.db`.
-fn open_plugin_db_connection(
-    state: &PluginRuntimeState,
-    plugin_id: &str,
-) -> std::result::Result<Connection, PluginApiError> {
-    let account = state.active_account.read();
-    if account.is_none() {
-        return Err(PluginApiError::permission_denied(
-            "plugin account is locked or unbound",
-        ));
-    }
-    drop(account);
-    let data_dir = state.plugin_dir(plugin_id).join("data");
-    std::fs::create_dir_all(&data_dir)
-        .map_err(|e| PluginApiError::internal(format!("db: create data dir: {e}")))?;
-    cognia_core::sqlite::open_configured(
-        data_dir.join("plugin.db"),
-        cognia_core::sqlite::SqliteOpenProfile::DurableFull,
-    )
-    .map_err(|e| PluginApiError::internal(format!("db: open: {e}")))
-}
-
-/// Get-or-open the plugin's cached non-transactional SQLite connection at
-/// `<plugin_dir>/data/plugin.db`. Active transactions allocate dedicated
-/// per-`txId` connections in `state.db_transactions` so concurrent transactions
-/// and ordinary queries never collide on a shared connection.
-fn plugin_db_connection(
-    state: &PluginRuntimeState,
-    plugin_id: &str,
-) -> std::result::Result<Arc<Mutex<Connection>>, PluginApiError> {
-    // Keep revocation ordered before cache clearing, including cold opens.
-    let account = state.active_account.read();
-    if account.is_none() {
-        return Err(PluginApiError::permission_denied(
-            "plugin account is locked or unbound",
-        ));
-    }
-    if let Some(conn) = state.db_connections.read().get(plugin_id).cloned() {
-        return Ok(conn);
-    }
-    drop(account);
-    // Open the database file outside the global `db_connections` write lock so
-    // slow disk I/O / WAL recovery for one plugin never stalls other plugins.
-    let conn = open_plugin_db_connection(state, plugin_id)?;
-    let candidate = Arc::new(Mutex::new(conn));
-    let mut connections = state.db_connections.write();
-    if let Some(existing) = connections.get(plugin_id).cloned() {
-        return Ok(existing);
-    }
-    connections.insert(plugin_id.to_string(), candidate.clone());
-    Ok(candidate)
-}
-
-/// Map a JSON parameter to a bindable SQLite value. Objects/arrays are stored as
-/// their JSON text (the only lossless option for an affinity-less column).
-fn json_to_sql(value: &Value) -> rusqlite::types::Value {
-    use rusqlite::types::Value as V;
-    match value {
-        Value::Null => V::Null,
-        Value::Bool(b) => V::Integer(i64::from(*b)),
-        Value::Number(n) => n
-            .as_i64()
-            .map(V::Integer)
-            .unwrap_or_else(|| V::Real(n.as_f64().unwrap_or(0.0))),
-        Value::String(s) => V::Text(s.clone()),
-        other => V::Text(other.to_string()),
-    }
-}
-
-fn db_params(payload: &Value) -> Vec<rusqlite::types::Value> {
-    payload
-        .get("params")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().map(json_to_sql).collect())
-        .unwrap_or_default()
-}
-
-fn sql_to_json(value: ValueRef<'_>) -> Value {
-    match value {
-        ValueRef::Null => Value::Null,
-        ValueRef::Integer(i) => json!(i),
-        ValueRef::Real(f) => json!(f),
-        ValueRef::Text(t) => Value::String(String::from_utf8_lossy(t).into_owned()),
-        ValueRef::Blob(b) => json!(b),
-    }
-}
-
-fn run_query(
-    conn: &Connection,
-    sql: &str,
-    params: &[rusqlite::types::Value],
-) -> std::result::Result<Value, PluginApiError> {
-    let mut stmt = conn
-        .prepare(sql)
-        .map_err(|e| PluginApiError::invalid(format!("db:query prepare: {e}")))?;
-    let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
-    let param_refs: Vec<&dyn rusqlite::ToSql> =
-        params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
-    let mut rows = stmt
-        .query(param_refs.as_slice())
-        .map_err(|e| PluginApiError::invalid(format!("db:query: {e}")))?;
-    let mut out: Vec<Value> = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .map_err(|e| PluginApiError::internal(format!("db:query row: {e}")))?
-    {
-        let mut obj = serde_json::Map::new();
-        for (i, name) in col_names.iter().enumerate() {
-            let v = row
-                .get_ref(i)
-                .map_err(|e| PluginApiError::internal(format!("db:query col: {e}")))?;
-            obj.insert(name.clone(), sql_to_json(v));
-        }
-        out.push(Value::Object(obj));
-    }
-    Ok(Value::Array(out))
-}
-
-fn run_execute(
-    conn: &Connection,
-    sql: &str,
-    params: &[rusqlite::types::Value],
-) -> std::result::Result<Value, PluginApiError> {
-    let param_refs: Vec<&dyn rusqlite::ToSql> =
-        params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
-    let affected = conn
-        .execute(sql, param_refs.as_slice())
-        .map_err(|e| PluginApiError::invalid(format!("db:execute: {e}")))?;
-    Ok(json!({ "rowsAffected": affected, "lastInsertId": conn.last_insert_rowid() }))
-}
-
-/// Quote a SQL identifier, rejecting embedded quotes / NULs so table and column
-/// names from the manifest schema can't break out of the DDL.
-fn quote_ident(name: &str) -> std::result::Result<String, PluginApiError> {
-    if name.is_empty() || name.contains('"') || name.contains('\0') {
-        return Err(PluginApiError::invalid(format!(
-            "invalid identifier: {name}"
-        )));
-    }
-    Ok(format!("\"{name}\""))
-}
-
-fn sql_type_for(col_type: &str) -> &'static str {
-    match col_type {
-        "integer" | "boolean" => "INTEGER",
-        "real" => "REAL",
-        "blob" => "BLOB",
-        _ => "TEXT",
-    }
-}
-
-fn build_create_table(name: &str, schema: &Value) -> std::result::Result<String, PluginApiError> {
-    let table = quote_ident(name)?;
-    let columns = schema
-        .get("columns")
-        .and_then(Value::as_array)
-        .ok_or_else(|| PluginApiError::invalid("createTable: schema.columns must be an array"))?;
-    if columns.is_empty() {
-        return Err(PluginApiError::invalid(
-            "createTable: schema.columns is empty",
-        ));
-    }
-    let mut col_defs: Vec<String> = Vec::new();
-    for col in columns {
-        let col_name = col
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| PluginApiError::invalid("createTable: column missing name"))?;
-        let col_type = col.get("type").and_then(Value::as_str).unwrap_or("text");
-        let mut def = format!("{} {}", quote_ident(col_name)?, sql_type_for(col_type));
-        if col.get("nullable").and_then(Value::as_bool) == Some(false) {
-            def.push_str(" NOT NULL");
-        }
-        if col.get("unique").and_then(Value::as_bool) == Some(true) {
-            def.push_str(" UNIQUE");
-        }
-        col_defs.push(def);
-    }
-    if let Some(pk) = schema.get("primaryKey") {
-        let pk_cols: Vec<String> = match pk {
-            Value::String(s) => vec![quote_ident(s)?],
-            Value::Array(arr) => arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(quote_ident)
-                .collect::<std::result::Result<Vec<_>, _>>()?,
-            _ => Vec::new(),
-        };
-        if !pk_cols.is_empty() {
-            col_defs.push(format!("PRIMARY KEY ({})", pk_cols.join(", ")));
-        }
-    }
-    Ok(format!(
-        "CREATE TABLE IF NOT EXISTS {table} ({})",
-        col_defs.join(", ")
-    ))
-}
-
-/// Per-plugin SQLite operations for `ctx.db.*`. Single-shot query/execute and
-/// table DDL run on the plugin's cached connection, while each `beginTransaction`
-/// allocates a dedicated WAL connection keyed by `(plugin_id, tx_id)` so
-/// concurrent transactions and ordinary statements stay strictly isolated.
-fn handle_db(
-    state: &PluginRuntimeState,
-    plugin_id: &str,
-    op: &str,
-    payload: &Value,
-) -> std::result::Result<Value, PluginApiError> {
-    match op {
-        "beginTransaction" => {
-            let tx_id = payload_str(payload, "txId")?;
-            if tx_id.trim().is_empty() {
-                return Err(PluginApiError::invalid(
-                    "db:beginTransaction requires non-empty txId",
-                ));
-            }
-            let key = (plugin_id.to_string(), tx_id.clone());
-            {
-                let txs = state.db_transactions.read();
-                if txs.contains_key(&key) {
-                    return Err(PluginApiError::invalid(format!(
-                        "db:beginTransaction duplicate txId: {tx_id}"
-                    )));
-                }
-                let active_for_plugin = txs.keys().filter(|(owner, _)| owner == plugin_id).count();
-                if active_for_plugin >= MAX_CONCURRENT_DB_TXS_PER_PLUGIN {
-                    return Err(PluginApiError::invalid(format!(
-                        "db:beginTransaction exceeded concurrent transaction limit ({MAX_CONCURRENT_DB_TXS_PER_PLUGIN})"
-                    )));
-                }
-            }
-            let conn = open_plugin_db_connection(state, plugin_id)?;
-            conn.execute_batch("BEGIN")
-                .map_err(|e| PluginApiError::invalid(format!("db:beginTransaction: {e}")))?;
-            let mut txs = state.db_transactions.write();
-            if txs.contains_key(&key) {
-                let _ = conn.execute_batch("ROLLBACK");
-                return Err(PluginApiError::invalid(format!(
-                    "db:beginTransaction duplicate txId: {tx_id}"
-                )));
-            }
-            txs.insert(key, Arc::new(Mutex::new(conn)));
-            Ok(Value::Null)
-        }
-        "txQuery" | "txExecute" => {
-            let tx_id = payload_str(payload, "txId")?;
-            let key = (plugin_id.to_string(), tx_id.clone());
-            let tx_conn = state
-                .db_transactions
-                .read()
-                .get(&key)
-                .cloned()
-                .ok_or_else(|| {
-                    PluginApiError::invalid(format!("db:{op} unknown or closed txId: {tx_id}"))
-                })?;
-            let conn = tx_conn.lock();
-            if op == "txQuery" {
-                run_query(&conn, &payload_str(payload, "sql")?, &db_params(payload))
-            } else {
-                run_execute(&conn, &payload_str(payload, "sql")?, &db_params(payload))
-            }
-        }
-        "commit" => {
-            let tx_id = payload_str(payload, "txId")?;
-            let key = (plugin_id.to_string(), tx_id.clone());
-            let tx_conn = state
-                .db_transactions
-                .write()
-                .remove(&key)
-                .ok_or_else(|| {
-                    PluginApiError::invalid(format!("db:commit unknown or closed txId: {tx_id}"))
-                })?;
-            let conn = tx_conn.lock();
-            if let Err(e) = conn.execute_batch("COMMIT") {
-                let _ = conn.execute_batch("ROLLBACK");
-                return Err(PluginApiError::invalid(format!("db:commit: {e}")));
-            }
-            Ok(Value::Null)
-        }
-        "rollback" => {
-            let tx_id = payload_str(payload, "txId")?;
-            let key = (plugin_id.to_string(), tx_id.clone());
-            let tx_conn = state
-                .db_transactions
-                .write()
-                .remove(&key)
-                .ok_or_else(|| {
-                    PluginApiError::invalid(format!("db:rollback unknown or closed txId: {tx_id}"))
-                })?;
-            let conn = tx_conn.lock();
-            conn.execute_batch("ROLLBACK")
-                .map_err(|e| PluginApiError::invalid(format!("db:rollback: {e}")))?;
-            Ok(Value::Null)
-        }
-        "query" | "execute" | "createTable" | "dropTable" | "tableExists" => {
-            let conn_handle = plugin_db_connection(state, plugin_id)?;
-            let conn = conn_handle.lock();
-            match op {
-                "query" => run_query(&conn, &payload_str(payload, "sql")?, &db_params(payload)),
-                "execute" => {
-                    run_execute(&conn, &payload_str(payload, "sql")?, &db_params(payload))
-                }
-                "createTable" => {
-                    let name = payload_str(payload, "name")?;
-                    let schema = payload.get("schema").cloned().unwrap_or(Value::Null);
-                    conn.execute_batch(&build_create_table(&name, &schema)?)
-                        .map_err(|e| PluginApiError::invalid(format!("db:createTable: {e}")))?;
-                    Ok(Value::Null)
-                }
-                "dropTable" => {
-                    let name = payload_str(payload, "name")?;
-                    conn.execute_batch(&format!("DROP TABLE IF EXISTS {}", quote_ident(&name)?))
-                        .map_err(|e| PluginApiError::invalid(format!("db:dropTable: {e}")))?;
-                    Ok(Value::Null)
-                }
-                "tableExists" => {
-                    let name = payload_str(payload, "name")?;
-                    let exists = conn
-                        .query_row(
-                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1",
-                            [&name],
-                            |_| Ok(true),
-                        )
-                        .optional()
-                        .map_err(|e| PluginApiError::internal(format!("db:tableExists: {e}")))?
-                        .unwrap_or(false);
-                    Ok(Value::Bool(exists))
-                }
-                _ => unreachable!(),
-            }
-        }
-        _ => Err(PluginApiError::not_supported(&format!("db:{op}"))),
     }
 }
 
@@ -1081,6 +739,54 @@ pub(crate) fn clear_client_secrets(plugin_id: &str) -> std::result::Result<(), S
         cognia_secrets::keyring_secrets::clear(&namespace, &key)?;
     }
     Ok(())
+}
+
+/// Clear the keychain entries of `managedIdeSecrets`. Their only index is a
+/// table in the state database, so this runs before that file may go. An
+/// unreadable index is not an error: it must not make the plugin impossible to
+/// uninstall.
+pub(crate) fn clear_managed_ide_secrets(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+) -> std::result::Result<(), String> {
+    let database = state
+        .plugin_host_state_dir(plugin_id)
+        .join(crate::plugin_data::MANAGED_IDE_DB);
+    if !database.is_file() {
+        return Ok(());
+    }
+    let index = cognia_core::sqlite::open_configured(
+        database,
+        cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+    )
+    .and_then(|connection| {
+        let keys = connection
+            .prepare("SELECT partition, key FROM managed_ide_secret_keys")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+        Ok((connection, keys))
+    });
+    let (connection, keys) = match index {
+        Ok(index) => index,
+        Err(error) => {
+            log::warn!("managed IDE secret index of {plugin_id} is unreadable: {error}");
+            return Ok(());
+        }
+    };
+    for (partition, key) in keys {
+        cognia_secrets::keyring_secrets::clear(
+            &managed_ide_secret_namespace(plugin_id, &partition),
+            &key,
+        )?;
+    }
+    connection
+        .execute("DELETE FROM managed_ide_secret_keys", [])
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn managed_ide_secret_namespace(plugin_id: &str, partition: &str) -> String {
+    format!("plugin-ide:{plugin_id}:{partition}")
 }
 
 fn declared_auth_provider(
@@ -1424,7 +1130,7 @@ fn managed_ide_state_connection(
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| PluginApiError::internal(format!("managed IDE state mkdir: {error}")))?;
     let connection = cognia_core::sqlite::open_configured(
-        data_dir.join("managed-ide-state.db"),
+        data_dir.join(crate::plugin_data::MANAGED_IDE_DB),
         cognia_core::sqlite::SqliteOpenProfile::DurableFull,
     )
     .map_err(|error| PluginApiError::internal(format!("managed IDE state open: {error}")))?;
@@ -1587,7 +1293,7 @@ fn handle_managed_ide_secrets(
     payload: &Value,
 ) -> std::result::Result<Value, PluginApiError> {
     let partition = managed_ide_partition(payload)?;
-    let namespace = format!("plugin-ide:{plugin_id}:{partition}");
+    let namespace = managed_ide_secret_namespace(plugin_id, &partition);
     // Enforce the account-lock gate before touching either keyring or SQLite,
     // and NEVER hold a SQLite connection mutex across OS keyring I/O.
     ensure_managed_ide_account_unlocked(state)?;
@@ -2190,8 +1896,8 @@ async fn handle_network(
             .map_err(|e| PluginApiError::internal(format!("network:download body: {e}")))?;
             resolve_scoped(state, plugin_id, &dest_rel)?;
             crate::contained_path::write_plugin_file(
-                &state.plugin_dir(plugin_id),
-                &data_handle_path(&dest_rel)?.to_string_lossy(),
+                &plugin_files_dir(state, plugin_id)?,
+                &dest_rel,
                 &bytes,
             )
             .map_err(|e| PluginApiError::internal(format!("network:download write: {e}")))?;
@@ -2235,8 +1941,8 @@ async fn handle_network(
             }
             let src = resolve_scoped(state, plugin_id, &file_rel)?;
             let bytes = crate::contained_path::read_existing_plugin_file_bounded(
-                &state.plugin_dir(plugin_id),
-                &data_handle_path(&file_rel)?.to_string_lossy(),
+                &plugin_files_dir(state, plugin_id)?,
+                &file_rel,
                 MAX_PLUGIN_FS_READ_BYTES,
             )
             .map_err(|e| {
@@ -2766,6 +2472,9 @@ async fn dispatch(
     if app.is_none() && is_desktop_ui_only_op(domain, op) {
         return Err(PluginApiError::not_supported(api));
     }
+    if domain == "db" {
+        crate::plugin_db::end_stale_transactions(state, plugin_id);
+    }
     // Host-side permission gate — independent of the renderer guard. A plugin
     // reaching this command directly is still denied without the grant.
     if let Some(perm) = required_permission(domain, op) {
@@ -2775,6 +2484,12 @@ async fn dispatch(
             // up a handle or acting on any live process.
             if api == "shell:release" {
                 payload_str(payload, "id")?;
+                return Ok(Value::Null);
+            }
+            // The transaction was rolled back above, so its rollback has
+            // nothing left to do; its commit is refused.
+            if api == "db:rollback" {
+                payload_str(payload, "txId")?;
                 return Ok(Value::Null);
             }
             return Err(PluginApiError::permission_denied(format!(
@@ -3251,6 +2966,11 @@ fn capability_table() -> Vec<PluginApiCapability> {
         cap("db:execute", true, true, &["database:write"]),
         cap("db:createTable", true, true, &["database:write"]),
         cap("db:dropTable", true, true, &["database:write"]),
+        cap("db:beginTransaction", true, true, &["database:write"]),
+        cap("db:txQuery", true, false, &["database:read"]),
+        cap("db:txExecute", true, true, &["database:write"]),
+        cap("db:commit", true, true, &["database:write"]),
+        cap("db:rollback", true, false, &["database:write"]),
         cap("shell:spawn", true, true, &["process:spawn"]),
         cap("shell:execute", true, true, &["shell:execute"]),
         cap("shell:open", true, true, &["shell:execute"]),
@@ -3318,6 +3038,7 @@ pub async fn plugin_set_network_allowlist(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin_db::plugin_db_connection;
     use crate::{PermissionGrant, PluginRecord, PluginRuntimeSnapshot, PluginRuntimeState};
     use tempfile::TempDir;
 
@@ -3800,7 +3521,7 @@ mod tests {
             "other-secret",
         )
         .unwrap();
-        crate::lifecycle::plugin_uninstall_for_state(&state, "demo".into())
+        crate::lifecycle::plugin_uninstall_for_state(&state, "demo".into(), false)
             .await
             .unwrap();
         assert_eq!(
@@ -4392,14 +4113,14 @@ mod tests {
         assert!(resolve_scoped(&state, "demo", "/etc/passwd").is_err());
         // A clean relative path resolves inside the sandbox.
         let ok = resolve_scoped(&state, "demo", "notes/today.txt").unwrap();
-        assert!(ok.starts_with(state.plugin_dir("demo").join("data")));
+        assert!(ok.starts_with(state.plugin_host_state_dir("demo").join("data")));
     }
 
     #[test]
     fn plugin_file_reads_and_copies_enforce_the_byte_ceiling() {
         let tmp = TempDir::new().unwrap();
         let state = seeded_state(&tmp);
-        let root = state.plugin_dir("demo").join("data");
+        let root = state.plugin_host_state_dir("demo").join("data");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::File::create(root.join("large.txt"))
             .unwrap()
@@ -4475,7 +4196,7 @@ mod tests {
 
         let tmp = TempDir::new().unwrap();
         let state = seeded_state(&tmp);
-        let data = state.plugin_dir("demo").join("data");
+        let data = state.plugin_host_state_dir("demo").join("data");
         let outside = tmp.path().join("outside");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
@@ -4808,10 +4529,9 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\nConnection: close\r\n\r\n".into(),
         )
         .await;
-        let path = data_handle_path("out.bin").unwrap();
-        let dir = state.plugin_dir("demo");
-        crate::contained_path::write_plugin_file(&dir, &path.to_string_lossy(), b"original")
-            .unwrap();
+        let path = "out.bin";
+        let dir = plugin_files_dir(&state, "demo").unwrap();
+        crate::contained_path::write_plugin_file(&dir, path, b"original").unwrap();
         for op in ["fetch", "download", "upload"] {
             let error = handle_network(
                 &state,
@@ -4967,8 +4687,8 @@ mod tests {
         let state = seeded_state(&tmp);
         state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
         crate::contained_path::write_plugin_file(
-            &state.plugin_dir("demo"),
-            &data_handle_path("payload.bin").unwrap().to_string_lossy(),
+            &plugin_files_dir(&state, "demo").unwrap(),
+            "payload.bin",
             b"upload-body",
         )
         .unwrap();
@@ -5357,6 +5077,77 @@ mod tests {
         assert!(err.message.contains("timed out"), "got: {}", err.message);
     }
 
+    #[tokio::test]
+    async fn uninstall_keeps_stored_data_and_drops_credentials_unless_purged() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        let host_state = state.plugin_host_state_dir("demo");
+        let secret_key = format!("token-{}", uuid::Uuid::new_v4());
+        let secret = json!({
+            "scope": ide_scope("acct_a", "local", "/workspace/a", "secrets")["scope"],
+            "key": secret_key,
+            "value": "secret",
+        });
+        let selection = json!({
+            "scope": ide_scope("acct_a", "local", "/workspace/a", "workspace")["scope"],
+            "key": "selection",
+            "value": 7,
+        });
+        // The purge runs without a package: what the first uninstall kept can
+        // still be deleted.
+        for purge_data in [false, true] {
+            for sql in [
+                "CREATE TABLE IF NOT EXISTS kept (id INTEGER)",
+                "INSERT INTO kept VALUES (1)",
+            ] {
+                handle_db(&state, "demo", "execute", &json!({ "sql": sql })).unwrap();
+            }
+            let note = json!({ "path": "notes/today.txt", "content": "mine" });
+            handle_fs(&state, "demo", "writeText", &note).unwrap();
+            handle_managed_ide_state(&state, "demo", "set", &selection).unwrap();
+            handle_managed_ide_secrets(&state, "demo", "set", &secret).unwrap();
+            let node_runtime = host_state.join("node-runtime");
+            std::fs::create_dir_all(&node_runtime).unwrap();
+
+            crate::lifecycle::plugin_uninstall_for_state(&state, "demo".into(), purge_data)
+                .await
+                .unwrap();
+            assert!(!state.plugin_dir("demo").exists());
+            assert!(!node_runtime.exists());
+            assert_eq!(host_state.exists(), !purge_data);
+            // With the state database gone, nothing could find these again.
+            assert_eq!(
+                handle_managed_ide_secrets(&state, "demo", "get", &secret).unwrap(),
+                Value::Null
+            );
+            if purge_data {
+                break;
+            }
+            assert_eq!(
+                handle_managed_ide_secrets(&state, "demo", "keys", &secret).unwrap(),
+                json!([])
+            );
+            assert_eq!(
+                handle_db(
+                    &state,
+                    "demo",
+                    "query",
+                    &json!({ "sql": "SELECT id FROM kept" })
+                )
+                .unwrap(),
+                json!([{ "id": 1 }])
+            );
+            assert_eq!(
+                handle_fs(&state, "demo", "readText", &note).unwrap(),
+                json!("mine")
+            );
+            assert_eq!(
+                handle_managed_ide_state(&state, "demo", "get", &selection).unwrap(),
+                json!(7)
+            );
+        }
+    }
+
     #[test]
     fn db_concurrent_first_access_uses_one_cached_connection() {
         use std::sync::Barrier;
@@ -5392,7 +5183,8 @@ mod tests {
     fn db_failed_open_is_retryable_and_plugin_connections_are_isolated() {
         let tmp = TempDir::new().unwrap();
         let state = seeded_state(&tmp);
-        let data = state.plugin_dir("demo").join("data");
+        let data = state.plugin_host_state_dir("demo").join("data");
+        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
         std::fs::write(&data, "blocked").unwrap();
         assert!(plugin_db_connection(&state, "demo").is_err());
         assert!(!state.db_connections.read().contains_key("demo"));
@@ -5406,8 +5198,14 @@ mod tests {
         let other = plugin_db_connection(&state, "other").unwrap();
         assert!(!Arc::ptr_eq(&demo, &other));
         assert!(!other.lock().table_exists(None, "only_demo").unwrap());
-        assert!(state.plugin_dir("demo").join("data/plugin.db").is_file());
-        assert!(state.plugin_dir("other").join("data/plugin.db").is_file());
+        assert!(state
+            .plugin_host_state_dir("demo")
+            .join("data/plugin.db")
+            .is_file());
+        assert!(state
+            .plugin_host_state_dir("other")
+            .join("data/plugin.db")
+            .is_file());
     }
 
     #[test]
@@ -5460,7 +5258,7 @@ mod tests {
 
         // The file lives inside the plugin's own data sandbox.
         assert!(state
-            .plugin_dir("demo")
+            .plugin_host_state_dir("demo")
             .join("data")
             .join("plugin.db")
             .exists());
@@ -5649,6 +5447,46 @@ mod tests {
         );
     }
 
+    /// N09: authors read the permissions of `ctx.db` in the contract catalog.
+    #[test]
+    fn database_permissions_match_the_contract_catalog() {
+        let catalog: Value = serde_json::from_str(include_str!(
+            "../../../packages/plugin-contract/contract/catalog.json"
+        ))
+        .unwrap();
+        let methods = catalog["apiNamespaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|namespace| namespace["id"] == "db")
+            .unwrap()["methods"]
+            .as_array()
+            .unwrap();
+        let mut checked = 0;
+        for declared in methods.iter().chain(catalog["wireOps"].as_array().unwrap()) {
+            let id = declared["id"].as_str().unwrap();
+            // `db.transaction` is the wire operations it is made of.
+            let op = match id.strip_prefix("db.").or_else(|| id.strip_prefix("db:")) {
+                Some("transaction") => "beginTransaction",
+                Some(op) => op,
+                None => continue,
+            };
+            assert_eq!(
+                declared["requiredPermissions"],
+                json!([required_permission("db", op).unwrap()]),
+                "{id}"
+            );
+            assert!(
+                capability_table()
+                    .iter()
+                    .any(|c| c.api == format!("db:{op}")),
+                "{id}"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 11);
+    }
+
     #[test]
     fn required_permission_matches_capability_table() {
         // In-Rust parity: every supported, permissioned capability's first
@@ -5833,7 +5671,7 @@ mod tests {
     fn repo_cache_dir_is_confined_to_the_plugin_and_rejects_traversal() {
         let tmp = tempfile::TempDir::new().unwrap();
         let state = PluginRuntimeState::new(tmp.path().to_path_buf());
-        let base = state.plugin_dir("demo").join("data");
+        let base = state.plugin_host_state_dir("demo").join("data");
         std::fs::create_dir_all(&base).unwrap();
 
         let path = plugin_workspace_repo_dir_for_state(

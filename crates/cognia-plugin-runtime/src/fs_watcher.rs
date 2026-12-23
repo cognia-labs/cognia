@@ -152,7 +152,7 @@ pub async fn plugin_fs_watch(
         return Err(PluginError::InvalidArgument("watch_id is empty".into()));
     }
     let resolved_path = authorize_watch_path(state.inner(), &plugin_id, &path)?;
-    let data_root = state.plugin_dir(&plugin_id).join("data");
+    let data_root = crate::plugin_data::data_dir(state.inner(), &plugin_id)?;
     let event_name = format!("plugin-fs-watch:{}", watch_id);
     let app_for_watcher = app.clone();
     let recent = Arc::new(Mutex::new(HashMap::<(String, String), Instant>::new()));
@@ -241,7 +241,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let state = PluginRuntimeState::new(tmp.path().to_path_buf());
         *state.active_account.write() = Some("test-account".into());
-        let data_dir = state.plugin_dir("demo").join("data");
+        let data_dir = state.plugin_host_state_dir("demo").join("data");
         std::fs::create_dir_all(data_dir.join("sub")).unwrap();
 
         // Missing filesystem:read permission must be rejected.

@@ -4763,6 +4763,7 @@ describe("PluginManager", () => {
 
       expect(mockInvoke).toHaveBeenCalledWith("plugin_uninstall", {
         pluginId: "to-remove",
+        purgeData: false,
       })
       // A reinstall must not show the removed package's environment state.
       expect(usePythonReadinessStore.getState().byPluginId["to-remove"]).toBeUndefined()
@@ -4774,7 +4775,22 @@ describe("PluginManager", () => {
       expect(removePluginTables.mock.calls[0][0]).toEqual(expect.any(Function))
     })
 
-    it("removes a VS Code extension's own install and state before the plugin directory", async () => {
+    it("purges the native data of a plugin it has no record of, whatever its type", async () => {
+      mockInvoke.mockClear()
+      mockInvoke.mockResolvedValue(undefined)
+      await new PluginManager({ pluginDirectory: "/plugins" }).purgeUnregisteredPlugin("gone")
+      const args = { pluginId: "gone", purgeData: true }
+      expect(mockInvoke.mock.calls).toEqual([
+        ["plugin_vscode_uninstall", args],
+        ["plugin_uninstall", args],
+      ])
+    })
+
+    it.each([
+      [undefined, false],
+      [{ purgeData: false }, false],
+      [{ purgeData: true }, true],
+    ])("removes a VS Code extension before its directory (%j)", async (options, purgeData) => {
       const manifest = { ...createManifest("acme.vsc"), type: "vscode-extension" as const }
       const store = {
         plugins: {
@@ -4798,7 +4814,10 @@ describe("PluginManager", () => {
       await new PluginManager({ pluginDirectory: "/plugins" }).uninstallPlugin("acme.vsc", options)
 
       const commands = mockInvoke.mock.calls.map(([command]) => command)
-      expect(mockInvoke).toHaveBeenCalledWith("plugin_vscode_uninstall", { pluginId: "acme.vsc" })
+      // The native data follows the choice made for the plugin's tables.
+      for (const command of ["plugin_vscode_uninstall", "plugin_uninstall"]) {
+        expect(mockInvoke).toHaveBeenCalledWith(command, { pluginId: "acme.vsc", purgeData })
+      }
       expect(commands.indexOf("plugin_vscode_uninstall")).toBeLessThan(
         commands.indexOf("plugin_uninstall")
       )

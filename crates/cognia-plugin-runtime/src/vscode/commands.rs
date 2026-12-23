@@ -1098,28 +1098,39 @@ pub fn plugin_vscode_list_for_state(state: &VscodeExtensionState) -> Vec<String>
 #[tauri::command]
 pub async fn plugin_vscode_uninstall(
     plugin_id: String,
+    purge_data: Option<bool>,
     state: State<'_, VscodeExtensionState>,
     runtime: State<'_, PluginRuntimeState>,
 ) -> Result<(), VscodeCommandError> {
-    plugin_vscode_uninstall_for_state(state.inner(), runtime.inner(), plugin_id).await
+    plugin_vscode_uninstall_for_state(
+        state.inner(),
+        runtime.inner(),
+        plugin_id,
+        purge_data.unwrap_or(false),
+    )
+    .await
 }
 
-/// Remove a VS Code extension: stop its host, then delete its files and its
-/// state (`vscode-extension-state/<id>`). The files are in one of the two roots
-/// a load accepts: `vscode-extensions/<id>` for a `.vsix`, the plugins root
-/// otherwise. The plugin-runtime uninstall removes the plugin record.
+/// Remove a VS Code extension: stop its host, then delete its files and, with
+/// `purge_data`, its state (`vscode-extension-state/<id>`). The files are in
+/// one of the two roots a load accepts: `vscode-extensions/<id>` for a `.vsix`,
+/// the plugins root otherwise. The plugin-runtime uninstall removes the plugin
+/// record.
 pub async fn plugin_vscode_uninstall_for_state(
     state: &VscodeExtensionState,
     runtime: &PluginRuntimeState,
     plugin_id: String,
+    purge_data: bool,
 ) -> Result<(), VscodeCommandError> {
     crate::validate_plugin_id_path_component(&plugin_id)
         .map_err(|error| VscodeCommandError::new("bad_plugin_id", error.to_string()))?;
-    let dirs = [
+    let mut dirs = vec![
         state.extension_dir(&plugin_id),
         runtime.plugin_dir(&plugin_id),
-        state.state_dir(&plugin_id),
     ];
+    if purge_data {
+        dirs.push(state.state_dir(&plugin_id));
+    }
     // Both held across the deletion. With the turn, a load in progress has
     // published its host, which ends here, and a later load finds no files.
     // With the lease, no write of an ended activation is pending.
@@ -1699,12 +1710,15 @@ rl.on("line", (line) => {
         })
         .await;
 
-        // Uninstall removes the install and the state, and stops the host.
-        plugin_vscode_uninstall_for_state(&state, &runtime, plugin_id.to_string())
-            .await
-            .unwrap();
-        assert!(!install_dir.exists());
-        assert!(!global.exists());
+        // Uninstall removes the install and stops the host. The state stays
+        // for a reinstall unless its removal was asked for.
+        for purge_data in [false, true] {
+            plugin_vscode_uninstall_for_state(&state, &runtime, plugin_id.to_string(), purge_data)
+                .await
+                .unwrap();
+            assert!(!install_dir.exists());
+            assert_eq!(global.exists(), !purge_data);
+        }
         assert!(state.sidecars.read().is_empty());
     }
 
@@ -1791,8 +1805,13 @@ rl.on("line", (line) => {
         }
 
         async fn uninstall(&self) -> Result<(), VscodeCommandError> {
-            plugin_vscode_uninstall_for_state(&self.state, &self.runtime, Self::ID.to_string())
-                .await
+            plugin_vscode_uninstall_for_state(
+                &self.state,
+                &self.runtime,
+                Self::ID.to_string(),
+                true,
+            )
+            .await
         }
 
         fn memento(&self) -> PathBuf {
@@ -1853,7 +1872,8 @@ rl.on("line", (line) => {
             let state = Arc::clone(&recorder.state);
             let runtime = recorder.runtime.clone();
             tokio::spawn(async move {
-                plugin_vscode_uninstall_for_state(&state, &runtime, Recorder::ID.to_string()).await
+                plugin_vscode_uninstall_for_state(&state, &runtime, Recorder::ID.to_string(), true)
+                    .await
             })
         };
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;

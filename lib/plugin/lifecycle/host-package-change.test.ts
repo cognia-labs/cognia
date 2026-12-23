@@ -113,12 +113,14 @@ function host(
     if (world.status === undefined) world.status = "installed"
   })
   // The one host uninstall path (`uninstall-plugin.test.ts` pins what it does).
-  const uninstall = jest.fn(async (_pluginId: string, removePackage: () => Promise<void>) => {
-    world.events.push("uninstall")
-    if (world.status === undefined) await removePackage()
-    world.status = undefined
-    world.recorded = undefined
-  })
+  const uninstall = jest.fn(
+    async (_pluginId: string, removePackage: () => Promise<void>, _purgeData: boolean) => {
+      world.events.push("uninstall")
+      if (world.status === undefined) await removePackage()
+      world.status = undefined
+      world.recorded = undefined
+    }
+  )
   const deps: HostPackageChangeDeps = {
     manager,
     native: native as HostPackageChangeDeps["native"],
@@ -539,7 +541,7 @@ describe("plugin_uninstall", () => {
   it("runs the uninstall every surface runs, so the row and its tombstone go too", async () => {
     const { deps, world, native, uninstall } = host({ status: "enabled" })
     await applyHostPackageChange("plugin_uninstall", { pluginId: "demo" }, deps)
-    expect(uninstall).toHaveBeenCalledWith("demo", expect.any(Function))
+    expect(uninstall).toHaveBeenCalledWith("demo", expect.any(Function), false)
     expect(world.events).toEqual(["uninstall"])
     expect(native).not.toHaveBeenCalled()
   })
@@ -549,6 +551,17 @@ describe("plugin_uninstall", () => {
     await applyHostPackageChange("plugin_uninstall", { pluginId: "demo" }, deps)
     expect(world.events).toEqual(["uninstall", "native:plugin_uninstall"])
     expect(native).toHaveBeenCalledWith("plugin_uninstall", { pluginId: "demo" })
+  })
+
+  it("deletes what the plugin stored only when the caller asks for it", async () => {
+    const { deps, native, uninstall } = host()
+    const request = { pluginId: "demo", purgeData: true }
+    await applyHostPackageChange("plugin_uninstall", request, deps)
+    expect(uninstall).toHaveBeenCalledWith("demo", expect.any(Function), true)
+    expect(native).toHaveBeenCalledWith("plugin_uninstall", request)
+    await expect(
+      applyHostPackageChange("plugin_uninstall", { pluginId: "demo", purgeData: "yes" }, deps)
+    ).rejects.toThrow(/^plugin_change_malformed/)
   })
 
   it("answers a failed uninstall as failed", async () => {
@@ -739,9 +752,14 @@ describe("hostPackageChangeDeps", () => {
   it("uninstalls through the one host uninstall path", async () => {
     const deps = await hostPackageChangeDeps()
     const removePackage = jest.fn(async () => {})
-    await deps.uninstall("demo", removePackage)
-    expect(mockUninstallPluginForHost).toHaveBeenCalledWith("demo", {
+    await deps.uninstall("demo", removePackage, false)
+    expect(mockUninstallPluginForHost).toHaveBeenLastCalledWith("demo", {
       removeUnregisteredPackage: removePackage,
+    })
+    await deps.uninstall("demo", removePackage, true)
+    expect(mockUninstallPluginForHost).toHaveBeenLastCalledWith("demo", {
+      removeUnregisteredPackage: removePackage,
+      cascade: true,
     })
   })
 })

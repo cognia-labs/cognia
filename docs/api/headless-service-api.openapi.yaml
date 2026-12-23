@@ -156134,6 +156134,8 @@ paths:
               properties:
                 pluginId:
                   type: string
+                purgeData:
+                  type: boolean
               additionalProperties: false
       responses:
         "200":
@@ -156665,8 +156667,12 @@ paths:
               properties:
                 pluginId:
                   type: string
+                purgeData:
+                  type: boolean
                 plugin_id:
                   type: string
+                purge_data:
+                  type: boolean
               additionalProperties: false
               allOf:
                 - anyOf:

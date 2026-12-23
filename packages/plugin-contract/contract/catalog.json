@@ -5556,9 +5556,9 @@
         {
           "id": "db.transaction",
           "name": "transaction",
-          "requiredPermissions": ["database:read"],
+          "requiredPermissions": ["database:write"],
           "consentTier": "policy",
-          "risk": "medium",
+          "risk": "high",
           "idempotent": false,
           "cancellable": false,
           "takesCallback": true,
@@ -15559,6 +15559,7 @@
       "resourceEffect": {
         "kind": "none"
       },
+      "requiredPermissions": ["database:write"],
       "scopeBinding": "plugin",
       "executionPlacement": "host-service",
       "introducedIn": "0.9.0"
@@ -15569,6 +15570,7 @@
       "resourceEffect": {
         "kind": "none"
       },
+      "requiredPermissions": ["database:write"],
       "scopeBinding": "plugin",
       "executionPlacement": "host-service",
       "introducedIn": "0.9.0"
@@ -15579,6 +15581,7 @@
       "resourceEffect": {
         "kind": "none"
       },
+      "requiredPermissions": ["database:write"],
       "scopeBinding": "plugin",
       "executionPlacement": "host-service",
       "introducedIn": "0.9.0"
@@ -15589,6 +15592,7 @@
       "resourceEffect": {
         "kind": "none"
       },
+      "requiredPermissions": ["database:write"],
       "scopeBinding": "plugin",
       "executionPlacement": "host-service",
       "introducedIn": "0.9.0"
@@ -15599,6 +15603,7 @@
       "resourceEffect": {
         "kind": "none"
       },
+      "requiredPermissions": ["database:read"],
       "scopeBinding": "plugin",
       "executionPlacement": "host-service",
       "introducedIn": "0.9.0"

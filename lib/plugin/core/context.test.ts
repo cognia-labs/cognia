@@ -81,7 +81,11 @@ import { __resetMcpServerPresetsForTesting } from "@/lib/plugin/registries/mcp-s
 import { __resetNativeAnthropicToolsForTesting } from "@/lib/plugin/registries/native-anthropic-tool-registry"
 import { PluginDisposableScope } from "./disposable-scope"
 import { PluginRegistry } from "./registry"
-import { subscribePluginApiAudit, pluginApiRuntimeForType } from "../contracts/interface-catalog"
+import {
+  getPluginApiMethodContract,
+  subscribePluginApiAudit,
+  pluginApiRuntimeForType,
+} from "../contracts/interface-catalog"
 import { PLUGIN_API_NAMESPACE_CONTRACTS } from "@cognia/plugin-sdk/contracts"
 import { routePythonHostRequest } from "@/lib/plugin/python/host-request-router"
 import { clearAllLinkMatchers, getLinkMatcher } from "@/lib/plugin/api/link-matchers"
@@ -216,9 +220,10 @@ jest.mock("./logger", () => ({
 }))
 
 // Mock rate limiter
+const mockRateLimitCheck = jest.fn<void, [pluginId: string, operation: string]>()
 jest.mock("@/lib/plugin/security/rate-limiter", () => ({
   getPluginRateLimiter: () => ({
-    check: jest.fn(),
+    check: (pluginId: string, operation: string) => mockRateLimitCheck(pluginId, operation),
     checkLimit: jest.fn().mockReturnValue(true),
   }),
 }))
@@ -2760,6 +2765,131 @@ describe("createPluginContext", () => {
         })
       )
       expect(rows).toEqual([{ n: 1 }])
+    })
+
+    describe("ctx.db", () => {
+      /** Answers by api and records what crossed the wire, as JSON carries it. */
+      const databaseHost = (answers: Record<string, unknown> = {}) => {
+        resetPermissionGuard()
+        getPermissionGuard().registerPlugin("test-plugin", ["database:read", "database:write"])
+        mockIsTauri.mockReturnValue(true)
+        const calls: { api: string; payload: Record<string, unknown> }[] = []
+        ;(invoke as jest.Mock).mockReset().mockImplementation(async (_command, { request }) => {
+          calls.push(JSON.parse(JSON.stringify({ api: request.api, payload: request.payload })))
+          return okEnvelope(answers[request.api] ?? null)
+        })
+        const { db } = createPluginContext(createMockPlugin(), mockManager)
+        return { db, calls }
+      }
+      afterEach(() => {
+        jest.useRealTimers()
+        mockRateLimitCheck.mockReset()
+        ;(invoke as jest.Mock).mockReset()
+      })
+
+      it("sends bytes as a blob and returns them as Uint8Array, in and out of a transaction", async () => {
+        const rows = () => [{ id: 1, body: { $blob: "AAH/" }, note: null }]
+        const { db, calls } = databaseHost({ "db:query": rows(), "db:txQuery": rows() })
+        const bytes = Uint8Array.from([0, 1, 255])
+        // Views with an offset must not send the rest of their buffer.
+        const inside = Uint8Array.from([9, 0, 1, 255, 9]).subarray(1, 4)
+        const params = [bytes, bytes.buffer, inside, "text", 2, null, { a: 1 }]
+
+        await db.execute("INSERT", params)
+        const read = [await db.query("SELECT", params)]
+        await db.transaction(async (tx) => {
+          await tx.execute("INSERT", params)
+          read.push(await tx.query("SELECT", params))
+        })
+
+        const blob = { $blob: "AAH/" }
+        const statements = calls.filter(({ payload }) => payload.sql)
+        expect(statements.map(({ api }) => api)).toEqual([
+          "db:execute",
+          "db:query",
+          "db:txExecute",
+          "db:txQuery",
+        ])
+        for (const { payload } of statements) {
+          expect(payload.params).toEqual([blob, blob, blob, "text", 2, null, { a: 1 }])
+        }
+        for (const result of read) expect(result).toEqual([{ id: 1, body: bytes, note: null }])
+      })
+
+      it("stores an object that looks like a blob as the JSON it is", async () => {
+        const { db, calls } = databaseHost()
+        await db.execute("INSERT", [{ $blob: "AAH/" }, { $blob: "AAH/", more: 1 }])
+        expect(calls[0].payload.params).toEqual(['{"$blob":"AAH/"}', { $blob: "AAH/", more: 1 }])
+      })
+
+      it("converts column defaults like parameters", async () => {
+        const { db, calls } = databaseHost()
+        await db.createTable("files", {
+          columns: [
+            { name: "id", type: "integer" },
+            { name: "body", type: "blob", default: Uint8Array.from([0, 1, 255]) },
+            { name: "size", type: "integer", default: 0 },
+          ],
+          indexes: [{ name: "files_size", columns: ["size"] }],
+        })
+        expect(calls[0].payload).toEqual({
+          name: "files",
+          schema: {
+            columns: [
+              { name: "id", type: "integer" },
+              { name: "body", type: "blob", default: { $blob: "AAH/" } },
+              { name: "size", type: "integer", default: 0 },
+            ],
+            indexes: [{ name: "files_size", columns: ["size"] }],
+          },
+        })
+      })
+
+      it("commits a transaction whose statements used the last of the rate limit", async () => {
+        const { PluginRateLimiter, DEFAULT_RATE_LIMITS } = jest.requireActual<
+          typeof import("@/lib/plugin/security/rate-limiter")
+        >("@/lib/plugin/security/rate-limiter")
+        const limiter = new PluginRateLimiter()
+        mockRateLimitCheck.mockImplementation((id, operation) => limiter.check(id, operation))
+        // No token comes back while the clock stands still.
+        jest.useFakeTimers()
+        const { db, calls } = databaseHost()
+        const capacity = DEFAULT_RATE_LIMITS["db:execute"].capacity
+        await db.transaction(async (tx) => {
+          // Opening the transaction took the first token.
+          for (let index = 1; index < capacity; index += 1) await tx.execute("INSERT")
+        })
+        expect(calls.at(-1)?.api).toBe("db:commit")
+        expect(calls.some(({ api }) => api === "db:rollback")).toBe(false)
+
+        // Statements stay limited, and a refused one still rolls back.
+        limiter.reset()
+        await expect(
+          db.transaction(async (tx) => {
+            for (let index = 0; index < capacity; index += 1) await tx.execute("INSERT")
+          })
+        ).rejects.toThrow("Rate limit exceeded for db:execute")
+        expect(calls.at(-1)?.api).toBe("db:rollback")
+      })
+
+      it("asks for the permissions the contract catalog declares", () => {
+        const { db } = databaseHost()
+        const needed = Object.keys(db).map((method) => {
+          const contract = getPluginApiMethodContract(`db.${method}`)
+          return [method, contract?.requiredPermissions] as const
+        })
+        expect(needed).toHaveLength(6)
+        for (const [method, permissions] of needed) {
+          expect(permissions).toHaveLength(1)
+          const other = permissions![0] === "database:read" ? "database:write" : "database:read"
+          resetPermissionGuard()
+          getPermissionGuard().registerPlugin("test-plugin", [other])
+          const refused = createPluginContext(createMockPlugin(), mockManager).db
+          expect(() => (refused[method as "query"] as (sql: string) => unknown)("x")).toThrow(
+            PermissionError
+          )
+        }
+      })
     })
 
     it("network egress persists a host ledger grant after consent on desktop", async () => {

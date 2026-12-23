@@ -2817,17 +2817,73 @@ function createShellAPI(pluginId: string, supported: boolean): PluginShellAPI {
 // Database API
 // =============================================================================
 
+/** A BLOB on the wire, in parameters and in rows (`BLOB_KEY` in `plugin_db.rs`). */
+interface DatabaseBlob {
+  $blob: string
+}
+
+function isDatabaseBlob(value: unknown): value is DatabaseBlob {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Partial<DatabaseBlob>).$blob === "string" &&
+    Object.keys(value).length === 1
+  )
+}
+
+function encodeDatabaseValue(value: unknown): unknown {
+  if (ArrayBuffer.isView(value)) {
+    const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    return { $blob: encodeBase64(bytes) } satisfies DatabaseBlob
+  }
+  // By tag: a plugin's buffer may come from another realm.
+  if (Object.prototype.toString.call(value) === "[object ArrayBuffer]") {
+    return encodeDatabaseValue(new Uint8Array(value as ArrayBuffer))
+  }
+  // Objects are stored as JSON text. One the plugin wrote in the wire form of
+  // a BLOB is no different, so it goes out as that text.
+  return isDatabaseBlob(value) ? JSON.stringify(value) : value
+}
+
+async function invokeDatabaseQuery<T>(
+  pluginId: string,
+  api: "db:query" | "db:txQuery",
+  payload: { txId?: string; sql: string; params?: unknown[] }
+): Promise<T[]> {
+  const rows = await invokePluginApi<Record<string, unknown>[]>(pluginId, api, payload)
+  for (const row of rows) {
+    for (const [column, value] of Object.entries(row)) {
+      if (isDatabaseBlob(value)) row[column] = decodeBase64(value.$blob)
+    }
+  }
+  return rows as T[]
+}
+
+function encodeTableSchema(schema: TableSchema): TableSchema {
+  // The host says what is wrong with a schema that has no columns.
+  if (!Array.isArray(schema?.columns)) return schema
+  return {
+    ...schema,
+    columns: schema.columns.map((column) => ({
+      ...column,
+      default: encodeDatabaseValue(column.default),
+    })),
+  }
+}
+
 function createDatabaseAPI(pluginId: string): PluginDatabaseAPI {
   const rateLimiter = getPluginRateLimiter()
   return {
     query: <T>(sql: string, params?: unknown[]) => {
       rateLimiter.check(pluginId, "db:query")
-      return invokePluginApi<T[]>(pluginId, "db:query", { sql, params })
+      const payload = { sql, params: params?.map(encodeDatabaseValue) }
+      return invokeDatabaseQuery<T>(pluginId, "db:query", payload)
     },
 
     execute: (sql: string, params?: unknown[]) => {
       rateLimiter.check(pluginId, "db:execute")
-      return invokePluginApi<DatabaseResult>(pluginId, "db:execute", { sql, params })
+      const payload = { sql, params: params?.map(encodeDatabaseValue) }
+      return invokePluginApi<DatabaseResult>(pluginId, "db:execute", payload)
     },
 
     transaction: async <T>(fn: (tx: DatabaseTransaction) => Promise<T>): Promise<T> => {
@@ -2839,16 +2895,19 @@ function createDatabaseAPI(pluginId: string): PluginDatabaseAPI {
         const tx: DatabaseTransaction = {
           query: <R>(sql: string, params?: unknown[]) => {
             rateLimiter.check(pluginId, "db:query")
-            return invokePluginApi<R[]>(pluginId, "db:txQuery", { txId, sql, params })
+            const payload = { txId, sql, params: params?.map(encodeDatabaseValue) }
+            return invokeDatabaseQuery<R>(pluginId, "db:txQuery", payload)
           },
           execute: (sql: string, params?: unknown[]) => {
             rateLimiter.check(pluginId, "db:execute")
-            return invokePluginApi<DatabaseResult>(pluginId, "db:txExecute", { txId, sql, params })
+            const payload = { txId, sql, params: params?.map(encodeDatabaseValue) }
+            return invokePluginApi<DatabaseResult>(pluginId, "db:txExecute", payload)
           },
         }
 
         const result = await fn(tx)
-        rateLimiter.check(pluginId, "db:execute")
+        // Ending a transaction is never rate limited: a commit refused here
+        // would throw away statements that were already counted.
         await invokePluginApi<void>(pluginId, "db:commit", { txId })
         return result
       } catch (error) {
@@ -2871,7 +2930,10 @@ function createDatabaseAPI(pluginId: string): PluginDatabaseAPI {
 
     createTable: (name: string, schema: TableSchema) => {
       rateLimiter.check(pluginId, "db:execute")
-      return invokePluginApi<void>(pluginId, "db:createTable", { name, schema })
+      return invokePluginApi<void>(pluginId, "db:createTable", {
+        name,
+        schema: encodeTableSchema(schema),
+      })
     },
 
     dropTable: (name: string) => {

@@ -8738,10 +8738,10 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "db.transaction",
                 "name": "transaction",
                 "requiredPermissions": [
-                    "database:read",
+                    "database:write",
                 ],
                 "consentTier": "policy",
-                "risk": "medium",
+                "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
                 "takesCallback": True,

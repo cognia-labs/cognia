@@ -1818,24 +1818,34 @@ pub async fn plugin_install_for_state(
 pub async fn plugin_uninstall(
     state: State<'_, PluginRuntimeState>,
     plugin_id: String,
+    purge_data: Option<bool>,
 ) -> Result<()> {
-    plugin_uninstall_for_state(state.inner(), plugin_id).await
+    plugin_uninstall_for_state(state.inner(), plugin_id, purge_data.unwrap_or(false)).await
 }
 
 /// Host-neutral uninstall entry used by Tauri and the headless companion host.
+/// The package, its credentials and its derived caches always go. What the
+/// plugin stored (its files, its `ctx.db` database, managed IDE state) goes
+/// only with `purge_data`; otherwise a reinstall finds it again.
 pub async fn plugin_uninstall_for_state(
     state: &PluginRuntimeState,
     plugin_id: String,
+    purge_data: bool,
 ) -> Result<()> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
     stop_node_plugin_process(state, &plugin_id, None).await?;
     state.cleanup_plugin_resources(&plugin_id);
     let install_path = state.plugin_dir(&plugin_id);
     let host_state_path = state.plugin_host_state_dir(&plugin_id);
-    let secret_owner = plugin_id.clone();
+    let owner = plugin_id.clone();
+    let worker = state.clone();
     tokio::task::spawn_blocking(move || {
-        crate::api_bridge::clear_client_secrets(&secret_owner)
+        crate::api_bridge::clear_client_secrets(&owner)
+            .and_then(|()| crate::api_bridge::clear_managed_ide_secrets(&worker, &owner))
             .map_err(|_| PluginError::Internal("plugin client secret cleanup failed".into()))?;
+        if !purge_data {
+            crate::plugin_data::preserve_package_data(&worker.plugin_state_dir, &install_path)?;
+        }
         if install_path.exists() {
             fs::remove_dir_all(&install_path)?;
         }
@@ -1846,7 +1856,14 @@ pub async fn plugin_uninstall_for_state(
                     "plugin host state path is not a trusted directory".into(),
                 ));
             }
-            fs::remove_dir_all(&host_state_path)?;
+            let doomed = if purge_data {
+                host_state_path
+            } else {
+                host_state_path.join(crate::plugin_data::NODE_RUNTIME_DIR)
+            };
+            if doomed.exists() {
+                fs::remove_dir_all(doomed)?;
+            }
         }
         Result::<()>::Ok(())
     })
@@ -1960,6 +1977,14 @@ pub fn plugin_set_status_with_schemes_for_state(
         state.clear_external_url_schemes(&plugin_id);
     } else if let Some(schemes) = allowed_external_schemes {
         state.set_external_url_schemes(&plugin_id, schemes);
+    }
+    // The renderer reports a stop only through this ledger, and "loaded" when
+    // a new script context takes the plugin over: a transaction the previous
+    // context left open has nobody to finish it.
+    match status.as_str() {
+        "enabled" => {}
+        "loaded" => state.end_db_transactions(&plugin_id),
+        _ => state.close_databases(&plugin_id),
     }
     upsert_status(state, &plugin_id, &status)
 }
@@ -3134,6 +3159,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_stopped_plugin_leaves_no_database_or_transaction_open() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        state.activate_account("acct_test").unwrap();
+        for (status, transactions, connections) in [
+            ("enabled", 1, 1),
+            ("loaded", 0, 1),
+            ("disabled", 0, 0),
+            ("error", 0, 0),
+        ] {
+            state.close_databases("demo");
+            for (op, payload) in [
+                (
+                    "execute",
+                    serde_json::json!({ "sql": "PRAGMA user_version = 1" }),
+                ),
+                ("beginTransaction", serde_json::json!({ "txId": "tx" })),
+            ] {
+                crate::plugin_db::handle_db(&state, "demo", op, &payload).unwrap();
+            }
+            plugin_set_status_for_state(&state, "demo".into(), status.into()).unwrap();
+            assert_eq!(state.db_transactions.read().len(), transactions, "{status}");
+            assert_eq!(state.db_connections.read().len(), connections, "{status}");
+        }
+    }
+
     #[tokio::test]
     async fn set_status_preserves_arbitrary_status() {
         let tmp = TempDir::new().unwrap();
@@ -3259,7 +3311,9 @@ mod tests {
         std::fs::create_dir_all(&host_state).unwrap();
         std::fs::write(host_state.join("permissions.json"), "[]").unwrap();
 
-        plugin_uninstall_inner(&state, "demo".into()).await.unwrap();
+        plugin_uninstall_for_state(&state, "demo".into(), true)
+            .await
+            .unwrap();
         assert!(!tmp.path().join("demo").exists());
         assert!(!host_state.exists());
         assert!(state.plugins.read().is_empty());
@@ -3444,19 +3498,6 @@ mod tests {
             },
         );
         Ok(snapshot)
-    }
-    async fn plugin_uninstall_inner(state: &PluginRuntimeState, plugin_id: String) -> Result<()> {
-        let install_path = state.plugin_dir(&plugin_id);
-        let host_state_path = state.plugin_host_state_dir(&plugin_id);
-        if install_path.exists() {
-            fs::remove_dir_all(&install_path)?;
-        }
-        if host_state_path.exists() {
-            fs::remove_dir_all(&host_state_path)?;
-        }
-        state.plugins.write().remove(&plugin_id);
-        state.permissions.write().remove(&plugin_id);
-        Ok(())
     }
     async fn plugin_set_state_inner(
         state: &PluginRuntimeState,

@@ -275,7 +275,20 @@ export class PluginRollbackManager {
 
       signal?.throwIfAborted()
 
-      // Step 1: Create backup if configured
+      // Step 1: Stop the runtime. The TS manager owns frontend modules,
+      // contributions and graph leases. Native status changes alone leave the
+      // old UI and commands alive.
+      reservation = lifecycle.reservePluginRuntimeGraph(pluginId)
+      initialStatus = usePluginStore.getState().plugins[pluginId]?.status
+      resumeState = runtimeResumeStateOf(initialStatus)
+      quiesced = true
+      await quiesceRuntime(lifecycle, pluginId, resumeState, "rollback")
+      // A disabled plugin is still loaded; nothing runs, but its module goes.
+      if (resumeState === "stopped") await lifecycle.unloadPlugin(pluginId)
+      signal?.throwIfAborted()
+
+      // Step 2: Create backup if configured. The runtime is stopped by now:
+      // restoring this snapshot must not lose what the plugin saved after it.
       if (this.config.createBackupBeforeRollback) {
         const backupManager = getPluginBackupManager()
         const backupResult = await backupManager.createBackup(pluginId, {
@@ -291,15 +304,6 @@ export class PluginRollbackManager {
         safetyBackupId = backupResult.backup?.id
       }
       signal?.throwIfAborted()
-      // The TS manager owns frontend modules, contributions and graph leases.
-      // Native status changes alone leave the old UI and commands alive.
-      reservation = lifecycle.reservePluginRuntimeGraph(pluginId)
-      initialStatus = usePluginStore.getState().plugins[pluginId]?.status
-      resumeState = runtimeResumeStateOf(initialStatus)
-      quiesced = true
-      await quiesceRuntime(lifecycle, pluginId, resumeState, "rollback")
-      // A disabled plugin is still loaded; nothing runs, but its module goes.
-      if (resumeState === "stopped") await lifecycle.unloadPlugin(pluginId)
 
       // Step 3: Restore target version
       const assertStopped = async () => {
@@ -453,7 +457,7 @@ export class PluginRollbackManager {
    *
    * Before the package changed, the plugin that was running is still on disk,
    * so its runtime state is restored as an update does. After it changed, the
-   * safety snapshot taken in step 1 restores the package (and the origin a
+   * safety snapshot taken in step 2 restores the package (and the origin a
    * marketplace install re-recorded); the
    * restored package stays inactive and asks for a restart instead of
    * resurrecting the runtime, as a failed update does.

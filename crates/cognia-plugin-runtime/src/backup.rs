@@ -5,6 +5,11 @@
 //! directory is namespace-collocated with installed plugins so a single
 //! `plugin_uninstall` doesn't accidentally drop the tarball — that's
 //! `plugin_backup_delete`'s job.
+//!
+//! An archive holds the package and the host-owned state beside it, which
+//! includes the plugin's files and its `ctx.db` database. Databases go in as
+//! online snapshots ([`crate::plugin_data::visit_consistent`]). Restoring puts
+//! all of it back as it was at that moment.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -19,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use super::{PluginError, PluginRuntimeState, Result};
+use crate::archive_limits::{ArchiveLimits, BACKUP_LIMITS};
+use crate::plugin_data::{visit_consistent, TreeItem};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,15 +66,18 @@ pub async fn plugin_backup_create_for_state(
 ) -> Result<BackupPayload> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
     let state = state.clone();
-    tokio::task::spawn_blocking(move || plugin_backup_create_blocking(&state, plugin_id, label))
-        .await
-        .map_err(|e| PluginError::Internal(format!("backup create worker panicked: {e}")))?
+    tokio::task::spawn_blocking(move || {
+        plugin_backup_create_blocking(&state, plugin_id, label, BACKUP_LIMITS)
+    })
+    .await
+    .map_err(|e| PluginError::Internal(format!("backup create worker panicked: {e}")))?
 }
 
 fn plugin_backup_create_blocking(
     state: &PluginRuntimeState,
     plugin_id: String,
     label: Option<String>,
+    limits: ArchiveLimits,
 ) -> Result<BackupPayload> {
     let plugin_dir = state.plugin_dir(&plugin_id);
     let trees = BackupTrees::for_plugin(state, &plugin_id);
@@ -82,38 +92,30 @@ fn plugin_backup_create_blocking(
         .write(true)
         .create_new(true)
         .open(&archive_path)?;
-    let encoder = GzEncoder::new(archive_file, Compression::default());
-    let mut builder = tar::Builder::new(encoder);
-    if plugin_dir.exists() {
-        builder
-            .append_dir_all(&plugin_id, &plugin_dir)
-            .map_err(|e| PluginError::Internal(format!("tar append: {e}")))?;
+    let written = write_archive(
+        archive_file,
+        &backups,
+        limits,
+        &[
+            (PathBuf::from(&plugin_id), plugin_dir),
+            (
+                Path::new(HOST_STATE_ENTRY).join(&plugin_id),
+                trees.host_state,
+            ),
+            (
+                Path::new(VSCODE_INSTALL_ENTRY).join(&plugin_id),
+                trees.vscode_install,
+            ),
+            (
+                Path::new(VSCODE_STATE_ENTRY).join(&plugin_id),
+                trees.vscode_state,
+            ),
+        ],
+    );
+    if let Err(error) = written {
+        let _ = fs::remove_file(&archive_path);
+        return Err(error);
     }
-    for (archived, source) in [
-        (
-            Path::new(HOST_STATE_ENTRY).join(&plugin_id),
-            trees.host_state.clone(),
-        ),
-        (
-            Path::new(VSCODE_INSTALL_ENTRY).join(&plugin_id),
-            trees.vscode_install.clone(),
-        ),
-        (
-            Path::new(VSCODE_STATE_ENTRY).join(&plugin_id),
-            trees.vscode_state.clone(),
-        ),
-    ] {
-        if source.exists() {
-            builder
-                .append_dir_all(&archived, &source)
-                .map_err(|e| PluginError::Internal(format!("tar {}: {e}", archived.display())))?;
-        }
-    }
-    builder
-        .into_inner()
-        .map_err(|e| PluginError::Internal(format!("gzip finalize: {e}")))?
-        .finish()
-        .map_err(|e| PluginError::Internal(format!("gzip finish: {e}")))?;
     let size_bytes = fs::metadata(&archive_path)?.len();
     Ok(BackupPayload {
         backup_id,
@@ -123,6 +125,76 @@ fn plugin_backup_create_blocking(
         size_bytes,
         path: archive_path.to_string_lossy().into_owned(),
     })
+}
+
+/// Write each existing `(archived path, tree)` under the limits its restore
+/// will apply. Links are left out: a restore refuses them, and following one
+/// would archive a file from outside the plugin.
+fn write_archive(
+    archive: File,
+    scratch_root: &Path,
+    limits: ArchiveLimits,
+    trees: &[(PathBuf, PathBuf)],
+) -> Result<()> {
+    let scratch = tempfile::Builder::new()
+        .prefix(".snapshot-")
+        .tempdir_in(scratch_root)?;
+    let mut builder = tar::Builder::new(GzEncoder::new(archive, Compression::default()));
+    let mut entries = 0_usize;
+    let mut unpacked = 0_u64;
+    for (archived, tree) in trees {
+        if !tree.exists() {
+            continue;
+        }
+        limits
+            .count_entry(&mut entries)
+            .map_err(PluginError::InvalidArgument)?;
+        builder.append_dir(archived, tree)?;
+        visit_consistent(tree, scratch.path(), &mut |relative, item| {
+            let archived = archived.join(relative);
+            if matches!(item, TreeItem::Link(_)) {
+                log::warn!("plugin backup leaves out the link {}", archived.display());
+                return Ok(());
+            }
+            limits
+                .count_entry(&mut entries)
+                .map_err(PluginError::InvalidArgument)?;
+            match item {
+                TreeItem::Dir(path) => builder.append_dir(&archived, path)?,
+                TreeItem::File(path) => {
+                    let file = File::open(path)?;
+                    let metadata = file.metadata()?;
+                    unpacked = unpacked.saturating_add(metadata.len());
+                    if unpacked > limits.unpacked_bytes {
+                        return Err(PluginError::InvalidArgument(format!(
+                            "plugin data is larger than the {} bytes a backup can restore",
+                            limits.unpacked_bytes
+                        )));
+                    }
+                    let mut header = tar::Header::new_gnu();
+                    header.set_metadata(&metadata);
+                    // The header promises this length. A file that shrank or
+                    // grew meanwhile would shift every entry after it.
+                    let mut content = file.take(metadata.len());
+                    builder.append_data(&mut header, &archived, &mut content)?;
+                    if content.limit() != 0 {
+                        return Err(PluginError::Internal(format!(
+                            "{} changed while it was backed up; try again",
+                            archived.display()
+                        )));
+                    }
+                }
+                TreeItem::Link(_) => {}
+            }
+            Ok(())
+        })?;
+    }
+    builder
+        .into_inner()
+        .map_err(|e| PluginError::Internal(format!("gzip finalize: {e}")))?
+        .finish()
+        .map_err(|e| PluginError::Internal(format!("gzip finish: {e}")))?;
+    Ok(())
 }
 
 #[cfg(feature = "tauri-host")]
@@ -156,7 +228,13 @@ async fn restore_backup(
     crate::validate_plugin_id_path_component(&plugin_id)?;
     let state = state.clone();
     tokio::task::spawn_blocking(move || {
-        plugin_backup_restore_blocking(&state, plugin_id, backup_id, expected_version.as_deref())
+        plugin_backup_restore_blocking(
+            &state,
+            plugin_id,
+            backup_id,
+            expected_version.as_deref(),
+            BACKUP_LIMITS,
+        )
     })
     .await
     .map_err(|e| PluginError::Internal(format!("backup restore worker panicked: {e}")))?
@@ -167,6 +245,7 @@ fn plugin_backup_restore_blocking(
     plugin_id: String,
     backup_id: String,
     expected_version: Option<&str>,
+    limits: ArchiveLimits,
 ) -> Result<()> {
     let _guard = crate::marketplace::INSTALL_COMMIT_LOCK
         .lock()
@@ -204,13 +283,9 @@ fn plugin_backup_restore_blocking(
         .entries()
         .map_err(|e| PluginError::Internal(format!("read backup entries: {e}")))?
     {
-        entry_count += 1;
-        if entry_count > crate::archive_limits::MAX_ARCHIVE_ENTRIES {
-            return Err(PluginError::InvalidArgument(format!(
-                "backup archive exceeds {} entries",
-                crate::archive_limits::MAX_ARCHIVE_ENTRIES
-            )));
-        }
+        limits
+            .count_entry(&mut entry_count)
+            .map_err(PluginError::InvalidArgument)?;
         let mut entry =
             entry.map_err(|e| PluginError::Internal(format!("read backup entry: {e}")))?;
         let path = entry
@@ -245,7 +320,7 @@ fn plugin_backup_restore_blocking(
                 &mut entry,
                 &mut out,
                 &mut total_unpacked,
-                crate::archive_limits::MAX_UNPACKED_BYTES,
+                limits.unpacked_bytes,
                 &path.to_string_lossy(),
             )
             .map_err(PluginError::InvalidArgument)?;
@@ -293,6 +368,9 @@ fn plugin_backup_restore_blocking(
     let mut descriptor = File::create(transaction.path().join("restore.json"))?;
     descriptor.write_all(&serde_json::to_vec(&journal)?)?;
     descriptor.sync_all()?;
+    // An open connection would follow the files out of the way and keep
+    // writing to them, unseen by the restored plugin.
+    state.close_databases(&plugin_id);
     // Keep the journal through both error unwinding and hard process death.
     let scratch = transaction.keep();
     let promote = (|| -> Result<()> {
@@ -892,6 +970,148 @@ mod tests {
             b"{\"n\":1}"
         );
         assert!(!state.plugin_dir("acme.tools").exists());
+    }
+
+    /// N03, and the connection a running host still holds when it restores.
+    #[tokio::test]
+    async fn a_database_in_use_is_backed_up_whole_and_restored_for_the_next_statement() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        state.activate_account("acct_test").unwrap();
+        seed_plugin_dir(&state, "demo", r#"{"id":"demo","version":"1.0.0"}"#);
+        let call = |op: &str, sql: &str| {
+            let payload = serde_json::json!({ "txId": "tx", "sql": sql });
+            crate::plugin_db::handle_db(&state, "demo", op, &payload).unwrap()
+        };
+        call("execute", "CREATE TABLE rows (id INTEGER)");
+        call("execute", "INSERT INTO rows VALUES (1)");
+        call("beginTransaction", "");
+        call("txExecute", "INSERT INTO rows VALUES (2)");
+        let backup = plugin_backup_create_for_state(&state, "demo".into(), None)
+            .await
+            .unwrap();
+        let names: Vec<String> =
+            tar::Archive::new(GzDecoder::new(File::open(&backup.path).unwrap()))
+                .entries()
+                .unwrap()
+                .map(|entry| entry.unwrap().path().unwrap().display().to_string())
+                .collect();
+        assert!(names.contains(&".host-state/demo/data/plugin.db".to_string()));
+        assert!(
+            !names.iter().any(|name| name.contains("plugin.db-")),
+            "{names:?}"
+        );
+        call("commit", "");
+        assert_eq!(
+            call("query", "SELECT count(*) AS n FROM rows"),
+            serde_json::json!([{ "n": 2 }])
+        );
+
+        plugin_backup_restore_for_state(&state, "demo".into(), backup.backup_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            call("query", "SELECT id FROM rows"),
+            serde_json::json!([{ "id": 1 }])
+        );
+        call("execute", "INSERT INTO rows VALUES (3)");
+        let on_disk = state.plugin_host_state_dir("demo").join("data/plugin.db");
+        let saved: i64 = rusqlite::Connection::open(on_disk)
+            .unwrap()
+            .query_row("SELECT sum(id) FROM rows", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved, 4);
+    }
+
+    /// An archive made while the database was still inside the package.
+    #[tokio::test]
+    async fn a_backup_from_before_the_data_folder_moved_restores_its_rows() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        state.activate_account("acct_test").unwrap();
+        seed_plugin_dir(&state, "demo", r#"{"id":"demo","version":"1.0.0"}"#);
+        let data = state.plugin_dir("demo").join("data");
+        fs::create_dir_all(&data).unwrap();
+        rusqlite::Connection::open(data.join("plugin.db"))
+            .unwrap()
+            .execute_batch("CREATE TABLE rows (id INTEGER); INSERT INTO rows VALUES (1);")
+            .unwrap();
+        let backup = plugin_backup_create_for_state(&state, "demo".into(), None)
+            .await
+            .unwrap();
+        let call = |op: &str, sql: &str| {
+            let payload = serde_json::json!({ "sql": sql });
+            crate::plugin_db::handle_db(&state, "demo", op, &payload).unwrap()
+        };
+        call("execute", "INSERT INTO rows VALUES (2)");
+        plugin_backup_restore_for_state(&state, "demo".into(), backup.backup_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            call("query", "SELECT id FROM rows"),
+            serde_json::json!([{ "id": 1 }])
+        );
+    }
+
+    /// N11: creation used to have no limit, so an archive could be written
+    /// that every restore refuses.
+    #[test]
+    fn a_backup_that_could_not_be_restored_is_not_created() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        let contents = r#"{"id":"demo"}"#;
+        seed_plugin_dir(&state, "demo", contents);
+        // The package folder and its manifest.
+        let exact = ArchiveLimits {
+            entries: 2,
+            unpacked_bytes: contents.len() as u64,
+        };
+        let create = |limits| plugin_backup_create_blocking(&state, "demo".into(), None, limits);
+        let restore = |backup_id: &str, limits| {
+            plugin_backup_restore_blocking(&state, "demo".into(), backup_id.into(), None, limits)
+        };
+        let backup = create(exact).unwrap();
+        restore(&backup.backup_id, exact).unwrap();
+        let files = || fs::read_dir(backups_dir(&state)).unwrap().count();
+        let before = files();
+        for limits in [
+            ArchiveLimits {
+                entries: 1,
+                ..exact
+            },
+            ArchiveLimits {
+                unpacked_bytes: exact.unpacked_bytes - 1,
+                ..exact
+            },
+        ] {
+            assert!(create(limits).is_err());
+            assert_eq!(files(), before, "no partial archive or snapshot is left");
+            assert!(restore(&backup.backup_id, limits).is_err());
+        }
+        assert_eq!(
+            fs::read_to_string(state.plugin_dir("demo").join("manifest.json")).unwrap(),
+            contents
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_in_the_package_does_not_make_the_backup_unrestorable() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        seed_plugin_dir(&state, "demo", r#"{"id":"demo","version":"1.0.0"}"#);
+        let outside = tmp.path().join("outside");
+        fs::write(&outside, b"not the plugin's").unwrap();
+        let link = state.plugin_dir("demo").join("link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let backup = plugin_backup_create_for_state(&state, "demo".into(), None)
+            .await
+            .unwrap();
+        plugin_backup_restore_for_state(&state, "demo".into(), backup.backup_id)
+            .await
+            .unwrap();
+        assert!(state.plugin_dir("demo").join("manifest.json").is_file());
+        assert!(fs::symlink_metadata(&link).is_err());
     }
 
     #[tokio::test]

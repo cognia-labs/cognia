@@ -338,6 +338,15 @@ async fn uninstall_inner(
         anyhow::bail!("Desktop uninstall did not remove the plugin package; retry after discovery");
     }
     if purge_data {
+        // The renderer deletes nothing for a plugin it no longer knows, which
+        // is every plugin whose data an earlier uninstall kept.
+        cognia_plugin_runtime::lifecycle::plugin_uninstall_for_state(
+            plugin_state.inner(),
+            plugin_id.to_owned(),
+            true,
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("Plugin data cleanup failed: {error}. Retry."))?;
         let id = plugin_id.to_owned();
         tokio::task::spawn_blocking(move || {
             cognia_plugin_runtime::api_bridge::purge_plugin_keyring(&id)
