@@ -42,36 +42,162 @@ use cognia_remote_desktop::{
     session::{Principal, SessionMode},
 };
 
-/// Active multi-tenant assistance guards keyed by `session_id` (ADR-0272 §7.3).
-static ASSISTANCE_GUARDS: Lazy<Mutex<HashMap<String, AssistanceSessionGuard>>> =
+/// Host-minted binding for exactly one native viewer. The pool owns the
+/// revocation fence, including the live generation and owner consent.
+pub struct AssistanceBinding {
+    pub guard: AssistanceSessionGuard,
+    pub tenant: String,
+    pub org: String,
+    pub viewer: String,
+    pub device: String,
+    pub mode: SessionMode,
+    pub expires: std::time::Instant,
+    pub live: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl AssistanceBinding {
+    fn check(
+        &self,
+        viewer: &str,
+        device: &str,
+        now: std::time::Instant,
+    ) -> Result<(), &'static str> {
+        let guard = &self.guard;
+        if self.viewer != viewer
+            || self.device != device
+            || viewer.is_empty()
+            || self.org.is_empty()
+            || self.tenant.is_empty()
+            || device.is_empty()
+            || guard.allocation_generation == 0
+            || guard.owner_user_id.is_empty()
+            || guard.desktop_id.is_empty()
+        {
+            return Err("assistance_recipient_mismatch");
+        }
+        if now >= self.expires || !(self.live)() || guard.permissions.native_protocol_bypass_allowed
+        {
+            return Err("assistance_expired_or_revoked");
+        }
+        if viewer != guard.owner_user_id && !guard.permissions.observe {
+            return Err("assistance_observe_not_authorized");
+        }
+        guard.check_frame_emission(guard.allocation_generation, None)?;
+        if self.mode == SessionMode::Control {
+            if !guard.holder.as_ref().is_some_and(|h| h.controller_user_id==viewer
+                && h.controller_device_id==device && h.control_epoch==guard.control_epoch && h.expires_at > now)
+                || (viewer != guard.owner_user_id && (!guard.permissions.input ||
+                    guard.projection != cognia_remote_desktop::assistance::ProjectionScope::IsolatedAssistanceGuest)) {
+                return Err("assistance_input_not_authorized");
+            }
+        }
+        Ok(())
+    }
+}
+
+static ASSISTANCE_GUARDS: Lazy<Mutex<HashMap<String, Arc<AssistanceBinding>>>> =
     Lazy::new(Default::default);
 
-pub fn register_assistance_guard(session_id: impl Into<String>, guard: AssistanceSessionGuard) {
-    ASSISTANCE_GUARDS.lock().insert(session_id.into(), guard);
+pub fn register_assistance_guard(
+    session_id: &str,
+    binding: AssistanceBinding,
+) -> Result<(), &'static str> {
+    let now = std::time::Instant::now();
+    if !valid_session_id(session_id)
+        || binding.expires.saturating_duration_since(now)
+            > Duration::from_secs(cognia_core::deployment::Q1_ASSISTANCE_MAX_SECS)
+    {
+        return Err("assistance_invalid_session");
+    }
+    binding.check(&binding.viewer, &binding.device, now)?;
+    let mut guards = ASSISTANCE_GUARDS.lock();
+    guards.retain(|_, entry| entry.expires > now);
+    if guards.contains_key(session_id) {
+        return Err("assistance_session_already_bound");
+    }
+    guards.insert(session_id.to_owned(), Arc::new(binding));
+    Ok(())
 }
 
-pub fn remove_assistance_guard(session_id: &str) -> Option<AssistanceSessionGuard> {
-    ASSISTANCE_GUARDS.lock().remove(session_id)
+pub fn remove_assistance_guard(session_id: &str, device: &str) {
+    let mut guards = ASSISTANCE_GUARDS.lock();
+    if guards
+        .get(session_id)
+        .is_some_and(|entry| entry.device == device)
+    {
+        guards.remove(session_id);
+    }
 }
 
-/// Gate WebSocket remote-desktop attachment against any registered assistance
-/// privacy guard (lock-screen stream cut, generation match, observe permission).
-/// `viewer_user_id` must be the authenticated person's user ID (never a device ID).
+/// Signaling allocates its transport before the RFB handshake supplies the
+/// session ID. The handshake revalidates that exact ID before sending bytes.
+pub(crate) fn has_bound_viewer(tenant: &str, device: &str) -> bool {
+    let ids: Vec<_> = ASSISTANCE_GUARDS.lock().iter()
+        .filter(|(_, binding)| binding.tenant == tenant && binding.device == device)
+        .map(|(id, _)| id.clone()).collect();
+    ids.iter().any(|id| validate_assistance_ws_attach(id, Some(tenant), device).is_ok())
+}
+
 pub fn validate_assistance_ws_attach(
     session_id: &str,
-    viewer_user_id: Option<&str>,
+    tenant_id: Option<&str>,
+    device_id: &str,
 ) -> Result<(), &'static str> {
-    let guards = ASSISTANCE_GUARDS.lock();
-    let Some(guard) = guards.get(session_id) else {
+    if crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::SingleUser {
         return Ok(());
-    };
-    let Some(viewer_user_id) = viewer_user_id.filter(|v| !v.trim().is_empty()) else {
-        return Err("assistance_viewer_identity_unbound");
-    };
-    if viewer_user_id != guard.owner_user_id && !guard.permissions.observe {
-        return Err("assistance_observe_not_authorized");
     }
-    guard.check_frame_emission(guard.allocation_generation, None).map(|_| ())
+    let binding = ASSISTANCE_GUARDS
+        .lock()
+        .get(session_id)
+        .cloned()
+        .ok_or("assistance_guard_required")?;
+    let switches = cognia_core::deployment::OrgCapabilitySwitches::from_env();
+    use cognia_sandbox_pool::capability_proof::CapabilityPath;
+    if !crate::host_surface_gate::execution_enabled()
+        || cognia_sandbox_pool::boot::require_active_proof(CapabilityPath::MemberDesktop).is_err()
+        || (binding.viewer != binding.guard.owner_user_id
+            && cognia_sandbox_pool::boot::require_active_proof(CapabilityPath::Assistance).is_err())
+        || !switches.member_desktop
+        || tenant_id.is_some_and(|tenant| tenant != binding.tenant)
+        || (binding.viewer != binding.guard.owner_user_id
+            && (!switches.assistance
+                || (binding.mode == SessionMode::Control && !switches.assistance_input)))
+    {
+        return Err("assistance_disabled");
+    }
+    let user = crate::security_store::security_store()
+        .and_then(|store| {
+            store
+                .active_oidc_device_person(&binding.tenant, device_id)
+                .ok()
+                .flatten()
+        })
+        .ok_or("assistance_viewer_identity_unbound")?;
+    let person = crate::host_surface_gate::Person {
+        org: user.org_id.to_string(),
+        user: user.user_id.to_string(),
+    };
+    if person.org != binding.org || crate::standing::authority().revocation(&person).is_some() {
+        return Err("assistance_recipient_mismatch");
+    }
+    binding.check(&person.user, device_id, std::time::Instant::now())
+}
+
+struct ViewerAdmission {
+    session: String,
+    device: String,
+    tenant: Option<String>,
+}
+
+impl ViewerAdmission {
+    fn valid(&self) -> bool {
+        validate_assistance_ws_attach(&self.session, self.tenant.as_deref(), &self.device).is_ok()
+    }
+}
+impl Drop for ViewerAdmission {
+    fn drop(&mut self) {
+        remove_assistance_guard(&self.session, &self.device);
+    }
 }
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -136,6 +262,14 @@ pub fn device_admitted(tenant_id: Option<&str>, device_id: &str, mode: SessionMo
     }
     let capability = match mode {
         SessionMode::View => "host.observe",
+        // In an organization the only sessions are of the member's own desktop,
+        // which its guard checks. Administering the Host is not needed for it.
+        SessionMode::Control
+            if crate::deployment::deployment_mode()
+                == crate::deployment::DeploymentMode::MultiTenant =>
+        {
+            "host.observe"
+        }
         SessionMode::Control => "host.admin",
     };
     store
@@ -235,12 +369,7 @@ pub async fn ws_remote_desktop_handler(
             serde_json::json!({}),
         );
     }
-    let viewer_user_id = store
-        .active_oidc_device_person(&tenant_id, &device_id)
-        .ok()
-        .flatten()
-        .map(|person| person.user_id.to_string());
-    if let Err(code) = validate_assistance_ws_attach(&session_id, viewer_user_id.as_deref()) {
+    if let Err(code) = validate_assistance_ws_attach(&session_id, Some(&tenant_id), &device_id) {
         return crate::api::public_error_response(
             StatusCode::FORBIDDEN,
             code,
@@ -263,7 +392,16 @@ pub async fn ws_remote_desktop_handler(
         .max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| {
-            pump_socket(socket, viewer, native_frames, tenant_id, device_id, origin, closures)
+            pump_socket(
+                socket,
+                viewer,
+                native_frames,
+                tenant_id,
+                device_id,
+                session_id,
+                origin,
+                closures,
+            )
         })
 }
 
@@ -275,9 +413,18 @@ async fn pump_socket(
     native_frames: bool,
     tenant_id: String,
     device_id: String,
+    session_id: String,
     origin: Option<String>,
     mut closures: tokio::sync::broadcast::Receiver<crate::standing::SocketClosure>,
 ) {
+    let admission = ViewerAdmission {
+        session: session_id,
+        device: device_id.clone(),
+        tenant: Some(tenant_id.clone()),
+    };
+    if !admission.valid() {
+        return;
+    }
     let (mut sink, mut stream) = socket.split();
     if !crate::web_origin::allows_live_origin(origin.as_deref()) {
         let _ = sink
@@ -298,7 +445,7 @@ async fn pump_socket(
                 *last_inbound.lock() = tokio::time::Instant::now();
                 match message {
                     Message::Binary(bytes) => {
-                        if writer.write_all(&bytes).await.is_err() {
+                        if !admission.valid() || writer.write_all(&bytes).await.is_err() {
                             break;
                         }
                     }
@@ -339,7 +486,7 @@ async fn pump_socket(
                         frame_res = cognia_remote_desktop::frames::read_frame(&mut reader) => {
                             match frame_res {
                                 Ok(frame) => {
-                                    if sink_ref.send(Message::Binary(frame.into())).await.is_err() {
+                                    if !admission.valid() || sink_ref.send(Message::Binary(frame.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -375,6 +522,7 @@ async fn pump_socket(
                                 break;
                             }
                             Ok(read) => {
+                                if !admission.valid() { break; }
                                 if sink_ref
                                     .send(Message::Binary(buffer[..read].to_vec().into()))
                                     .await
@@ -418,6 +566,7 @@ async fn pump_socket(
                         }
                     }
                     _ = authorization.tick() => {
+                        if !admission.valid() { break "assistance_expired_or_revoked"; }
                         if !crate::web_origin::allows_live_origin(origin.as_deref()) {
                             break "browser_origin_removed";
                         }
@@ -492,9 +641,13 @@ enum ControlMessage {
 /// A `cognia.rfb` channel from the peer signaling bound to `device_id`.
 pub(crate) async fn proxy_rfb_datachannel(channel: Arc<dyn DataChannel>, tag: DataChannelTag, device_id: String) {
     let principal = device_principal(None, &device_id);
-    serve_rfb_channel(channel, &tag, ATTACH_TIMEOUT, move |session_id, stream| {
-        attach_to_host(&principal, session_id, stream)
-    })
+    serve_rfb_channel(
+        channel,
+        &tag,
+        ATTACH_TIMEOUT,
+        device_id,
+        move |session_id, stream| attach_to_host(&principal, session_id, stream),
+    )
     .await;
 }
 
@@ -512,9 +665,13 @@ pub(crate) async fn proxy_rfb_relay_mux(
     };
     let adapter = Arc::new(RelayMuxRfbChannel::new(stream));
     let principal = device_principal(None, &device_id);
-    serve_rfb_channel(adapter, &tag, ATTACH_TIMEOUT, move |session_id, host_stream| {
-        attach_to_host(&principal, session_id, host_stream)
-    })
+    serve_rfb_channel(
+        adapter,
+        &tag,
+        ATTACH_TIMEOUT,
+        device_id,
+        move |session_id, host_stream| attach_to_host(&principal, session_id, host_stream),
+    )
     .await;
 }
 
@@ -575,8 +732,13 @@ impl RfbChannel for RelayMuxRfbChannel {
     }
 }
 
-async fn serve_rfb_channel<C, A>(channel: Arc<C>, tag: &DataChannelTag, attach_timeout: Duration, attach: A)
-where
+async fn serve_rfb_channel<C, A>(
+    channel: Arc<C>,
+    tag: &DataChannelTag,
+    attach_timeout: Duration,
+    device_id: String,
+    attach: A,
+) where
     C: RfbChannel + ?Sized + 'static,
     A: FnOnce(&str, ViewerStream) -> Result<(), RemoteDesktopError>,
 {
@@ -610,11 +772,21 @@ where
         }
     };
     let (viewer, host_end) = tokio::io::duplex(PIPE_BYTES);
+    if let Err(code) = validate_assistance_ws_attach(&session_id, None, &device_id) {
+        refuse(channel.as_ref(), tag, code, &mut events).await;
+        event_pump.abort();
+        return;
+    }
     if let Err(error) = attach(&session_id, Box::new(host_end)) {
         refuse(channel.as_ref(), tag, error.code, &mut events).await;
         event_pump.abort();
         return;
     }
+    let admission = ViewerAdmission {
+        session: session_id,
+        device: device_id,
+        tenant: None,
+    };
     if channel.send_text(r#"{"type":"attached"}"#).await.is_err() {
         event_pump.abort();
         return;
@@ -625,7 +797,7 @@ where
     // Awaited sends: the channel's send buffer pushes back through the pipe
     // and the bridge to the server, instead of queueing frames without bound.
     let max_chunk_bytes = sender.max_chunk_bytes().max(1);
-    let downstream = async move {
+    let downstream = async {
         let mut buffer = vec![0; PIPE_BYTES];
         loop {
             let read = match reader.read(&mut buffer).await {
@@ -633,6 +805,9 @@ where
                 Ok(read) => read,
             };
             for chunk in buffer[..read].chunks(max_chunk_bytes) {
+                if !admission.valid() {
+                    return;
+                }
                 let send = sender.send(bytes::BytesMut::from(chunk));
                 match tokio::time::timeout(DC_SEND_TIMEOUT, send).await {
                     Ok(Ok(())) => {}
@@ -645,7 +820,7 @@ where
         while let Some(event) = events.recv().await {
             match event {
                 DataChannelEvent::OnMessage(message) if !message.is_string => {
-                    if writer.write_all(&message.data).await.is_err() {
+                    if !admission.valid() || writer.write_all(&message.data).await.is_err() {
                         return;
                     }
                 }
@@ -659,6 +834,9 @@ where
     tokio::select! {
         _ = downstream => {}
         _ = upstream => {}
+        _ = async {
+            while admission.valid() { tokio::time::sleep(Duration::from_secs(1)).await; }
+        } => {}
     }
     log::info!("remote desktop data channel detached ({tag})");
     close_and_drain(channel.as_ref(), &mut events).await;
@@ -895,16 +1073,22 @@ mod tests {
         let task = tokio::spawn({
             let channel = channel.clone();
             async move {
-                serve_rfb_channel(channel, &tag(), ATTACH_TIMEOUT, move |session_id, stream| {
-                    *seen.lock() = Some(session_id.to_owned());
-                    // Splice the bridge end to the test's "server" pipe.
-                    let mut bridge = host_side.lock().take().unwrap();
-                    tokio::spawn(async move {
-                        let mut stream = stream;
-                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut bridge).await;
-                    });
-                    Ok(())
-                })
+                serve_rfb_channel(
+                    channel,
+                    &tag(),
+                    ATTACH_TIMEOUT,
+                    "test-device".into(),
+                    move |session_id, stream| {
+                        *seen.lock() = Some(session_id.to_owned());
+                        // Splice the bridge end to the test's "server" pipe.
+                        let mut bridge = host_side.lock().take().unwrap();
+                        tokio::spawn(async move {
+                            let mut stream = stream;
+                            let _ = tokio::io::copy_bidirectional(&mut stream, &mut bridge).await;
+                        });
+                        Ok(())
+                    },
+                )
                 .await;
             }
         });
@@ -953,9 +1137,13 @@ mod tests {
             .send(text(r#"{"type":"attach","sessionId":"abc"}"#))
             .unwrap();
         events.send(DataChannelEvent::OnClose).unwrap();
-        serve_rfb_channel(channel.clone(), &tag(), ATTACH_TIMEOUT, |_, _| {
-            Err(RemoteDesktopError::new("remote_desktop_session_not_found"))
-        })
+        serve_rfb_channel(
+            channel.clone(),
+            &tag(),
+            ATTACH_TIMEOUT,
+            "test-device".into(),
+            |_, _| Err(RemoteDesktopError::new("remote_desktop_session_not_found")),
+        )
         .await;
         assert_eq!(errors(&channel), vec!["remote_desktop_session_not_found"]);
         assert!(channel.closed.load(Ordering::SeqCst));
@@ -967,25 +1155,37 @@ mod tests {
             let (channel, events) = fake_channel();
             events.send(first).unwrap();
             events.send(DataChannelEvent::OnClose).unwrap();
-            serve_rfb_channel(channel.clone(), &tag(), ATTACH_TIMEOUT, |_, _| {
-                panic!("the host must not be asked")
-            })
+            serve_rfb_channel(
+                channel.clone(),
+                &tag(),
+                ATTACH_TIMEOUT,
+                "test-device".into(),
+                |_, _| panic!("the host must not be asked"),
+            )
             .await;
             assert_eq!(errors(&channel).len(), 1);
             assert!(channel.closed.load(Ordering::SeqCst));
         }
         let (channel, _events) = fake_channel();
-        serve_rfb_channel(channel.clone(), &tag(), Duration::from_millis(20), |_, _| {
-            panic!("the host must not be asked")
-        })
+        serve_rfb_channel(
+            channel.clone(),
+            &tag(),
+            Duration::from_millis(20),
+            "test-device".into(),
+            |_, _| panic!("the host must not be asked"),
+        )
         .await;
         assert_eq!(errors(&channel), vec!["remote_desktop_ticket_expired"]);
         // A channel that closes before attaching just ends.
         let (channel, events) = fake_channel();
         events.send(DataChannelEvent::OnClose).unwrap();
-        serve_rfb_channel(channel.clone(), &tag(), ATTACH_TIMEOUT, |_, _| {
-            panic!("the host must not be asked")
-        })
+        serve_rfb_channel(
+            channel.clone(),
+            &tag(),
+            ATTACH_TIMEOUT,
+            "test-device".into(),
+            |_, _| panic!("the host must not be asked"),
+        )
         .await;
         assert!(texts(&channel).is_empty());
     }
@@ -1000,16 +1200,49 @@ mod tests {
             "usr_owner_a",
             ProjectionScope::IsolatedAssistanceGuest,
         );
-        register_assistance_guard(sid, guard);
+        let now = std::time::Instant::now();
+        let mut binding = AssistanceBinding {
+            guard,
+            tenant: "tenant".into(),
+            org: "org".into(),
+            viewer: "usr_owner_a".into(),
+            device: "dev_owner_macbook".into(),
+            mode: SessionMode::View,
+            expires: now + Duration::from_secs(30),
+            live: Arc::new(|| true),
+        };
         assert_eq!(
-            validate_assistance_ws_attach(sid, None),
-            Err("assistance_viewer_identity_unbound")
+            binding.check("", "dev_owner_macbook", now),
+            Err("assistance_recipient_mismatch")
         );
         assert_eq!(
-            validate_assistance_ws_attach(sid, Some("dev_owner_macbook")),
+            binding.check("dev_owner_macbook", "dev_owner_macbook", now),
+            Err("assistance_recipient_mismatch")
+        );
+        assert_eq!(
+            binding.check("usr_owner_a", "dev_owner_macbook", now),
+            Ok(())
+        );
+        assert!(binding
+            .check("usr_owner_a", "dev_owner_macbook", binding.expires)
+            .is_err());
+        binding.viewer = "helper".into();
+        assert_eq!(
+            binding.check("helper", "dev_owner_macbook", now),
             Err("assistance_observe_not_authorized")
         );
-        assert_eq!(validate_assistance_ws_attach(sid, Some("usr_owner_a")), Ok(()));
-        remove_assistance_guard(sid);
+        binding.guard.permissions.observe = true;
+        binding.mode = SessionMode::Control;
+        assert_eq!(
+            binding.check("helper", "dev_owner_macbook", now),
+            Err("assistance_input_not_authorized")
+        );
+        binding.mode = SessionMode::View;
+        let sid = "ca9a9b4";
+        register_assistance_guard(sid, binding).unwrap();
+        remove_assistance_guard(sid, "unrelated");
+        assert!(ASSISTANCE_GUARDS.lock().contains_key(sid));
+        remove_assistance_guard(sid, "dev_owner_macbook");
+        assert!(!ASSISTANCE_GUARDS.lock().contains_key(sid));
     }
 }

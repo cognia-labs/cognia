@@ -112,6 +112,15 @@ pub(super) async fn authorize_datachannel(label: &str, device_id: &str) -> Resul
         device_id: device_id.to_string(), tenant_id, scope: "device".into(),
         granted_scopes: vec![], authorization_capabilities: None,
     };
+    if matches!(surface.adapter, DataChannelAdapter::RemoteDesktop)
+        && crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant {
+        crate::host_surface_gate::authorize_member_viewer(&principal, true).await?;
+        if !crate::ws_remote_desktop::has_bound_viewer(&principal.tenant_id, device_id) {
+            return Err(cognia_problem::Problem::with_status(axum::http::StatusCode::FORBIDDEN,
+                "assistance_guard_required", "viewer binding required"));
+        }
+        return Ok(());
+    }
     crate::host_surface_gate::authorize_channel(surface.capability, surface.execution, &principal).await
 }
 

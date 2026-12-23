@@ -866,7 +866,9 @@ fn partition_unleased_input(
     descriptor: &CommandDescriptor,
 ) -> (Option<Value>, cognia_headless_contract::ContractPlane) {
     if descriptor.approval != CommandApproval::Interactive
-        || partition_host_state_capability(&descriptor.arm).is_none()
+        || (partition_host_state_capability(&descriptor.arm).is_none()
+            && member_desktop_capability(descriptor, super::deployment::deployment_mode())
+                .is_none())
     {
         return (None, contract_plane_for(&request.principal.scope));
     }
@@ -1038,8 +1040,9 @@ fn command_admitted_in_mode(
     if service_principal {
         return Ok(true);
     }
-    let capability =
-        org_policy_device_capability(descriptor, mode).unwrap_or(descriptor.capability.as_str());
+    let capability = org_policy_device_capability(descriptor, mode)
+        .or_else(|| member_desktop_capability(descriptor, mode))
+        .unwrap_or(descriptor.capability.as_str());
     if capability_granted(principal, capability, request_id)? {
         return Ok(true);
     }
@@ -1211,7 +1214,9 @@ fn authorize_capability(
     let partition = partition_host_state_capability(&descriptor.arm);
     // The Host gate already required live org.policy.manage. A tenant admin
     // needs ordinary device data access, never operator secret.manage/host.admin.
-    let org_policy = org_policy_device_capability(descriptor, super::deployment::deployment_mode());
+    let mode = super::deployment::deployment_mode();
+    let org_policy = org_policy_device_capability(descriptor, mode)
+        .or_else(|| member_desktop_capability(descriptor, mode));
     let payload =
         super::payload_capability::payload_required_capability(&request.command, &request.args);
     let required = [
@@ -1220,6 +1225,8 @@ fn authorize_capability(
         // the Remote Control grant (`workspace.write`) is the owner writing it.
         match (partition, payload) {
             (Some(_), Some("workspace.write")) => Some("client.write"),
+            // Controlling one's own desktop is not administering the Host.
+            _ if member_desktop_capability(descriptor, mode).is_some() => None,
             (_, payload) => payload,
         },
     ];
@@ -1274,6 +1281,19 @@ fn org_policy_device_capability(
         .then_some("client.read")
 }
 
+/// A member acts on their own desktop, and does not administer the Host for
+/// it (ADR-0276). The Host gate checks their standing, and the allocator that
+/// the desktop is theirs and that they agreed to it, or that they may reclaim
+/// it for the organization.
+fn member_desktop_capability(
+    descriptor: &CommandDescriptor,
+    mode: super::deployment::DeploymentMode,
+) -> Option<&'static str> {
+    (mode == super::deployment::DeploymentMode::MultiTenant
+        && super::host_surface_gate::member_desktop_command(&descriptor.arm))
+    .then_some("client.read")
+}
+
 /// Only the gate's typed, admitted partition can select this capability.
 /// Request arguments (including callerPartition) cannot weaken device grants.
 fn partition_host_state_capability(arm: &str) -> Option<&'static str> {
@@ -1311,6 +1331,10 @@ fn authorize_approval(
     // P5d submits mutate only the partition owner's data. Dormant execution
     // intents are refused per action by that brain; no Host admin lease applies.
     if partition_host_state_capability(&descriptor.arm).is_some() {
+        return Ok(());
+    }
+    // The member's own consent is the approval, and the ledger spends it once.
+    if member_desktop_capability(descriptor, super::deployment::deployment_mode()).is_some() {
         return Ok(());
     }
     match descriptor.approval {
@@ -1586,6 +1610,40 @@ mod tests {
             super::super::deployment::DeploymentMode::MultiTenant
         )
         .is_none());
+    }
+
+    #[test]
+    fn a_member_uses_their_own_desktop_without_administering_the_host() {
+        use super::super::deployment::DeploymentMode::{MultiTenant, SingleUser};
+        let member = execution_request("device", Some(vec!["client.read".into()]));
+        let admitted = |name: &str, mode| {
+            let descriptor = super::super::command_manifest::descriptor(name).unwrap();
+            command_admitted_in_mode(
+                &member.principal,
+                ExecutionTransport::Http,
+                descriptor,
+                "wp5c",
+                mode,
+            )
+            .unwrap()
+        };
+        for name in [
+            "managed_desktop_quote",
+            "managed_desktop_create",
+            "managed_desktop_delete",
+            "remote_desktop_session_open",
+        ] {
+            assert!(admitted(name, MultiTenant), "{name}");
+            assert!(!admitted(name, SingleUser), "{name}");
+        }
+        for name in [
+            "managed_desktop_config_save",
+            "managed_desktop_control_input",
+            "managed_desktop_files_read",
+            "remote_desktop_target_save",
+        ] {
+            assert!(!admitted(name, MultiTenant), "{name}");
+        }
     }
 
     #[tokio::test]

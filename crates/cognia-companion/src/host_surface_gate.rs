@@ -1135,6 +1135,25 @@ pub fn person_remove_execution_records(directory: &std::path::Path, person: &cra
     Ok(())
 }
 
+pub(crate) fn member_desktop_command(name: &str) -> bool {
+    matches!(name, "managed_desktop_quote" | "managed_desktop_authorize"
+        | "managed_desktop_create" | "managed_desktop_list" | "managed_desktop_health"
+        | "managed_desktop_monitor" | "managed_desktop_delete" | "managed_desktop_org_get"
+        | "managed_desktop_org_set" | "managed_desktop_org_pause" | "remote_desktop_session_open"
+        | "remote_desktop_session_renew" | "remote_desktop_session_close")
+}
+
+pub(crate) async fn authorize_member_viewer(principal: &DeviceContext, attaching: bool) -> Result<(), Problem> {
+    let member = person_data_standing(&LIVE, principal).await.map_err(Problem::from)?;
+    if std::env::var("COGNIA_COLLAB_ORG_ID").as_deref() != Ok(member.org.as_str()) {
+        return Err(forbidden("host_org_mismatch").into());
+    }
+    if attaching && (!execution_enabled() || !cognia_core::deployment::OrgCapabilitySwitches::from_env().member_desktop) {
+        return Err(unavailable("managed_desktop_member_disabled").into());
+    }
+    Ok(())
+}
+
 /// Admission for the two container dispatch paths and their recorded controls.
 /// The typed decision is scoped over dispatch; it never enters request args.
 pub async fn authorize_execution(state: &crate::SharedState, capability: &str, command: &str,
@@ -1165,6 +1184,12 @@ pub async fn authorize_execution(state: &crate::SharedState, capability: &str, c
         return Ok(None);
     }
     POLICY.as_ref().map_err(|_| Problem::with_status(StatusCode::FORBIDDEN, "host_surface_forbidden", "invalid Host policy"))?;
+    if member_desktop_command(command) && partitioned_caller(principal) {
+        // Only the typed member RPCs reach the allocator, which independently
+        // validates its member, policy, consent and provider receipts.
+        authorize_member_viewer(principal, false).await?;
+        return Ok(None);
+    }
     let container = matches!(command, "spawn_external_agent" | "environment_task_shell_exec");
     let recorded = record_command(command);
     let brain = host_brain_execution(capability, command);
@@ -1639,6 +1664,17 @@ mod tests {
             let args = json!({"agent_id":"agent", "agentId":"legacy", "workspaceId":"forged"});
             assert_eq!(execution_workspace(arm, &args, &reopened).unwrap().as_deref(), Some("workspace-real"));
             assert_eq!(execution_workspace(arm, &json!({"agentId":"legacy", "workspaceId":"forged"}), &reopened).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn member_viewer_routes_exclude_operator_and_global_execution_surfaces() {
+        for command in ["managed_desktop_list", "managed_desktop_quote", "remote_desktop_session_open"] {
+            assert!(member_desktop_command(command));
+        }
+        for command in ["managed_desktop_config_save", "managed_desktop_release_status",
+            "managed_desktop_delegation_create", "shell_exec", "remote_desktop_target_save"] {
+            assert!(!member_desktop_command(command));
         }
     }
 
