@@ -4573,6 +4573,26 @@ describe("WAN tier activation lifecycle", () => {
     expect(detachSubscription).toHaveBeenCalledTimes(1)
   })
 
+  it("mirrors one handler onto every event it listens to, and releases only the one left", async () => {
+    const live = new Map<string, number>()
+    subscribe.mockImplementation((event: string) => {
+      live.set(event, (live.get(event) ?? 0) + 1)
+      return () => void live.set(event, live.get(event)! - 1)
+    })
+    transport = new CompanionTransport()
+    const refresh = jest.fn()
+    transport.subscribe("task:changed", refresh)
+    await transport.enableWanTier(options)
+    const leave = transport.subscribe("workflow:trigger", refresh)
+    expect(Object.fromEntries(live)).toEqual({ "task:changed": 1, "workflow:trigger": 1 })
+
+    leave()
+    expect(Object.fromEntries(live)).toEqual({ "task:changed": 1, "workflow:trigger": 0 })
+
+    transport.disableWebRtcTier()
+    expect(Object.fromEntries(live)).toEqual({ "task:changed": 0, "workflow:trigger": 0 })
+  })
+
   it("contains failed upgrades and can rebuild on an explicit retry", async () => {
     await setConfig(wanConfig)
     transport = new CompanionTransport()

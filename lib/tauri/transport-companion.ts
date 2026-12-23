@@ -903,11 +903,12 @@ export class CompanionTransport implements Transport {
   /** Per-channel subscriber sets. */
   private channelHandlers: Map<string, Set<Handler>> = new Map()
   /**
-   * Detach functions for every handler currently mirrored onto the WAN tier
-   * (ADR-0170). Keyed by the handler so a `subscribe()` that happened before
-   * the tier opened is attached when it does, and detached with the tier.
+   * Detach functions for every subscription currently mirrored onto the WAN
+   * tier (ADR-0170), per event and handler: one handler may listen to several
+   * events. A `subscribe()` that happened before the tier opened is attached
+   * when it does, and detached with the tier.
    */
-  private rtcMirrored: Map<Handler, () => void> = new Map()
+  private rtcMirrored: Map<string, Map<Handler, () => void>> = new Map()
   /** Channels the host refused on the last subscribe frame (diagnostics). */
   private lastRejectedChannels: string[] = []
   /** Last `subscribe_error` message from the host, if any (diagnostics). */
@@ -1697,11 +1698,9 @@ export class CompanionTransport implements Transport {
       if (unsubscribed) return
       unsubscribed = true
 
-      const mirrored = this.rtcMirrored.get(handler as Handler)
-      if (mirrored) {
-        mirrored()
-        this.rtcMirrored.delete(handler as Handler)
-      }
+      const mirrored = this.rtcMirrored.get(event)
+      mirrored?.get(handler as Handler)?.()
+      mirrored?.delete(handler as Handler)
 
       const set = this.channelHandlers.get(event)
       if (set) {
@@ -2167,12 +2166,7 @@ export class CompanionTransport implements Transport {
 
   /** Every named channel has at least one handler mirrored onto the WAN tier. */
   private rtcCarries(channels: readonly string[]): boolean {
-    return channels.every((channel) => {
-      const handlers = this.channelHandlers.get(channel)
-      return (
-        handlers !== undefined && [...handlers].some((handler) => this.rtcMirrored.has(handler))
-      )
-    })
+    return channels.every((channel) => (this.rtcMirrored.get(channel)?.size ?? 0) > 0)
   }
 
   /** Current Host base URL when configured — scopes remote dedupe keys per Host (N04). */
@@ -2192,19 +2186,21 @@ export class CompanionTransport implements Transport {
 
   /**
    * Mirror one subscriber onto the WAN tier when it is preferred (ADR-0021
-   * LAN-first, ADR-0170 relay). Idempotent per handler, and independent of
+   * LAN-first, ADR-0170 relay). Idempotent per event and handler, and independent of
    * whether the tier is open: it asks for its whole set each time a lane opens.
    * Both paths stay active; per-channel cursors drop the second copy.
    */
   private mirrorHandlerOnRtc(event: string, handler: Handler): void {
-    if (this.rtcMirrored.has(handler)) return
+    const mirrored = this.rtcMirrored.get(event) ?? new Map<Handler, () => void>()
+    if (mirrored.has(handler)) return
     const rtc = this.rtcLane()
     if (!rtc) return
     const config = this.config()
     if (this.isOnConnectedLan() && !(config !== null && requiresNativePinnedWebSocket(config))) {
       return
     }
-    this.rtcMirrored.set(handler, rtc.subscribe(event, handler))
+    mirrored.set(handler, rtc.subscribe(event, handler))
+    this.rtcMirrored.set(event, mirrored)
   }
 
   private mirrorAllHandlersOnRtc(): void {
@@ -2214,7 +2210,9 @@ export class CompanionTransport implements Transport {
   }
 
   private unmirrorAllHandlers(): void {
-    for (const detach of this.rtcMirrored.values()) detach()
+    for (const mirrored of this.rtcMirrored.values()) {
+      for (const detach of mirrored.values()) detach()
+    }
     this.rtcMirrored.clear()
   }
 
