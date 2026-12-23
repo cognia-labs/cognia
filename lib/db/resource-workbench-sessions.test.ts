@@ -467,7 +467,10 @@ describe("clearResourceWorkbenchSession", () => {
       asidePinnedParentMessageIds: ["m1"],
       workingSet: emptyWorkingSet(),
     } as Partial<ChatSession>)
+    await persistMessages(id, [uiMsg("aside-1", "Hello")])
     await clearResourceWorkbenchSession(id)
+    expect(await getDb().messages.where("sessionId").equals(id).count()).toBe(0)
+    expect(await getDb().syncTombstones.get(["messages", "aside-1"])).toBeDefined()
     const row = await getDb().sessions.get(id)
     expect(row).toMatchObject({
       model: "model",

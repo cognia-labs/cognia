@@ -23,8 +23,9 @@ export type { MessageMediaRow } from "@cognia/plugin-contract/lib/db/message-med
 export const MEDIA_REF_PREFIX = "cognia-media:"
 
 /**
- * How long bytes stay claimed after they were last stored. An image is written slightly before the message that references it, so collecting inside
- * this window would delete a live image.
+ * How long bytes stay claimed after they were last stored. An image is written
+ * slightly before the message that references it, so collecting inside this
+ * window would delete a live image.
  */
 export const MEDIA_CLAIM_GRACE_MS = 60_000
 

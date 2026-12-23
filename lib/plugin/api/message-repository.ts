@@ -22,7 +22,7 @@ import type { StoredMessage } from "@cognia/agent-config-types"
 import type { UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getDb } from "@/lib/db/schema"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
-import { invalidatePersistSnapshot } from "@/lib/db/messages"
+import { clearMessages, deleteStoredMessage, invalidatePersistSnapshot } from "@/lib/db/messages"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import {
@@ -231,29 +231,13 @@ export const messageRepository = {
 
   async delete(messageId: string): Promise<void> {
     const existing = await getDb().messages.get(messageId)
-    if (existing) {
-      assertSessionWritable(await getDb().sessions.get(existing.sessionId), "send-message")
-      await withTranscriptRuntimeLock(existing.sessionId, async () => {
-        await invalidateTranscriptRuntime(existing.sessionId)
-        await getDb().messages.delete(messageId)
-      })
-    } else {
-      await getDb().messages.delete(messageId)
-    }
-    if (existing) {
-      invalidatePersistSnapshot(existing.sessionId)
-      void emitMessageEvent("deleted", {
-        sessionId: existing.sessionId,
-        messageId,
-      })
-    }
-  },
-
-  async deleteBySessionId(sessionId: string): Promise<void> {
-    assertSessionWritable(await getDb().sessions.get(sessionId), "send-message")
-    await withTranscriptRuntimeLock(sessionId, async () => {
-      await invalidateTranscriptRuntime(sessionId)
-      await getDb().messages.where("sessionId").equals(sessionId).delete()
+    if (!existing) return
+    await deleteStoredMessage(messageId)
+    void emitMessageEvent("deleted", {
+      sessionId: existing.sessionId,
+      messageId,
     })
   },
+
+  deleteBySessionId: clearMessages,
 }

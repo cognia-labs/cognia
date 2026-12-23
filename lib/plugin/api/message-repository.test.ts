@@ -1,4 +1,6 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { drainSearchIndex } from "@/lib/chat/search/indexer"
+import { reprojectMessages } from "@/lib/db/chat-search-text"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { messageRepository } from "./message-repository"
@@ -39,6 +41,21 @@ it("invalidates the provider context for remote/plugin edits and deletions", asy
   expect((await getDb().messages.get("m1"))?.parts).toEqual([{ type: "text", text: "corrected" }])
   await messageRepository.delete("m1")
   expect(invalidateTranscriptRuntime).toHaveBeenCalledTimes(2)
+})
+
+it("takes what was derived from a message with it (phone and plugin deletes)", async () => {
+  const db = getDb()
+  await reprojectMessages(["m1"])
+  await db.messageMediaRefs.put({ hash: "h1", messageId: "m1", sessionId: "s1" } as never)
+  expect(await db.chatSearchText.get("m1")).toBeDefined()
+
+  await messageRepository.delete("m1")
+  await drainSearchIndex()
+
+  expect(await db.messages.get("m1")).toBeUndefined()
+  expect(await db.chatSearchText.get("m1")).toBeUndefined()
+  expect(await db.messageMediaRefs.where("messageId").equals("m1").count()).toBe(0)
+  expect(await db.syncTombstones.get(["messages", "m1"])).toBeDefined()
 })
 
 it("leaves rows unchanged if runtime close fails", async () => {

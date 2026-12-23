@@ -183,5 +183,7 @@ describe("botDefinitions", () => {
     const row = await createBotDefinition(input())
     await deleteBotDefinition(row.id)
     expect(await getBotDefinition(row.id)).toBeUndefined()
+    // Definitions are mirrored to paired clients, which hear of a delete only here.
+    expect(await getDb().syncTombstones.get(["botDefinitions", row.id])).toBeDefined()
   })
 })

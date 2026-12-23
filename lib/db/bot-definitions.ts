@@ -11,6 +11,7 @@ import { nanoid } from "nanoid"
 
 import { getDb } from "@/lib/db/schema"
 import type { BotDefinitionRow, LocalBotExecutor } from "@/lib/db/bot-types"
+import { recordTombstones } from "@/lib/db/tombstones"
 // The contract package owns the Bot shape; `@/types/plugin/plugin-bot` only
 // re-exports it, and is the plugin subsystem's, which the data layer sits below.
 import {
@@ -214,12 +215,16 @@ export async function listBotDefinitions(
  */
 export async function deleteBotDefinition(id: string): Promise<void> {
   const db = getDb()
-  const installed = await db.botInstallations.where("definitionId").equals(id).count()
-  if (installed > 0) {
-    throw new BotDefinitionError(
-      "still_installed",
-      `${installed} installation${installed === 1 ? " still uses" : "s still use"} this definition`
-    )
-  }
-  await db.botDefinitions.delete(id)
+  const { botDefinitions, botInstallations, syncTombstones } = db
+  await db.transaction("rw", botDefinitions, botInstallations, syncTombstones, async () => {
+    const installed = await botInstallations.where("definitionId").equals(id).count()
+    if (installed > 0) {
+      throw new BotDefinitionError(
+        "still_installed",
+        `${installed} installation${installed === 1 ? " still uses" : "s still use"} this definition`
+      )
+    }
+    await recordTombstones("botDefinitions", [id])
+    await botDefinitions.delete(id)
+  })
 }

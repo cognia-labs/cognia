@@ -568,6 +568,35 @@ describe("settleWorkSubmission", () => {
     expect((await getDb().executionRuns.get("run-1"))?.status).toBe("completed")
   })
 
+  it("settles a turn whose transcript drops a message, and records the drop", async () => {
+    const { persistMessages, listMessages } = await import("@/lib/db/messages")
+    const text = (id: string) => ({
+      id,
+      role: "assistant",
+      parts: [{ type: "text", text: id }],
+    })
+    await getDb().sessions.put({
+      id: "s-regenerated",
+      title: "Paired",
+      createdAt: NOW,
+      updatedAt: NOW,
+    } as never)
+    await persistMessages("s-regenerated", [text("old")] as never)
+    await markWorkSubmissionStarted("submission-1", NOW + 1)
+
+    await expect(
+      settleWorkSubmission({
+        submissionId: "submission-1",
+        outcome: "completed",
+        writeTranscript: () => persistMessages("s-regenerated", [text("new")] as never),
+        now: NOW + 5,
+      })
+    ).resolves.toBe(true)
+
+    expect((await listMessages("s-regenerated")).map((message) => message.id)).toEqual(["new"])
+    expect(await getDb().syncTombstones.get(["messages", "old"])).toBeDefined()
+  })
+
   it("writes the terminal transcript exactly once across duplicate settles", async () => {
     // Four call sites can observe a turn ending; only the winner may write the
     // assistant message.

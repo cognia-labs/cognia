@@ -289,8 +289,9 @@ export async function acceptWorkSubmission(
       // The transcript stores, so an injected `writeTranscript` commits with
       // the submission. The scope is the transitive closure of
       // `commitMessageDelta`, not just the three tables it names: image
-      // ingest reaches `messageMedia`, and resolving a session with no
-      // project reaches `settings` and `projects`. A Dexie sub-transaction
+      // ingest reaches `messageMedia`, resolving a session with no project
+      // reaches `settings` and `projects`, and a transcript that drops a
+      // message records it in `syncTombstones`. A Dexie sub-transaction
       // may only narrow its parent's scope, so anything it can touch has to
       // be listed here or the write throws on exactly the paths — attachments,
       // first-run sessions — that are hardest to notice.
@@ -301,6 +302,7 @@ export async function acceptWorkSubmission(
         db.sessions,
         db.settings,
         db.projects,
+        db.syncTombstones,
         db.workSubmissions,
         db.workInputBatches,
         db.executionContextBundles,
@@ -569,6 +571,7 @@ export async function settleWorkSubmission(
         db.sessions,
         db.settings,
         db.projects,
+        db.syncTombstones,
         db.workSubmissions,
         db.executionRuns,
         db.executionRunEvents,

@@ -1543,6 +1543,8 @@ describe("clearMessages", () => {
       createdAt: 0,
       lastUsedAt: 0,
     })
+    // Storing the bytes claims them for a while; this image was stored long ago.
+    await getDb().messageMedia.update("clear-me", { lastUsedAt: 0 })
     await getDb().messages.put({
       id: "media-row",
       sessionId: "s-clear-media",
@@ -1574,6 +1576,43 @@ describe("deleteStoredMessage", () => {
 
   it("ignores an unknown message id", async () => {
     await expect(deleteStoredMessage("missing")).resolves.toBeUndefined()
+  })
+})
+
+describe("deletions a paired client has to hear about", () => {
+  const recorded = async () =>
+    (await getDb().syncTombstones.where("table").equals("messages").toArray())
+      .map((row) => row.id)
+      .sort()
+
+  it.each([
+    ["deleteStoredMessage", ["b"], () => deleteStoredMessage("b")],
+    ["clearMessages", ["a", "b", "c"], () => clearMessages("s-gone")],
+    ["truncateAfter", ["b", "c"], () => truncateAfter("s-gone", "a")],
+    ["commitMessageDelta", ["c"], () => commitMessageDelta("s-gone", { deleteIds: ["c"] })],
+    ["persistMessages", ["b", "c"], () => persistMessages("s-gone", [msg("a", "user", "1")])],
+  ] as const)("%s records every message it removes", async (_name, removed, remove) => {
+    await persistMessages("s-gone", [
+      msg("a", "user", "1"),
+      msg("b", "assistant", "2"),
+      msg("c", "user", "3"),
+    ])
+    expect(await recorded()).toEqual([])
+    await remove()
+    expect(await recorded()).toEqual(removed)
+  })
+
+  it("keeps the message when the deletion cannot be recorded", async () => {
+    await persistMessages("s-gone", [msg("a", "user", "1")])
+    const refused = jest
+      .spyOn(getDb().syncTombstones, "bulkPut")
+      .mockImplementationOnce(() => Dexie.Promise.reject(new Error("quota")) as never)
+    try {
+      await expect(deleteStoredMessage("a")).rejects.toThrow("quota")
+    } finally {
+      refused.mockRestore()
+    }
+    expect((await listMessages("s-gone")).map((message) => message.id)).toEqual(["a"])
   })
 })
 
@@ -2264,6 +2303,9 @@ describe("appendImageEditVersion", () => {
   it("refuses a message that does not hold the lineage, and reclaims the media", async () => {
     await seedImageMessage([{ type: "text", text: "no images here" }])
     await putEditedMedia()
+    // Past the claim that storing the bytes made, which another writer of the
+    // same image may still be relying on.
+    await getDb().messageMedia.update("edited", { lastUsedAt: 0 })
 
     await expect(
       appendImageEditVersion({
