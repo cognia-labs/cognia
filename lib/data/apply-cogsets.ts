@@ -13,6 +13,7 @@
 
 import type { CogniaDB } from "@/lib/db/schema"
 import { withConfigNotApplied } from "@/lib/db/plugin-cogsets"
+import { announceRestoredRows } from "@/lib/sync/restored-rows"
 import {
   COGSET_STATE_ID,
   type CogpackInstallRow,
@@ -42,6 +43,7 @@ export async function applyCogsetBackup(args: ApplyCogsetBackupArgs): Promise<vo
   const { db, pluginIdMap, opts, summary } = args
   const remapPlugin = (id: string) => pluginIdMap.get(id) ?? id
   const cogsetIdMap = new Map<string, string>()
+  const written: string[] = []
 
   for (const raw of (args.cogsets ?? []) as CogsetRow[]) {
     const { lastApplied: _lastApplied, ...portable } = raw
@@ -52,6 +54,7 @@ export async function applyCogsetBackup(args: ApplyCogsetBackupArgs): Promise<vo
     const existing = await db.pluginCogsets.get(row.id)
     if (!existing) {
       await db.pluginCogsets.put(row)
+      written.push(row.id)
       count(summary.added, "pluginCogsets")
       cogsetIdMap.set(raw.id, row.id)
       continue
@@ -70,18 +73,21 @@ export async function applyCogsetBackup(args: ApplyCogsetBackupArgs): Promise<vo
             ? { lastApplied: withConfigNotApplied(existing, existing.lastApplied, row.members) }
             : {}),
         })
+        written.push(row.id)
         count(summary.overwritten, "pluginCogsets")
         cogsetIdMap.set(raw.id, row.id)
         break
       case "duplicate": {
         const copy: CogsetRow = { ...row, id: args.newId("cogset") }
         await db.pluginCogsets.put(copy)
+        written.push(copy.id)
         count(summary.added, "pluginCogsets")
         cogsetIdMap.set(raw.id, copy.id)
         break
       }
     }
   }
+  await announceRestoredRows(db, "pluginCogsets", written)
   const remapCogset = (id: string) => cogsetIdMap.get(id) ?? id
 
   for (const raw of (args.cogpackInstalls ?? []) as CogpackInstallRow[]) {

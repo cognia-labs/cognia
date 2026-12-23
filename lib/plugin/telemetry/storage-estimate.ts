@@ -141,7 +141,12 @@ export async function estimatePluginStorage(
   }
 
   const byPlugin = (table: string) => () => db.table(table).where("pluginId").equals(pluginId)
-  for (const table of ["pluginTelemetry", "pluginAuditLog", "pluginAnalytics"] as const) {
+  for (const table of [
+    "pluginStorage",
+    "pluginTelemetry",
+    "pluginAuditLog",
+    "pluginAnalytics",
+  ] as const) {
     tables.push({ table, kind: "host", ...(await estimateCollection(byPlugin(table))) })
   }
 

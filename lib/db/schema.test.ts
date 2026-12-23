@@ -108,6 +108,12 @@ it("keeps hook reads inside each write and queues independent reads behind it", 
   }
 })
 
+it("v287 keeps ctx.storage one row per key and pages plugins by change", () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(287)
+  expect(CURRENT_SCHEMA.pluginStorage).toBe("&[pluginId+key], [pluginId+bytes]")
+  expect(CURRENT_SCHEMA.plugins?.split(", ")).toContain("updatedAt")
+})
+
 it("v286 sizes every stored form of a chat image from an index", () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(286)
   for (const index of ["byteSize", "originalByteSize", "thumbByteSize"])

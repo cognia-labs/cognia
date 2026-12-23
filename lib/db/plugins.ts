@@ -7,6 +7,7 @@
 // the existing extension points described in §A of the plan, not through
 // this table.
 
+import { adoptRowStorage } from "./plugin-storage"
 import type { PluginRow, PluginUserOverrides } from "./plugin-types"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
@@ -93,7 +94,8 @@ function mergeDraft(draft: PluginDraft, existing: PluginRow | undefined, now: nu
     path: draft.path,
     manifest: draft.manifest,
     config: draft.config ?? existing?.config,
-    storage: existing?.storage,
+    // Present only until `adoptRowStorage` has moved an older build's values.
+    ...(existing?.storage ? { storage: existing.storage } : {}),
     readme: draft.readme ?? existing?.readme,
     licenseText: draft.licenseText ?? existing?.licenseText,
     sourceUrl: draft.sourceUrl ?? existing?.sourceUrl,
@@ -381,9 +383,15 @@ export async function recordPluginUsage(id: string): Promise<void> {
   await updatePlugin(id, { lastUsedAt: Date.now() })
 }
 
+/**
+ * Remove an uninstalled plugin's record. What it kept in `ctx.storage` stays
+ * for a reinstall; `purgePluginStoredValues` is the choice that deletes it.
+ */
 export async function deletePlugin(id: string): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", db.plugins, db.syncTombstones, db.pluginInstallOrigins, async () => {
+  const tables = [db.plugins, db.syncTombstones, db.pluginInstallOrigins, db.pluginStorage]
+  await db.transaction("rw", tables, async () => {
+    await adoptRowStorage(db, id)
     // Paired clients mirror `plugins` and learn about an uninstall only from
     // this tombstone. A reinstall under the same id is safe: the Host sends
     // the live row and never a tombstone for an id it is also sending.

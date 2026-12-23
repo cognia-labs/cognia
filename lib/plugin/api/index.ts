@@ -71,7 +71,7 @@ export { createGlanceAPI } from "./glance-api"
 export type { CreateGlanceAPIArgs } from "./glance-api"
 export { createQuickActionsAPI } from "./quick-actions-api"
 export { createMediaAPI, getMediaRegistry } from "./media-api"
-export { createStorageAPI, clearPluginStorage, getAllPluginStorageUsage } from "./storage-api"
+export { createStorageAPI, purgePluginStoredValues, getAllPluginStorageUsage } from "./storage-api"
 export type { PluginStorageAPI } from "./storage-api"
 
 // Connectors / IM messaging API (ctx.connectors) — gated read/send/manage plus

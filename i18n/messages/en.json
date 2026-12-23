@@ -41127,6 +41127,7 @@
         "statusFailed": "Failed",
         "statusInProgress": "In progress",
         "statusSuccess": "Success",
+          "pluginStorage": "Saved values",
         "title": "Hot-reload activity"
       },
       "lifecycle": {

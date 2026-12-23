@@ -36,7 +36,8 @@ function sanitizeMcpServerRow<T extends { config?: unknown }>(row: T): T {
  *   (matching `ctx.connectors` boundary redaction).
  * - `listMcpServers` strips `env`, `headers`, and auth/secret fields from
  *   each server config so credentials never cross the plugin boundary.
- * - `listPlugins` drops every plugin's `secret: true` config fields.
+ * - `listPlugins` drops every plugin's `secret: true` config fields and what
+ *   the Host keeps on the row for itself (`PluginCatalogEntry`).
  */
 export function createResourcesAPI(pluginId: string): PluginResourcesAPI {
   const api: PluginResourcesAPI = {
@@ -63,8 +64,14 @@ export function createResourcesAPI(pluginId: string): PluginResourcesAPI {
     // stand-in is nobody else's business either.
     listPlugins: async () => {
       const rows = await listPlugins()
-      return rows.map((row) =>
-        row.config ? { ...row, config: stripSecretConfig(row.config, row.manifest) } : row
+      return rows.map(
+        ({
+          storage: _storage,
+          pythonHostSettings: _python,
+          readme: _readme,
+          licenseText: _license,
+          ...row
+        }) => (row.config ? { ...row, config: stripSecretConfig(row.config, row.manifest) } : row)
       )
     },
   }

@@ -68,7 +68,7 @@ describe("lib/plugin/api barrel", () => {
     "createMediaAPI",
     "getMediaRegistry",
     "createStorageAPI",
-    "clearPluginStorage",
+    "purgePluginStoredValues",
     "getAllPluginStorageUsage",
     "createMessagePartAPI",
     "purgeMessagePartRenderersForPlugin",

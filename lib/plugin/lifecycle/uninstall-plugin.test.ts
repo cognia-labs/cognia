@@ -18,8 +18,13 @@ jest.mock("@/lib/plugin/bridge/scheduled-task-bridge", () => ({
 jest.mock("@/lib/db/plugins", () => ({
   deletePlugin: jest.fn(async () => {}),
 }))
+const mockScope = { assertActive: jest.fn() }
 jest.mock("@/lib/db/schema", () => ({
   getDb: jest.fn(),
+  captureDatabaseScope: jest.fn(() => mockScope),
+}))
+jest.mock("@/lib/plugin/api/storage-api", () => ({
+  purgePluginStoredValues: jest.fn(async () => {}),
 }))
 jest.mock("@/stores/plugin-runtime/plugin-store", () => ({
   usePluginStore: { getState: jest.fn() },
@@ -34,6 +39,7 @@ jest.mock("@/lib/plugin/security/audit-log-store", () => ({
 import { deletePlugin } from "@/lib/db/plugins"
 import { getDb } from "@/lib/db/schema"
 import { unregisterScheduledTasksForPlugin } from "@/lib/plugin/bridge/scheduled-task-bridge"
+import { purgePluginStoredValues } from "@/lib/plugin/api/storage-api"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { deletePluginAuditLog } from "@/lib/plugin/security/audit-log-store"
@@ -54,6 +60,7 @@ function setRuntime(ids: string[]) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockScope.assertActive.mockReset()
   ;(isMirroredPluginClient as jest.Mock).mockReturnValue(false)
   ;(getPluginManager as jest.Mock).mockReturnValue({ uninstallPlugin })
   ;(getDb as jest.Mock).mockReturnValue({
@@ -114,6 +121,23 @@ describe("uninstallPluginForHost", () => {
     expect(permissionsDelete).not.toHaveBeenCalled()
     expect(deletePluginTelemetryData).not.toHaveBeenCalled()
     expect(deletePluginAuditLog).not.toHaveBeenCalled()
+    expect(purgePluginStoredValues).not.toHaveBeenCalled()
+  })
+
+  it("deletes nothing from an account activated while the package was removed (D02)", async () => {
+    uninstallPlugin.mockImplementationOnce(async () => {
+      mockScope.assertActive.mockImplementation(() => {
+        throw new Error("another account is active")
+      })
+    })
+    await expect(uninstallPluginForHost("p1", { cascade: true })).rejects.toThrow("another account")
+    for (const removal of [
+      mockRemoveTables,
+      deletePlugin,
+      permissionsDelete,
+      purgePluginStoredValues,
+    ])
+      expect(removal).not.toHaveBeenCalled()
   })
 
   it("purges plugin data and cascades the host rows when asked", async () => {
@@ -123,6 +147,7 @@ describe("uninstallPluginForHost", () => {
     expect(analyticsDelete).toHaveBeenCalled()
     expect(deletePluginTelemetryData).toHaveBeenCalledWith("p1")
     expect(deletePluginAuditLog).toHaveBeenCalledWith("p1")
+    expect(purgePluginStoredValues).toHaveBeenCalledWith("p1")
   })
 
   it("keeps the row when the manager refuses", async () => {

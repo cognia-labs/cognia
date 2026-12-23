@@ -12,6 +12,7 @@ import {
   portableSessionReferences,
   type AuthoredIdMaps,
 } from "./authored-content"
+import { withPluginStorage } from "@/lib/db/plugin-storage"
 import { getDb, type CogniaDB } from "@/lib/db/schema"
 import { isPortableVideoJob } from "@/lib/db/media-generation-jobs"
 import { COGSET_STATE_ID } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
@@ -350,9 +351,10 @@ async function readPayload(
   const filteredSkillResources = includeBuiltIns
     ? skillResources
     : skillResources.filter((r) => keptSkillIds.has(r.skillId))
-  const filteredPlugins = includeBuiltIns
-    ? plugins
-    : plugins.filter((plugin) => plugin.source !== "builtin")
+  const filteredPlugins = await withPluginStorage(
+    db,
+    includeBuiltIns ? plugins : plugins.filter((plugin) => plugin.source !== "builtin")
+  )
   const keptPluginIds = new Set(filteredPlugins.map((plugin) => plugin.id))
   const redactedMcp = mcpServers.map(redactMcpServerForExport)
   const portableRetrievalContent = retrievalEncryptedContent.filter(

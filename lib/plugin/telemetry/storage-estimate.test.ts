@@ -53,6 +53,7 @@ describe("estimatePluginStorage", () => {
       "pluginAuditLog",
       "pluginDataSnapshotRows",
       "pluginDataSnapshots",
+      "pluginStorage",
       "pluginTelemetry",
     ])
     const byTable = Object.fromEntries(estimate.tables.map((entry) => [entry.table, entry]))

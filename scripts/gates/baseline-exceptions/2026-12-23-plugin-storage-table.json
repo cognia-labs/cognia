@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/modules-baseline.json",
+  "measure": "size:tables",
+  "allowGrowth": 1,
+  "owner": "lib/plugin",
+  "repaymentPhase": "2",
+  "reason": "pluginStorage (schema v287) keeps a Host's ctx.storage values one row per key, so an uninstall that keeps data keeps them and a write no longer rewrites the plugin's manifest. lib/plugin is an ownership-table row without a module manifest, so nothing can claim the table yet; it is claimed when lib/plugin gets its manifest."
+}

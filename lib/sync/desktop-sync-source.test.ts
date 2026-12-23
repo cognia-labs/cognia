@@ -1522,6 +1522,30 @@ describe("readDexieDelta", () => {
     expect((delta.rows[0] as { id: string }).id).toBe("k2")
   })
 
+  it("reads no plugin row for a pull with nothing new (P01)", async () => {
+    const db = getDb()
+    await db.plugins.bulkPut(
+      Array.from({ length: 50 }, (_, index) => ({
+        ...{ id: `p${index}`, name: `p${index}`, version: "1", status: "installed" },
+        ...{ source: "local", type: "frontend", enabled: false, path: "", capabilities: [] },
+        ...{ manifest: {}, createdAt: 1, updatedAt: index === 49 ? 20 : 10 },
+      })) as never
+    )
+    let read = 0
+    const count = (row: unknown) => {
+      read += 1
+      return row
+    }
+    db.plugins.hook("reading", count as never)
+    const quiet = await readDexieDelta("plugins", 20)
+    const readWhenQuiet = read
+    const changed = await readDexieDelta("plugins", 10)
+    db.plugins.hook("reading").unsubscribe(count as never)
+    expect([quiet.rows, readWhenQuiet]).toEqual([[], 0])
+    expect(changed.rows).toEqual([expect.objectContaining({ id: "p49" })])
+    expect(read).toBe(1)
+  })
+
   it("returns workflow, twin profile, plugin, and adapter instance deltas", async () => {
     const db = getDb()
     await db.workflows.bulkPut([

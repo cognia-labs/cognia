@@ -5,7 +5,7 @@
 
 import "fake-indexeddb/auto"
 import { getDb, __resetDbForTesting } from "@/lib/db/schema"
-import { upsertPlugin } from "@/lib/db/plugins"
+import { deletePlugin, upsertPlugin } from "@/lib/db/plugins"
 import {
   serializeSources,
   restoreMultiSnapshot,
@@ -39,7 +39,7 @@ jest.mock("./crypto-helpers", () => {
 
 import {
   createStorageAPI,
-  clearPluginStorage,
+  purgePluginStoredValues,
   getAllPluginStorageUsage,
   purgePluginAccountData,
 } from "./storage-api"
@@ -222,7 +222,7 @@ describe("PluginStorageAPI", () => {
       expect(await api.getUsage()).toBe(0)
       expect(getAllPluginStorageUsage()).toEqual({})
       await api.set("other", "profile-b")
-      clearPluginStorage("profile-plugin")
+      await purgePluginStoredValues("profile-plugin")
       activatePluginRuntimeAccount("acct_storage_a")
       expect(await api.get("private")).toBe("profile-a")
       expect(await api.getUsage()).toBe(usage)
@@ -307,6 +307,39 @@ describe("PluginStorageAPI", () => {
       expect(await api.getUsage()).toBeLessThanOrEqual(5 * 1024 * 1024)
     })
 
+    it("lists the namespace once, not for every write, and still refuses rightly (P03)", async () => {
+      const api = createStorageAPI("busy-writer")
+      const other = createStorageAPI("neighbour")
+      await other.set("noise", 1)
+      await api.set("first", "x")
+      const listed = jest.spyOn(localStorageMock, "key")
+      for (let index = 0; index < 50; index++) await api.set(`key-${index % 10}`, index)
+      await api.remove("key-3")
+      expect(listed).not.toHaveBeenCalled()
+      listed.mockRestore()
+
+      // The running figure is what a fresh listing says, down to the byte.
+      const limit = 5 * 1024 * 1024
+      const prefix = "cognia:plugin:account-storage:acct_storage_a:busy-writer:"
+      const room = (limit - (await api.getUsage())) / 2 - (prefix + "fill").length - 2
+      await expect(api.set("fill", "y".repeat(room + 1))).rejects.toThrow(/storage limit/i)
+      await api.set("fill", "y".repeat(room))
+      expect(await api.getUsage()).toBe(limit)
+    })
+
+    it("notices what other windows wrote or removed (P03)", async () => {
+      const api = createStorageAPI("shared-writer")
+      const key = "cognia:plugin:account-storage:acct_storage_a:shared-writer:elsewhere"
+      await api.set("own", "x")
+      localStorageMock.setItem(key, "z".repeat(2_600_000))
+      window.dispatchEvent(new StorageEvent("storage", { key }))
+      await expect(api.set("more", "y".repeat(100_000))).rejects.toThrow(/storage limit/i)
+      // Even when no event announced it, room that appeared is found before refusing.
+      localStorageMock.removeItem(key)
+      await api.set("more", "y".repeat(100_000))
+      expect(await api.get("more")).toHaveLength(100_000)
+    })
+
     it("B24: serializes quota checks across API instances of the same namespace", async () => {
       const first = createStorageAPI("concurrent-quota")
       const second = createStorageAPI("concurrent-quota")
@@ -344,13 +377,13 @@ describe("PluginStorageAPI", () => {
     })
   })
 
-  describe("clearPluginStorage", () => {
+  describe("purgePluginStoredValues", () => {
     it("should remove all storage for a specific plugin", async () => {
       const api = createStorageAPI("doomed")
       await api.set("a", 1)
       await api.set("b", 2)
 
-      clearPluginStorage("doomed")
+      await purgePluginStoredValues("doomed")
       expect(await api.keys()).toHaveLength(0)
     })
 
@@ -360,7 +393,7 @@ describe("PluginStorageAPI", () => {
       await api1.set("key", "safe-value")
       await api2.set("key", "doomed-value")
 
-      clearPluginStorage("doomed")
+      await purgePluginStoredValues("doomed")
       expect(await api1.get("key")).toBe("safe-value")
     })
   })
@@ -460,7 +493,7 @@ describe("Headless durable plugin storage", () => {
     headless = true
     localStorageMock.clear()
     __resetDbForTesting()
-    await getDb().plugins.clear()
+    await Promise.all([getDb().plugins.clear(), getDb().pluginStorage.clear()])
     for (const id of ["owner", "other"])
       await upsertPlugin({
         id,
@@ -486,11 +519,11 @@ describe("Headless durable plugin storage", () => {
     const sources: SnapshotSource[] = [
       {
         name: "CogniaDB",
-        db: { verno: db.verno, tables: [db.plugins] } as unknown as DbLike,
+        db: { verno: db.verno, tables: [db.plugins, db.pluginStorage] } as unknown as DbLike,
       },
     ]
     const snapshot = JSON.parse(JSON.stringify(await serializeSources(sources)))
-    await db.plugins.clear()
+    await Promise.all([db.plugins.clear(), db.pluginStorage.clear()])
     localStorageMock.clear()
     await restoreMultiSnapshot(sources, snapshot)
     await upsertPlugin({
@@ -509,8 +542,66 @@ describe("Headless durable plugin storage", () => {
     })
     expect(await restored.getSecure("encrypted")).toEqual({ sensitive: "fixture" })
     expect(await restored.isEncrypted("encrypted")).toBe(true)
-    expect(JSON.stringify((await db.plugins.get("owner"))?.storage)).not.toContain("fixture")
+    expect(JSON.stringify(await db.pluginStorage.toArray())).not.toContain("fixture")
     expect(await createStorageAPI("other").keys()).toEqual([])
+  })
+
+  it("keeps values through an uninstall that keeps data, and purges them when asked (A01)", async () => {
+    const reinstall = () =>
+      upsertPlugin({
+        id: "owner",
+        name: "owner",
+        version: "1",
+        type: "frontend",
+        source: "local",
+        path: "owner",
+        manifest: { id: "owner" },
+      })
+    await createStorageAPI("owner").set("cursor", 100)
+    await createStorageAPI("other").set("cursor", 7)
+    await deletePlugin("owner")
+    await expect(createStorageAPI("owner").get("cursor")).rejects.toThrow("not installed")
+    await reinstall()
+    expect(await createStorageAPI("owner").get("cursor")).toBe(100)
+
+    await deletePlugin("owner")
+    await purgePluginStoredValues("owner")
+    await reinstall()
+    expect(await createStorageAPI("owner").keys()).toEqual([])
+    expect(await createStorageAPI("other").get("cursor")).toBe(7)
+  })
+
+  it("takes over values an older build kept on the plugin row, also without a read before uninstall", async () => {
+    const plugins = getDb().plugins
+    await plugins.update("owner", { storage: { cursor: "100" } })
+    await plugins.update("other", { storage: { cursor: "7" } })
+    expect(await createStorageAPI("owner").get("cursor")).toBe(100)
+    expect(await plugins.get("owner")).not.toHaveProperty("storage")
+    await deletePlugin("other")
+    expect(await getDb().pluginStorage.get(["other", "cursor"])).toMatchObject({ value: "7" })
+  })
+
+  it("writes one key without touching the plugin row or its other values (P07)", async () => {
+    const api = createStorageAPI("owner")
+    await api.set("large", "x".repeat(100_000))
+    const db = getDb()
+    const written: unknown[] = []
+    const onCreate = (key: unknown) => void written.push(key)
+    const onUpdate = (_: unknown, key: unknown) => void written.push(key)
+    for (const table of [db.plugins, db.pluginStorage]) {
+      table.hook("creating", onCreate)
+      table.hook("updating", onUpdate as never)
+    }
+    await api.set("cursor", 1)
+    await api.set("cursor", 2)
+    for (const table of [db.plugins, db.pluginStorage]) {
+      table.hook("creating").unsubscribe(onCreate)
+      table.hook("updating").unsubscribe(onUpdate as never)
+    }
+    expect(written).toEqual([
+      ["owner", "cursor"],
+      ["owner", "cursor"],
+    ])
   })
 
   it("never reads browser localStorage and keeps namespaces apart", async () => {
@@ -527,9 +618,7 @@ describe("Headless durable plugin storage", () => {
     expect(await api.getUsage()).toBeGreaterThan(0)
     await api.clear()
     expect(await createStorageAPI("owner").keys()).toEqual([])
-    expect(JSON.stringify((await getDb().plugins.get("owner"))?.storage)).not.toContain(
-      "never copied"
-    )
+    expect(JSON.stringify(await getDb().pluginStorage.toArray())).not.toContain("never copied")
     await createStorageAPI("other").set("value", 9)
     expect(await createStorageAPI("owner").get("value")).toBeUndefined()
   })
@@ -554,7 +643,12 @@ describe("Headless durable plugin storage", () => {
     await expect(missing.set("key", 1)).rejects.toThrow("not installed")
     const api = createStorageAPI("owner")
     await expect(api.set("undefined", undefined)).rejects.toThrow("JSON value")
-    await getDb().plugins.update("owner", { storage: { broken: "not json" } })
+    await getDb().pluginStorage.put({
+      pluginId: "owner",
+      key: "broken",
+      value: "not json",
+      bytes: 1,
+    })
     await expect(api.get("broken")).rejects.toThrow()
   })
 })

@@ -13,6 +13,8 @@ import { emptySummary, type BackupPackageV3, type BackupPayloadV3 } from "./type
 import { buildBackupPackage } from "./build-package"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { getSettings, saveSettings } from "@/lib/db/settings"
+import { recordTombstones } from "@/lib/db/tombstones"
+import { readDexieDelta } from "@/lib/sync/desktop-sync-source"
 import {
   __resetProviderSecretStoreForTesting,
   __setProviderSecretBackendForTesting,
@@ -187,6 +189,38 @@ describe("applyBackupPackage — merge strategies", () => {
     expect(await db.evalCases.get(row.id)).toMatchObject(row)
     expect(await db.evalCases.where("datasetId").equals(copy.datasetId).count()).toBe(1)
     expect(copy.caseIds).toEqual(copy.cases!.map((row) => row.id))
+  })
+
+  it("leaves out skill resources whose skill is missing or stays deleted (B07)", async () => {
+    const db = getDb()
+    const at = { createdAt: 1, updatedAt: 1 }
+    const skill = (id: string) => ({ id, name: id, content: "", source: "custom", ...at })
+    const resource = (id: string, skillId: string) => ({
+      ...{ id, skillId, name: `${id}.md`, path: `${id}.md`, kind: "reference", ...at },
+    })
+    await db.skills.put(skill("local") as never)
+    await db.syncFieldClocks.put({
+      table: "skills",
+      rowId: "deleted",
+      fields: {},
+      tombstone: 1,
+    } as never)
+    const summary = await applyBackupPackage(
+      pkg({
+        skills: [skill("imported"), skill("deleted")],
+        skillResources: [
+          resource("a", "imported"),
+          resource("b", "local"),
+          resource("c", "deleted"),
+          resource("d", "missing"),
+        ],
+      } as never),
+      { mergeStrategy: "skip", includeSessions: false, includeApiKey: false }
+    )
+    expect(await db.skills.get("deleted")).toBeUndefined()
+    expect((await db.skillResources.toArray()).map((row) => row.id)).toEqual(["a", "b"])
+    expect(summary.added.skillResources).toBe(2)
+    expect(summary.skipped.skillResources).toBe(2)
   })
 
   it("rejects orphaned Eval children from older backups without losing unrelated rows", async () => {
@@ -1213,6 +1247,104 @@ describe("applyBackupPackage — plugins domain", () => {
     const row = await db.plugins.get("plg1")
     expect(row?.enabled).toBe(false)
     expect(summary.added.plugins).toBe(1)
+  })
+
+  it("reaches a client that already applied the deletion, once (B04)", async () => {
+    const db = getDb()
+    await db.plugins.put(pluginRow({ updatedAt: 5 }) as never)
+    await db.transaction("rw", db.plugins, db.syncTombstones, async () => {
+      await recordTombstones("plugins", ["plg1"], undefined, undefined, db)
+      await db.plugins.delete("plg1")
+    })
+    const deletion = await readDexieDelta("plugins", 0)
+    expect(deletion.deleted_ids).toEqual(["plg1"])
+
+    await applyBackupPackage(
+      pkg({ plugins: [pluginRow({ updatedAt: 5 })] }),
+      { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false },
+      { projectMcp: async () => [] }
+    )
+
+    const restored = await readDexieDelta("plugins", deletion.next_since)
+    expect(restored.rows).toEqual([expect.objectContaining({ id: "plg1" })])
+    expect(restored.deleted_ids).toEqual([])
+    const settled = await readDexieDelta("plugins", restored.next_since)
+    expect([settled.rows, settled.deleted_ids]).toEqual([[], []])
+  })
+
+  it("carries `ctx.storage` values on the plugin row, both ways (A01, P07)", async () => {
+    const db = getDb()
+    await db.plugins.bulkPut([
+      pluginRow({ id: "local", storage: { cursor: "1", kept: "2" } }),
+      pluginRow({ id: "silent" }),
+    ] as never)
+    await db.pluginStorage.put({ pluginId: "silent", key: "cursor", value: "3", bytes: 9 })
+    await applyBackupPackage(
+      pkg({
+        plugins: [
+          pluginRow({ id: "local", storage: { cursor: "100", bad: 5 } }),
+          pluginRow({ id: "silent" }),
+          pluginRow({ id: "fresh", storage: { cursor: "7" } }),
+        ],
+      }),
+      { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false },
+      { projectMcp: async () => [] }
+    )
+    expect(
+      (await db.pluginStorage.toArray()).map((row) => [row.pluginId, row.key, row.value])
+    ).toEqual([
+      ["fresh", "cursor", "7"],
+      ["local", "cursor", "100"],
+      ["silent", "cursor", "3"],
+    ])
+    expect(await db.plugins.get("local")).not.toHaveProperty("storage")
+
+    const exported = await buildBackupPackage({ includeSessions: false } as never)
+    expect(
+      Object.fromEntries(
+        (exported.payload.plugins as { id: string; storage?: unknown }[]).map((row) => [
+          row.id,
+          row.storage,
+        ])
+      )
+    ).toEqual({
+      fresh: { cursor: "7" },
+      local: { cursor: "100" },
+      silent: { cursor: "3" },
+    })
+  })
+
+  it("reaches a client past the stamps of every other restored row (B04)", async () => {
+    const at = { createdAt: 5, updatedAt: 5 }
+    await applyBackupPackage(
+      pkg({
+        // One per writer: collection, keyed collection, unique index, cogsets.
+        twins: [{ id: "twin", name: "T", kind: "user", ...at }],
+        templateDefinitions: [
+          { storageKey: "definition", id: "definition", domain: "chat", status: "active", ...at },
+        ],
+        siteProjects: [
+          {
+            ...{ id: "site", projectId: "project", sourceRoot: "/repo", sourceSubpath: "" },
+            ...{ executionTargetKey: "local", lifecycle: "active", ...at },
+          },
+        ],
+        pluginCogsets: [{ id: "cogset", name: "C", members: [], source: { kind: "user" }, ...at }],
+      } as never),
+      { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false },
+      { projectMcp: async () => [] }
+    )
+    const past = Date.now() - 60_000
+    for (const [table, id] of [
+      ["twins", "twin"],
+      ["templateDefinitions", "definition"],
+      ["siteProjects", "site"],
+      ["pluginCogsets", "cogset"],
+    ] as const) {
+      const delta = await readDexieDelta(table, past)
+      expect([table, delta.rows]).toEqual([table, [expect.objectContaining({ id })]])
+      expect(delta.deleted_ids).toEqual([])
+    }
   })
 
   it("skips builtin plugins from the import payload", async () => {

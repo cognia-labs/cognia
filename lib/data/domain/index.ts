@@ -23,6 +23,7 @@ import {
   type PluginInstallOriginRecord,
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { portableCogset, portableCogsetState } from "@/lib/data/apply-cogsets"
+import { withPluginStorage } from "@/lib/db/plugin-storage"
 import { getDb, type CogniaDB } from "@/lib/db/schema"
 import { canvasCommentRowFromContext } from "@/lib/db/context-comments"
 import { applyBackupPackage, type ApplyBackupExtras } from "@/lib/data/apply-package"
@@ -271,7 +272,10 @@ export const DOMAIN_TRANSFERS: DomainSpec[] = [
     // Don't carry built-in plugins (re-seeded locally) or marketplace
     // review caches (remote-derived). Keep permissions/jobs/analytics only
     // for user-installed plugins so the export stays self-contained.
-    const userPlugins = plugins.filter((p) => p.source !== "builtin")
+    const userPlugins = await withPluginStorage(
+      db,
+      plugins.filter((p) => p.source !== "builtin")
+    )
     const userIds = new Set(userPlugins.map((p) => p.id))
     return {
       plugins: userPlugins,
@@ -458,9 +462,13 @@ export function projectDomainPayload(key: DomainKey, payload: BackupPayloadV3): 
 
 function readDomain(spec: DomainSpec): Promise<BackupPayloadV3> {
   const db = getDb()
-  // Canvas comments are rows of the comment table every resource shares.
+  // Canvas comments are rows of the comment table every resource shares, and a
+  // plugin's row carries its `ctx.storage` values.
   const tables = spec.contents.sections
-    .map((section) => (section === "canvasComments" ? "contextComments" : section))
+    .flatMap((section): string[] => {
+      if (section === "canvasComments") return ["contextComments"]
+      return section === "plugins" ? ["plugins", "pluginStorage"] : [section]
+    })
     .filter((name) => db.tables.some((table) => table.name === name))
   return tables.length > 0 ? readAtOneMoment(db, tables, spec.read) : spec.read(db)
 }

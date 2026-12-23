@@ -21,6 +21,7 @@ import Dexie, { type DBCore, type Middleware, type Table } from "dexie"
 import { createOrderedStoreRequestsMiddleware } from "./ordered-store-requests"
 import { keepUndeclaredStores } from "./undeclared-stores"
 import type { AuthConnectionRow } from "./auth-connections"
+import type { PluginStorageRow } from "./plugin-storage"
 import type { ConnectionBindingRow } from "./connection-bindings"
 import type { RemoteDocumentConnectionRow } from "./remote-document-connections"
 import {
@@ -448,7 +449,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 286
+export const CURRENT_SCHEMA_VERSION = 287
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -553,7 +554,7 @@ const SCHEMA_V240: Record<string, string | null> = {
   twinProfile: "&id, twinId",
   twinDrafts: "&id, twinId, jobId, kind, status, [twinId+status], [twinId+kind]",
   twinJobs: "&id, twinId, status, queuedAt, [twinId+status], [twinId+kind]",
-  plugins: "id, name, version, status, source, type, enabled, lastUsedAt, *capabilities",
+  plugins: "id, name, version, status, source, type, enabled, lastUsedAt, *capabilities, updatedAt",
   // v272 — a person's saved plugin-permission decisions are read and deleted
   // per plugin only (`lib/db/plugin-permissions.ts`); the `permission`,
   // `decision` and `expiresAt` indexes had no query, and nothing writes
@@ -698,6 +699,8 @@ const SCHEMA_V240: Record<string, string | null> = {
   // `lib/db/plugin-install-origins.ts`, `lib/db/plugin-cogsets.ts` and
   // `lib/db/cogpack-installs.ts`.
   pluginInstallOrigins: "&pluginId, recordedAt",
+  // v287: a Host's `ctx.storage`, one row per key (`lib/db/plugin-storage.ts`).
+  pluginStorage: "&[pluginId+key], [pluginId+bytes]",
   pluginCogsets: "&id, name, updatedAt",
   pluginCogsetState: "&id",
   cogpackInstalls: "&id, cogpackId, cogsetId, installedAt",
@@ -2178,6 +2181,7 @@ export class CogniaDB extends Dexie {
   pluginMarketplaceSources!: Table<PluginMarketplaceSourceRow, string>
   // v235 — cogsets, cogpacks and install origins (ADR-0209).
   pluginInstallOrigins!: Table<PluginInstallOriginRecord, string>
+  pluginStorage!: Table<PluginStorageRow, [string, string]>
   pluginCogsets!: Table<CogsetRow, string>
   pluginCogsetState!: Table<CogsetStateRow, string>
   cogpackInstalls!: Table<CogpackInstallRow, string>

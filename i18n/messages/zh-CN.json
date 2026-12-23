@@ -41127,6 +41127,7 @@
         "statusFailed": "失败",
         "statusInProgress": "进行中",
         "statusSuccess": "成功",
+          "pluginStorage": "已保存的值",
         "title": "热重载活动"
       },
       "lifecycle": {

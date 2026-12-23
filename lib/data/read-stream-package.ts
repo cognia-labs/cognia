@@ -1140,7 +1140,7 @@ export async function applyBackupStreamPackage(
             })
           }
           if (states.length > 0) {
-            await db.transaction("rw", [db.sessionState], () =>
+            await db.transaction("rw", [db.sessionState, db.syncTombstones], () =>
               applyKeyedCollection<SessionStateRow>({
                 rows: states,
                 table: db.sessionState,

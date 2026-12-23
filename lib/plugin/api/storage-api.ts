@@ -1,12 +1,21 @@
 /**
  * Plugin Storage API Implementation
  *
- * Provides per-plugin storage: localStorage on browser/desktop, owned plugin
- * records on Headless so acknowledged writes participate in host durability.
+ * Provides per-plugin storage: localStorage on browser/desktop, the Host's
+ * database on Headless so acknowledged writes participate in host durability.
  * Each plugin gets an isolated namespace to prevent conflicts.
  */
 
-import { getDb } from "@/lib/db/schema"
+import {
+  clearPluginStorageValues,
+  deletePluginStorageValue,
+  getPluginStorageValue,
+  hasPluginStorageKey,
+  listPluginStorageKeys,
+  pluginStorageUsage,
+  purgePluginStorage,
+  putPluginStorageValue,
+} from "@/lib/db/plugin-storage"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { createPluginSystemLogger } from "../core/logger"
 import { deriveInstallKey, encrypt, decrypt } from "./crypto-helpers"
@@ -106,41 +115,66 @@ function readBrowserValue(scope: BrowserStorageScope, key: string): string | nul
   return localStorage.getItem(scope.prefix + key)
 }
 
+/** Bytes per namespace as of this window's last write, so a write need not list every key. */
+const knownUsage = new Map<string, number>()
+let watchingOtherWindows = false
+
 function clearBrowserStorage(scope: BrowserStorageScope): number {
   const keys = storageKeys(scope.prefix)
   for (const key of keys) localStorage.removeItem(key)
+  knownUsage.delete(scope.prefix)
   return keys.length
 }
 
+function entrySize(storageKey: string, raw: string | null): number {
+  return raw === null ? 0 : 2 * (storageKey.length + raw.length)
+}
+
 function browserUsage(prefix: string): number {
-  // Compute directly from live localStorage entries instead of caching only on
-  // `localStorage.length`, which misses external overwrites that change an
-  // existing key's value length without changing key count.
   return storageKeys(prefix).reduce(
-    (total, key) => total + 2 * (key.length + (localStorage.getItem(key)?.length ?? 0)),
+    (total, key) => total + entrySize(key, localStorage.getItem(key)),
     0
   )
+}
+
+function measureUsage(prefix: string): number {
+  if (!watchingOtherWindows && typeof window !== "undefined") {
+    watchingOtherWindows = true
+    // Fires for writes of other windows only; `key` is null when one clears everything.
+    window.addEventListener("storage", ({ key }) => {
+      for (const known of knownUsage.keys()) {
+        if (key === null || key.startsWith(known)) knownUsage.delete(known)
+      }
+    })
+  }
+  const usage = browserUsage(prefix)
+  knownUsage.set(prefix, usage)
+  return usage
 }
 
 function writeBrowserValue(scope: BrowserStorageScope, key: string, serialized: string): void {
   assertBrowserAccount(scope)
   const storageKey = scope.prefix + key
-  const currentUsage = browserUsage(scope.prefix)
-  const existingRaw = localStorage.getItem(storageKey)
-  const existingSize = existingRaw === null ? 0 : 2 * (storageKey.length + existingRaw.length)
-  const newEntrySize = 2 * (storageKey.length + serialized.length)
-  const nextUsage = currentUsage - existingSize + newEntrySize
-  if (nextUsage > MAX_PLUGIN_STORAGE_BYTES) {
+  const growth =
+    entrySize(storageKey, serialized) - entrySize(storageKey, localStorage.getItem(storageKey))
+  let usage = knownUsage.get(scope.prefix) ?? measureUsage(scope.prefix)
+  // Measured again before refusing: the known figure can miss a direct removal.
+  if (usage + growth > MAX_PLUGIN_STORAGE_BYTES) usage = measureUsage(scope.prefix)
+  if (usage + growth > MAX_PLUGIN_STORAGE_BYTES) {
     throw new Error(
       `Plugin storage limit exceeded (${MAX_PLUGIN_STORAGE_BYTES} bytes). ` +
-        `Current: ${currentUsage}, New entry: ${newEntrySize}`
+        `Current: ${usage}, New entry: ${entrySize(storageKey, serialized)}`
     )
   }
   localStorage.setItem(storageKey, serialized)
+  knownUsage.set(scope.prefix, usage + growth)
 }
 
 function removeBrowserValue(scope: BrowserStorageScope, key: string): void {
   const storageKey = scope.prefix + key
+  const usage = knownUsage.get(scope.prefix)
+  if (usage !== undefined)
+    knownUsage.set(scope.prefix, usage - entrySize(storageKey, localStorage.getItem(storageKey)))
   localStorage.removeItem(storageKey)
 }
 
@@ -163,37 +197,8 @@ function mutateBrowserStorage<T>(scope: BrowserStorageScope, fn: () => T | Promi
   return result
 }
 
-function getStorageKey(pluginId: string, key: string): string {
-  return `${STORAGE_PREFIX}${pluginId}:${key}`
-}
-
 function getPluginPrefix(pluginId: string): string {
   return `${STORAGE_PREFIX}${pluginId}:`
-}
-
-/** Reads and changes serialize with plugin discovery; no credentials or global Storage are copied. */
-async function withHeadlessStorage<T>(
-  pluginId: string,
-  mutate: boolean,
-  fn: (values: Record<string, string>) => T
-): Promise<T> {
-  const db = getDb()
-  return db.transaction(mutate ? "rw" : "r", db.plugins, async () => {
-    const plugin = await db.plugins.get(pluginId)
-    if (!plugin) throw new Error("Plugin storage owner is not installed")
-    const values = Object.assign(Object.create(null) as Record<string, string>, plugin.storage)
-    const result = fn(values)
-    if (mutate) {
-      const size = Object.entries(values).reduce(
-        (total, [key, value]) => total + 2 * (getStorageKey(pluginId, key).length + value.length),
-        0
-      )
-      if (size > MAX_PLUGIN_STORAGE_BYTES)
-        throw new Error(`Plugin storage limit exceeded (${MAX_PLUGIN_STORAGE_BYTES} bytes)`)
-      await db.plugins.update(pluginId, { storage: values })
-    }
-    return result
-  })
 }
 
 /**
@@ -208,7 +213,7 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
       const scope = durable ? undefined : browserScope(pluginId)
       try {
         const raw = durable
-          ? await withHeadlessStorage(pluginId, false, (values) => values[key] ?? null)
+          ? ((await getPluginStorageValue(pluginId, key)) ?? null)
           : readBrowserValue(scope!, key)
         if (raw === null) return undefined
         return JSON.parse(raw) as T
@@ -233,9 +238,7 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
         const serialized = JSON.stringify(value)
         if (serialized === undefined) throw new TypeError("Plugin storage requires a JSON value")
         if (durable) {
-          await withHeadlessStorage(pluginId, true, (values) => {
-            values[key] = serialized
-          })
+          await putPluginStorageValue(pluginId, key, serialized, MAX_PLUGIN_STORAGE_BYTES)
           return
         }
 
@@ -249,10 +252,7 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
     },
 
     async remove(key: string): Promise<void> {
-      if (durable)
-        return withHeadlessStorage(pluginId, true, (values) => {
-          delete values[key]
-        })
+      if (durable) return deletePluginStorageValue(pluginId, key)
       const scope = browserScope(pluginId)
       await mutateBrowserStorage(scope, () => {
         removeBrowserValue(scope, key)
@@ -260,13 +260,12 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
     },
 
     async has(key: string): Promise<boolean> {
-      if (durable)
-        return withHeadlessStorage(pluginId, false, (values) => Object.hasOwn(values, key))
+      if (durable) return hasPluginStorageKey(pluginId, key)
       return readBrowserValue(browserScope(pluginId), key) !== null
     },
 
     async keys(): Promise<string[]> {
-      if (durable) return withHeadlessStorage(pluginId, false, (values) => Object.keys(values))
+      if (durable) return listPluginStorageKeys(pluginId)
       const { prefix } = browserScope(pluginId)
       return storageKeys(prefix).map((key) => key.slice(prefix.length))
     },
@@ -276,10 +275,7 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
     },
 
     async clear(): Promise<void> {
-      if (durable)
-        return withHeadlessStorage(pluginId, true, (values) => {
-          for (const key of Object.keys(values)) delete values[key]
-        })
+      if (durable) return clearPluginStorageValues(pluginId)
       const scope = browserScope(pluginId)
       await mutateBrowserStorage(scope, () => {
         const count = clearBrowserStorage(scope)
@@ -288,14 +284,7 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
     },
 
     async getUsage(): Promise<number> {
-      if (durable)
-        return withHeadlessStorage(pluginId, false, (values) =>
-          Object.entries(values).reduce(
-            (total, [key, value]) =>
-              total + 2 * (getStorageKey(pluginId, key).length + value.length),
-            0
-          )
-        )
+      if (durable) return pluginStorageUsage(pluginId)
       return browserUsage(browserScope(pluginId).prefix)
     },
 
@@ -352,10 +341,18 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
 }
 
 /**
- * Clear all storage for a plugin (called during uninstall)
+ * Delete everything a plugin kept in `ctx.storage` for the active account:
+ * uninstall with "also delete its data". The Host's table is cleared on every
+ * platform, because a restored backup can carry values into any of them.
  */
-export function clearPluginStorage(pluginId: string): void {
-  clearBrowserStorage(browserScope(pluginId))
+export async function purgePluginStoredValues(pluginId: string): Promise<void> {
+  await purgePluginStorage(pluginId)
+  if (isHeadlessHost()) return
+  const scope = browserScope(pluginId)
+  // Behind writes already queued, so none of them lands after the purge.
+  await mutateBrowserStorage(scope, () => {
+    clearBrowserStorage(scope)
+  })
 }
 
 /** Account deletion must not leave plugin payloads or pending writes behind. */
@@ -363,6 +360,9 @@ export function purgePluginAccountData(localAccountId: string): void {
   purgeRevisions.set(localAccountId, (purgeRevisions.get(localAccountId) ?? 0) + 1)
   const accountPrefix = accountStoragePrefix(localAccountId)
   for (const key of storageKeys(accountPrefix)) localStorage.removeItem(key)
+  for (const prefix of knownUsage.keys()) {
+    if (prefix.startsWith(accountPrefix)) knownUsage.delete(prefix)
+  }
 }
 
 /**

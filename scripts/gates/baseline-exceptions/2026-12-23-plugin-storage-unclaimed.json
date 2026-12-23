@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/modules-baseline.json",
+  "measure": "size:unclaimedTables",
+  "allowGrowth": 1,
+  "owner": "lib/plugin",
+  "repaymentPhase": "2",
+  "reason": "The same pluginStorage table (schema v287): only a module manifest can claim a table, and lib/plugin is still an ownership-table row without one, like the other plugin tables in this count. Repaid when lib/plugin gets its manifest and claims them."
+}

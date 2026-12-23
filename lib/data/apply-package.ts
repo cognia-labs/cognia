@@ -18,7 +18,9 @@ import {
 // `lib/account-sync/data/tables.test.ts` pins to the per-field policy. The
 // account-sync module itself sits above the data layer.
 import { ACCOUNT_SYNC_TABLES, type CoreTableName } from "@/lib/data-governance/table-catalog"
+import { adoptRowStorage, replacePluginStorage } from "@/lib/db/plugin-storage"
 import { recordTombstones } from "@/lib/db/tombstones"
+import { announceRestoredRows } from "@/lib/sync/restored-rows"
 import type {
   AppSettings,
   Character,
@@ -693,6 +695,7 @@ async function applyBackupPackageLocked(
       db.pluginReviews,
       db.pluginAnalytics,
       db.pluginInstallOrigins,
+      db.pluginStorage,
       db.pluginCogsets,
       db.pluginCogsetState,
       db.cogpackInstalls,
@@ -951,11 +954,19 @@ async function applyBackupPackageLocked(
         idPrefix: "skill",
         syncFieldClocks: db.syncFieldClocks,
       })
-      // Skill resources: foreign-key parent. We respect the FK by skipping
-      // resources whose parent skill no longer exists locally and isn't being
-      // imported in the same envelope.
+      // A resource needs its skill: one the package does not carry, or one kept
+      // deleted under `skip`, would leave a resource nothing lists or removes.
+      const skillIds = new Set(
+        await db.skills
+          .where("id")
+          .anyOf([...new Set(env.skillResources?.map((row) => row.skillId))])
+          .primaryKeys()
+      )
+      const ownedResources = env.skillResources?.filter((row) => skillIds.has(row.skillId))
+      const orphans = (env.skillResources?.length ?? 0) - (ownedResources?.length ?? 0)
+      if (orphans > 0) incrementCounterBy(summary.skipped, "skillResources", orphans)
       await applyCollection<SkillResource>({
-        rows: env.skillResources,
+        rows: ownedResources,
         table: db.skillResources,
         kind: "skillResources",
         opts,
@@ -1332,6 +1343,15 @@ async function applyBackupPackageLocked(
       const importedPluginIds = new Map<string, string>()
       if (env.plugins && env.plugins.length > 0) {
         const incomingPlugins = env.plugins as PluginRow[]
+        // A package without `ctx.storage` values came from a host that keeps
+        // them elsewhere, which says nothing about the ones kept here.
+        const writePlugin = async ({ storage, ...record }: PluginRow) => {
+          await adoptRowStorage(db, record.id)
+          await db.plugins.put(record)
+          if (!storage) return
+          const values = Object.entries(storage).filter(([, value]) => typeof value === "string")
+          await replacePluginStorage(db, record.id, Object.fromEntries(values))
+        }
         for (const row of incomingPlugins) {
           if (row.source === "builtin") {
             incrementCounter(summary.builtInsSkipped, "plugins")
@@ -1344,7 +1364,7 @@ async function applyBackupPackageLocked(
             continue
           }
           if (!existing) {
-            await db.plugins.put(safeRow)
+            await writePlugin(safeRow)
             incrementCounter(summary.added, "plugins")
             importedPluginIds.set(row.id, safeRow.id)
             continue
@@ -1354,19 +1374,21 @@ async function applyBackupPackageLocked(
               incrementCounter(summary.skipped, "plugins")
               break
             case "overwrite":
-              await db.plugins.put(safeRow)
+              await writePlugin(safeRow)
               incrementCounter(summary.overwritten, "plugins")
               importedPluginIds.set(row.id, safeRow.id)
               break
             case "duplicate": {
               const copy: PluginRow = { ...safeRow, id: newId("plugin") }
-              await db.plugins.put(copy)
+              await writePlugin(copy)
               incrementCounter(summary.added, "plugins")
               importedPluginIds.set(row.id, copy.id)
               break
             }
           }
         }
+
+        await announceWrites(db.plugins, [...importedPluginIds.values()])
 
         // Child rows follow the imported plugin, including a duplicate's fresh
         // id. Skip rows whose owning plugin wasn't imported.
@@ -2239,6 +2261,17 @@ interface BatchableTable<T> {
   put(row: T): Promise<unknown>
   bulkGet?(ids: string[]): Promise<Array<T | undefined>>
   bulkPut?(rows: readonly T[]): Promise<unknown>
+  readonly name?: string
+  readonly db?: unknown
+}
+
+/** Paired clients may already be past the stamps these rows were restored with. */
+async function announceWrites(
+  table: { readonly name?: string; readonly db?: unknown },
+  ids: readonly string[]
+): Promise<void> {
+  if (table.name && table.db && ids.length > 0)
+    await announceRestoredRows(table.db as CogniaDB, table.name, ids)
 }
 
 interface ApplyArgs<T extends { id: string }> {
@@ -2279,6 +2312,7 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
     Boolean(syncFieldClocks) &&
     ACCOUNT_SYNC_TABLES.has(kind as CoreTableName)
   const duplicating = opts.mergeStrategy === "duplicate"
+  const written: string[] = []
 
   for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
     const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE).map(ownRow)
@@ -2340,8 +2374,10 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
       if (args.beforeWrite) await args.beforeWrite(replaced, toPut)
       if (table.bulkPut) await table.bulkPut(toPut)
       else for (const item of toPut) await table.put(item)
+      for (const item of toPut) written.push(item.id)
     }
   }
+  await announceWrites(table, written)
 }
 
 interface KeyedApplyArgs<T> {
@@ -2364,6 +2400,8 @@ async function applyUniqueIndexedCollection<T extends { id: string }>(args: {
   table: {
     get(id: string): Promise<T | undefined>
     put(row: T): Promise<unknown>
+    readonly name?: string
+    readonly db?: unknown
   }
   kind: string
   opts: ImportOptions
@@ -2373,6 +2411,7 @@ async function applyUniqueIndexedCollection<T extends { id: string }>(args: {
 }): Promise<void> {
   const { rows, table, kind, opts, summary, findUniqueConflict } = args
   if (!rows || rows.length === 0) return
+  const written: string[] = []
   for (const row of rows.map(ownRow)) {
     const natural = await findUniqueConflict(row)
     const conflict = natural ?? (await table.get(row.id))
@@ -2391,9 +2430,11 @@ async function applyUniqueIndexedCollection<T extends { id: string }>(args: {
     const duplicate = conflict && opts.mergeStrategy === "duplicate"
     const id = duplicate ? newId(kind) : (conflict?.id ?? row.id)
     await table.put(id === row.id ? row : { ...row, id })
+    written.push(id)
     args.idMap?.set(row.id, id)
     incrementCounter(conflict && !duplicate ? summary.overwritten : summary.added, kind)
   }
+  await announceWrites(table, written)
 }
 
 export async function applyMessagesBatch(args: {
@@ -2575,6 +2616,7 @@ function selectMediaBackup(
 export async function applyKeyedCollection<T>(args: KeyedApplyArgs<T>): Promise<void> {
   const { rows, table, kind, opts, summary, keyOf } = args
   if (!rows || rows.length === 0) return
+  const written: string[] = []
   for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
     const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE).map(ownRow)
     const keys = batch.map(keyOf)
@@ -2604,8 +2646,10 @@ export async function applyKeyedCollection<T>(args: KeyedApplyArgs<T>): Promise<
     if (toPut.length > 0) {
       if (table.bulkPut) await table.bulkPut(toPut)
       else for (const item of toPut) await table.put(item)
+      for (const item of toPut) written.push(keyOf(item))
     }
   }
+  await announceWrites(table, written)
 }
 
 interface ArtifactAppsArgs {

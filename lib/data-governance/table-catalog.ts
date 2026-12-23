@@ -338,6 +338,7 @@ export const CORE_TABLE_NAMES = [
   "pluginPermissions",
   "pluginReviews",
   "pluginSkillUsage",
+  "pluginStorage",
   "pluginTelemetry",
   "plugins",
   "profileStoreMeta",
@@ -551,6 +552,8 @@ export const PORTABLE_BACKUP_BINDINGS = {
   // config each set carries, and where each plugin came from. Hand-made
   // configuration, and the origins are what make an export reproducible.
   pluginInstallOrigins: "pluginInstallOrigins",
+  // A Host's `ctx.storage` values travel on their plugin's row.
+  pluginStorage: "plugins",
   pluginCogsets: "pluginCogsets",
   pluginCogsetState: "pluginCogsetState",
   cogpackInstalls: "cogpackInstalls",
@@ -1355,6 +1358,7 @@ const CONFIDENTIAL_TABLES = new Set<CoreTableName>([
   // A copy of a plugin's own rows, which are confidential and encrypted as
   // dynamic plugin tables (see `policyForTable`); the copy is no less so.
   "pluginDataSnapshotRows",
+  "pluginStorage",
   // Host-owned external-agent configurations. Not `secret` — the credential
   // VALUES live in the keyring and only opaque refs are stored here — but a
   // revision still carries the command line, argv, environment variable names

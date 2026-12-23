@@ -45,7 +45,14 @@ jest.mock("@/lib/db/plugins", () => ({
       },
       config: { apiKey: "sk-other", region: "eu" },
     },
-    { id: "bare", manifest: {} },
+    {
+      id: "bare",
+      manifest: {},
+      storage: { cursor: "1" },
+      pythonHostSettings: { env: { TOKEN: "secret" } },
+      readme: "# Long",
+      licenseText: "MIT",
+    },
   ]),
 }))
 

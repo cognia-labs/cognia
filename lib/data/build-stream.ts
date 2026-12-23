@@ -12,6 +12,7 @@ import { portableCogset, portableCogsetState } from "./apply-cogsets"
 import { canvasCommentRowFromContext } from "@/lib/db/context-comments"
 import { isSessionExposed } from "@/lib/chat/session-exposure"
 import { collectMessageMediaHashes } from "@/lib/db/message-media-refs"
+import { withPluginStorage } from "@/lib/db/plugin-storage"
 import { getDb, type CogniaDB } from "@/lib/db/schema"
 import { getDeviceMetadata } from "@/lib/device/device-identity"
 import { redactMcpServerForExport } from "@/lib/mcp/credentials"
@@ -422,11 +423,15 @@ async function* readSections(
 
   if (scope.plugins) {
     const portablePluginIds = new Set<string>()
-    yield* tableSections("plugins", db.plugins, iterate, (row) => {
-      if (!includeBuiltIns && row.source === "builtin") return false
-      portablePluginIds.add(row.id)
-      return true
-    })
+    let emittedPlugins = false
+    for await (const page of iterate(db.plugins)) {
+      const rows = page.filter((row) => includeBuiltIns || row.source !== "builtin")
+      if (rows.length === 0) continue
+      emittedPlugins = true
+      for (const row of rows) portablePluginIds.add(row.id)
+      yield { section: "plugins", rows: await withPluginStorage(db, rows) }
+    }
+    if (!emittedPlugins) yield { section: "plugins", rows: [] }
     yield* tableSections("pluginPermissions", db.pluginPermissions, iterate, (row) =>
       portablePluginIds.has(row.pluginId)
     )

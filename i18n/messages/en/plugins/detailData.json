@@ -99,6 +99,7 @@
       "pluginAuditLog": "Permission audit",
       "pluginDataSnapshotRows": "Snapshot rows",
       "pluginDataSnapshots": "Data snapshots",
+      "pluginStorage": "Saved values",
       "pluginTelemetry": "Telemetry"
     },
     "total": "{size} in {rows, plural, one {# row} other {# rows}}",

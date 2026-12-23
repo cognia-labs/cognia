@@ -11,6 +11,16 @@ import type { Twin } from "../../../types/twin"
 import type { AdapterInstanceRow } from "../../db/connector-types"
 import type { PluginRow } from "../../db/plugin-types"
 
+/**
+ * An installed plugin as other plugins see it. What it stored, how the Host
+ * runs its Python side (which can hold environment secrets) and the texts of
+ * its detail page stay with the Host.
+ */
+export type PluginCatalogEntry = Omit<
+  PluginRow,
+  "storage" | "pythonHostSettings" | "readme" | "licenseText"
+>
+
 export interface PluginResourcesAPI {
   listCharacters: () => Promise<Character[]>
   listTeams: () => Promise<Team[]>
@@ -18,5 +28,5 @@ export interface PluginResourcesAPI {
   listSkills: () => Promise<Skill[]>
   listAdapterInstances: () => Promise<AdapterInstanceRow[]>
   listMcpServers: () => Promise<McpServer[]>
-  listPlugins: () => Promise<PluginRow[]>
+  listPlugins: () => Promise<PluginCatalogEntry[]>
 }

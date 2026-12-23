@@ -1106,8 +1106,7 @@ function readTwinProfileDelta(since: number): Promise<SyncDelta<unknown>> {
 
 function readPluginsDelta(since: number): Promise<SyncDelta<unknown>> {
   return readTableDelta("plugins", since, {
-    read: async (db) =>
-      (await db.plugins.toArray()).filter((row) => Number(row.updatedAt ?? 0) > since),
+    read: (db) => db.plugins.where("updatedAt").above(since).toArray(),
     // Plugin storage belongs to the execution host, including encrypted values.
     wire: ({ storage: _storage, ...row }) => row,
   })

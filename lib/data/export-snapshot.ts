@@ -148,6 +148,7 @@ const TABLES = {
     "pluginReviews",
     "pluginAnalytics",
     "pluginInstallOrigins",
+    "pluginStorage",
     "pluginCogsets",
     "pluginCogsetState",
     "cogpackInstalls",

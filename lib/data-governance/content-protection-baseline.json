@@ -255,6 +255,7 @@
   "pluginPermissions": "metadata-only",
   "pluginReviews": "metadata-only",
   "pluginSkillUsage": "metadata-only",
+  "pluginStorage": "encrypted-content",
   "pluginTelemetry": "metadata-only",
   "plugins": "metadata-only",
   "profileStoreMeta": "metadata-only",

@@ -36,8 +36,9 @@
  */
 
 import { deletePlugin } from "@/lib/db/plugins"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { unregisterScheduledTasksForPlugin } from "@/lib/plugin/bridge/scheduled-task-bridge"
+import { purgePluginStoredValues } from "@/lib/plugin/api/storage-api"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { deletePluginAuditLog } from "@/lib/plugin/security/audit-log-store"
@@ -54,7 +55,7 @@ export class PluginUninstallBlockedError extends Error {
 }
 
 export interface UninstallPluginOptions {
-  /** Also drop the plugin's stored data, permissions, analytics, telemetry and audit rows. */
+  /** Also drop the plugin's tables, `ctx.storage` values, permissions, analytics, telemetry and audit rows. */
   cascade?: boolean
   /** CLI requests may arrive before startup discovery, or retry after an interrupted purge. */
   fromCli?: boolean
@@ -79,6 +80,9 @@ export async function uninstallPluginForHost(
 ): Promise<void> {
   if (isMirroredPluginClient()) throw new PluginUninstallBlockedError(pluginId)
   const cascade = options.cascade === true
+  // Removing the package can take a while. What is deleted after it belongs to
+  // the database the user confirmed on, never to one activated meanwhile.
+  const scope = captureDatabaseScope()
 
   // A row with no runtime record (an imported draft that was never installed,
   // or a row left behind by an older build) has nothing for the manager to
@@ -101,6 +105,7 @@ export async function uninstallPluginForHost(
       "Installed plugin could not be discovered. Repair the package before uninstall."
     )
   }
+  scope.assertActive()
   if (!plugin && cascade) {
     // A prior uninstall may have removed the package before Dexie finished.
     const { removePluginTables } = await import("@/lib/plugin/dexie/bridge")
@@ -108,12 +113,15 @@ export async function uninstallPluginForHost(
   }
 
   await unregisterScheduledTasksForPlugin(pluginId)
+  scope.assertActive()
   await deletePlugin(pluginId)
   if (cascade) {
+    scope.assertActive()
     const db = getDb()
     await Promise.all([
       db.pluginPermissions.where("pluginId").equals(pluginId).delete(),
       db.pluginAnalytics.where("pluginId").equals(pluginId).delete(),
+      purgePluginStoredValues(pluginId),
       // Each also drops what its writer has not flushed yet, which would
       // otherwise land after the delete.
       deletePluginTelemetryData(pluginId),

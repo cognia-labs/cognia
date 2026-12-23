@@ -64,6 +64,28 @@ it("excludes late skill and plugin children when their parents were never emitte
   expect(childIds).not.toContain("late-review")
 })
 
+it("puts each plugin's `ctx.storage` values on its row, as they were when the export began", async () => {
+  const db = getDb()
+  const plugin = (id: string) => ({
+    ...{ id, name: id, version: "1", status: "installed", source: "local", type: "frontend" },
+    ...{ enabled: false, path: id, capabilities: [], manifest: {}, createdAt: 1, updatedAt: 1 },
+  })
+  await db.plugins.bulkPut([plugin("a"), plugin("b")] as never)
+  await db.pluginStorage.put({ pluginId: "a", key: "cursor", value: "1", bytes: 9 })
+  const rows: { id: string; storage?: unknown }[] = []
+  for await (const section of buildBackupSections({ includePlugins: true } as never, {
+    storage: null,
+  })) {
+    if (rows.length === 0)
+      await db.pluginStorage.put({ pluginId: "b", key: "late", value: "1", bytes: 9 })
+    if (section.section === "plugins") rows.push(...(section.rows as typeof rows))
+  }
+  expect(rows.map(({ id, storage }) => [id, storage])).toEqual([
+    ["a", { cursor: "1" }],
+    ["b", undefined],
+  ])
+})
+
 it("keeps Eval parents and children as they were when the export began", async () => {
   const db = getDb()
   const dataset = {

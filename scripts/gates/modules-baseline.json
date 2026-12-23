@@ -179,8 +179,8 @@
   "size": {
     "modules": 142,
     "experimental": 0,
-    "tables": 399,
-    "unclaimedTables": 361,
+    "tables": 400,
+    "unclaimedTables": 362,
     "singleUserDataModules": 0,
     "settingsStateMembers": 137,
     "settingsStoreImporters": 531,

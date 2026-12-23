@@ -99,6 +99,7 @@
       "pluginAuditLog": "权限审计",
       "pluginDataSnapshotRows": "快照行",
       "pluginDataSnapshots": "数据快照",
+      "pluginStorage": "已保存的值",
       "pluginTelemetry": "调用指标"
     },
     "total": "{size}，共 {rows, plural, other {# 行}}",
