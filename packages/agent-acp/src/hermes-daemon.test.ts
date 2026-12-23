@@ -251,4 +251,46 @@ describe("owned foreground Hermes daemon leases", () => {
     await expect(h.coordinator(h.config)).rejects.toThrow("foreground gateway exited")
     await lease.release()
   })
+
+  const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it.each(["spawn", "send"] as const)("bounds a slow %s by the startup deadline", async (slow) => {
+    const h = fixture()
+    const real = (h.host[slow] as jest.Mock).getMockImplementation()!
+    ;(h.host[slow] as jest.Mock).mockImplementation(async (...args) => {
+      await later(150)
+      return real(...args)
+    })
+    const startedAt = Date.now()
+    await expect(h.coordinator(h.config)).rejects.toThrow("startup deadline")
+    expect(Date.now() - startedAt).toBeLessThan(145)
+
+    // The late processes are still this owner's to reap.
+    await later(300)
+    const spawned = (h.host.spawn as jest.Mock).mock.calls.map(([spec]) => spec.id)
+    expect(spawned.length).toBeGreaterThan(0)
+    expect((h.host.kill as jest.Mock).mock.calls.map(([id]) => id).sort()).toEqual(spawned.sort())
+    expect(h.lines.size).toBe(0)
+    expect(h.exits.size).toBe(0)
+  })
+
+  it("starts a new gateway only after a late one of the timed-out start is reaped", async () => {
+    const h = fixture()
+    let arrive!: () => void
+    ;(h.host.spawn as jest.Mock).mockImplementationOnce(async (spec) => {
+      await new Promise<void>((resolve) => {
+        arrive = resolve
+      })
+      return `${spec.id}:host`
+    })
+    await expect(h.coordinator(h.config)).rejects.toThrow("startup deadline")
+    await expect(h.coordinator(h.config)).rejects.toThrow("startup deadline")
+    expect(h.host.spawn).toHaveBeenCalledTimes(1)
+
+    arrive()
+    await later(5)
+    expect(h.host.kill).toHaveBeenCalledWith(expect.stringMatching(/:host$/))
+    const lease = await h.coordinator(h.config)
+    await lease.release()
+  })
 })

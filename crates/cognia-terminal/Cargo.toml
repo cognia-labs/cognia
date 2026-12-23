@@ -92,6 +92,9 @@ hex.workspace = true
 once_cell.workspace = true
 rand.workspace = true
 sha2.workspace = true
+# Whether the host's stderr is the log file it was spawned with, on every OS.
+# Already in the lock through `walkdir`.
+same-file = "1.0.6"
 # Serial monitor (`multiplexer.rs`'s sibling, `serial.rs`). `default-features`
 # is off deliberately: the default set turns on `libudev`, which makes a Linux
 # build need `libudev-dev` on the machine. The cost is that Linux port

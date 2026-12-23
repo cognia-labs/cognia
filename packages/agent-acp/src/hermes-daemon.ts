@@ -32,6 +32,11 @@ export interface HermesControlledDaemonDeps {
   startupTimeoutMs?: number
   retryDelayMs?: number
 }
+interface OwnedProcess {
+  /** Settles with the id the Host gave it, or the requested one if the spawn failed. */
+  id: Promise<string>
+  killing?: Promise<void>
+}
 interface Owner {
   workspace: string
   authority: string
@@ -40,7 +45,8 @@ interface Owner {
   key: string
   env: Record<string, string>
   refs: number
-  processIds: Set<string>
+  /** Everything this owner launched and has not reaped, by the id it asked for. */
+  processes: Map<string, OwnedProcess>
   processId?: string
   pid?: number
   startedAt?: number
@@ -51,25 +57,79 @@ interface Owner {
   cleanupFailed: boolean
   unlisten?: () => void
 }
+const STARTUP_DEADLINE_MESSAGE = "Hermes owned gateway was not ready before its startup deadline"
 const absolute = (value: string | undefined): value is string => !!value && value.startsWith("/")
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {}
 
+interface Deadline {
+  /** `work`'s result, or a rejection at the deadline. `work` itself goes on. */
+  within<T>(work: Promise<T>): Promise<T>
+  expired(): boolean
+  clear(): void
+}
+
+function startDeadline(timeoutMs: number, error: Error): Deadline {
+  let expired = false
+  let expire!: (error: Error) => void
+  const expiry = new Promise<never>((_, reject) => {
+    expire = reject
+  })
+  void expiry.catch(() => undefined)
+  const timer = setTimeout(() => {
+    expired = true
+    expire(error)
+  }, timeoutMs)
+  return {
+    within: (work) => Promise.race([work, expiry]),
+    expired: () => expired,
+    clear: () => clearTimeout(timer),
+  }
+}
+
+/** Unsubscribe whenever the Host answers, including after the wait was given up. */
+const releaseListener = (subscription: Promise<() => void> | undefined): void =>
+  void subscription?.then(
+    (release) => release(),
+    () => undefined
+  )
+
 /** A coordinator is shared by built-in clients, not by unrelated native processes. */
 export function createHermesControlledDaemonHost(deps: HermesControlledDaemonDeps): Prepare {
   const owners = new Map<string, Owner>()
   const host = deps.processHost
 
+  function spawnOwned(
+    owner: Owner,
+    spec: Parameters<AgentProcessHost["spawn"]>[0] & { id: string }
+  ): Promise<string> {
+    const spawning = host.spawn(spec)
+    owner.processes.set(spec.id, { id: spawning.catch(() => spec.id) })
+    return spawning
+  }
+
+  /** Waits for a spawn still in flight, so a process that arrives late is reaped too. */
+  async function killOwned(owner: Owner, requestedId: string): Promise<void> {
+    const process = owner.processes.get(requestedId)
+    if (!process) return
+    process.killing ??= (async () => {
+      try {
+        await host.kill(await process.id)
+        owner.processes.delete(requestedId)
+      } finally {
+        process.killing = undefined
+      }
+    })()
+    await process.killing
+  }
+
   async function stop(owner: Owner): Promise<void> {
     if (owner.stopping) return owner.stopping
     owner.stopping = (async () => {
       const results = await Promise.allSettled(
-        [...owner.processIds].map(async (id) => {
-          await host.kill(id)
-          owner.processIds.delete(id)
-        })
+        [...owner.processes.keys()].map((id) => killOwned(owner, id))
       )
       const failure = results.find((result) => result.status === "rejected")
       if (failure?.status === "rejected") {
@@ -106,12 +166,13 @@ export function createHermesControlledDaemonHost(deps: HermesControlledDaemonDep
     owner: Owner,
     config: ExternalAgentConfig,
     launch: HermesBridgeLaunch,
-    startedAt: number
+    startedAt: number,
+    startup: Deadline
   ): Promise<void> {
-    const pid = await verifyOwnedPid(owner)
+    const pid = await startup.within(verifyOwnedPid(owner))
     const requestedId = `${config.id}:hermes-probe:${crypto.randomUUID()}`
     let processId = requestedId
-    let releaseLine: (() => void) | undefined, releaseExit: (() => void) | undefined
+    let lines: Promise<() => void> | undefined, exits: Promise<() => void> | undefined
     let resolve!: (value: void) => void, reject!: (error: Error) => void
     let settled = false
     const answer = new Promise<void>((yes, no) => {
@@ -119,9 +180,10 @@ export function createHermesControlledDaemonHost(deps: HermesControlledDaemonDep
       reject = no
     })
     void answer.catch(() => undefined)
-    const timer = setTimeout(() => reject(new Error("Hermes readiness probe timed out")), 3000)
+    const attempt = startDeadline(3000, new Error("Hermes readiness probe timed out"))
+    const bounded = <T>(work: Promise<T>): Promise<T> => startup.within(attempt.within(work))
     try {
-      releaseLine = await host.onStdoutLine((event) => {
+      lines = host.onStdoutLine((event) => {
         if (event.processId !== processId || settled) return
         settled = true
         try {
@@ -154,95 +216,99 @@ export function createHermesControlledDaemonHost(deps: HermesControlledDaemonDep
           reject(error instanceof Error ? error : new Error("invalid_probe_reply"))
         }
       })
-      releaseExit = await host.onExit((event) => {
+      await bounded(lines)
+      exits = host.onExit((event) => {
         if (event.processId === processId && !settled) {
           settled = true
           reject(new Error("Hermes readiness probe exited without a verified ready response"))
         }
       })
-      owner.processIds.add(requestedId)
-      processId = await host.spawn({
-        id: requestedId,
-        command: launch.command,
-        args: [...launch.args],
-        cwd: owner.workspace,
-        env: {
-          [deps.stateKeyEnv]: owner.key,
-          HERMES_HOME: owner.home,
-          HERMES_TUI_GATEWAY_URL: "",
-        },
-        sandboxPolicy: config.sandboxPolicy,
-        framing: "line",
-      })
-      if (processId !== requestedId) {
-        owner.processIds.delete(requestedId)
-        owner.processIds.add(processId)
-      }
-      await host.send(
-        processId,
-        JSON.stringify({
-          configKey: owner.key,
-          ownedStateRoot: owner.root,
-          expectedHome: owner.home,
-          expectedPid: pid,
-          expectedStartupTime: startedAt,
-          profile: "default",
+      await bounded(exits)
+      processId = await bounded(
+        spawnOwned(owner, {
+          id: requestedId,
+          command: launch.command,
+          args: [...launch.args],
+          cwd: owner.workspace,
+          env: {
+            [deps.stateKeyEnv]: owner.key,
+            HERMES_HOME: owner.home,
+            HERMES_TUI_GATEWAY_URL: "",
+          },
+          sandboxPolicy: config.sandboxPolicy,
+          framing: "line",
         })
       )
-      await answer
+      await bounded(
+        host.send(
+          processId,
+          JSON.stringify({
+            configKey: owner.key,
+            ownedStateRoot: owner.root,
+            expectedHome: owner.home,
+            expectedPid: pid,
+            expectedStartupTime: startedAt,
+            profile: "default",
+          })
+        )
+      )
+      await bounded(answer)
     } finally {
-      clearTimeout(timer)
-      releaseLine?.()
-      releaseExit?.()
+      attempt.clear()
+      releaseListener(lines)
+      releaseListener(exits)
       try {
-        await host.kill(processId)
+        await startup.within(killOwned(owner, requestedId))
       } catch (error) {
-        owner.cleanupFailed = true
+        // Past the startup deadline the process stays owned, and `stop` reaps it.
+        if (!startup.expired()) owner.cleanupFailed = true
         throw error
       }
-      owner.processIds.delete(processId)
     }
   }
 
-  async function start(owner: Owner, config: ExternalAgentConfig): Promise<void> {
+  async function start(
+    owner: Owner,
+    config: ExternalAgentConfig,
+    startup: Deadline
+  ): Promise<void> {
     const process = config.process!
-    const launch = await deps.resolveBridge("hermes-probe")
+    const launch = await startup.within(deps.resolveBridge("hermes-probe"))
     const startedAt = Date.now()
     owner.startedAt = startedAt
-    const deadline = startedAt + (deps.startupTimeoutMs ?? 30000)
-    owner.processId = `${config.id}:hermes-gateway:${crypto.randomUUID()}`
-    owner.unlisten = await host.onExit((event) => {
+    const requested = `${config.id}:hermes-gateway:${crypto.randomUUID()}`
+    owner.processId = requested
+    const exits = host.onExit((event) => {
       if (event.processId === owner.processId) owner.exited = true
     })
-    const env = await deps.resolveEnvironment(config, process.env ?? {})
-    owner.processIds.add(owner.processId)
-    const requested = owner.processId
-    owner.processId = await host.spawn({
-      id: requested,
-      command: process.command,
-      args: [
-        "--profile",
-        "default",
-        "gateway",
-        "run",
-        "--quiet",
-        "--no-supervise",
-        "--external-supervisor",
-      ],
-      cwd: owner.workspace,
-      env: { ...env, ...owner.env },
-      sandboxPolicy: config.sandboxPolicy,
-    })
-    if (owner.processId !== requested) {
-      owner.processIds.delete(requested)
-      owner.processIds.add(owner.processId)
-    }
+    owner.unlisten = () => releaseListener(exits)
+    await startup.within(exits)
+    const env = await startup.within(deps.resolveEnvironment(config, process.env ?? {}))
+    owner.processId = await startup.within(
+      spawnOwned(owner, {
+        id: requested,
+        command: process.command,
+        args: [
+          "--profile",
+          "default",
+          "gateway",
+          "run",
+          "--quiet",
+          "--no-supervise",
+          "--external-supervisor",
+        ],
+        cwd: owner.workspace,
+        env: { ...env, ...owner.env },
+        sandboxPolicy: config.sandboxPolicy,
+      })
+    )
     let lastError: unknown
-    while (Date.now() < deadline) {
+    while (!startup.expired()) {
       try {
-        await probe(owner, config, launch, startedAt)
+        await probe(owner, config, launch, startedAt, startup)
         return
       } catch (error) {
+        if (startup.expired()) break
         lastError = error
         if (
           owner.exited ||
@@ -254,11 +320,11 @@ export function createHermesControlledDaemonHost(deps: HermesControlledDaemonDep
       }
     }
     throw new Error(
-      `Hermes owned gateway was not ready before its startup deadline: ${lastError instanceof Error ? lastError.message : "unavailable"}`
+      `${STARTUP_DEADLINE_MESSAGE}: ${lastError instanceof Error ? lastError.message : "unavailable"}`
     )
   }
 
-  return async (config) => {
+  const prepare = async (config: ExternalAgentConfig, startup: Deadline): Promise<Lease> => {
     if (config.stateIsolation !== "isolated")
       throw new Error(
         "Hermes requires isolated state; configure provider credentials with native setup in its Cognia-owned HERMES_HOME"
@@ -285,7 +351,7 @@ export function createHermesControlledDaemonHost(deps: HermesControlledDaemonDep
       throw new Error("Hermes controlled gateway requires its own host-managed private state")
     const suppliedKey = process.env?.[deps.stateKeyEnv]
     const key = suppliedKey ? deps.stateKey(suppliedKey) : deps.stateKey(config.id)
-    const info = await deps.stateRootInfo(key)
+    const info = await startup.within(deps.stateRootInfo(key))
     const root = info?.path
     if (!absolute(root) || !root.endsWith(`/cognia/external-agents/${key}`))
       throw new Error("Hermes host did not resolve its own private state root")
@@ -298,11 +364,11 @@ export function createHermesControlledDaemonHost(deps: HermesControlledDaemonDep
     )
     let owner = owners.get(root)
     if (owner?.stopping) {
-      await owner.stopping
+      await startup.within(owner.stopping)
       owner = owners.get(root)
     }
     if (owner?.cleanupFailed && owner.refs === 0) {
-      await stop(owner)
+      await startup.within(stop(owner))
       owner = undefined
     }
     if (
@@ -326,31 +392,29 @@ export function createHermesControlledDaemonHost(deps: HermesControlledDaemonDep
           HERMES_GATEWAY_NO_SUPERVISE: "1",
         },
         refs: 0,
-        processIds: new Set(),
+        processes: new Map(),
         exited: false,
         cleanupFailed: false,
         ready: Promise.resolve(),
       }
       owners.set(root, owner)
       const selected = owner
-      owner.ready = start(owner, config).catch(async (error) => {
-        try {
-          await stop(selected)
-        } catch {
-          selected.cleanupFailed = true
-        }
+      // The deadline bounds the caller, not the cleanup: `stop` keeps the owner
+      // registered until everything it launched is gone.
+      owner.ready = start(owner, config, startup).catch(async (error) => {
+        await startup.within(stop(selected)).catch(() => undefined)
         throw error
       })
     }
     owner.refs++
     let viewer: HermesBridgeLaunch
     try {
-      await owner.ready
-      await verifyOwnedPid(owner)
-      viewer = await deps.resolveBridge("hermes-acp")
+      await startup.within(owner.ready)
+      await startup.within(verifyOwnedPid(owner))
+      viewer = await startup.within(deps.resolveBridge("hermes-acp"))
     } catch (error) {
       owner.refs--
-      if (!owner.refs) await stop(owner).catch(() => undefined)
+      if (!owner.refs) await startup.within(stop(owner)).catch(() => undefined)
       throw error
     }
     const selected = owner
@@ -379,5 +443,17 @@ export function createHermesControlledDaemonHost(deps: HermesControlledDaemonDep
       },
     }
     return lease
+  }
+
+  return async (config) => {
+    const startup = startDeadline(
+      deps.startupTimeoutMs ?? 30000,
+      new Error(STARTUP_DEADLINE_MESSAGE)
+    )
+    try {
+      return await prepare(config, startup)
+    } finally {
+      startup.clear()
+    }
   }
 }

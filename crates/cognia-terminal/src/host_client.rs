@@ -15,13 +15,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::host::{ClientIdentity, HostSessionInfo};
+use crate::host::{ClientIdentity, HostSessionInfo, TerminalHostConfig};
 use crate::host_wire::{read_frame, write_frame};
+use crate::login_service;
 use crate::protocol::{FrameKind, TerminalErrorCode, TerminalFrame};
 use crate::terminal_host_service::{
     default_terminal_host_endpoint, load_terminal_host_settings, open_terminal_host_log,
-    save_terminal_host_settings, try_connect_terminal_host_as, BoxedTerminalHostIo,
-    TerminalHostConnectError, TerminalHostDescriptor, TerminalHostSettings,
+    save_terminal_host_settings, terminal_host_is_listening, try_connect_terminal_host_as,
+    BoxedTerminalHostIo, TerminalHostConnectError, TerminalHostDescriptor, TerminalHostSettings,
     CREDENTIAL_UNAVAILABLE_EXIT_CODE,
 };
 
@@ -671,23 +672,65 @@ pub async fn terminal_host_remote_list(
         .map_err(|error| format!("terminal session list is invalid: {error}"))
 }
 
-/// Read the host's own settings, for a client that cannot reach the local
-/// `terminal_host_service` command.
+/// The stored settings, with the login registration as the OS has it: another
+/// tool may have changed it since, and the switch must not claim otherwise.
+fn effective_terminal_host_settings() -> Result<TerminalHostSettings, String> {
+    let mut settings = load_terminal_host_settings()?;
+    match login_service::is_registered() {
+        Ok(registered) => settings.start_at_login = registered,
+        Err(error) => log::warn!("terminal login service could not be read: {error}"),
+    }
+    Ok(settings)
+}
+
+/// The host's settings and whether it is running. Reading never starts it.
 ///
 /// Host-neutral: the settings live in a file next to the terminal host, not in
 /// Tauri state, so this is the same answer on a desktop and on a headless
-/// `cognia-server`.
-pub async fn terminal_host_remote_status() -> Result<TerminalHostStatus, String> {
+/// `cognia-server`, for the local command and for a paired client.
+pub async fn read_terminal_host_status() -> Result<TerminalHostStatus, String> {
     let endpoint = default_terminal_host_endpoint();
-    let settings = tokio::task::spawn_blocking(load_terminal_host_settings)
+    let settings = tokio::task::spawn_blocking(effective_terminal_host_settings)
         .await
         .map_err(|error| format!("terminal host settings task failed: {error}"))??;
     Ok(TerminalHostStatus {
-        running: true,
+        running: terminal_host_is_listening(&endpoint).await,
         endpoint,
         settings,
         descriptor: None,
     })
+}
+
+/// Apply `updated` to the running host through `push`, to this machine's login
+/// registration and to the settings file, or leave all three as they were.
+pub(crate) async fn apply_terminal_host_settings<F>(
+    updated: TerminalHostSettings,
+    mut push: impl FnMut(TerminalHostConfig) -> F,
+) -> Result<(), String>
+where
+    F: Future<Output = Result<(), String>>,
+{
+    let config = updated.host_config()?;
+    let previous = tokio::task::spawn_blocking(effective_terminal_host_settings)
+        .await
+        .map_err(|error| format!("terminal host settings task failed: {error}"))??;
+    let previous_config = previous.host_config()?;
+    push(config).await?;
+    let stored = tokio::task::spawn_blocking(move || {
+        let endpoint = default_terminal_host_endpoint();
+        login_service::set_registered(updated.start_at_login, &endpoint)?;
+        save_terminal_host_settings(&updated).inspect_err(|_| {
+            if let Err(error) = login_service::set_registered(previous.start_at_login, &endpoint) {
+                log::warn!("terminal login service could not be restored: {error}");
+            }
+        })
+    })
+    .await
+    .map_err(|error| format!("terminal host settings task failed: {error}"))?;
+    if stored.is_err() {
+        let _ = push(previous_config).await;
+    }
+    stored
 }
 
 /// Apply host settings on behalf of an authenticated remote administrator.
@@ -700,59 +743,34 @@ pub async fn terminal_host_remote_status() -> Result<TerminalHostStatus, String>
 /// toggle it mirrors — and it is the only way to turn remote terminal access
 /// on for a headless server that was started without `--allow-remote-terminal`,
 /// short of shelling into the box.
-///
-/// Rolls the live config back if persisting fails, so the running host and the
-/// settings file cannot disagree about what was configured.
 pub async fn terminal_host_remote_configure(
     resource_dir: Option<&Path>,
     updated: TerminalHostSettings,
 ) -> Result<TerminalHostStatus, String> {
-    let config = updated.host_config()?;
-    let previous = tokio::task::spawn_blocking(load_terminal_host_settings)
-        .await
-        .map_err(|error| format!("terminal host settings task failed: {error}"))??;
-    let endpoint = default_terminal_host_endpoint();
-    let mut stream = connect_terminal_host_client(
+    let stream = connect_terminal_host_client(
         resource_dir,
         ClientIdentity::local("companion-rpc:configure"),
     )
     .await?;
-    request_over_host_stream(
-        &mut stream,
-        TerminalFrame::command(
-            FrameKind::Hello,
-            Uuid::nil(),
-            1,
-            serde_json::to_vec(&serde_json::json!({ "config": config }))
-                .map_err(|error| error.to_string())?,
-        ),
-    )
-    .await?;
-
-    let persisted = updated.clone();
-    if let Err(error) = tokio::task::spawn_blocking(move || save_terminal_host_settings(&persisted))
+    let connection = tokio::sync::Mutex::new((stream, 0u64));
+    let connection = &connection;
+    apply_terminal_host_settings(updated.clone(), |config| async move {
+        let payload = serde_json::to_vec(&serde_json::json!({ "config": config }))
+            .map_err(|error| error.to_string())?;
+        let mut connection = connection.lock().await;
+        connection.1 += 1;
+        let sequence = connection.1;
+        request_over_host_stream(
+            &mut connection.0,
+            TerminalFrame::command(FrameKind::Hello, Uuid::nil(), sequence, payload),
+        )
         .await
-        .map_err(|task| format!("terminal host settings task failed: {task}"))?
-    {
-        if let Ok(rollback) = previous.host_config() {
-            let _ = request_over_host_stream(
-                &mut stream,
-                TerminalFrame::command(
-                    FrameKind::Hello,
-                    Uuid::nil(),
-                    2,
-                    serde_json::to_vec(&serde_json::json!({ "config": rollback }))
-                        .unwrap_or_default(),
-                ),
-            )
-            .await;
-        }
-        return Err(error);
-    }
-
+        .map(|_| ())
+    })
+    .await?;
     Ok(TerminalHostStatus {
         running: true,
-        endpoint,
+        endpoint: default_terminal_host_endpoint(),
         settings: updated,
         descriptor: None,
     })

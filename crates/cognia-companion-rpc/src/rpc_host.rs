@@ -180,11 +180,11 @@ pub trait RpcHost: Send + Sync {
         .await
     }
 
-    /// The terminal host's own settings, as the file on disk has them. They
+    /// The terminal host's own settings and whether it is running. The settings
     /// live next to the terminal host, not in host state, so both hosts answer
     /// identically.
     async fn terminal_host_status(&self) -> Result<TerminalHostStatus, String> {
-        cognia_terminal::host_client::terminal_host_remote_status().await
+        cognia_terminal::host_client::read_terminal_host_status().await
     }
 
     /// Apply terminal-host settings on behalf of an authenticated administrator.

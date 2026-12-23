@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     OnceLock,
@@ -163,8 +162,8 @@ pub fn terminal_host_data_dir() -> PathBuf {
 }
 
 const HOST_LOG_FILE: &str = "terminal-host.log";
-/// Past this size the log is rotated to `terminal-host.log.1` (replacing the
-/// previous one) when the next host is spawned.
+/// Past this size the log's contents move to `terminal-host.log.1`, replacing
+/// the previous ones, so at most two files of about this size exist.
 const HOST_LOG_ROTATE_BYTES: u64 = 1024 * 1024;
 
 /// Where a spawned host's stderr goes: its `log` output, panics, and the
@@ -173,13 +172,8 @@ pub fn terminal_host_log_path() -> PathBuf {
     terminal_host_data_dir().join(HOST_LOG_FILE)
 }
 
-/// Open the host log for a host about to be spawned, appending.
-///
-/// Bounded per spawn rather than continuously: a log past
-/// [`HOST_LOG_ROTATE_BYTES`] is moved aside first, so at most two files exist
-/// and each holds what one or more hosts wrote after their spawn found it
-/// small. A host that is already running keeps writing to its own descriptor,
-/// so rotating under it loses nothing.
+/// Open the host log for a host about to be spawned, appending. The host keeps
+/// it within bounds from then on ([`bound_owned_terminal_host_log`]).
 pub fn open_terminal_host_log() -> Result<(std::fs::File, PathBuf), String> {
     open_terminal_host_log_in(&terminal_host_data_dir())
 }
@@ -189,10 +183,7 @@ fn open_terminal_host_log_in(dir: &Path) -> Result<(std::fs::File, PathBuf), Str
         .map_err(|error| format!("terminal host data directory failed: {error}"))?;
     set_owner_only_dir(dir)?;
     let path = dir.join(HOST_LOG_FILE);
-    if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > HOST_LOG_ROTATE_BYTES) {
-        std::fs::rename(&path, dir.join(format!("{HOST_LOG_FILE}.1")))
-            .map_err(|error| format!("terminal host log rotation failed: {error}"))?;
-    }
+    bound_host_log(&path).map_err(|error| format!("terminal host log rotation failed: {error}"))?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -206,6 +197,50 @@ fn open_terminal_host_log_in(dir: &Path) -> Result<(std::fs::File, PathBuf), Str
     // `mode` applies only on create; tighten a file left by an older build.
     set_owner_only_file(&path)?;
     Ok((file, path))
+}
+
+/// Empty a log past [`HOST_LOG_ROTATE_BYTES`] after copying it to `.1`.
+///
+/// Copied and truncated rather than renamed: the writer is a descriptor some
+/// process inherited as its stderr, which would follow the renamed file and go
+/// on growing it. An append descriptor carries on at the new end instead.
+fn bound_host_log(path: &Path) -> std::io::Result<()> {
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > HOST_LOG_ROTATE_BYTES) {
+        return Ok(());
+    }
+    // A disk with no room for the copy still gets its space back.
+    let kept = std::fs::copy(path, path.with_file_name(format!("{HOST_LOG_FILE}.1")));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_len(0)?;
+    kept.map(|_| ())
+}
+
+/// The host log, once this process knows its own stderr goes there.
+static OWNED_HOST_LOG: OnceLock<PathBuf> = OnceLock::new();
+static HOST_LOG_ROTATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// Take charge of the host log if it is where this process's stderr goes. A
+/// host started by a login service or from a shell writes somewhere else.
+fn own_terminal_host_log() {
+    let path = terminal_host_log_path();
+    let is_stderr = same_file::Handle::stderr()
+        .and_then(|stderr| Ok(stderr == same_file::Handle::from_path(&path)?))
+        .unwrap_or(false);
+    if is_stderr {
+        let _ = OWNED_HOST_LOG.set(path);
+    }
+}
+
+/// Keep the log this host writes within bounds. The host binaries' loggers call
+/// this after every line; it does nothing in a process that owns no host log.
+/// A failure stays silent, since the log is where it would be reported.
+pub fn bound_owned_terminal_host_log() {
+    if let Some(path) = OWNED_HOST_LOG.get() {
+        let _rotating = HOST_LOG_ROTATION.lock();
+        let _ = bound_host_log(path);
+    }
 }
 
 pub fn load_terminal_host_settings() -> Result<TerminalHostSettings, String> {
@@ -318,197 +353,6 @@ fn install_persisted_host_ssh_profiles(host: &TerminalHost, terminal_data_dir: &
         {
             log::warn!("terminal-host: failed to seed host SSH profiles: {error}");
         }
-    }
-}
-
-pub fn set_terminal_host_login_service(
-    enabled: bool,
-    binary: &Path,
-    endpoint: &str,
-) -> Result<(), String> {
-    if !binary.is_file() {
-        return Err("terminal host binary is not available".into());
-    }
-    set_platform_login_service(enabled, binary, endpoint)
-}
-
-#[cfg(target_os = "macos")]
-fn set_platform_login_service(enabled: bool, binary: &Path, endpoint: &str) -> Result<(), String> {
-    let home = dirs::home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
-    let directory = home.join("Library").join("LaunchAgents");
-    let path = directory.join("com.cognia.terminal-host.plist");
-    let domain = format!("gui/{}", unsafe { libc::geteuid() });
-    let service = format!("{domain}/com.cognia.terminal-host");
-    let _ = Command::new("launchctl")
-        .args(["bootout", &service])
-        .status();
-    if !enabled {
-        if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|error| format!("terminal LaunchAgent removal failed: {error}"))?;
-        }
-        return Ok(());
-    }
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| format!("terminal LaunchAgent directory failed: {error}"))?;
-    let plist = cognia_host_service::render_launchd_plist(
-        &terminal_login_service_spec(binary, endpoint),
-        cognia_host_service::ServiceScope::User,
-    );
-    std::fs::write(&path, plist)
-        .map_err(|error| format!("terminal LaunchAgent write failed: {error}"))?;
-    set_owner_only_file(&path)?;
-    let status = Command::new("launchctl")
-        .args(["bootstrap", &domain])
-        .arg(&path)
-        .status()
-        .map_err(|error| format!("terminal LaunchAgent bootstrap failed: {error}"))?;
-    if !status.success() {
-        return Err(format!(
-            "terminal LaunchAgent bootstrap exited with {status}"
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn set_platform_login_service(enabled: bool, binary: &Path, endpoint: &str) -> Result<(), String> {
-    let config = dirs::config_dir().ok_or_else(|| "config directory is unavailable".to_string())?;
-    let unit_dir = config.join("systemd").join("user");
-    let unit = unit_dir.join("cognia-terminal-host.service");
-    let autostart_dir = config.join("autostart");
-    let desktop = autostart_dir.join("cognia-terminal-host.desktop");
-    if !enabled {
-        let _ = Command::new("systemctl")
-            .args(["--user", "disable", "--now", "cognia-terminal-host.service"])
-            .status();
-        for path in [&unit, &desktop] {
-            if path.exists() {
-                std::fs::remove_file(path)
-                    .map_err(|error| format!("terminal login service removal failed: {error}"))?;
-            }
-        }
-        return Ok(());
-    }
-    std::fs::create_dir_all(&unit_dir)
-        .map_err(|error| format!("terminal systemd user directory failed: {error}"))?;
-    let exec = format!(
-        "{} desktop-host --endpoint {}",
-        quote_service_arg(&binary.to_string_lossy()),
-        quote_service_arg(endpoint)
-    );
-    let unit_body = cognia_host_service::render_systemd_unit(
-        &terminal_login_service_spec(binary, endpoint),
-        cognia_host_service::ServiceScope::User,
-    );
-    std::fs::write(&unit, unit_body)
-        .map_err(|error| format!("terminal systemd user unit write failed: {error}"))?;
-    set_owner_only_file(&unit)?;
-    let systemd_ok = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .status()
-        .is_ok_and(|status| status.success())
-        && Command::new("systemctl")
-            .args(["--user", "enable", "--now", "cognia-terminal-host.service"])
-            .status()
-            .is_ok_and(|status| status.success());
-    if systemd_ok {
-        if desktop.exists() {
-            let _ = std::fs::remove_file(desktop);
-        }
-        return Ok(());
-    }
-    std::fs::create_dir_all(&autostart_dir)
-        .map_err(|error| format!("terminal XDG autostart directory failed: {error}"))?;
-    let desktop_body = format!(
-        "[Desktop Entry]\nType=Application\nName=Cognia Terminal Host\nExec={exec}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
-    );
-    std::fs::write(&desktop, desktop_body)
-        .map_err(|error| format!("terminal XDG autostart write failed: {error}"))?;
-    set_owner_only_file(&desktop)
-}
-
-#[cfg(windows)]
-fn set_platform_login_service(enabled: bool, binary: &Path, endpoint: &str) -> Result<(), String> {
-    const TASK_NAME: &str = "Cognia Terminal Host";
-    if !enabled {
-        let output = Command::new("schtasks.exe")
-            .args(["/Delete", "/TN", TASK_NAME, "/F"])
-            .output()
-            .map_err(|error| format!("terminal login task removal failed: {error}"))?;
-        if output.status.success() {
-            return Ok(());
-        }
-        let query = Command::new("schtasks.exe")
-            .args(["/Query", "/TN", TASK_NAME])
-            .output()
-            .map_err(|error| format!("terminal login task status check failed: {error}"))?;
-        if query.status.success() {
-            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(format!(
-                "terminal login task removal failed (task still exists): {detail}"
-            ));
-        }
-        let delete_err = String::from_utf8_lossy(&output.stderr);
-        let query_err = String::from_utf8_lossy(&query.stderr);
-        let not_found = |msg: &str| {
-            let lower = msg.to_ascii_lowercase();
-            lower.contains("cannot find") || lower.contains("does not exist")
-        };
-        if not_found(&delete_err) || not_found(&query_err) {
-            return Ok(());
-        }
-        return Err(format!(
-            "terminal login task removal could not be confirmed: {}",
-            delete_err.trim()
-        ));
-    }
-    let command = format!(
-        "{} desktop-host --endpoint {}",
-        quote_service_arg(&binary.to_string_lossy()),
-        quote_service_arg(endpoint)
-    );
-    let status = Command::new("schtasks.exe")
-        .args(["/Create", "/SC", "ONLOGON", "/TN", TASK_NAME, "/TR"])
-        .arg(command)
-        .args(["/F", "/RL", "LIMITED"])
-        .status()
-        .map_err(|error| format!("terminal login task creation failed: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("terminal login task creation exited with {status}"))
-    }
-}
-
-#[cfg(any(target_os = "linux", windows, test))]
-fn quote_service_arg(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// The terminal host's login service: `cognia-server desktop-host` for the
-/// signed-in user, restarted after a failure.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-fn terminal_login_service_spec(binary: &Path, endpoint: &str) -> cognia_host_service::ServiceSpec {
-    cognia_host_service::ServiceSpec {
-        label: "com.cognia.terminal-host".into(),
-        unit: "cognia-terminal-host".into(),
-        description: "Cognia durable terminal host".into(),
-        program: binary.to_path_buf(),
-        args: vec![
-            "desktop-host".into(),
-            "--endpoint".into(),
-            endpoint.to_string(),
-        ],
-        env: Default::default(),
-        working_directory: None,
-        log_path: None,
-        run_as: None,
-        credentials: Vec::new(),
-        restart: cognia_host_service::RestartPolicy::OnFailure,
-        systemd_notify: false,
-        watchdog_secs: None,
-        timeout_stop_secs: None,
     }
 }
 
@@ -869,6 +713,7 @@ pub fn ssh_known_hosts_path() -> PathBuf {
 }
 
 pub async fn run_terminal_host(endpoint: String) -> Result<(), String> {
+    own_terminal_host_log();
     let (host, script_dir, known_hosts_path, diagnostics) = tokio::task::spawn_blocking(|| {
         // Fail before opening a listener if this daemon cannot authenticate any
         // client. Explicit startup has already cached its interactive grant;
@@ -1308,6 +1153,25 @@ pub async fn try_connect_terminal_host_as(
     connect_terminal_host_with_secret(endpoint, &identity, bootstrap_secret).await
 }
 
+/// Whether a host answers at `endpoint`. Only looks: it needs no credential and
+/// never starts one.
+pub async fn terminal_host_is_listening(endpoint: &str) -> bool {
+    #[cfg(unix)]
+    let opened = tokio::net::UnixStream::connect(endpoint).await.map(drop);
+    #[cfg(windows)]
+    let opened = tokio::net::windows::named_pipe::ClientOptions::new()
+        .open(endpoint)
+        .map(drop);
+    // Any other failure (no permission, a full backlog, a busy pipe) comes from
+    // something that is there.
+    !opened.is_err_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+        )
+    })
+}
+
 async fn connect_terminal_host_with_secret(
     endpoint: &str,
     identity: &ClientIdentity,
@@ -1404,30 +1268,6 @@ fn set_owner_only_dir(_path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_login_service_runs_desktop_host_and_restarts_after_a_failure() {
-        let spec = terminal_login_service_spec(
-            Path::new("/Applications/Cognia.app/Contents/MacOS/cognia-server"),
-            "/tmp/cognia & terminal.sock",
-        );
-        let plist = cognia_host_service::render_launchd_plist(
-            &spec,
-            cognia_host_service::ServiceScope::User,
-        );
-        assert!(plist.contains("<string>com.cognia.terminal-host</string>"));
-        assert!(plist.contains("<string>desktop-host</string>"));
-        assert!(plist.contains("<string>/tmp/cognia &amp; terminal.sock</string>"));
-        assert!(!plist.contains("UserName"));
-        let unit = cognia_host_service::render_systemd_unit(
-            &spec,
-            cognia_host_service::ServiceScope::User,
-        );
-        assert!(unit.contains("Description=Cognia durable terminal host"));
-        assert!(unit.contains("\"desktop-host\" \"--endpoint\" \"/tmp/cognia & terminal.sock\""));
-        assert!(unit.contains("Restart=on-failure"));
-        assert!(unit.contains("WantedBy=default.target"));
-    }
 
     #[test]
     fn only_credential_failures_get_the_dedicated_daemon_exit_status() {
@@ -1614,20 +1454,6 @@ mod tests {
         assert!(request.enable_shell_integration);
     }
 
-    #[test]
-    fn service_argument_quoting_handles_spaces_and_metacharacters() {
-        // Pre-existing bug, surfaced by the ADR-0067 move: the input was written
-        // as a RAW string containing `\"`, so the backslashes were literal. Correct
-        // escaping doubles them (`\\\"`), which the assertion could never match —
-        // the test asserted that a literal backslash silently disappears. The
-        // metacharacter this means to cover is a bare quote.
-        let quoted = quote_service_arg(r#"/path with space/"terminal""#);
-        assert!(quoted.starts_with('"'));
-        assert!(quoted.ends_with('"'));
-        assert!(quoted.contains("\\\"terminal\\\""));
-        // A literal backslash must survive as an escaped pair.
-        assert!(quote_service_arg(r"a\b").contains(r"a\\b"));
-    }
     /// Tests share one process-wide secret cache; fill it with a test value so
     /// nothing here ever reaches the real credential store.
     fn install_test_bootstrap_secret() -> String {
@@ -1880,5 +1706,41 @@ mod tests {
                 .len(),
             HOST_LOG_ROTATE_BYTES + 1
         );
+    }
+
+    #[test]
+    fn a_running_hosts_log_stays_bounded_while_it_writes() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        // The descriptor a spawned host inherits as its stderr and never reopens.
+        let (mut stderr, path) = open_terminal_host_log_in(dir.path()).unwrap();
+        let line = vec![b'x'; 64 * 1024];
+        for _ in 0..100 {
+            stderr.write_all(&line).unwrap();
+            bound_host_log(&path).unwrap();
+        }
+        stderr.write_all(b"last line\n").unwrap();
+
+        let bound = HOST_LOG_ROTATE_BYTES + line.len() as u64;
+        let previous = dir.path().join(format!("{HOST_LOG_FILE}.1"));
+        assert!(std::fs::metadata(&path).unwrap().len() <= bound);
+        assert!(std::fs::metadata(&previous).unwrap().len() <= bound);
+        assert!(std::fs::read(&path).unwrap().ends_with(b"last line\n"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn listening_is_observed_without_starting_a_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("host.sock");
+        let endpoint = socket.to_string_lossy().into_owned();
+        assert!(!terminal_host_is_listening(&endpoint).await);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        assert!(terminal_host_is_listening(&endpoint).await);
+        drop(listener);
+        // A dead host leaves its socket file behind.
+        assert!(socket.exists());
+        assert!(!terminal_host_is_listening(&endpoint).await);
     }
 }

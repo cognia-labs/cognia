@@ -20,6 +20,8 @@ use std::sync::{
 };
 
 use serde::{Deserialize, Serialize};
+#[cfg(desktop)]
+use tauri::Emitter;
 use tauri::Manager;
 
 /// The argument the OS login entry launches the app with. Registered on the
@@ -32,6 +34,11 @@ pub const HOST_MODE_FILE: &str = "host-mode.json";
 
 /// Receipt of the most recent actual `--autostart` login launch under the app config dir (#11).
 pub const LAST_AUTOSTART_LAUNCH_FILE: &str = "autostart-last-launch.json";
+
+/// Tells the renderer to read `host_mode_get` again. Carries nothing: a payload
+/// could overtake a toggle the renderer is still settling.
+#[cfg(desktop)]
+pub const HOST_MODE_CHANGED_EVENT: &str = "host-mode://changed";
 
 /// What to do when the main window's close button is pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -356,6 +363,14 @@ pub(crate) fn init_host_mode(app: &tauri::App) {
         app.state::<crate::webview_watchdog::WebviewWatchdog>()
             .acknowledge_boot_reveal();
     }
+    // The hold is installed after boot, may be refused, and can be dropped by the
+    // OS at any time later.
+    let handle = app.handle().clone();
+    crate::power_assertion::on_status_change(move || {
+        if let Err(error) = handle.emit(HOST_MODE_CHANGED_EVENT, ()) {
+            log::warn!("host mode: could not announce a change: {error}");
+        }
+    });
     if enabled {
         log::info!("host mode: on (boot hidden: {hidden})");
         // Installing the assertion spawns a process on Linux and waits on a

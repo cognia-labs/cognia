@@ -47,6 +47,8 @@ export type HostingBlocker =
 
 export type HostingEffectiveStatus =
   | HostingState
+  /** Host mode is on, but the scheduler has not reported in yet since this window opened. */
+  | "hosting-starting"
   /** Host mode is on locally, but background execution is blocked (locked account or uninitialized scheduler). */
   | "hosting-blocked"
   /** Host mode is on and running, but degraded (recovery safe mode or OS sleep-prevention failure). */
@@ -55,7 +57,7 @@ export type HostingEffectiveStatus =
 export interface HostingReadinessInput extends HostingInput {
   /** Account vault is locked behind `AccountGate`, blocking background initializers (#9). */
   accountLocked?: boolean
-  /** Local task scheduler / execution plane readiness (`undefined` when not yet reported). */
+  /** Local task scheduler / execution plane readiness. `undefined`: not reported yet, still starting. */
   executionReady?: boolean
   /** Recovery boot gate is holding automatic replays (`recovery.boot.allowed === false`). */
   recoverySafeMode?: boolean
@@ -100,14 +102,71 @@ export function resolveHostingReadiness(input: HostingReadinessInput): HostingRe
       ...(input.wakeAssertionError ? { detail: input.wakeAssertionError } : {}),
     })
   }
+  // Not reported is not ready: nothing has said yet that work can run here.
+  const starting = input.executionReady === undefined
   const effectiveStatus: HostingEffectiveStatus = hasHardBlocker
     ? "hosting-blocked"
-    : blockers.length > 0
-      ? "hosting-degraded"
-      : "hosting"
+    : starting
+      ? "hosting-starting"
+      : blockers.length > 0
+        ? "hosting-degraded"
+        : "hosting"
   return { state, effectiveStatus, blockers }
 }
 
 export function isHostingHere(input: HostingInput): boolean {
   return resolveHostingState(input) === "hosting"
+}
+
+/**
+ * What the owner may do to this computer that decides whether always-on work
+ * keeps running on it.
+ */
+export type HostingSituation =
+  "idle" | "screen-locked" | "window-closed" | "lid-closed" | "app-quit" | "signed-out"
+
+export interface HostingCoverage {
+  /** Who runs the account's always-on work right now. */
+  executor: "this-computer" | "remote-host" | "nobody"
+  /** Whether that work goes on here in each situation. Empty unless this computer is the executor. */
+  situations: { situation: HostingSituation; keepsRunning: boolean }[]
+}
+
+export interface HostingCoverageInput {
+  effectiveStatus: HostingEffectiveStatus
+  blockers: readonly HostingBlocker[]
+  /** Whether closing the window leaves the app running in the tray. */
+  closesToTray: boolean
+}
+
+/**
+ * Where always-on work runs, and what stops it. The work lives in the app's own
+ * process, so sleep, quitting and signing out all stop it; only a Host installed
+ * on an always-on machine covers those.
+ */
+export function resolveHostingCoverage(input: HostingCoverageInput): HostingCoverage {
+  switch (input.effectiveStatus) {
+    case "standing-by":
+      return { executor: "remote-host", situations: [] }
+    case "unsupported":
+    case "hosting-blocked":
+    case "hosting-starting":
+      return { executor: "nobody", situations: [] }
+  }
+  // Without the keep-awake assertion the machine idles to sleep, whether the
+  // screen is locked or merely unattended.
+  const staysAwake =
+    input.effectiveStatus !== "off" &&
+    !input.blockers.some((blocker) => blocker.kind === "wake-assertion-unavailable")
+  return {
+    executor: "this-computer",
+    situations: [
+      { situation: "idle", keepsRunning: staysAwake },
+      { situation: "screen-locked", keepsRunning: staysAwake },
+      { situation: "window-closed", keepsRunning: input.closesToTray },
+      { situation: "lid-closed", keepsRunning: false },
+      { situation: "app-quit", keepsRunning: false },
+      { situation: "signed-out", keepsRunning: false },
+    ],
+  }
 }

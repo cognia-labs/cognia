@@ -291,6 +291,25 @@ describe("always-on host mode", () => {
     expect(screen.queryByTestId("desktop-host-mode-status")).not.toBeInTheDocument()
   })
 
+  it("shows what stops always-on work here, and who runs it instead", async () => {
+    hosting = { hostMode: { enabled: true, bootHidden: false }, loaded: true, state: "hosting" }
+    const view = render(<DesktopSection />)
+    const coverage = await screen.findByTestId("desktop-hosting-coverage")
+    expect(coverage).toHaveAttribute("data-executor", "this-computer")
+    const keepsRunning = (situation: string) =>
+      coverage.querySelector(`[data-situation="${situation}"]`)?.getAttribute("data-keeps-running")
+    expect(keepsRunning("window-closed")).toBe("true")
+    expect(keepsRunning("lid-closed")).toBe("false")
+    expect(keepsRunning("signed-out")).toBe("false")
+    view.unmount()
+
+    hosting = { hostMode: { enabled: true, bootHidden: false }, loaded: true, state: "standing-by" }
+    render(<DesktopSection />)
+    const remote = await screen.findByTestId("desktop-hosting-coverage")
+    expect(remote).toHaveTextContent("settings.desktop.hostMode.coverage.executor.remote-host")
+    expect(remote.querySelector("[data-situation]")).toBeNull()
+  })
+
   it("renders hosting blockers including sleep-prevention failures (#9, #10)", async () => {
     hosting = {
       hostMode: { enabled: true, bootHidden: false },

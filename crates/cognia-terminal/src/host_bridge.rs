@@ -34,9 +34,8 @@ use uuid::Uuid;
 use crate::host::ClientIdentity;
 use crate::terminal_host_service::{
     authorize_terminal_host_credentials, default_terminal_host_endpoint,
-    load_terminal_host_settings, provision_terminal_host_descriptor, save_terminal_host_settings,
-    set_terminal_host_login_service, ssh_known_hosts_path, try_connect_terminal_host_as,
-    TerminalHostConnectError, TerminalHostSettings,
+    load_terminal_host_settings, provision_terminal_host_descriptor, ssh_known_hosts_path,
+    try_connect_terminal_host_as, TerminalHostConnectError, TerminalHostSettings,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -1263,6 +1262,9 @@ where
     R: Runtime,
     F: FnOnce() -> Option<String> + Send,
 {
+    if matches!(action, TerminalHostServiceAction::Status) {
+        return read_terminal_host_status().await;
+    }
     let endpoint = terminal_host_blocking(|| Ok(default_terminal_host_endpoint())).await?;
     let client = if matches!(action, TerminalHostServiceAction::AuthorizeCredentials) {
         async {
@@ -1310,62 +1312,18 @@ where
             )
         }
         TerminalHostServiceAction::Configure { settings: updated } => {
-            let config = updated.host_config()?;
-            client
-                .request_json(
-                    FrameKind::Hello,
-                    Uuid::nil(),
-                    &serde_json::json!({ "config": config }),
-                )
-                .await?;
-            let setup_endpoint = endpoint.clone();
-            let start_at_login = updated.start_at_login;
-            let binary_result = terminal_host_blocking(move || {
-                let binary = resolve_server_binary()?;
-                set_terminal_host_login_service(start_at_login, &binary, &setup_endpoint)?;
-                Ok(binary)
-            })
-            .await;
-            let binary = match binary_result {
-                Ok(binary) => binary,
-                Err(error) => {
-                    if let Ok(previous) = settings.host_config() {
-                        let _ = client
-                            .request_json(
-                                FrameKind::Hello,
-                                Uuid::nil(),
-                                &serde_json::json!({ "config": previous }),
-                            )
-                            .await;
-                    }
-                    return Err(error);
-                }
-            };
-            let persisted = updated.clone();
-            if let Err(error) =
-                terminal_host_blocking(move || save_terminal_host_settings(&persisted)).await
-            {
-                if let Ok(previous) = settings.host_config() {
-                    let _ = client
-                        .request_json(
-                            FrameKind::Hello,
-                            Uuid::nil(),
-                            &serde_json::json!({ "config": previous }),
-                        )
-                        .await;
-                }
-                let rollback_start_at_login = settings.start_at_login;
-                let rollback_endpoint = endpoint.clone();
-                let _ = terminal_host_blocking(move || {
-                    set_terminal_host_login_service(
-                        rollback_start_at_login,
-                        &binary,
-                        &rollback_endpoint,
+            let client = &client;
+            apply_terminal_host_settings(updated.clone(), |config| async move {
+                client
+                    .request_json(
+                        FrameKind::Hello,
+                        Uuid::nil(),
+                        &serde_json::json!({ "config": config }),
                     )
-                })
-                .await;
-                return Err(error);
-            }
+                    .await
+                    .map(|_| ())
+            })
+            .await?;
             settings = updated;
             None
         }

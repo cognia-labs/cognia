@@ -39,6 +39,7 @@ pub mod host_bridge;
 pub mod host_client;
 pub mod host_wire;
 pub mod integration;
+mod login_service;
 pub mod multiplexer;
 pub mod osc633;
 pub mod path_scan;

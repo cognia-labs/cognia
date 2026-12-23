@@ -16,6 +16,14 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
   localTransport: { call: (...args: unknown[]) => invokeMock(...args) },
 }))
 jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
+const nativeListeners = new Set<() => void>()
+jest.mock("@tauri-apps/api/event", () => ({
+  listen: async (event: string, handler: () => void) => {
+    if (event !== "host-mode://changed") throw new Error(`Unexpected event ${event}`)
+    nativeListeners.add(handler)
+    return () => nativeListeners.delete(handler)
+  },
+}))
 jest.mock("@/lib/tauri/autostart", () => ({ setAutostart: jest.fn().mockResolvedValue(undefined) }))
 jest.mock("@/lib/tauri/close-behavior", () => ({
   setCloseBehavior: jest.fn().mockResolvedValue(undefined),
@@ -117,11 +125,40 @@ describe("useHostingState", () => {
 
   it("reads the account as unlocked until the account store publishes its lock", async () => {
     invokeMock.mockResolvedValue({ enabled: true, bootHidden: false })
+    publishTopic("scheduler.readiness", { initialized: true })
     const { result } = renderHook(() => useHostingState())
     await waitFor(() => expect(result.current.effectiveStatus).toBe("hosting"))
     expect(result.current.blockers).toEqual([])
 
     act(() => publishTopic("account.locked", true))
     expect(result.current.blockers).toEqual([{ kind: "account-locked" }])
+  })
+
+  it("shows starting until the scheduler first reports", async () => {
+    invokeMock.mockResolvedValue({ enabled: true, bootHidden: false })
+    const { result } = renderHook(() => useHostingState())
+    await waitFor(() => expect(result.current.effectiveStatus).toBe("hosting-starting"))
+    act(() => publishTopic("scheduler.readiness", { initialized: true }))
+    expect(result.current.effectiveStatus).toBe("hosting")
+  })
+
+  it("follows a wake hold the OS drops while nobody touches the settings", async () => {
+    publishTopic("scheduler.readiness", { initialized: true })
+    const awake = { enabled: true, bootHidden: false, wakeAssertionActive: true }
+    invokeMock.mockResolvedValue(awake)
+    const { result, unmount } = renderHook(() => useHostingState())
+    await waitFor(() => expect(result.current.effectiveStatus).toBe("hosting"))
+
+    const lost = { ...awake, wakeAssertionActive: false, wakeAssertionError: "inhibitor exited" }
+    invokeMock.mockResolvedValue(lost)
+    act(() => nativeListeners.forEach((notify) => notify()))
+    await waitFor(() => expect(result.current.effectiveStatus).toBe("hosting-degraded"))
+
+    invokeMock.mockResolvedValue(awake)
+    act(() => nativeListeners.forEach((notify) => notify()))
+    await waitFor(() => expect(result.current.effectiveStatus).toBe("hosting"))
+
+    unmount()
+    await waitFor(() => expect(nativeListeners.size).toBe(0))
   })
 })

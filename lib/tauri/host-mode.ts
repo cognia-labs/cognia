@@ -1,10 +1,16 @@
 "use client"
 
+import { listen } from "@tauri-apps/api/event"
+
 import { localTransport } from "@/lib/tauri/transport-instance"
 
 import { isTauri } from "@/lib/tauri"
 import { isAutostartEnabled, setAutostart } from "@/lib/tauri/autostart"
 import { getCloseBehavior, setCloseBehavior, type CloseBehavior } from "@/lib/tauri/close-behavior"
+import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
+
+/** Rust's `HOST_MODE_CHANGED_EVENT`: read the status again. */
+export const HOST_MODE_CHANGED_EVENT = "host-mode://changed"
 
 /**
  * The desktop's always-on host mode (ADR-0224).
@@ -107,6 +113,28 @@ export function refreshHostMode(): Promise<HostModeStatus> {
     })
   pending = request
   return request
+}
+
+/**
+ * Read the status now and again whenever Rust says it changed: the wake hold is
+ * installed after boot and the OS can drop it at any time. Listens before the
+ * first read, so a change in between is not lost. Returns the stop function.
+ */
+export function followHostMode(): () => void {
+  const refresh = () => void refreshHostMode().catch(() => undefined)
+  if (!isTauri()) {
+    refresh()
+    return () => undefined
+  }
+  let stopped = false
+  const listening = listen(HOST_MODE_CHANGED_EVENT, refresh).catch(() => undefined)
+  void listening.then(() => {
+    if (!stopped) refresh()
+  })
+  return () => {
+    stopped = true
+    void listening.then((unlisten) => unlisten && safeUnlisten(unlisten))
+  }
 }
 
 /**

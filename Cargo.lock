@@ -3731,6 +3731,7 @@ dependencies = [
  "rand 0.10.3",
  "russh",
  "russh-sftp",
+ "same-file",
  "schemars 1.2.3",
  "serde",
  "serde_json",

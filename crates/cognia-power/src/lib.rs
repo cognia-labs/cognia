@@ -72,9 +72,7 @@ impl WakeReason {
             WakeReason::ScreenAwake(id) => {
                 format!("Cognia is keeping the screen on for a conversation ({id})")
             }
-            WakeReason::HostMode => {
-                "Cognia is the always-on host for this account".to_string()
-            }
+            WakeReason::HostMode => "Cognia is the always-on host for this account".to_string(),
         }
     }
 
@@ -148,6 +146,42 @@ static STATE: Lazy<Mutex<AssertionState>> = Lazy::new(|| Mutex::new(AssertionSta
 #[cfg(any(test, feature = "test-support"))]
 pub static ASSERTION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+type ChangeListener = Box<dyn Fn() + Send + Sync>;
+
+/// The one shell that shows the status, and what it was last told.
+struct ChangeFeed {
+    listener: Option<ChangeListener>,
+    announced: Option<AssertionStatus>,
+}
+
+static CHANGE_FEED: Mutex<ChangeFeed> = Mutex::new(ChangeFeed {
+    listener: None,
+    announced: None,
+});
+
+/// Call `listener` whenever [`status`] answers something new, including when
+/// the OS drops a hold nobody released. It runs on whatever thread caused the
+/// change and must not take or drop a hold itself.
+pub fn on_status_change(listener: impl Fn() + Send + Sync + 'static) {
+    CHANGE_FEED.lock().listener = Some(Box::new(listener));
+    announce_status();
+}
+
+fn announce_status() {
+    let mut feed = CHANGE_FEED.lock();
+    if feed.listener.is_none() {
+        return;
+    }
+    let current = status();
+    if feed.announced.as_ref() == Some(&current) {
+        return;
+    }
+    feed.announced = Some(current);
+    if let Some(listener) = &feed.listener {
+        listener();
+    }
+}
+
 /// Take a hold. Idempotent per reason; the same reason twice needs two releases.
 pub fn acquire(reason: WakeReason) {
     {
@@ -185,6 +219,7 @@ pub fn release(reason: &WakeReason) {
 /// is installed and re-planned when it no longer matches.
 fn reconcile() {
     reconcile_with(PlatformAssertion::create);
+    announce_status();
 }
 
 fn reconcile_with<F>(mut create: F)
@@ -435,11 +470,15 @@ mod platform {
 ///    running `sh`, stdout hits EOF, and stderr is returned as an error.
 /// 2. Holding the stdin pipe write-end means the child exits automatically if
 ///    our process crashes (even on SIGKILL), leaving no orphaned inhibitor.
+///
+/// The thread that waited for `"READY"` then waits for stdout to close, which
+/// only the child's exit does, and reports it (`on_exit`).
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod unix_inhibitor {
     use std::io::{BufRead as _, BufReader, Read as _};
     use std::process::{Child, ChildStdin, Command, Stdio};
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
     use std::thread;
     use std::time::Duration;
 
@@ -450,17 +489,24 @@ mod unix_inhibitor {
     pub struct ConfirmedInhibitor {
         child: Child,
         stdin: Option<ChildStdin>,
+        /// Set once stdout closed: the child has exited or is about to.
+        exited: Arc<AtomicBool>,
     }
 
     impl ConfirmedInhibitor {
-        pub fn spawn(program: &str, args: &[String]) -> Result<Self, String> {
-            Self::spawn_with_timeout(program, args, CONFIRM_TIMEOUT)
+        pub fn spawn(
+            program: &str,
+            args: &[String],
+            on_exit: impl FnOnce() + Send + 'static,
+        ) -> Result<Self, String> {
+            Self::spawn_with_timeout(program, args, CONFIRM_TIMEOUT, on_exit)
         }
 
         pub fn spawn_with_timeout(
             program: &str,
             args: &[String],
             timeout: Duration,
+            on_exit: impl FnOnce() + Send + 'static,
         ) -> Result<Self, String> {
             let mut child = Command::new(program)
                 .args(args)
@@ -477,18 +523,30 @@ mod unix_inhibitor {
                 .ok_or_else(|| format!("{program} stdout pipe unavailable"))?;
 
             let (tx, rx) = mpsc::channel();
+            let exited = Arc::new(AtomicBool::new(false));
+            let watched = Arc::clone(&exited);
             thread::Builder::new()
-                .name("cognia-power-inhibit-confirm".into())
+                .name("cognia-power-inhibit-watch".into())
                 .spawn(move || {
                     let mut reader = BufReader::new(stdout);
                     let mut line = String::new();
                     let result = reader.read_line(&mut line).map(|_| line);
+                    let confirmed = matches!(&result, Ok(line) if line.trim() == READY_MARKER);
                     let _ = tx.send(result);
+                    if confirmed {
+                        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+                        watched.store(true, Ordering::Release);
+                        on_exit();
+                    }
                 })
-                .map_err(|error| format!("power confirm thread failed: {error}"))?;
+                .map_err(|error| format!("power watch thread failed: {error}"))?;
 
             match rx.recv_timeout(timeout) {
-                Ok(Ok(line)) if line.trim() == READY_MARKER => Ok(Self { child, stdin }),
+                Ok(Ok(line)) if line.trim() == READY_MARKER => Ok(Self {
+                    child,
+                    stdin,
+                    exited,
+                }),
                 Ok(Ok(line)) => {
                     drop(stdin);
                     let detail = collect_exit_detail(&mut child, program);
@@ -517,7 +575,15 @@ mod unix_inhibitor {
         }
 
         pub fn check_alive(&mut self) -> Result<(), String> {
-            match self.child.try_wait() {
+            // Its pipes close just before the child can be reaped; it holds no
+            // lock from then on.
+            let polled = if self.exited.load(Ordering::Acquire) {
+                let _ = self.child.kill();
+                self.child.wait().map(Some)
+            } else {
+                self.child.try_wait()
+            };
+            match polled {
                 Ok(None) => Ok(()),
                 Ok(Some(status)) => {
                     let stderr = read_stderr(self.child.stderr.take());
@@ -594,7 +660,8 @@ mod platform {
                 "-c".to_string(),
                 INNER_SCRIPT.to_string(),
             ];
-            let inhibitor = ConfirmedInhibitor::spawn("systemd-inhibit", &args)?;
+            let inhibitor =
+                ConfirmedInhibitor::spawn("systemd-inhibit", &args, super::announce_status)?;
             Ok(Self { inhibitor })
         }
 
@@ -852,7 +919,10 @@ mod tests {
         set_screen_holds(&[]);
         assert_eq!(
             active_reasons(),
-            vec![WakeReason::ActiveRun("run-host".into()), WakeReason::HostMode]
+            vec![
+                WakeReason::ActiveRun("run-host".into()),
+                WakeReason::HostMode
+            ]
         );
         // Leaving host mode must not drop the run's.
         set_host_mode_hold(false);
@@ -922,11 +992,9 @@ mod tests {
         use unix_inhibitor::{ConfirmedInhibitor, INNER_SCRIPT};
 
         // 1. Healthy inhibitor emits READY and stays alive until released.
-        let mut healthy = ConfirmedInhibitor::spawn(
-            "sh",
-            &["-c".to_string(), INNER_SCRIPT.to_string()],
-        )
-        .expect("healthy inhibitor confirms READY");
+        let mut healthy =
+            ConfirmedInhibitor::spawn("sh", &["-c".to_string(), INNER_SCRIPT.to_string()], || {})
+                .expect("healthy inhibitor confirms READY");
         assert!(healthy.check_alive().is_ok());
         healthy.release();
 
@@ -937,30 +1005,30 @@ mod tests {
                 "-c".to_string(),
                 "echo 'Failed to inhibit: Access denied' >&2; exit 1".to_string(),
             ],
+            || {},
         )
         .err()
         .expect("failed inhibitor must return Err");
         assert!(err.contains("Access denied"), "{err}");
 
-        // 3. Inhibitor that exits after READY is detected by check_alive().
+        // 3. Inhibitor that exits after READY reports it without being asked,
+        //    and `check_alive` agrees by then.
+        let (gone, exited) = std::sync::mpsc::channel();
         let mut short_lived = ConfirmedInhibitor::spawn(
             "sh",
             &[
                 "-c".to_string(),
                 "printf 'READY\\n'; echo 'bus disconnected' >&2; exit 2".to_string(),
             ],
+            move || gone.send(()).unwrap(),
         )
         .expect("short-lived inhibitor emits READY first");
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        let mut died = None;
-        while std::time::Instant::now() < deadline {
-            if let Err(detail) = short_lived.check_alive() {
-                died = Some(detail);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let died = died.expect("check_alive must detect post-startup exit");
+        exited
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the exit is reported");
+        let died = short_lived
+            .check_alive()
+            .expect_err("check_alive must detect post-startup exit");
         assert!(died.contains("bus disconnected"), "{died}");
         short_lived.release();
 
@@ -969,9 +1037,46 @@ mod tests {
             "sh",
             &["-c".to_string(), "exec cat".to_string()],
             Duration::from_millis(60),
+            || {},
         )
         .err()
         .expect("hung inhibitor must time out");
         assert!(timed_out.contains("timed out"), "{timed_out}");
+    }
+
+    #[test]
+    fn the_shell_hears_of_every_change_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let _guard = ASSERTION_TEST_LOCK.lock();
+        drain();
+        let heard = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&heard);
+        on_status_change(move || {
+            // The listener reads the status it was told about.
+            let _ = status();
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let start = heard.load(Ordering::SeqCst);
+        set_host_mode_hold(true);
+        assert_eq!(heard.load(Ordering::SeqCst), start + 1);
+        set_host_mode_hold(true);
+        assert_eq!(heard.load(Ordering::SeqCst), start + 1);
+
+        // The OS drops the hold: no hold changed, only the answer did.
+        if let Some(dead) = STATE.lock().handle.take() {
+            dead.assertion.release();
+        }
+        STATE.lock().last_error = Some("inhibitor exited".into());
+        announce_status();
+        assert_eq!(heard.load(Ordering::SeqCst), start + 2);
+
+        set_host_mode_hold(false);
+        assert_eq!(heard.load(Ordering::SeqCst), start + 3);
+        *CHANGE_FEED.lock() = ChangeFeed {
+            listener: None,
+            announced: None,
+        };
     }
 }

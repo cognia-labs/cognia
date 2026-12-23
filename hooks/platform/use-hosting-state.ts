@@ -13,9 +13,9 @@ import {
 import { readTopic, subscribeTopic } from "@/lib/runtime/topics"
 import {
   HOST_MODE_OFF,
+  followHostMode,
   hostModeLoaded,
   readHostMode,
-  refreshHostMode,
   setHostMode,
   subscribeHostMode,
   type HostModeStatus,
@@ -75,8 +75,7 @@ export function useHostingState(): UseHostingStateResult {
   )
 
   useEffect(() => {
-    if (!hasAlwaysOn) return
-    refreshHostMode().catch(() => undefined)
+    if (hasAlwaysOn) return followHostMode()
   }, [hasAlwaysOn])
 
   const setEnabled = useCallback((enabled: boolean) => setHostMode(enabled), [])

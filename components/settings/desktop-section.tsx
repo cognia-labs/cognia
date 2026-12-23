@@ -38,6 +38,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { loggers } from "@cognia/logging"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useHostingState } from "@/hooks/platform/use-hosting-state"
+import { resolveHostingCoverage } from "@/lib/platform/hosting"
 import { TraySection } from "./tray-section"
 import { UsageDockCard } from "./usage-dock/usage-dock-card"
 import { TrayPanelSettings } from "./tray-panel/tray-panel-settings"
@@ -71,6 +72,11 @@ export function DesktopSection() {
   const saveSettings = useSettingsStore((state) => state.save)
   const hosting = useHostingState()
   const hostModeOn = hosting.hostMode.enabled
+  const coverage = resolveHostingCoverage({
+    effectiveStatus: hosting.effectiveStatus ?? hosting.state,
+    blockers: hosting.blockers ?? [],
+    closesToTray: hostModeOn || closeBehavior === "tray",
+  })
 
   useEffect(() => {
     /* eslint-disable react-hooks/set-state-in-effect */
@@ -339,6 +345,43 @@ export function DesktopSection() {
                 ))}
               </ul>
             )}
+            <div
+              className="space-y-1.5 text-xs"
+              data-testid="desktop-hosting-coverage"
+              data-executor={coverage.executor}
+            >
+              <p>{t(`hostMode.coverage.executor.${coverage.executor}`)}</p>
+              {coverage.situations.length > 0 && (
+                <>
+                  <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+                    {coverage.situations.map(({ situation, keepsRunning }) => (
+                      <div
+                        key={situation}
+                        className="contents"
+                        data-situation={situation}
+                        data-keeps-running={keepsRunning}
+                      >
+                        <dt className="text-muted-foreground">
+                          {t(`hostMode.coverage.situation.${situation}`)}
+                        </dt>
+                        <dd
+                          className={
+                            keepsRunning ? "text-emerald-600 dark:text-emerald-400" : undefined
+                          }
+                        >
+                          {t(
+                            keepsRunning
+                              ? "hostMode.coverage.keepsRunning"
+                              : "hostMode.coverage.stops"
+                          )}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="text-muted-foreground">{t("hostMode.coverage.aroundTheClock")}</p>
+                </>
+              )}
+            </div>
           </div>
         )}
       </section>

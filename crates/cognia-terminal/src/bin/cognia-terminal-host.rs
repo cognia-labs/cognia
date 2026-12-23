@@ -79,6 +79,7 @@ impl log::Log for StderrLogger {
                     *STDERR_COLOR.get().unwrap_or(&false),
                 )
             );
+            cognia_terminal::terminal_host_service::bound_owned_terminal_host_log();
         }
     }
 
