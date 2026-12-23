@@ -80,7 +80,5 @@ export interface ProxyOwnerApplication {
 export interface ProxyActiveStatus extends ProxyRuntimeStatus {
   /** Opaque label of the published policy, bound to this Host process. */
   revision?: string
-  downloadPolicyVersion?: number
-  requestAdmissionVersion?: number
   applications?: ProxyOwnerApplication[]
 }

@@ -236,9 +236,12 @@ fn classify_tunnel_kind(lower: &str) -> Option<TunnelKind> {
     None
 }
 
+/// The last read value and when it was read.
+type TimedCache<T> = OnceLock<StdMutex<Option<(Instant, T)>>>;
+
 fn read_dns_servers_cached() -> Option<Vec<String>> {
     const TTL: Duration = Duration::from_secs(30);
-    static CACHE: OnceLock<StdMutex<Option<(Instant, Option<Vec<String>>)>>> = OnceLock::new();
+    static CACHE: TimedCache<Option<Vec<String>>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| StdMutex::new(None));
     if let Ok(mut guard) = lock.lock() {
         if let Some((at, ref servers)) = *guard {
@@ -255,8 +258,7 @@ fn read_dns_servers_cached() -> Option<Vec<String>> {
 
 fn read_system_proxy_cached() -> Option<SystemProxySnapshot> {
     const TTL: Duration = Duration::from_secs(15);
-    static CACHE: OnceLock<StdMutex<Option<(Instant, Option<SystemProxySnapshot>)>>> =
-        OnceLock::new();
+    static CACHE: TimedCache<Option<SystemProxySnapshot>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| StdMutex::new(None));
     if let Ok(mut guard) = lock.lock() {
         if let Some((at, ref cached)) = *guard {
