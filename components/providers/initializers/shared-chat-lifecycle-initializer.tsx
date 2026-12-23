@@ -80,12 +80,12 @@ export function SharedChatLifecycleInitializer() {
   }, [])
 
   useEffect(() => {
-    if (!localAccountId || !workspaceId || !enabled || !navigator.onLine) return
+    if (!localAccountId || !workspaceId || !enabled) return
     const abort = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     const discover = async () => {
       try {
-        if (!navigator.onLine || document.visibilityState === "hidden") return
+        if (document.visibilityState === "hidden") return
         const context = await resolveCurrentCollabContext({ localAccountId })
         if (!context || abort.signal.aborted) return
         await syncSharedSessionDirectory(context.client, context.orgId, workspaceId, {

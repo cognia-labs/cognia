@@ -68,12 +68,18 @@ it("retains input on expired or rejected invitations", async () => {
   expect(screen.getByLabelText("inviteToken")).toHaveValue(" token ")
   expect(mockActivate).not.toHaveBeenCalled()
 })
-it("does not silently queue an offline invitation", async () => {
+it("tries even when the browser says offline, and explains a failure that way", async () => {
   Object.defineProperty(navigator, "onLine", { configurable: true, value: false })
+  mockAccept.mockRejectedValueOnce(new TypeError("Failed to fetch"))
   render(<SharedSessionJoin open onOpenChange={mockOpenChange} />)
   fillInvite()
   await waitFor(() => expect(mockError).toHaveBeenCalledWith("offlineConversion"))
-  expect(mockAccept).not.toHaveBeenCalled()
+  expect(mockAccept).toHaveBeenCalledTimes(1)
+  expect(mockOpenChange).not.toHaveBeenCalled()
+
+  // A server on the local network answers all the same.
+  fireEvent.click(screen.getByRole("button", { name: "acceptInvite" }))
+  await waitFor(() => expect(mockOpenChange).toHaveBeenCalledWith(false))
 })
 it("explains missing configuration", async () => {
   mockResolve.mockResolvedValue(null)

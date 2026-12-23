@@ -391,7 +391,7 @@ export function SharedSessionPanel({
   })
 
   const shareFromNow = async () => {
-    if (!context || !session.projectId || !navigator.onLine) return
+    if (!context || !session.projectId) return
     setLoading(true)
     try {
       const text = background.text.trim()
@@ -417,7 +417,7 @@ export function SharedSessionPanel({
   }
 
   const shareHistory = async () => {
-    if (!context || !session.projectId || !navigator.onLine) return
+    if (!context || !session.projectId) return
     setLoading(true)
     try {
       await convertLocalSessionToShared(context.client, {
@@ -439,7 +439,7 @@ export function SharedSessionPanel({
   // session, including ones who could not open the source. Name what is about
   // to leak and let the user decide — the check is informational, not a block.
   const requestShareHistory = async () => {
-    if (!context || !session.projectId || !navigator.onLine) return
+    if (!context || !session.projectId) return
     setLoading(true)
     try {
       const refs = await scanSharedTranscriptReferences(session.id)
@@ -517,7 +517,7 @@ export function SharedSessionPanel({
 
   const acceptInvite = async () => {
     const token = receivedInviteToken.trim()
-    if (!context || !token || !navigator.onLine) return
+    if (!context || !token) return
     setLoading(true)
     try {
       const accepted = await context.client.acceptSessionInvite(context.orgId, token)
@@ -670,13 +670,13 @@ export function SharedSessionPanel({
     >
       {trigger === "inline" && isShared && featureEnabled ? (
         <>
-          <Badge variant={online && syncState?.connected ? "secondary" : "outline"} role="status">
-            {online && syncState?.connected ? t("connected") : t("connectionStale")}
+          <Badge variant={syncState?.connected ? "secondary" : "outline"} role="status">
+            {syncState?.connected ? t("connected") : t("connectionStale")}
           </Badge>
           <Button
             variant="outline"
             size="sm"
-            disabled={!online || !latestUserMessage || !runGate.canStart || roomAsleep}
+            disabled={!latestUserMessage || !runGate.canStart || roomAsleep}
             title={
               roomAsleep ? t("roomAsleep") : runGate.canStart ? undefined : gateReason(runGate)
             }
@@ -815,15 +815,13 @@ export function SharedSessionPanel({
                 <Button
                   variant="outline"
                   className="w-full"
-                  disabled={!online || !receivedInviteToken.trim()}
+                  disabled={!receivedInviteToken.trim()}
                   onClick={() => void acceptInvite()}
                 >
                   {t("acceptInvite")}
                 </Button>
               </Surface>
-              {!online ? (
-                <p className="text-sm text-destructive">{t("offlineConversion")}</p>
-              ) : null}
+              {!online ? <p className="text-sm text-muted-foreground">{t("offlineHint")}</p> : null}
               {isTeamRoom ? (
                 <p className="text-sm text-muted-foreground">{t("teamRoomConversion")}</p>
               ) : null}
@@ -840,7 +838,7 @@ export function SharedSessionPanel({
               {shareMode === "history" ? (
                 <Button
                   className="w-full gap-2"
-                  disabled={loading || !online || isTeamRoom || !chatGate.canStart}
+                  disabled={loading || isTeamRoom || !chatGate.canStart}
                   onClick={() => void requestShareHistory()}
                   data-testid="shared-convert-and-share"
                 >
@@ -849,9 +847,7 @@ export function SharedSessionPanel({
               ) : (
                 <Button
                   className="w-full gap-2"
-                  disabled={
-                    loading || background.generating || !online || isTeamRoom || !chatGate.canStart
-                  }
+                  disabled={loading || background.generating || isTeamRoom || !chatGate.canStart}
                   onClick={() => void shareFromNow()}
                   data-testid="shared-start-from-now"
                 >
@@ -909,7 +905,7 @@ export function SharedSessionPanel({
                 queue.some((item) => item.status === "queued") ? (
                   <Button
                     variant="outline"
-                    disabled={!online || !latestUserMessage || !runGate.canStart}
+                    disabled={!latestUserMessage || !runGate.canStart}
                     title={runGate.canStart ? undefined : gateReason(runGate)}
                     onClick={() => requestAI(true)}
                   >

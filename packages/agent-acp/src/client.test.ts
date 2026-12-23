@@ -5774,10 +5774,31 @@ describe("AcpClientAdapter — network transports", () => {
       string,
       { headers: Record<string, string> },
     ]
-    expect(url).toBe("https://agent.example.com/message")
+    expect(url).toBe("wss://agent.example.com/message")
     // The bare `WebSocket` constructor cannot send this, which is why the
     // transport had to change rather than just being wrapped.
-    expect(options.headers.Authorization).toBe("Bearer secret-token")
+    expect(options.headers).toEqual({ Authorization: "Bearer secret-token" })
+  })
+
+  it("probes over HTTP and dials over WebSocket whichever scheme the address was typed in", async () => {
+    mockedCreateSocket.mockResolvedValue({ id: "h1", kind: "browser", send: jest.fn() })
+    const connect = async (network: NonNullable<ExternalAgentConfig["network"]>) => {
+      const adapter = new AcpClientAdapter(acpDeps())
+      await (
+        adapter as unknown as { connectViaNetwork: (c: ExternalAgentConfig) => Promise<void> }
+      ).connectViaNetwork({ ...networkConfig("websocket"), network })
+      return [mockedProxyFetch.mock.lastCall![0], mockedCreateSocket.mock.lastCall![0]]
+    }
+
+    expect(await connect({ endpoint: "ws://10.0.0.5:9000" })).toEqual([
+      "http://10.0.0.5:9000/health",
+      "ws://10.0.0.5:9000/message",
+    ])
+    expect(
+      await connect({ endpoint: "http://10.0.0.5:9000", rpcEndpoint: "wss://agent.test/rpc" })
+    ).toEqual(["http://10.0.0.5:9000/health", "wss://agent.test/rpc"])
+    // Without auth there is nothing to send, so a browser can dial.
+    expect(mockedCreateSocket.mock.lastCall![1].headers).toEqual({})
   })
 
   it("feeds WebSocket frames to the JSON-RPC peer", async () => {
@@ -5806,7 +5827,7 @@ describe("AcpClientAdapter — network transports", () => {
     )
     const adapter = new AcpClientAdapter(acpDeps())
     const ingest = jest.fn()
-    ;(adapter as unknown as { peer?: { ingest: jest.Mock } }).peer = { ingest }
+    ;(adapter as unknown as { peer?: unknown }).peer = { ingest, rejectAll: jest.fn() }
 
     await (
       adapter as unknown as {
@@ -5822,6 +5843,69 @@ describe("AcpClientAdapter — network transports", () => {
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer secret-token")
     expect(ingest).toHaveBeenNthCalledWith(1, '{"a":1}')
     expect(ingest).toHaveBeenNthCalledWith(2, '{"b":2}')
+  })
+
+  it("treats an event stream that ends on its own as a lost connection, once", async () => {
+    let endStream = () => {}
+    mockedStreamingFetch.mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            endStream = () => controller.close()
+          },
+        }),
+        { status: 200 }
+      )
+    )
+    const adapter = new AcpClientAdapter(acpDeps())
+    const rejectAll = jest.fn()
+    const internals = adapter as unknown as {
+      peer?: unknown
+      _config: ExternalAgentConfig
+      attemptReconnection: () => Promise<void>
+      connectViaNetwork: (c: ExternalAgentConfig) => Promise<void>
+    }
+    internals.peer = { ingest: jest.fn(), rejectAll }
+    internals._config = networkConfig("sse")
+    const reconnect = jest.spyOn(internals, "attemptReconnection").mockResolvedValue(undefined)
+
+    await internals.connectViaNetwork(networkConfig("sse"))
+    expect(reconnect).not.toHaveBeenCalled()
+    endStream()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    // POST still works, but the replies to it would arrive on this stream.
+    expect(rejectAll).toHaveBeenCalledWith("The agent's event stream ended")
+    expect(adapter.connectionStatus).toBe("disconnected")
+    expect(reconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not reconnect when disconnect() ends the event stream", async () => {
+    mockedStreamingFetch.mockImplementation(
+      async (_url: string, init: RequestInit) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init.signal!.addEventListener("abort", () => controller.error(init.signal!.reason))
+            },
+          }),
+          { status: 200 }
+        )
+    )
+    const adapter = new AcpClientAdapter(acpDeps())
+    const internals = adapter as unknown as {
+      _config: ExternalAgentConfig
+      _connectionStatus: string
+      attemptReconnection: () => Promise<void>
+      connectViaNetwork: (c: ExternalAgentConfig) => Promise<void>
+    }
+    internals._config = networkConfig("sse")
+    const reconnect = jest.spyOn(internals, "attemptReconnection").mockResolvedValue(undefined)
+    await internals.connectViaNetwork(networkConfig("sse"))
+    internals._connectionStatus = "connected"
+    await adapter.disconnect()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(reconnect).not.toHaveBeenCalled()
   })
 
   it("fails the connect when the SSE endpoint answers non-2xx", async () => {

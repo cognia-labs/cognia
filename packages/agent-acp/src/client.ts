@@ -810,6 +810,11 @@ export function buildSpawnArgs(
   return out
 }
 
+/** The same address in the scheme a request needs: one endpoint serves both. */
+function withScheme(url: string, kind: "http" | "ws"): string {
+  return kind === "ws" ? url.replace(/^http(?=s?:)/i, "ws") : url.replace(/^ws(?=s?:)/i, "http")
+}
+
 /**
  * ACP Client Adapter
  *
@@ -1516,7 +1521,8 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     // Advisory HTTP connectivity check.
     // Some ACP servers do not expose /health but are protocol-valid through initialize.
     try {
-      const response = await this.requestFetch(`${config.network.endpoint}/health`, {
+      const health = withScheme(`${config.network.endpoint}/health`, "http")
+      const response = await this.requestFetch(health, {
         method: "GET",
         headers: this.buildHeaders(config),
       })
@@ -1535,18 +1541,18 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     }
 
     if (config.transport === "websocket") {
-      const socketUrl = this._rpcEndpoint || config.network.endpoint
+      const socketUrl = withScheme(this._rpcEndpoint, "ws")
       // The host's socket factory, not `new WebSocket`: the bare constructor
       // cannot carry the bearer / API-key header this agent's config may
       // require, is blocked by the packaged shell's `connect-src`, and dials
       // straight past the configured proxy. It also *fails* rather than
       // connecting direct when the user turned WebSocket proxying off.
       this.networkSocket = await this.openWebSocket(socketUrl, {
-        headers: this.buildHeaders(config),
+        headers: this.agentHeaders(config),
         onMessage: (data) => this.peer?.ingest(data),
         onClose: () => {
           this.networkSocket = undefined
-          this.handleProcessExit(0)
+          this.handleProcessExit(0, "The agent closed the connection")
         },
       })
     }
@@ -1574,7 +1580,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
    * Resolves once the server has answered with a 2xx head — the same point
    * `EventSource.onopen` fired — so a failing endpoint still surfaces during
    * `connect()` rather than as silence afterwards. The read loop then runs
-   * detached; ending it is `disconnect()`'s job, via the abort controller.
+   * detached. `disconnect()` ends it through the abort controller; a stream
+   * that ends on its own is a lost connection like a closed socket, because
+   * the agent's notifications and streamed replies arrive nowhere else.
    */
   private async subscribeToEventStream(
     endpoint: string,
@@ -1613,9 +1621,10 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         // An abort is `disconnect()` doing its job, not a fault.
         if (controller.signal.aborted) return
         this.log.warn("ACP SSE stream ended with an error", { error })
-      } finally {
-        if (this.networkEventAbort === controller) this.networkEventAbort = undefined
       }
+      if (this.networkEventAbort !== controller) return
+      this.networkEventAbort = undefined
+      this.handleProcessExit(0, "The agent's event stream ended")
     })()
   }
 
@@ -1623,9 +1632,16 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
    * Build HTTP headers for network requests
    */
   private buildHeaders(config: ExternalAgentConfig): Record<string, string> {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    }
+    return { "Content-Type": "application/json", ...this.agentHeaders(config) }
+  }
+
+  /**
+   * The headers this agent's configuration asks for. A WebSocket handshake
+   * takes these alone: it has no body to describe, and a browser refuses to
+   * dial at all when given any header.
+   */
+  private agentHeaders(config: ExternalAgentConfig): Record<string, string> {
+    const headers: Record<string, string> = {}
 
     if (config.network?.authMethod === "bearer" && config.network.bearerToken) {
       headers["Authorization"] = `Bearer ${config.network.bearerToken}`
@@ -6782,14 +6798,14 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   /**
    * Handle process exit
    */
-  private handleProcessExit(code: number): void {
+  private handleProcessExit(code: number, reason = `Process exited with code ${code}`): void {
     this._connectionStatus = "disconnected"
     this.steerTurn = undefined
     if (this._capabilities) this._capabilities = { ...this._capabilities, steering: false }
 
     // Reject all pending requests
     this.toolCallStates.clear()
-    this.peer?.rejectAll(`Process exited with code ${code}`)
+    this.peer?.rejectAll(reason)
     this.cancelPendingElicitations()
 
     // Mark all sessions as closed

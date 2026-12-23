@@ -37,7 +37,7 @@ import type {
   CollaborationEventType,
 } from "@cognia/plugin-contract/types/canvas/collaboration"
 import type { PlatformWebSocket, PlatformWebSocketHandlers } from "@/lib/network/platform-websocket"
-import { CanvasCRDTStore, type CRDTOperation } from "./crdt-store"
+import { CanvasCRDTStore, mergeCanvasOperations, type CRDTOperation } from "./crdt-store"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.canvas
@@ -90,6 +90,16 @@ const VOLATILE_FRAMES: ReadonlySet<WebSocketMessage["type"]> = new Set([
   "awareness",
 ])
 
+/**
+ * How much may be on its way to the server before later edits wait. On a slow
+ * link they wait here, where they merge, instead of in the socket's buffer.
+ */
+const MAX_UNACKED_OPERATIONS = 64
+const MAX_UNACKED_CHARS = 1024 * 1024
+/** Waiting frames that trigger a merge, and the size a merged edit stops at. */
+const COMPACT_QUEUE_AT = 64
+const MAX_MERGED_CHARS = 256 * 1024
+
 /** Thrown when a socket is asked for on an install with no server configured. */
 export class CanvasTransportUnavailableError extends Error {
   readonly code = "CANVAS_REMOTE_AUTH_REQUIRED" as const
@@ -130,6 +140,9 @@ export class CanvasWebSocketProvider {
    * so an edit sent right before a silent disconnect is never lost.
    */
   private unackedOperations: Map<string, WebSocketMessage> = new Map()
+  /** An acknowledgement arrived since the last heartbeat. */
+  private acknowledged = false
+  private draining = false
   /** Set by `disconnect`, so a deliberate close does not schedule a retry. */
   private closing = false
   /** Every server sequence at or below this has been applied. */
@@ -304,9 +317,12 @@ export class CanvasWebSocketProvider {
 
   /** Retire unacknowledged operations confirmed durable by server ack or catch-up. */
   acknowledgeOperations(operationIds: Iterable<string>): void {
-    for (const id of operationIds) {
-      this.unackedOperations.delete(id)
-    }
+    for (const id of operationIds) this.retire(id)
+    void this.drainQueue()
+  }
+
+  private retire(operationId: string): void {
+    if (this.unackedOperations.delete(operationId)) this.acknowledged = true
   }
 
   /** Number of local operations still awaiting delivery or server acknowledgement. */
@@ -426,7 +442,7 @@ export class CanvasWebSocketProvider {
     const opId = message.type === "operation" ? operationIdOf(message.data) : null
     const socket = this.socket
     if (!socket) {
-      if (requeueOnFailure && !volatile && !this.closing) this.messageQueue.push(message)
+      if (requeueOnFailure && !volatile && !this.closing) this.enqueue(message)
       return false
     }
     if (opId) {
@@ -439,7 +455,7 @@ export class CanvasWebSocketProvider {
       // A send that fails means the socket is already gone. Queue the frame so
       // the reconnect delivers it rather than dropping the edit.
       if (opId && !preserveUnackedOnFailure) this.unackedOperations.delete(opId)
-      if (requeueOnFailure && !volatile && !this.closing) this.messageQueue.push(message)
+      if (requeueOnFailure && !volatile && !this.closing) this.enqueue(message)
       log.warn("canvas frame not sent", { error: String(error) })
       if (triggerDisconnectOnFailure && !this.closing && this.socket === socket) {
         void socket.close().catch(() => undefined)
@@ -452,10 +468,77 @@ export class CanvasWebSocketProvider {
   private async dispatch(message: WebSocketMessage): Promise<void> {
     const volatile = VOLATILE_FRAMES.has(message.type)
     if (!this.socket || this.connectionState !== "connected") {
-      if (!volatile) this.messageQueue.push(message)
+      if (!volatile) this.enqueue(message)
+      return
+    }
+    if (message.type === "operation" && (this.messageQueue.length > 0 || this.windowFull())) {
+      this.enqueue(message)
       return
     }
     await this.sendNow(message)
+  }
+
+  /** Whether enough edits await acknowledgement that the next one should wait. */
+  private windowFull(): boolean {
+    if (this.unackedOperations.size >= MAX_UNACKED_OPERATIONS) return true
+    let chars = 0
+    for (const message of this.unackedOperations.values()) chars += updateSize(message)
+    return chars >= MAX_UNACKED_CHARS
+  }
+
+  private enqueue(message: WebSocketMessage): void {
+    this.messageQueue.push(message)
+    if (this.messageQueue.length % COMPACT_QUEUE_AT === 0) this.compactQueue()
+  }
+
+  /** Replace each run of waiting edits with merged ones of a bounded size. */
+  private compactQueue(): void {
+    const compacted: WebSocketMessage[] = []
+    let run: WebSocketMessage[] = []
+    let chars = 0
+    const endRun = () => {
+      if (run.length > 0) {
+        const last = run[run.length - 1]
+        const data =
+          run.length > 1
+            ? mergeCanvasOperations(run.map((message) => message.data as CRDTOperation))
+            : last.data
+        compacted.push({ ...last, data })
+      }
+      run = []
+      chars = 0
+    }
+    for (const message of this.messageQueue) {
+      if (message.type !== "operation") {
+        endRun()
+        compacted.push(message)
+        continue
+      }
+      const size = updateSize(message)
+      if (run.length > 0 && chars + size > MAX_MERGED_CHARS) endRun()
+      run.push(message)
+      chars += size
+    }
+    endRun()
+    this.messageQueue = compacted
+  }
+
+  /** Send what waited for the window, as far as the window allows. */
+  private async drainQueue(): Promise<void> {
+    if (this.draining || this.messageQueue.length === 0) return
+    this.draining = true
+    try {
+      this.compactQueue()
+      while (
+        this.connectionState === "connected" &&
+        this.messageQueue.length > 0 &&
+        !this.windowFull()
+      ) {
+        await this.sendNow(this.messageQueue.shift()!)
+      }
+    } finally {
+      this.draining = false
+    }
   }
 
   /** Tell a peer that just arrived where this client is, if it is anywhere. */
@@ -493,6 +576,7 @@ export class CanvasWebSocketProvider {
     }
     while (this.messageQueue.length > 0) {
       if (this.closing || this.socket !== socket) return false
+      this.compactQueue()
       const pending = this.messageQueue
       this.messageQueue = []
       for (let i = 0; i < pending.length; i += 1) {
@@ -564,9 +648,10 @@ export class CanvasWebSocketProvider {
 
   private handleAck(message: WebSocketMessage): void {
     const opId = operationIdOf(message.data)
-    if (opId) this.unackedOperations.delete(opId)
+    if (opId) this.retire(opId)
     const sequence = sequenceOf(message.data)
     if (sequence > 0) this.noteSequence(sequence)
+    void this.drainQueue()
   }
 
   private handleRemoteOperation(message: WebSocketMessage): void {
@@ -717,7 +802,17 @@ export class CanvasWebSocketProvider {
 
   private startHeartbeat(): void {
     this.stopHeartbeat()
+    this.acknowledged = true
     this.heartbeatTimer = setInterval(() => {
+      const socket = this.socket
+      if (socket && this.windowFull() && !this.acknowledged) {
+        // A full window and a whole beat without one acknowledgement: nothing
+        // will reopen it. Reconnecting sends the unacknowledged edits again.
+        void socket.close().catch(() => undefined)
+        this.handleDisconnect(socket)
+        return
+      }
+      this.acknowledged = false
       if (this.connectionState === "connected" && this.sessionId && this.participantId) {
         void this.dispatch({
           type: "presence",
@@ -772,6 +867,11 @@ function sequenceOf(data: unknown): number {
 }
 
 /** The operation id carried by an operation or ack frame, if present. */
+function updateSize(message: WebSocketMessage): number {
+  const update = (message.data as { update?: unknown } | null)?.update
+  return typeof update === "string" ? update.length : 0
+}
+
 function operationIdOf(data: unknown): string | null {
   const id = (data as { id?: unknown } | null)?.id
   return typeof id === "string" && id.length > 0 ? id : null

@@ -11,6 +11,14 @@ import {
   type WebSocketLike,
 } from "./transport"
 import type { PreparedRealtimeSession } from "./types"
+import { PlatformSdkWebSocket } from "@/lib/network/platform-websocket"
+import { isTauri } from "@/lib/tauri"
+
+jest.mock("@/lib/network/platform-websocket", () => ({
+  ...jest.requireActual("@/lib/network/platform-websocket"),
+  PlatformSdkWebSocket: jest.fn(),
+}))
+jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => false), voiceLiveWsOpen: jest.fn() }))
 
 class FakeSocket implements WebSocketLike {
   readyState = WS_OPEN
@@ -132,6 +140,19 @@ describe("connect", () => {
     expect(() => h.transport.connect(SESSION)).toThrow(UnsupportedFunctionalityError)
     expect(h.created).toEqual([])
     expect(h.transport.isOpen).toBe(false)
+  })
+
+  it("dials a token session through the native transport on the desktop", () => {
+    jest.mocked(isTauri).mockReturnValueOnce(true)
+    const native = new FakeSocket()
+    jest.mocked(PlatformSdkWebSocket).mockImplementationOnce(() => native as never)
+    const h = harness({}, { createWebSocket: undefined })
+
+    void h.transport.connect(SESSION).catch(() => undefined)
+
+    expect(PlatformSdkWebSocket).toHaveBeenCalledWith(`${SESSION.url}?dialed=1`, ["realtime"])
+    expect(native.onopen).toEqual(expect.any(Function))
+    h.transport.close()
   })
 
   it("preserves the adapter receiver when configuring its socket", () => {

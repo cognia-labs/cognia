@@ -153,13 +153,14 @@ describe("TargetedInviteAccept", () => {
 
   it("stays open offline so the person can retry after reconnecting", async () => {
     Object.defineProperty(navigator, "onLine", { configurable: true, value: false })
+    mockAcceptTargeted.mockRejectedValueOnce(new TypeError("Failed to fetch"))
     const user = userEvent.setup()
     const onSettled = renderDialog()
 
     await user.click(screen.getByRole("button", { name: "targetedInvite.accept" }))
 
+    expect(mockAcceptTargeted).toHaveBeenCalledTimes(1)
     expect(mockError).toHaveBeenCalledWith("targetedInvite.offline")
-    expect(mockResolve).not.toHaveBeenCalled()
     expect(onSettled).not.toHaveBeenCalled()
     expect(screen.getByRole("dialog")).toBeInTheDocument()
   })

@@ -12793,6 +12793,7 @@
     "noPendingApprovals": "No pending approvals.",
     "notConfigured": "Sign in and configure a collaboration server before sharing this conversation.",
     "offlineConversion": "Reconnect before converting. Messages and Agent runs are never queued silently.",
+    "offlineHint": "This device reports no network connection. A server on this machine or your local network may still answer, so you can try. Nothing is queued if it does not.",
     "openPrivateSession": "Open private conversation controls",
     "openSharedSession": "Open shared conversation controls",
     "pendingInvites": "{count, plural, =0 {No pending invites} one {# pending invite} other {# pending invites}}",

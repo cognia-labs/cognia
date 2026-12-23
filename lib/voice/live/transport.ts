@@ -31,8 +31,12 @@ import {
   type Experimental_RealtimeModelV4ClientEvent as RealtimeClientEvent,
   type Experimental_RealtimeModelV4ServerEvent as RealtimeServerEvent,
 } from "@ai-sdk/provider"
-import { createPlatformWebSocket, type PlatformWebSocket } from "@/lib/network/platform-websocket"
-import { voiceLiveWsOpen } from "@/lib/tauri"
+import {
+  createPlatformWebSocket,
+  PlatformSdkWebSocket,
+  type PlatformWebSocket,
+} from "@/lib/network/platform-websocket"
+import { isTauri, voiceLiveWsOpen } from "@/lib/tauri"
 import type { PreparedHostKeyringRealtimeSession, PreparedRealtimeSession } from "./types"
 
 /** The subset of the WebSocket API this transport relies on. */
@@ -85,7 +89,12 @@ export interface LiveVoiceConnectOptions {
   signal?: AbortSignal
 }
 
+/**
+ * On the desktop a token session dials through Rust like a keyring one does:
+ * the renderer's own socket would go around the user's proxy.
+ */
 function defaultCreateWebSocket(url: string, protocols?: string[]): WebSocketLike {
+  if (isTauri()) return new PlatformSdkWebSocket(url, protocols)
   const Ctor = (globalThis as { WebSocket?: new (u: string, p?: string[]) => WebSocketLike })
     .WebSocket
   if (!Ctor) throw new Error("WebSocket is not available in this environment")

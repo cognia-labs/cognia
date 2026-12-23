@@ -66,9 +66,6 @@ export function createSquadStartAttempt(input: SquadStartDispatch) {
           })
         )
       }
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        return { started: false, reason: "offline" }
-      }
       const lease = await issueHostAdminLease(["team_run_start"], 120, target)
       // A host switch during consent must never send the previous gesture to the new host.
       if (!sameHost()) return { started: false, reason: "host_changed" }
@@ -107,7 +104,9 @@ export function createSquadStartAttempt(input: SquadStartDispatch) {
             ? "approval_required"
             : code === "permission_denied" || code === "forbidden"
               ? "permission_denied"
-              : "start_failed",
+              : navigator.onLine === false
+                ? "offline"
+                : "start_failed",
       }
     }
   }

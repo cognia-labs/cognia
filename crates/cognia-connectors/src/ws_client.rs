@@ -11,21 +11,97 @@
 //! A stable handle `id` (UUIDv4) is returned to the TS side so it can call
 //! `connectors_ws_send` / `connectors_ws_close` referencing that id.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
-use tokio_tungstenite::{client_async_tls, tungstenite::Message};
+use tokio_tungstenite::{
+    client_async_tls,
+    tungstenite::{self, http, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 use uuid::Uuid;
 
 use cognia_net::proxy_config;
 use cognia_net::proxy_config::wsproxy::{AsyncReadWrite, ProxyStream};
 
 use super::axum_app::EventEmitter;
+
+// ---------------------------------------------------------------------------
+// Dialling
+// ---------------------------------------------------------------------------
+
+/// DNS, TCP, the proxy tunnel and the TLS/HTTP upgrade together.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one frame may take to leave. A peer that stopped reading ends the
+/// connection instead of holding it.
+pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) struct DialError {
+    pub message: String,
+    /// Headers of the HTTP answer, when the server refused the upgrade.
+    pub refusal: Option<http::HeaderMap>,
+}
+
+impl From<String> for DialError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            refusal: None,
+        }
+    }
+}
+
+/// Open a client socket along the route the proxy policy gives `url`.
+/// Dropping the future, on the deadline or on cancellation, releases it.
+pub(crate) async fn dial(
+    url: &str,
+    request: http::Request<()>,
+) -> Result<WebSocketStream<MaybeTlsStream<ProxyStream>>, DialError> {
+    let proxy_cfg = proxy_config::current().map_err(|error| error.to_string())?;
+    let route = proxy_cfg
+        .websocket_route_for(url)
+        .map_err(|error| error.to_string())?;
+    let parsed = url::Url::parse(url).map_err(|e| format!("invalid WS URL: {e}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "WS URL missing host".to_string())?;
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if parsed.scheme() == "wss" { 443 } else { 80 });
+
+    let connect = async {
+        let raw: ProxyStream = if matches!(route, proxy_config::ProxyRouteSummary::Proxy { .. }) {
+            log::info!("WS connecting via {route:?} → {host}:{port}");
+            proxy_config::wsproxy::connect_via_proxy(&proxy_cfg, host, port)
+                .await
+                .map_err(|e| format!("WS proxy tunnel failed: {e}"))?
+        } else {
+            let tcp = TcpStream::connect((host, port))
+                .await
+                .map_err(|e| format!("WS connect failed: {e}"))?;
+            let boxed: Box<dyn AsyncReadWrite + Send + Unpin> = Box::new(tcp);
+            boxed
+        };
+        client_async_tls(request, raw)
+            .await
+            .map(|(stream, _)| stream)
+            .map_err(|error| DialError {
+                message: format!("WS handshake failed: {error}"),
+                refusal: match error {
+                    tungstenite::Error::Http(response) => Some(response.headers().clone()),
+                    _ => None,
+                },
+            })
+    };
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, connect)
+        .await
+        .map_err(|_| "WS connection timed out".to_string())?
+}
 
 // ---------------------------------------------------------------------------
 // Handle registry (global, process-scoped)
@@ -91,55 +167,13 @@ pub async fn open_ws_with_handle(
         }
     }
 
-    let proxy_cfg = proxy_config::current().map_err(|error| error.to_string())?;
-    let route = proxy_cfg
-        .websocket_route_for(&url)
-        .map_err(|error| error.to_string())?;
-    let use_proxy = matches!(route, proxy_config::ProxyRouteSummary::Proxy { .. });
-
-    // Pre-parse the target so both paths know what to dial.
-    let parsed = url::Url::parse(&url).map_err(|e| format!("invalid WS URL: {e}"))?;
-    let target_host = parsed
-        .host_str()
-        .ok_or_else(|| "WS URL missing host".to_string())?
-        .to_string();
-    let is_secure = parsed.scheme() == "wss";
-    let target_port = parsed
-        .port_or_known_default()
-        .unwrap_or(if is_secure { 443 } else { 80 });
-
-    // Both branches produce the same erased `ProxyStream` type so the
-    // downstream split() / send / recv plumbing has a single concrete type.
-    let connect = async {
-        let raw_stream: ProxyStream = if use_proxy {
-            log::info!("WS connecting via {route:?} → {target_host}:{target_port}");
-            proxy_config::wsproxy::connect_via_proxy(&proxy_cfg, &target_host, target_port)
-                .await
-                .map_err(|e| format!("WS proxy tunnel failed: {e}"))?
-        } else {
-            let tcp = TcpStream::connect((target_host.as_str(), target_port))
-                .await
-                .map_err(|e| format!("WS connect failed: {e}"))?;
-            let boxed: Box<dyn AsyncReadWrite + Send + Unpin> = Box::new(tcp);
-            boxed
-        };
-
-        client_async_tls(request, raw_stream)
-            .await
-            .map_err(|e| format!("WS handshake failed: {e}"))
-    };
-    // Bound DNS/TCP, proxy and TLS/HTTP upgrade together. Dropping the timed-out
-    // future releases its socket before a handle or event pump can be retained.
-    let (ws_stream, _) = tokio::time::timeout(Duration::from_secs(10), connect)
-        .await
-        .map_err(|_| "WS connection timed out".to_string())??;
+    let ws_stream = dial(&url, request).await.map_err(|error| error.message)?;
     let (mut sink, mut stream) = ws_stream.split();
     let (tx, mut rx) = mpsc::channel::<Message>(64);
 
     let cancel = Arc::new(Notify::new());
     {
-        let mut registry = handles()
-            .lock();
+        let mut registry = handles().lock();
         if registry.contains_key(&id) {
             return Err("WS handle is already open".into());
         }
@@ -170,7 +204,7 @@ pub async fn open_ws_with_handle(
                     tokio::select! {
                         outbound = rx.recv() => {
                             let Some(message) = outbound else { break Ok(()); };
-                            tokio::time::timeout(Duration::from_secs(10), sink.send(message))
+                            tokio::time::timeout(WRITE_TIMEOUT, sink.send(message))
                                 .await.map_err(|_| "WS write timed out".to_string())?
                                 .map_err(|e| format!("WS write failed: {e}"))?;
                         }
@@ -202,8 +236,7 @@ pub async fn open_ws_with_handle(
         // Do not let a peer that never completes the close handshake retain
         // this task or block global connector teardown.
         let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
-        let mut registry = handles()
-            .lock();
+        let mut registry = handles().lock();
         if registry
             .get(&id_clone)
             .is_some_and(|handle| Arc::ptr_eq(&handle.cancel, &cancel))
@@ -237,8 +270,7 @@ fn close_event_payload(
 /// Send a text message on the given handle.
 pub async fn ws_send(handle_id: &str, data: String) -> Result<(), String> {
     let tx = {
-        let map = handles()
-            .lock();
+        let map = handles().lock();
         map.get(handle_id)
             .map(|h| h.tx.clone())
             .ok_or_else(|| format!("WS handle '{handle_id}' not found"))?
@@ -251,8 +283,7 @@ pub async fn ws_send(handle_id: &str, data: String) -> Result<(), String> {
 /// Send a binary message on the given handle.
 pub async fn ws_send_binary(handle_id: &str, data: Vec<u8>) -> Result<(), String> {
     let tx = {
-        let map = handles()
-            .lock();
+        let map = handles().lock();
         map.get(handle_id)
             .map(|h| h.tx.clone())
             .ok_or_else(|| format!("WS handle '{handle_id}' not found"))?
@@ -278,11 +309,7 @@ pub async fn close_all() -> usize {
 }
 
 fn close_handles(registry: &Mutex<HashMap<String, WsHandle>>) -> usize {
-    let sockets: Vec<WsHandle> = registry
-        .lock()
-        .drain()
-        .map(|(_, value)| value)
-        .collect();
+    let sockets: Vec<WsHandle> = registry.lock().drain().map(|(_, value)| value).collect();
     let count = sockets.len();
     for handle in sockets {
         handle.cancel.notify_one();

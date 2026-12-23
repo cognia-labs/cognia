@@ -53,6 +53,7 @@ it("uses the existing local launcher with an interactive origin and the gesture 
   await expect(attempt.dispatch()).resolves.toEqual(accepted)
   expect(local).toHaveBeenCalledWith({
     localAuthorization: expect.any(Symbol),
+    executionOrigin: "person",
     squadId: "a",
     runId: attempt.launchId,
     goal: "Review",
@@ -154,12 +155,13 @@ it.each([
 
 it("does not start or queue while offline and requires a new explicit retry after reconnect", async () => {
   Object.defineProperty(navigator, "onLine", { configurable: true, value: false })
+  lease.mockRejectedValueOnce(new TypeError("Failed to fetch"))
   const attempt = createSquadStartAttempt({ teamId: "a", hostProfile: "mobile-companion" })
   await expect(attempt.dispatch()).resolves.toEqual({ started: false, reason: "offline" })
   Object.defineProperty(navigator, "onLine", { configurable: true, value: true })
   window.dispatchEvent(new Event("online"))
   await Promise.resolve()
-  expect(lease).not.toHaveBeenCalled()
+  expect(lease).toHaveBeenCalledTimes(1)
   expect(mockCall).not.toHaveBeenCalled()
 })
 

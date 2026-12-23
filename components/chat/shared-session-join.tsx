@@ -37,10 +37,6 @@ export function SharedSessionJoin({
 
   const join = async () => {
     if (busy || !token.trim()) return
-    if (!navigator.onLine) {
-      toast.error(t("offlineConversion"))
-      return
-    }
     setBusy(true)
     try {
       const context = await resolveCurrentCollabContext()
@@ -59,7 +55,9 @@ export function SharedSessionJoin({
       onOpenChange(false)
       toast.success(t("inviteAccepted"))
     } catch {
-      toast.error(t("inviteAcceptFailed"))
+      // The flag explains a failure; it does not predict one. A server on this
+      // machine or the local network answers without an internet connection.
+      toast.error(t(navigator.onLine ? "inviteAcceptFailed" : "offlineConversion"))
     } finally {
       setBusy(false)
     }

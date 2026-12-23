@@ -2,6 +2,8 @@
  * @jest-environment jsdom
  */
 
+import * as Y from "yjs"
+
 import { CanvasWebSocketProvider, CanvasTransportUnavailableError } from "./websocket-provider"
 import { CanvasCRDTStore, type CRDTOperation } from "./crdt-store"
 import type { PlatformWebSocket, PlatformWebSocketHandlers } from "@/lib/network/platform-websocket"
@@ -809,6 +811,88 @@ describe("two clients over one room", () => {
   })
 })
 
+const edit = (doc: Y.Doc, text: string, index: number): CRDTOperation => {
+  const before = Y.encodeStateVector(doc)
+  doc.getText("content").insert(doc.getText("content").length, text)
+  return {
+    id: `op-${index}`,
+    update: Buffer.from(Y.encodeStateAsUpdate(doc, before)).toString("base64"),
+    origin: "p-self",
+    timestamp: index,
+  }
+}
+const operations = (socket: FakeSocket) =>
+  sentFrames(socket)
+    .filter((frame) => frame.type === "operation")
+    .map((frame) => frame.data as unknown as CRDTOperation)
+
+/** What a peer ends up with after applying these frames, in any order. */
+const applied = (frames: CRDTOperation[]) => {
+  const peer = new Y.Doc()
+  for (const frame of [...frames].reverse())
+    Y.applyUpdate(peer, Buffer.from(frame.update, "base64"))
+  return peer.getText("content").toString()
+}
+
+describe("backlog on a slow or absent link", () => {
+  const ack = (socket: FakeSocket, id: string, sequence: number) =>
+    socket.handlers.onMessage?.(
+      JSON.stringify({ type: "ack", participantId: "p-self", data: { id, sequence }, timestamp: 1 })
+    )
+
+  it("merges the edits of a long offline spell into a few frames, losing none", async () => {
+    const provider = makeProvider()
+    await provider.connect("s1", PARTICIPANT)
+    rejectAllOpens = true
+    last().handlers.onClose?.({ code: 1006, reason: null })
+    await jest.advanceTimersByTimeAsync(1_000)
+
+    const doc = new Y.Doc()
+    for (let i = 0; i < 1_000; i += 1) provider.broadcastOperation(edit(doc, `${i} `, i))
+    expect(provider.getPendingOperationCount()).toBeLessThan(128)
+
+    rejectAllOpens = false
+    await expect(provider.reconnect()).resolves.toBe(true)
+    const sent = operations(last())
+    expect(sent.length).toBeLessThan(5)
+    expect(applied(sent)).toBe(doc.getText("content").toString())
+    provider.disconnect()
+  })
+
+  it("holds edits back while the server is behind, then sends them merged", async () => {
+    const provider = makeProvider()
+    await provider.connect("s1", PARTICIPANT)
+    const socket = last()
+    const doc = new Y.Doc()
+    for (let i = 0; i < 200; i += 1) provider.broadcastOperation(edit(doc, `${i} `, i))
+    await jest.advanceTimersByTimeAsync(0)
+    expect(operations(socket)).toHaveLength(64)
+
+    ack(socket, "op-0", 1)
+    await jest.advanceTimersByTimeAsync(0)
+    const sent = operations(socket)
+    expect(sent.length).toBeLessThan(68)
+    expect(applied(sent)).toBe(doc.getText("content").toString())
+    provider.disconnect()
+  })
+
+  it("reconnects when a full window goes a whole heartbeat without an acknowledgement", async () => {
+    const provider = makeProvider()
+    await provider.connect("s1", PARTICIPANT)
+    const socket = last()
+    const doc = new Y.Doc()
+    for (let i = 0; i < 64; i += 1) provider.broadcastOperation(edit(doc, "x", i))
+    await jest.advanceTimersByTimeAsync(5_000)
+    expect(socket.close).not.toHaveBeenCalled()
+
+    await jest.advanceTimersByTimeAsync(5_200)
+    expect(socket.close).toHaveBeenCalled()
+    expect(last()).not.toBe(socket)
+    expect(applied(operations(last()))).toBe("x".repeat(64))
+    provider.disconnect()
+  })
+})
+
 describe("reliable delivery and manual recovery (A03)", () => {
   it("replays an in-flight unacknowledged operation on reconnect and retires it on ack", async () => {
     const crdt = new CanvasCRDTStore()
@@ -986,23 +1070,21 @@ describe("reliable delivery and manual recovery (A03)", () => {
     await p.connect(session.id, PARTICIPANT)
     last().handlers.onClose?.({ code: 1006, reason: "drop" })
 
-    p.broadcastOperation({ id: "op-1", update: "AQ==", origin: "p1", timestamp: 1 })
-    p.broadcastOperation({ id: "op-2", update: "Ag==", origin: "p1", timestamp: 2 })
+    const doc = new Y.Doc()
+    p.broadcastOperation(edit(doc, "one ", 1))
+    p.broadcastOperation(edit(doc, "two", 2))
     expect(p.getPendingOperationCount()).toBe(2)
 
-    // First reconnect attempt opens socket-2; op-1 fails during flush.
-    // Both op-1 and op-2 must remain queued and provider must enter reconnecting (not connected).
+    // First reconnect attempt opens socket-2; the edits, now one frame, fail during flush.
+    // They must remain queued and provider must enter reconnecting (not connected).
     await jest.advanceTimersByTimeAsync(50)
     expect(p.getConnectionState()).toBe("reconnecting")
-    expect(p.getPendingOperationCount()).toBe(2)
+    expect(p.getPendingOperationCount()).toBe(1)
 
-    // Second reconnect attempt opens socket-3 and delivers both edits in FIFO order.
+    // Second reconnect attempt opens socket-3 and delivers both edits.
     await jest.advanceTimersByTimeAsync(50)
     expect(p.getConnectionState()).toBe("connected")
-    const replayedIds = sentFrames(last())
-      .filter((frame) => frame.type === "operation")
-      .map((frame) => (frame.data as { id: string }).id)
-    expect(replayedIds).toEqual(["op-1", "op-2"])
+    expect(applied(operations(last()))).toBe("one two")
 
     p.disconnect()
     crdt.closeSession(session.id)

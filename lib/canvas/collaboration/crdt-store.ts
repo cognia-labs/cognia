@@ -159,6 +159,19 @@ export interface CRDTOperation {
   timestamp: number
 }
 
+/**
+ * Several of this device's edits as one. Yjs merges updates without the
+ * document, and applying the result equals applying each of them.
+ */
+export function mergeCanvasOperations(operations: readonly CRDTOperation[]): CRDTOperation {
+  const last = operations[operations.length - 1]
+  return {
+    ...last,
+    id: `op-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    update: toBase64(Y.mergeUpdates(operations.map((operation) => fromBase64(operation.update)))),
+  }
+}
+
 export interface CRDTState {
   documents: Map<string, CRDTDocument>
   sessions: Map<string, CollaborativeSession>

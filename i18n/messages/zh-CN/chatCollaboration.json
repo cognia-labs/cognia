@@ -62,6 +62,7 @@
   "noPendingApprovals": "暂无待审批操作。",
   "notConfigured": "请先登录并配置协作服务器，再共享此对话。",
   "offlineConversion": "请联网后再转换；消息与 Agent Run 不会被静默排队。",
+  "offlineHint": "此设备显示没有网络连接。本机或局域网内的服务器可能仍能访问，可以直接尝试；失败时不会排队等待。",
   "openPrivateSession": "打开私有对话控制",
   "openSharedSession": "打开共享对话控制",
   "pendingInvites": "待接受邀请：{count}",

@@ -58,12 +58,6 @@ export function TargetedInviteAccept({ inviteId, orgId, onSettled }: TargetedInv
 
   const accept = async () => {
     if (busy) return
-    if (!navigator.onLine) {
-      // Kept open: the accept is never queued silently, and reconnecting then
-      // pressing Accept again is the obvious next step.
-      toast.error(t("targetedInvite.offline"))
-      return
-    }
     setBusy(true)
     let keepOpen = false
     try {
@@ -72,7 +66,7 @@ export function TargetedInviteAccept({ inviteId, orgId, onSettled }: TargetedInv
       const availability = await refreshSharedChatAvailability()
       const inertKey = sharedChatInertMessageKey(availability)
       if (inertKey) {
-        toast.error(t(inertKey))
+        toast.error(t(navigator.onLine ? inertKey : "targetedInvite.offline"))
         // A server out of reach is "not now", like being offline: the link
         // stays for another try. Every other reason is an answer.
         keepOpen =
@@ -99,7 +93,10 @@ export function TargetedInviteAccept({ inviteId, orgId, onSettled }: TargetedInv
       })
       toast.success(t("inviteAccepted"))
     } catch {
-      toast.error(t("inviteAcceptFailed"))
+      // The accept is never queued silently: offline, the dialog stays for
+      // another press of Accept.
+      keepOpen = !navigator.onLine
+      toast.error(t(keepOpen ? "targetedInvite.offline" : "inviteAcceptFailed"))
     } finally {
       // Every outcome past this point spends the link, including the early
       // returns above, except a server that is only out of reach.

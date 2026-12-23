@@ -30,25 +30,23 @@
 //! A stable handle id (UUIDv4) is returned to the TS transport; `close(id)`
 //! cancels the reconnect loop and drops the socket.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use prost::Message as _;
 use serde::Deserialize;
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
-use tokio_tungstenite::{client_async_tls, tungstenite::Message};
+use tokio_tungstenite::tungstenite::{self, Message};
 use uuid::Uuid;
 
 use cognia_net::proxy_config;
-use cognia_net::proxy_config::wsproxy::{AsyncReadWrite, ProxyStream};
 
 use super::axum_app::EventEmitter;
-use super::lark_callback_reply;
+use super::{lark_callback_reply, ws_client};
 
 const ENDPOINT_URL: &str = "https://open.feishu.cn/callback/ws/endpoint";
 
@@ -480,7 +478,6 @@ fn handles() -> &'static Mutex<HashMap<String, Arc<Notify>>> {
     HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-
 fn is_live(handle_id: &str) -> bool {
     handles().lock().contains_key(handle_id)
 }
@@ -620,48 +617,20 @@ async fn connect_and_run(
     let service_id = endpoint_service_id(&url)?;
     log::info!("[lark-ws] {handle_id} endpoint resolved, dialing");
 
-    // Dial (proxy-aware) — mirrors `ws_client::open_ws`.
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let request = url
         .as_str()
         .into_client_request()
         .map_err(|e| format!("invalid WS URL: {e}"))?;
-    let proxy_cfg = proxy_config::current().map_err(|error| error.to_string())?;
-    let route = proxy_cfg
-        .websocket_route_for(&url)
-        .map_err(|error| error.to_string())?;
-    let use_proxy = matches!(route, proxy_config::ProxyRouteSummary::Proxy { .. });
-    let parsed = url::Url::parse(&url).map_err(|e| format!("invalid WS URL: {e}"))?;
-    let host = parsed.host_str().ok_or("WS URL missing host")?.to_string();
-    let secure = parsed.scheme() == "wss";
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if secure { 443 } else { 80 });
-    let raw: ProxyStream = if use_proxy {
-        proxy_config::wsproxy::connect_via_proxy(&proxy_cfg, &host, port)
-            .await
-            .map_err(|e| format!("WS proxy tunnel failed: {e}"))?
-    } else {
-        let tcp = TcpStream::connect((host.as_str(), port))
-            .await
-            .map_err(|e| format!("WS connect failed: {e}"))?;
-        let boxed: Box<dyn AsyncReadWrite + Send + Unpin> = Box::new(tcp);
-        boxed
-    };
-    let (ws_stream, _) = client_async_tls(request, raw).await.map_err(|e| {
-        if let tokio_tungstenite::tungstenite::Error::Http(response) = &e {
-            let header = |name: &str| {
-                response
-                    .headers()
-                    .get(name)
-                    .and_then(|value| value.to_str().ok())
-            };
+    let ws_stream = ws_client::dial(&url, request).await.map_err(|error| {
+        if let Some(headers) = &error.refusal {
+            let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
             policy.fatal_error = handshake_error_is_fatal(
                 header("handshake-status"),
                 header("handshake-autherrcode"),
             );
         }
-        format!("WS handshake failed: {e}")
+        error.message
     })?;
     log::info!("[lark-ws] {handle_id} connected (ws handshake ok), entering read loop");
     let reconnected = policy.ever_connected;
@@ -669,14 +638,48 @@ async fn connect_and_run(
     policy.ever_connected = true;
     policy.reconnect_attempts = 0;
     emit_ws_connected(emitter, handle_id, reconnected, connected_attempt);
-    let (mut sink, mut stream) = ws_stream.split();
+    let (sink, stream) = ws_stream.split();
+    run_socket(
+        emitter,
+        handle_id,
+        service_id,
+        cancel,
+        &mut policy.config,
+        sink,
+        stream,
+        ws_client::WRITE_TIMEOUT,
+    )
+    .await
+}
 
+/// Serve one open socket until it ends, for whichever side ends it.
+#[allow(clippy::too_many_arguments)]
+async fn run_socket<W, R>(
+    emitter: &dyn EventEmitter,
+    handle_id: &str,
+    service_id: i32,
+    cancel: &Notify,
+    config: &mut ClientConfig,
+    mut sink: W,
+    mut stream: R,
+    write_timeout: Duration,
+) -> Result<(), String>
+where
+    W: Sink<Message> + Send + Unpin + 'static,
+    R: Stream<Item = Result<Message, tungstenite::Error>> + Unpin,
+{
     // Single outbound pump (pings + acks). Mirrors `ws_client`'s mpsc pattern.
     let (tx, mut rx) = mpsc::channel::<Message>(64);
+    let hid = handle_id.to_string();
     let pump = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if sink.send(msg).await.is_err() {
-                break;
+            match tokio::time::timeout(write_timeout, sink.send(msg)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    log::warn!("[lark-ws] {hid} write timed out; the server stopped reading");
+                    break;
+                }
             }
         }
     });
@@ -703,19 +706,22 @@ async fn connect_and_run(
     let result = loop {
         tokio::select! {
             _ = &mut cancelled => break Ok(()),
+            // The pump gave up on a write. Nothing sent from here on would
+            // leave, so reconnect rather than wait for the next ping.
+            _ = tx.closed() => break Err("ws writer stopped".to_string()),
             _ = &mut ping => {
                 if tx.send(Message::Binary(ping_frame(service_id).encode_to_vec().into())).await.is_err() {
                     break Err("ws writer stopped".to_string());
                 }
-                ping.as_mut().reset(tokio::time::Instant::now() + policy.config.ping_duration());
+                ping.as_mut().reset(tokio::time::Instant::now() + config.ping_duration());
             },
             item = stream.next() => {
                 match item {
                     Some(Ok(Message::Binary(bytes))) => {
                         match Frame::decode(bytes.as_ref()) {
                             Ok(frame) => {
-                                match apply_control_config(&frame, &mut policy.config) {
-                                    Ok(true) => ping.as_mut().reset(tokio::time::Instant::now() + policy.config.ping_duration()),
+                                match apply_control_config(&frame, config) {
+                                    Ok(true) => ping.as_mut().reset(tokio::time::Instant::now() + config.ping_duration()),
                                     Ok(false) => {},
                                     Err(e) => log::warn!("[lark-ws] {handle_id} {e}"),
                                 }
@@ -1246,6 +1252,85 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&ack.payload).unwrap()["code"],
             500
         );
+    }
+
+    /// A socket whose peer upgraded and then stopped reading.
+    struct StalledSink;
+    impl Sink<Message> for StalledSink {
+        type Error = tungstenite::Error;
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Pending
+        }
+        fn start_send(self: std::pin::Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Pending
+        }
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_stops_reading_ends_the_connection() {
+        let emitter = RecordingEmitter::default();
+        let cancel = Notify::new();
+        let mut config = ClientConfig::default();
+        // Nothing arrives and the first ping cannot leave. Without a write
+        // deadline this waited for the next ping, two minutes later, and then
+        // for a slot in a full queue.
+        let ended = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_socket(
+                &emitter,
+                "stalled",
+                1,
+                &cancel,
+                &mut config,
+                StalledSink,
+                futures_util::stream::pending(),
+                Duration::from_millis(20),
+            ),
+        )
+        .await
+        .expect("the connection must end on its own");
+        assert_eq!(ended.unwrap_err(), "ws writer stopped");
+    }
+
+    #[tokio::test]
+    async fn cancelling_does_not_wait_for_a_stalled_write() {
+        let emitter = RecordingEmitter::default();
+        let cancel = Notify::new();
+        let mut config = ClientConfig::default();
+        let run = run_socket(
+            &emitter,
+            "stalled-cancel",
+            1,
+            &cancel,
+            &mut config,
+            StalledSink,
+            futures_util::stream::pending(),
+            Duration::from_secs(60),
+        );
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancel.notify_waiters();
+        };
+        let (ended, ()) =
+            tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(run, stop) })
+                .await
+                .unwrap();
+        assert_eq!(ended, Ok(()));
     }
 
     #[tokio::test]

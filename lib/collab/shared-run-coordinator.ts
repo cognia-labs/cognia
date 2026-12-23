@@ -510,8 +510,6 @@ export async function sendSharedSessionMessage(
   )
     throw new Error("Shared session connection is unavailable")
   assertCurrentDatabase(db)
-  if (typeof navigator !== "undefined" && navigator.onLine === false)
-    throw new Error("Shared session is offline; draft retained")
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(JSON.stringify(message.parts))

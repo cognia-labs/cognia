@@ -738,16 +738,15 @@ it("copies a new guest invitation and shows authorization audit metadata", async
   expect(screen.getByText("denied")).toBeInTheDocument()
 })
 
-it("keeps AI actions disabled while offline and never requests on reconnect", () => {
+it("keeps AI actions available while the browser says offline, and never requests on reconnect", () => {
   const listener = jest.fn()
   window.addEventListener("cognia:shared-request-ai", listener)
   render(<SharedSessionPanel session={shared} />)
   Object.defineProperty(navigator, "onLine", { configurable: true, value: false })
   fireEvent(window, new Event("offline"))
-  expect(screen.getByRole("button", { name: "requestAI" })).toBeDisabled()
+  expect(screen.getByRole("button", { name: "requestAI" })).toBeEnabled()
   Object.defineProperty(navigator, "onLine", { configurable: true, value: true })
   fireEvent(window, new Event("online"))
-  expect(screen.getByRole("button", { name: "requestAI" })).toBeEnabled()
   expect(listener).not.toHaveBeenCalled()
   window.removeEventListener("cognia:shared-request-ai", listener)
 })
