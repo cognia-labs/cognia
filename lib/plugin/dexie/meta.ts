@@ -10,6 +10,7 @@ import {
 export interface PluginDexieMeta extends CorePluginDexieMeta {
   schemaFingerprint?: string
   appliedMigrationVersion?: number
+  retiredTables?: Record<string, number>
   storageBackend?: "legacy-shared" | "dedicated-v1"
   dbName?: string
   cutoverCompletedAt?: number

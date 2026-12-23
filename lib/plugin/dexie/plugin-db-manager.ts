@@ -25,6 +25,7 @@ import { createMutex } from "@cognia/primitives"
 import { shouldEncryptPluginDbTable } from "@/lib/data-governance/plugin-db-catalog"
 import { createEncryptedContentMiddleware } from "@/lib/db/encrypted-content-middleware"
 import { createOrderedStoreRequestsMiddleware } from "@/lib/db/ordered-store-requests"
+import { listPluginDataSnapshots } from "@/lib/db/plugin-data-snapshots"
 import { registerPluginDatabaseCloser } from "@/lib/db/plugin-databases"
 import { activeDatabaseName, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { isPluginDatabaseOf, pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
@@ -47,6 +48,11 @@ export interface PluginLocalMetaRow {
   dexieVersion: number
   appliedMigrationVersion?: number
   appliedAt: number
+  /**
+   * Tables an installed version stopped declaring, by the data version that
+   * did. Kept while a snapshot can still bring them back ({@link reclaimRetiredTables}).
+   */
+  retiredTables?: Record<string, number>
   cutoverState?: "in_progress" | "completed"
   cutoverCompletedAt?: number
 }
@@ -212,6 +218,32 @@ function buildPluginDexieInstance(
 }
 
 /**
+ * Open a new handle and leave it cached. While it opens, synchronous callers
+ * share it; if it does not open, the cache goes back to the schema on disk, so
+ * a refused upgrade never outlives the call that asked for it.
+ */
+async function openPluginDexieInstance(
+  mainDatabaseName: string,
+  pluginId: string,
+  version: number,
+  tableSchemas: Record<string, string>
+): Promise<Dexie> {
+  const dbName = pluginDatabaseName(mainDatabaseName, pluginId)
+  const previous = knownSchemas.get(dbName)
+  const db = buildPluginDexieInstance(mainDatabaseName, pluginId, version, tableSchemas)
+  try {
+    await db.open()
+    return db
+  } catch (error) {
+    if (cachedDbs.get(dbName) === db) {
+      closeAndEvictPluginDb(dbName, true)
+      if (previous) knownSchemas.set(dbName, previous)
+    }
+    throw error
+  }
+}
+
+/**
  * Synchronously obtain a schema-declared `Dexie` handle for `(mainDatabaseName,
  * pluginId)` — required by mounted `useLiveQuery` observers inside `ctx.dexie`.
  *
@@ -310,14 +342,12 @@ export async function openExistingPluginDb(
       if (!raced.isOpen()) await raced.open()
       return raced
     }
-    const db = buildPluginDexieInstance(
+    return openPluginDexieInstance(
       mainDatabaseName,
       pluginId,
       inspected.version,
       inspected.tableSchemas
     )
-    await db.open()
-    return db
   })()
 
   inflightOpens.set(dbName, pending)
@@ -341,19 +371,50 @@ async function upsertDirectoryRow(
   if (!mainDb.isOpen()) await mainDb.open()
   if (!mainDb.tables.some((t) => t.name === "pluginDexieMeta")) return
   const table = mainDb.table<PluginDexieDirectoryRow, string>("pluginDexieMeta")
-  const existing = await table.get(pluginId)
-  await table.put({
-    ...existing,
-    pluginId,
-    tableNames: [...new Set([...(existing?.tableNames ?? []), ...tableNames])],
-    ...(fingerprint ? { schemaFingerprint: fingerprint } : {}),
-    ...(appliedMigrationVersion !== undefined ? { appliedMigrationVersion } : {}),
-    ...(cutoverCompletedAt !== undefined ? { cutoverCompletedAt } : {}),
-    dexieVersion,
-    appliedAt: Date.now(),
-    storageBackend: "dedicated-v1",
-    dbName: pluginDbName,
+  await mainDb.transaction("rw", table, async () => {
+    const existing = await table.get(pluginId)
+    await table.put({
+      ...existing,
+      pluginId,
+      tableNames,
+      ...(fingerprint ? { schemaFingerprint: fingerprint } : {}),
+      ...(appliedMigrationVersion !== undefined ? { appliedMigrationVersion } : {}),
+      ...(cutoverCompletedAt !== undefined ? { cutoverCompletedAt } : {}),
+      dexieVersion,
+      appliedAt: Date.now(),
+      storageBackend: "dedicated-v1",
+      dbName: pluginDbName,
+    })
   })
+}
+
+/** An index spec without its flags, which is also the name Dexie gives it. */
+const indexName = (spec: string) => spec.replace(/[&*\s]/g, "")
+
+/**
+ * `declared`, with the unique indexes `existing` does not already enforce left
+ * non-unique. Dexie builds indexes before a migration can run, so a new unique
+ * index over rows that still repeat a value would abort the upgrade the
+ * migration needs to clean them.
+ */
+function deferNewUniqueIndexes(
+  declared: string,
+  existing: string
+): { schema: string; deferred: string[] } {
+  const enforced = new Set(
+    existing
+      .split(",")
+      .filter((spec) => spec.includes("&"))
+      .map(indexName)
+  )
+  const deferred: string[] = []
+  const [primaryKey, ...indexes] = declared.split(",").map((spec) => spec.trim())
+  const relaxed = indexes.map((spec) => {
+    if (!spec.includes("&") || enforced.has(indexName(spec))) return spec
+    deferred.push(indexName(spec))
+    return spec.replace("&", "")
+  })
+  return { schema: [primaryKey, ...relaxed].join(", "), deferred }
 }
 
 async function bumpPluginDbStores(
@@ -367,15 +428,18 @@ async function bumpPluginDbStores(
   const nextVersion = Math.max(currentDb.verno, nativeVerno) + 1
   const dbName = currentDb.name
   closeAndEvictPluginDb(dbName, false)
-  const nextDb = buildPluginDexieInstance(mainDatabaseName, pluginId, nextVersion, mergedSchemas)
-  await nextDb.open()
-  return nextDb
+  return openPluginDexieInstance(mainDatabaseName, pluginId, nextVersion, mergedSchemas)
 }
 
 /**
  * Ensure `(mainDatabaseName, pluginId)` has its isolated `PluginDexieDB`
  * created, cut over from any legacy `CogniaDB` stores (zero `CogniaDB` reopen),
  * and schema-synced with `dexieBlock`.
+ *
+ * While `currentVersion` still has data migrations to run, a unique index it
+ * adds to an existing table is created without its constraint and the schema
+ * is not recorded as applied. {@link settlePluginDbSchema} enforces it once
+ * the migrations have committed.
  */
 export async function ensurePluginDbSchema(
   mainDb: Dexie,
@@ -404,6 +468,7 @@ export async function ensurePluginDbSchema(
 
     let db = await openExistingPluginDb(mainDatabaseName, pluginId)
     let schemasByStore: Record<string, string> = {}
+    const deferredIndexes: string[] = []
     // The dedicated DB can exist without a ledger (an interrupted restore), so
     // the registration is looked for in both.
     const hadPriorRegistration = Boolean(await readAuthoritativePluginMeta(mainDb, pluginId))
@@ -412,8 +477,7 @@ export async function ensurePluginDbSchema(
       // Brand-new plugin DB: create at v1 directly with all declared stores —
       // zero close→bump→reopen!
       schemasByStore = { ...declaredSchemas }
-      db = buildPluginDexieInstance(mainDatabaseName, pluginId, 1, schemasByStore)
-      await db.open()
+      db = await openPluginDexieInstance(mainDatabaseName, pluginId, 1, schemasByStore)
     } else {
       const cachedSpec = knownSchemas.get(dbName)
       schemasByStore = { ...(cachedSpec?.tableSchemas ?? {}) }
@@ -426,7 +490,19 @@ export async function ensurePluginDbSchema(
       const schemaMatches = localMeta?.schemaFingerprint === fingerprint && allLiveAndPhysical
 
       if (!schemaMatches) {
-        schemasByStore = { ...schemasByStore, ...declaredSchemas }
+        const nextSchemas = { ...schemasByStore, ...declaredSchemas }
+        const migrationsPending =
+          options.currentVersion !== undefined &&
+          localMeta?.appliedMigrationVersion !== undefined &&
+          localMeta.appliedMigrationVersion < options.currentVersion
+        for (const [name, declared] of Object.entries(declaredSchemas)) {
+          if (!migrationsPending || !physicalStores.has(name)) continue
+          const relaxed = deferNewUniqueIndexes(declared, schemasByStore[name] ?? "")
+          if (relaxed.deferred.length === 0) continue
+          nextSchemas[name] = relaxed.schema
+          deferredIndexes.push(...relaxed.deferred.map((index) => `${name}.${index}`))
+        }
+        schemasByStore = nextSchemas
         db = await bumpPluginDbStores(mainDatabaseName, pluginId, db, schemasByStore)
       }
     }
@@ -443,49 +519,146 @@ export async function ensurePluginDbSchema(
       },
     })
 
-    // Re-read after cutover so we never clobber `appliedMigrationVersion` or `cutoverState`.
     const metaTable = db.table<PluginLocalMetaRow, string>("pluginDexieMeta")
-    const afterCutover = await metaTable.get(pluginId)
-    const now = Date.now()
-    const mergedTableNames = [...new Set([...(afterCutover?.tableNames ?? []), ...namespacedNames])]
-    const mergedSchemas = { ...(afterCutover?.tableSchemas ?? {}), ...schemasByStore }
-    // Only baseline `currentVersion` on a genuinely fresh registration so a
-    // legacy pre-ledger plugin keeps `appliedMigrationVersion === undefined`
-    // for `loadPluginInner`'s `baselinePluginMigrationVersion` path.
-    const effectiveMigrationVersion =
-      afterCutover?.appliedMigrationVersion !== undefined
-        ? afterCutover.appliedMigrationVersion
-        : !hadPriorRegistration
-          ? options.currentVersion
-          : undefined
-
-    await metaTable.put({
-      ...afterCutover,
-      pluginId,
-      tableNames: mergedTableNames,
-      tableSchemas: mergedSchemas,
-      schemaFingerprint: fingerprint,
-      dexieVersion: db.verno,
-      ...(effectiveMigrationVersion !== undefined
-        ? { appliedMigrationVersion: effectiveMigrationVersion }
-        : {}),
-      appliedAt: now,
+    const dexieVersion = db.verno
+    // One transaction: another window can commit a data migration at any point
+    // before it, and writing back a ledger read earlier would undo its version
+    // and run the same migration twice.
+    const ledger = await db.transaction("rw", metaTable, async () => {
+      const current = await metaTable.get(pluginId)
+      const tableNames = [...new Set([...(current?.tableNames ?? []), ...namespacedNames])]
+      // Only baseline `currentVersion` on a genuinely fresh registration so a
+      // legacy pre-ledger plugin keeps `appliedMigrationVersion === undefined`
+      // for `loadPluginInner`'s `baselinePluginMigrationVersion` path.
+      const appliedMigrationVersion =
+        current?.appliedMigrationVersion ??
+        (hadPriorRegistration ? undefined : options.currentVersion)
+      const { schemaFingerprint: _previous, ...kept } = current ?? {}
+      const next: PluginLocalMetaRow = {
+        ...kept,
+        pluginId,
+        tableNames,
+        tableSchemas: { ...(current?.tableSchemas ?? {}), ...schemasByStore },
+        ...(deferredIndexes.length === 0 ? { schemaFingerprint: fingerprint } : {}),
+        dexieVersion,
+        ...(appliedMigrationVersion !== undefined ? { appliedMigrationVersion } : {}),
+        retiredTables: retireUndeclaredTables(
+          current?.retiredTables,
+          tableNames.filter((name) => !namespacedNames.includes(name)),
+          options.currentVersion
+        ),
+        appliedAt: Date.now(),
+      }
+      await metaTable.put(next)
+      return next
     })
 
-    knownSchemas.set(dbName, { version: db.verno, tableSchemas: { ...mergedSchemas } })
+    knownSchemas.set(dbName, { version: dexieVersion, tableSchemas: { ...ledger.tableSchemas } })
 
     // Keep CogniaDB lightweight discovery directory in sync (ordinary write, no schema bump).
     await upsertDirectoryRow(
       mainDb,
       pluginId,
       dbName,
-      mergedTableNames,
-      db.verno,
-      fingerprint,
-      effectiveMigrationVersion,
-      afterCutover?.cutoverCompletedAt
+      ledger.tableNames,
+      dexieVersion,
+      ledger.schemaFingerprint,
+      ledger.appliedMigrationVersion,
+      ledger.cutoverCompletedAt
     )
     return db
+  })
+}
+
+/** The retired-table ledger after a version that declares every table but `undeclared`. */
+function retireUndeclaredTables(
+  retired: Record<string, number> | undefined,
+  undeclared: readonly string[],
+  version: number | undefined
+): Record<string, number> {
+  const next: Record<string, number> = {}
+  for (const name of undeclared) {
+    const since = retired?.[name] ?? version
+    if (since !== undefined) next[name] = since
+  }
+  return next
+}
+
+/**
+ * Finish what {@link ensurePluginDbSchema} left open for the data migrations:
+ * enforce the unique indexes it deferred, and drop the tables nothing can
+ * bring back any more. Call it after the migrations committed.
+ */
+export async function settlePluginDbSchema(
+  mainDb: Dexie,
+  pluginId: string,
+  dexieBlock: PluginManifestDexieBlock,
+  options: { currentVersion?: number } = {}
+): Promise<void> {
+  const db = await openExistingPluginDb(mainDb.name, pluginId)
+  const ledger = await db?.table<PluginLocalMetaRow, string>("pluginDexieMeta").get(pluginId)
+  if (!ledger) return
+  if (ledger.schemaFingerprint === undefined) {
+    try {
+      await ensurePluginDbSchema(mainDb, pluginId, dexieBlock, options)
+    } catch (error) {
+      throw new Error(
+        `Plugin "${pluginId}" declares unique indexes its data does not satisfy after migrating it`,
+        { cause: error }
+      )
+    }
+  }
+  if (Object.keys(ledger.retiredTables ?? {}).length > 0) {
+    await reclaimRetiredTables(mainDb, pluginId)
+  }
+}
+
+/**
+ * Drop the tables an earlier version retired once no rollback can use them: a
+ * later data migration has run since, and no kept snapshot holds their rows.
+ * Without this a plugin that renames tables grows forever.
+ */
+async function reclaimRetiredTables(mainDb: Dexie, pluginId: string): Promise<void> {
+  const dbName = pluginDatabaseName(mainDb.name, pluginId)
+  await runPluginDbExclusive(dbName, async () => {
+    const db = await openExistingPluginDb(mainDb.name, pluginId)
+    const ledger = await db?.table<PluginLocalMetaRow, string>("pluginDexieMeta").get(pluginId)
+    if (!db || !ledger?.retiredTables) return
+    const recoverable = new Set(
+      (await listPluginDataSnapshots(db, pluginId)).flatMap((record) =>
+        record.kind === "captured" ? record.tables.map((table) => table.name) : []
+      )
+    )
+    const unreachable = new Set(
+      Object.entries(ledger.retiredTables)
+        .filter(
+          ([name, since]) => since < (ledger.appliedMigrationVersion ?? 0) && !recoverable.has(name)
+        )
+        .map(([name]) => name)
+    )
+    if (unreachable.size === 0) return
+    const without = <T>(record: Record<string, T> | undefined) =>
+      Object.fromEntries(Object.entries(record ?? {}).filter(([name]) => !unreachable.has(name)))
+    const next = await bumpPluginDbStores(
+      mainDb.name,
+      pluginId,
+      db,
+      without(knownSchemas.get(dbName)?.tableSchemas)
+    )
+    const metaTable = next.table<PluginLocalMetaRow, string>("pluginDexieMeta")
+    const tableNames = ledger.tableNames.filter((name) => !unreachable.has(name))
+    await next.transaction("rw", metaTable, async () => {
+      const current = await metaTable.get(pluginId)
+      if (!current) return
+      await metaTable.put({
+        ...current,
+        tableNames,
+        tableSchemas: without(current.tableSchemas),
+        retiredTables: without(current.retiredTables),
+        dexieVersion: next.verno,
+      })
+    })
+    await upsertDirectoryRow(mainDb, pluginId, dbName, tableNames, next.verno)
   })
 }
 
@@ -499,11 +672,9 @@ export async function ensureExtraStoresInPluginDb(
   extraSchemas: Record<string, string>
 ): Promise<Dexie> {
   const dbName = pluginDatabaseName(mainDatabaseName, pluginId)
-  let db = await openExistingPluginDb(mainDatabaseName, pluginId)
+  const db = await openExistingPluginDb(mainDatabaseName, pluginId)
   if (!db) {
-    db = buildPluginDexieInstance(mainDatabaseName, pluginId, 1, extraSchemas)
-    await db.open()
-    return db
+    return openPluginDexieInstance(mainDatabaseName, pluginId, 1, extraSchemas)
   }
   const existing = knownSchemas.get(dbName)?.tableSchemas ?? {}
   const declared = new Set(db.tables.map((t) => t.name))

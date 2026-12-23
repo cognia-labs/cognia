@@ -190,7 +190,13 @@ export async function runPluginMigrations(
         if (snapshot === "capture") {
           await capturePluginDataSnapshot(db, {
             ...target,
-            tableNames: current.tableNames.filter((name) => meta.tableNames.includes(name)),
+            // No version since `previousVersion` used a table retired before
+            // it, so no rollback to a version this snapshot serves needs one.
+            tableNames: current.tableNames.filter(
+              (name) =>
+                meta.tableNames.includes(name) &&
+                (current.retiredTables?.[name] ?? previousVersion) >= previousVersion
+            ),
             bytes: estimatedBytes,
           })
         } else {

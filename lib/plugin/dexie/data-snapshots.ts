@@ -21,6 +21,7 @@ import {
   PLUGIN_DATA_SNAPSHOTS_TABLE,
   pluginDataSnapshotStores,
   type CapturedPluginDataSnapshot,
+  type PluginDataSnapshotChunk,
   type PluginDataSnapshotRecord,
   type PluginDataSnapshotTable,
   type SkippedPluginDataSnapshot,
@@ -250,9 +251,39 @@ export async function recordSkippedPluginDataSnapshot(
   return record
 }
 
+/** The chunk, if its rows (and keys, for outbound ones) can be put back; throws otherwise. */
+export function requireSnapshotChunk(
+  record: CapturedPluginDataSnapshot,
+  table: PluginDataSnapshotTable,
+  chunk: number,
+  part: PluginDataSnapshotChunk | undefined
+): PluginDataSnapshotChunk {
+  const where = `chunk ${chunk} of ${table.name}`
+  if (!part) {
+    throw new Error(`Data snapshot ${record.id} of "${record.pluginId}" is missing ${where}`)
+  }
+  if (table.outboundKeys && part.keys?.length !== part.values.length) {
+    throw new Error(`Data snapshot ${record.id} of "${record.pluginId}" lost keys in ${where}`)
+  }
+  return part
+}
+
+/** Throw unless the chunks of `table` held as many rows as were captured. */
+export function assertSnapshotRowCount(
+  record: CapturedPluginDataSnapshot,
+  table: PluginDataSnapshotTable,
+  rows: number
+): void {
+  if (rows === table.rows) return
+  throw new Error(
+    `Data snapshot ${record.id} of "${record.pluginId}" holds ${rows} of ` +
+      `the ${table.rows} rows captured from ${table.name}`
+  )
+}
+
 /**
- * The captured snapshot `snapshotId` of `pluginId` in `db`, with every chunk
- * its tables name still stored; throws otherwise.
+ * The captured snapshot `snapshotId` of `pluginId` in `db`, with every row its
+ * tables counted still readable; throws otherwise. Reads one chunk at a time.
  */
 export async function assertPluginDataSnapshotComplete(
   db: Dexie,
@@ -264,21 +295,52 @@ export async function assertPluginDataSnapshotComplete(
   if (!record || record.pluginId !== pluginId || record.kind !== "captured") {
     throw new Error(`Plugin "${pluginId}" has no data snapshot ${snapshotId} to restore`)
   }
-  const stored = new Set(
-    (
-      await pluginDataSnapshotStores(db).chunks.where("snapshotId").equals(record.id).primaryKeys()
-    ).map((key) => JSON.stringify(key))
-  )
+  const { chunks } = pluginDataSnapshotStores(db)
   for (const table of record.tables) {
+    let rows = 0
     for (let chunk = 0; chunk < table.chunks; chunk += 1) {
-      if (!stored.has(JSON.stringify([record.id, table.name, chunk]))) {
-        throw new Error(
-          `Data snapshot ${record.id} of "${pluginId}" is missing chunk ${chunk} of ${table.name}`
-        )
-      }
+      const part = await chunks.get([record.id, table.name, chunk])
+      rows += requireSnapshotChunk(record, table, chunk, part).values.length
     }
+    assertSnapshotRowCount(record, table, rows)
   }
   return record
+}
+
+/**
+ * Make `records` and their rows the only snapshots of `pluginId` in `target`,
+ * copied from `source` one chunk at a time. A record is written after its
+ * rows, so an interrupted copy never leaves one that looks complete.
+ */
+export async function copyPluginDataSnapshots(
+  source: Dexie,
+  target: Dexie,
+  pluginId: string,
+  records: readonly PluginDataSnapshotRecord[],
+  afterChunk: () => Promise<void> = async () => undefined
+): Promise<void> {
+  const from = pluginDataSnapshotStores(source)
+  const to = pluginDataSnapshotStores(target)
+  await target.transaction("rw", [to.snapshots, to.chunks], async () => {
+    // Rows without a record belong to a copy that was cut short.
+    await to.chunks.clear()
+    await to.snapshots.where("pluginId").equals(pluginId).delete()
+  })
+  for (const record of records) {
+    const keys = await from.chunks.where("snapshotId").equals(record.id).primaryKeys()
+    for (const key of keys) {
+      const part = await from.chunks.get(key)
+      if (part) await to.chunks.put(part)
+      await afterChunk()
+    }
+    const copied = await to.chunks.where("snapshotId").equals(record.id).count()
+    if (copied !== keys.length) {
+      throw new Error(
+        `Copied ${copied} of ${keys.length} chunks of data snapshot ${record.id} of "${pluginId}"`
+      )
+    }
+    await to.snapshots.put(record)
+  }
 }
 
 /** Keep each plugin's newest {@link SNAPSHOTS_KEPT_PER_PLUGIN} snapshots. */

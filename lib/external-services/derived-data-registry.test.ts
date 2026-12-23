@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { purgePluginExternalServices } from "./lifecycle"
 import { registerExternalSync, requestExternalSync } from "./sync/runtime"
 import { externalSyncRenewalTaskId } from "./sync/renewal"
@@ -269,13 +269,41 @@ it("reports failures without throwing and independently runs all purgers", async
   const dispose = registerDerivedDataPurger({ id: "healthy", purge: good })
   try {
     const report = await purgeDerivedData(target)
-    expect(good).toHaveBeenCalledWith(target)
+    expect(good).toHaveBeenCalledWith(target, expect.any(Function))
     expect(report.failed).toEqual(["broken"])
     expect(report.purged).toContain("healthy")
     expect(JSON.stringify(report)).not.toContain("private credential")
   } finally {
     bad()
     dispose()
+  }
+})
+
+it("stops at the database it started on when another target becomes active", async () => {
+  const refusals: unknown[] = []
+  const later = async (_target: unknown, database: () => unknown) => {
+    try {
+      database()
+    } catch (error) {
+      refusals.push((error as Error).name)
+      throw error
+    }
+  }
+  const purger = async (target: unknown, database: () => unknown) => {
+    // The user switches runtime target while this purger is still working.
+    activateAccountDatabase("acct_purge", "targetB")
+    await later(target, database)
+  }
+  const disposeFirst = registerDerivedDataPurger({ id: "slow", purge: purger })
+  const disposeLater = registerDerivedDataPurger({ id: "later", purge: later })
+  try {
+    const report = await purgeDerivedData({ kind: "plugin-data", pluginId: "p" })
+    expect(report.failed).toEqual(["slow", "later"])
+    expect(refusals).toEqual(["DatabaseScopeChangedError", "DatabaseScopeChangedError"])
+  } finally {
+    disposeFirst()
+    disposeLater()
+    clearAccountDatabaseSelection()
   }
 })
 

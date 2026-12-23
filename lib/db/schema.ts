@@ -19,6 +19,7 @@
 
 import Dexie, { type DBCore, type Middleware, type Table } from "dexie"
 import { createOrderedStoreRequestsMiddleware } from "./ordered-store-requests"
+import { keepUndeclaredStores } from "./undeclared-stores"
 import type { AuthConnectionRow } from "./auth-connections"
 import type { ConnectionBindingRow } from "./connection-bindings"
 import type { RemoteDocumentConnectionRow } from "./remote-document-connections"
@@ -1903,7 +1904,18 @@ export class CogniaDB extends Dexie {
   >
 
   constructor(name = LEGACY_COGNIA_DB_NAME, connectionOwner = "unspecified") {
-    super(name)
+    const factory = Dexie.dependencies.indexedDB
+    super(
+      name,
+      // Only a store CURRENT_SCHEMA names can go: a `null` there retires it.
+      // `$meta` is Dexie's own, removed once the native version catches up.
+      factory && {
+        indexedDB: keepUndeclaredStores(
+          factory,
+          (store) => store === "$meta" || Object.hasOwn(CURRENT_SCHEMA, store)
+        ),
+      }
+    )
     this.use({
       stack: "dbcore",
       name: "DocumentReadTransactionLifetime",

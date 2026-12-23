@@ -263,6 +263,7 @@ jest.mock("@/lib/context-workbench/panel-registry", () => ({
 // blowing up uninstallPlugin's cleanup path before the assertions run.
 jest.mock("@/lib/plugin/dexie/bridge", () => ({
   applyPluginTables: jest.fn(async () => undefined),
+  settlePluginTables: jest.fn(async () => undefined),
   removePluginTables: jest.fn(async () => undefined),
   restorePluginTables: jest.fn(async () => [] as string[]),
 }))
@@ -4794,7 +4795,7 @@ describe("PluginManager", () => {
       mockInvoke.mockClear()
       mockInvoke.mockResolvedValue(undefined)
 
-      await new PluginManager({ pluginDirectory: "/plugins" }).uninstallPlugin("acme.vsc")
+      await new PluginManager({ pluginDirectory: "/plugins" }).uninstallPlugin("acme.vsc", options)
 
       const commands = mockInvoke.mock.calls.map(([command]) => command)
       expect(mockInvoke).toHaveBeenCalledWith("plugin_vscode_uninstall", { pluginId: "acme.vsc" })
@@ -7823,7 +7824,7 @@ describe("PluginManager", () => {
         // No package came back, so no data is touched.
         expect(restoreDataTakenSince).not.toHaveBeenCalled()
         rejectRestore = false
-        // A data restore that fails does not undo the package recovery.
+        // The package is back but its data is not: the recovery stays owed.
         restoreDataTakenSince.mockRejectedValueOnce(new Error("snapshot unreadable"))
         expect(await manager.recoverPluginRuntime(plugin.manifest.id)).toBe(true)
         expect(restoreDataTakenSince).toHaveBeenCalledWith(
@@ -7833,6 +7834,11 @@ describe("PluginManager", () => {
           expect.any(Number)
         )
         expect(hostState).toBe("v1")
+        expect(await manager.recoverPluginRuntime(plugin.manifest.id)).toBe(false)
+        expect(getPluginBackupManager().getPendingUpdateRestore(plugin.manifest.id)).toBeDefined()
+        await expect(manager.getPluginLifecycleState(plugin.manifest.id)).resolves.toMatchObject({
+          actual: "dirty",
+        })
         expect(getPluginBackupManager().getPendingUpdateRestore(plugin.manifest.id)).toBeUndefined()
         await expect(manager.getPluginLifecycleState(plugin.manifest.id)).resolves.toMatchObject({
           actual: "inactive",

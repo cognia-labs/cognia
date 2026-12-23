@@ -13,8 +13,10 @@ import {
 import { shouldEncryptPluginDbTable } from "@/lib/data-governance/plugin-db-catalog"
 import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 import { clearLegacyPluginDataInMainDb, runLegacyPluginCutover } from "./legacy-cutover"
+import { CogniaDB, CURRENT_SCHEMA, CURRENT_SCHEMA_VERSION } from "@/lib/db/schema"
 import {
   __resetPluginDbManagerForTesting,
+  ensurePluginDbSchema,
   PLUGIN_DB_INTERNAL_STORES,
   type PluginLocalMetaRow,
 } from "./plugin-db-manager"
@@ -242,6 +244,34 @@ describe("legacy-cutover (zero-reopen lazy migration from CogniaDB)", () => {
     }
   })
 
+  it("discards an interrupted copy even when its source is empty by now", async () => {
+    const mainDb = new Dexie(`cutover-emptied-${Math.random().toString(36).slice(2)}`)
+    const stores = { ...PLUGIN_DB_INTERNAL_STORES, "demo:items": "&id" }
+    mainDb.version(1).stores(stores)
+    const pluginDb = new Dexie(pluginDatabaseName(mainDb.name, "demo"))
+    pluginDb.version(1).stores(stores)
+    await pluginDb.open()
+    // The last start copied a row and stopped; the row was deleted since.
+    await pluginDb.table("demo:items").put({ id: "stale" })
+    await pluginDb.table("pluginDexieMeta").put({
+      pluginId: "demo",
+      tableNames: ["demo:items"],
+      dexieVersion: 1,
+      appliedAt: 1,
+      cutoverState: "in_progress",
+    })
+    try {
+      await runLegacyPluginCutover({ mainDb, pluginDb, pluginId: "demo" })
+      expect(await pluginDb.table("demo:items").count()).toBe(0)
+      expect(await pluginDb.table("pluginDexieMeta").get("demo")).toMatchObject({
+        cutoverState: "completed",
+      })
+    } finally {
+      await pluginDb.delete()
+      await mainDb.delete()
+    }
+  })
+
   it("clears untouched legacy stores and snapshots in mainDb without reopening mainDb", async () => {
     const mainName = `clear-legacy-${Math.random().toString(36).slice(2)}`
     const pluginId = "sre-agent"
@@ -284,6 +314,50 @@ describe("legacy-cutover (zero-reopen lazy migration from CogniaDB)", () => {
       expect(remaining).toBe(0)
     } finally {
       mainDb.close()
+      await Dexie.delete(mainName)
+    }
+  })
+})
+
+describe("a plugin that was still in CogniaDB when the core schema moved on", () => {
+  it("keeps its rows through the upgrade and brings them into its own database", async () => {
+    const mainName = `cutover-upgrade-${Math.random().toString(36).slice(2)}`
+    const pluginId = "sre-agent"
+    const table = `${pluginId}:incidents`
+    const manifest = { tables: [{ name: "incidents", schema: "&id, status" }] }
+    const core = Object.fromEntries(
+      Object.entries(CURRENT_SCHEMA).filter((entry): entry is [string, string] => entry[1] !== null)
+    )
+    const older = new Dexie(mainName)
+    older.version(CURRENT_SCHEMA_VERSION - 2).stores({ ...core, [table]: "&id, status" })
+    await older.open()
+    await older.table(table).put({ id: "inc-1", status: "open" })
+    await older.table("pluginDexieMeta").put({
+      pluginId,
+      tableNames: [table],
+      dexieVersion: 1,
+      appliedMigrationVersion: 1,
+      appliedAt: 1,
+    })
+    older.close()
+
+    // The plugin is disabled on the first start after the update.
+    const firstStart = new CogniaDB(mainName)
+    await firstStart.open()
+    firstStart.close()
+
+    const main = new CogniaDB(mainName)
+    try {
+      const pluginDb = await ensurePluginDbSchema(main, pluginId, manifest, { currentVersion: 1 })
+      expect(await pluginDb.table(table).toArray()).toEqual([{ id: "inc-1", status: "open" }])
+      expect(await pluginDb.table("pluginDexieMeta").get(pluginId)).toMatchObject({
+        cutoverState: "completed",
+        appliedMigrationVersion: 1,
+      })
+    } finally {
+      __resetPluginDbManagerForTesting()
+      main.close()
+      await Dexie.delete(pluginDatabaseName(mainName, pluginId))
       await Dexie.delete(mainName)
     }
   })

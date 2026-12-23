@@ -3332,6 +3332,29 @@ describe("Plugin Validation", () => {
       ).toBe(true)
     })
 
+    it("rejects the same migration step twice but allows two steps to one version", () => {
+      const validate = (migrations: unknown[]) =>
+        validatePluginManifest({
+          ...createValidManifest(),
+          dexie: { tables: [{ name: "items", schema: "&id" }], migrations },
+        })
+      const repeated = validate([
+        { toVersion: 2, upgrade: "reshape" },
+        { toVersion: 2, upgrade: "reshape" },
+      ])
+      expect(repeated.valid).toBe(false)
+      expect(
+        repeated.diagnostics!.some((d) => d.code === "manifest.dexie.migrations.duplicate")
+      ).toBe(true)
+      expect(
+        validate([
+          { toVersion: 2, upgrade: "reshape" },
+          { toVersion: 2, upgrade: "reindex" },
+          { toVersion: 3, upgrade: "reshape" },
+        ]).valid
+      ).toBe(true)
+    })
+
     it("accepts multiple valid tables with migrations", () => {
       const manifest = createValidManifest()
       ;(manifest as unknown as Record<string, unknown>).dexie = {

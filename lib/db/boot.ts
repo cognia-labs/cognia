@@ -1,4 +1,3 @@
-import Dexie from "dexie"
 import { createMutex } from "@cognia/primitives"
 
 import {
@@ -41,7 +40,8 @@ const defaultDependencies: DatabaseBootDependencies = {
 const bootByDatabase = new WeakMap<CogniaDB, Promise<DatabaseBootResult>>()
 // Only explicit schema removals are authoritative. Unknown physical stores
 // (such as pre-cutover legacy `<pluginId>:*` stores kept read-only until
-// Phase 4 retirement) are preserved untouched.
+// Phase 4 retirement) are preserved untouched by `CogniaDB` itself
+// (`undeclared-stores.ts`).
 const retiredStoreNames = Object.keys(CURRENT_SCHEMA).filter(
   (name) => CURRENT_SCHEMA[name] === null
 )
@@ -76,9 +76,7 @@ function runDatabaseBootExclusive<T>(
  * On every new or healthy database, all core stores are already present and
  * zero retired stores exist, so this returns `false` with zero close/reopen.
  * Only when a skipped core store is missing or a retired core store lingers
- * does it perform one clean explicit bump on a fresh `CogniaDB` instance while
- * retaining any unknown physical stores (e.g., legacy `<pluginId>:*` data
- * awaiting lazy cutover).
+ * does it perform one clean explicit bump on a fresh `CogniaDB` instance.
  */
 async function ensureCoreSchemaMaterialized(
   database: CogniaDB,
@@ -94,24 +92,6 @@ async function ensureCoreSchemaMaterialized(
     return false
   }
 
-  // Preserve unknown physical stores (e.g., legacy `<pluginId>:*` stores) so
-  // Dexie's explicit upgrade never drops unmigrated data.
-  const retained: Record<string, string> = {}
-  const known = new Set([...requiredStoreNames, ...lingeringRetired, "$meta"])
-  const unknown = [...physicalStores].filter((name) => !known.has(name))
-  if (unknown.length > 0) {
-    const physical = new Dexie(database.name)
-    try {
-      await physical.open()
-      for (const name of unknown) {
-        const { primKey, indexes } = physical.table(name).schema
-        retained[name] = [primKey.src, ...indexes.map((index) => index.src)].join(", ")
-      }
-    } finally {
-      physical.close()
-    }
-  }
-
   const nativeVerno = Math.round(backend.version / 10)
   const nextVersion = Math.max(database.verno, nativeVerno) + 1
   database.close()
@@ -120,11 +100,9 @@ async function ensureCoreSchemaMaterialized(
   if (repaired.name !== database.name) {
     throw new Error(`Schema repair database changed (${database.name} → ${repaired.name})`)
   }
-  const patch: Record<string, string | null> = {
-    ...retained,
-    ...Object.fromEntries(lingeringRetired.map((name) => [name, null])),
-  }
-  repaired.version(nextVersion).stores(patch)
+  repaired
+    .version(nextVersion)
+    .stores(Object.fromEntries(lingeringRetired.map((name) => [name, null])))
   await repaired.open()
   return true
 }

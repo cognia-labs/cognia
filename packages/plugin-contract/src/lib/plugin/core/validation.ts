@@ -3099,6 +3099,7 @@ export function validatePluginManifest(
             '"dexie.migrations" must be an array if provided'
           )
         } else {
+          const seenMigrations = new Set<string>()
           for (let i = 0; i < dexie.migrations.length; i++) {
             const mig = dexie.migrations[i] as Record<string, unknown>
             if (!mig || typeof mig !== "object") {
@@ -3127,6 +3128,17 @@ export function validatePluginManifest(
                 `Migration at index ${i} requires non-empty "upgrade" function name`
               )
             }
+            // Different steps may share a version; the same step twice would
+            // transform the data twice.
+            const step = JSON.stringify([mig.toVersion, mig.upgrade])
+            if (seenMigrations.has(step)) {
+              pushError(
+                `dexie.migrations[${i}]`,
+                "manifest.dexie.migrations.duplicate",
+                `Migration "${String(mig.upgrade)}" to version ${String(mig.toVersion)} is declared twice`
+              )
+            }
+            seenMigrations.add(step)
           }
         }
       }

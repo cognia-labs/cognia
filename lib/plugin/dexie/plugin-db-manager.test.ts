@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
-import Dexie from "dexie"
+import Dexie, { type Transaction } from "dexie"
+import type { PluginManifestDexieBlock } from "@cognia/plugin-contract/types/plugin/index"
 import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 import {
   __resetPluginDbManagerForTesting,
@@ -11,7 +12,10 @@ import {
   openExistingPluginDb,
   PLUGIN_DB_INTERNAL_STORES,
   readAuthoritativePluginMeta,
+  settlePluginDbSchema,
+  type PluginLocalMetaRow,
 } from "./plugin-db-manager"
+import { runPluginMigrations } from "./migration-runner"
 
 function uniqueMain(tag: string): string {
   return `plugin-mgr-${tag}-${Math.random().toString(36).slice(2, 8)}`
@@ -177,5 +181,158 @@ describe("plugin-db-manager", () => {
       await Dexie.delete(mainName)
       await Dexie.delete(pluginDbName)
     }
+  })
+})
+
+describe("upgrading a plugin's schema and data together", () => {
+  const pluginId = "upgrade-plugin"
+  const items = `${pluginId}:items`
+  let mainDb: Dexie
+
+  /** What `loadPluginInner` does with a version's manifest before it activates it. */
+  async function activate(
+    version: number,
+    block: PluginManifestDexieBlock,
+    handlers: Record<string, (tx: Transaction) => Promise<void>> = {}
+  ): Promise<Dexie> {
+    const db = await ensurePluginDbSchema(mainDb, pluginId, block, { currentVersion: version })
+    await runPluginMigrations(db, pluginId, version, block.migrations ?? [], handlers)
+    await settlePluginDbSchema(mainDb, pluginId, block, { currentVersion: version })
+    return (await openExistingPluginDb(mainDb.name, pluginId))!
+  }
+  const ledgerOf = async (db: Dexie) =>
+    (await db.table<PluginLocalMetaRow, string>("pluginDexieMeta").get(pluginId))!
+
+  beforeEach(async () => {
+    mainDb = new Dexie(`upgrade-main-${crypto.randomUUID()}`)
+    mainDb.version(1).stores(PLUGIN_DB_INTERNAL_STORES)
+    await mainDb.open()
+  })
+  afterEach(async () => {
+    __resetPluginDbManagerForTesting()
+    await Dexie.delete(pluginDatabaseName(mainDb.name, pluginId))
+    await mainDb.delete()
+  })
+
+  const plain = { tables: [{ name: "items", schema: "&id, status" }] }
+  const unique = {
+    tables: [{ name: "items", schema: "&id, &status" }],
+    migrations: [{ toVersion: 2, upgrade: "dedupe" }],
+  }
+
+  it("runs a migration once when another window commits it during the schema sync", async () => {
+    const grown = { ...plain, migrations: [{ toVersion: 2, upgrade: "increment" }] }
+    const increment = jest.fn(async (tx: Transaction) => {
+      await tx
+        .table(items)
+        .toCollection()
+        .modify((row: { shape: number }) => {
+          row.shape += 1
+        })
+    })
+    const db = await activate(1, plain)
+    await db.table(items).put({ id: "a", shape: 1 })
+    const otherWindow = new Dexie(db.name)
+    await otherWindow.open()
+
+    // The other window migrates as soon as this one writes its ledger back,
+    // unless the write is part of a transaction that shuts it out until then.
+    const table = db.table("pluginDexieMeta")
+    const put = table.put.bind(table)
+    let other: Promise<void> | undefined
+    table.put = ((...args: Parameters<typeof put>) =>
+      Dexie.Promise.resolve(
+        (async () => {
+          const outside = !Dexie.currentTransaction
+          other ??= Dexie.ignoreTransaction(() =>
+            runPluginMigrations(otherWindow, pluginId, 2, grown.migrations, { increment })
+          )
+          if (outside) await other
+        })()
+      ).then(() => put(...args))) as typeof table.put
+    try {
+      await activate(2, grown, { increment })
+      await other
+    } finally {
+      table.put = put
+      otherWindow.close()
+    }
+
+    const after = (await openExistingPluginDb(mainDb.name, pluginId))!
+    expect(increment).toHaveBeenCalledTimes(1)
+    expect(await after.table(items).get("a")).toEqual({ id: "a", shape: 2 })
+    expect(await after.table("pluginDataSnapshots").count()).toBe(1)
+    expect((await ledgerOf(after)).appliedMigrationVersion).toBe(2)
+  })
+
+  it("lets the migration clean the rows before a new unique index is enforced", async () => {
+    const db = await activate(1, plain)
+    await db.table(items).bulkPut([
+      { id: "a", status: "open" },
+      { id: "b", status: "open" },
+    ])
+    const upgraded = await activate(2, unique, {
+      dedupe: async (tx) => {
+        const seen = await tx.table(items).where("status").equals("open").toArray()
+        await tx.table(items).update(seen[1].id, { status: "closed" })
+      },
+    })
+    expect(await upgraded.table(items).count()).toBe(2)
+    await expect(upgraded.table(items).add({ id: "c", status: "open" })).rejects.toMatchObject({
+      name: "ConstraintError",
+    })
+    expect((await ledgerOf(upgraded)).schemaFingerprint).toBeDefined()
+  })
+
+  it("keeps rows, snapshot and a working database when the migration leaves duplicates", async () => {
+    const db = await activate(1, plain)
+    await db.table(items).bulkPut([
+      { id: "a", status: "open" },
+      { id: "b", status: "open" },
+    ])
+    await expect(activate(2, unique, { dedupe: async () => undefined })).rejects.toThrow(
+      "declares unique indexes its data does not satisfy"
+    )
+    // Same process, no restart: the failed handle must not stay cached.
+    const usable = (await openExistingPluginDb(mainDb.name, pluginId))!
+    expect(await usable.table(items).count()).toBe(2)
+    expect(await usable.table("pluginDataSnapshots").toArray()).toEqual([
+      expect.objectContaining({ kind: "captured", dataVersion: 1, rows: 2 }),
+    ])
+  })
+
+  it("reopens the working schema after an upgrade the rows refuse", async () => {
+    const db = await activate(1, plain)
+    await db.table(items).bulkPut([
+      { id: "a", status: "open" },
+      { id: "b", status: "open" },
+    ])
+    // Same data version, so no migration is due and the index is enforced at once.
+    await expect(
+      ensurePluginDbSchema(mainDb, pluginId, { tables: unique.tables }, { currentVersion: 1 })
+    ).rejects.toThrow()
+    const again = await ensurePluginDbSchema(mainDb, pluginId, plain, { currentVersion: 1 })
+    expect(await again.table(items).count()).toBe(2)
+  })
+
+  it("drops a renamed table only once no rollback can reach it", async () => {
+    const both = [plain.tables[0], { name: "old", schema: "&id" }]
+    const old = `${pluginId}:old`
+    let db = await activate(1, { tables: both })
+    await db.table(old).put({ id: "kept" })
+    const stores = (handle: Dexie) => Array.from(handle.backendDB().objectStoreNames)
+
+    db = await activate(2, plain)
+    expect((await ledgerOf(db)).retiredTables).toEqual({ [old]: 2 })
+    expect(stores(db)).toContain(old)
+    db = await activate(3, plain)
+    expect(stores(db)).toContain(old)
+    db = await activate(4, plain)
+    expect(stores(db)).toContain(old)
+
+    db = await activate(5, plain)
+    expect(stores(db)).not.toContain(old)
+    expect(await ledgerOf(db)).toMatchObject({ tableNames: [items], retiredTables: {} })
+    expect((await mainDb.table("pluginDexieMeta").get(pluginId)).tableNames).toEqual([items])
   })
 })

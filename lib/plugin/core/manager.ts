@@ -172,7 +172,11 @@ import {
 import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { emitPluginIntentChange } from "./plugin-intent-events"
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
-import { applyPluginTables, removePluginTables } from "@/lib/plugin/dexie/bridge"
+import {
+  applyPluginTables,
+  removePluginTables,
+  settlePluginTables,
+} from "@/lib/plugin/dexie/bridge"
 import {
   assertPluginDataVersion,
   PluginDataVersionError,
@@ -197,7 +201,7 @@ import {
   recordLoadRetry,
   recordLoadSuccess,
 } from "@/lib/plugin/core/resilience-telemetry"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import type { PluginDraft } from "@/lib/db/plugins"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import {
@@ -2524,7 +2528,8 @@ export class PluginManager {
           )
         )
           return false
-        return (await backups.restore(pending.id, this)).success
+        // Not complete yet: the data below is part of the same recovery.
+        return (await backups.restore(pending.id, this, undefined, { keepPending: true })).success
       })
       if (!restored) {
         await this.getPluginLifecycleState(pluginId)
@@ -2532,17 +2537,39 @@ export class PluginManager {
       }
       // The interrupted update may have migrated the data before the app
       // went away; its snapshot puts it back for the restored package.
-      await restoreDataTakenSince(
-        () => getDb(),
-        pluginId,
-        pending.version,
-        new Date(pending.createdAt).getTime()
-      ).catch((error) => {
+      try {
+        await restoreDataTakenSince(
+          () => getDb(),
+          pluginId,
+          pending.version,
+          new Date(pending.createdAt).getTime()
+        )
+        assertPluginDataVersion(
+          pluginId,
+          Number.parseInt(pending.version.split(".")[0], 10),
+          (await getPluginDexieMeta(pluginId))?.appliedMigrationVersion
+        )
+      } catch (error) {
         loggers.manager.error(
           `[manager] restoring ${pluginId}'s data after an interrupted update failed:`,
           error
         )
-      })
+        // The recovery stays owed, and so retryable, while a snapshot can
+        // still bring the data back. Without one only a newer package can
+        // read it, so waiting on this one would block the plugin for good.
+        if (error instanceof PluginDataVersionError) {
+          backups.completeUpdateRecovery(pending.id)
+          await this.setActualState(pluginId, "error", {
+            dirty: undefined,
+            lastError: error.message.slice(0, 512),
+          })
+          await this.scanPlugins()
+        } else {
+          await this.getPluginLifecycleState(pluginId)
+        }
+        return false
+      }
+      backups.completeUpdateRecovery(pending.id)
       await this.setActualState(pluginId, "inactive", { dirty: undefined, lastError: undefined })
       await this.scanPlugins()
       await this.syncRuntimeState()
@@ -5223,6 +5250,12 @@ export class PluginManager {
           plugin.manifest.dexie.migrations ?? [],
           this.loader.getModuleExports(pluginId) ?? {}
         )
+        await settlePluginTables(
+          () => getDb(),
+          pluginId,
+          plugin.manifest.dexie,
+          Number.parseInt(plugin.manifest.version.split(".")[0], 10)
+        )
       }
 
       // Check if debug mode is enabled for this plugin
@@ -6150,6 +6183,9 @@ export class PluginManager {
       throw new Error(`Plugin not found: ${pluginId}`)
     }
 
+    // Teardown and file removal can take a while; the tables dropped after them
+    // are the ones of the account the uninstall was confirmed on.
+    const scope = captureDatabaseScope()
     const reservation = this.lifecycleCoordinator.reserveProviderDrain(this.managerId, pluginId)
     try {
       const blockedBy = this.getRequiredDependentIds(pluginId)
@@ -6212,7 +6248,10 @@ export class PluginManager {
         // data" choice (`uninstallPluginForHost`). Clearing data WITHOUT
         // uninstalling is `clearPluginTables` (the Data tab's "Delete data").
         await removePluginTables(
-          () => getDb() as unknown as import("dexie").default,
+          () => {
+            scope.assertActive()
+            return getDb() as unknown as import("dexie").default
+          },
           pluginId,
           options?.purgeData ? "purge" : "keep"
         )

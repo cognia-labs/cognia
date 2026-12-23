@@ -410,6 +410,36 @@ describe("clearPluginTables", () => {
     }
   })
 
+  it("leaves another target alone when the active one changes during the purge", async () => {
+    const targetA = makeMainDb()
+    const targetB = makeMainDb()
+    const manifest = { tables: [{ name: "items", schema: "&id" }] }
+    try {
+      for (const target of [targetA, targetB]) {
+        await applyPluginTables(target, "switch-plugin", manifest)
+        const pluginDb = getPluginDbSync(target.name, "switch-plugin")
+        await pluginDb.table("switch-plugin:items").put({ id: target.name })
+      }
+      let active = targetA
+      jest.mocked(purgeDerivedData).mockImplementationOnce(async () => {
+        active = targetB
+        return { purged: [], failed: [] }
+      })
+
+      await expect(clearPluginTables(() => active, "switch-plugin")).rejects.toMatchObject({
+        name: "DatabaseScopeChangedError",
+        expectedDatabase: targetA.name,
+      })
+      for (const target of [targetA, targetB]) {
+        const pluginDb = await openExistingPluginDb(target.name, "switch-plugin")
+        expect(await pluginDb!.table("switch-plugin:items").count()).toBe(1)
+      }
+    } finally {
+      await cleanupMainAndPlugins(targetA, ["switch-plugin"])
+      await cleanupMainAndPlugins(targetB, ["switch-plugin"])
+    }
+  })
+
   it("returns empty list for unknown plugin after purging derived data and fails when purger fails", async () => {
     await expect(clearPluginTables(mainDb, "unknown-plugin")).resolves.toEqual([])
     expect(purgeDerivedData).toHaveBeenCalledWith({
@@ -651,5 +681,93 @@ describe("plugin data snapshots (ADR-0258 inside isolated plugin DB)", () => {
     } finally {
       await cleanupMainAndPlugins(legacyMain, [legacyPlugin])
     }
+  })
+
+  describe("from a database that still holds the plugin's data itself", () => {
+    const plugin = "still-shared"
+    const items = `${plugin}:items`
+    const later = `${plugin}:later`
+    let legacyMain: Dexie
+
+    /** v1 → v2 → v3 ran before plugins had their own databases; `later` came with v3. */
+    beforeEach(async () => {
+      legacyMain = new Dexie(`test-bridge-legacy-${Math.random().toString(36).slice(2)}`)
+      legacyMain.version(1).stores({ ...CORE_STORES, [items]: "&id", [later]: "&id" })
+      await legacyMain.table(items).put({ id: "a", shape: "v3" })
+      await legacyMain.table(later).put({ id: "l" })
+      await legacyMain.table("pluginDexieMeta").put({
+        pluginId: plugin,
+        tableNames: [items, later],
+        dexieVersion: 1,
+        appliedMigrationVersion: 3,
+        appliedAt: 1,
+      })
+      for (const version of [1, 2]) {
+        await legacyMain.table("pluginDataSnapshots").put({
+          id: `at-v${version}`,
+          pluginId: plugin,
+          kind: "captured",
+          dataVersion: version,
+          migratedTo: version + 1,
+          createdAt: version * 10,
+          tables: [{ name: items, schema: "&id", outboundKeys: false, rows: 2, chunks: 1 }],
+          rows: 2,
+          bytes: 64,
+        })
+        await legacyMain.table("pluginDataSnapshotRows").put({
+          snapshotId: `at-v${version}`,
+          table: items,
+          chunk: 0,
+          values: ["a", "b"].map((id) => ({ id, shape: `v${version}` })),
+        })
+      }
+    })
+    afterEach(() => cleanupMainAndPlugins(legacyMain, [plugin]))
+
+    const shapes = async () => {
+      const db = (await openExistingPluginDb(legacyMain.name, plugin))!
+      return (await db.table(items).toArray()).map((row) => row.shape)
+    }
+
+    it("goes back one version and then another", async () => {
+      await restorePluginDataSnapshot(legacyMain, plugin, "at-v2")
+      expect(await shapes()).toEqual(["v2", "v2"])
+      await restorePluginDataSnapshot(legacyMain, plugin, "at-v1")
+      expect(await shapes()).toEqual(["v1", "v1"])
+    })
+
+    it("registers only the tables it created, so either version activates again", async () => {
+      await restorePluginDataSnapshot(legacyMain, plugin, "at-v1")
+      expect((await readAuthoritativePluginMeta(legacyMain, plugin))?.tableNames).toEqual([items])
+      expect((await legacyMain.table("pluginDexieMeta").get(plugin)).tableNames).toEqual([items])
+
+      const activate = async (version: number, tables: string[]) => {
+        await applyPluginTables(
+          legacyMain,
+          plugin,
+          { tables: tables.map((name) => ({ name, schema: "&id" })) },
+          version
+        )
+        const db = (await openExistingPluginDb(legacyMain.name, plugin))!
+        await runPluginMigrations(db, plugin, version, [], {})
+      }
+      await activate(1, ["items"])
+      await activate(3, ["items", "later"])
+      expect(await shapes()).toEqual(["v1", "v1"])
+    })
+
+    it("refuses a snapshot that lost rows and leaves the data and its copies alone", async () => {
+      await legacyMain.table("pluginDataSnapshotRows").update(["at-v2", items, 0], {
+        values: [{ id: "a", shape: "v2" }],
+      })
+      await expect(restorePluginDataSnapshot(legacyMain, plugin, "at-v2")).rejects.toThrow(
+        `holds 1 of the 2 rows captured from ${items}`
+      )
+      expect(await legacyMain.table(items).toArray()).toEqual([{ id: "a", shape: "v3" }])
+      expect(await legacyMain.table("pluginDataSnapshots").count()).toBe(2)
+      expect((await readAuthoritativePluginMeta(legacyMain, plugin))?.appliedMigrationVersion).toBe(
+        3
+      )
+    })
   })
 })

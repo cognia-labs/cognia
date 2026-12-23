@@ -406,11 +406,14 @@ export class PluginBackupManager {
    * queue. Direct pending-recovery callers acquire that package fence here.
    * `expectedVersion` is the version the user chose to go back to; the Host
    * refuses an archive that holds another one before it replaces anything.
+   * `keepPending` leaves an interrupted update's recovery owed: the caller has
+   * more to restore, and ends it with {@link completeUpdateRecovery}.
    */
   async restore(
     backupId: string,
     stoppedRuntime?: PluginManager,
-    expectedVersion?: string
+    expectedVersion?: string,
+    options: { keepPending?: boolean } = {}
   ): Promise<RestoreResult> {
     const startTime = Date.now()
 
@@ -443,7 +446,7 @@ export class PluginBackupManager {
         const { getPluginManager } = await import("../core/manager")
         const manager = getPluginManager()
         return await manager.withPluginPackageMutation(backup.pluginId, () =>
-          this.restore(backupId, manager, expectedVersion)
+          this.restore(backupId, manager, expectedVersion, options)
         )
       }
       if (stoppedRuntime) {
@@ -481,7 +484,9 @@ export class PluginBackupManager {
         backupId: backup.id,
         ...(expectedVersion === undefined ? {} : { expectedVersion }),
       })
-      if (backup.metadata?.hostStateRestorePending === true) this.completeUpdateRecovery(backup.id)
+      if (backup.metadata?.hostStateRestorePending === true && !options.keepPending) {
+        this.completeUpdateRecovery(backup.id)
+      }
 
       return {
         success: true,

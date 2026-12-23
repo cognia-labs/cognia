@@ -7,7 +7,7 @@
 
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import Dexie from "dexie"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type CogniaDB } from "@/lib/db/schema"
 import { withNamedLock } from "@/lib/locks/named-lock"
 import type { ExternalSyncTarget } from "./sync/types"
 import type { GithubMirrorSyncOwnership } from "@/lib/issues/github-sync"
@@ -34,9 +34,16 @@ export interface DerivedDataPurgeReport {
   failed: string[]
 }
 
+/**
+ * The database a purge started on. Throws once another account or runtime
+ * target is active: a purge confirmed for one must never delete from another.
+ */
+export type PurgeDatabase = () => CogniaDB
+
 interface DerivedDataPurger {
   id: string
-  purge(target: DerivedDataTarget): Promise<unknown>
+  /** Every read and write goes through `database`, resolved again after each await. */
+  purge(target: DerivedDataTarget, database: PurgeDatabase): Promise<unknown>
 }
 
 const purgers = new Map<string, DerivedDataPurger>()
@@ -55,12 +62,21 @@ export function listDerivedDataPurgerIds(): string[] {
   return [...purgers.keys()]
 }
 
-/** Each purger runs even if another fails. Reports contain ids, never errors or secrets. */
+/**
+ * Each purger runs even if another fails. Reports contain ids, never errors or
+ * secrets. All of them work on the database active when the purge began; if
+ * another becomes active meanwhile, the rest fail and nothing else is touched.
+ */
 export async function purgeDerivedData(target: DerivedDataTarget): Promise<DerivedDataPurgeReport> {
   const report: DerivedDataPurgeReport = { purged: [], failed: [] }
+  const scope = captureDatabaseScope()
+  const database: PurgeDatabase = () => {
+    scope.assertActive()
+    return getDb()
+  }
   for (const purger of [...purgers.values()]) {
     try {
-      await purger.purge(target)
+      await purger.purge(target, database)
       report.purged.push(purger.id)
     } catch {
       report.failed.push(purger.id)
@@ -70,8 +86,11 @@ export async function purgeDerivedData(target: DerivedDataTarget): Promise<Deriv
 }
 
 /** List integration accounts scoped to the given connection, consumer, or plugin teardown target. */
-export function listDerivedDataAccounts(target: DerivedDataTarget) {
-  return getDb()
+export function listDerivedDataAccounts(
+  target: DerivedDataTarget,
+  database: PurgeDatabase = getDb
+) {
+  return database()
     .integrationAccounts.filter((account) =>
       target.kind === "plugin-data"
         ? account.pluginId === target.pluginId && account.connectionId !== undefined
@@ -83,25 +102,26 @@ export function listDerivedDataAccounts(target: DerivedDataTarget) {
 
 registerDerivedDataPurger({
   id: "integration-events",
-  async purge(target) {
-    for (const account of await listDerivedDataAccounts(target))
-      await getDb().integrationEvents.where("accountId").equals(account.id).delete()
+  async purge(target, database) {
+    for (const account of await listDerivedDataAccounts(target, database))
+      await database().integrationEvents.where("accountId").equals(account.id).delete()
   },
 })
 
 registerDerivedDataPurger({
   id: "integration-ingress",
-  async purge(target) {
+  async purge(target, database) {
     const { unregisterIngress } = await import("@/lib/integrations/ingress-client")
     const { getIntegrationIngressEndpoint } = await import("@/lib/db/integrations")
     const { createKeyringStore } = await import("@/lib/credentials/keyring-store")
     // Retain endpoint metadata until cleanup succeeds, including legacy routes.
     // Unregister with purge deletes the whole route, not the latest-500 window.
-    for (const account of await listDerivedDataAccounts(target)) {
+    for (const account of await listDerivedDataAccounts(target, database)) {
       const endpoint =
         account.ingressEndpoint ??
         (await getIntegrationIngressEndpoint(account.pluginId, account.id))
       if (endpoint) {
+        database()
         await unregisterIngress(endpoint, { purge: true })
         await createKeyringStore("integration-ingress").delete(endpoint.secretHandle)
       }
@@ -111,9 +131,9 @@ registerDerivedDataPurger({
 
 registerDerivedDataPurger({
   id: "integration-event-audit",
-  async purge(target) {
-    for (const account of await listDerivedDataAccounts(target))
-      await getDb()
+  async purge(target, database) {
+    for (const account of await listDerivedDataAccounts(target, database))
+      await database()
         .integrationAudit.where("accountId")
         .equals(account.id)
         .filter((row) => row.kind.startsWith("event."))
@@ -124,8 +144,14 @@ registerDerivedDataPurger({
   },
 })
 
-async function purgeExternalSync(target: DerivedDataTarget, mirrorOnly = false) {
-  const db = getDb()
+async function purgeExternalSync(
+  target: DerivedDataTarget,
+  database: PurgeDatabase,
+  mirrorOnly = false
+) {
+  // One handle for the whole purge: closing it on an account switch makes the
+  // steps below fail instead of continuing on the next database.
+  const db = database()
   const matches = (row: ExternalSyncTarget & GithubMirrorSyncOwnership) =>
     (!mirrorOnly || row.key.startsWith("github-mirror:")) &&
     (target.kind === "plugin-data"
@@ -180,6 +206,7 @@ async function purgeExternalSync(target: DerivedDataTarget, mirrorOnly = false) 
     }
   )
   for (const row of rows) {
+    database()
     unregisterExternalSync(row.key)
     await deleteExternalSyncRenewalTask(row.key)
     if (row.connectionRef) {
@@ -211,7 +238,10 @@ async function purgeExternalSync(target: DerivedDataTarget, mirrorOnly = false) 
       }
     }
   }
-  if (rows.length) await syncExternalSyncRenewalSchedule()
+  if (rows.length) {
+    database()
+    await syncExternalSyncRenewalSchedule()
+  }
   await db.transaction("rw", db.integrationAudit, async () => {
     const barrier = await db.integrationAudit.get(barrierId)
     if (barrier?.detail?.generation === generation) await db.integrationAudit.delete(barrierId)
@@ -222,13 +252,13 @@ async function purgeExternalSync(target: DerivedDataTarget, mirrorOnly = false) 
 
 registerDerivedDataPurger({
   id: "external-sync",
-  purge: (target) => purgeExternalSync(target),
+  purge: (target, database) => purgeExternalSync(target, database),
 })
 
 registerDerivedDataPurger({
   id: "github-issue-mirror",
-  async purge(target) {
-    await getDb().integrationAudit.put({
+  async purge(target, database) {
+    await database().integrationAudit.put({
       id: `github-mirror-purge:${JSON.stringify(target)}`,
       pluginId: target.kind === "plugin-data" ? target.pluginId : "__host__",
       integrationId: "__host__",
@@ -238,8 +268,8 @@ registerDerivedDataPurger({
       createdAt: new Date().toISOString(),
     })
     // Drain resolved runs even if the earlier purger ran before their factory settled.
-    await purgeExternalSync(target, true)
-    await getDb()
+    await purgeExternalSync(target, database, true)
+    await database()
       .githubIssueMirror.filter((row) =>
         target.kind === "plugin-data"
           ? row.consumerPluginId === target.pluginId || row.providerPluginId === target.pluginId

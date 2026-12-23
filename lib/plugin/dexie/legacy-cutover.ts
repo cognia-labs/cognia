@@ -23,10 +23,10 @@ import { decryptStoredRow } from "@/lib/db/encrypted-content-middleware"
 import {
   deletePluginDataSnapshotRecords,
   listPluginDataSnapshots,
-  pluginDataSnapshotStores,
-  type PluginDataSnapshotChunk,
   type PluginDataSnapshotRecord,
 } from "@/lib/db/plugin-data-snapshots"
+import { loggers } from "@/lib/plugin/core/logger"
+import { copyPluginDataSnapshots } from "./data-snapshots"
 import type { PluginLocalMetaRow } from "./plugin-db-manager"
 
 const CUTOVER_BATCH_ROWS = 200
@@ -155,26 +155,29 @@ function clearNativeStores(idb: IDBDatabase, names: readonly string[]): Promise<
   })
 }
 
-async function readLegacySnapshotsFromMainDb(
+async function listLegacySnapshots(
   mainDb: Dexie,
   pluginId: string
-): Promise<{
-  records: PluginDataSnapshotRecord[]
-  chunks: PluginDataSnapshotChunk[]
-}> {
-  const storeNames = new Set(Array.from(mainDb.backendDB().objectStoreNames))
-  if (!storeNames.has("pluginDataSnapshots")) return { records: [], chunks: [] }
+): Promise<PluginDataSnapshotRecord[]> {
+  const physical = mainDb.backendDB().objectStoreNames
   const declared = new Set(mainDb.tables.map((t) => t.name))
-  if (!declared.has("pluginDataSnapshots")) return { records: [], chunks: [] }
+  const readable = ["pluginDataSnapshots", "pluginDataSnapshotRows"].every(
+    (name) => physical.contains(name) && declared.has(name)
+  )
+  return readable ? listPluginDataSnapshots(mainDb, pluginId) : []
+}
 
-  const records = await listPluginDataSnapshots(mainDb, pluginId)
-  if (records.length === 0 || !declared.has("pluginDataSnapshotRows")) {
-    return { records, chunks: [] }
-  }
-  const { chunks: chunkStore } = pluginDataSnapshotStores(mainDb)
-  const snapshotIds = records.map((r) => r.id)
-  const chunks = await chunkStore.where("snapshotId").anyOf(snapshotIds).toArray()
-  return { records, chunks }
+/** Undo what an interrupted cutover copied; `mainDb` still owns all of it. */
+async function discardPartialCopy(pluginDb: Dexie, pluginId: string): Promise<void> {
+  const stores = pluginDb.tables.filter(
+    ({ name }) =>
+      name.startsWith(`${pluginId}:`) ||
+      name === "pluginDataSnapshots" ||
+      name === "pluginDataSnapshotRows"
+  )
+  await pluginDb.transaction("rw", stores, async () => {
+    await Promise.all(stores.map((store) => store.clear()))
+  })
 }
 
 /**
@@ -232,10 +235,7 @@ export async function runLegacyPluginCutover(params: {
 
   if (!mainDb.isOpen()) await mainDb.open()
   const legacyStores = inspectLegacyStoresInMainDb(mainDb, pluginId)
-  const { records: legacySnapshots, chunks: legacyChunks } = await readLegacySnapshotsFromMainDb(
-    mainDb,
-    pluginId
-  )
+  const legacySnapshots = await listLegacySnapshots(mainDb, pluginId)
   const mainHasMeta = mainDb.tables.some((t) => t.name === "pluginDexieMeta")
   const legacyMeta = mainHasMeta
     ? ((await mainDb.table("pluginDexieMeta").get(pluginId)) as
@@ -249,6 +249,12 @@ export async function runLegacyPluginCutover(params: {
         | undefined)
     : undefined
 
+  // Before anything is decided: rows of an interrupted copy are not the
+  // plugin's data, even when the source has become empty since.
+  if (existingLocal?.cutoverState === "in_progress") {
+    await discardPartialCopy(pluginDb, pluginId)
+  }
+
   // Check if any legacy data actually exists.
   let totalLegacyRows = 0
   const sourceCounts = new Map<string, number>()
@@ -260,6 +266,12 @@ export async function runLegacyPluginCutover(params: {
 
   const now = Date.now()
   if (totalLegacyRows === 0 && legacySnapshots.length === 0) {
+    if (legacyMeta?.tableNames?.length && !legacyMeta.storageBackend && legacyStores.length === 0) {
+      loggers.manager.warn(
+        `[plugin:${pluginId}] ${legacyMeta.tableNames.join(", ")} were registered in ${mainDb.name} ` +
+          `but are gone from it: an earlier build dropped them while upgrading that database`
+      )
+    }
     await localMetaTable().put({
       ...(existingLocal ?? {
         pluginId,
@@ -289,25 +301,9 @@ export async function runLegacyPluginCutover(params: {
     pluginDb = await params.ensureStores(missingSchemas)
   }
 
-  // Crash recovery: if a previous cutover aborted mid-flight, clear partial
-  // rows & snapshots in `pluginDb` before replaying cleanly from `mainDb`.
   const targetDataStores = legacyStores
     .filter((desc) => (sourceCounts.get(desc.name) ?? 0) > 0)
     .map((desc) => desc.name)
-  if (existingLocal?.cutoverState === "in_progress") {
-    const storesToClear = [
-      "pluginDataSnapshots",
-      "pluginDataSnapshotRows",
-      ...targetDataStores.filter((name) => pluginDb.tables.some((t) => t.name === name)),
-    ]
-    await pluginDb.transaction(
-      "rw",
-      storesToClear.map((name) => pluginDb.table(name)),
-      async () => {
-        await Promise.all(storesToClear.map((name) => pluginDb.table(name).clear()))
-      }
-    )
-  }
 
   // Mark cutover in progress before writing any rows.
   await localMetaTable().put({
@@ -395,46 +391,27 @@ export async function runLegacyPluginCutover(params: {
     tablesCopied += 1
   }
 
-  // Copy ADR-0258 pre-migration snapshots & chunks into pluginDb.
+  // Copy ADR-0258 pre-migration snapshots into pluginDb, chunk by chunk.
   if (legacySnapshots.length > 0) {
-    const { snapshots: targetSnaps, chunks: targetChunks } = pluginDataSnapshotStores(pluginDb)
-    await targetSnaps.bulkPut(legacySnapshots)
-    for (let i = 0; i < legacyChunks.length; i += CUTOVER_BATCH_ROWS) {
-      await targetChunks.bulkPut(legacyChunks.slice(i, i + CUTOVER_BATCH_ROWS))
-      if (i + CUTOVER_BATCH_ROWS < legacyChunks.length) {
-        await yieldStep()
-      }
-    }
-    const targetSnapCount = await targetSnaps.where("pluginId").equals(pluginId).count()
-    if (targetSnapCount < legacySnapshots.length) {
-      throw new Error(
-        `Plugin cutover snapshot verification mismatch for ${pluginId}: expected ${legacySnapshots.length}, got ${targetSnapCount}`
-      )
-    }
+    await copyPluginDataSnapshots(mainDb, pluginDb, pluginId, legacySnapshots, yieldStep)
   }
 
   // Commit completion atomically in pluginDb.
   const completedAt = Date.now()
-  const latestLocal = await localMetaTable().get(pluginId)
-  const mergedMigrationVersion =
-    latestLocal?.appliedMigrationVersion !== undefined &&
-    legacyMeta?.appliedMigrationVersion !== undefined
-      ? Math.max(latestLocal.appliedMigrationVersion, legacyMeta.appliedMigrationVersion)
-      : (latestLocal?.appliedMigrationVersion ?? legacyMeta?.appliedMigrationVersion)
-
-  await localMetaTable().put({
-    ...(latestLocal ?? {
-      pluginId,
-      tableNames: targetDataStores,
-      dexieVersion: pluginDb.verno,
-      appliedAt: completedAt,
-    }),
-    ...(mergedMigrationVersion !== undefined
-      ? { appliedMigrationVersion: mergedMigrationVersion }
-      : {}),
-    tableNames: [...new Set([...(latestLocal?.tableNames ?? []), ...targetDataStores])],
-    cutoverState: "completed",
-    cutoverCompletedAt: completedAt,
+  const dexieVersion = pluginDb.verno
+  await pluginDb.transaction("rw", localMetaTable(), async () => {
+    const latestLocal = await localMetaTable().get(pluginId)
+    const versions = [
+      latestLocal?.appliedMigrationVersion,
+      legacyMeta?.appliedMigrationVersion,
+    ].filter((version) => version !== undefined)
+    await localMetaTable().put({
+      ...(latestLocal ?? { pluginId, tableNames: [], dexieVersion, appliedAt: completedAt }),
+      ...(versions.length > 0 ? { appliedMigrationVersion: Math.max(...versions) } : {}),
+      tableNames: [...new Set([...(latestLocal?.tableNames ?? []), ...targetDataStores])],
+      cutoverState: "completed",
+      cutoverCompletedAt: completedAt,
+    })
   })
 
   // Update lightweight discovery directory in CogniaDB & prune migrated legacy
