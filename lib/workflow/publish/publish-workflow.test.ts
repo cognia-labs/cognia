@@ -180,23 +180,26 @@ describe("publishWorkflow", () => {
     await expect(publishWorkflow("wf_nope", 1)).rejects.toThrow(/not found/)
   })
 
-  it("blocks new publications that still contain legacy data.code@1", async () => {
+  it("publishes a workflow that contains a code node", async () => {
     const wf = await createWorkflow({
-      name: "Legacy code",
+      name: "Code",
       nodes: [
         {
           id: "code",
           type: "data.code",
           typeVersion: 1,
           position: { x: 0, y: 0 },
-          data: { label: "code", params: { code: "return input" } },
+          data: { label: "code", params: { code: "return trigger.payload" } },
         },
       ],
       edges: [],
     })
 
-    await expect(publishWorkflow(wf.id, 1)).rejects.toThrow(/data\.code@1/)
-    expect(await getDb().workflowVersions.count()).toBe(0)
+    const { versionId } = await publishWorkflow(wf.id, 1)
+    const version = await getDb().workflowVersions.get(versionId)
+    expect(version?.definition.nodes).toEqual([
+      expect.objectContaining({ type: "data.code", typeVersion: 1 }),
+    ])
   })
 })
 

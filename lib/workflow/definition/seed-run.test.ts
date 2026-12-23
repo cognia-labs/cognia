@@ -31,15 +31,23 @@ jest.mock("@/lib/workflow/runtime/capability-preflight", () => ({
 }))
 
 import "@/lib/workflow/nodes/built-ins"
+import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createWorkflow } from "@/lib/db/workflows"
 import { listCopilotTemplates } from "@/lib/workflow/copilot-templates"
 import { computeUpstreamNodeIds } from "@/lib/workflow/editor/upstream-graph"
 import { __setModuleWorkflowNodesForTesting } from "@/lib/workflow/nodes/module-nodes"
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
+import {
+  __resetTeamWorkflowNodesForTesting,
+  installTeamWorkflowNodes,
+} from "@/lib/workflow/nodes/teams/team-runtime-port"
 import { validateNodeParams } from "@/lib/workflow/nodes/validate-params"
+import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { listRunEvents } from "@/lib/workflow/runtime/event-log"
 import { evalToken, parseExpression, tokenize } from "@/lib/workflow/runtime/expression"
 import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
+import { startWorkflowFromRemote } from "@/lib/workflow/runtime/start-from-remote"
 import type {
   VisualWorkflow,
   WorkflowNode,
@@ -169,7 +177,7 @@ function configured(template: VisualWorkflow): VisualWorkflow {
   return wf
 }
 
-async function run(template: VisualWorkflow, route: Route) {
+function answerWith(route: Route) {
   mockComplete.mockImplementation(async (_prompt, options) => {
     const system = options?.system ?? ""
     if (system.startsWith("Extract data")) {
@@ -186,7 +194,10 @@ async function run(template: VisualWorkflow, route: Route) {
           headers: { "content-type": "application/json" },
         })
   })
+}
 
+async function run(template: VisualWorkflow, route: Route) {
+  answerWith(route)
   const workflow = configured(template)
   const kind = workflow.nodes.find((node) => node.type.startsWith("trigger."))!.type
   const payload = { ...TRIGGER_PAYLOADS[kind], ...route.payload }
@@ -285,6 +296,84 @@ describe("shipped templates", () => {
       expect([...reached].sort()).toEqual(template.nodes.map((node) => node.id).sort())
     }
   )
+})
+
+describe("published templates", () => {
+  // A published run asks the team runtime which knowledge a team may read. The
+  // team nodes themselves are replaced above.
+  beforeAll(() => installTeamWorkflowNodes(async () => ({}) as never))
+  afterAll(__resetTeamWorkflowNodesForTesting)
+
+  /** Publishes the template with the user's choices made, and runs that version. */
+  async function runPublished(template: VisualWorkflow, route: Route) {
+    answerWith(route)
+    const { name, nodes, edges, settings } = configured(template)
+    const { id: workflowId } = await createWorkflow({ name, nodes, edges, settings })
+    const { versionId } = await publishWorkflow(workflowId, 1)
+    const kind = nodes.find((node) => node.type.startsWith("trigger."))!.type
+    const started = await startWorkflowFromRemote({
+      workflowId,
+      runParams: { ...TRIGGER_PAYLOADS[kind], ...route.payload },
+    })
+    if (!started.ok) throw new Error(started.reason)
+    for (let n = 0; n < 500; n++) {
+      const row = await getDb().workflowRuns.get(started.runId)
+      if (row && ["succeeded", "failed", "cancelled"].includes(row.status)) {
+        const events = await listRunEvents(started.runId)
+        const output = (stepId: string) =>
+          events.find((event) => event.type === "step_completed" && event.stepId === stepId)
+            ?.payload as { output?: unknown } | undefined
+        return { row, versionId, output: (stepId: string) => output(stepId)?.output }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    throw new Error(`run ${started.runId} did not settle`)
+  }
+
+  it.each(templates.map((wf) => [wf.id, wf] as const))(
+    "%s publishes once the user's choices are made",
+    async (_id, template) => {
+      const { name, nodes, edges, settings } = configured(template)
+      const { id } = await createWorkflow({ name, nodes, edges, settings })
+      await expect(publishWorkflow(id, 1)).resolves.toMatchObject({ versionId: expect.any(String) })
+    }
+  )
+
+  it.each<[string, Route, string, unknown]>([
+    ["wf_builtin_http_pipeline", {}, "n_rows", [{ title: "First" }, { title: "Second" }]],
+    [
+      "wf_builtin_parallel_analysts",
+      { answer: "security" },
+      "n_format",
+      { winner: "security", text: "**Winner: security**\n\nModel text" },
+    ],
+    [
+      "wf_builtin_inbox_triage_twin",
+      { answer: "billing", payload: { plainText: "Write to me@example.com" } },
+      "n_redact",
+      { redacted: "Write to [email]", originalLength: 23 },
+    ],
+  ])("the published %s runs its code node", async (id, route, codeNodeId, expected) => {
+    const { row, versionId, output } = await runPublished(templateById(id), route)
+    expect({ status: row.status, versionId: row.versionId }).toEqual({
+      status: "succeeded",
+      versionId,
+    })
+    expect(output(codeNodeId)).toEqual(expected)
+  })
+
+  it("covers every shipped template with a code node", () => {
+    expect(
+      templates
+        .filter((wf) => wf.nodes.some((node) => node.type === "data.code"))
+        .map((wf) => wf.id)
+        .sort()
+    ).toEqual([
+      "wf_builtin_http_pipeline",
+      "wf_builtin_inbox_triage_twin",
+      "wf_builtin_parallel_analysts",
+    ])
+  })
 })
 
 describe("what the templates produce", () => {

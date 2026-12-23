@@ -182,7 +182,7 @@ execute: async (ctx) => {
 | --- | --- | --- |
 | `data.transform` | L170 | `map` / `filter` / `sort` / `flatten` / `reduce`. |
 | `data.template` | L566 | String templating. |
-| `data.code` | L582 | `new Function`, `timeoutMs 5000`, non-retryable on fail. |
+| `data.code` | L582 | Runs in a QuickJS WebAssembly guest of its own (`shared/script-runtime.ts`): no process, network, files or host objects, 5 s and 32 MB for the script with its inputs and result. Runs on the calling thread, so a busy loop holds it until the time runs out. Non-retryable on fail; can be published. |
 | `io.http` | L612 | `fetch(url, { signal: ctx.signal })`; 5xx retryable, 4xx not. |
 | `io.webhook.respond` | L1281 | Passthrough, `deliveryDeferred: true`. |
 

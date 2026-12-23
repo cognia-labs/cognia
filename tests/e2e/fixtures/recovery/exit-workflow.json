@@ -2,7 +2,7 @@
   "id": "wf_recovery_exit",
   "schemaVersion": 2,
   "name": "Recovery fault: exit the host process",
-  "description": "Test-only (ADR-0260 S5). A data.code@1 node that calls process.exit(70). In the headless Brain the executor runs it in-process and the Brain exits; on the desktop WebView there is no process and the node fails. Never import it into a real workspace.",
+  "description": "Test-only (ADR-0260 S5). A data.code node that calls process.exit(70) if it can reach the host process. The sandbox has no process, so on every host the node fails and the host keeps running. Never import it into a real workspace.",
   "createdAt": 1764000000000,
   "updatedAt": 1764000000000,
   "nodes": [

@@ -1471,7 +1471,8 @@ Application execution is intentionally dormant on multi-tenant Hosts until it
 has a sandbox binding: every `app-session` route marked `execution` returns
 `503 execution_isolation_unavailable`, even with a healthy pool. Workflow runs,
 chat, batches/resume, human-input resume and MCP currently enter the Host brain,
-where code nodes use `new Function`; installing a pool does not isolate them.
+where code nodes run in an in-process QuickJS sandbox on the brain's own thread;
+installing a pool does not move them out.
 `HostRouteClass`/`HostRoute` document this boundary and regression tests pin it.
 Read-only application routes retain their session/key authentication.
 

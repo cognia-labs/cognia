@@ -175,11 +175,8 @@ describe("the Brain-exit workflow fixture (ADR-0260 S5)", () => {
     expect(exit).not.toHaveBeenCalled()
   })
 
-  it("cannot be published, so only a draft run or an older version runs it", () => {
-    const { workflow } = codeNode()
-    expect(collectWorkflowPublishProblems(workflow)).toContainEqual(
-      expect.objectContaining({ code: "legacyCodeNode", nodeId: "exit" })
-    )
+  it("can be published, because the guest cannot reach the host", () => {
+    expect(collectWorkflowPublishProblems(codeNode().workflow)).toEqual([])
   })
 })
 

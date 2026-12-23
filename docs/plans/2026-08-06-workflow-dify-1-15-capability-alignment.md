@@ -94,7 +94,7 @@ Each milestone requires focused unit/integration tests, `pnpm typecheck`, `pnpm 
 - `accountId` is the ownership boundary for deployments, files, secrets, invocations, conversations, and quotas.
 - Graphs, versions, events, traces, and bundles contain secret references and file references only; public payloads are redacted by default.
 - HTTP v2 denies loopback, private networks, metadata endpoints, DNS rebinding, and redirect-to-private unless an explicit capability grants access.
-- Code v2 executes outside the renderer with CPU, memory, time, network, and filesystem policy. New `data.code@1` publications are blocked.
+- Code v2 executes outside the renderer with CPU, memory, time, network, and filesystem policy. New `data.code@1` publications are blocked. (2026-12-23: open again without a version 2. `data.code@1` itself now runs in a QuickJS guest with time and memory limits and no network or files. It still runs on the calling thread.)
 - Portal tokens bind deployment, expiry, origin, scope, rate policy, and revocation state.
 - Run/node spans carry low-cardinality workflow/version/deployment/entrypoint/caller dimensions. Audit events record admission, deployment changes, Human Input transitions, file access, and administrative actions.
 

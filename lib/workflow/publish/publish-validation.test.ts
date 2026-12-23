@@ -83,13 +83,15 @@ describe("publish gate", () => {
     )
   })
 
-  it("refuses the legacy data.code@1 executor", () => {
-    const problems = collectWorkflowPublishProblems(
-      workflow([node("t", "trigger.manual"), node("c", "data.code", { code: "return 1" })])
-    )
-    expect(problems).toContainEqual(
-      expect.objectContaining({ code: "legacyCodeNode", nodeId: "c" })
-    )
+  it("accepts a code node, and refuses one without code", () => {
+    const problems = (code: string) =>
+      collectWorkflowPublishProblems(
+        workflow([node("t", "trigger.manual"), node("c", "data.code", { code })])
+      )
+    expect(problems("return 1")).toEqual([])
+    expect(problems("")).toEqual([
+      expect.objectContaining({ code: "nodeParam", nodeId: "c", field: "code" }),
+    ])
   })
 
   it("reports envelope errors alone when the schema rejects the definition", () => {

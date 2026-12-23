@@ -182,7 +182,7 @@ execute: async (ctx) => {
 | --- | --- | --- |
 | `data.transform` | L170 | `map` / `filter` / `sort` / `flatten` / `reduce`。 |
 | `data.template` | L566 | 字符串模板。 |
-| `data.code` | L582 | `new Function`，`timeoutMs 5000`，失败时不可重试。 |
+| `data.code` | L582 | 每次在独立的 QuickJS WebAssembly 沙箱中运行（`shared/script-runtime.ts`）：访问不到进程、网络、文件或宿主对象；限时 5 秒，脚本连同输入和结果共用 32 MB。它占用调用方的线程，死循环会占住该线程直到超时。失败时不可重试；可以发布。 |
 | `io.http` | L612 | `fetch(url, { signal: ctx.signal })`；5xx 可重试，4xx 不可。 |
 | `io.webhook.respond` | L1281 | 透传，`deliveryDeferred: true`。 |
 

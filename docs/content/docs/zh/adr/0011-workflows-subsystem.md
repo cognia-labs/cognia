@@ -120,7 +120,7 @@ Phase 1 交付 23 个真实（非桩）执行器：
 | `flow.subworkflow`        | 递归 `runWorkflow` 调用；子工作流失败时不可重试                                             |
 | `data.transform`          | 经 `$item` 表达式对数组做 map/filter/sort/flatten/reduce                                    |
 | `data.template`           | Mustache 风格 `{{ }}` 渲染（已由 step-executor 展开）                                       |
-| `data.code`               | 沙箱化 `Function()`，5 秒超时，支持 async                                                   |
+| `data.code`               | QuickJS WebAssembly 沙箱中的 JS，限 5 秒和 32 MB，支持 async                                                   |
 | `io.http`                 | 真实 `fetch`，带 content-type 嗅探；5xx 可重试 / 4xx 不可                                   |
 | `io.webhook.respond`      | 暂存一个响应；投递推迟到 Phase 5b webhook 路由                                              |
 | `action.character.create` | `createCharacter` Dexie 写入                                                                |

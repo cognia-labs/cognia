@@ -75,16 +75,6 @@ export function collectWorkflowPublishProblems(workflow: VisualWorkflow): Workfl
   }
 
   const problems: WorkflowPublishProblem[] = []
-  for (const node of workflow.nodes) {
-    if (node.type === "data.code" && node.typeVersion === 1) {
-      problems.push({
-        code: "legacyCodeNode",
-        nodeId: node.id,
-        message: `node ${node.id} uses data.code@1; migrate it to the isolated data.code@2 executor before publishing`,
-      })
-    }
-  }
-
   const { diagnostics } = runDiagnostics({ workflow, isWeb: false })
   for (const diagnostic of diagnostics) {
     if (diagnostic.severity !== "error") continue

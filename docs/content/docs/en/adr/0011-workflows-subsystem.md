@@ -161,7 +161,7 @@ Phase 1 ships 23 real (non-stub) executors:
 | `flow.subworkflow`        | Recursive `runWorkflow` invocation; non-retryable on subworkflow failure                    |
 | `data.transform`          | map/filter/sort/flatten/reduce over arrays via `$item` expressions                          |
 | `data.template`           | Mustache-style `{{ }}` rendering (already expanded by step-executor)                        |
-| `data.code`               | Sandboxed `Function()` with 5 s timeout, async support                                      |
+| `data.code`               | JS in a QuickJS WebAssembly sandbox, 5 s and 32 MB limits, async support                    |
 | `io.http`                 | Real `fetch` with content-type sniffing; 5xx retryable / 4xx not                            |
 | `io.webhook.respond`      | Stages a response; delivery deferred until Phase 5b webhook routing                         |
 | `action.character.create` | `createCharacter` Dexie write                                                               |
