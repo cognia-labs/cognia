@@ -3,9 +3,9 @@
  *
  * The store itself is now driven directly on disk by `SqliteIDBFactory`
  * (`lib/db/sqlite-indexeddb/`), eliminating the dual-database `fake-indexeddb`
- * + `durability_rows_codec1` mirror. This module exposes path helpers, offline
- * `VACUUM` compaction (`durability compact`), and a read-only table inspection
- * helper for diagnostics and tests.
+ * + `durability_rows_codec1` mirror. This module exposes path helpers, a copy
+ * of a live store, offline `VACUUM` compaction (`durability compact`), and a
+ * read-only table inspection helper for diagnostics and tests.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -22,7 +22,7 @@ import { DurabilityFault } from "./types"
 
 export { sqliteDir, sqliteFile }
 
-function listAuxiliarySqliteFiles(root: string): string[] {
+export function listAuxiliarySqliteFiles(root: string): string[] {
   const dir = sqliteDir(root)
   if (!fs.existsSync(dir)) return []
   return fs
@@ -30,6 +30,60 @@ function listAuxiliarySqliteFiles(root: string): string[] {
     .filter((entry) => entry.startsWith("db-") && entry.endsWith(".sqlite"))
     .sort()
     .map((entry) => path.join(dir, entry))
+}
+
+const SQLITE_FILE_SUFFIXES = ["", "-wal", "-journal"]
+
+function fileVersion(file: string): string | undefined {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false })
+  return stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+}
+
+/**
+ * Copy a SQLite main file and its WAL or journal while another process may be
+ * writing them, without touching the originals (a read-only connection would
+ * create `-shm`). A main file and a WAL read at different moments are not one
+ * database, so the copy only counts when nothing changed meanwhile.
+ *
+ * @returns false when the source is missing or every attempt overlapped a
+ * write; `destination` is then absent.
+ */
+export function copyStableSqliteFiles(source: string, destination: string, attempts = 2): boolean {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const before = SQLITE_FILE_SUFFIXES.map((suffix) => fileVersion(source + suffix))
+    try {
+      SQLITE_FILE_SUFFIXES.forEach((suffix, index) => {
+        if (before[index]) fs.copyFileSync(source + suffix, destination + suffix)
+      })
+      if (
+        before[0] &&
+        SQLITE_FILE_SUFFIXES.every(
+          (suffix, index) => before[index] === fileVersion(source + suffix)
+        )
+      ) {
+        return true
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    }
+    for (const suffix of SQLITE_FILE_SUFFIXES) fs.rmSync(destination + suffix, { force: true })
+  }
+  return false
+}
+
+/**
+ * Copy a store its owner may keep writing. When commits arrive faster than the
+ * files can be copied, SQLite takes the snapshot, reading through the `-shm`
+ * that such an owner has already created.
+ */
+export function copyLiveSqliteFile(source: string, destination: string): void {
+  if (copyStableSqliteFiles(source, destination)) return
+  const db = new DatabaseSync(source, { readOnly: true })
+  try {
+    db.prepare("VACUUM INTO ?").run(destination)
+  } finally {
+    db.close()
+  }
 }
 
 /**

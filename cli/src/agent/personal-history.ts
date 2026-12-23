@@ -1,6 +1,7 @@
 /** Adapt the CLI's canonical JSONL records to the Host's one visibility filter. */
 import fs from "node:fs"
 import type { SendOptions } from "@cognia/agent-config-types"
+import { createLogger } from "@cognia/logging"
 import {
   effectivePersonalMarks,
   withholdForReaders,
@@ -53,7 +54,16 @@ export async function captureCliReply(
       outcome = "cancelled"
     throw error
   } finally {
-    await finishToolExecutionRun(executionRunId, outcome)
+    try {
+      await finishToolExecutionRun(executionRunId, outcome)
+    } catch (error) {
+      // Another process can take over the store mid-turn. That must not replace
+      // the reply, or the turn's own error, with a write error.
+      createLogger("cli.turn").warn("the turn's run could not be closed", {
+        executionRunId,
+        error: String(error),
+      })
+    }
   }
 }
 

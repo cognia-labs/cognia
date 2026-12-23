@@ -4,6 +4,8 @@ import path from "node:path"
 
 import { createRebindableIdbFactory, SqliteIDBFactory } from "./idb-factory"
 import { binaryDir, writeBinarySync } from "./binary-store"
+import { ReadOnlyError } from "./errors"
+import { verifySqliteIdbFile } from "./sqlite-backend"
 import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 
 describe("sqlite-indexeddb idb-factory", () => {
@@ -166,5 +168,128 @@ describe("sqlite-indexeddb idb-factory", () => {
     } finally {
       f.closeAll()
     }
+  })
+
+  describe("binaries and ownership", () => {
+    const openFiles = (factory: IDBFactory, name = "CogniaDB") =>
+      new Promise<IDBDatabase>((resolve, reject) => {
+        const request = factory.open(name, 1)
+        request.onupgradeneeded = () => request.result.createObjectStore("files", { keyPath: "id" })
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+    const run = <T>(
+      db: IDBDatabase,
+      mode: IDBTransactionMode,
+      act: (store: IDBObjectStore) => IDBRequest<T>
+    ) =>
+      new Promise<T>((resolve, reject) => {
+        const tx = db.transaction("files", mode)
+        const request = act(tx.objectStore("files"))
+        tx.oncomplete = () => resolve(request.result)
+        tx.onabort = () => reject(tx.error)
+      })
+    type FileRow = { id: string; blob: Blob }
+
+    it("stores a held Blob again after its row was deleted and its file collected", async () => {
+      const options = {
+        mode: "disk",
+        sqliteDir: path.join(root, "sqlite"),
+        binaryRoot: root,
+      } as const
+      const bytes = new Uint8Array(24 * 1024).fill(0x4d)
+      const factory = new SqliteIDBFactory(options)
+      try {
+        const db = await openFiles(factory)
+        await run(db, "readwrite", (store) => store.put({ id: "a", blob: new Blob([bytes]) }))
+        const held = (await run(db, "readonly", (store) => store.get("a"))) as FileRow
+        await run(db, "readwrite", (store) => store.delete("a"))
+        for (const name of fs.readdirSync(binaryDir(root))) {
+          fs.utimesSync(path.join(binaryDir(root), name), 1, 1)
+        }
+        expect(factory.maintainAll().flatMap((result) => result.prunedBinaries)).toHaveLength(1)
+        await run(db, "readwrite", (store) => store.put({ id: "b", blob: held.blob }))
+      } finally {
+        factory.closeAll()
+      }
+
+      expect(verifySqliteIdbFile(path.join(options.sqliteDir, "store.sqlite"), root)).toMatchObject(
+        {
+          recordCount: 1,
+          binaryRefCount: 1,
+        }
+      )
+      const reopened = new SqliteIDBFactory(options)
+      try {
+        const db = await openFiles(reopened)
+        const row = (await run(db, "readonly", (store) => store.get("b"))) as FileRow
+        expect(new Uint8Array(await row.blob.arrayBuffer())).toEqual(bytes)
+      } finally {
+        reopened.closeAll()
+      }
+    })
+
+    it("keeps a replica's large values in its own file and leaves the owner's directory alone", async () => {
+      const owner = path.join(root, "owner")
+      fs.mkdirSync(owner)
+      const orphan = writeBinarySync(owner, new Uint8Array([1, 2, 3]))
+      fs.utimesSync(path.join(binaryDir(owner), orphan), 1, 1)
+      const bytes = new Uint8Array(24 * 1024).fill(0x4e)
+      const replica = new SqliteIDBFactory({
+        mode: "disk",
+        sqliteDir: path.join(root, "copy", "sqlite"),
+        binaryRoot: owner,
+        replica: true,
+      })
+      try {
+        const db = await openFiles(replica)
+        await run(db, "readwrite", (store) => store.put({ id: "a", blob: new Blob([bytes]) }))
+        const row = (await run(db, "readonly", (store) => store.get("a"))) as FileRow
+        expect(new Uint8Array(await row.blob.arrayBuffer())).toEqual(bytes)
+        replica.maintainAll()
+        expect(fs.readdirSync(binaryDir(owner))).toEqual([orphan])
+      } finally {
+        replica.closeAll()
+      }
+    })
+
+    it("refuses upgrades and deletes with an error event once ownership is gone", async () => {
+      let owned = true
+      const sqliteDir = path.join(root, "sqlite")
+      const factory = new SqliteIDBFactory({
+        mode: "disk",
+        sqliteDir,
+        binaryRoot: root,
+        assertWritable: () => {
+          if (!owned) throw new ReadOnlyError("not the owner")
+        },
+      })
+      const failure = (request: IDBOpenDBRequest) =>
+        new Promise<string | undefined>((resolve, reject) => {
+          request.onsuccess = () => reject(new Error("request succeeded"))
+          request.onerror = () => resolve(request.error?.name)
+        })
+      const auxiliary = "CogniaDB-router-fusion-v1"
+      try {
+        for (const name of ["CogniaDB", auxiliary]) (await openFiles(factory, name)).close()
+        const files = fs.readdirSync(sqliteDir).filter((name) => name.endsWith(".sqlite"))
+        owned = false
+        for (const name of ["CogniaDB", auxiliary]) {
+          expect(await failure(factory.open(name, 2))).toBe("ReadOnlyError")
+          expect(await failure(factory.deleteDatabase(name))).toBe("ReadOnlyError")
+        }
+        expect(await failure(factory.open("CogniaDB-new", 1))).toBe("ReadOnlyError")
+        expect(fs.readdirSync(sqliteDir).filter((name) => name.endsWith(".sqlite"))).toEqual(files)
+
+        owned = true
+        for (const name of ["CogniaDB", auxiliary]) {
+          const db = await openFiles(factory, name)
+          expect(db.version).toBe(1)
+          db.close()
+        }
+      } finally {
+        factory.closeAll()
+      }
+    })
   })
 })

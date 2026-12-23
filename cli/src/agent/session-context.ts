@@ -35,7 +35,7 @@ import { toBuildContext } from "../config/to-build-context"
 import { loadMcpServers } from "../mcp/load-mcp-config"
 import { applyDisabled, readDisabled, readDisabledTools } from "../mcp/mcp-state"
 import { readEnabled } from "../skill/skill-state"
-import { ensureCliDb, CliDbSnapshotError } from "../db/bootstrap"
+import { CliDbSnapshotError, ensureCliDb, getOpenCliDbMode } from "../db/bootstrap"
 import { primeCliPromptOverrides, type PrimedCliPromptOverrides } from "./prompt-overrides"
 import { ensurePluginRuntime } from "../plugin/plugin-runtime"
 import { resolveDevPluginsDir } from "../plugin/dev-plugins"
@@ -542,12 +542,18 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
         ? buildContentOverride(prompt, config.cwd)
         : buildAttachmentContent(prompt, config.cwd, {
             persistSource: async (source) => {
+              const { putSessionAsset } = await import("@/lib/db/session-assets")
+              await ensureDb()
+              if (getOpenCliDbMode() === "read-only") {
+                // Readable for the rest of this process, but not on record as kept.
+                await putSessionAsset({ sessionId, ...source, temporary: true })
+                return
+              }
               if (!attachmentSessionReady) {
                 const { ensureSessionRow } = await import("./cli-session-store")
                 await ensureSessionRow(sessionId, config, { ensureDb })
                 attachmentSessionReady = true
               }
-              const { putSessionAsset } = await import("@/lib/db/session-assets")
               await putSessionAsset({ sessionId, ...source })
             },
             provider: activeProvider,

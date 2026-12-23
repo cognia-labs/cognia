@@ -375,7 +375,7 @@ export class SqliteIDBObjectStore implements CursorSourceLike {
 
     // Clone & validate value synchronously at call time (throws DataCloneError immediately)
     const prepared = prepareValueForStorage(value, {
-      binaryRoot: tx._engine.binaryRoot,
+      binaryRoot: tx._engine.binaryWriteRoot,
       allowMemoryHostObjects: tx._engine.mode === "memory",
     })
 
@@ -399,7 +399,7 @@ export class SqliteIDBObjectStore implements CursorSourceLike {
       return tx._execRequest<IdbValidKey>(
         this,
         (conn) => {
-          const encoded = prepared.encodeSync(tx._engine.binaryRoot)
+          const encoded = prepared.encodeSync(tx._engine.binaryWriteRoot)
           return tx._engine.storeRecord(
             conn,
             storeMeta,
@@ -427,7 +427,7 @@ export class SqliteIDBObjectStore implements CursorSourceLike {
       {
         mutating: true,
         storeName: storeMeta.name,
-        preStage: () => prepared.encodeAsync(tx._engine.binaryRoot),
+        preStage: () => prepared.encodeAsync(tx._engine.binaryWriteRoot),
       }
     )
   }

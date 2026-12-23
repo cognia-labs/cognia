@@ -78,4 +78,71 @@ describe("persistence operations verifyDurability", () => {
     expect(damaged.faults[0].code).toBe("sqlite-integrity-failure")
     expect(damaged.faults[0].message).toMatch(/unsupported.*codec.*99/i)
   })
+
+  describe("auxiliary stores and derived data", () => {
+    const auxiliaryName = "CogniaDB-router-fusion-v1"
+
+    beforeEach(async () => {
+      const factory = installSqliteIndexedDb({
+        mode: "disk",
+        sqliteDir: sqliteDir(root),
+        binaryRoot: root,
+        rebindable: true,
+        force: true,
+      })
+      for (const name of ["CogniaDB", auxiliaryName]) {
+        const db = new Dexie(name)
+        db.version(1).stores({ runs: "id, session" })
+        await db.open()
+        await db.table("runs").put({ id: "r1", session: "s1" })
+        db.close()
+      }
+      factory.closeAll()
+    })
+
+    const auxiliaryFile = () =>
+      fs
+        .readdirSync(sqliteDir(root))
+        .find((name) => name.startsWith("db-") && name.endsWith(".sqlite"))!
+    const damage = (file: string, sql: string) => {
+      const raw = new DatabaseSync(path.join(sqliteDir(root), file))
+      raw.exec(sql)
+      raw.close()
+    }
+
+    it("verifies every store the account holds", async () => {
+      const healthy = await verifyDurability(root)
+      expect(healthy.faults).toEqual([])
+      expect(healthy.stores).toEqual(
+        ["store.sqlite", auxiliaryFile()].map((file) =>
+          expect.objectContaining({ file, recordCount: 1, binaryRefCount: 0, fault: null })
+        )
+      )
+
+      damage(auxiliaryFile(), "UPDATE idb_records SET value_codec = 99;")
+      const damaged = await verifyDurability(root)
+      expect(damaged.sqliteSequence).toBe(healthy.sqliteSequence)
+      expect(damaged.faults).toEqual([
+        {
+          code: "sqlite-integrity-failure",
+          message: expect.stringMatching(new RegExp(`^${auxiliaryFile()}: .*codec: 99`)),
+          sequence: null,
+        },
+      ])
+      expect(damaged.stores.map((store) => store.fault?.check ?? null)).toEqual([null, "records"])
+    })
+
+    it("reports an index that no longer matches its records as derived data", async () => {
+      damage("store.sqlite", "DELETE FROM idb_index_entries;")
+      const status = await verifyDurability(root)
+      expect(status.faults).toEqual([
+        {
+          code: "index-inconsistent",
+          message: expect.stringContaining("CogniaDB.runs.session (1 missing, 0 unexpected)"),
+          sequence: null,
+        },
+      ])
+      expect(status.stores[0].fault?.check).toBe("indexes")
+    })
+  })
 })

@@ -22,6 +22,7 @@ import {
   SqliteDOMStringList,
   SqliteEvent,
   SqliteEventTarget,
+  toDomException,
   TransactionInactiveError,
 } from "./errors"
 import { SqliteIDBRequest } from "./idb-request"
@@ -291,6 +292,8 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
     let stageError: unknown = null
     let stageFailed = false
     try {
+      // Staging writes side files, so it needs the same ownership as the row.
+      this._engine.assertWritable()
       staged = await item.preStage!()
     } catch (err) {
       stageFailed = true
@@ -314,13 +317,7 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
     // For read-only requests on a `readwrite` transaction that hasn't written yet,
     // use a short-lived read connection so we do not hold `BEGIN IMMEDIATE`.
     let transientReadConn: ManagedConnection | null = null
-    let conn: ManagedConnection
-    if (!mutating && this.mode === "readwrite" && !this._conn) {
-      transientReadConn = this._engine.beginRead()
-      conn = transientReadConn
-    } else {
-      conn = this._ensureConn()
-    }
+    let conn: ManagedConnection | null = null
 
     let useSavepoint = false
     let succeeded = false
@@ -328,6 +325,14 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
     let caughtError: unknown = null
 
     try {
+      // Opening the connection fails like the request itself: a throw out of
+      // here would leave the macrotask and end the process.
+      if (!mutating && this.mode === "readwrite" && !this._conn) {
+        transientReadConn = this._engine.beginRead()
+        conn = transientReadConn
+      } else {
+        conn = this._ensureConn()
+      }
       if (mutating) {
         this._hadWrite = true
         if (storeName) {
@@ -347,7 +352,7 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
       }
       succeeded = true
     } catch (error) {
-      if (useSavepoint) {
+      if (useSavepoint && conn) {
         try {
           this._engine.rollbackToSavepoint(conn, "sp_req")
         } catch {
@@ -481,11 +486,8 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
         }
       }
     } catch (error) {
-      const domErr =
-        error instanceof DOMException
-          ? error
-          : new AbortError(error instanceof Error ? error.message : String(error))
-      this.error = domErr
+      if (conn && this.mode !== "readonly") this._rollback()
+      this.error = toDomException(error)
       this.db._onTransactionFinished(this, null)
       const abortEv = new SqliteEvent("abort", { bubbles: true, cancelable: false })
       abortEv._eventPath = [this.db as unknown as SqliteEventTarget]
@@ -513,6 +515,10 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
     this._abortWithError(null)
   }
 
+  private _rollback(): void {
+    this._engine.rollbackWrite(this.mode === "versionchange" || this._touchedAutoInc)
+  }
+
   _abortWithError(domError: DOMException | null): void {
     if (this._state === "finished") return
     this._state = "finished"
@@ -524,7 +530,7 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
       if (this.mode === "readonly") {
         this._engine.endRead(conn)
       } else {
-        this._engine.rollbackWrite(this.mode === "versionchange" || this._touchedAutoInc)
+        this._rollback()
       }
     }
 

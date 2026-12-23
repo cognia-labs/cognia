@@ -2555,3 +2555,136 @@ describe("publishing the first CLI SQLite store", () => {
     }
   })
 })
+
+describe("the on-disk store while another process owns it", () => {
+  let home: string
+  let temporary: string
+  let lockFile: string
+  let sqliteFile: string
+
+  async function resetDatabases() {
+    const { __resetDbForTesting } = await import("@/lib/db/schema")
+    __resetDbForTesting()
+    __resetCliDbForTesting()
+  }
+
+  /** Another live process of this host replaces the lock record. */
+  function takeOverLock() {
+    fs.writeFileSync(
+      lockFile,
+      JSON.stringify({
+        lockVersion: 1,
+        pid: process.pid,
+        host: os.hostname(),
+        startedAt: new Date().toISOString(),
+        token: "held-elsewhere",
+        heartbeatAt: Date.now(),
+        cliVersion: "9.9.9",
+      })
+    )
+  }
+
+  async function memories() {
+    const { getDb } = await import("@/lib/db/schema")
+    return getDb().table("memories")
+  }
+
+  const replicas = () => fs.readdirSync(temporary)
+
+  beforeEach(async () => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "cli-owned-"))
+    temporary = path.join(home, "tmp")
+    fs.mkdirSync(temporary)
+    lockFile = path.join(home, "db.json.lock")
+    sqliteFile = path.join(home, "sqlite-db", "sqlite", "store.sqlite")
+    jest.spyOn(os, "tmpdir").mockReturnValue(temporary)
+    await resetDatabases()
+    const handle = await ensureCliDb({ home })
+    await (await memories()).put({ id: "kept", text: "before" })
+    await handle.dispose()
+    await resetDatabases()
+  })
+
+  afterEach(async () => {
+    await disposeOpenCliDb()
+    await resetDatabases()
+    jest.restoreAllMocks()
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+
+  it("refuses writes through a table obtained before the lock was lost", async () => {
+    const handle = await ensureCliDb({ home })
+    const table = await memories()
+    takeOverLock()
+
+    await expect(table.put({ id: "late", text: "lost" })).rejects.toMatchObject({
+      name: "ReadOnlyError",
+    })
+    expect(handle.mode).toBe("read-only")
+    expect(handle.heldBy).toMatchObject({ token: "held-elsewhere" })
+    expect(await table.get("kept")).toMatchObject({ text: "before" })
+    expect(await table.get("late")).toBeUndefined()
+    await handle.dispose()
+    expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).token).toBe("held-elsewhere")
+
+    fs.rmSync(lockFile)
+    await resetDatabases()
+    await ensureCliDb({ home })
+    expect(await (await memories()).toCollection().primaryKeys()).toEqual(["kept"])
+  })
+
+  it("rolls back a transaction that was open when the lock was lost", async () => {
+    await ensureCliDb({ home })
+    const table = await memories()
+    await expect(
+      table.db.transaction("rw", table, async () => {
+        await table.put({ id: "in-flight" })
+        takeOverLock()
+        await table.get("in-flight")
+      })
+    ).rejects.toThrow(/took over .*db\.json; this process can no longer save changes/)
+    expect(await table.get("in-flight")).toBeUndefined()
+  })
+
+  it("keeps a follower's writes in a private copy that disappears with it", async () => {
+    takeOverLock()
+    const before = fs.readFileSync(sqliteFile)
+    const follower = await ensureCliDb({ home })
+    expect(follower.mode).toBe("read-only")
+    expect(replicas()).toEqual([expect.stringMatching(/^cognia-cli-ro-/)])
+    const table = await memories()
+    expect(await table.get("kept")).toMatchObject({ text: "before" })
+
+    const bytes = new Uint8Array(24 * 1024).fill(7)
+    await table.put({ id: "scratch", attachment: new Blob([bytes]) })
+    const row = (await table.get("scratch")) as { attachment: Blob }
+    expect(new Uint8Array(await row.attachment.arrayBuffer())).toEqual(bytes)
+    expect(fs.existsSync(path.join(home, "sqlite-db", "binary"))).toBe(false)
+    expect(fs.readFileSync(sqliteFile).equals(before)).toBe(true)
+
+    await follower.dispose()
+    expect(replicas()).toEqual([])
+  })
+
+  it("removes a follower's copy when the store cannot be opened", async () => {
+    fs.writeFileSync(sqliteFile, "not a database")
+    takeOverLock()
+    await expect(ensureCliDb({ home })).rejects.toThrow(/not a database/)
+    expect(replicas()).toEqual([])
+  })
+
+  it("removes a follower's copy when the process exits without disposing it", async () => {
+    takeOverLock()
+    const listeners = process.listeners("exit")
+    const follower = await ensureCliDb({ home })
+    const [remove, ...others] = process
+      .listeners("exit")
+      .filter((listener) => !listeners.includes(listener))
+    expect(others).toEqual([])
+    expect(replicas()).toHaveLength(1)
+    remove(0)
+    expect(replicas()).toEqual([])
+    await follower.dispose()
+    expect(process.listeners("exit")).toEqual(listeners)
+  })
+})

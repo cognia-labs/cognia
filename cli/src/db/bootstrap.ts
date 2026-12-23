@@ -20,6 +20,7 @@ import { fusionDatabaseName } from "@/lib/router-fusion/gate/database-name"
 import { getDb, recreateActiveDatabaseForSchemaUpgrade, whenSeeded } from "@/lib/db/schema"
 import {
   installSqliteIndexedDb,
+  ReadOnlyError,
   verifySqliteIdbFile,
   type SqliteIDBFactory,
 } from "@/lib/db/sqlite-indexeddb"
@@ -31,6 +32,7 @@ import {
   detectStoreFormat,
   readSqliteIdbMetadata,
 } from "../serve/persistence/legacy-sqlite-v5-migration"
+import { copyLiveSqliteFile, listAuxiliarySqliteFiles } from "../serve/persistence/sqlite"
 
 import { resolveHome } from "../config/load"
 import { installWriteFlush, type DexieLike } from "./write-flush"
@@ -103,11 +105,17 @@ export interface CliDbHandle {
   /**
    * Whether this process persists the store. `"writer"` holds the
    * `${file}.lock` store lock (or runs an injected-seam store, which has no
-   * lock). `"read-only"` is a deliberate dormant mode (Working Rule 7): a
-   * follower restores the snapshot and serves reads, but `scheduleFlush`,
-   * `scheduleTableFlush` and `flush` are no-ops and it NEVER renames,
-   * quarantines, adopts, or deletes a file. Surfaced once via `log.warn`;
-   * pinned in `bootstrap.test.ts`.
+   * lock). `"read-only"` is a deliberate dormant mode (Working Rule 7): it
+   * NEVER changes a file of the store, and `scheduleFlush`,
+   * `scheduleTableFlush` and `flush` are no-ops. Surfaced once via `log.warn`;
+   * pinned in `bootstrap.test.ts`. What a table write does depends on how the
+   * process got there:
+   * - It never owned the store: it works on a private copy that is deleted when
+   *   it exits. Writes succeed there because a turn records its own run, so
+   *   anything that promises durability must check `mode` first.
+   * - It lost the lock: its tables are the owner's store, so every write
+   *   transaction fails with `ReadOnlyError`, also through a table obtained
+   *   earlier. Reads keep working.
    */
   readonly mode: "writer" | "read-only"
   /**
@@ -1100,6 +1108,7 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
   const sqliteDirectory = cliSqliteDir(home)
   const sqliteStorePath = cliSqliteFile(home)
   let diskFactory: SqliteIDBFactory | null = null
+  let replicaDirectory: string | null = null
 
   // ── Single-writer store lock (production table store only) ────────────────
   // Injected-seam stores keep their historical lock-free behaviour. A process
@@ -1122,21 +1131,38 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     }
   }
 
+  function loseStoreLock(): void {
+    if (mode !== "writer") return
+    mode = "read-only"
+    lockLost = true
+    heldBy = readStoreLock(file)
+    // Never fight another writer: the rest of this handle's life is
+    // read-only, and this is the single surfaced notice.
+    log.error(
+      `Lost the database store lock at ${file}; this process switches to read-only and will not persist further database changes.`
+    )
+  }
+
+  /** Guards every write transaction of the on-disk store. */
+  function assertStoreOwned(): void {
+    if (storeLock && !lockLost) {
+      // The heartbeat notices a takeover only seconds later. A missing record
+      // stays its business: nobody else owns the store yet.
+      const holder = readStoreLock(file)
+      if (holder && holder.token !== storeLock.token) loseStoreLock()
+    }
+    if (lockLost) {
+      throw new ReadOnlyError(
+        `${formatStoreLockOwner(heldBy)} took over ${file}; this process can no longer save changes. Restart Cognia to continue.`
+      )
+    }
+  }
+
   if (useTableStore) {
     const acquisition = acquireStoreLock(file)
     if (acquisition.ok) {
       storeLock = acquisition.lock
-      stopLockHeartbeat = startStoreLockHeartbeat(storeLock, file, {}, () => {
-        if (mode !== "writer") return
-        mode = "read-only"
-        lockLost = true
-        heldBy = readStoreLock(file)
-        // Never fight another writer: the rest of this handle's life is
-        // read-only, and this is the single surfaced notice.
-        log.error(
-          `Lost the database store lock at ${file}; this process switches to read-only and will not persist further database changes.`
-        )
-      })
+      stopLockHeartbeat = startStoreLockHeartbeat(storeLock, file, {}, loseStoreLock)
     } else {
       mode = "read-only"
       heldBy = acquisition.heldBy
@@ -1184,7 +1210,7 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
       )
   }
 
-  async function openDiskWriter(directory: string) {
+  async function openDiskStore(directory: string) {
     diskFactory = installSqliteIndexedDb({
       mode: "disk",
       sqliteDir: directory,
@@ -1192,6 +1218,7 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
       synchronous: "NORMAL",
       rebindable: true,
       force: true,
+      ...(replicaDirectory ? { replica: true } : { assertWritable: assertStoreOwned }),
     })
     // An earlier caller may have opened the singleton on the memory factory.
     // A freshly published migration also needs a new instance and seed state.
@@ -1199,6 +1226,36 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     sources = await getDatabases()
     await waitReady()
     for (const source of sources) await source.db.open?.()
+  }
+
+  /** Open the store in `directory`; false when it held no database yet. */
+  async function openPersistedDiskStore(directory: string): Promise<boolean> {
+    const persisted = readSqliteIdbMetadata(path.join(directory, path.basename(sqliteStorePath)))
+    await openDiskStore(directory)
+    if (persisted) await prepareDynamicSchema(sources, persisted.versions, persisted.tables)
+    return persisted !== null
+  }
+
+  function removeReplica(): void {
+    process.removeListener("exit", removeReplica)
+    if (!replicaDirectory) return
+    fs.rmSync(replicaDirectory, { recursive: true, force: true })
+    replicaDirectory = null
+  }
+
+  /** Copy the owner's store files, the per-plugin and Router + Fusion ones included. */
+  function createReplica(): string {
+    // The copy holds the user's data: bind its removal before anything can fail.
+    process.once("exit", removeReplica)
+    replicaDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cli-ro-"))
+    const directory = path.join(replicaDirectory, "sqlite")
+    fs.mkdirSync(directory)
+    for (const source of [sqliteStorePath, ...listAuxiliarySqliteFiles(sqliteRoot)]) {
+      if (fs.existsSync(source)) {
+        copyLiveSqliteFile(source, path.join(directory, path.basename(source)))
+      }
+    }
+    return directory
   }
 
   function closeDiskStore() {
@@ -1211,8 +1268,12 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     }
     sources = []
     fusionSnapshot = undefined
-    diskFactory?.closeAll()
-    diskFactory = null
+    try {
+      diskFactory?.closeAll()
+    } finally {
+      diskFactory = null
+      removeReplica()
+    }
     installSqliteIndexedDb({ mode: "memory", rebindable: true, force: true })
   }
 
@@ -1221,7 +1282,7 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     prepareForManifest: (manifest: TableStoreManifest) => Promise<void>
   ) {
     try {
-      await openDiskWriter(staging)
+      await openDiskStore(staging)
       const manifest = parseTableStoreManifest(fs.readFileSync(manifestFile, "utf8"))
       if (manifest) {
         await prepareForManifest(manifest)
@@ -1322,10 +1383,7 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
           await migrateTableStore(prepareForManifest)
         }
 
-        const persistedMeta = readSqliteIdbMetadata(sqliteStorePath)
-        await openDiskWriter(sqliteDirectory)
-        if (persistedMeta) {
-          await prepareDynamicSchema(sources, persistedMeta.versions, persistedMeta.tables)
+        if (await openPersistedDiskStore(sqliteDirectory)) {
           // Clear excluded append-only tables on restart
           for (const source of sources) {
             const excluded = new Set(source.excludeTables ?? [])
@@ -1349,55 +1407,7 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
 
       // Follower (`mode === "read-only"`): serve reads from an isolated disposable
       // copy of `store.sqlite` (never mutating the writer's directory or files).
-      const followerTmp = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cli-ro-"))
-      const followerSqliteDir = path.join(followerTmp, "sqlite")
-      fs.mkdirSync(followerSqliteDir, { recursive: true })
-      if (fs.existsSync(sqliteStorePath)) {
-        for (const suffix of ["", "-wal", "-journal"]) {
-          const src = `${sqliteStorePath}${suffix}`
-          if (fs.existsSync(src)) {
-            fs.copyFileSync(src, path.join(followerSqliteDir, `store.sqlite${suffix}`))
-          }
-        }
-      }
-      // Also copy auxiliary sibling SQLite databases (per-plugin & Router+Fusion
-      // `db-*.sqlite*`) so read-only followers can read isolated plugin data too.
-      if (fs.existsSync(sqliteDirectory)) {
-        for (const entry of fs.readdirSync(sqliteDirectory)) {
-          if (!entry.startsWith("db-") || !entry.endsWith(".sqlite")) continue
-          const baseSrc = path.join(sqliteDirectory, entry)
-          for (const suffix of ["", "-wal", "-journal"]) {
-            const src = `${baseSrc}${suffix}`
-            if (fs.existsSync(src)) {
-              fs.copyFileSync(src, path.join(followerSqliteDir, `${entry}${suffix}`))
-            }
-          }
-        }
-      }
-      diskFactory = installSqliteIndexedDb({
-        mode: "disk",
-        sqliteDir: followerSqliteDir,
-        binaryRoot: sqliteRoot,
-        synchronous: "NORMAL",
-        rebindable: true,
-        force: true,
-      })
-      sources = await getDatabases()
-      await waitReady()
-      for (const source of sources) await source.db.open?.()
-      const persistedMeta = readSqliteIdbMetadata(path.join(followerSqliteDir, "store.sqlite"))
-      if (persistedMeta) {
-        await prepareDynamicSchema(sources, persistedMeta.versions, persistedMeta.tables)
-      }
-      // Clean up temp copy on dispose via diskFactory close hook
-      const origCloseAll = diskFactory.closeAll.bind(diskFactory)
-      diskFactory.closeAll = () => {
-        try {
-          origCloseAll()
-        } finally {
-          fs.rmSync(followerTmp, { recursive: true, force: true })
-        }
-      }
+      await openPersistedDiskStore(createReplica())
       return
     }
 
@@ -1530,7 +1540,7 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     },
     () => {
       try {
-        if (diskFactory) closeDiskStore()
+        if (diskFactory || replicaDirectory) closeDiskStore()
       } finally {
         releaseStoreLockIfHeld()
       }

@@ -25,9 +25,9 @@ export {
   binaryDir,
   hasLiveWriter,
   INLINE_BINARY_LIMIT,
-  pinBinaryReferences,
   pruneBinaries,
   readBinarySync,
+  syncDirectorySync,
   verifyBinarySync,
   writeBinaryAsync,
   writeBinarySync,
@@ -69,9 +69,11 @@ export {
   compactSqliteIdbFile,
   SQLITE_IDB_SCHEMA_FORMAT,
   SqliteDbEngine,
+  SqliteIdbVerifyError,
   verifySqliteIdbFile,
   type MaintenanceResult,
   type SqliteEngineOptions,
+  type SqliteIdbCheck,
   type SqliteIdbVerifyResult,
 } from "./sqlite-backend"
 

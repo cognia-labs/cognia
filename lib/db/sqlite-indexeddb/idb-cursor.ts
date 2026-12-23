@@ -287,7 +287,7 @@ export class SqliteIDBCursor {
     const storeMeta = this._source._storeMeta
     const currentPk = this._primaryKey!
     const prepared = prepareValueForStorage(value, {
-      binaryRoot: tx._engine.binaryRoot,
+      binaryRoot: tx._engine.binaryWriteRoot,
       allowMemoryHostObjects: tx._engine.mode === "memory",
     })
 
@@ -308,7 +308,7 @@ export class SqliteIDBCursor {
       return tx._execRequest<IdbValidKey>(
         this,
         (conn) => {
-          const encoded = prepared.encodeSync(tx._engine.binaryRoot)
+          const encoded = prepared.encodeSync(tx._engine.binaryWriteRoot)
           return tx._engine.storeRecord(
             conn,
             storeMeta,
@@ -336,7 +336,7 @@ export class SqliteIDBCursor {
       {
         mutating: true,
         storeName: storeMeta.name,
-        preStage: () => prepared.encodeAsync(tx._engine.binaryRoot),
+        preStage: () => prepared.encodeAsync(tx._engine.binaryWriteRoot),
       }
     )
   }

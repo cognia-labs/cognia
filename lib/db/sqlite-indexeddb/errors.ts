@@ -85,6 +85,12 @@ export class UnknownError extends DOMException {
   }
 }
 
+/** Requests and transactions report DOMExceptions only; anything else becomes an AbortError. */
+export function toDomException(error: unknown): DOMException {
+  if (error instanceof DOMException) return error
+  return new AbortError(error instanceof Error ? error.message : String(error))
+}
+
 /**
  * DOMStringList-compatible array wrapper matching W3C IndexedDB objectStoreNames / indexNames.
  */

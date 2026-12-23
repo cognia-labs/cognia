@@ -2,6 +2,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { ReadOnlyError } from "./errors"
 import { SqliteIDBFactory } from "./idb-factory"
 
 describe("sqlite-indexeddb idb-transaction", () => {
@@ -85,6 +86,104 @@ describe("sqlite-indexeddb idb-transaction", () => {
       expect(readBack.id).toBe("f1")
       expect(new Uint8Array(await readBack.blob.arrayBuffer())).toEqual(bytes)
       db.close()
+    } finally {
+      factory.closeAll()
+    }
+  })
+
+  describe("when the process loses the right to write", () => {
+    let owned: boolean
+    let factory: SqliteIDBFactory
+    let db: IDBDatabase
+
+    const settled = (tx: IDBTransaction) =>
+      new Promise<string>((resolve) => {
+        tx.oncomplete = () => resolve("complete")
+        tx.onabort = () => resolve(`abort:${tx.error?.name}`)
+      })
+    const ids = () =>
+      new Promise<IDBValidKey[]>((resolve, reject) => {
+        const request = db.transaction("items").objectStore("items").getAllKeys()
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+
+    beforeEach(async () => {
+      owned = true
+      factory = new SqliteIDBFactory({
+        mode: "disk",
+        sqliteDir: path.join(root, "sqlite"),
+        binaryRoot: root,
+        assertWritable: () => {
+          if (!owned) throw new ReadOnlyError("not the owner")
+        },
+      })
+      db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = factory.open("CogniaDB", 1)
+        request.onupgradeneeded = () => request.result.createObjectStore("items", { keyPath: "id" })
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+    })
+
+    afterEach(() => factory.closeAll())
+
+    it("fails the request and the transaction of a table reference obtained earlier", async () => {
+      owned = false
+      const tx = db.transaction("items", "readwrite")
+      const request = tx.objectStore("items").put({ id: "late" })
+      const outcome = await settled(tx)
+      expect(request.error?.name).toBe("ReadOnlyError")
+      expect(outcome).toBe("abort:ReadOnlyError")
+      expect(await ids()).toEqual([])
+    })
+
+    it("aborts and rolls back a transaction that had already written", async () => {
+      const tx = db.transaction("items", "readwrite")
+      tx.objectStore("items").put({ id: "in-flight" }).onsuccess = () => {
+        owned = false
+      }
+      expect(await settled(tx)).toBe("abort:ReadOnlyError")
+      expect(await ids()).toEqual([])
+
+      owned = true
+      const retry = db.transaction("items", "readwrite")
+      retry.objectStore("items").put({ id: "retry" })
+      expect(await settled(retry)).toBe("complete")
+      expect(await ids()).toEqual(["retry"])
+    })
+
+    it("writes no side file for a refused large value", async () => {
+      owned = false
+      const tx = db.transaction("items", "readwrite")
+      tx.objectStore("items").put({ id: "blob", blob: new Blob([new Uint8Array(32 * 1024)]) })
+      expect(await settled(tx)).toBe("abort:ReadOnlyError")
+      expect(fs.existsSync(path.join(root, "binary"))).toBe(false)
+    })
+  })
+
+  it("aborts instead of throwing when SQLite cannot open the write transaction", async () => {
+    const sqliteDir = path.join(root, "sqlite")
+    const factory = new SqliteIDBFactory({ mode: "disk", sqliteDir, binaryRoot: root })
+    try {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = factory.open("CogniaDB", 1)
+        request.onupgradeneeded = () => request.result.createObjectStore("items")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const begin = jest
+        .spyOn(factory.getEngine("CogniaDB")!, "beginWrite")
+        .mockImplementation(() => {
+          throw new Error("database is locked")
+        })
+      const tx = db.transaction("items", "readwrite")
+      tx.objectStore("items").put(1, "k")
+      const error = await new Promise<DOMException | null>((resolve) => {
+        tx.onabort = () => resolve(tx.error)
+      })
+      expect(error).toMatchObject({ name: "AbortError", message: "database is locked" })
+      begin.mockRestore()
     } finally {
       factory.closeAll()
     }

@@ -1,12 +1,18 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import Dexie from "dexie"
 
 import { installSqliteIndexedDb } from "@/lib/db/sqlite-indexeddb"
 import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 import { sqliteDir, sqliteFile } from "./backend"
-import { compactSqlite, inspectSqliteStore } from "./sqlite"
+import {
+  compactSqlite,
+  copyLiveSqliteFile,
+  copyStableSqliteFiles,
+  inspectSqliteStore,
+} from "./sqlite"
 import { DurabilityFault } from "./types"
 
 describe("persistence sqlite helpers", () => {
@@ -93,5 +99,63 @@ describe("persistence sqlite helpers", () => {
 
     const compacted = compactSqlite(root)
     expect(compacted.bytesAfter).toBeLessThan(compacted.bytesBefore)
+  })
+
+  describe("copyStableSqliteFiles", () => {
+    const source = () => path.join(root, "live.sqlite")
+    const destination = () => path.join(root, "copy.sqlite")
+    afterEach(() => jest.restoreAllMocks())
+
+    it("copies the main file with its WAL", () => {
+      fs.writeFileSync(source(), "main")
+      fs.writeFileSync(`${source()}-wal`, "wal")
+      expect(copyStableSqliteFiles(source(), destination())).toBe(true)
+      expect(fs.readFileSync(destination(), "utf8")).toBe("main")
+      expect(fs.readFileSync(`${destination()}-wal`, "utf8")).toBe("wal")
+    })
+
+    it("retries a copy that overlapped a write and leaves nothing behind when all do", () => {
+      fs.writeFileSync(source(), "main")
+      const copy = fs.copyFileSync
+      let writes = 1
+      jest.spyOn(fs, "copyFileSync").mockImplementation((from, to) => {
+        copy(from, to)
+        if (writes-- > 0) fs.appendFileSync(`${source()}-wal`, "commit")
+      })
+      expect(copyStableSqliteFiles(source(), destination())).toBe(true)
+      expect(fs.readFileSync(`${destination()}-wal`, "utf8")).toBe("commit")
+
+      writes = Infinity
+      expect(copyStableSqliteFiles(source(), destination())).toBe(false)
+      expect(fs.existsSync(destination())).toBe(false)
+      expect(fs.existsSync(`${destination()}-wal`)).toBe(false)
+    })
+
+    it("lets SQLite take the snapshot when the owner never stops writing", () => {
+      const owner = new DatabaseSync(source())
+      owner.exec("PRAGMA journal_mode = WAL; CREATE TABLE rows (id INTEGER)")
+      const insert = owner.prepare("INSERT INTO rows VALUES (?)")
+      const copy = fs.copyFileSync
+      let commits = 0
+      jest.spyOn(fs, "copyFileSync").mockImplementation((from, to) => {
+        copy(from, to)
+        insert.run((commits += 1))
+      })
+      try {
+        copyLiveSqliteFile(source(), destination())
+        const snapshot = new DatabaseSync(destination(), { readOnly: true })
+        expect(snapshot.prepare("SELECT COUNT(*) AS total FROM rows").get()).toEqual({
+          total: commits,
+        })
+        snapshot.close()
+        expect(commits).toBeGreaterThan(0)
+      } finally {
+        owner.close()
+      }
+    })
+
+    it("reports a source that does not exist", () => {
+      expect(copyStableSqliteFiles(source(), destination())).toBe(false)
+    })
   })
 })

@@ -12,8 +12,11 @@
  *   so `AccountSyncCaptureMiddleware` never mints bogus HLC clocks or outbox rows.
  * - Reuses existing `<root>/binary/<sha256>` side files in-place.
  * - Rebuilds `sessionList` via `prepareRestoredSessionLists`.
- * - Stages into `store.sqlite.migrating`, verifies via `verifySqliteIdbFile`,
- *   retains `store.sqlite.v5.bak`, and atomically renames into `store.sqlite`.
+ * - Stages into `store.sqlite.migrating` and verifies via `verifySqliteIdbFile`.
+ * - Retains `store.sqlite.v5.bak`, a checked snapshot that includes rows still
+ *   in the WAL, before it changes the legacy store.
+ * - Folds the legacy WAL into its main file, so the final rename replaces one
+ *   self-contained file. An interruption anywhere leaves a complete store.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -24,6 +27,7 @@ import { markRemoteTransaction } from "@/lib/account-sync/data/capture-middlewar
 import {
   installSqliteIndexedDb,
   readBinarySync,
+  syncDirectorySync,
   verifySqliteIdbFile,
 } from "@/lib/db/sqlite-indexeddb"
 import {
@@ -37,6 +41,7 @@ import { DurabilityFault } from "./types"
 export const LEGACY_V5_ROWS_TABLE = "durability_rows_codec1"
 const LEGACY_PRE_CODEC1_TABLE = "durability_rows"
 const MIGRATION_BATCH_SIZE = 512
+const SQLITE_BUSY = 5
 
 export type StoreFormatKind =
   "absent" | "sqlite-idb-v1" | "legacy-sqlite-v5" | "legacy-pre-codec-1" | "corrupt"
@@ -276,6 +281,65 @@ function removeSqliteSidecars(filePath: string): void {
   }
 }
 
+/** Snapshot the legacy store, including committed rows that only its WAL holds. */
+function backupLegacyStore(legacyDb: DatabaseSync, backupFile: string): void {
+  const staging = `${backupFile}.tmp`
+  fs.rmSync(staging, { force: true })
+  try {
+    legacyDb.prepare("VACUUM INTO ?").run(staging)
+    const fingerprint = (db: DatabaseSync) =>
+      JSON.stringify(
+        db
+          .prepare(
+            `SELECT (SELECT COUNT(*) FROM ${LEGACY_V5_ROWS_TABLE}) AS total, ` +
+              "(SELECT value FROM durability_meta WHERE key = 'sequence') AS sequence"
+          )
+          .get()
+      )
+    const copy = new DatabaseSync(staging, { readOnly: true })
+    try {
+      assertSqliteIntegrity(copy)
+      if (fingerprint(copy) !== fingerprint(legacyDb)) {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          "the backup of the legacy sqlite-v5 store is incomplete"
+        )
+      }
+    } finally {
+      copy.close()
+    }
+    fs.chmodSync(staging, 0o600)
+    fs.renameSync(staging, backupFile)
+    syncDirectorySync(path.dirname(backupFile))
+  } finally {
+    fs.rmSync(staging, { force: true })
+  }
+}
+
+/**
+ * Move every WAL frame of the legacy store into its main file and drop the WAL.
+ * Deleting a WAL by hand loses its commits, and leaving one behind would apply
+ * it to the file that takes over the name.
+ */
+function foldLegacyWal(file: string): void {
+  const db = new DatabaseSync(file, { timeout: 5000 })
+  try {
+    const { journal_mode: mode } = db.prepare("PRAGMA journal_mode = DELETE").get() as {
+      journal_mode: string
+    }
+    if (mode !== "delete") {
+      throw new DurabilityFault("writer-busy", "another process still has the legacy store open")
+    }
+  } catch (error) {
+    if (((error as { errcode?: number }).errcode ?? 0) % 256 === SQLITE_BUSY) {
+      throw new DurabilityFault("writer-busy", "another process still has the legacy store open")
+    }
+    throw error
+  } finally {
+    db.close()
+  }
+}
+
 /**
  * Migrate a legacy `sqlite-v5` `store.sqlite` into a verified `sqlite-idb-v1`
  * `store.sqlite` in place (with `store.sqlite.v5.bak` safety copy).
@@ -449,20 +513,14 @@ export async function migrateLegacySqliteV5Store(opts: LegacyMigrationOptions): 
 
     // Verify the migrated store completely before touching the original store.sqlite
     verifySqliteIdbFile(migratingFile, opts.root)
+    backupLegacyStore(legacyDb, backupFile)
     legacyDb.close()
+    foldLegacyWal(targetFile)
 
-    // Preserve a backup copy of legacy store.sqlite and atomically promote migrating file
-    fs.copyFileSync(targetFile, backupFile)
-    removeSqliteSidecars(targetFile)
     removeSqliteSidecars(migratingFile)
+    fs.chmodSync(migratingFile, 0o600)
     fs.renameSync(migratingFile, targetFile)
-    if (process.platform !== "win32") {
-      try {
-        fs.chmodSync(targetFile, 0o600)
-      } catch {
-        // ignore
-      }
-    }
+    syncDirectorySync(dir)
 
     return { migratedRows, sequence: legacySchema.sequence }
   } catch (error) {

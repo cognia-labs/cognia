@@ -106,16 +106,32 @@ describe("sqlite-indexeddb value-codec", () => {
     const cloned = structuredClone(decoded.blob)
     expect(cloned.size).toBe(raw.byteLength)
 
-    // Re-putting the unchanged decoded Blob hits WeakMap cache -> no async re-read needed
+    // Re-putting the unchanged decoded Blob references the existing file without reading the Blob.
+    const read = jest.spyOn(decoded.blob, "arrayBuffer")
     const rePrep = prepareValueForStorage(
       { id: "b1", note: "edited", blob: decoded.blob },
       { binaryRoot: root }
     )
-    expect(rePrep.needsAsync).toBe(false)
-    const reEncoded = rePrep.encodeSync(root)
+    expect(rePrep.needsAsync).toBe(true)
+    const reEncoded = await rePrep.encodeAsync(root)
+    expect(read).not.toHaveBeenCalled()
     expect(collectBinaryRefsFromValue(reEncoded.bytes, reEncoded.codec, new Set())).toEqual(
       new Set([ref])
     )
+  })
+
+  it("writes a decoded Blob again when its side file was collected in the meantime", async () => {
+    const raw = new Uint8Array(32 * 1024).fill(0x33)
+    const first = await prepareValueForStorage(
+      { blob: new Blob([raw]) },
+      { binaryRoot: root }
+    ).encodeAsync(root)
+    const held = decodeStoredValue(first.bytes, first.codec, root) as { blob: Blob }
+    fs.rmSync(binaryDir(root), { recursive: true })
+
+    const again = await prepareValueForStorage(held, { binaryRoot: root }).encodeAsync(root)
+    const stored = decodeStoredValue(again.bytes, again.codec, root) as { blob: Blob }
+    expect(new Uint8Array(await stored.blob.arrayBuffer())).toEqual(raw)
   })
 
   it("snapshots mutable Uint8Arrays synchronously and rejects non-cloneables with DataCloneError", async () => {

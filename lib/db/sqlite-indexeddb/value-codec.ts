@@ -20,6 +20,7 @@ import { types } from "node:util"
 import {
   INLINE_BINARY_LIMIT,
   readBinarySync,
+  retainBinaryAsync,
   writeBinaryAsync,
   writeBinarySync,
 } from "./binary-store"
@@ -63,9 +64,10 @@ const TYPED_ARRAY_TAG_GETTER = Object.getOwnPropertyDescriptor(
 )!.get!
 
 /**
- * WeakMap of Blob/File instances decoded from a specific `<root>/binary/<ref>`,
- * enabling O(1) zero-copy re-writes when a row containing an unchanged Blob is
- * updated and `put()` back into the same store.
+ * Blob/File instances known to match a specific `<root>/binary/<ref>`, so a row
+ * holding an unchanged Blob can be `put()` back without copying its bytes. This
+ * only says what the side file held: the GC sweep may have removed it since,
+ * so every write goes through `retainBinaryAsync` before using the reference.
  */
 const knownBlobRefs = new WeakMap<object, { root: string; fileRef: string; byteLength: number }>()
 
@@ -201,18 +203,6 @@ function canUseFastJson(value: unknown, ancestors: Set<object>): boolean {
   return true
 }
 
-export interface StagedBlob {
-  id: number
-  blob: Blob
-  isFile: boolean
-  mediaType: string
-  name?: string
-  lastModified?: number
-  byteLength: number
-  /** Pre-resolved side-file reference when reusing an unchanged decoded Blob. */
-  existingRef?: string
-}
-
 export interface StagedBinary {
   id: number
   bytes: Uint8Array
@@ -225,7 +215,7 @@ export interface PreparedValue {
   readonly needsAsync: boolean
   /** Materialize into SQLite BLOB + optional `<root>/binary/<sha256>` side files. */
   encodeAsync(binaryRoot?: string): Promise<{ codec: StoredValueCodec; bytes: Uint8Array }>
-  /** Synchronous encode (throws if uncached Blobs need async extraction). */
+  /** Synchronous encode (throws when the value holds Blobs, which need async staging). */
   encodeSync(binaryRoot?: string): { codec: StoredValueCodec; bytes: Uint8Array }
   /** Return a fresh in-memory structured clone for key extraction/injection. */
   readonly snapshotValue: unknown
@@ -245,7 +235,7 @@ interface SnapshotContext {
   binaryRoot?: string
   allowMemoryHostObjects: boolean
   seen: Map<object, unknown>
-  pendingBlobs: StagedBlob[]
+  pendingBlobs: Blob[]
   largeBinaries: StagedBinary[]
   hasSpecial: boolean
 }
@@ -290,23 +280,7 @@ function snapshotAndValidate(value: unknown, ctx: SnapshotContext): unknown {
 
   if (isBlobLike(obj)) {
     ctx.hasSpecial = true
-    const cached = knownBlobRefs.get(obj)
-    const existingRef =
-      cached && ctx.binaryRoot && cached.root === ctx.binaryRoot && cached.byteLength === obj.size
-        ? cached.fileRef
-        : undefined
-    const file = isFileLike(obj)
-    const staged: StagedBlob = {
-      id: ctx.pendingBlobs.length,
-      blob: obj,
-      isFile: file,
-      mediaType: obj.type ?? "",
-      name: file ? obj.name : undefined,
-      lastModified: file ? obj.lastModified : undefined,
-      byteLength: obj.size,
-      existingRef,
-    }
-    ctx.pendingBlobs.push(staged)
+    ctx.pendingBlobs.push(obj)
     ctx.seen.set(obj, obj)
     return obj
   }
@@ -763,8 +737,7 @@ export function prepareValueForStorage(
   }
   const snapshotValue = snapshotAndValidate(value, ctx)
   const needsAsync =
-    ctx.pendingBlobs.some((b) => !b.existingRef) ||
-    (Boolean(opts.binaryRoot) && ctx.largeBinaries.length > 0)
+    ctx.pendingBlobs.length > 0 || (Boolean(opts.binaryRoot) && ctx.largeBinaries.length > 0)
 
   const encodeWithStaged = (
     binaryRoot: string | undefined,
@@ -796,32 +769,30 @@ export function prepareValueForStorage(
     snapshotValue,
     encodeSync(binaryRoot = opts.binaryRoot) {
       if (ctx.pendingBlobs.length > 0) {
-        const blobData = new Map<object, { fileRef?: string; bytes?: Uint8Array }>()
-        for (const item of ctx.pendingBlobs) {
-          if (item.existingRef) {
-            blobData.set(item.blob, { fileRef: item.existingRef })
-          } else {
-            throw new Error("Async Blob staging required before encoding.")
-          }
-        }
-        return encodeWithStaged(binaryRoot, blobData)
+        throw new Error("Async Blob staging required before encoding.")
       }
       return encodeWithStaged(binaryRoot)
     },
     async encodeAsync(binaryRoot = opts.binaryRoot) {
       const stagedBlobData = new Map<object, { fileRef?: string; bytes?: Uint8Array }>()
-      for (const item of ctx.pendingBlobs) {
-        if (item.existingRef) {
-          stagedBlobData.set(item.blob, { fileRef: item.existingRef })
+      for (const blob of ctx.pendingBlobs) {
+        const known = knownBlobRefs.get(blob)
+        if (
+          known &&
+          known.root === binaryRoot &&
+          known.byteLength === blob.size &&
+          (await retainBinaryAsync(known.root, known.fileRef, known.byteLength))
+        ) {
+          stagedBlobData.set(blob, { fileRef: known.fileRef })
           continue
         }
-        const bytes = await readBlobBytesAsync(item.blob)
+        const bytes = await readBlobBytesAsync(blob)
         if (binaryRoot && bytes.byteLength > INLINE_BINARY_LIMIT) {
           const fileRef = await writeBinaryAsync(binaryRoot, bytes)
-          knownBlobRefs.set(item.blob, { root: binaryRoot, fileRef, byteLength: bytes.byteLength })
-          stagedBlobData.set(item.blob, { fileRef })
+          knownBlobRefs.set(blob, { root: binaryRoot, fileRef, byteLength: bytes.byteLength })
+          stagedBlobData.set(blob, { fileRef })
         } else {
-          stagedBlobData.set(item.blob, { bytes })
+          stagedBlobData.set(blob, { bytes })
         }
       }
       const stagedBufferRefs = new Map<ArrayBufferLike, string>()

@@ -235,4 +235,102 @@ describe("legacy sqlite-v5 lossless streaming migration", () => {
       factory.closeAll()
     }
   })
+
+  describe("a legacy store whose latest commit is only in its WAL", () => {
+    const dbName = "CogniaDB-mig-test"
+    const row = (id: string) => ({
+      table: "sessions",
+      key: `s:${id}`,
+      value: { id, title: id, createdAt: 1, updatedAt: 1 },
+    })
+    const backupFile = () => path.join(sqliteDir(root), "store.sqlite.v5.bak")
+    const legacyRows = (file: string) => {
+      const db = new DatabaseSync(file, { readOnly: true })
+      try {
+        return {
+          sequence: db.prepare("SELECT value FROM durability_meta").get()?.value,
+          keys: db
+            .prepare(`SELECT row_key FROM ${LEGACY_V5_ROWS_TABLE} ORDER BY row_key`)
+            .all()
+            .map((entry) => entry.row_key),
+        }
+      } finally {
+        db.close()
+      }
+    }
+    const complete = { sequence: "8", keys: ["s:checkpointed", "s:wal-only"] }
+    const migrate = () => {
+      __resetDbForTesting()
+      return migrateLegacySqliteV5Store({
+        root,
+        getSources: async () => [{ name: dbName, db: new CogniaDB(dbName, "mig-test") as never }],
+      })
+    }
+
+    beforeEach(() => {
+      createLegacySqliteV5(
+        root,
+        dbName,
+        CURRENT_SCHEMA_VERSION,
+        ["sessions"],
+        [row("checkpointed")]
+      )
+      const file = sqliteFile(root)
+      const db = new DatabaseSync(file)
+      db.exec("PRAGMA wal_autocheckpoint = 0")
+      db.exec("UPDATE durability_meta SET value = '8'")
+      const added = row("wal-only")
+      db.prepare(`INSERT INTO ${LEGACY_V5_ROWS_TABLE} VALUES (?, ?, ?, ?, 1)`).run(
+        dbName,
+        added.table,
+        added.key,
+        JSON.stringify(added.value)
+      )
+      const [main, wal] = [fs.readFileSync(file), fs.readFileSync(`${file}-wal`)]
+      db.close()
+      // What a killed process leaves behind: an old main file and a hot WAL.
+      fs.writeFileSync(file, main)
+      fs.writeFileSync(`${file}-wal`, wal)
+    })
+
+    afterEach(() => jest.restoreAllMocks())
+
+    it("keeps that commit in the backup and in the migrated store", async () => {
+      expect((await migrate()).migratedRows).toBe(2)
+      expect(legacyRows(backupFile())).toEqual(complete)
+      expect(fs.existsSync(`${backupFile()}-wal`)).toBe(false)
+      const status = await verifyDurability(root)
+      expect(status.faults).toEqual([])
+      expect(status.sqliteSequence).toBe(8)
+    })
+
+    it.each(["store.sqlite.v5.bak", "store.sqlite"])(
+      "keeps a complete legacy store when interrupted before %s is in place",
+      async (interrupted) => {
+        const rename = fs.renameSync
+        const spy = jest.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (path.basename(String(to)) === interrupted) throw new Error("interrupted")
+          rename(from, to)
+        })
+        await expect(migrate()).rejects.toThrow("interrupted")
+        spy.mockRestore()
+
+        expect(detectStoreFormat(sqliteFile(root))).toBe("legacy-sqlite-v5")
+        expect(legacyRows(sqliteFile(root))).toEqual(complete)
+        expect((await migrate()).migratedRows).toBe(2)
+        expect(legacyRows(backupFile())).toEqual(complete)
+      }
+    )
+
+    it("refuses to replace the store while another process has it open", async () => {
+      const other = new DatabaseSync(sqliteFile(root))
+      other.prepare("SELECT COUNT(*) FROM durability_meta").get()
+      try {
+        await expect(migrate()).rejects.toMatchObject({ code: "writer-busy" })
+        expect(legacyRows(sqliteFile(root))).toEqual(complete)
+      } finally {
+        other.close()
+      }
+    })
+  })
 })

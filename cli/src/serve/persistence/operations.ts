@@ -13,7 +13,12 @@ import os from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
-import { readBinarySync, verifySqliteIdbFile } from "@/lib/db/sqlite-indexeddb"
+import {
+  readBinarySync,
+  SqliteIdbVerifyError,
+  verifySqliteIdbFile,
+  type SqliteIdbCheck,
+} from "@/lib/db/sqlite-indexeddb"
 import { decodeSnapshotRows } from "../../db/snapshot"
 import { sqliteFile } from "./backend"
 import {
@@ -21,63 +26,64 @@ import {
   detectStoreFormat,
   LEGACY_V5_ROWS_TABLE,
 } from "./legacy-sqlite-v5-migration"
+import { copyStableSqliteFiles, listAuxiliarySqliteFiles } from "./sqlite"
 import { DURABILITY_BACKEND, DurabilityFault, type DurabilityBackendId } from "./types"
+
+export interface DurabilityFaultRecord {
+  code: string
+  message: string
+  sequence: number | null
+}
+
+export interface DurabilityStoreStatus {
+  /** File name inside `<root>/sqlite`. */
+  file: string
+  sequence: number | null
+  /** Null for a legacy store, which has no such counters. */
+  recordCount: number | null
+  binaryRefCount: number | null
+  /** Null when the store is sound. `check` is null when no check could run. */
+  fault: { code: string; message: string; check: SqliteIdbCheck | null } | null
+}
 
 export interface DurabilityStatus {
   root: string
   backend: DurabilityBackendId
   sqlitePresent: boolean
+  /** Commit sequence of the primary store. */
   sqliteSequence: number | null
-  faults: Array<{ code: string; message: string; sequence: number | null }>
+  /** The primary store and every per-plugin or Router + Fusion store beside it. */
+  stores: DurabilityStoreStatus[]
+  /** Failures of the root and of every store in `stores`. */
+  faults: DurabilityFaultRecord[]
 }
 
-function recordFault(status: DurabilityStatus, error: unknown): void {
+function describeFault(error: unknown): DurabilityFaultRecord {
   if (error instanceof DurabilityFault) {
-    status.faults.push({ code: error.code, message: error.message, sequence: error.sequence })
-    return
+    return { code: error.code, message: error.message, sequence: error.sequence }
   }
-  status.faults.push({
-    code: "sqlite-integrity-failure",
+  return {
+    code:
+      error instanceof SqliteIdbVerifyError && error.check === "indexes"
+        ? "index-inconsistent"
+        : "sqlite-integrity-failure",
     message: error instanceof Error ? error.message : String(error),
     sequence: null,
-  })
-}
-
-const SQLITE_FILES = ["", "-wal", "-journal"]
-
-function fileVersion(file: string): string | undefined {
-  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false })
-  return stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
-}
-
-/**
- * Copy the SQLite main file + active WAL/journal across a stable interval into
- * a disposable temp directory so live files and `-shm` read marks are untouched.
- */
-function withStableCopy<T>(root: string, inspect: (copyFile: string) => T): T {
-  const source = sqliteFile(root)
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-verify-"))
-    try {
-      const copyFile = sqliteFile(temporary)
-      fs.mkdirSync(path.dirname(copyFile), { recursive: true })
-      const before = SQLITE_FILES.map((suffix) => fileVersion(source + suffix))
-      try {
-        SQLITE_FILES.forEach((suffix, index) => {
-          if (before[index]) fs.copyFileSync(source + suffix, copyFile + suffix)
-        })
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
-        throw error
-      }
-      if (SQLITE_FILES.every((suffix, index) => before[index] === fileVersion(source + suffix))) {
-        return inspect(copyFile)
-      }
-    } finally {
-      fs.rmSync(temporary, { recursive: true, force: true })
-    }
   }
-  throw new DurabilityFault("writer-busy", "sqlite files changed during verification")
+}
+
+/** Copy one store file into a disposable directory and inspect the copy. */
+function withStableCopy<T>(source: string, inspect: (copyFile: string) => T): T {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-verify-"))
+  try {
+    const copyFile = path.join(temporary, path.basename(source))
+    if (!copyStableSqliteFiles(source, copyFile)) {
+      throw new DurabilityFault("writer-busy", "sqlite files changed during verification")
+    }
+    return inspect(copyFile)
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true })
+  }
 }
 
 /** Streaming read-only verification for legacy `sqlite-v5` archives (O(1) RAM). */
@@ -187,47 +193,78 @@ function verifyLegacySqliteV5Stream(copyFile: string, binaryRoot: string): numbe
   }
 }
 
+function inspectStore(root: string, file: string): Omit<DurabilityStoreStatus, "fault"> {
+  return withStableCopy(file, (copyFile) => {
+    const format = detectStoreFormat(copyFile)
+    if (format === "sqlite-idb-v1") {
+      const { sequence, recordCount, binaryRefCount } = verifySqliteIdbFile(copyFile, root)
+      return { file: path.basename(file), sequence, recordCount, binaryRefCount }
+    }
+    if (format === "legacy-sqlite-v5") {
+      return {
+        file: path.basename(file),
+        sequence: verifyLegacySqliteV5Stream(copyFile, root),
+        recordCount: null,
+        binaryRefCount: null,
+      }
+    }
+    if (format === "legacy-pre-codec-1") {
+      throw new DurabilityFault(
+        "sqlite-integrity-failure",
+        "sqlite store has no readable rows table: incompatible pre-codec-1 durability_rows table present"
+      )
+    }
+    throw new DurabilityFault(
+      "sqlite-integrity-failure",
+      "sqlite store has no readable IndexedDB or durability tables"
+    )
+  })
+}
+
 /**
- * Inspect an account's store: SQLite `integrity_check`, schema verification,
- * and O(1)-RAM streaming decode of every row (including its binary side files).
+ * Inspect every store of an account, the auxiliary ones included: a backup
+ * archives them all, so it may only be sealed when each of them is sound.
  */
 export async function verifyDurability(root: string): Promise<DurabilityStatus> {
+  const primary = sqliteFile(root)
   const status: DurabilityStatus = {
     root,
     backend: DURABILITY_BACKEND,
-    sqlitePresent: fs.existsSync(sqliteFile(root)),
+    sqlitePresent: fs.existsSync(primary),
     sqliteSequence: null,
+    stores: [],
     faults: [],
   }
+  let files: string[]
   try {
     if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
       throw new DurabilityFault("store-corrupt", `durability root is not a directory: ${root}`)
     }
     if (!status.sqlitePresent) {
-      throw new DurabilityFault("store-corrupt", `no SQLite store at ${sqliteFile(root)}`)
+      throw new DurabilityFault("store-corrupt", `no SQLite store at ${primary}`)
     }
-    status.sqliteSequence = withStableCopy(root, (copyFile) => {
-      const format = detectStoreFormat(copyFile)
-      if (format === "sqlite-idb-v1") {
-        const res = verifySqliteIdbFile(copyFile, root)
-        return res.sequence
-      }
-      if (format === "legacy-sqlite-v5") {
-        return verifyLegacySqliteV5Stream(copyFile, root)
-      }
-      if (format === "legacy-pre-codec-1") {
-        throw new DurabilityFault(
-          "sqlite-integrity-failure",
-          "sqlite store has no readable rows table: incompatible pre-codec-1 durability_rows table present"
-        )
-      }
-      throw new DurabilityFault(
-        "sqlite-integrity-failure",
-        "sqlite store has no readable IndexedDB or durability tables"
-      )
-    })
+    files = [primary, ...listAuxiliarySqliteFiles(root)]
   } catch (error) {
-    recordFault(status, error)
+    status.faults.push(describeFault(error))
+    return status
+  }
+  for (const file of files) {
+    try {
+      const store = inspectStore(root, file)
+      status.stores.push({ ...store, fault: null })
+      if (file === primary) status.sqliteSequence = store.sequence
+    } catch (error) {
+      const name = path.basename(file)
+      const { code, message, sequence } = describeFault(error)
+      status.stores.push({
+        file: name,
+        sequence: null,
+        recordCount: null,
+        binaryRefCount: null,
+        fault: { code, message, check: error instanceof SqliteIdbVerifyError ? error.check : null },
+      })
+      status.faults.push({ code, message: `${name}: ${message}`, sequence })
+    }
   }
   return status
 }

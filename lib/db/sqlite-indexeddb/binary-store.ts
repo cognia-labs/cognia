@@ -103,42 +103,12 @@ export function hasLiveWriter(root: string, store: WriterLeaseStore): boolean {
   }
 }
 
-type PinReader = () => ReadonlySet<string> | null
-const binaryPins = new Map<string, Set<PinReader>>()
-
-/** Protect in-flight side-file references from concurrent GC within this process. */
-export function pinBinaryReferences(root: string, read: PinReader): () => void {
-  const releaseLease = acquireWriterLease(root, "binary", { shared: true })
-  const key = fs.realpathSync(root)
-  let readers = binaryPins.get(key)
-  if (!readers) binaryPins.set(key, (readers = new Set()))
-  readers.add(read)
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    readers.delete(read)
-    if (readers.size === 0) binaryPins.delete(key)
-    releaseLease()
-  }
-}
-
-function pinnedReferences(root: string): Set<string> | null {
-  const references = new Set<string>()
-  const key = fs.realpathSync(root)
-  for (const read of binaryPins.get(key) ?? []) {
-    const pins = read()
-    if (pins === null) return null
-    for (const ref of pins) references.add(ref)
-  }
-  return references
-}
-
 export function binaryDir(root: string): string {
   return path.join(root, "binary")
 }
 
-function syncDirectorySync(dir: string): void {
+/** Make a create, rename or delete inside `dir` survive a power loss. */
+export function syncDirectorySync(dir: string): void {
   if (process.platform === "win32") return
   const fd = fs.openSync(dir, "r")
   try {
@@ -158,6 +128,74 @@ async function syncDirectoryAsync(dir: string): Promise<void> {
   }
 }
 
+const COMPARE_CHUNK_BYTES = 1024 * 1024
+
+/** Same length is not the same content: a damaged file must be replaced, not referenced again. */
+function holdsBytesSync(file: string, bytes: Uint8Array): boolean {
+  const fd = fs.openSync(file, "r")
+  try {
+    if (fs.fstatSync(fd).size !== bytes.byteLength) return false
+    const chunk = Buffer.allocUnsafe(Math.min(COMPARE_CHUNK_BYTES, bytes.byteLength))
+    for (let offset = 0; offset < bytes.byteLength;) {
+      const count = fs.readSync(fd, chunk, 0, chunk.byteLength, offset)
+      if (count === 0 || !chunk.subarray(0, count).equals(bytes.subarray(offset, offset + count))) {
+        return false
+      }
+      offset += count
+    }
+    return true
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+async function holdsBytesAsync(file: string, bytes: Uint8Array): Promise<boolean> {
+  const handle = await fsp.open(file, "r")
+  try {
+    if ((await handle.stat()).size !== bytes.byteLength) return false
+    const chunk = Buffer.allocUnsafe(Math.min(COMPARE_CHUNK_BYTES, bytes.byteLength))
+    for (let offset = 0; offset < bytes.byteLength;) {
+      const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, offset)
+      if (
+        bytesRead === 0 ||
+        !chunk.subarray(0, bytesRead).equals(bytes.subarray(offset, offset + bytesRead))
+      ) {
+        return false
+      }
+      offset += bytesRead
+    }
+    return true
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Restart the GC grace period of a side file a pending write is about to
+ * reference again. False when the file is gone or cut short, in which case the
+ * caller has to persist the bytes anew.
+ */
+export async function retainBinaryAsync(
+  root: string,
+  reference: string,
+  byteLength: number
+): Promise<boolean> {
+  const release = acquireWriterLease(root, "binary", { shared: true })
+  try {
+    const file = path.join(binaryDir(root), reference)
+    const now = new Date()
+    // Touch by path before looking at the size: once this succeeds the sweep
+    // leaves the file alone for longer than any transaction stays open.
+    await fsp.utimes(file, now, now)
+    return (await fsp.stat(file)).size === byteLength
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    throw error
+  } finally {
+    release()
+  }
+}
+
 /** Persist `bytes` synchronously and durably, returning its 64-hex SHA-256 ref. */
 export function writeBinarySync(root: string, bytes: Uint8Array): string {
   const release = acquireWriterLease(root, "binary", { shared: true })
@@ -165,7 +203,7 @@ export function writeBinarySync(root: string, bytes: Uint8Array): string {
     const reference = createHash("sha256").update(bytes).digest("hex")
     const dir = binaryDir(root)
     const file = path.join(dir, reference)
-    if (fs.existsSync(file) && fs.statSync(file).size === bytes.byteLength) {
+    if (fs.existsSync(file) && holdsBytesSync(file, bytes)) {
       const now = new Date()
       fs.utimesSync(file, now, now)
       syncDirectorySync(dir)
@@ -207,10 +245,10 @@ export async function writeBinaryAsync(root: string, bytes: Uint8Array): Promise
     const dir = binaryDir(root)
     const file = path.join(dir, reference)
     try {
-      const stat = await fsp.stat(file)
-      if (stat.size === bytes.byteLength) {
-        const now = new Date()
-        await fsp.utimes(file, now, now)
+      const now = new Date()
+      // Before reading: a sweep between two awaits must not take the file.
+      await fsp.utimes(file, now, now)
+      if (await holdsBytesAsync(file, bytes)) {
         await syncDirectoryAsync(dir)
         return reference
       }
@@ -302,17 +340,13 @@ export function pruneBinaries(
       throw error
     }
     try {
-      const pins = pinnedReferences(root)
-      if (pins === null) return []
       const removed: string[] = []
       for (const name of fs.readdirSync(dir)) {
-        if (keep.has(name) || pins.has(name)) continue
+        if (keep.has(name)) continue
         if (!SHA256_HEX.test(name) && !name.startsWith(".tmp-")) continue
         const file = path.join(dir, name)
         const stat = fs.statSync(file, { throwIfNoEntry: false })
         if (!stat || now - stat.mtimeMs < graceMs) continue
-        const currentPins = pinnedReferences(root)
-        if (currentPins === null || currentPins.has(name)) continue
         fs.rmSync(file, { force: true })
         removed.push(name)
       }

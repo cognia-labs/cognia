@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { McpServer, SendOptions } from "@cognia/agent-config-types"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
@@ -10,7 +10,7 @@ import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 import { createCliContextAssembler, prependTextBlock, twinContextBlock } from "./session-context"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../config/schema"
 import { configureCliLogging } from "../config/cli-logging"
-import { CliDbSnapshotError } from "../db/bootstrap"
+import { CliDbSnapshotError, ensureCliDb } from "../db/bootstrap"
 import type { AgentSummary } from "./discover-agents"
 import {
   buildDispatchAgentManifestEntry,
@@ -646,5 +646,58 @@ describe("Prompt Center overrides (ADR-0236)", () => {
       .resolveSession()
       .catch(() => undefined)
     expect(prime).not.toHaveBeenCalled()
+  })
+})
+
+describe("createCliContextAssembler — attachment sources", () => {
+  let home: string
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "cli-attachment-"))
+    writeFileSync(join(home, "notes.txt"), "attached text")
+  })
+
+  afterEach(async () => {
+    const { disposeOpenCliDb } = await import("../db/bootstrap")
+    await disposeOpenCliDb()
+    const { __resetDbForTesting } = await import("@/lib/db/schema")
+    __resetDbForTesting()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const attach = async () => {
+    const assembler = makeAssembler(
+      { home, buildContent: undefined, ensureDb: () => ensureCliDb({ home }) },
+      cfg({ cwd: home })
+    )
+    const turn = await assembler.resolveTurn("read @notes.txt", await assembler.resolveSession())
+    expect(turn.attachments?.injectedFiles).toEqual(["notes.txt"])
+    const { listSessionAssets } = await import("@/lib/db/session-assets")
+    const { getDb } = await import("@/lib/db/schema")
+    return { assets: await listSessionAssets("s1"), sessions: await getDb().sessions.count() }
+  }
+
+  it("records a kept source when this process owns the store", async () => {
+    const { assets, sessions } = await attach()
+    expect(assets).toEqual([expect.objectContaining({ filename: "notes.txt", temporary: false })])
+    expect(sessions).toBe(1)
+  })
+
+  it("marks the source temporary when another process owns the store", async () => {
+    writeFileSync(
+      join(home, "db.json.lock"),
+      JSON.stringify({
+        lockVersion: 1,
+        pid: process.pid,
+        host: hostname(),
+        startedAt: new Date().toISOString(),
+        token: "held-elsewhere",
+        heartbeatAt: Date.now(),
+        cliVersion: "9.9.9",
+      })
+    )
+    const { assets, sessions } = await attach()
+    expect(assets).toEqual([expect.objectContaining({ filename: "notes.txt", temporary: true })])
+    expect(sessions).toBe(0)
   })
 })

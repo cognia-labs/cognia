@@ -170,6 +170,28 @@ function wrapConnection(db: DatabaseSync, isWriter: boolean): ManagedConnection 
   }
 }
 
+function indexEntryTable(unique: boolean): string {
+  return unique ? "idb_unique_index_entries" : "idb_index_entries"
+}
+
+/** Encoded keys `value` contributes to an index; none when it holds no valid key for it. */
+function indexKeysForValue(
+  idx: Pick<IndexMeta, "keyPath" | "multiEntry">,
+  value: unknown
+): Uint8Array[] {
+  let extracted: ReturnType<typeof extractKey>
+  try {
+    extracted = extractKey(idx.keyPath, value, idx.multiEntry)
+  } catch (error) {
+    // Per W3C IndexedDB: an invalid index key simply omits the record from the index.
+    if (error instanceof DOMException && error.name === "DataError") return []
+    throw error
+  }
+  if (!extracted.found) return []
+  const keys = extracted.multiKeys ?? (extracted.key === undefined ? [] : [extracted.key])
+  return keys.map((key) => encodeIdbKey(key))
+}
+
 export interface SqliteEngineOptions {
   /** `"memory"` uses `:memory:`; `"disk"` persists to `filePath`. */
   mode: "memory" | "disk"
@@ -191,6 +213,17 @@ export interface SqliteEngineOptions {
   checkpointEveryCommits?: number
   /** A sibling may still be reading rows that disappeared from the latest commit. */
   hasSiblingReaders?: () => boolean
+  /**
+   * Throws when this process may no longer write the store. Checked before a
+   * write transaction opens and again before it commits, so a table reference
+   * obtained while the process owned the store cannot confirm a later write.
+   */
+  assertWritable?: () => void
+  /**
+   * The file is a disposable copy of a store another process owns. Writes stay
+   * in the copy: `binaryRoot` belongs to the owner and is only read.
+   */
+  replica?: boolean
 }
 
 export interface CursorRow {
@@ -254,6 +287,10 @@ export class SqliteDbEngine {
   readonly mode: "memory" | "disk"
   readonly filePath?: string
   readonly binaryRoot?: string
+  /** Where new side files go; undefined keeps every binary inline in the row. */
+  readonly binaryWriteRoot?: string
+  private readonly replica: boolean
+  private readonly writeGuard?: () => void
   private readonly synchronous: "FULL" | "NORMAL"
   private readonly cacheKiB: number
   private readonly readerCacheKiB: number
@@ -274,6 +311,9 @@ export class SqliteDbEngine {
     this.mode = opts.mode
     this.filePath = opts.filePath
     this.binaryRoot = opts.binaryRoot
+    this.replica = opts.replica ?? false
+    this.binaryWriteRoot = this.replica ? undefined : opts.binaryRoot
+    this.writeGuard = opts.assertWritable
     this.synchronous = opts.synchronous ?? "FULL"
     this.cacheKiB = opts.cacheKiB ?? DEFAULT_CACHE_KIB
     this.readerCacheKiB = opts.readerCacheKiB ?? DEFAULT_READER_CACHE_KIB
@@ -285,6 +325,8 @@ export class SqliteDbEngine {
       if (!this.filePath) {
         throw new Error("SqliteDbEngine in disk mode requires filePath.")
       }
+      // Opening a store creates its schema.
+      this.assertWritable()
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 })
       if (opts.acquireLease && this.binaryRoot) {
         this.releaseLease = acquireWriterLease(this.binaryRoot, "sqlite")
@@ -350,8 +392,8 @@ export class SqliteDbEngine {
     const w = this.beginWrite()
     try {
       w.prepare("UPDATE idb_meta SET value = ? WHERE key = 'sequence'").run(String(value))
-      this.commitSeq = value
       this.commitWrite(false)
+      this.commitSeq = value
     } catch (error) {
       this.rollbackWrite(false)
       throw error
@@ -470,22 +512,14 @@ export class SqliteDbEngine {
   deleteDatabaseRecord(name: string): boolean {
     const existing = this.metadataCache.get(name)
     if (!existing) return false
-    this.writer.db.exec("BEGIN IMMEDIATE")
+    const writer = this.beginWrite()
     try {
-      this.writer.prepare("DELETE FROM idb_databases WHERE id = ?").run(existing.id)
-      this.commitSeq += 1
-      this.writer
-        .prepare("UPDATE idb_meta SET value = ? WHERE key = 'sequence'")
-        .run(String(this.commitSeq))
-      this.writer.db.exec("COMMIT")
+      writer.prepare("DELETE FROM idb_databases WHERE id = ?").run(existing.id)
+      this.commitWrite()
       this.metadataCache.delete(name)
       return true
     } catch (error) {
-      try {
-        this.writer.db.exec("ROLLBACK")
-      } catch {
-        // Already rolled back.
-      }
+      this.rollbackWrite()
       throw error
     }
   }
@@ -555,20 +589,38 @@ export class SqliteDbEngine {
     this.idleReaders.push(conn)
   }
 
+  /** Throws when this process may not write the store (see `assertWritable` in the options). */
+  assertWritable(): void {
+    this.writeGuard?.()
+  }
+
+  private isWritable(): boolean {
+    try {
+      this.assertWritable()
+      return true
+    } catch {
+      return false
+    }
+  }
+
   beginWrite(): ManagedConnection {
     if (this.closed) throw new Error("SqliteDbEngine is closed.")
+    this.assertWritable()
     this.writer.db.exec("BEGIN IMMEDIATE")
     return this.writer
   }
 
+  /** Commit the open write transaction. On a throw it is still open: call `rollbackWrite`. */
   commitWrite(incrementSequence = true): number {
+    this.assertWritable()
+    const sequence = incrementSequence ? this.commitSeq + 1 : this.commitSeq
     if (incrementSequence) {
-      this.commitSeq += 1
       this.writer
         .prepare("UPDATE idb_meta SET value = ? WHERE key = 'sequence'")
-        .run(String(this.commitSeq))
+        .run(String(sequence))
     }
     this.writer.db.exec("COMMIT")
+    this.commitSeq = sequence
     if (this.mode === "disk" && this.checkpointEveryCommits > 0) {
       this.commitsSinceMaintain += 1
       if (this.commitsSinceMaintain >= this.checkpointEveryCommits) {
@@ -750,30 +802,14 @@ export class SqliteDbEngine {
     pkBytes: Uint8Array,
     value: unknown
   ): void {
-    let extracted: { found: boolean; key?: IdbValidKey; multiKeys?: IdbValidKey[] }
-    try {
-      extracted = extractKey(idx.keyPath, value, idx.multiEntry)
-    } catch (error) {
-      // Per W3C IndexedDB: an invalid index key simply omits the record from the index.
-      if (error instanceof DOMException && error.name === "DataError") return
-      throw error
-    }
-    if (!extracted.found) return
-
-    const keys =
-      idx.multiEntry && extracted.multiKeys
-        ? extracted.multiKeys
-        : extracted.key !== undefined
-          ? [extracted.key]
-          : []
+    const keys = indexKeysForValue(idx, value)
     if (keys.length === 0) return
 
-    const table = idx.unique ? "idb_unique_index_entries" : "idb_index_entries"
     const stmt = conn.prepare(
-      `INSERT INTO ${table} (index_id, index_key, primary_key, record_row_id) VALUES (?, ?, ?, ?)`
+      `INSERT INTO ${indexEntryTable(idx.unique)} ` +
+        "(index_id, index_key, primary_key, record_row_id) VALUES (?, ?, ?, ?)"
     )
-    for (const k of keys) {
-      const idxKeyBytes = encodeIdbKey(k)
+    for (const idxKeyBytes of keys) {
       try {
         stmt.run(idx.id, idxKeyBytes, pkBytes, rowId)
       } catch (error) {
@@ -1037,7 +1073,7 @@ export class SqliteDbEngine {
   // ── Index Reads ────────────────────────────────────────────────────────────
 
   private indexTable(idx: IndexMeta): string {
-    return idx.unique ? "idb_unique_index_entries" : "idb_index_entries"
+    return indexEntryTable(idx.unique)
   }
 
   getIndexValue(conn: ManagedConnection, idx: IndexMeta, range: SqliteIDBKeyRange): unknown {
@@ -1461,7 +1497,7 @@ export class SqliteDbEngine {
   // ── Upkeep, Verification & Shutdown ────────────────────────────────────────
 
   maintain(collectBinaries = true): MaintenanceResult {
-    if (this.closed || this.mode !== "disk") {
+    if (this.closed || this.mode !== "disk" || !this.isWritable()) {
       return { busy: false, logFrames: 0, checkpointedFrames: 0, prunedBinaries: [] }
     }
     // Use TRUNCATE only when no readers hold WAL read-marks; otherwise PASSIVE.
@@ -1481,9 +1517,9 @@ export class SqliteDbEngine {
   }
 
   private pruneUnreferencedBinaries(): string[] {
-    if (!this.binaryRoot || !this.filePath?.endsWith(".sqlite")) return []
+    if (this.replica || !this.binaryRoot || !this.filePath?.endsWith(".sqlite")) return []
     if (this.activeReaders > 0 || this.hasSiblingReaders?.()) return []
-    // A follower or migration can open a disposable copy with the writer's
+    // A migration stages a new store beside the canonical one with the same
     // binaryRoot. Only the canonical SQLite directory can authorize deletion.
     const sqliteDir = path.resolve(this.binaryRoot, "sqlite")
     const currentFile = path.resolve(this.filePath)
@@ -1542,7 +1578,7 @@ export class SqliteDbEngine {
     }
     this.idleReaders.length = 0
     try {
-      if (this.mode === "disk" && this.activeReaders === 0) {
+      if (this.mode === "disk" && this.activeReaders === 0 && this.isWritable()) {
         try {
           this.writer.db.exec("PRAGMA wal_checkpoint(TRUNCATE);")
         } catch {
@@ -1567,11 +1603,6 @@ export interface SqliteIdbVerifyResult {
   binaryRefCount: number
 }
 
-/**
- * Stream-verify a SQLite IndexedDB store file in O(1) RAM:
- * `PRAGMA integrity_check` + metadata consistency + streaming value decode +
- * SHA-256 verification of every referenced `<binaryRoot>/binary/<sha256>`.
- */
 function openReadOnlySqlite(filePath: string): DatabaseSync {
   let db: DatabaseSync | undefined
   try {
@@ -1589,9 +1620,33 @@ function openReadOnlySqlite(filePath: string): DatabaseSync {
   }
 }
 
+/** What a verification failure is about. `indexes` is derived from `records` and holds no data. */
+export type SqliteIdbCheck = "physical" | "records" | "binaries" | "indexes"
+
+export class SqliteIdbVerifyError extends Error {
+  readonly check: SqliteIdbCheck
+
+  constructor(check: SqliteIdbCheck, message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = "SqliteIdbVerifyError"
+    this.check = check
+  }
+}
+
+/**
+ * Stream-verify a SQLite IndexedDB store file, holding one record in memory at
+ * a time: `PRAGMA integrity_check`, metadata, a decode of every key and value,
+ * SHA-256 of every referenced `<binaryRoot>/binary/<sha256>`, and every index
+ * entry against the record it was derived from. SQLite itself only checks that
+ * its own B-trees agree, so an IndexedDB index can miss rows in a sound file.
+ *
+ * @throws {SqliteIdbVerifyError} `indexes` only when everything else is sound.
+ */
 export function verifySqliteIdbFile(filePath: string, binaryRoot?: string): SqliteIdbVerifyResult {
-  const db = openReadOnlySqlite(filePath)
+  let check: SqliteIdbCheck = "physical"
+  let db: DatabaseSync | undefined
   try {
+    db = openReadOnlySqlite(filePath)
     const checks = db.prepare("PRAGMA integrity_check;").all() as Array<Record<string, unknown>>
     const verdicts = checks.map((row) => String(Object.values(row)[0] ?? "")).filter(Boolean)
     if (verdicts.length !== 1 || verdicts[0] !== "ok") {
@@ -1628,32 +1683,35 @@ export function verifySqliteIdbFile(filePath: string, binaryRoot?: string): Sqli
       )
       .all() as Array<{ name: string; version: number; store_count: number }>
 
+    const indexes = new IndexEntryVerifier(db)
+    check = "records"
     let recordCount = 0
     const verifiedBinaries = new Set<string>()
     for (const row of db
-      .prepare("SELECT key, value, value_codec FROM idb_records")
-      .iterate() as Iterable<{ key: Uint8Array; value: Uint8Array; value_codec: number }>) {
+      .prepare("SELECT row_id, object_store_id, key, value, value_codec FROM idb_records")
+      .iterate() as Iterable<{
+      row_id: number
+      object_store_id: number
+      key: Uint8Array
+      value: Uint8Array
+      value_codec: number
+    }>) {
       recordCount += 1
       decodeIdbKey(row.key)
-      if (row.value_codec === VALUE_CODEC_ENVELOPE && binaryRoot) {
-        const rowRefs = collectBinaryRefsFromValue(row.value, row.value_codec, new Set())
-        for (const ref of rowRefs) verifiedBinaries.add(ref)
-      }
-      // Decode value (and verify referenced binaries via readBinarySync when binaryRoot is set)
-      decodeStoredValue(row.value, row.value_codec, binaryRoot)
-    }
-
-    if (binaryRoot) {
-      // Double-check every unique binary ref explicitly if decode didn't touch it
-      for (const ref of verifiedBinaries) {
-        const file = path.join(binaryDir(binaryRoot), ref)
-        if (!fs.existsSync(file)) {
-          throw new Error(`durability binary ${ref} is missing`)
+      if (binaryRoot) {
+        for (const ref of collectBinaryRefsFromValue(row.value, row.value_codec, new Set())) {
+          if (verifiedBinaries.has(ref)) continue
+          check = "binaries"
+          const file = path.join(binaryDir(binaryRoot), ref)
+          verifyBinarySync(binaryRoot, ref, fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0)
+          verifiedBinaries.add(ref)
+          check = "records"
         }
-        const size = fs.statSync(file).size
-        verifyBinarySync(binaryRoot, ref, size)
       }
+      indexes.add(row, decodeStoredValue(row.value, row.value_codec, binaryRoot))
     }
+    check = "indexes"
+    indexes.assertConsistent()
 
     return {
       sequence,
@@ -1665,8 +1723,111 @@ export function verifySqliteIdbFile(filePath: string, binaryRoot?: string): Sqli
       recordCount,
       binaryRefCount: verifiedBinaries.size,
     }
+  } catch (error) {
+    throw new SqliteIdbVerifyError(check, error instanceof Error ? error.message : String(error), {
+      cause: error,
+    })
   } finally {
-    db.close()
+    db?.close()
+  }
+}
+
+/** Compares stored index entries with the ones each record should have produced. */
+class IndexEntryVerifier {
+  private readonly db: DatabaseSync
+  private readonly byStore = new Map<
+    number,
+    Array<Pick<IndexMeta, "id" | "keyPath" | "multiEntry" | "unique">>
+  >()
+  private readonly labels = new Map<number, string>()
+  private readonly entries: Array<{ unique: boolean; statement: StatementSync }>
+  private readonly mismatches = new Map<number, { missing: number; unexpected: number }>()
+
+  constructor(db: DatabaseSync) {
+    this.db = db
+    for (const row of db
+      .prepare(
+        "SELECT i.id, i.object_store_id, i.key_path, i.is_unique, i.multi_entry, " +
+          "d.name || '.' || s.name || '.' || i.name AS label FROM idb_indexes i " +
+          "JOIN idb_object_stores s ON s.id = i.object_store_id " +
+          "JOIN idb_databases d ON d.id = s.database_id"
+      )
+      .all() as Array<{
+      id: number
+      object_store_id: number
+      key_path: string
+      is_unique: number
+      multi_entry: number
+      label: string
+    }>) {
+      const siblings = this.byStore.get(row.object_store_id) ?? []
+      siblings.push({
+        id: row.id,
+        keyPath: JSON.parse(row.key_path) as string | string[],
+        unique: row.is_unique === 1,
+        multiEntry: row.multi_entry === 1,
+      })
+      this.byStore.set(row.object_store_id, siblings)
+      this.labels.set(row.id, row.label)
+    }
+    this.entries = [false, true].map((unique) => ({
+      unique,
+      statement: db.prepare(
+        `SELECT index_id, index_key, primary_key FROM ${indexEntryTable(unique)} WHERE record_row_id = ?`
+      ),
+    }))
+  }
+
+  add(record: { row_id: number; object_store_id: number; key: Uint8Array }, value: unknown): void {
+    const primaryKey = Buffer.from(record.key).toString("hex")
+    const identify = (indexId: number, unique: boolean, indexKey: Uint8Array, primary: string) =>
+      `${indexId}:${unique}:${Buffer.from(indexKey).toString("hex")}:${primary}`
+    const expected = new Map<string, number>()
+    for (const idx of this.byStore.get(record.object_store_id) ?? []) {
+      for (const key of indexKeysForValue(idx, value)) {
+        expected.set(identify(idx.id, idx.unique, key, primaryKey), idx.id)
+      }
+    }
+    for (const { unique, statement } of this.entries) {
+      for (const row of statement.all(record.row_id) as Array<{
+        index_id: number
+        index_key: Uint8Array
+        primary_key: Uint8Array
+      }>) {
+        const primary = Buffer.from(row.primary_key).toString("hex")
+        if (!expected.delete(identify(row.index_id, unique, row.index_key, primary))) {
+          this.mismatch(row.index_id).unexpected += 1
+        }
+      }
+    }
+    for (const indexId of expected.values()) this.mismatch(indexId).missing += 1
+  }
+
+  assertConsistent(): void {
+    // Entries of a record or index that no longer exists are reached through neither.
+    for (const unique of [false, true]) {
+      const dangling = this.db
+        .prepare(
+          `SELECT e.index_id, COUNT(*) AS total FROM ${indexEntryTable(unique)} e ` +
+            "WHERE NOT EXISTS (SELECT 1 FROM idb_records r WHERE r.row_id = e.record_row_id) " +
+            "GROUP BY e.index_id"
+        )
+        .all() as Array<{ index_id: number; total: number }>
+      for (const row of dangling) this.mismatch(row.index_id).unexpected += row.total
+    }
+    if (this.mismatches.size === 0) return
+    const details = [...this.mismatches].map(
+      ([indexId, { missing, unexpected }]) =>
+        `${this.labels.get(indexId) ?? `unknown index ${indexId}`} ` +
+        `(${missing} missing, ${unexpected} unexpected)`
+    )
+    throw new Error(`index entries do not match their records: ${details.join("; ")}`)
+  }
+
+  private mismatch(indexId: number): { missing: number; unexpected: number } {
+    let entry = this.mismatches.get(indexId)
+    if (!entry) this.mismatches.set(indexId, (entry = { missing: 0, unexpected: 0 }))
+    return entry
   }
 }
 

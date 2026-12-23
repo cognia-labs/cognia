@@ -69,6 +69,17 @@ describe("CLI canonical personal history", () => {
     )
     expect(finishToolExecutionRun).toHaveBeenLastCalledWith("host-run", false)
   })
+  it("returns the reply when the run cannot be closed", async () => {
+    jest
+      .mocked(runAndCaptureAssistantReply)
+      .mockResolvedValueOnce({ text: "ready" } as Awaited<
+        ReturnType<typeof runAndCaptureAssistantReply>
+      >)
+    jest.mocked(finishToolExecutionRun).mockRejectedValueOnce(new Error("store taken over"))
+    await expect(captureCliReply(HOME, [], "s", "hi", {} as SendOptions)).resolves.toEqual({
+      text: "ready",
+    })
+  })
   it("closes the Host run if capture fails or is cancelled", async () => {
     const capture = jest.mocked(runAndCaptureAssistantReply)
     for (const signal of [undefined, AbortSignal.abort()]) {

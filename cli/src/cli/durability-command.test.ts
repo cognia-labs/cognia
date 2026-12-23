@@ -172,6 +172,9 @@ describe("durability verify", () => {
         backend: "sqlite-v5",
         sqlitePresent: true,
         sqliteSequence: 1,
+        stores: [
+          { file: "store.sqlite", sequence: 1, recordCount: 1, binaryRefCount: 0, fault: null },
+        ],
         faults: [],
       },
     ])

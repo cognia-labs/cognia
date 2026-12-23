@@ -10,7 +10,13 @@ import path from "node:path"
 
 import { isPluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 
-import { AbortError, SqliteEvent, SqliteIDBVersionChangeEvent, VersionError } from "./errors"
+import {
+  AbortError,
+  SqliteEvent,
+  SqliteIDBVersionChangeEvent,
+  toDomException,
+  VersionError,
+} from "./errors"
 import {
   DatabaseCoordinator,
   SqliteIDBDatabase,
@@ -20,11 +26,20 @@ import { SqliteIDBOpenDBRequest } from "./idb-request"
 import { SqliteIDBTransaction } from "./idb-transaction"
 import { cmp } from "./key-codec"
 import { queueTask } from "./scheduling"
-import { SqliteDbEngine, type MaintenanceResult } from "./sqlite-backend"
+import {
+  type DatabaseMeta,
+  type ManagedConnection,
+  SqliteDbEngine,
+  type MaintenanceResult,
+  type SqliteEngineOptions,
+} from "./sqlite-backend"
 
 const MAX_SAFE_IDB_VERSION = Number.MAX_SAFE_INTEGER // 2^53 - 1
 
-export interface SqliteIDBFactoryOptions {
+export interface SqliteIDBFactoryOptions extends Pick<
+  SqliteEngineOptions,
+  "assertWritable" | "replica"
+> {
   /** `"memory"` uses `:memory:` per DB; `"disk"` persists under `sqliteDir`. */
   mode: "memory" | "disk"
   /** Directory storing `.sqlite` files when `mode === "disk"`. */
@@ -172,6 +187,9 @@ export class SqliteIDBFactory implements IDBFactory {
       maxIdleReaders: isPluginDb ? PLUGIN_AUXILIARY_IDLE_READERS : undefined,
       acquireLease: resolved.isPrimary && Boolean(this.options.acquirePrimaryLease),
       checkpointEveryCommits: this.options.checkpointEveryCommits,
+      ...(resolved.mode === "disk"
+        ? { assertWritable: this.options.assertWritable, replica: this.options.replica }
+        : {}),
       hasSiblingReaders: () => {
         for (const sibling of this.engines.values()) {
           if (sibling.mode === "disk" && sibling.activeReaderCount() > 0) return true
@@ -293,12 +311,7 @@ export class SqliteIDBFactory implements IDBFactory {
       try {
         coordinator = this.getOrCreateCoordinator(dbName)
       } catch (error) {
-        this.failOpenRequest(
-          request,
-          error instanceof DOMException
-            ? error
-            : new AbortError(error instanceof Error ? error.message : String(error))
-        )
+        this.failOpenRequest(request, toDomException(error))
         return
       }
 
@@ -375,12 +388,20 @@ export class SqliteIDBFactory implements IDBFactory {
       }
 
       // Begin upgrade transaction.
-      const conn = engine.beginWrite()
-      let dbMeta = engine.getDatabaseMeta(dbName)
-      if (!dbMeta) {
-        dbMeta = engine.ensureDatabaseRecord(conn, dbName, targetVersion)
-      } else {
-        engine.setDatabaseVersion(conn, dbMeta, targetVersion)
+      let conn: ManagedConnection | undefined
+      let dbMeta: DatabaseMeta | undefined
+      try {
+        conn = engine.beginWrite()
+        dbMeta = engine.getDatabaseMeta(dbName)
+        if (!dbMeta) {
+          dbMeta = engine.ensureDatabaseRecord(conn, dbName, targetVersion)
+        } else {
+          engine.setDatabaseVersion(conn, dbMeta, targetVersion)
+        }
+      } catch (error) {
+        if (conn) engine.rollbackWrite(true)
+        this.failOpenRequest(request, toDomException(error))
+        return
       }
       coordinator.dbMeta = dbMeta
 
@@ -520,35 +541,11 @@ export class SqliteIDBFactory implements IDBFactory {
         }
       }
 
-      if (engine && !engine.isClosed()) {
-        const filePath = engine.filePath
-        const isPrimary = this.primaryOwnerName === dbName
-        if (engine.mode === "memory") {
-          engine.deleteDatabaseRecord(dbName)
-          engine.close()
-          this.engines.delete(dbName)
-        } else if (!isPrimary && filePath) {
-          engine.close()
-          this.engines.delete(dbName)
-          unlinkSqliteFiles(filePath)
-        } else {
-          engine.deleteDatabaseRecord(dbName)
-        }
-      } else if (this.options.mode === "disk" && this.options.sqliteDir) {
-        // Delete unopened on-disk database file if present.
-        const resolved = this.resolveFilePath(dbName)
-        if (resolved.filePath && fs.existsSync(resolved.filePath)) {
-          if (resolved.isPrimary) {
-            const temp = new SqliteDbEngine({ mode: "disk", filePath: resolved.filePath })
-            try {
-              temp.deleteDatabaseRecord(dbName)
-            } finally {
-              temp.close()
-            }
-          } else {
-            unlinkSqliteFiles(resolved.filePath)
-          }
-        }
+      try {
+        this.removeDatabaseStorage(dbName)
+      } catch (error) {
+        this.failOpenRequest(request, toDomException(error))
+        return
       }
       this.coordinators.delete(dbName)
 
@@ -571,7 +568,42 @@ export class SqliteIDBFactory implements IDBFactory {
     return request as unknown as IDBOpenDBRequest
   }
 
-  private failOpenRequest(request: SqliteIDBOpenDBRequest<IDBDatabase>, error: DOMException): void {
+  private removeDatabaseStorage(dbName: string): void {
+    const engine = this.engines.get(dbName)
+    if (this.options.mode === "disk") this.options.assertWritable?.()
+    if (engine && !engine.isClosed()) {
+      const filePath = engine.filePath
+      const isPrimary = this.primaryOwnerName === dbName
+      if (engine.mode === "memory") {
+        engine.deleteDatabaseRecord(dbName)
+        engine.close()
+        this.engines.delete(dbName)
+      } else if (!isPrimary && filePath) {
+        engine.close()
+        this.engines.delete(dbName)
+        unlinkSqliteFiles(filePath)
+      } else {
+        engine.deleteDatabaseRecord(dbName)
+      }
+    } else if (this.options.mode === "disk" && this.options.sqliteDir) {
+      // Delete unopened on-disk database file if present.
+      const resolved = this.resolveFilePath(dbName)
+      if (resolved.filePath && fs.existsSync(resolved.filePath)) {
+        if (resolved.isPrimary) {
+          const temp = new SqliteDbEngine({ mode: "disk", filePath: resolved.filePath })
+          try {
+            temp.deleteDatabaseRecord(dbName)
+          } finally {
+            temp.close()
+          }
+        } else {
+          unlinkSqliteFiles(resolved.filePath)
+        }
+      }
+    }
+  }
+
+  private failOpenRequest(request: SqliteIDBOpenDBRequest<unknown>, error: DOMException): void {
     queueTask(() => {
       request._readyState = "done"
       request._result = undefined

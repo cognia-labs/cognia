@@ -6,9 +6,9 @@ import {
   acquireWriterLease,
   binaryDir,
   hasLiveWriter,
-  pinBinaryReferences,
   pruneBinaries,
   readBinarySync,
+  retainBinaryAsync,
   writeBinaryAsync,
   writeBinarySync,
   WriterBusyError,
@@ -45,7 +45,36 @@ describe("sqlite-indexeddb binary-store", () => {
     expect(() => readBinarySync(root, refSync, payload.byteLength)).toThrow(/content hash/)
   })
 
-  it("enforces exclusive vs shared writer leases and protects pinned binaries during GC", async () => {
+  it("replaces a same-size damaged file instead of referencing it again", async () => {
+    const payload = new Uint8Array(3 * 1024 * 1024 + 7).fill(0x11)
+    const ref = writeBinarySync(root, payload)
+    const file = path.join(binaryDir(root), ref)
+    for (const rewrite of [writeBinarySync, writeBinaryAsync]) {
+      const damaged = Buffer.from(payload)
+      damaged[damaged.length - 1] ^= 0xff
+      fs.writeFileSync(file, damaged)
+
+      expect(await rewrite(root, payload)).toBe(ref)
+      expect(Buffer.compare(readBinarySync(root, ref, payload.byteLength), payload)).toBe(0)
+    }
+  })
+
+  it("retains only a complete existing file and restarts its GC grace period", async () => {
+    const payload = new Uint8Array(20_000).fill(3)
+    const ref = await writeBinaryAsync(root, payload)
+    const file = path.join(binaryDir(root), ref)
+    fs.utimesSync(file, 1, 1)
+
+    expect(await retainBinaryAsync(root, ref, payload.byteLength)).toBe(true)
+    expect(pruneBinaries(root, new Set())).toEqual([])
+
+    fs.truncateSync(file, 10)
+    expect(await retainBinaryAsync(root, ref, payload.byteLength)).toBe(false)
+    fs.rmSync(file)
+    expect(await retainBinaryAsync(root, ref, payload.byteLength)).toBe(false)
+  })
+
+  it("enforces exclusive vs shared writer leases and collects only unreferenced binaries", async () => {
     const release = acquireWriterLease(root, "sqlite")
     expect(hasLiveWriter(root, "sqlite")).toBe(true)
     expect(() => acquireWriterLease(root, "sqlite")).toThrow(WriterBusyError)
@@ -57,15 +86,13 @@ describe("sqlite-indexeddb binary-store", () => {
     const refA = await writeBinaryAsync(root, a)
     const refB = await writeBinaryAsync(root, b)
 
-    // Pin refB so it survives pruning even with graceMs = 0
-    const unpin = pinBinaryReferences(root, () => new Set([refB]))
-    const removed = pruneBinaries(root, new Set([refA]), Date.now() + 10_000, 0)
-    expect(removed).toEqual([])
-    unpin()
+    // A held backup lease defers the sweep; the grace period protects fresh files.
+    const releaseBackup = acquireWriterLease(root, "backup")
+    expect(pruneBinaries(root, new Set([refA]), Date.now() + 10_000, 0)).toEqual([])
+    releaseBackup()
+    expect(pruneBinaries(root, new Set([refA]))).toEqual([])
 
-    // Now refB is unpinned and unreferenced -> pruned
-    const removedAfter = pruneBinaries(root, new Set([refA]), Date.now() + 10_000, 0)
-    expect(removedAfter).toEqual([refB])
+    expect(pruneBinaries(root, new Set([refA]), Date.now() + 10_000, 0)).toEqual([refB])
     expect(fs.existsSync(path.join(binaryDir(root), refA))).toBe(true)
     expect(fs.existsSync(path.join(binaryDir(root), refB))).toBe(false)
   })
