@@ -484,9 +484,10 @@ left untouched as a fallback.
 current state it lists how the last update ended and the recent runs: how long
 each took to be ready, when it could not take work and why (its background
 process disconnected, stopped being restarted, or lacked a required service), and
-whether it was stopped, restarted for an update, or died without a shutdown.
-`--json` has the last 20 runs. The record holds times, versions and reason codes
-only.
+whether it was stopped, restarted for an update, or died without a shutdown. It
+also says how many messages and runs were waiting to start when an outage began,
+and how many wait now. `--json` has the last 20 runs. The record holds times,
+versions, counts and reason codes only.
 
 ## Recover from a crash loop
 

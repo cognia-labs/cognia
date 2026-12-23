@@ -229,6 +229,14 @@ pub enum BridgeFrame {
             skip_serializing_if = "Option::is_none"
         )]
         held_replays: Option<u64>,
+        /// Work accepted but not started yet; absent until the brain has
+        /// counted it and from the server's pongs.
+        #[serde(
+            rename = "queuedWork",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        queued_work: Option<u32>,
     },
     /// server → brain: a re-minted service token (12h refresh, R8).
     TokenRefresh { v: u32, token: String },
@@ -543,6 +551,15 @@ pub struct BrainStartupHolds {
 
 static BRAIN_STARTUP_HOLDS: Lazy<parking_lot::Mutex<Option<BrainStartupHolds>>> =
     Lazy::new(|| parking_lot::Mutex::new(None));
+
+static BRAIN_QUEUED_WORK: Lazy<parking_lot::Mutex<Option<u32>>> =
+    Lazy::new(|| parking_lot::Mutex::new(None));
+
+/// Work the operator brain had accepted but not started, as its last pong
+/// counted it. Kept after a disconnect: it is what waits for the brain's return.
+pub fn brain_queued_work() -> Option<u32> {
+    *BRAIN_QUEUED_WORK.lock()
+}
 
 pub fn brain_startup_holds() -> Option<BrainStartupHolds> {
     *BRAIN_STARTUP_HOLDS.lock()
@@ -1520,6 +1537,7 @@ fn dispatch_brain_frame(
             restarting_required_runtimes,
             held_plugins,
             held_replays,
+            queued_work,
             ..
         } => {
             let mut slots = SOCKET_BRIDGE.write();
@@ -1560,6 +1578,7 @@ fn dispatch_brain_frame(
                 BRAIN_ACTIVE_RUNS.store(i64::from(runs), Ordering::SeqCst);
                 BRAIN_ACTIVITY_AT.store(now_ms(), Ordering::SeqCst);
             }
+            *BRAIN_QUEUED_WORK.lock() = queued_work;
             if held_plugins.is_some() || held_replays.is_some() {
                 *BRAIN_STARTUP_HOLDS.lock() = Some(BrainStartupHolds {
                     plugins: held_plugins.unwrap_or_default(),
@@ -1582,6 +1601,7 @@ fn dispatch_brain_frame(
                 restarting_required_runtimes: None,
                 held_plugins: None,
                 held_replays: None,
+                queued_work: None,
             });
         }
         BridgeFrame::WorkerFrame {
@@ -3060,10 +3080,11 @@ mod tests {
             None,
             "a brain without a decision reports none"
         );
+        assert_eq!(brain_queued_work(), None, "and one that counted nothing yet");
 
         let held = json!({
             "v": BRIDGE_PROTOCOL_VERSION, "type": "pong", "ts": 2,
-            "heldPlugins": 4, "heldReplays": 7,
+            "heldPlugins": 4, "heldReplays": 7, "queuedWork": 3,
         });
         assert!(handle_brain_frame(
             &state,
@@ -3078,6 +3099,7 @@ mod tests {
                 replays: 7
             })
         );
+        assert_eq!(brain_queued_work(), Some(3));
         let ping = json!({ "v": BRIDGE_PROTOCOL_VERSION, "type": "ping", "ts": 3 });
         assert!(!handle_brain_frame(
             &state,

@@ -126,6 +126,8 @@ export interface BridgeClientOptions {
   runtimeHealth?: () => RuntimeHealthReport
   /** What this start holds under its startup policy (ADR-0260), for pong frames. */
   startupHolds?: () => StartupHoldsReport
+  /** Work accepted and not started, or undefined before the first count. */
+  queuedWork?: () => number | undefined
   log?: (level: "info" | "warn" | "error", message: string) => void
 }
 
@@ -315,7 +317,8 @@ export class BridgeClient implements RuntimeBridge {
             activeRuns,
             this.opts.failedRuntimes?.() ?? [],
             this.opts.runtimeHealth?.(),
-            this.opts.startupHolds?.()
+            this.opts.startupHolds?.(),
+            this.opts.queuedWork?.()
           )
         )
       )

@@ -421,6 +421,17 @@ describe("BridgeClient", () => {
     expect(plain.sockets[0].lastSent()).not.toHaveProperty("heldPlugins")
   })
 
+  it("says on each pong how much work waits, once counted", async () => {
+    let queued: number | undefined = undefined
+    const h = makeClient({ queuedWork: () => queued })
+    await handshake(h)
+    h.sockets[0].serverSend({ v: BRIDGE_PROTOCOL_VERSION, type: "ping", ts: 42 })
+    expect(h.sockets[0].lastSent()).not.toHaveProperty("queuedWork")
+    queued = 5
+    h.sockets[0].serverSend({ v: BRIDGE_PROTOCOL_VERSION, type: "ping", ts: 43 })
+    expect(h.sockets[0].lastSent()).toMatchObject({ queuedWork: 5 })
+  })
+
   it("reports no runs, never a negative or fractional count", async () => {
     const h = makeClient({ activeRuns: () => -3.7 })
     await handshake(h)

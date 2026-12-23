@@ -73,6 +73,7 @@ import { resolveBrainProfile } from "./brain-profile"
 import { BridgeClient, type BridgeClientOptions, type WebSocketLike } from "./bridge-client"
 import { startDurability } from "./durability"
 import { resolveServeHome } from "./persistence/backend"
+import { createQueuedWorkGauge } from "./queued-work"
 import { configurePluginStartupAdmission } from "../plugin/plugin-runtime"
 import { installRuntimeControl } from "./runtime-control"
 import {
@@ -91,9 +92,9 @@ const STOP_GRACE_ENV = "COGNIA_BRAIN_STOP_GRACE_MS"
  * closing the store, so a slow teardown never gets the process killed before
  * what the others wrote is closed. Without a Host waiting there is no limit.
  */
-export function runtimeStopBudget(env: {
-  COGNIA_BRAIN_STOP_GRACE_MS?: string
-}): number | undefined {
+export function runtimeStopBudget(
+  env: Readonly<Record<string, string | undefined>>
+): number | undefined {
   const grace = Number(env[STOP_GRACE_ENV])
   return grace > 0 ? grace * 0.75 : undefined
 }
@@ -488,6 +489,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     out,
   })
   const { workerPool, workerHandlers, readStorageRetentionSnapshot, startup } = operatorServices
+  const queuedWork = createQueuedWorkGauge()
   // Hello advertises runtime-health before bootstrap; publish changes immediately.
   let bootstrapped = false
   let currentRuntimeStatus: HeadlessRuntimeStatus[] = []
@@ -509,6 +511,8 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     // Include broker runs, paired external runs, and active/draining scheduled
     // executions so host updates never treat an active Brain as idle.
     activeRuns: () => countActiveBrainRuns(),
+    // The operator brain's own history; its store is open once it has booted.
+    ...(personBrain ? {} : { queuedWork: () => (bootstrapped ? queuedWork() : undefined) }),
     runtimeHealth: () => ({
       bootstrapped,
       failedRequiredRuntimes: (runtimeStatus?.() ?? currentRuntimeStatus)

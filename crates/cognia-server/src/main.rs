@@ -2932,7 +2932,11 @@ async fn record_run(data_dir: PathBuf, mut ended: tokio::sync::oneshot::Receiver
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                recorder.observe(cognia_companion::healthz::work_blocker().as_deref(), now_ms());
+                recorder.observe(
+                    cognia_companion::healthz::work_blocker().as_deref(),
+                    cognia_companion::ws_bridge::brain_queued_work(),
+                    now_ms(),
+                );
             }
             end = &mut ended => {
                 // The sender is gone only when serving itself failed.
@@ -3772,7 +3776,7 @@ mod tests {
         assert!(describe_history(dir.path(), 0).is_empty());
 
         let mut run = RunRecorder::begin(dir.path(), "boot-a", "1.4.0", 0);
-        run.observe(None, 3_000);
+        run.observe(None, None, 3_000);
         run.end(RunEnd::Stopped, 60_000);
         let install = dir.path().join("install");
         std::fs::create_dir_all(&install).unwrap();

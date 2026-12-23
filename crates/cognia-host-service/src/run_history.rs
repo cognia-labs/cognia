@@ -38,6 +38,9 @@ pub struct Outage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_ms: Option<i64>,
     pub cause: String,
+    /// Tasks that were accepted and not started when it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +62,9 @@ pub struct HostRun {
     pub outages: Vec<Outage>,
     #[serde(default)]
     pub outage_count: u32,
+    /// Tasks accepted and not started, as last counted. A count only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_work: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<RunEnd>,
 }
@@ -100,6 +106,7 @@ impl RunRecorder {
                 last_seen_at_ms: now_ms,
                 outages: Vec::new(),
                 outage_count: 0,
+                queued_work: None,
                 end: None,
             },
         );
@@ -113,10 +120,12 @@ impl RunRecorder {
         recorder
     }
 
-    /// Note whether the Host can take work now, or what stops it. Cheap when
-    /// nothing changed, so callers may poll.
-    pub fn observe(&mut self, blocked: Option<&str>, now_ms: i64) {
+    /// Note whether the Host can take work now, or what stops it, and how much
+    /// waits. Cheap when nothing changed, so callers may poll. The count alone
+    /// is no reason to write: it is saved with the next change or sign of life.
+    pub fn observe(&mut self, blocked: Option<&str>, queued: Option<u32>, now_ms: i64) {
         let run = &mut self.runs[0];
+        run.queued_work = queued;
         let ongoing = run
             .outages
             .last_mut()
@@ -150,6 +159,7 @@ impl RunRecorder {
                     from_ms: now_ms,
                     to_ms: None,
                     cause: cause.to_owned(),
+                    queued,
                 });
                 if run.outages.len() > MAX_OUTAGES {
                     run.outages.remove(0);
@@ -207,11 +217,22 @@ pub fn describe(run: &HostRun, running: Option<&str>, now_ms: i64) -> String {
     };
     if let Some(outage) = run.outages.last() {
         line += &format!(
-            ", {} outage{}, the last {} ({})",
+            ", {} outage{}, the last {} ({}{})",
             run.outage_count,
             if run.outage_count == 1 { "" } else { "s" },
             duration(outage.to_ms.unwrap_or(until) - outage.from_ms),
             outage.cause,
+            match outage.queued {
+                Some(queued) if queued > 0 => format!(", {queued} queued"),
+                _ => String::new(),
+            },
+        );
+    }
+    if let Some(queued) = run.queued_work.filter(|queued| *queued > 0) {
+        line += &format!(
+            ", {queued} {} {}",
+            if queued == 1 { "task" } else { "tasks" },
+            if live { "queued" } else { "left queued" },
         );
     }
     line
@@ -225,15 +246,15 @@ mod tests {
     fn a_run_records_its_start_outages_and_end() {
         let dir = tempfile::tempdir().unwrap();
         let mut run = RunRecorder::begin(dir.path(), "boot-a", "1.4.0", 1_000);
-        run.observe(Some("brain"), 2_000);
+        run.observe(Some("brain"), None, 2_000);
         assert_eq!(
             recent_runs(dir.path())[0].waiting_for.as_deref(),
             Some("brain")
         );
-        run.observe(None, 5_000);
-        run.observe(Some("brain"), 10_000);
-        run.observe(Some("brain-parked:refused"), 12_000);
-        run.observe(None, 20_000);
+        run.observe(None, None, 5_000);
+        run.observe(Some("brain"), None, 10_000);
+        run.observe(Some("brain-parked:refused"), None, 12_000);
+        run.observe(None, None, 20_000);
         run.end(RunEnd::Stopped, 30_000);
 
         let runs = recent_runs(dir.path());
@@ -246,7 +267,8 @@ mod tests {
             vec![Outage {
                 from_ms: 10_000,
                 to_ms: Some(20_000),
-                cause: "brain-parked:refused".into()
+                cause: "brain-parked:refused".into(),
+                queued: None,
             }]
         );
         assert_eq!(
@@ -259,10 +281,10 @@ mod tests {
     fn a_run_that_never_said_goodbye_crashed_and_is_dated_by_its_last_sign_of_life() {
         let dir = tempfile::tempdir().unwrap();
         let mut dead = RunRecorder::begin(dir.path(), "boot-a", "1.4.0", 0);
-        dead.observe(None, 1_000);
-        dead.observe(None, 30_000);
+        dead.observe(None, None, 1_000);
+        dead.observe(None, None, 30_000);
         assert_eq!(recent_runs(dir.path())[0].last_seen_at_ms, 1_000);
-        dead.observe(None, 90_000);
+        dead.observe(None, None, 90_000);
         assert!(
             describe(&recent_runs(dir.path())[0], Some("boot-a"), 7_200_000)
                 .starts_with("1.4.0 running for 2h00m")
@@ -284,10 +306,10 @@ mod tests {
         std::fs::write(file_in(dir.path()), "not json").unwrap();
         for boot in 0..25 {
             let mut run = RunRecorder::begin(dir.path(), &format!("boot-{boot}"), "1.4.0", 0);
-            run.observe(None, 0);
+            run.observe(None, None, 0);
             for at in 0..30 {
-                run.observe(Some("brain"), at * 2 + 1);
-                run.observe(None, at * 2 + 2);
+                run.observe(Some("brain"), None, at * 2 + 1);
+                run.observe(None, None, at * 2 + 2);
             }
             run.end(RunEnd::RestartedForUpdate, 100);
         }
@@ -297,6 +319,50 @@ mod tests {
         assert_eq!(
             (runs[0].outages.len(), runs[0].outage_count),
             (MAX_OUTAGES, 30)
+        );
+    }
+
+    #[test]
+    fn a_backlog_is_counted_where_an_outage_began_and_as_it_stands() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut run = RunRecorder::begin(dir.path(), "boot-a", "1.4.0", 0);
+        run.observe(None, Some(0), 0);
+        // The brain counts before it goes; the count stays while it is away.
+        run.observe(None, Some(4), 1_000);
+        assert_eq!(
+            recent_runs(dir.path())[0].queued_work,
+            Some(0),
+            "a count alone is not written"
+        );
+        run.observe(Some("brain-disconnected"), Some(4), 2_000);
+        run.observe(None, Some(1), 5_000);
+        let runs = recent_runs(dir.path());
+        assert_eq!(runs[0].outages[0].queued, Some(4));
+        assert_eq!(runs[0].queued_work, Some(1));
+        assert_eq!(
+            describe(&runs[0], Some("boot-a"), 9_000),
+            "1.4.0 running for 9s, ready in 0s, 1 outage, the last 3s \
+             (brain-disconnected, 4 queued), 1 task queued"
+        );
+        run.observe(None, Some(2), 6_000);
+        run.end(RunEnd::Stopped, 7_000);
+        assert!(
+            describe(&recent_runs(dir.path())[0], None, 9_000).ends_with(", 2 tasks left queued")
+        );
+    }
+
+    #[test]
+    fn a_history_written_before_counts_existed_still_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            file_in(dir.path()),
+            r#"[{"bootId":"a","version":"1.4.0","startedAtMs":0,"readyAtMs":0,"lastSeenAtMs":9000,
+                "outages":[{"fromMs":1000,"toMs":2000,"cause":"brain"}],"outageCount":1,"end":"stopped"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            describe(&recent_runs(dir.path())[0], None, 0),
+            "1.4.0 stopped after 9s, ready in 0s, 1 outage, the last 1s (brain)"
         );
     }
 }

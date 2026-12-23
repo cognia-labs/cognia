@@ -118,6 +118,11 @@ describe("bridge protocol golden fixtures", () => {
     })
   })
 
+  it("says how much work waits once that has been counted", () => {
+    expect(buildPong(1, 2, 3, 0)).not.toHaveProperty("queuedWork")
+    expect(buildPong(1, 2, 3, 0, [], undefined, undefined, 4)).toMatchObject({ queuedWork: 4 })
+  })
+
   it("rejects malformed and unknown frames without throwing", () => {
     expect(parseBridgeFrame("not json")).toBeNull()
     expect(parseBridgeFrame("42")).toBeNull()

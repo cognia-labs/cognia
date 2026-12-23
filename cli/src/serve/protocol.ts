@@ -111,6 +111,8 @@ export interface PongFrame {
    */
   heldPlugins?: number
   heldReplays?: number
+  /** Work accepted and not started; absent until it has been counted. */
+  queuedWork?: number
 }
 
 export interface TokenRefreshFrame {
@@ -261,7 +263,8 @@ export function buildPong(
   activeRuns: number,
   failedRuntimes: readonly string[] = [],
   runtimeHealth?: RuntimeHealthReport,
-  startupHolds?: StartupHoldsReport
+  startupHolds?: StartupHoldsReport,
+  queuedWork?: number
 ): PongFrame {
   const pong: PongFrame = {
     v: BRIDGE_PROTOCOL_VERSION,
@@ -281,6 +284,7 @@ export function buildPong(
     pong.heldPlugins = Math.max(0, Math.trunc(startupHolds.plugins))
     pong.heldReplays = Math.max(0, Math.trunc(startupHolds.replays))
   }
+  if (queuedWork !== undefined) pong.queuedWork = Math.max(0, Math.trunc(queuedWork))
   return pong
 }
 
