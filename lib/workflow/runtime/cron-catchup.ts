@@ -35,6 +35,7 @@ import {
   validateWorkflowCronExpression,
 } from "@/lib/scheduler/cron-parser"
 import {
+  isSlotMissed,
   isSlotOutsideCatchupWindow,
   planMissedRunSlots,
   type MissedRunSlotPlan,
@@ -675,8 +676,13 @@ export async function reconcileLiveWorkflowCronEvent(
   const firedAt = typeof payload.firedAt === "number" ? payload.firedAt : slot
   const next = getNextWorkflowCronTime(config.cron, new Date(slot), config.timezone)
   const missed =
-    (next !== null && next.getTime() <= firedAt) ||
-    isSlotOutsideCatchupWindow(new Date(slot), new Date(firedAt), config.catchupWindowMs)
+    // The daemon that delivers it was armed for it, so its start is no bound here.
+    isSlotMissed({
+      slot: new Date(slot),
+      nextSlot: next ?? undefined,
+      now: new Date(firedAt),
+      clockStartedAtMs: 0,
+    }) || isSlotOutsideCatchupWindow(new Date(slot), new Date(firedAt), config.catchupWindowMs)
 
   const accepted = await acceptSlots(workflowId, triggerId, config, {
     now: firedAt,

@@ -84,7 +84,7 @@ impl TriggerEmitter for AppHandleEmitter {
 
 ### Cron 守护进程——触发路径
 
-cron 守护进程不同于 `crate::scheduler`（OS 级）：它是进程内的，只要进程运行就触发（托盘 / 最小化）。`CronEntry:34` 缓存 `next_fire_at`；`recompute:46` 用 `schedule.after(&anchor).next()`；`next_fire:66` 是已启用条目的最小值；`due_ids:76` 收集可触发 id。`spawn:177` 必须用 `tauri::async_runtime::spawn`（普通 `tokio::spawn` 在 setup 中会 panic）；`run_loop:186` 睡到下次触发（下限 25ms，空闲上限 1h 由 `Notify` 唤醒）；`fire:229` 发出 `kind:"trigger.cron"`，`originAt` 为时间槽，载荷 `{triggerId, firedAt, scheduledFor}`。运行以 `originAt` 为键，因此迟到触发的时间槽仍保持该时间槽的身份（ADR-0224 A9）。TypeScript 侧由 `cron-catchup.ts` 维护时间槽账本（工作流行上的 `triggerCronState`）。接纳一个时间槽时，水位越过它，并把它记入 `owedSlots`；运行或移交被持久接纳后才移除，与运行何时结束无关。Host 离线期间错过的时间槽按触发器的漏跑策略处理，并等待启动补跑开关放行；守护进程准时送达的时间槽两者都不等。已暂停的触发器不接纳任何时间槽，最终准入时会再次读取暂停状态。当前生效版本没有安排的时间，其事件会被丢弃。
+cron 守护进程不同于 `crate::scheduler`（OS 级）：它是进程内的，只要进程运行就触发（托盘 / 最小化）。`CronEntry:34` 缓存 `next_fire_at`；`recompute:46` 用 `schedule.after(&anchor).next()`；`next_fire:66` 是已启用条目的最小值；`due_ids:76` 收集可触发 id。`spawn:177` 必须用 `tauri::async_runtime::spawn`（普通 `tokio::spawn` 在 setup 中会 panic）；`run_loop:186` 睡到下次触发（下限 25ms，空闲上限 1h 由 `Notify` 唤醒）；`fire:229` 发出 `kind:"trigger.cron"`，`originAt` 为时间槽，载荷 `{triggerId, firedAt, scheduledFor}`。运行以 `originAt` 为键，因此迟到触发的时间槽仍保持该时间槽的身份（ADR-0224 A9）。TypeScript 侧由 `cron-catchup.ts` 维护时间槽账本（工作流行上的 `triggerCronState`）。接纳一个时间槽时，水位越过它，并把它记入 `owedSlots`；运行或移交被持久接纳后才移除，与运行何时结束无关。Host 离线期间错过、或迟到超过两分钟才送达的时间槽按触发器的漏跑策略处理，并等待启动补跑开关放行；守护进程准时送达的时间槽两者都不等。已暂停的触发器不接纳任何时间槽，最终准入时会再次读取暂停状态。当前生效版本没有安排的时间，其事件会被丢弃。
 
 ```rust
 // src-tauri/src/workflow/triggers/cron_daemon.rs:66

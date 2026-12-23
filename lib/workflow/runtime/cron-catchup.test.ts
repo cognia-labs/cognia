@@ -608,6 +608,35 @@ describe("reconcileLiveWorkflowCronEvent", () => {
     })
   })
 
+  it("leaves a slot delivered after the lateness grace to the missed-run policy", async () => {
+    const daily = { cron: "0 9 * * *" }
+    const nine = slotAt(60)
+    const at = (workflowId: string, firedAt: number) => ({
+      ...liveEvent(workflowId, 0),
+      originAt: nine,
+      payload: { triggerId: "trg_cron", scheduledFor: nine, firedAt },
+    })
+    const run = async (id: string, params: object, firedAt: number) => {
+      const wf = await seedMinutely(id, { ...daily, ...params })
+      const dispatched: number[] = []
+      const { live, startReplay } = await accept(at(wf.id, firedAt), {
+        dispatch: async (event: TriggerEvent) => void dispatched.push(event.originAt!),
+      })
+      startReplay()
+      await settleWorkflowCronReplaysForTest()
+      return { live: live?.event.originAt, dispatched, state: await cronState(wf.id) }
+    }
+    // A timer that is a little late is still on time.
+    expect(await run("wf_late_grace", {}, nine + 90_000)).toMatchObject({ live: nine })
+    // The computer woke at 09:05.
+    const skipped = await run("wf_late_skip", {}, nine + 5 * 60_000)
+    expect(skipped).toMatchObject({ live: undefined, dispatched: [] })
+    expect(skipped.state?.lastMissed).toMatchObject({ missedCount: 1, skippedSlots: [nine] })
+    expect(
+      await run("wf_late_latest", { missedRunPolicy: "latest" }, nine + 5 * 60_000)
+    ).toMatchObject({ live: undefined, dispatched: [nine] })
+  })
+
   it("does not release a held missed slot together with the live one (T05)", async () => {
     const wf = await seedMinutely("wf_gate", { missedRunPolicy: "bounded-all", maxMissedRuns: 1 })
     let open!: () => void
