@@ -1,4 +1,5 @@
 use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
 
 use base64::Engine as _;
 use cognia_remote_desktop::frames::{NativePoint, NativeUiAction};

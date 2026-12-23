@@ -194,6 +194,13 @@ pub struct GuestOperationContext<'a> {
 }
 #[async_trait]
 pub trait ManagedDesktopProvider: Send + Sync {
+    /// E2B's personal adapter has no independent freeze, per-member disk,
+    /// cross-Host reservation or final billing receipts. Never infer these
+    /// capabilities from a successful personal provider qualification.
+    fn member_pool(&self) -> Result<&dyn super::member_allocation::MemberDesktopPool> {
+        Err(refused("managed_desktop_member_provider_unqualified"))
+    }
+
     /// Providers without the recipe-8 root channel fail closed.
     async fn guest_operation(
         &self,
@@ -999,6 +1006,14 @@ fn validate_frame(data: &str) -> Result<()> {
 mod tests {
     use super::*;
     struct NoOperationsProvider;
+
+    #[test]
+    fn personal_provider_cannot_implicitly_enable_member_desktops() {
+        assert_eq!(
+            NoOperationsProvider.member_pool().err().unwrap().code,
+            "managed_desktop_member_provider_unqualified"
+        );
+    }
     #[allow(unused_variables)]
     #[async_trait]
     impl ManagedDesktopProvider for NoOperationsProvider {
