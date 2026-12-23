@@ -161,7 +161,7 @@ export function buildTopicRow(c: CandidateInput, source: string): TopicRow {
 /** Typed accessor over the plugin's three tables. */
 export interface PipelineDb {
   saveTopics(candidates: CandidateInput[], source: string): Promise<TopicRow[]>
-  listTopics(status?: TopicStatus): Promise<TopicRow[]>
+  listTopics(): Promise<TopicRow[]>
   /** Set a topic's status; `sessionId` records the Writer session it went to. */
   setTopicStatus(id: string, status: TopicStatus, sessionId?: string): Promise<void>
   saveResearch(row: Omit<ResearchRow, "id" | "createdAt">): Promise<ResearchRow>
@@ -184,10 +184,9 @@ export function createPipelineDb(dexie: PluginDexieAPI): PipelineDb {
       if (rows.length > 0) await topics().bulkPut(rows)
       return rows
     },
-    async listTopics(status) {
+    async listTopics() {
       const all = await topics().toArray()
-      const filtered = status ? all.filter((t) => t.status === status) : all
-      return filtered.sort((a, b) => b.createdAt - a.createdAt)
+      return all.sort((a, b) => b.createdAt - a.createdAt)
     },
     async setTopicStatus(id, status, sessionId) {
       await topics().update(id, sessionId ? { status, sessionId } : { status })

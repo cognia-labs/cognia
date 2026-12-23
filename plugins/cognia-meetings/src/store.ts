@@ -118,6 +118,8 @@ interface MeetingOutbox {
 
 const RETRY_INTERVAL_MS = 60_000
 const MAX_RETRY_DELAY_MS = 30 * RETRY_INTERVAL_MS
+/** Transcript segments a search decodes at a time. */
+const SEARCH_PAGE_SIZE = 500
 
 export class MeetingStore {
   constructor(
@@ -1167,28 +1169,24 @@ export class MeetingStore {
       "rw",
       [this.sourceEventsTable(), this.segmentsTable(), this.artifactsTable(), this.outboxTable()],
       async () => {
-        const rawRows = await this.sourceEventsTable().toArray()
-        const rawToDelete = rawRows
-          .filter((r) => terminalIds.has(r.sessionId) && r.receivedAt < rawCutoff)
-          .map((r) => r.id)
-        if (rawToDelete.length) {
-          await this.sourceEventsTable().bulkDelete(rawToDelete)
-          prunedSourceEvents = rawToDelete.length
-        }
+        // This runs on every maintenance tick: only rows past their time are read.
+        const ofEndedSession = (row: { sessionId: string }) => terminalIds.has(row.sessionId)
+        prunedSourceEvents = await this.sourceEventsTable()
+          .where("receivedAt")
+          .below(rawCutoff)
+          .filter(ofEndedSession)
+          .delete()
+        prunedSegments = await this.segmentsTable()
+          .where("receivedAt")
+          .below(transcriptCutoff)
+          .filter(ofEndedSession)
+          .delete()
 
-        const segRows = await this.segmentsTable().toArray()
-        const segToDelete = segRows
-          .filter((r) => terminalIds.has(r.sessionId) && r.receivedAt < transcriptCutoff)
-          .map((r) => r.id)
-        if (segToDelete.length) {
-          await this.segmentsTable().bulkDelete(segToDelete)
-          prunedSegments = segToDelete.length
-        }
-
-        const artRows = await this.artifactsTable().toArray()
-        const artToDelete = artRows
-          .filter((r) => terminalIds.has(r.sessionId) && r.updatedAt < summaryCutoff)
-          .map((r) => r.id)
+        const artToDelete = await this.artifactsTable()
+          .where("updatedAt")
+          .below(summaryCutoff)
+          .filter(ofEndedSession)
+          .primaryKeys()
         if (artToDelete.length) {
           await this.artifactsTable().bulkDelete(artToDelete)
           const expired = new Set<unknown>(artToDelete)
@@ -1453,39 +1451,54 @@ export class MeetingStore {
     )
   }
 
-  /** Cross-meeting substring search across persisted private transcript segments. */
+  /**
+   * Cross-meeting substring search across persisted private transcript segments,
+   * newest first. Text has no index, so every segment is looked at, but only a
+   * page of them and the best `limit` hits are held at a time.
+   */
   async searchTranscripts(query: string, limit = 30): Promise<TranscriptSearchHit[]> {
     const needle = query.trim().toLowerCase()
     if (!needle) return []
     const clampedLimit = Math.min(Math.max(Math.round(limit), 1), 100)
-    const [sessions, segments] = await Promise.all([
-      this.sessionsTable().toArray(),
-      this.segmentsTable().toArray(),
-    ])
-    const sessionById = new Map(sessions.map((s) => [s.id, s] as const))
-    const hits: TranscriptSearchHit[] = []
-    for (const seg of segments) {
-      if (
-        !seg.text.toLowerCase().includes(needle) &&
-        !seg.displayName.toLowerCase().includes(needle)
-      ) {
-        continue
+    const sessionById = new Map(
+      (await this.sessionsTable().toArray()).map((session) => [session.id, session] as const)
+    )
+    const spokenAt = (seg: TranscriptSegment) => seg.startTimeMs ?? seg.receivedAt
+    let best: TranscriptSegment[] = []
+    let lastId = ""
+    for (;;) {
+      const page = await this.segmentsTable()
+        .where("id")
+        .above(lastId)
+        .limit(SEARCH_PAGE_SIZE)
+        .toArray()
+      const matches = page.filter(
+        (seg) =>
+          sessionById.has(seg.sessionId) &&
+          (seg.text.toLowerCase().includes(needle) ||
+            seg.displayName.toLowerCase().includes(needle))
+      )
+      if (matches.length > 0) {
+        best = [...best, ...matches]
+          .sort((a, b) => spokenAt(b) - spokenAt(a))
+          .slice(0, clampedLimit)
       }
-      const sess = sessionById.get(seg.sessionId)
-      if (!sess) continue
-      hits.push({
-        sessionId: sess.id,
-        sessionTopic: sess.ref.topic ?? sess.ref.number ?? sess.id,
-        provider: sess.provider,
+      if (page.length < SEARCH_PAGE_SIZE) break
+      lastId = page[page.length - 1].id
+    }
+    return best.map((seg) => {
+      const session = sessionById.get(seg.sessionId)!
+      return {
+        sessionId: session.id,
+        sessionTopic: session.ref.topic ?? session.ref.number ?? session.id,
+        provider: session.provider,
         segmentId: seg.id,
         displayName: seg.displayName,
         text: seg.text,
         startTimeMs: seg.startTimeMs,
         receivedAt: seg.receivedAt,
-      })
-    }
-    hits.sort((a, b) => (b.startTimeMs ?? b.receivedAt) - (a.startTimeMs ?? a.receivedAt))
-    return hits.slice(0, clampedLimit)
+      }
+    })
   }
 
   /** Save or merge structured action items on a meeting session. */

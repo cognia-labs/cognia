@@ -1,23 +1,23 @@
 {
   "repository": "cognia-labs/cognia-plugins",
-  "tag": "v0.2.10",
-  "revision": "832d6fd47a2f21842d65842981679cd0c1338636",
-  "sourceTreeSha256": "a90edf32b8d933615afe648ba5c7edc66384767fa9a26d1af6ca0690bad3afdb",
+  "tag": "v0.2.11",
+  "revision": "c333398cb37908f714aa001b6413218c6f0fec91",
+  "sourceTreeSha256": "4597b24d3438c349d78d0ceefd937c7f56a3f7c64467957a0af04ce44cddd48a",
   "release": {
-    "sha256": "c33be5a48ec12e3e76f4fd5a4c979ddfceb0284ffa7ca72a450dbeb0adf41782"
+    "sha256": "db91be99c7727805cd18f29cb3ed4a68876473236585b48fa15bf76b8a8bcd2d"
   },
   "archive": {
-    "name": "cognia-plugin-artifacts-v0.2.10.tar.gz",
-    "sha256": "ea41785e806ce1548d9216a35e2c87f9c2e31683690a2ab47ec8c75d6a42755b",
-    "bytes": 19750917,
+    "name": "cognia-plugin-artifacts-v0.2.11.tar.gz",
+    "sha256": "ec56ab01ebdc7231247335cfc4a93fab3b033d312d9768cc2859e3849a25c005",
+    "bytes": 19750830,
     "unpackedBytes": 33250816,
     "files": 1772
   },
   "set": {
-    "manifestSha256": "05ad09ca6da84c0e4dc757449e8f7a55a619e7e31169b5a98ce5c3d6af05711d"
+    "manifestSha256": "f5fb526633ac1c243b2e618c300a8e945212d8fb4383f5f3d9b71e7733acdca5"
   },
   "authoring": {
-    "kitSha256": "a02fea7b594fc7f688e6546fdfc3aa39fb5d3631e36bc2df16532fad6655975a"
+    "kitSha256": "0a7dd27fa93f3c8e1c3e22ca1fcb3a09b087b9355790dbbe1ecec9ebb333b387"
   },
   "profile": {
     "sha256": "84913e92bd474f2779e6a5c87a44ae4d4654082dcf5f81360d18edb128485383"

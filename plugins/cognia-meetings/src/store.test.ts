@@ -541,4 +541,93 @@ describe("MeetingStore: transactional page commit, stop race fence, caps, retent
     const afterDelete = await store.deleteActionItem("mtg_a", item.id)
     expect(afterDelete.actionItems).toHaveLength(1)
   })
+
+  /** A host whose reads of `tables` are counted, whole-table reads apart. */
+  function countingHost(tables: readonly string[]) {
+    const host = createFakeMeetingHost()
+    const reads = { largest: 0, wholeTables: 0 }
+    const table = host.ctx.dexie!.table.bind(host.ctx.dexie!)
+    const counted = (name: string) => {
+      const real = table(name)
+      if (!tables.includes(name)) return real
+      const note = <T>(rows: T[]) => {
+        reads.largest = Math.max(reads.largest, rows.length)
+        return rows
+      }
+      return {
+        ...real,
+        toArray: async () => {
+          reads.wholeTables += 1
+          return note(await real.toArray())
+        },
+        where: (field: string) => {
+          const where = real.where(field)
+          return {
+            ...where,
+            above: (bound: string) => ({
+              limit: (count: number) => ({
+                toArray: async () => note(await where.above(bound).limit(count).toArray()),
+              }),
+            }),
+          }
+        },
+      }
+    }
+    const dexie = { ...host.ctx.dexie!, table: counted } as unknown as typeof host.ctx.dexie
+    return { host, dexie: dexie!, reads }
+  }
+
+  const segment = (id: string, receivedAt: number, extra: object = {}) => ({
+    ...{ id, sessionId: "mtg_1", displayName: "Ann", text: "budget", receivedAt },
+    ...extra,
+  })
+
+  it("searches page by page and keeps the newest hits, whichever page they are on (P08)", async () => {
+    const { host, dexie, reads } = countingHost(["transcriptSegments"])
+    const store = new MeetingStore(dexie, () => 1_000)
+    await store.createSession(sampleSession(), sampleOp())
+    const segments = host.ctx.dexie!.table("transcriptSegments")
+    for (let index = 0; index < 1_200; index++) {
+      const id = `seg_${String(index).padStart(5, "0")}`
+      await segments.put(segment(id, index, index % 2 ? {} : { text: "weather" }))
+    }
+    // The newest is first by id: spoken last, received long ago.
+    await segments.put(segment("seg_", 0, { startTimeMs: 9_000 }))
+    await segments.put(segment("seg_orphan", 9_999, { sessionId: "gone" }))
+
+    const hits = await store.searchTranscripts("budget", 3)
+    expect(hits.map((hit) => hit.segmentId)).toEqual(["seg_", "seg_01199", "seg_01197"])
+    expect(reads).toEqual({ largest: 500, wholeTables: 0 })
+  })
+
+  it("reads only expired rows when it prunes, and leaves a running meeting alone (P08)", async () => {
+    const names = ["sourceEvents", "transcriptSegments", "artifacts"]
+    const { host, dexie, reads } = countingHost(names)
+    const hour = 3_600_000
+    const now = 100 * 24 * hour
+    const store = new MeetingStore(dexie, () => now)
+    await store.createSession(sampleSession({ attendance: "left" }), sampleOp())
+    await store.createSession(
+      sampleSession({ id: "mtg_live", requestId: "req_live", connectionRef: "conn_2" }),
+      { ...sampleOp("mtg_live"), operationId: "op_live" }
+    )
+    for (const name of names) {
+      const at = (time: number) => ({ receivedAt: time, updatedAt: time })
+      const table = host.ctx.dexie!.table(name)
+      await table.put({ id: "old", sessionId: "mtg_1", ...at(1) })
+      await table.put({ id: "new", sessionId: "mtg_1", ...at(now) })
+      await table.put({ id: "live", sessionId: "mtg_live", ...at(1) })
+    }
+    const policy = { rawRetentionHours: 1, transcriptRetentionDays: 1, summaryRetentionDays: 1 }
+    expect(await store.pruneExpiredData(policy)).toEqual({
+      prunedSourceEvents: 1,
+      prunedSegments: 1,
+      prunedArtifacts: 1,
+    })
+    expect(reads).toEqual({ largest: 0, wholeTables: 0 })
+    for (const name of names) {
+      const rows = await host.ctx.dexie!.table<{ id: string }>(name).toArray()
+      expect(rows.map((row) => row.id).sort()).toEqual(["live", "new"])
+    }
+  })
 })

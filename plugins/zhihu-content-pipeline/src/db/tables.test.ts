@@ -106,16 +106,14 @@ describe("createPipelineDb", () => {
     expect(tables[TABLES.topics].bulkPut).not.toHaveBeenCalled()
   })
 
-  it("listTopics filters by status and sorts newest first", async () => {
+  it("listTopics returns every topic, newest first", async () => {
     const seed: TopicRow[] = [
       { id: "1", title: "old", source: "s", status: "candidate", createdAt: 100 },
       { id: "2", title: "new", source: "s", status: "candidate", createdAt: 200 },
       { id: "3", title: "done", source: "s", status: "done", createdAt: 300 },
     ]
     const db = createPipelineDb(fakeDexie({ topics: seed }).dexie)
-    const candidates = await db.listTopics("candidate")
-    expect(candidates.map((t) => t.id)).toEqual(["2", "1"])
-    expect(await db.listTopics()).toHaveLength(3)
+    expect((await db.listTopics()).map((t) => t.id)).toEqual(["3", "2", "1"])
   })
 
   it("setTopicStatus updates the row", async () => {

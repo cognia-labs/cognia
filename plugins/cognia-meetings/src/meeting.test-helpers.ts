@@ -50,7 +50,38 @@ function makeMemoryDexie(): { dexie: PluginDexieAPI; tables: Map<string, TableSt
         return [...state.rows.values()].map((r) => structuredClone(r))
       },
       where(field: string) {
+        // Rows of a range in index order, as Dexie's Collection reads them.
+        const range = (inRange: (value: never) => boolean) => {
+          let accepts = (_row: Record<string, unknown>) => true
+          let max = Infinity
+          const matches = () =>
+            [...state.rows.entries()]
+              .filter(([, row]) => row[field] !== undefined && inRange(row[field] as never))
+              .sort(([, a], [, b]) => ((a[field] as never) < (b[field] as never) ? -1 : 1))
+              .filter(([, row]) => accepts(row))
+              .slice(0, max)
+          const collection = {
+            filter(accept: typeof accepts) {
+              accepts = accept
+              return collection
+            },
+            limit(count: number) {
+              max = count
+              return collection
+            },
+            toArray: async () => matches().map(([, row]) => structuredClone(row)),
+            primaryKeys: async () => matches().map(([key]) => key),
+            async delete() {
+              const found = matches()
+              for (const [key] of found) state.rows.delete(key)
+              return found.length
+            },
+          }
+          return collection
+        }
         return {
+          above: (bound: never) => range((value) => value > bound),
+          below: (bound: never) => range((value) => value < bound),
           equals(target: unknown) {
             const matches = () =>
               [...state.rows.entries()].filter(([, row]) => row[field] === target)
