@@ -89,3 +89,18 @@ test("Android system chrome plugin paints DecorView background and is registered
   assert.match(plugin, /window\.setBackgroundDrawable\(new ColorDrawable\(color\)\)/)
   assert.doesNotMatch(plugin, /\.isBlank\(/)
 })
+
+test("CapacitorHttp writes binary uploads on every supported Android version", () => {
+  assert.match(read("variables.gradle"), /minSdkVersion = 24/)
+  const connection = readFileSync(
+    new URL(
+      "../node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/plugin/util/CapacitorHttpUrlConnection.java",
+      import.meta.url
+    ),
+    "utf8"
+  )
+  const upload = connection.match(/bodyType\.equals\("file"\)\) \{([\s\S]*?)\} else if/)?.[1]
+  assert.match(upload, /os\.write\(android\.util\.Base64\.decode\(body\.toString\(\)/)
+  // `java.util.Base64` needs API 26; upstream skipped the write below it.
+  assert.doesNotMatch(upload, /SDK_INT/)
+})

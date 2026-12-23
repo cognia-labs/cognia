@@ -27,6 +27,7 @@ packages:
 # - @capacitor/android: `public/plugins` is also the app's own `/plugins` route
 #   and plugin mirrors; upstream injected every file there as JavaScript, the
 #   bridge script failed to parse and `window.Capacitor` never existed.
+#   `CapacitorHttp` also sent an empty body for binary uploads below API 26.
 # - @capacitor/push-notifications: `register()` crashed the process on a build
 #   without google-services.json; it now rejects so JS reports "unavailable".
 patchedDependencies:

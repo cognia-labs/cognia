@@ -1,7 +1,9 @@
-import { expectedRecipients } from "@cognia/sync-protocol"
+import { SERVER_TIME_HEADER, expectedRecipients } from "@cognia/sync-protocol"
 import { ChainBuilder, makeDevice, makeRecovery } from "@cognia/sync-protocol/testing/chain"
 
 import { sealEpochEnvelopes } from "@/lib/account-sync/crypto"
+
+import type { PlatformRequestInit } from "@/lib/network/platform-fetch"
 
 import { SyncApi, SyncApiError } from "./sync-api"
 import { createFakeSyncServer } from "./testing/fake-sync-server"
@@ -262,5 +264,76 @@ describe("SyncApi", () => {
     expect(at("http://localhost:8788").socketUrl("tk")).toBe(
       `ws://localhost:8788/socket?space=${SPACE}&ticket=tk`
     )
+  })
+
+  describe("request lifetimes (S05, S07)", () => {
+    /** Records what each request asked for; answers with `respond`. */
+    const recording = (respond: (init: PlatformRequestInit) => Promise<Response>) => {
+      const calls: PlatformRequestInit[] = []
+      const api = new SyncApi({
+        baseUrl: "https://sync.test",
+        spaceId: SPACE,
+        accessToken: async () => "t",
+        requestTimeoutMs: 40,
+        fetchImpl: (_input, init) => {
+          calls.push(init!)
+          return respond(init!)
+        },
+      })
+      return { api, calls }
+    }
+    const never = (init: PlatformRequestInit) =>
+      new Promise<Response>((_, reject) =>
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason))
+      )
+
+    it("ends a scoped caller's request with the caller, and nobody else's", async () => {
+      const { api, calls } = recording(never)
+      const lifetime = new AbortController()
+      const own = api.scoped(lifetime.signal).space()
+      const other = api.space()
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      lifetime.abort(new Error("stopped"))
+      await expect(own).rejects.toMatchObject({ code: "network", message: "stopped" })
+      expect(calls.map((call) => call.signal!.aborted)).toEqual([true, false])
+      await expect(other).rejects.toMatchObject({ code: "network" })
+    })
+
+    it("shares the server clock with its scoped views", async () => {
+      const { api } = recording(async () =>
+        Response.json({ state: "empty" }, { headers: { [SERVER_TIME_HEADER]: "5000" } })
+      )
+      await api.scoped(new AbortController().signal).space()
+      expect(api.serverNow()).toBeLessThan(10_000)
+    })
+
+    it("lets a long poll outlast the server's wait on every transport", async () => {
+      const { api, calls } = recording(async () => Response.json({ batches: [], more: false }))
+      const device = await makeDevice("First")
+      await api.pullOps(device, 0, 25)
+      await api.pullOps(device, 0)
+      expect(calls.map((call) => call.timeout)).toEqual([25_040, 40])
+    })
+
+    it("names an answer that breaks off instead of reading it as empty", async () => {
+      const { api } = recording(
+        async (init) =>
+          new Response(
+            new ReadableStream({
+              start: (controller) =>
+                init.signal!.addEventListener("abort", () => controller.error(init.signal!.reason)),
+            })
+          )
+      )
+      await expect(api.space()).rejects.toMatchObject({ code: "network", status: 0 })
+    })
+
+    it("asks for a snapshot chunk as bytes, which a text bridge would corrupt", async () => {
+      const chunk = new Uint8Array([0, 0xff, 0xfe, 0x80, 0xc3, 0x28, 0])
+      const { api, calls } = recording(async () => new Response(chunk))
+      const device = await makeDevice("First")
+      expect(await api.fetchSnapshotChunk(device, "snap", 0)).toEqual(chunk)
+      expect(calls[0]!.binaryResponse).toBe(true)
+    })
   })
 })

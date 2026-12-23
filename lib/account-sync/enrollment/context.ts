@@ -3,6 +3,8 @@
  * (who), the API (where) and the vault (this device's secrets).
  */
 
+import type { PlatformFetch } from "@/lib/network/platform-fetch"
+
 import { SyncApi } from "../sync-api"
 import type { SyncSession } from "../sync-session"
 import { createAccountSyncVault, type AccountSyncVault } from "../vault-store"
@@ -15,7 +17,7 @@ export interface AccountSyncContext {
 }
 
 export interface ContextDeps {
-  fetchImpl?: typeof fetch
+  fetchImpl?: PlatformFetch
   vault?: AccountSyncVault
   now?: () => number
 }

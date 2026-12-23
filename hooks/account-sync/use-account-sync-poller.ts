@@ -72,10 +72,6 @@ function defaultPollerLocks(): LockManagerLike | null {
   return locks && typeof locks.request === "function" ? locks : null
 }
 
-function isPollerOffline(): boolean {
-  return typeof navigator !== "undefined" && navigator.onLine === false
-}
-
 function scopeOf(context: AccountSyncContext): string {
   const { localAccountId, spaceId, syncUrl } = context.session
   return `${localAccountId}\u0000${spaceId}\u0000${syncUrl}`
@@ -150,9 +146,8 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
     const run = async (force = false) => {
       if (cancelled || running) return
       if (!leading && !force) return
-      // A hidden page waits for `visibilitychange`; an offline page waits for `online`.
+      // A hidden page waits for `visibilitychange`.
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return
-      if (isPollerOffline()) return
       running = true
       let incomingCount = 0
       try {
@@ -193,7 +188,7 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
         if (pendingRefresh) {
           pendingRefresh = false
           schedule(0, true)
-        } else if (leading && !isPollerOffline() && !removed) {
+        } else if (leading && !removed) {
           schedule(nextDelayMs(incomingCount))
         }
       }

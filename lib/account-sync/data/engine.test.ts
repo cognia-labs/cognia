@@ -12,7 +12,7 @@ import {
   type AccountSyncEngineDeps,
   type EngineStatus,
   type LockManagerLike,
-  type SocketLike,
+  type OpenSocket,
 } from "./engine"
 import { disarm, replaceWithAccount } from "./join"
 import { closeAll, settleAll, syncedDevices, type SyncDevice } from "./test-support"
@@ -32,28 +32,33 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs = 4_000)
   }
 }
 
-class FakeSocket implements SocketLike {
-  onopen: SocketLike["onopen"] = null
-  onmessage: SocketLike["onmessage"] = null
-  onclose: SocketLike["onclose"] = null
-  onerror: SocketLike["onerror"] = null
+/** A live socket of the sync service: it opens at once and answers every ping. */
+class FakeSocket {
   readonly sent: string[] = []
   closed = false
-  constructor(readonly url: string) {
-    setTimeout(() => {
-      if (!this.closed) this.onopen?.({})
-    }, 0)
+  /** Set false for a peer that went away without a word. */
+  answering = true
+  constructor(
+    readonly url: string,
+    private readonly options: Parameters<OpenSocket>[1]
+  ) {}
+  async send(data: string | Uint8Array) {
+    if (this.closed) throw new Error("the socket is closed")
+    this.sent.push(String(data))
+    if (data === "ping" && this.answering) this.options.onMessage?.("pong")
   }
-  send(data: string) {
-    this.sent.push(data)
+  /** The engine's end. */
+  async close() {
+    this.closed = true
   }
-  close(code = 1000) {
+  /** The peer's end. */
+  drop(code = 1006) {
     if (this.closed) return
     this.closed = true
-    this.onclose?.({ code })
+    this.options.onClose?.({ code, reason: null })
   }
   receive(message: unknown) {
-    if (!this.closed) this.onmessage?.({ data: JSON.stringify(message) })
+    if (!this.closed) this.options.onMessage?.(JSON.stringify(message))
   }
 }
 
@@ -71,11 +76,11 @@ function socketHub(server: FakeSyncServer) {
   })()
   return {
     sockets,
-    open: (url: string) => {
-      const socket = new FakeSocket(url)
+    open: (async (url, options) => {
+      const socket = new FakeSocket(url, options)
       sockets.push(socket)
       return socket
-    },
+    }) satisfies OpenSocket,
     live: () => sockets.filter((socket) => !socket.closed),
     dispose: () => {
       running = false
@@ -116,6 +121,7 @@ const FAST = {
   pushDebounceMs: 5,
   pushMaxDelayMs: 40,
   pingMs: 20,
+  openMs: 1_000,
   longPollWaitS: 1,
   retryMs: () => 20,
 }
@@ -147,6 +153,7 @@ const SLOW = {
   pushDebounceMs: 60_000,
   pushMaxDelayMs: 60_000,
   pingMs: 60_000,
+  openMs: 60_000,
   longPollWaitS: 1,
   retryMs: () => 60_000,
 }
@@ -159,19 +166,17 @@ function syncState(engine: AccountSyncEngine) {
 const themeOf = async (device: SyncDevice) => (await device.db.settings.get("singleton"))?.theme
 
 /** A socket that opens when told to and never announces anything. */
-function quietSocket(): SocketLike & { open(): void } {
+function quietSocket() {
+  const opening = Promise.withResolvers<void>()
+  let asked = false
   return {
-    onopen: null,
-    onmessage: null,
-    onerror: null,
-    onclose: null,
-    send() {},
-    close() {
-      this.onclose?.({ code: 1000 })
-    },
-    open() {
-      this.onopen?.({})
-    },
+    open: () => opening.resolve(),
+    asked: () => asked,
+    openSocket: (async (url, options) => {
+      asked = true
+      await opening.promise
+      return new FakeSocket(url, options)
+    }) satisfies OpenSocket,
   }
 }
 
@@ -217,7 +222,7 @@ describe("startAccountSyncEngine", () => {
     await until(() => running(first.engine) && hub.live().length === 1)
     expect(first.engine.status()).toMatchObject({ live: "poll" })
 
-    hub.live()[0]!.close(1006)
+    hub.live()[0]!.drop()
     await until(() => (second.engine.status() as { live?: string }).live === "poll")
     await b.db.sessions.put(session("from-b"))
     await until(async () => (await a.db.sessions.get("from-b")) !== undefined)
@@ -240,14 +245,14 @@ describe("startAccountSyncEngine", () => {
     await until(() => hub.live().length === 1)
 
     // A server claiming the removal is not enough: the engine reconnects.
-    hub.live()[0]!.close(REVOKED_CLOSE_CODE)
+    hub.live()[0]!.drop(REVOKED_CLOSE_CODE)
     await until(() => (second.engine.status() as { live?: string }).live === "poll")
     await until(() => (second.engine.status() as { live?: string }).live === "socket")
     expect(await b.db.accountSyncState.get("capture")).toBeDefined()
     expect(second.engine.status().kind).toBe("running")
 
     await revokeDevice(a.context, await a.keys(), (await b.keys()).deviceId)
-    hub.live()[0]?.close(REVOKED_CLOSE_CODE)
+    hub.live()[0]?.drop(REVOKED_CLOSE_CODE)
     await until(() => second.engine.status().kind === "removed")
     expect(await b.db.accountSyncState.get("capture")).toBeUndefined()
     expect(await b.context.vault.loadDeviceKeys()).toBeNull()
@@ -554,8 +559,8 @@ describe("startAccountSyncEngine", () => {
     const { devices } = await syncedDevices(["a", "b"])
     const b = devices[1] as SyncDevice
     const socket = quietSocket()
-    const { engine } = await engineFor(b, { delays: SLOW, openSocket: () => socket })
-    await until(() => socket.onopen !== null)
+    const { engine } = await engineFor(b, { delays: SLOW, openSocket: socket.openSocket })
+    await until(socket.asked)
     socket.open()
     await until(() => syncState(engine)?.lastSyncedAt != null && syncState(engine)?.pending === 0)
     await b.db.settings.put({ id: "singleton", theme: "dark" } as never)
@@ -613,7 +618,7 @@ describe("startAccountSyncEngine", () => {
       .mockRejectedValueOnce(new Error("next page unavailable"))
     const { engine, applied } = await engineFor(b, {
       delays: SLOW,
-      openSocket: () => quietSocket(),
+      openSocket: quietSocket().openSocket,
     })
     await until(() => running(engine))
     engine.syncNow()
@@ -663,6 +668,166 @@ describe("startAccountSyncEngine", () => {
     expect(retryCalls.slice(0, 3)).toEqual([1, 2, 3])
     engine.stop()
     pullSpy.mockRestore()
+    closeAll(devices)
+  })
+
+  /** Requests the service took and never answers; each ends only with its signal. */
+  function hangRequests(device: SyncDevice, path: RegExp) {
+    const api = device.context.api as unknown as { fetchImpl: typeof fetch }
+    const real = api.fetchImpl
+    let hanging = 0
+    api.fetchImpl = ((input: string, init: RequestInit) => {
+      if (!path.test(input)) return real(input, init)
+      hanging += 1
+      return new Promise<Response>((_, reject) => {
+        init.signal!.addEventListener("abort", () => {
+          hanging -= 1
+          reject(init.signal!.reason)
+        })
+      })
+    }) as typeof fetch
+    return { hanging: () => hanging, restore: () => (api.fetchImpl = real) }
+  }
+
+  it("hands the lead over when it stops while waiting to join again (S01)", async () => {
+    const { devices } = await syncedDevices(["a"])
+    const a = devices[0] as SyncDevice
+    await disarm(a.db, { spaceId: TEST_SPACE })
+    await a.db.sessions.put(session("local-only"))
+    const offline = jest
+      .spyOn(a.context.api, "pullOps")
+      .mockRejectedValue(new Error("temporarily offline"))
+    const locks = fakeLocks()
+    const first = await engineFor(a, { locks, delays: SLOW })
+    await until(() => syncState(first.engine)?.error === "temporarily offline")
+    offline.mockRestore()
+    const second = await engineFor(a, { locks })
+    expect(second.engine.status().kind).toBe("follower")
+
+    first.engine.stop()
+    await until(() => second.engine.status().kind !== "follower")
+    second.engine.stop()
+    closeAll(devices)
+  })
+
+  it("hands the lead over when it stops while a request hangs (S05)", async () => {
+    const { devices } = await syncedDevices(["a"])
+    const a = devices[0] as SyncDevice
+    const service = hangRequests(a, /./)
+    const locks = fakeLocks()
+    await disarm(a.db, { spaceId: TEST_SPACE })
+    await a.db.sessions.put(session("local-only"))
+    const first = await engineFor(a, { locks })
+    await until(() => service.hanging() === 1)
+
+    first.engine.stop()
+    await until(() => service.hanging() === 0)
+    service.restore()
+    const second = await engineFor(a, { locks })
+    await until(() => second.engine.status().kind !== "follower")
+    second.engine.stop()
+    closeAll(devices)
+  })
+
+  it("joins as soon as it is asked to sync, not after the whole back-off", async () => {
+    const { devices } = await syncedDevices(["a"])
+    const a = devices[0] as SyncDevice
+    await disarm(a.db, { spaceId: TEST_SPACE })
+    const offline = jest
+      .spyOn(a.context.api, "pullOps")
+      .mockRejectedValue(new Error("temporarily offline"))
+    const { engine } = await engineFor(a, { delays: SLOW })
+    await until(() => syncState(engine)?.error === "temporarily offline")
+    offline.mockRestore()
+    engine.syncNow()
+    await until(() => syncState(engine)?.live === "poll" && syncState(engine)?.error === null)
+    engine.stop()
+    closeAll(devices)
+  })
+
+  describe("with one live socket", () => {
+    const events = new EventTarget()
+    beforeEach(() => {
+      Object.assign(globalThis, {
+        window: {
+          addEventListener: events.addEventListener.bind(events),
+          removeEventListener: events.removeEventListener.bind(events),
+        },
+      })
+    })
+    afterEach(() => {
+      delete (globalThis as { window?: unknown }).window
+    })
+
+    it("keeps one when the network returns before the scheduled retry (S02)", async () => {
+      const { server, devices } = await syncedDevices(["a"])
+      const a = devices[0] as SyncDevice
+      const hub = socketHub(server)
+      const { engine } = await engineFor(a, {
+        openSocket: hub.open,
+        delays: { ...FAST, retryMs: () => 60 },
+      })
+      await until(() => syncState(engine)?.live === "socket")
+
+      hub.live()[0]!.drop()
+      expect(syncState(engine)?.live).toBe("poll")
+      events.dispatchEvent(new Event("online"))
+      events.dispatchEvent(new Event("online"))
+      await until(() => syncState(engine)?.live === "socket")
+      // Past the retry that the drop had scheduled.
+      await new Promise((resolve) => setTimeout(resolve, 120))
+      expect(hub.sockets).toHaveLength(2)
+      expect(hub.live()).toHaveLength(1)
+
+      engine.stop()
+      expect(hub.live()).toHaveLength(0)
+      const pings = hub.sockets.map((socket) => socket.sent.length)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(hub.sockets.map((socket) => socket.sent.length)).toEqual(pings)
+      hub.dispose()
+      closeAll(devices)
+    })
+  })
+
+  it("polls again when the socket goes silent, and takes a new one (S03)", async () => {
+    const { server, devices } = await syncedDevices(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    const hub = socketHub(server)
+    const { engine, statuses } = await engineFor(b, { openSocket: hub.open })
+    await until(() => syncState(engine)?.live === "socket")
+    // An answering peer stays, however long nothing is announced.
+    await until(() => hub.sockets[0]!.sent.length >= 4)
+    expect(hub.sockets).toHaveLength(1)
+
+    const silent = hub.sockets[0]!
+    silent.answering = false
+    silent.receive = () => undefined
+    await until(() => silent.closed)
+    expect(statuses.at(-1)).toMatchObject({ kind: "running", live: "poll" })
+    await a.db.sessions.put(session("from-a"))
+    await a.round({ pushOnly: true })
+    await until(async () => (await b.db.sessions.get("from-a")) !== undefined)
+    await until(() => syncState(engine)?.live === "socket")
+    expect(hub.live()).toHaveLength(1)
+    engine.stop()
+    hub.dispose()
+    closeAll(devices)
+  })
+
+  it("polls when a socket never finishes opening, and gives the attempt up (S03)", async () => {
+    const { devices } = await syncedDevices(["a"])
+    const a = devices[0] as SyncDevice
+    const attempts: AbortSignal[] = []
+    const { engine } = await engineFor(a, {
+      delays: { ...SLOW, openMs: 20 },
+      openSocket: (_url, { signal }) => {
+        attempts.push(signal!)
+        return new Promise(() => undefined)
+      },
+    })
+    await until(() => syncState(engine)?.live === "poll")
+    expect(attempts.map((signal) => signal.aborted)).toEqual([true])
+    engine.stop()
     closeAll(devices)
   })
 })

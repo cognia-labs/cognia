@@ -12,8 +12,8 @@
  * - **Push**: a change in the outbox is pushed 1.5 s after the last write, and
  *   at most 10 s after the first one waiting.
  * - **Pull**: a live socket (protocol §6) announces new ops and list changes;
- *   without one (refused, dropped, or no WebSocket), a long-poll that waits up
- *   to 25 s, while the socket is retried with backoff.
+ *   without one (refused, dropped, silent, or no WebSocket), a long-poll that
+ *   waits up to 25 s, while the socket is retried with backoff.
  *
  * A removal is believed only through the verified list (`handleRevokedAnswer`):
  * then capture is disarmed and the engine stops. Integrity failures stop
@@ -32,6 +32,11 @@ import { handleRevokedAnswer } from "@/lib/account-sync/enrollment/revoked"
 import { SyncApiError } from "@/lib/account-sync/sync-api"
 import type { RemovalRecord } from "@/lib/account-sync/vault-store"
 import type { CogniaDB } from "@/lib/db/schema"
+import {
+  createPlatformWebSocket,
+  type PlatformWebSocket,
+  type PlatformWebSocketOptions,
+} from "@/lib/network/platform-websocket"
 
 import { parkedCounts } from "./applier"
 import {
@@ -58,19 +63,17 @@ export const LONG_POLL_WAIT_S = 25
  * HTTP Self-DDoS loops while preserving instant wakeups when batches arrive.
  */
 export const POLL_EMPTY_IDLE_MS = 5_000
+/** The service answers every ping, so a ping without an answer by the next one means a dead link. */
 export const SOCKET_PING_MS = 30_000
+export const SOCKET_OPEN_MS = 15_000
 /** The close code the Worker uses for a removed device's sockets. */
 export const REVOKED_CLOSE_CODE = 4403
 
-/** The part of the WebSocket interface the engine uses. */
-export interface SocketLike {
-  onopen: ((event: unknown) => void) | null
-  onmessage: ((event: { data: unknown }) => void) | null
-  onclose: ((event: { code: number }) => void) | null
-  onerror: ((event: unknown) => void) | null
-  send(data: string): void
-  close(code?: number, reason?: string): void
-}
+/** Opens the live socket; rejects when it never opens (`createPlatformWebSocket`). */
+export type OpenSocket = (
+  url: string,
+  options: Pick<PlatformWebSocketOptions, "onMessage" | "onClose" | "signal">
+) => Promise<Pick<PlatformWebSocket, "send" | "close">>
 
 export interface LockManagerLike {
   request(
@@ -112,6 +115,8 @@ export interface EngineDelays {
   pushDebounceMs: number
   pushMaxDelayMs: number
   pingMs: number
+  /** How long a socket may take to open. */
+  openMs: number
   longPollWaitS: number
   /** Minimum wait after a fast empty poll response. */
   pollEmptyIdleMs: number
@@ -126,8 +131,8 @@ export interface AccountSyncEngineDeps {
   db: CogniaDB
   /** Web Locks; `null` leads without an election. Defaults to `navigator.locks`. */
   locks?: LockManagerLike | null
-  /** WebSocket factory; `null` long-polls only. Defaults to the global WebSocket. */
-  openSocket?: ((url: string) => SocketLike) | null
+  /** WebSocket factory; `null` long-polls only. Defaults to this shell's own transport. */
+  openSocket?: OpenSocket | null
   onStatus?: (status: EngineStatus) => void
   /** Remote changes were written to these tables (refresh what reads them). */
   onApplied?: (tables: ReadonlySet<SyncedTableName>) => void
@@ -155,6 +160,7 @@ const DEFAULT_DELAYS: EngineDelays = {
   pushDebounceMs: PUSH_DEBOUNCE_MS,
   pushMaxDelayMs: PUSH_MAX_DELAY_MS,
   pingMs: SOCKET_PING_MS,
+  openMs: SOCKET_OPEN_MS,
   longPollWaitS: LONG_POLL_WAIT_S,
   pollEmptyIdleMs: POLL_EMPTY_IDLE_MS,
   retryMs: (failures) => Math.min(5 * 60_000, 2_000 * 2 ** Math.max(0, failures - 1)),
@@ -166,9 +172,8 @@ function defaultLocks(): LockManagerLike | null {
   return locks && typeof locks.request === "function" ? locks : null
 }
 
-function defaultSocket(): ((url: string) => SocketLike) | null {
-  const Socket = (globalThis as { WebSocket?: new (url: string) => SocketLike }).WebSocket
-  return Socket ? (url) => new Socket(url) : null
+function defaultSocket(): OpenSocket | null {
+  return typeof WebSocket === "undefined" ? null : createPlatformWebSocket
 }
 
 function messageOf(error: unknown): string {
@@ -181,11 +186,13 @@ export function accountSyncLockName(db: CogniaDB): string {
 }
 
 export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSyncEngine {
-  const { context, device, db } = deps
+  const { device, db } = deps
   const delays = { ...DEFAULT_DELAYS, ...deps.delays }
   const locks = deps.locks === undefined ? defaultLocks() : deps.locks
   const openSocket = deps.openSocket === undefined ? defaultSocket() : deps.openSocket
   const abort = new AbortController()
+  // Stopping ends the requests too: whoever leads next must not wait for them.
+  const context = { ...deps.context, api: deps.context.api.scoped(abort.signal) }
   const target: JoinTarget = {
     db,
     spaceId: context.session.spaceId,
@@ -221,8 +228,9 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   }
   let choose: ((choice: JoinChoice) => void) | null = null
   let outboxWatch: Subscription | null = null
-  let socket: SocketLike | null = null
   let socketFailures = 0
+  /** Whether this database is joined, so the lanes may run. */
+  let joined = false
   let mode: "socket" | "poll" | "idle" = "idle"
 
   const later = (ms: number, run: () => void) => {
@@ -308,21 +316,26 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     })
   }
 
-  const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false
   const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden"
-  let wakePollWaiters: (() => void)[] = []
-  const wakePoll = () => {
-    const waiters = wakePollWaiters
-    wakePollWaiters = []
-    for (const resolve of waiters) resolve()
+  const sleepers = new Set<() => void>()
+  /** Ends every `pause`: there is reason to try now, or the engine stopped. */
+  const wake = () => {
+    for (const settle of [...sleepers]) settle()
   }
-  const waitUntilResumed = () =>
+  /** Waits for `wake`, or `ms` at most. */
+  const pause = (ms?: number) =>
     new Promise<void>((resolve) => {
-      if (stopped() || (!isOffline() && !isHidden())) {
+      if (stopped()) {
         resolve()
         return
       }
-      wakePollWaiters.push(resolve)
+      const settle = () => {
+        cancel(timer)
+        sleepers.delete(settle)
+        resolve()
+      }
+      const timer = ms === undefined ? null : later(ms, settle)
+      sleepers.add(settle)
     })
 
   // ── push lane ─────────────────────────────────────────────────────────
@@ -333,7 +346,6 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   let deadline: ReturnType<typeof setTimeout> | null | undefined = null
 
   function schedulePush(): void {
-    if (isOffline()) return
     cancel(debounce)
     debounce = later(delays.pushDebounceMs, () => void push())
     if (!deadline) deadline = later(delays.pushMaxDelayMs, () => void push())
@@ -343,7 +355,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     cancel(debounce)
     cancel(deadline)
     debounce = deadline = null
-    if (stopped() || isOffline()) return
+    if (stopped()) return
     if (pushing) {
       pushAgain = true
       return
@@ -355,11 +367,11 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     } catch (error) {
       pushFailures += 1
       await failed(error, "push")
-      if (!isOffline()) later(delays.retryMs(pushFailures), () => void push())
+      later(delays.retryMs(pushFailures), () => void push())
     } finally {
       pushing = false
       if (!stopped()) await refreshCounts().catch(() => undefined)
-      if (pushAgain && !stopped() && !isOffline()) {
+      if (pushAgain && !stopped()) {
         pushAgain = false
         void push()
       }
@@ -432,23 +444,20 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
 
   async function pollLoop(generation: number): Promise<void> {
     while (generation === pollGeneration && mode === "poll" && !stopped()) {
-      if (isOffline() || isHidden()) {
-        await waitUntilResumed()
+      if (isHidden()) {
+        await pause()
         continue
       }
       const started = Date.now()
       const ok = await enqueuePull(delays.longPollWaitS)
-      if (!ok && !isOffline() && !isHidden()) {
-        await new Promise<void>((resolve) => later(delays.retryMs(pullFailures), resolve))
+      if (!ok) {
+        await pause(delays.retryMs(pullFailures))
       } else if (
-        ok &&
         delays.pollEmptyIdleMs > 0 &&
-        !isOffline() &&
         !isHidden() &&
         Date.now() - started < Math.min(1_000, Math.max(50, delays.longPollWaitS * 500))
       ) {
-        const idleMs = Math.min(delays.pollEmptyIdleMs, Math.max(50, delays.longPollWaitS * 1_000))
-        await new Promise<void>((resolve) => later(idleMs, resolve))
+        await pause(Math.min(delays.pollEmptyIdleMs, Math.max(50, delays.longPollWaitS * 1_000)))
       }
     }
   }
@@ -460,116 +469,138 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     void pollLoop(++pollGeneration)
   }
 
+  // ── live socket ───────────────────────────────────────────────────────
+  /** One attempt at a live socket, from asking for its ticket to its end. */
+  interface Link {
+    giveUp: AbortController
+    socket: Pick<PlatformWebSocket, "send" | "close"> | null
+    /** The opening deadline, then the heartbeat. */
+    timer: ReturnType<typeof setInterval> | null
+  }
+  let link: Link | null = null
+  let reconnect: ReturnType<typeof setTimeout> | null | undefined = null
+
+  function release(own: Link): void {
+    if (own.timer) clearInterval(own.timer)
+    own.timer = null
+    own.giveUp.abort()
+    void own.socket?.close().catch(() => undefined)
+  }
+
+  /** This link is over: long-poll, and try another one later. */
+  function lost(own: Link): void {
+    if (link !== own) return
+    link = null
+    release(own)
+    socketFailures += 1
+    toPolling()
+    reconnect = later(delays.retryMs(socketFailures), () => void connect())
+  }
+
+  function heartbeat(own: Link, heard: () => boolean): void {
+    own.timer = setInterval(() => {
+      if (!heard()) lost(own)
+      // A send that fails is a link that will stay silent.
+      else void own.socket?.send("ping").catch(() => undefined)
+    }, delays.pingMs)
+  }
+
+  /** Opens the live socket, unless there is one or one is being opened. */
   async function connect(): Promise<void> {
-    if (stopped()) return
+    if (stopped() || link) return
+    cancel(reconnect)
+    reconnect = null
     if (!openSocket) {
       toPolling()
       return
     }
-    let ticket: string
+    const own: Link = { giveUp: new AbortController(), socket: null, timer: null }
+    link = own
+    let inbound = true
     try {
-      ticket = (await context.api.socketTicket(device)).ticket
+      const { ticket } = await context.api.socketTicket(device)
+      if (link !== own) return
+      own.timer = setInterval(() => lost(own), delays.openMs)
+      const socket = await openSocket(context.api.socketUrl(ticket), {
+        signal: own.giveUp.signal,
+        onMessage: (data) => {
+          if (link !== own) return
+          inbound = true
+          announced(data)
+        },
+        onClose: ({ code }) => {
+          if (link !== own) return
+          if (code !== REVOKED_CLOSE_CODE) {
+            lost(own)
+            return
+          }
+          void onRemoved()
+            .catch(() => false)
+            .then((removed) => {
+              if (!removed) lost(own)
+            })
+        },
+      })
+      own.socket = socket
+      if (link !== own) {
+        release(own)
+        return
+      }
     } catch (error) {
-      await failed(error, "pull")
-      socketFailed()
+      if (link !== own) return
+      if (error instanceof SyncApiError) await failed(error, "pull")
+      lost(own)
       return
     }
-    if (stopped()) return
-    let opened: SocketLike
-    try {
-      opened = openSocket(context.api.socketUrl(ticket))
-    } catch {
-      socketFailed()
-      return
-    }
-    socket = opened
-    let ping: ReturnType<typeof setInterval> | null = null
-    opened.onopen = () => {
-      if (stopped()) return
-      socketFailures = 0
-      mode = "socket"
-      publish({ live: "socket" })
-      ping = setInterval(() => {
-        try {
-          opened.send("ping")
-        } catch {
-          // The close handler takes it from here.
-        }
-      }, delays.pingMs)
-      // Anything stored while connecting.
-      void pull()
-    }
-    opened.onmessage = (event) => {
-      if (typeof event.data !== "string" || event.data === "pong") return
-      let message: { type?: unknown }
-      try {
-        message = JSON.parse(event.data) as { type?: unknown }
-      } catch {
-        return
-      }
-      if (message.type === "registry" || message.type === "enroll") deps.onRegistryChanged?.()
-      if (message.type === "ops" || message.type === "registry") void pull()
-    }
-    opened.onerror = () => undefined
-    opened.onclose = (event) => {
-      if (ping) clearInterval(ping)
-      if (socket === opened) socket = null
-      if (stopped()) return
-      if (event.code === REVOKED_CLOSE_CODE) {
-        void onRemoved().then((removed) => {
-          if (!removed) socketFailed()
-        })
-        return
-      }
-      socketFailed()
-    }
+    if (own.timer) clearInterval(own.timer)
+    heartbeat(own, () => {
+      const heard = inbound
+      inbound = false
+      return heard
+    })
+    socketFailures = 0
+    mode = "socket"
+    publish({ live: "socket" })
+    // Anything stored while connecting.
+    void pull()
   }
 
-  /** Falls back to long-polling and tries the socket again later. */
-  function socketFailed(): void {
-    if (stopped()) return
-    socketFailures += 1
-    toPolling()
-    later(delays.retryMs(socketFailures), () => {
-      // A socket that opens takes over from the poll loop after its current wait.
-      void connect().then(() => undefined)
-    })
+  function announced(data: string): void {
+    if (data === "pong") return
+    let message: { type?: unknown }
+    try {
+      message = JSON.parse(data) as { type?: unknown }
+    } catch {
+      return
+    }
+    if (message.type === "registry" || message.type === "enroll") deps.onRegistryChanged?.()
+    if (message.type === "ops" || message.type === "registry") void pull()
   }
 
   // ── leading ───────────────────────────────────────────────────────────
   let joinFailures = 0
   let classQueue: Promise<unknown> = Promise.resolve()
 
+  /** The window or the network is back: try whatever was waiting. */
+  const resume = () => {
+    wake()
+    if (!joined) return
+    if (openSocket && !link) void connect()
+    else void pull()
+    if (sync.pending > 0) void push()
+  }
   const onVisibilityChange = () => {
-    if (stopped() || isHidden()) return
-    wakePoll()
-    if (current.kind === "running" && !isOffline()) {
-      void pull()
-      if (sync.pending > 0) void push()
-    }
+    if (!isHidden()) resume()
   }
   const onOnline = () => {
-    if (stopped()) return
-    pushFailures = 0
-    pullFailures = 0
-    wakePoll()
-    if (current.kind === "running") {
-      if (mode === "poll" && openSocket && !socket) void connect()
-      else void pull()
-      if (sync.pending > 0) void push()
-    }
-  }
-  const onOffline = () => {
-    cancel(debounce)
-    cancel(deadline)
-    debounce = deadline = null
+    joinFailures = pushFailures = pullFailures = socketFailures = 0
+    resume()
   }
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", onVisibilityChange)
   }
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("online", onOnline)
-    window.addEventListener("offline", onOffline)
   }
 
   async function startLanes(): Promise<void> {
@@ -578,6 +609,8 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     sync = { ...sync, error: standingError() }
     setStatus({ kind: "running", ...sync })
     await refreshCounts()
+    if (stopped()) return
+    joined = true
     watchOutbox()
     await connect()
   }
@@ -626,13 +659,8 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
         joinFailures += 1
         await failed(error, "join")
         if (current.kind === "removed" || stopped()) return
-        // Joining failed (offline): back off exponentially before retrying.
         setStatus({ kind: "running", ...sync, error: standingError() })
-        if (isOffline()) {
-          await waitUntilResumed()
-        } else {
-          await new Promise<void>((resolve) => later(delays.retryMs(joinFailures), resolve))
-        }
+        await pause(delays.retryMs(joinFailures))
       }
     }
   }
@@ -640,20 +668,19 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   function shutDown(): void {
     if (stopped()) return
     abort.abort()
-    wakePoll()
+    wake()
     if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
       document.removeEventListener("visibilitychange", onVisibilityChange)
     }
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("online", onOnline)
-      window.removeEventListener("offline", onOffline)
     }
     for (const timer of timers) clearTimeout(timer)
     timers.clear()
     outboxWatch?.unsubscribe()
     outboxWatch = null
-    socket?.close(1000, "stopped")
-    socket = null
+    if (link) release(link)
+    link = null
     mode = "idle"
     choose?.("merge")
   }
@@ -682,7 +709,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     setClasses(classes) {
       const task = classQueue.then(async () => {
         const turnedOn = await applyClasses(target, classes)
-        if (current.kind !== "running") return
+        if (!joined || stopped()) return
         await refreshCounts()
         if (turnedOn.length === 0) return
         // The outbox watcher saw these rows queued while the class was off.
@@ -693,7 +720,9 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
       return task
     },
     syncNow() {
-      if (current.kind !== "running") return
+      if (stopped()) return
+      wake()
+      if (!joined) return
       void push()
       void pull()
     },

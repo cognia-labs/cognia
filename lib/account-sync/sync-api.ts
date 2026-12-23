@@ -22,7 +22,15 @@ import {
 } from "@cognia/sync-protocol"
 
 import { deviceProofHeader, type DeviceKeys } from "@/lib/account-sync/crypto"
-import { createPlatformFetch } from "@/lib/network/platform-fetch"
+import { combineAbortSignals } from "@/lib/connectivity/capacitor-http"
+import { createPlatformFetch, type PlatformFetch } from "@/lib/network/platform-fetch"
+
+/**
+ * How long one request may take, on top of what the server was asked to hold
+ * it for. The engine's lanes run one round at a time, so a request that never
+ * ends would end syncing with it.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000
 
 export type SyncApiErrorCode =
   | SyncErrorCode
@@ -176,20 +184,46 @@ export interface SyncApiOptions {
   baseUrl: string
   spaceId: string
   accessToken: () => Promise<string | null>
-  fetchImpl?: typeof fetch
+  fetchImpl?: PlatformFetch
   now?: () => number
+  /** Per-request deadline; tests shorten it. */
+  requestTimeoutMs?: number
+}
+
+interface RequestOptions {
+  body?: unknown
+  device?: Signer
+  /** Seconds the server was asked to hold the answer. */
+  waitS?: number
 }
 
 type Signer = Pick<DeviceKeys, "deviceId" | "sign">
 
+/** A JSON object, or null for anything else a proxy in between may answer with. */
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text)
+    return typeof value === "object" ? (value as Record<string, unknown> | null) : null
+  } catch {
+    return null
+  }
+}
+
 export class SyncApi {
-  private clockOffset = 0
-  private readonly fetchImpl: typeof fetch
+  /** Server time minus local time, shared by every view of this API. */
+  private readonly clock = { offset: 0 }
+  private readonly fetchImpl: PlatformFetch
   private readonly now: () => number
+  private readonly signal: AbortSignal | null = null
 
   constructor(private readonly options: SyncApiOptions) {
-    this.fetchImpl = options.fetchImpl ?? (createPlatformFetch() as unknown as typeof fetch)
+    this.fetchImpl = options.fetchImpl ?? createPlatformFetch()
     this.now = options.now ?? Date.now
+  }
+
+  /** This API for a caller with a lifetime: its requests end when `signal` aborts. */
+  scoped(signal: AbortSignal): SyncApi {
+    return Object.create(this, { signal: { value: signal } }) as SyncApi
   }
 
   get spaceId(): string {
@@ -198,44 +232,56 @@ export class SyncApi {
 
   /** Server time minus local time, from the last answer. */
   get serverClockOffset(): number {
-    return this.clockOffset
+    return this.clock.offset
   }
 
   /** The local clock corrected to the server's. */
   serverNow(): number {
-    return this.now() + this.clockOffset
+    return this.now() + this.clock.offset
   }
 
-  private async send<T>(
+  /** One signed request, answered in full: status, headers and body. */
+  private async exchange<T>(
     method: string,
     path: string,
-    init: { body?: unknown; device?: Signer } = {},
-    retried = false
-  ): Promise<T> {
+    init: {
+      headers: Record<string, string>
+      body?: string | Uint8Array
+      device?: Signer
+      waitS?: number
+      binaryResponse?: boolean
+    },
+    read: (response: Response) => Promise<T>
+  ): Promise<{ response: Response; content: T }> {
     const token = await this.options.accessToken()
     if (!token) throw new SyncApiError("signed_out", 401, "the official account is not signed in")
-    const body = init.body === undefined ? undefined : JSON.stringify(init.body)
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${token}`,
-      accept: "application/json",
-    }
-    if (body !== undefined) headers["content-type"] = "application/json"
-    if (init.device) {
-      headers[DEVICE_PROOF_HEADER] = await deviceProofHeader(init.device as DeviceKeys, {
+    const { body, device } = init
+    const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...init.headers }
+    if (device) {
+      headers[DEVICE_PROOF_HEADER] = await deviceProofHeader(device as DeviceKeys, {
         spaceId: this.options.spaceId,
         method,
         path,
-        body: body === undefined ? undefined : utf8(body),
+        body: typeof body === "string" ? utf8(body) : body,
         now: this.serverNow(),
       })
     }
-    let response: Response
+    const timeout =
+      (this.options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS) + (init.waitS ?? 0) * 1_000
+    const deadline = AbortSignal.timeout(timeout)
     try {
-      response = await this.fetchImpl(new URL(path, this.options.baseUrl).href, {
+      const response = await this.fetchImpl(new URL(path, this.options.baseUrl).href, {
         method,
         headers,
-        body,
+        body: typeof body === "object" ? (body.slice().buffer as ArrayBuffer) : body,
+        signal: this.signal ? combineAbortSignals(this.signal, deadline) : deadline,
+        // The native transports have a deadline of their own, shorter than a long poll.
+        timeout,
+        ...(init.binaryResponse ? { binaryResponse: true } : {}),
       })
+      const serverTime = Number(response.headers.get(SERVER_TIME_HEADER))
+      if (Number.isFinite(serverTime) && serverTime > 0) this.clock.offset = serverTime - this.now()
+      return { response, content: await read(response) }
     } catch (error) {
       throw new SyncApiError(
         "network",
@@ -243,25 +289,44 @@ export class SyncApi {
         error instanceof Error ? error.message : "the sync service is unreachable"
       )
     }
-    const serverTime = Number(response.headers.get(SERVER_TIME_HEADER))
-    if (Number.isFinite(serverTime) && serverTime > 0) this.clockOffset = serverTime - this.now()
-    const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null
-    if (response.ok) return payload as T
+  }
+
+  private refusal(status: number, payload: Record<string, unknown> | null): SyncApiError {
     const code =
       typeof payload?.error === "string" ? (payload.error as SyncApiErrorCode) : undefined
-    const message =
-      typeof payload?.message === "string" ? payload.message : `HTTP ${response.status}`
-    if (code === "clock_skew" && init.device && !retried)
-      return this.send<T>(method, path, init, true)
-    if (code) {
-      const { error: _error, message: _message, ...details } = payload ?? {}
-      throw new SyncApiError(code, response.status, message, details)
-    }
-    throw new SyncApiError(
-      response.status >= 500 ? "server" : "bad_request",
-      response.status,
-      message
+    const message = typeof payload?.message === "string" ? payload.message : `HTTP ${status}`
+    if (!code) return new SyncApiError(status >= 500 ? "server" : "bad_request", status, message)
+    const { error: _error, message: _message, ...details } = payload ?? {}
+    return new SyncApiError(code, status, message, details)
+  }
+
+  private async send<T>(
+    method: string,
+    path: string,
+    init: RequestOptions = {},
+    retried = false
+  ): Promise<T> {
+    const body = init.body === undefined ? undefined : JSON.stringify(init.body)
+    const { response, content } = await this.exchange(
+      method,
+      path,
+      {
+        headers: {
+          accept: "application/json",
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        body,
+        device: init.device,
+        waitS: init.waitS,
+      },
+      (answer) => answer.text()
     )
+    const payload = parseObject(content)
+    if (response.ok) return payload as T
+    const refusal = this.refusal(response.status, payload)
+    if (refusal.code === "clock_skew" && init.device && !retried)
+      return this.send<T>(method, path, init, true)
+    throw refusal
   }
 
   space(): Promise<SpaceInfo> {
@@ -367,7 +432,7 @@ export class SyncApi {
     if (ackedSeq !== undefined && Number.isSafeInteger(ackedSeq) && ackedSeq >= 0) {
       params.set("acked", String(ackedSeq))
     }
-    const view = await this.send<PullView>("GET", `/ops?${params.toString()}`, { device })
+    const view = await this.send<PullView>("GET", `/ops?${params.toString()}`, { device, waitS })
     if (!Array.isArray(view?.batches))
       throw new SyncApiError("server", 200, "the op log answer is malformed")
     return view
@@ -392,40 +457,16 @@ export class SyncApi {
 
   /** Download one encrypted snapshot chunk as raw bytes. */
   async fetchSnapshotChunk(device: Signer, snapshotId: string, index: number): Promise<Uint8Array> {
-    const token = await this.options.accessToken()
-    if (!token) throw new SyncApiError("signed_out", 401, "the official account is not signed in")
-    const path = `/snapshots/${encodeURIComponent(snapshotId)}/chunks/${index}`
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${token}`,
-      accept: "application/octet-stream",
-      [DEVICE_PROOF_HEADER]: await deviceProofHeader(device as DeviceKeys, {
-        spaceId: this.options.spaceId,
-        method: "GET",
-        path,
-        now: this.serverNow(),
-      }),
-    }
-    let response: Response
-    try {
-      response = await this.fetchImpl(new URL(path, this.options.baseUrl).href, {
-        method: "GET",
-        headers,
-      })
-    } catch (error) {
-      throw new SyncApiError(
-        "network",
-        0,
-        error instanceof Error ? error.message : "the sync service is unreachable"
-      )
-    }
-    if (!response.ok) {
-      throw new SyncApiError(
-        response.status >= 500 ? "server" : "bad_request",
-        response.status,
-        `HTTP ${response.status}`
-      )
-    }
-    return new Uint8Array(await response.arrayBuffer())
+    const { response, content } = await this.exchange(
+      "GET",
+      `/snapshots/${encodeURIComponent(snapshotId)}/chunks/${index}`,
+      { headers: { accept: "application/octet-stream" }, device, binaryResponse: true },
+      (answer) => answer.arrayBuffer()
+    )
+    const bytes = new Uint8Array(content)
+    if (!response.ok)
+      throw this.refusal(response.status, parseObject(new TextDecoder().decode(bytes)))
+    return bytes
   }
 
   /** Upload one encrypted snapshot chunk while holding the compaction lease. */
@@ -436,44 +477,13 @@ export class SyncApi {
     bytes: Uint8Array,
     leaseGeneration: number
   ): Promise<void> {
-    const token = await this.options.accessToken()
-    if (!token) throw new SyncApiError("signed_out", 401, "the official account is not signed in")
-    const path = `/snapshots/${encodeURIComponent(snapshotId)}/chunks/${index}?generation=${leaseGeneration}`
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/octet-stream",
-      [DEVICE_PROOF_HEADER]: await deviceProofHeader(device as DeviceKeys, {
-        spaceId: this.options.spaceId,
-        method: "PUT",
-        path,
-        body: bytes,
-        now: this.serverNow(),
-      }),
-    }
-    let response: Response
-    try {
-      response = await this.fetchImpl(new URL(path, this.options.baseUrl).href, {
-        method: "PUT",
-        headers,
-        body: bytes.slice().buffer as ArrayBuffer,
-      })
-    } catch (error) {
-      throw new SyncApiError(
-        "network",
-        0,
-        error instanceof Error ? error.message : "the sync service is unreachable"
-      )
-    }
-    if (!response.ok) {
-      const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null
-      const code =
-        typeof payload?.error === "string" ? (payload.error as SyncApiErrorCode) : undefined
-      throw new SyncApiError(
-        code ?? (response.status >= 500 ? "server" : "bad_request"),
-        response.status,
-        typeof payload?.message === "string" ? payload.message : `HTTP ${response.status}`
-      )
-    }
+    const { response, content } = await this.exchange(
+      "PUT",
+      `/snapshots/${encodeURIComponent(snapshotId)}/chunks/${index}?generation=${leaseGeneration}`,
+      { headers: { "content-type": "application/octet-stream" }, body: bytes, device },
+      (answer) => answer.text()
+    )
+    if (!response.ok) throw this.refusal(response.status, parseObject(content))
   }
 
   /** Atomically commit a signed snapshot manifest after all chunks are uploaded. */

@@ -48,3 +48,20 @@ index 2083c2c945484dda6b7f2408d7bdfbcfe0d01294..6982795d0614b90462756a5046549182
      }
  
      public static String getFilesContent(Context context, String path) {
+diff --git a/capacitor/src/main/java/com/getcapacitor/plugin/util/CapacitorHttpUrlConnection.java b/capacitor/src/main/java/com/getcapacitor/plugin/util/CapacitorHttpUrlConnection.java
+index f3b6361072d7190170b9b2dd33d4093796c994fa..e1edfd3b01765c8e8fb8493d30a3b6560ac35037 100644
+--- a/capacitor/src/main/java/com/getcapacitor/plugin/util/CapacitorHttpUrlConnection.java
++++ b/capacitor/src/main/java/com/getcapacitor/plugin/util/CapacitorHttpUrlConnection.java
+@@ -211,9 +211,9 @@ public class CapacitorHttpUrlConnection implements ICapacitorHttpUrlConnection {
+             this.writeRequestBody(dataString != null ? dataString : "");
+         } else if (bodyType != null && bodyType.equals("file")) {
+             try (DataOutputStream os = new DataOutputStream(connection.getOutputStream())) {
+-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+-                    os.write(Base64.getDecoder().decode(body.toString()));
+-                }
++                // Cognia patch: upstream wrote nothing below API 26, so the
++                // server received an empty upload that looked successful.
++                os.write(android.util.Base64.decode(body.toString(), android.util.Base64.DEFAULT));
+                 os.flush();
+             }
+         } else if (contentType.contains("application/x-www-form-urlencoded")) {
