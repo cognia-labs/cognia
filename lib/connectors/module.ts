@@ -45,7 +45,6 @@ export default defineHostModule({
     "slash-commands",
     "squads",
     "twin",
-    "updates",
     "workflow",
     "workspace",
   ],

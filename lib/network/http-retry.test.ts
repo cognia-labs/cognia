@@ -64,12 +64,62 @@ describe("withHttpRetry", () => {
     })
   })
 
+  it("asks a server that does not implement the request only once", async () => {
+    const request = jest.fn(async () => answer(501))
+    expect((await withHttpRetry(request, { retryDelayMs: 0 })).status).toBe(501)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits at least as long as Retry-After asks", async () => {
+    jest.useFakeTimers()
+    try {
+      const answers = [
+        new Response("busy", { status: 429, headers: { "retry-after": "20" } }),
+        answer(200),
+      ]
+      const request = jest.fn(async () => answers.shift()!)
+      const pending = withHttpRetry(request, { retryDelayMs: 100, random: () => 0.5 })
+      await jest.advanceTimersByTimeAsync(20_024)
+      expect(request).toHaveBeenCalledTimes(1)
+      await jest.advanceTimersByTimeAsync(1)
+      expect((await pending).status).toBe(200)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("gives the answer back at once when Retry-After exceeds the wait budget", async () => {
+    const request = jest.fn(
+      async () => new Response("later", { status: 503, headers: { "retry-after": "61" } })
+    )
+    const response = await withHttpRetry(request)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(await response.text()).toBe("later")
+  })
+
+  it("releases the body of every answer it discards, and only those", async () => {
+    const cancelled: number[] = []
+    let calls = 0
+    const request = async () => {
+      const index = calls++
+      const body = new ReadableStream({
+        start: (controller) => controller.enqueue(new TextEncoder().encode(`busy ${index}`)),
+        pull: (controller) => controller.close(),
+        cancel: () => void cancelled.push(index),
+      })
+      return new Response(body, { status: 503 })
+    }
+    const response = await withHttpRetry(request, { retryDelayMs: 0, maxAttempts: 3 })
+    expect(cancelled).toEqual([0, 1])
+    expect(await response.text()).toBe("busy 2")
+  })
+
   it("backs off exponentially between attempts", async () => {
     jest.useFakeTimers()
     try {
       const statuses = [500, 500, 200]
       const request = jest.fn(async () => answer(statuses.shift()!))
-      const pending = withHttpRetry(request, { retryDelayMs: 100 })
+      const pending = withHttpRetry(request, { retryDelayMs: 100, random: () => 1 })
       await jest.advanceTimersByTimeAsync(99)
       expect(request).toHaveBeenCalledTimes(1)
       await jest.advanceTimersByTimeAsync(1)

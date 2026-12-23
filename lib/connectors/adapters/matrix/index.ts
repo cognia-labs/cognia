@@ -33,7 +33,7 @@ import { getBus } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { getAdapterInstance, patchAdapterInstanceSettings } from "@/lib/db/adapter-instances"
-import { parseRetryAfter } from "@/lib/updates/backoff"
+import { parseRetryAfter } from "@/lib/network/retry-after"
 import { MATRIX_A2UI_CAPABILITY, MATRIX_CAPS } from "./capability"
 import { normalizeHomeserver } from "./auth"
 import {

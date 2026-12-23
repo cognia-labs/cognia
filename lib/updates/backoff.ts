@@ -6,6 +6,8 @@
  * explicitly so a test never has to fake timers.
  */
 
+import { clampRetryAfterMs } from "@/lib/network/retry-after"
+
 /** Base gap after the first failure. */
 export const BASE_BACKOFF_MS = 60_000
 
@@ -14,9 +16,6 @@ export const MAX_BACKOFF_MS = 6 * 60 * 60 * 1000
 
 /** Fraction of the computed delay that jitter may add. */
 export const JITTER_RATIO = 0.2
-
-/** Largest `Retry-After` we honor before treating the server as hostile. */
-export const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000
 
 export interface BackoffInput {
   /** Consecutive failures so far, including the one just observed. */
@@ -59,29 +58,4 @@ export function nextCheckAt(now: number, input: BackoffInput): number {
 export function isCheckDue(now: number, nextAllowedAt: number | undefined): boolean {
   if (nextAllowedAt === undefined) return true
   return now >= nextAllowedAt
-}
-
-/**
- * Parse a `Retry-After` header. Accepts both the delta-seconds and the
- * HTTP-date forms. Returns undefined for anything unparseable rather than
- * guessing, and clamps hostile values to `MAX_RETRY_AFTER_MS`.
- */
-export function parseRetryAfter(
-  header: string | null | undefined,
-  now: number
-): number | undefined {
-  if (!header) return undefined
-  const trimmed = header.trim()
-  if (!trimmed) return undefined
-  if (/^\d+$/.test(trimmed)) {
-    return clampRetryAfterMs(Number(trimmed) * 1000)
-  }
-  const parsed = Date.parse(trimmed)
-  if (Number.isNaN(parsed)) return undefined
-  return clampRetryAfterMs(Math.max(0, parsed - now))
-}
-
-function clampRetryAfterMs(value: number | undefined): number | undefined {
-  if (value === undefined || !Number.isFinite(value) || value < 0) return undefined
-  return Math.min(MAX_RETRY_AFTER_MS, Math.round(value))
 }

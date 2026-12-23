@@ -18,7 +18,7 @@ import { detectOsFamily } from "@/lib/platform/os"
 
 import type { CatalogTrustState, SignedCatalog } from "./catalog-types"
 import { verifySignedCatalog } from "./catalog-verify"
-import { parseRetryAfter } from "./backoff"
+import { parseRetryAfter } from "@/lib/network/retry-after"
 import { compiledTrustRoot, initialTrustState } from "./trust-root"
 import type { CatalogFetchResult } from "./adapter"
 

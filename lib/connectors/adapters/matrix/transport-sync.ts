@@ -21,7 +21,7 @@
  */
 
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
-import { parseRetryAfter } from "@/lib/updates/backoff"
+import { parseRetryAfter } from "@/lib/network/retry-after"
 import { unlessAborted } from "@/lib/utils/abort"
 import { abortableDelay, reconnectBackoffMs } from "../_shared/reconnect-backoff"
 import { normalizeHomeserver } from "./auth"
