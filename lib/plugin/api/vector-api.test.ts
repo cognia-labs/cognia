@@ -7,6 +7,7 @@ import { initializePluginPermissions } from "./permission-api"
 import { createVectorStore } from "@cognia/vector"
 
 // Mock stores and vector utilities
+const mockCreateCollection = jest.fn()
 const mockCollections = new Map<string, { name: string; documents: Map<string, unknown> }>()
 const mockVectorSettings: Record<string, string | undefined> = {
   provider: "native",
@@ -36,7 +37,8 @@ jest.mock("@/stores/settings/settings-store", () => ({
 
 jest.mock("@cognia/vector", () => ({
   createVectorStore: jest.fn(() => ({
-    createCollection: jest.fn(async (name) => {
+    createCollection: jest.fn(async (name, options) => {
+      mockCreateCollection(name, options)
       mockCollections.set(name, { name, documents: new Map() })
     }),
     deleteCollection: jest.fn(async (name) => {
@@ -203,8 +205,24 @@ describe("Vector API", () => {
 
       const id = await api.createCollection("my-collection")
 
-      expect(id).toBeDefined()
-      expect(id).toContain(`plugin_${testPluginId}_my-collection`)
+      expect(id).toBe("my-collection")
+    })
+
+    it("returns the name every other call takes (A10)", async () => {
+      const api = createVectorAPI(testPluginId)
+      const id = await api.createCollection("notes")
+      expect(await api.listCollections()).toEqual([id])
+      await api.deleteCollection(id)
+      expect(mockCollections.size).toBe(0)
+    })
+
+    it("creates a collection of the dimensions the plugin asked for (A09)", async () => {
+      const api = createVectorAPI(testPluginId)
+      await api.createCollection("small", { dimensions: 384, metadata: { kind: "notes" } })
+      expect(mockCreateCollection).toHaveBeenLastCalledWith(
+        `plugin_${testPluginId}_small`,
+        expect.objectContaining({ dimension: 384, metadata: { kind: "notes" } })
+      )
     })
 
     it("should prefix collection name with plugin ID", async () => {

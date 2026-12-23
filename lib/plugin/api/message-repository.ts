@@ -16,13 +16,16 @@
  * convenience for the common case.
  */
 
+import Dexie from "dexie"
+
 import { personalMessageMetadata } from "@/lib/execution/personal-marks"
 import { isTauri } from "@/lib/platform/detect"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type { UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { MessageQueryOptions } from "@cognia/plugin-contract/types/plugin/plugin"
 import { getDb } from "@/lib/db/schema"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
-import { clearMessages, deleteStoredMessage, invalidatePersistSnapshot } from "@/lib/db/messages"
+import { deleteStoredMessage, invalidatePersistSnapshot } from "@/lib/db/messages"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import {
@@ -133,27 +136,48 @@ async function emitMessageEvent(
 }
 
 export const messageRepository = {
-  /** Fetch all messages for a session, ordered by createdAt asc. */
-  async getBySessionId(sessionId: string): Promise<UIMessage[]> {
-    const rows = await getDb().messages.where("sessionId").equals(sessionId).toArray()
-    rows.sort((a, b) => a.createdAt - b.createdAt)
-    return rows.map(storedToPlugin)
-  },
-
   /**
-   * Branch-aware fetch. Until cognia-next ships first-class branches,
-   * we filter on `metadata.branchId`; messages without a branch tag
-   * fall back to the default branch.
+   * A session's messages, oldest first. Messages of one millisecond are ordered
+   * by id, which is how the index holds them, so a page never repeats or skips
+   * one. `branchId` matches `metadata.branchId`; an untagged message is on the
+   * `default` branch.
    */
-  async getBySessionIdAndBranch(sessionId: string, branchId: string): Promise<UIMessage[]> {
-    const rows = await getDb().messages.where("sessionId").equals(sessionId).toArray()
-    rows.sort((a, b) => a.createdAt - b.createdAt)
-    return rows
-      .filter((r) => {
-        const tag = (r.metadata as { branchId?: unknown } | undefined)?.branchId
-        return typeof tag === "string" ? tag === branchId : branchId === "default"
-      })
-      .map(storedToPlugin)
+  async getBySessionId(sessionId: string, options: MessageQueryOptions = {}): Promise<UIMessage[]> {
+    const { branchId, afterId, beforeId, limit, offset } = options
+    const { messages } = getDb()
+    return messages.db.transaction("r", messages, async () => {
+      const cursor = async (id: string): Promise<StoredMessage> => {
+        const row = await messages.get(id)
+        if (row?.sessionId === sessionId) return row
+        throw new Error(`Message "${id}" is not in session "${sessionId}"`)
+      }
+      const after = afterId === undefined ? undefined : await cursor(afterId)
+      const before = beforeId === undefined ? undefined : await cursor(beforeId)
+      const compare = (row: StoredMessage, to: StoredMessage) =>
+        row.createdAt - to.createdAt || (row.id < to.id ? -1 : row.id > to.id ? 1 : 0)
+      // Only a page that ends at `beforeId` is read backwards.
+      const backwards = before !== undefined && after === undefined
+      let page = messages
+        .where("[sessionId+createdAt]")
+        .between(
+          [sessionId, after?.createdAt ?? Dexie.minKey],
+          [sessionId, before?.createdAt ?? Dexie.maxKey],
+          true,
+          true
+        )
+        .filter((row) => {
+          if (after && compare(row, after) <= 0) return false
+          if (before && compare(row, before) >= 0) return false
+          if (!branchId) return true
+          const tag = (row.metadata as { branchId?: unknown } | undefined)?.branchId
+          return (typeof tag === "string" ? tag : "default") === branchId
+        })
+      if (backwards) page = page.reverse()
+      if (offset) page = page.offset(offset)
+      if (limit !== undefined) page = page.limit(limit)
+      const rows = await page.toArray()
+      return (backwards ? rows.reverse() : rows).map(storedToPlugin)
+    })
   },
 
   async create(sessionId: string, message: UIMessage): Promise<UIMessage> {
@@ -238,6 +262,4 @@ export const messageRepository = {
       messageId,
     })
   },
-
-  deleteBySessionId: clearMessages,
 }

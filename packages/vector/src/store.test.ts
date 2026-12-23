@@ -143,8 +143,6 @@ describe("createVectorStore factory", () => {
         ...mockConfig,
         provider: "pinecone",
         configId: "pinecone-config",
-        pineconeApiKey: "pk",
-        pineconeIndexName: "idx",
       })
     ).toBeInstanceOf(PineconeVectorStore)
     expect(
@@ -152,7 +150,6 @@ describe("createVectorStore factory", () => {
         ...mockConfig,
         provider: "weaviate",
         configId: "weaviate-config",
-        weaviateUrl: "http://weaviate",
       })
     ).toBeInstanceOf(WeaviateVectorStore)
     expect(
@@ -160,7 +157,6 @@ describe("createVectorStore factory", () => {
         ...mockConfig,
         provider: "qdrant",
         configId: "qdrant-config",
-        qdrantUrl: "http://qdrant",
       })
     ).toBeInstanceOf(QdrantVectorStore)
     expect(
@@ -168,7 +164,6 @@ describe("createVectorStore factory", () => {
         ...mockConfig,
         provider: "milvus",
         configId: "milvus-config",
-        milvusAddress: "localhost:19530",
       })
     ).toBeInstanceOf(MilvusVectorStore)
     expect(getSupportedVectorStoreProviders()).toEqual([
@@ -249,31 +244,21 @@ describe("CloudVectorStore", () => {
     })
   })
 
-  it("requires config ids for cloud providers and validates factory-specific provider fields", () => {
-    expect(() => new ChromaVectorStore({ ...cloudConfig, configId: undefined })).toThrow(
-      "requires config.configId"
-    )
-    expect(() =>
-      createVectorStore({ ...cloudConfig, provider: "pinecone", pineconeApiKey: undefined })
-    ).toThrow("Pinecone API key is required")
-    expect(() =>
-      createVectorStore({
-        ...cloudConfig,
-        provider: "pinecone",
-        pineconeApiKey: "pk",
-        pineconeIndexName: undefined,
-      })
-    ).toThrow("Pinecone index name is required")
-    expect(() => createVectorStore({ ...cloudConfig, provider: "weaviate" })).toThrow(
-      "Weaviate URL is required"
-    )
-    expect(() => createVectorStore({ ...cloudConfig, provider: "qdrant" })).toThrow(
-      "Qdrant URL is required"
-    )
-    expect(() => createVectorStore({ ...cloudConfig, provider: "milvus" })).toThrow(
-      "Milvus address is required"
-    )
-  })
+  it.each(["chroma", "pinecone", "weaviate", "qdrant", "milvus"] as const)(
+    "opens %s from a credential id alone and sends the request with it (A11)",
+    async (provider) => {
+      mockVectorCloudInvoke.createCollection.mockResolvedValue(undefined)
+      const cloud = createVectorStore({ ...cloudConfig, provider })
+      await cloud.createCollection("notes", { dimension: 384 })
+      expect(mockVectorCloudInvoke.createCollection).toHaveBeenCalledWith(
+        { provider, configId: "credential-1" },
+        expect.objectContaining({ name: "notes", dimension: 384 })
+      )
+      expect(() => createVectorStore({ ...cloudConfig, provider, configId: undefined })).toThrow(
+        "requires config.configId"
+      )
+    }
+  )
 
   it("adds, updates, deletes, and truncates documents through vectorCloudInvoke", async () => {
     mockVectorCloudInvoke.upsert.mockResolvedValue(undefined)

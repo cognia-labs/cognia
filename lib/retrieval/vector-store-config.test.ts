@@ -16,7 +16,7 @@ describe("deriveRetrievalVectorStoreConfig", () => {
     expect(deriveRetrievalVectorStoreConfig(keyless)).toBeNull()
     expect(
       deriveRetrievalVectorStoreConfig(keyless, { requireEmbeddingCredentials: false })
-    ).toMatchObject({ provider: "qdrant", qdrantUrl: "http://q" })
+    ).toMatchObject({ provider: "qdrant", configId: "retrieval-qdrant" })
   })
 
   it("points each cloud backend at its retrieval credential id", () => {
@@ -24,22 +24,20 @@ describe("deriveRetrievalVectorStoreConfig", () => {
       deriveRetrievalVectorStoreConfig(
         settings({ vectorBackend: "qdrant", qdrant: { url: "http://q", apiKey: "qk" } })
       )
-    ).toMatchObject({
+    ).toEqual({
       provider: "qdrant",
       configId: "retrieval-qdrant",
-      qdrantApiKey: "qk",
       embeddingApiKey: "sk",
-      embeddingConfig: { provider: "openai", model: "text-embedding-3-small" },
+      embeddingConfig: expect.objectContaining({
+        provider: "openai",
+        model: "text-embedding-3-small",
+      }),
     })
     expect(
       deriveRetrievalVectorStoreConfig(
         settings({ vectorBackend: "pinecone", pinecone: { apiKey: "pk", indexName: "idx" } })
       )
-    ).toMatchObject({
-      provider: "pinecone",
-      configId: "retrieval-pinecone",
-      pineconeIndexName: "idx",
-    })
+    ).toMatchObject({ provider: "pinecone", configId: "retrieval-pinecone" })
     expect(
       deriveRetrievalVectorStoreConfig(
         settings({ vectorBackend: "weaviate", weaviate: { url: "https://w" } })
@@ -49,12 +47,12 @@ describe("deriveRetrievalVectorStoreConfig", () => {
       deriveRetrievalVectorStoreConfig(
         settings({ vectorBackend: "milvus", milvus: { address: "m:19530", ssl: true } })
       )
-    ).toMatchObject({ provider: "milvus", milvusAddress: "m:19530", milvusSsl: true })
+    ).toMatchObject({ provider: "milvus", configId: "retrieval-milvus" })
     expect(
       deriveRetrievalVectorStoreConfig(
         settings({ vectorBackend: "chroma", chroma: { mode: "server", serverUrl: "http://c" } })
       )
-    ).toMatchObject({ provider: "chroma", chromaServerUrl: "http://c" })
+    ).toMatchObject({ provider: "chroma", configId: "retrieval-chroma" })
   })
 
   it("is null for an incomplete backend", () => {

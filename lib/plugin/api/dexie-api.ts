@@ -7,6 +7,7 @@
  */
 
 import type Dexie from "dexie"
+import type { PluginDexieDatabase } from "@cognia/plugin-contract/types/plugin/plugin"
 import { toNamespacedTableName, fromNamespacedTableName } from "@/lib/plugin/dexie/namespace"
 
 export interface PluginDexieAPI {
@@ -30,7 +31,7 @@ export interface PluginDexieAPI {
    * table) is rejected. This closes the isolation hole where the raw instance
    * let a plugin reach `db.table("characters")` or another plugin's tables.
    */
-  rawDb(): Dexie
+  rawDb(): PluginDexieDatabase
 }
 
 /**
@@ -69,6 +70,12 @@ export function createDexieAPI(dbSource: Dexie | (() => Dexie), pluginId: string
 
   const handles = new WeakMap<object, object>()
   const originals = new WeakMap<object, object>()
+  // Dexie hands some callbacks their subject as `this`: `modify` its
+  // `{ value, primKey }`, a transaction scope its transaction.
+  const callback = (fn: unknown) =>
+    function (this: unknown, ...items: unknown[]) {
+      return Reflect.apply(fn as (...args: unknown[]) => unknown, protect(this), items.map(protect))
+    }
   const protect = (value: unknown): unknown => {
     if (!value || typeof value !== "object") return value
     if (value === resolveDb()) return view
@@ -105,7 +112,7 @@ export function createDexieAPI(dbSource: Dexie | (() => Dexie), pluginId: string
             value,
             args.map((arg) =>
               typeof arg === "function"
-                ? (...items: unknown[]) => Reflect.apply(arg, undefined, items.map(protect))
+                ? callback(arg)
                 : arg && typeof arg === "object"
                   ? (originals.get(arg) ?? arg)
                   : arg
@@ -148,11 +155,7 @@ export function createDexieAPI(dbSource: Dexie | (() => Dexie), pluginId: string
       throw new Error("Transaction table is not in its namespace")
     }
     const resolved = args.map((arg, index) =>
-      index === 0
-        ? arg
-        : typeof arg === "function"
-          ? (...items: unknown[]) => Reflect.apply(arg, undefined, items.map(protect))
-          : spec(arg)
+      index === 0 ? arg : typeof arg === "function" ? callback(arg) : spec(arg)
     )
     const liveDb = resolveDb()
     return protect(Reflect.apply(liveDb.transaction, liveDb, resolved))
@@ -178,6 +181,6 @@ export function createDexieAPI(dbSource: Dexie | (() => Dexie), pluginId: string
           : undefined,
       getPrototypeOf: () => null,
     }
-  ) as Dexie
+  ) as PluginDexieDatabase
   return { table, rawDb: () => view }
 }

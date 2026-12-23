@@ -144,7 +144,6 @@ describe("VectorBackendReadiness", () => {
       expect.objectContaining({
         provider: "qdrant",
         configId: "retrieval-qdrant",
-        qdrantUrl: "http://localhost:6334",
       })
     )
   })

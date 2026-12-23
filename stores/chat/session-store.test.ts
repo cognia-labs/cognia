@@ -13,9 +13,11 @@ const updateSessionMock = jest.fn(
  */
 const getSessionMock = jest.fn(async (id: string) => ({ id }) as unknown)
 
+const deleteSessionMock = jest.fn(async (..._args: unknown[]) => undefined)
+
 jest.mock("@/lib/db/sessions", () => ({
   createSession: jest.fn(async () => ({ id: "created" })),
-  deleteSession: jest.fn(async () => undefined),
+  deleteSession: (...args: unknown[]) => deleteSessionMock(...args),
   getSession: (...args: unknown[]) => getSessionMock(...(args as [string])),
   listSessions: jest.fn(async () => []),
   updateSession: (...args: Parameters<typeof import("@/lib/db/sessions").updateSession>) =>
@@ -147,6 +149,18 @@ describe("plugin session store reasoning updates", () => {
       activeSessionId: "session-1",
       loaded: true,
     })
+  })
+
+  it("keeps listing a conversation whose delete failed (A07)", async () => {
+    deleteSessionMock.mockRejectedValueOnce(new Error("disk full"))
+    await expect(useSessionStore.getState().deleteSession("session-1")).rejects.toThrow("disk full")
+    expect(useSessionStore.getState()).toMatchObject({
+      sessions: [{ id: "session-1" }],
+      activeSessionId: "session-1",
+    })
+
+    await useSessionStore.getState().deleteSession("session-1")
+    expect(useSessionStore.getState()).toMatchObject({ sessions: [], activeSessionId: null })
   })
 
   it("persists the effort and full thinking-level identity", async () => {

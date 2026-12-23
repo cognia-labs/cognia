@@ -39,8 +39,6 @@ describe("verifyVectorBackendReadiness", () => {
       provider: "pinecone",
       embeddingConfig: { provider: "openai", model: "text-embedding-3-small" },
       embeddingApiKey: "embedding-key",
-      pineconeApiKey: "",
-      pineconeIndexName: "",
     })
 
     expect(result.state).toBe("unconfigured")

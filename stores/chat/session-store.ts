@@ -81,7 +81,11 @@ interface SessionStoreState {
    * write could not.
    */
   updateSession: (id: string, updates: UpdateSessionInput) => Promise<void>
-  deleteSession: (id: string) => void
+  /**
+   * Delete the conversation, then drop it from memory. Rejects with it still
+   * listed when the delete fails, so the caller can report that and retry.
+   */
+  deleteSession: (id: string) => Promise<void>
   setActiveSession: (id: string | null) => void
 }
 
@@ -597,12 +601,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     })
   },
 
-  deleteSession: (id) => {
+  deleteSession: async (id) => {
+    await dbDeleteSession(id)
     set((state) => ({
       sessions: state.sessions.filter((s) => s.id !== id),
       activeSessionId: state.activeSessionId === id ? null : state.activeSessionId,
     }))
-    void dbDeleteSession(id).catch((err) => console.warn("dbDeleteSession failed", err))
     // Screen-off Computer Use — releasing a closed session drops its cached
     // settings and tears down any virtual display it was holding (immediate
     // EXIT signal; the controller's 5-min idle release + kill switch remain as

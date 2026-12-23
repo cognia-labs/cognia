@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import Dexie from "dexie"
+import type { PluginDexieDatabase } from "@cognia/plugin-contract/types/plugin/plugin"
 import { createDexieAPI } from "./dexie-api"
 
 function makePluginDb(pluginId: string, tableName: string): Dexie {
@@ -49,6 +50,53 @@ describe("createDexieAPI", () => {
     expect(() => raw.transaction("r", db.table("messages"), async () => undefined)).toThrow(
       /namespace/
     )
+  })
+
+  it("hands callbacks the subject Dexie gives them as `this` (A05)", async () => {
+    db = makePluginDb("github-delivery", "repos")
+    const api = createDexieAPI(db, "github-delivery")
+    const repos = api.table<{ id: number; name: string; stars?: number }, number>("repos")
+    await repos.bulkPut([1, 2, 3].map((id) => ({ id, name: `r${id}` })))
+    await repos
+      .where("id")
+      .equals(1)
+      .modify(function (this: { value: unknown }) {
+        this.value = { id: 1, name: "replaced" }
+      } as never)
+    await repos
+      .where("id")
+      .equals(2)
+      .modify(function (this: { value?: unknown }) {
+        delete this.value
+      } as never)
+    await repos
+      .where("id")
+      .equals(3)
+      .modify((row) => {
+        row.stars = 5
+      })
+    expect(await repos.toArray()).toEqual([
+      { id: 1, name: "replaced" },
+      { id: 3, name: "r3", stars: 5 },
+    ])
+    const scopes: unknown[] = []
+    await api.rawDb().transaction("r", "repos", async function (this: unknown) {
+      scopes.push(this)
+    })
+    expect((scopes[0] as { db: unknown }).db).toBe(api.rawDb())
+  })
+
+  it("rawDb() has exactly the members its type declares (A04)", () => {
+    db = makePluginDb("github-delivery", "repos")
+    const raw = createDexieAPI(db, "github-delivery").rawDb()
+    const declared: Record<keyof PluginDexieDatabase, true> = {
+      name: true,
+      tables: true,
+      table: true,
+      transaction: true,
+    }
+    expect(Object.keys(raw).sort()).toEqual(Object.keys(declared).sort())
+    for (const member of Object.keys(declared)) expect(raw).toHaveProperty(member)
   })
 
   it("rawDb().table() auto-namespaces a bare name", () => {

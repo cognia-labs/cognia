@@ -27,7 +27,11 @@ import type {
   MessageQueryOptions,
   SendMessageOptions,
 } from "@cognia/plugin-contract/types/plugin/plugin"
-import type { Session, UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
+import type {
+  PluginMessageAttachment,
+  Session,
+  UIMessage,
+} from "@cognia/plugin-contract/types/plugin/_compat"
 import { createPluginSystemLogger } from "../core/logger"
 import { nanoid } from "nanoid"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
@@ -118,13 +122,11 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
     },
 
     deleteSession: async (id: string) => {
-      const store = useSessionStore.getState()
-      store.deleteSession(id)
-      // Also delete messages from database
       try {
-        await messageRepository.deleteBySessionId(id)
+        await useSessionStore.getState().deleteSession(id)
       } catch (error) {
-        logger.error(`Failed to delete messages for session ${id}:`, error)
+        logger.error(`Failed to delete session ${id}:`, error)
+        throw error
       }
       logger.info(`Deleted session: ${id}`)
     },
@@ -182,26 +184,10 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
 
     getMessages: async (sessionId: string, options?: MessageQueryOptions) => {
       try {
-        let messages: UIMessage[]
-
-        if (options?.branchId) {
-          messages = await messageRepository.getBySessionIdAndBranch(sessionId, options.branchId)
-        } else {
-          messages = await messageRepository.getBySessionId(sessionId)
-        }
-
-        // Apply pagination
-        if (options?.offset) {
-          messages = messages.slice(options.offset)
-        }
-        if (options?.limit) {
-          messages = messages.slice(0, options.limit)
-        }
-
-        return messages
+        return await messageRepository.getBySessionId(sessionId, options)
       } catch (error) {
         logger.error("Failed to get messages:", error)
-        return []
+        throw error
       }
     },
 
@@ -211,16 +197,24 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
         role: options?.role || "user",
         content,
         createdAt: new Date(),
-        // A plugin wrote it, not the person (ADR-0239).
-        metadata: automatedTurnMetadata("plugin"),
-        attachments: options?.attachments?.map((a) => ({
-          id: nanoid(),
-          name: a.name,
-          type: "file" as const,
-          mimeType: a.mimeType || "text/plain",
-          url: a.url || "",
-          size: 0,
-        })),
+        metadata: {
+          // Apart from the Host's own keys, which steer how a message is shown,
+          // synced and sent to a model.
+          ...(options?.metadata ? { pluginData: { [pluginId]: options.metadata } } : {}),
+          // A plugin wrote it, not the person (ADR-0239).
+          ...automatedTurnMetadata("plugin"),
+        },
+        attachments: options?.attachments?.map(
+          ({ type, name, content, url, mimeType, size }): PluginMessageAttachment => ({
+            id: nanoid(),
+            type,
+            name,
+            ...(content !== undefined ? { content } : {}),
+            ...(url !== undefined ? { url } : {}),
+            ...(mimeType !== undefined ? { mimeType } : {}),
+            ...(size !== undefined ? { size } : {}),
+          })
+        ),
       }
 
       try {

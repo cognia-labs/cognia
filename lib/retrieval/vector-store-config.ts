@@ -1,8 +1,10 @@
 /**
  * The vector store client config the retrieval settings describe (ADR-0115
- * §12.2). `null` while the chosen backend is incomplete (no URL, index or
- * address), and by default also while the embedding is not ready: a store
- * that cannot embed cannot serve the vector search path.
+ * §12.2). A cloud backend is named by its credential id alone: its address and
+ * keys are in the OS keyring (ADR-0022). `null` while the chosen backend is
+ * incomplete (no URL, index or address), and by default also while the
+ * embedding is not ready: a store that cannot embed cannot serve the vector
+ * search path.
  *
  * Deleting a corpus's vectors needs no embedding, so cleanup paths pass
  * `requireEmbeddingCredentials: false` and still reach the store.
@@ -42,8 +44,6 @@ export function deriveRetrievalVectorStoreConfig(
             configId: getRetrievalVectorConfigId("qdrant"),
             embeddingConfig: embedding,
             embeddingApiKey,
-            qdrantUrl: storage.qdrant.url,
-            qdrantApiKey: storage.qdrant.apiKey,
           }
         : null
     case "pinecone":
@@ -53,9 +53,6 @@ export function deriveRetrievalVectorStoreConfig(
             configId: getRetrievalVectorConfigId("pinecone"),
             embeddingConfig: embedding,
             embeddingApiKey,
-            pineconeApiKey: storage.pinecone.apiKey,
-            pineconeIndexName: storage.pinecone.indexName,
-            pineconeNamespace: storage.pinecone.namespace,
           }
         : null
     case "weaviate":
@@ -65,8 +62,6 @@ export function deriveRetrievalVectorStoreConfig(
             configId: getRetrievalVectorConfigId("weaviate"),
             embeddingConfig: embedding,
             embeddingApiKey,
-            weaviateUrl: storage.weaviate.url,
-            weaviateApiKey: storage.weaviate.apiKey,
           }
         : null
     case "milvus":
@@ -76,9 +71,6 @@ export function deriveRetrievalVectorStoreConfig(
             configId: getRetrievalVectorConfigId("milvus"),
             embeddingConfig: embedding,
             embeddingApiKey,
-            milvusAddress: storage.milvus.address,
-            milvusToken: storage.milvus.token,
-            milvusSsl: storage.milvus.ssl,
           }
         : null
     case "chroma":
@@ -88,8 +80,6 @@ export function deriveRetrievalVectorStoreConfig(
             configId: getRetrievalVectorConfigId("chroma"),
             embeddingConfig: embedding,
             embeddingApiKey,
-            chromaMode: storage.chroma?.mode,
-            chromaServerUrl: storage.chroma?.serverUrl,
           }
         : null
     case "native":

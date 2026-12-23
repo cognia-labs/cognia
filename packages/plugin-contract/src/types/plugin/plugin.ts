@@ -4199,10 +4199,14 @@ export interface PluginDexieMigrationDef {
    */
   toVersion: number
   /**
-   * Name of an exported function on the plugin module. Receives no args
-   * (the plugin can use `ctx.dexie` to operate on its tables). Errors put
-   * the plugin into an "error" state and the migration is retried on next
-   * enable, so make migrations idempotent.
+   * Name of an exported function on the plugin module. The Host calls it with
+   * one argument, the Dexie `Transaction` that covers all of the plugin's
+   * tables, before `activate` and before any `ctx` exists: reach a table with
+   * `tx.table("<pluginId>:<name>")` and await nothing but the database.
+   *
+   * Every pending migration and the version they reach commit together. If one
+   * throws, none of them took effect, the plugin goes into an "error" state and
+   * all of them run again on the next enable.
    */
   upgrade: string
 }
@@ -4221,11 +4225,20 @@ export interface PluginDexieAPI {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   table<T = unknown, K = any>(name: string): import("dexie").Table<T, K>
 
-  /**
-   * Returns the raw Dexie instance for advanced queries / transactions.
-   * The plugin is responsible for only reading/writing its own tables.
-   */
-  rawDb(): import("dexie").Dexie
+  /** The plugin's whole database, for transactions over several of its tables. */
+  rawDb(): PluginDexieDatabase
+}
+
+/**
+ * What a plugin can do with its database. These members are all there is: the
+ * Host opens, upgrades and closes the database, so the rest of `Dexie` is not
+ * reachable. Every table name is checked against the plugin's own namespace.
+ */
+export interface PluginDexieDatabase {
+  readonly name: string
+  readonly tables: import("dexie").Table[]
+  table: PluginDexieAPI["table"]
+  transaction: import("dexie").Dexie["transaction"]
 }
 
 // =============================================================================
@@ -4254,13 +4267,15 @@ export interface SessionFilter {
 }
 
 /**
- * Options for querying messages
+ * Options for querying messages. They come back oldest first, in one order that
+ * does not change between calls. A deleted message is gone, not marked, so none
+ * is ever returned.
  */
 export interface MessageQueryOptions {
   limit?: number
   offset?: number
   branchId?: string
-  includeDeleted?: boolean
+  /** Only messages after this one. Rejects when the session has no such message. */
   afterId?: string
   beforeId?: string
 }
@@ -4272,7 +4287,6 @@ export interface SendMessageOptions {
   role?: "user" | "assistant" | "system"
   attachments?: MessageAttachment[]
   metadata?: Record<string, unknown>
-  skipProcessing?: boolean
 }
 
 /**
@@ -4314,13 +4328,13 @@ export interface PluginSessionAPI {
   /** Switch to a different session */
   switchSession: (id: string) => Promise<void>
 
-  /** Delete a session */
+  /** Delete a session and its messages. Rejects, and can be retried, when that fails. */
   deleteSession: (id: string) => Promise<void>
 
   /** List sessions with optional filtering */
   listSessions: (filter?: SessionFilter) => Promise<Session[]>
 
-  /** Get messages for a session */
+  /** Get messages for a session. Rejects when they cannot be read. */
   getMessages: (sessionId: string, options?: MessageQueryOptions) => Promise<UIMessage[]>
 
   /** Add a message to a session */
@@ -4342,11 +4356,14 @@ export interface PluginSessionAPI {
 
   /** Subscribe to session changes */
   onSessionChange: (handler: (session: Session | null) => void) => () => void
+  /** The most messages to return: the first ones, or with only `beforeId` the last ones before it. */
 
+  /** Messages to skip, counted from the side `limit` keeps. Prefer a cursor in a live conversation. */
   /** Subscribe to message changes in a session */
   onMessagesChange: (sessionId: string, handler: (messages: UIMessage[]) => void) => () => void
 
   /** Get session statistics */
+  /** Only messages before this one. Rejects when the session has no such message. */
   getSessionStats: (sessionId: string) => Promise<SessionStats>
 }
 
@@ -4356,6 +4373,7 @@ export interface PluginSessionAPI {
 export interface SessionStats {
   messageCount: number
   userMessageCount: number
+  /** Your own data about the message, kept in its `metadata.pluginData[<your plugin id>]`. */
   assistantMessageCount: number
   totalTokens: number
   averageResponseTime: number
@@ -4554,7 +4572,7 @@ export interface CollectionStats {
  * Vector/RAG API for plugins
  */
 export interface PluginVectorAPI {
-  /** Create a new collection */
+  /** Create a collection. Resolves to `name`, which every other call here takes. */
   createCollection: (name: string, options?: CollectionOptions) => Promise<string>
 
   /** Delete a collection */

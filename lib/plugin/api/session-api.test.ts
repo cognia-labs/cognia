@@ -6,6 +6,7 @@ jest.mock("@/lib/execution/personal-marks", () => {
  * Tests for Session Plugin API
  */
 
+import { messageRepository } from "./message-repository"
 import { createSessionAPI } from "./session-api"
 import { createSession } from "@/lib/db/sessions"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
@@ -56,6 +57,12 @@ jest.mock("@/stores/chat/chat-store", () => ({
   useChatStore: { getState: () => ({ activeSessionId: mockActiveSessionId }) },
 }))
 
+const storeDeleteSession = jest.fn(async (id: string) => {
+  const idx = mockSessions.findIndex((s) => s.id === id)
+  if (idx >= 0) mockSessions.splice(idx, 1)
+  delete mockMessages[id]
+})
+
 jest.mock("@/stores/chat/session-store", () => ({
   useSessionStore: {
     getState: jest.fn(() => ({
@@ -81,11 +88,7 @@ jest.mock("@/stores/chat/session-store", () => ({
       setActiveSession: jest.fn((id) => {
         mockActiveSessionId = id
       }),
-      deleteSession: jest.fn((id) => {
-        const idx = mockSessions.findIndex((s) => s.id === id)
-        if (idx >= 0) mockSessions.splice(idx, 1)
-        delete mockMessages[id]
-      }),
+      deleteSession: (id: string) => storeDeleteSession(id),
     })),
     setState: jest.fn((update) => {
       const next = update({ sessions: mockSessions })
@@ -121,9 +124,6 @@ jest.mock("./message-repository", () => ({
     getBySessionId: jest.fn((sessionId) => {
       return Promise.resolve(mockMessages[sessionId] || [])
     }),
-    getBySessionIdAndBranch: jest.fn((sessionId, _branchId) => {
-      return Promise.resolve(mockMessages[sessionId] || [])
-    }),
     create: jest.fn((sessionId, message) => {
       if (!mockMessages[sessionId]) mockMessages[sessionId] = []
       mockMessages[sessionId].push(message)
@@ -147,10 +147,6 @@ jest.mock("./message-repository", () => ({
           break
         }
       }
-      return Promise.resolve()
-    }),
-    deleteBySessionId: jest.fn((sessionId) => {
-      delete mockMessages[sessionId]
       return Promise.resolve()
     }),
   },
@@ -367,6 +363,13 @@ describe("Session API", () => {
       expect(mockSessions.length).toBe(0)
       expect(mockMessages["delete-sess"]).toBeUndefined()
     })
+
+    it("reports a delete that failed (A07)", async () => {
+      storeDeleteSession.mockRejectedValueOnce(new Error("database closed"))
+      await expect(createSessionAPI(testPluginId).deleteSession("busy")).rejects.toThrow(
+        "database closed"
+      )
+    })
   })
 
   describe("listSessions", () => {
@@ -483,11 +486,39 @@ describe("Session API", () => {
       expect(messages.length).toBe(2)
     })
 
-    it("should get messages with pagination", async () => {
+    it("hands every paging option to the repository (A06)", async () => {
       const api = createSessionAPI(testPluginId)
-      const messages = await api.getMessages(sessionId, { limit: 1 })
+      const options = { limit: 1, offset: 2, branchId: "b", afterId: "msg-1", beforeId: "msg-2" }
+      await api.getMessages(sessionId, options)
 
-      expect(messages.length).toBe(1)
+      expect(messageRepository.getBySessionId).toHaveBeenLastCalledWith(sessionId, options)
+    })
+
+    it("tells a failed read from an empty conversation (A07)", async () => {
+      jest
+        .mocked(messageRepository.getBySessionId)
+        .mockRejectedValueOnce(new Error("database closed"))
+      const api = createSessionAPI(testPluginId)
+      await expect(api.getMessages(sessionId)).rejects.toThrow("database closed")
+    })
+
+    it("keeps what the author wrote about a message, apart from the Host's keys (A08)", async () => {
+      const api = createSessionAPI(testPluginId)
+      const attachments = [
+        { type: "code" as const, name: "a.ts", content: "let a = 1" },
+        { type: "image" as const, name: "b.png", url: "blob:b", mimeType: "image/png", size: 9 },
+      ]
+      const message = await api.addMessage(sessionId, "with context", {
+        attachments,
+        metadata: { ticket: 7, automatedTurn: null },
+      })
+      expect(message.metadata).toEqual({
+        pluginData: { [testPluginId]: { ticket: 7, automatedTurn: null } },
+        automatedTurn: { producer: "plugin" },
+      })
+      expect(message.attachments).toEqual(
+        attachments.map((attachment) => ({ ...attachment, id: expect.any(String) }))
+      )
     })
 
     it("should add a message", async () => {

@@ -1,14 +1,14 @@
 ---
 title: Plugin Dexie Tables
-description: How plugins declare and use their own IndexedDB tables via CogniaDB.
+description: How plugins declare, use and migrate IndexedDB tables in a database of their own.
 ---
 
 ## Overview
 
 Plugins can declare their own IndexedDB tables by adding a `dexie` block to
-their manifest. cognia-next namespaces these tables automatically so two
-plugins can use the same logical name without collisions, and the built-in
-CogniaDB core tables are never accessible from plugin code.
+their manifest. Each plugin gets a database of its own, separate from the app's
+and from every other plugin's, and one per local account. The app's own tables
+are never accessible from plugin code.
 
 ## Declaring tables
 
@@ -75,12 +75,15 @@ export async function activate(ctx: PluginContext) {
 `ctx.dexie` is `undefined` when the manifest has no `dexie` block, so
 always guard with `ctx.dexie?.table(...)` or a manifest-level check.
 
+`rawDb()` has four members: `name`, `tables`, `table()` and `transaction()`. The
+Host opens, upgrades and closes the database, so nothing else of `Dexie` is
+there, and the type says so.
+
 ## Namespace isolation
 
-Every table is stored in CogniaDB under the namespaced key
+Inside the plugin's database, every table is stored under the namespaced key
 `<pluginId>:<tableName>`. For example, `github-delivery` declaring `repos`
-creates `github-delivery:repos`. Two plugins can both declare `repos` without
-collision:
+creates `github-delivery:repos`:
 
 | Plugin            | Declared name | Stored as               |
 | ----------------- | ------------- | ----------------------- |
@@ -92,14 +95,15 @@ Attempting to access another plugin's table throws immediately.
 
 ## Data retention on uninstall
 
-By default, **plugin data is retained when a plugin is uninstalled** — tables
-stay in the schema and data is not deleted. This lets a plugin be reinstalled
-and resume from its last state.
+By default, **plugin data is kept when a plugin is uninstalled**: its Dexie
+tables and what it stored through `ctx.storage` stay, so a reinstall resumes
+where it left off. There are two ways to erase it:
 
-To permanently erase data, the user clicks **"Delete data"** in
-**Settings → Plugins → Installed**. This calls
-`manager.uninstallPlugin(pluginId, { purgeData: true })` which drops the
-IndexedDB stores and removes the namespace registration.
+- **Uninstall with "also delete its data"** removes the plugin, its tables, its
+  `ctx.storage` values and the records the Host kept about it.
+- **"Delete data"** in the plugin's Data tab empties its Dexie tables and synced
+  sources. The plugin stays installed, its tables stay registered, and its
+  `ctx.storage` values are not touched.
 
 ## Migrations
 
@@ -128,14 +132,20 @@ export async function addLastSyncAt(tx: import("dexie").Transaction) {
 
 Migration rules:
 
-- `toVersion` must be a positive integer matching or derived from your
-  manifest `version` (e.g. major part).
-- Each migration runs **once and only once** when the plugin's recorded
-  version is less than `toVersion`.
-- Make migrations **idempotent** — they may be retried if the plugin enters
-  an error state mid-upgrade.
-- The upgrade function receives a Dexie `Transaction`; use the full namespaced
-  table name (`<pluginId>:<tableName>`) when accessing tables through `tx.table()`.
+- `toVersion` is the major version of the release that needs the new shape. A
+  migration runs when the data was last written for an older major version.
+- The function gets one argument, a Dexie `Transaction` over all of the plugin's
+  tables. It runs before `activate`, so there is no `ctx`. Use the full table
+  name, `<pluginId>:<tableName>`, with `tx.table()`.
+- Await only the database. Waiting for anything else, such as `fetch`, ends the
+  transaction and fails the upgrade.
+- All pending migrations commit together with the version they reach. If one
+  throws, none of them took effect, the plugin shows an error, and all of them
+  run again the next time it is enabled.
+- The Host copies the plugin's rows first, so installing the previous version
+  again can bring them back.
+- A migration may appear only once for a version. Several different ones may
+  share a version and run in the order they are declared.
 
 ## Limits
 
@@ -148,5 +158,5 @@ Migration rules:
 ## DexieDevTools visibility
 
 Plugin tables appear in the [DexieDevTools](<https://dexie.org/docs/dexie-react-hooks/useLiveQuery()>)
-browser extension prefixed with `<pluginId>:`, making them easy to identify
-during development.
+browser extension prefixed with `<pluginId>:`, in a database whose name contains
+`-plugin-`, making them easy to identify during development.

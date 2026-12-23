@@ -55,27 +55,6 @@ export interface VectorStoreConfig {
    * VectorStore construction time; missing on a cloud provider throws.
    */
   configId?: string
-  // Chroma-specific
-  chromaMode?: "embedded" | "server"
-  chromaServerUrl?: string
-  // Pinecone-specific
-  pineconeApiKey?: string
-  pineconeIndexName?: string
-  pineconeNamespace?: string
-  // Weaviate-specific
-  weaviateUrl?: string
-  weaviateApiKey?: string
-  // Qdrant-specific
-  qdrantUrl?: string
-  qdrantApiKey?: string
-  qdrantCollectionName?: string
-  // Milvus-specific
-  milvusAddress?: string
-  milvusToken?: string
-  milvusUsername?: string
-  milvusPassword?: string
-  milvusSsl?: boolean
-  milvusCollectionName?: string
   // Native (Tauri) local store
   native?: Record<string, never>
 }
@@ -1097,30 +1076,15 @@ export function createVectorStore(config: VectorStoreConfig): IVectorStore {
       store = new ChromaVectorStore(config)
       break
     case "pinecone":
-      if (!config.pineconeApiKey) {
-        throw new Error("Pinecone API key is required")
-      }
-      if (!config.pineconeIndexName) {
-        throw new Error("Pinecone index name is required")
-      }
       store = new PineconeVectorStore(config)
       break
     case "weaviate":
-      if (!config.weaviateUrl) {
-        throw new Error("Weaviate URL is required")
-      }
       store = new WeaviateVectorStore(config)
       break
     case "qdrant":
-      if (!config.qdrantUrl) {
-        throw new Error("Qdrant URL is required")
-      }
       store = new QdrantVectorStore(config)
       break
     case "milvus":
-      if (!config.milvusAddress) {
-        throw new Error("Milvus address is required")
-      }
       store = new MilvusVectorStore(config)
       break
     case "native":

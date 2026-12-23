@@ -150,17 +150,13 @@ export function createVectorAPI(pluginId: string): PluginVectorAPI {
     createCollection: async (name: string, options?: CollectionOptions) => {
       const vs = await getStore()
       const prefixedName = prefixCollection(name)
-      const createFn = vs.createCollection as (
-        collectionName: string,
-        collectionOptions?: CollectionOptions
-      ) => Promise<unknown>
-      if (options !== undefined) {
-        await createFn.call(vs, prefixedName, options)
-      } else {
-        await createFn.call(vs, prefixedName)
-      }
+      await vs.createCollection(prefixedName, {
+        dimension: options?.dimensions,
+        embeddingModel: options?.embeddingModel,
+        metadata: options?.metadata,
+      })
       logger.info(`Created collection: ${name}`)
-      return prefixedName
+      return name
     },
 
     deleteCollection: async (name: string) => {

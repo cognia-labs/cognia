@@ -64,8 +64,64 @@ it("leaves rows unchanged if runtime close fails", async () => {
     "host unavailable"
   )
   await expect(messageRepository.delete("m1")).rejects.toThrow("host unavailable")
-  await expect(messageRepository.deleteBySessionId("s1")).rejects.toThrow("host unavailable")
   expect((await getDb().messages.get("m1"))?.parts).toEqual([{ type: "text", text: "original" }])
+})
+
+it("pages by cursor without repeating or skipping messages of one millisecond (A06)", async () => {
+  const db = getDb()
+  const message = (id: string, createdAt: number, branchId?: string) => ({
+    ...{ id, sessionId: "s1", role: "user" as const, parts: [], createdAt },
+    ...(branchId ? { metadata: { branchId } } : {}),
+  })
+  await db.messages.clear()
+  await db.messages.bulkPut([
+    ...["a", "b", "c", "d"].map((id) => message(id, 10)),
+    message("e", 5),
+    message("side", 11, "side"),
+    message("f", 12),
+    { ...message("elsewhere", 10), sessionId: "s2" },
+  ] as never)
+  const order = ["e", "a", "b", "c", "d", "side", "f"]
+  const ids = async (options?: Parameters<typeof messageRepository.getBySessionId>[1]) =>
+    (await messageRepository.getBySessionId("s1", options)).map((row) => row.id)
+
+  expect(await ids()).toEqual(order)
+  const forwards: string[] = []
+  for (let afterId: string | undefined; ;) {
+    const page = await ids({ limit: 2, ...(afterId ? { afterId } : {}) })
+    if (page.length === 0) break
+    forwards.push(...page)
+    afterId = page.at(-1)
+  }
+  expect(forwards).toEqual(order)
+  expect(await ids({ beforeId: "d", limit: 2 })).toEqual(["b", "c"])
+  expect(await ids({ beforeId: "d", limit: 2, offset: 2 })).toEqual(["e", "a"])
+  expect(await ids({ afterId: "a", beforeId: "f", limit: 3 })).toEqual(["b", "c", "d"])
+  expect(await ids({ branchId: "side" })).toEqual(["side"])
+  expect(await ids({ branchId: "default", afterId: "d" })).toEqual(["f"])
+  expect(await ids({ afterId: "f" })).toEqual([])
+  await expect(ids({ afterId: "elsewhere" })).rejects.toThrow("is not in session")
+  await expect(ids({ beforeId: "gone" })).rejects.toThrow("is not in session")
+})
+
+it("reads only the page a cursor asks for (A06)", async () => {
+  const db = getDb()
+  await db.messages.bulkPut(
+    Array.from({ length: 200 }, (_, index) => ({
+      ...{ id: `p${String(index).padStart(3, "0")}`, sessionId: "s1", role: "user" },
+      ...{ parts: [], createdAt: 100 + index },
+    })) as never
+  )
+  let read = 0
+  const count = (row: unknown) => {
+    read += 1
+    return row
+  }
+  db.messages.hook("reading", count as never)
+  const page = await messageRepository.getBySessionId("s1", { afterId: "p150", limit: 1 })
+  db.messages.hook("reading").unsubscribe(count as never)
+  expect(page.map((row) => row.id)).toEqual(["p151"])
+  expect(read).toBeLessThan(5)
 })
 
 it("does not interrupt a live turn for append or display metadata updates", async () => {
