@@ -321,6 +321,16 @@ export async function listIssues(query: ListIssuesQuery = {}): Promise<Issue[]> 
     rows = await db.issues.where("issueProjectId").equals(query.issueProjectId).toArray()
   } else if (query.projectId !== undefined) {
     rows = await db.issues.where("projectId").equals(query.projectId).toArray()
+  } else if (query.assigneeKind !== undefined && query.assigneeId !== undefined) {
+    rows = await db.issues
+      .where("[assigneeKind+assigneeId]")
+      .equals([query.assigneeKind, query.assigneeId])
+      .toArray()
+  } else if (query.statuses?.length) {
+    rows = await db.issues
+      .where("status")
+      .anyOf([...query.statuses])
+      .toArray()
   } else {
     rows = await db.issues.toArray()
   }
@@ -352,16 +362,6 @@ export interface MoveIssueInput {
   /**
    * The pending acceptance requirement the person was looking at, `null` for
    * none. For a door whose control outlives what it showed (a card in a chat):
-  } else if (query.assigneeKind !== undefined && query.assigneeId !== undefined) {
-    rows = await db.issues
-      .where("[assigneeKind+assigneeId]")
-      .equals([query.assigneeKind, query.assigneeId])
-      .toArray()
-  } else if (query.statuses?.length) {
-    rows = await db.issues
-      .where("status")
-      .anyOf([...query.statuses])
-      .toArray()
    * completing past a requirement placed since then is refused as
    * `acceptance-required`. Omitted by a live view.
    */

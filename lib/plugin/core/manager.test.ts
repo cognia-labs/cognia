@@ -7826,6 +7826,11 @@ describe("PluginManager", () => {
         rejectRestore = false
         // The package is back but its data is not: the recovery stays owed.
         restoreDataTakenSince.mockRejectedValueOnce(new Error("snapshot unreadable"))
+        expect(await manager.recoverPluginRuntime(plugin.manifest.id)).toBe(false)
+        expect(getPluginBackupManager().getPendingUpdateRestore(plugin.manifest.id)).toBeDefined()
+        await expect(manager.getPluginLifecycleState(plugin.manifest.id)).resolves.toMatchObject({
+          actual: "dirty",
+        })
         expect(await manager.recoverPluginRuntime(plugin.manifest.id)).toBe(true)
         expect(restoreDataTakenSince).toHaveBeenCalledWith(
           expect.any(Function),
@@ -7834,11 +7839,6 @@ describe("PluginManager", () => {
           expect.any(Number)
         )
         expect(hostState).toBe("v1")
-        expect(await manager.recoverPluginRuntime(plugin.manifest.id)).toBe(false)
-        expect(getPluginBackupManager().getPendingUpdateRestore(plugin.manifest.id)).toBeDefined()
-        await expect(manager.getPluginLifecycleState(plugin.manifest.id)).resolves.toMatchObject({
-          actual: "dirty",
-        })
         expect(getPluginBackupManager().getPendingUpdateRestore(plugin.manifest.id)).toBeUndefined()
         await expect(manager.getPluginLifecycleState(plugin.manifest.id)).resolves.toMatchObject({
           actual: "inactive",

@@ -40995,6 +40995,7 @@
           "pluginAuditLog": "Permission audit",
           "pluginDataSnapshotRows": "Snapshot rows",
           "pluginDataSnapshots": "Data snapshots",
+          "pluginStorage": "Saved values",
           "pluginTelemetry": "Telemetry"
         },
         "total": "{size} in {rows, plural, one {# row} other {# rows}}",
@@ -41127,7 +41128,6 @@
         "statusFailed": "Failed",
         "statusInProgress": "In progress",
         "statusSuccess": "Success",
-          "pluginStorage": "Saved values",
         "title": "Hot-reload activity"
       },
       "lifecycle": {

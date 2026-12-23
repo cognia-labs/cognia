@@ -4272,11 +4272,14 @@ export interface SessionFilter {
  * is ever returned.
  */
 export interface MessageQueryOptions {
+  /** The most messages to return: the first ones, or with only `beforeId` the last ones before it. */
   limit?: number
+  /** Messages to skip, counted from the side `limit` keeps. Prefer a cursor in a live conversation. */
   offset?: number
   branchId?: string
   /** Only messages after this one. Rejects when the session has no such message. */
   afterId?: string
+  /** Only messages before this one. Rejects when the session has no such message. */
   beforeId?: string
 }
 
@@ -4286,6 +4289,7 @@ export interface MessageQueryOptions {
 export interface SendMessageOptions {
   role?: "user" | "assistant" | "system"
   attachments?: MessageAttachment[]
+  /** Your own data about the message, kept in its `metadata.pluginData[<your plugin id>]`. */
   metadata?: Record<string, unknown>
 }
 
@@ -4356,14 +4360,11 @@ export interface PluginSessionAPI {
 
   /** Subscribe to session changes */
   onSessionChange: (handler: (session: Session | null) => void) => () => void
-  /** The most messages to return: the first ones, or with only `beforeId` the last ones before it. */
 
-  /** Messages to skip, counted from the side `limit` keeps. Prefer a cursor in a live conversation. */
   /** Subscribe to message changes in a session */
   onMessagesChange: (sessionId: string, handler: (messages: UIMessage[]) => void) => () => void
 
   /** Get session statistics */
-  /** Only messages before this one. Rejects when the session has no such message. */
   getSessionStats: (sessionId: string) => Promise<SessionStats>
 }
 
@@ -4373,7 +4374,6 @@ export interface PluginSessionAPI {
 export interface SessionStats {
   messageCount: number
   userMessageCount: number
-  /** Your own data about the message, kept in its `metadata.pluginData[<your plugin id>]`. */
   assistantMessageCount: number
   totalTokens: number
   averageResponseTime: number
