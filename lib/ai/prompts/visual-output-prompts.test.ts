@@ -5,6 +5,7 @@ import {
   VISUAL_OUTPUT_MERMAID_PROMPT,
   VISUAL_OUTPUT_NO_MERMAID_PROMPT,
   VISUAL_OUTPUT_PROMPTS,
+  VISUAL_OUTPUT_SKILL_IDS,
 } from "./visual-output-prompts"
 import {
   __setPromptOverrideSnapshotForTests,
@@ -153,6 +154,13 @@ describe("buildVisualOutputSection", () => {
     expect(section).toContain("rewrites the whole")
     expect(section).toContain("canvas_read")
     expect(buildVisualOutputSection(imThread)).not.toContain("canvas_read")
+  })
+
+  it("lists every skill it tells the model to load, so the host can make them loadable", () => {
+    const text = buildVisualOutputSection(inApp)!
+    for (const id of VISUAL_OUTPUT_SKILL_IDS) expect(text).toContain(`\`${id}\``)
+    const named = [...text.matchAll(/`([a-z]+-design)`/g)].map((match) => match[1])
+    expect([...new Set(named)].sort()).toEqual([...VISUAL_OUTPUT_SKILL_IDS].sort())
   })
 
   it("opens with a heading so it reads as its own section when appended", () => {

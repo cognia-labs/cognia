@@ -2,52 +2,63 @@
 name: next-best-practices
 description: >-
   Apply Cognia's Next.js App Router conventions. Use when creating or reviewing
-  routes, layouts, client/server boundaries, metadata, images, fonts, async
-  APIs, hydration, Suspense, or bundling in the main static-export app or the
-  separate Fumadocs server app.
+  routes, layouts, client/server boundaries, metadata, images, fonts,
+  hydration, Suspense, or bundling in the main app or the docs app, which are
+  both static exports.
 ---
 
-# Next.js Best Practices for Cognia
+# Next.js in Cognia
 
-Read `package.json`, `next.config.ts`, and the target package before applying
-generic Next.js guidance. The repository has two different deployment models:
+Read the guide for the installed version before writing framework code. It ships
+in `node_modules/next/dist/docs/01-app/`: `02-guides/` for how-tos and
+`03-api-reference/` for exact signatures. Do not work from memory. The
+`next-devtools` MCP server searches the same documentation and can inspect a
+running dev server.
 
-- Main app: Next.js 16 static export (`out/`) consumed by web, Tauri, and Capacitor.
-- `docs/`: Fumadocs server build, deployed separately.
+This file covers only what the guides cannot know: Cognia's constraints.
 
-## Main-app invariants
+## Both apps are static exports
 
-1. **Keep routes statically exportable.** Use static route files plus query
-   parameters for runtime IDs. Do not add `app/api`, Route Handlers, Server
-   Actions, runtime cookies/headers, ISR, or request-time server data.
-2. **Put privileged work behind existing seams.** Desktop operations belong in
-   Tauri commands/sidecars; browser/mobile use their existing client or service
-   paths. A Node-only library must not enter the client bundle.
-3. **Keep server components serializable.** Add `"use client"` at the smallest
-   interactive boundary; pass serializable props and avoid async client
-   components. Guard browser APIs during prerender.
-4. **Respect build configuration.** Inspect `next.config.ts` before changing
-   image, font, service-worker, alias, or transpilation behavior. Cognia uses
-   local fonts and static-export-specific image settings.
-5. **Preserve shell parity.** Check web, Tauri, and Capacitor assumptions for
-   navigation, safe areas, storage, and browser APIs.
+The main app exports to `out/`, which the browser, Tauri and Capacitor load. The
+docs app exports to `docs/out/`. Neither has a Next.js server at runtime, so
+these are unavailable: `app/api` and any handler that reads the request, Server
+Actions, `cookies()` / `headers()`, `proxy.ts` (formerly `middleware.ts`),
+rewrites and redirects, ISR, draft mode, intercepting routes, and the image
+optimizer. `02-guides/static-exports.md` has the full list.
 
-## Reference routing
+`next.config.ts` leaves `output` unset in development, so **a route can work in
+`pnpm dev` and still fail the export.** Only `pnpm build` proves it.
 
-Load only the relevant generic reference, then apply the invariants above:
+## Rules
 
-- routes/files: `file-conventions.md`, `parallel-routes.md`
-- boundaries/async: `rsc-boundaries.md`, `async-patterns.md`, `directives.md`
-- client data/hydration: `data-patterns.md`, `hydration-error.md`, `suspense-boundaries.md`
-- metadata/assets: `metadata.md`, `image.md`, `font.md`, `scripts.md`
-- bundling: `bundling.md`
-- errors: `error-handling.md`
-
-`route-handlers.md`, `runtime-selection.md`, and `self-hosting.md` apply to the
-docs package or an explicitly separate service, not the main app.
+1. **Put runtime ids in the query string.** The main app has no dynamic segments.
+   A page that needs an id reads it with `useSearchParams` inside `<Suspense>`.
+   The docs app does use dynamic segments, each with `generateStaticParams`.
+2. **Put privileged work behind an existing seam.** Desktop work belongs in a
+   Tauri command or the sidecar. HTTP services belong in Rust/axum.
+3. **Keep Node out of the client bundle.** `pnpm lint:static-export` fails on a
+   Node import in bundled code. A third-party package that needs a Node built-in
+   gets it stubbed through `NODE_ONLY_MODULES` in `next.config.ts`. List both the
+   bare and the `node:` form, because Turbopack matches them literally.
+4. **Keep the client boundary small.** Add `"use client"` at the smallest
+   interactive component, pass serializable props, and never write an async
+   client component.
+5. **Prerender without browser state.** Pages are rendered at build time. Reading
+   `window`, storage, the clock, a random value or the locale during render
+   causes a hydration mismatch. Read it in an effect or behind a mounted check.
+6. **Keep the root layout lean and `app/(public)/` separate.** Public pages must
+   not pull in the app runtime. `pnpm audit:root-loading` and
+   `pnpm audit:public-entry` check this.
+7. **Read `next.config.ts` before touching images, fonts, aliases, transpiled
+   packages or the service worker.** Images are unoptimized and fonts are local.
+   Development uses Turbopack and `pnpm build` uses webpack, so an alias or stub
+   must be set for both.
+8. **Check all three shells** when you change navigation, storage, safe areas or
+   a browser API.
 
 ## Verification
 
-Run focused tests, `rtk pnpm typecheck`, `rtk pnpm lint`, and
-`rtk pnpm build`. For new routes or Node-ish imports, run the
-`static-export-auditor` before completion.
+Run the focused tests, `pnpm typecheck`, `pnpm lint` and
+`pnpm lint:static-export`. For a new route, a config change or a new dependency,
+also run `pnpm build` and the `static-export-auditor`. For the docs app, run
+`pnpm docs:build`.

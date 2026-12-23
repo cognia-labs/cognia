@@ -30,7 +30,7 @@ Read every section. Mark each item pass, fixed, not applicable with reason, or o
 
 - [ ] Stored data owner and lifecycle are defined.
 - [ ] Schema/index/constraints/retention are justified.
-- [ ] Dexie/SQLite/file-format version migration is forward-safe.
+- [ ] Dexie changes bump the schema version and state what happens to existing local data; SQLite and file-format migrations are forward-safe.
 - [ ] Backfill, partial failure, resume, and reconciliation are defined.
 - [ ] Cross-account/workspace isolation and deletion propagation are covered.
 - [ ] Rollback behavior for newly written data is explicit.

@@ -195,6 +195,50 @@ describe("durable onboarding request", () => {
     ).toEqual(expect.objectContaining({ state: "failed", clarificationUsed: true }))
   })
 
+  it.each(["WebFetch", "WebSearch", "web_fetch", "mcp__cognia-plugin-tools__web_fetch"])(
+    "settles the web card on a successful %s call",
+    (tool) => {
+      createOnboardingRequest({
+        cardId: "summarize-web",
+        sessionId: "s1",
+        skillId: "skill_builtin_cognia_onboarding",
+        prompt: "Summarize https://example.com.",
+        now: 1_000,
+      })
+      beginOnboardingRequestAttempt("s1", { now: 1_100 })
+
+      expect(
+        reconcileOnboardingRequestMessages(
+          "s1",
+          [
+            user("u1", "Summarize https://example.com."),
+            assistant("a1", "The page describes an example domain.", tool),
+          ],
+          { now: 1_200 }
+        )
+      ).toEqual(expect.objectContaining({ state: "succeeded" }))
+    }
+  )
+
+  it("does not settle the web card on an unrelated tool", () => {
+    createOnboardingRequest({
+      cardId: "summarize-web",
+      sessionId: "s1",
+      skillId: "skill_builtin_cognia_onboarding",
+      prompt: "Summarize https://example.com.",
+      now: 1_000,
+    })
+    beginOnboardingRequestAttempt("s1", { now: 1_100 })
+
+    expect(
+      reconcileOnboardingRequestMessages(
+        "s1",
+        [user("u1", "Summarize https://example.com."), assistant("a1", "Here it is.", "Read")],
+        { now: 1_200 }
+      )
+    ).toEqual(expect.objectContaining({ state: "failed" }))
+  })
+
   it("does not mislabel a plain tool failure as the allowed clarification", () => {
     createOnboardingRequest({
       cardId: "summarize-web",

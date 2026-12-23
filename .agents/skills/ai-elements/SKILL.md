@@ -57,7 +57,11 @@ Load only the reference that matches the requested component. Common entries:
 - `references/tool.md`, `reasoning.md`, `chain-of-thought.md`
 - `references/attachments.md`, `inline-citation.md`, `sources.md`
 - `references/code-block.md`, `terminal.md`, `stack-trace.md`
-- `references/audio-player.md`, `speech-input.md`, `transcription.md`
+- `references/audio-player.md`, `speech-input.md`, `mic-selector.md`
+
+The references describe upstream props. Samples that call `useChat` or fetch from
+a server route show the part shapes only: Cognia is a static export and feeds
+these components from its own chat stores.
 
 Use the full `references/` directory listing when the component name is not
 known. Do not load every reference into one run.

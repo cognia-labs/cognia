@@ -77,6 +77,14 @@ Cognia 有五种画图方式：
 
 **刻意没做的事。** 去掉 `diagram-design` 的 `artifact-authoring` 要求，好让完整的 mermaid 契约进到 IM 会话。这很诱人，机制也就是这一条，但该 skill 的体量和它的 `assets/*.html` 资源在只剩一条路线的地方是纯负担。写在这里，省得下一个人重新推一遍。
 
+## 修订（2026-12-23）：系统提示点名的 skill，当回合必须能加载
+
+常驻路由让模型去加载 `chart-design` 和 `diagram-design`，但能不能加载是按每条消息决定的：只有消息命中触发词，skill 才会进入当回合的加载范围。「对比 Q1–Q4 的营收」一个词都不命中，模型照着提示去加载，`load_skill` 要么返回 `out_of_scope`，要么根本没有提供。
+
+现在宿主把自己在提示里点名的 id（`VISUAL_OUTPUT_SKILL_IDS`）通过 `hostReferencedSkillIds` 传给 `resolveSkillDelivery`。没命中触发词的会放进 `loadable`：在加载范围内，参考文件也能读，但不出现在目录里。目录条目仍由触发词决定。关闭自动指引只会去掉目录条目；单独禁用该 skill，或通道缺少它需要的能力时，仍然不提供。
+
+**代价。** 只要回合带有路由这一节且能用加载工具，就始终会带上 `load_skill` 和 `load_skill_resource`。
+
 ## 参考
 
 - ADR-0026 —— 市场集成、内置 skill 清单、连接器能力提示

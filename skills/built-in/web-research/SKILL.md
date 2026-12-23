@@ -22,7 +22,7 @@ metadata:
 
 The value of web research is bringing back facts the user can trust. A confident answer assembled from search snippets you never opened is worse than no answer — it looks authoritative and can be wrong.
 
-Use the host-projected `web_search` and `web_fetch` tools. If search is unavailable, work only from URLs the user supplied or explain the limitation; never route a query through an undeclared network tool. Keep the report in the user's language.
+Use the search and fetch tools this turn offers. Cognia's own are `web_search` and `web_fetch`; an engine with built-in web access offers `WebSearch` and `WebFetch` instead. If a search fails or returns nothing useful, work from URLs the user supplied or explain the limitation; never route a query through an undeclared network tool. Keep the report in the user's language.
 
 ## Query with intent
 - Make queries specific: include the version, the year, the exact error string, the proper noun. Broad queries return broad noise.

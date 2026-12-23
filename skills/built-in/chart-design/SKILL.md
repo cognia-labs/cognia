@@ -47,6 +47,13 @@ artifact_create({
 call `artifact_update` with its `artifactId` — the reader keeps the version
 history and reviews your change as a diff, instead of getting a second chart.
 
+### When the reader only needs a glance
+
+If the routing section of your system prompt offers a fenced `chart` block, use
+it for a quick aside that nobody will revise or export. It holds the same JSON
+described below and draws inline, themed. Name the `type` there too. Anything the
+reader will come back to belongs in the dock.
+
 ### When `artifact_create` is absent
 
 This skill is offered whenever the host has *some* route to the dock, and that
@@ -70,7 +77,8 @@ the one this channel actually has, so follow it.
 Hard requirements, each of which the renderer or the detector actually enforces:
 
 - **`type`** is one of `line` · `bar` · `area` · `pie` · `doughnut` · `scatter` ·
-  `radar`. Anything else silently falls back to `line`.
+  `radar`. Anything else draws as a `line` with a notice above it saying the shape
+  is unknown.
 - **`data`** is a non-empty array of objects.
 - **Every row carries `name`**, a string: the category, the bucket, or the point
   in time. It is the x axis on cartesian charts, the slice label on pie/doughnut,
@@ -118,8 +126,9 @@ Guardrails worth honouring:
 - **Pie above ~6 slices is unreadable.** Sort descending, keep the top five, and
   fold the rest into one "Other" row. Pie also demands that the parts really are
   parts of one whole — if they are not, it is a bar chart.
-- **Multi-series pie does not exist.** `pie` and `doughnut` draw the first
-  numeric series only. Two series means bar or line.
+- **Multi-series pie does not exist.** `pie` and `doughnut` draw one series: the
+  one named `value` when there is one, otherwise the first. The rest are dropped
+  with a notice. Two series means bar or line.
 - **More than about four series on one cartesian chart** stops being readable.
   Drop to the ones that carry the answer, or emit two charts.
 - **Radar needs at least three spokes** and comparable scales across them; a

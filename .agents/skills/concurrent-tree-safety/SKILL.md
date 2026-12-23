@@ -3,111 +3,104 @@ name: concurrent-tree-safety
 description: Protocol for working in this repo when other Claude/Codex/agent sessions share the same working tree or branch. Use at the start of any session where concurrent work is plausible, before any git stage/commit/reset/branch operation, and immediately after discovering your edits were reverted or files you didn't touch are staged. Every rule here comes from a real incident.
 ---
 
-# Concurrent-Tree Safety Protocol
+# Concurrent-tree safety
 
-Multiple agent sessions routinely share this working tree. Each rule below
-prevented — or would have prevented — a recorded incident.
+Several agent sessions share this working tree and its index. `AGENTS.md`
+working rule 8 lists what is banned. This skill says how to commit, check and
+recover inside those limits.
 
-## Hard rules
+## Rules
 
-1. **Pathspec-only staging.** Never `git add -A`, `git add .`, or
-   `git commit -a`. Stage exactly your files:
-   `rtk git add path/a.ts path/b.test.ts && rtk git commit -m "..." `
-   (Incident: a concurrent agent's `git add -A` staged 40 unrelated files
-   into someone else's commit; recovery required `git reset` + re-adding
-   only-mine.)
+1. **Commit by path, never through the shared index.** `git add <mine> &&
+   git commit` commits everything staged, including what another session
+   staged. Name the paths on the commit itself, or use a private index (below).
+   Never `git add .`, `-A`, `-u`, a directory, or `git commit -a`.
+2. **Look before each commit.** Run `git status --short -- <your paths>`,
+   `git diff --cached --name-only` and `git rev-parse --abbrev-ref HEAD`. A
+   concurrent session has renamed the live branch before. Leave other sessions'
+   staged entries alone: unstaging them destroys their work.
+3. **Check the commit afterwards.** Compare `git show --name-only --format= HEAD`
+   with your path list. lint-staged 17.6+ stages tracked files that change while
+   its tasks run. `scripts/dev/lint-staged-guarded.mjs` takes them back and
+   warns, but check anyway and repair what got in.
+4. **Commit early.** Uncommitted edits are what clobbers destroy. When the user
+   has asked for commits, commit each finished phase.
+5. **No tree-wide operations.** No stash, tree-wide checkout or restore, hard
+   reset, clean, rebase, merge, revert or branch switch. For a clean view use
+   `git show HEAD:<path>` or a worktree outside this checkout.
+6. **Recheck your files after anything slow.** After a test run, build or
+   subagent fan-out, diff the files you edited. Tracked edits have been reverted
+   mid-session more than once.
+7. **Undo your own edit, not the file.** Never restore a whole-file backup over a
+   file others may edit. Reverse the hunk you made.
+8. **Shared counters and hotspots.** i18n sources under
+   `i18n/messages/{en,zh-CN}/` are edited by almost every UI task: commit your
+   keys with the feature, and check `git log -p -- <file>` before re-adding keys
+   that vanished. Schema versions get taken by other sessions: claim one through
+   `dexie-migration`.
 
-2. **Verify identity before every commit, and the result after it.**
-   Immediately before committing, run `rtk git status` and
-   `git rev-parse --abbrev-ref HEAD`:
-   - Branch name is what you expect (incident: a concurrent agent *renamed*
-     the live branch mid-session; fix was `git branch -f`).
-   - If another session has files staged, do not unstage them (that destroys
-     their staging) and do not commit through the shared index: use the
-     private-index commit below.
-   - After the commit, compare `git show --name-only --format= HEAD` with your
-     own path list. lint-staged 17.6+ stages every tracked file whose unstaged
-     diff changes while its tasks run (lint-staged#1854, #1865), so files other
-     sessions' processes rewrote during the hook rode into commits many times,
-     even with `--only` and with a private index. Since 2026-12-13 the hook
-     runs it through `scripts/dev/lint-staged-guarded.mjs`, which unstages
-     every path the commit had not staged and prints a warning naming it. Keep
-     checking anyway; if anything foreign got in, repair it (below).
+## Commit
 
-3. **Commit in phases, early.** Finish a phase → commit it with pathspecs.
-   Long-lived uncommitted edits are what clobbers destroy.
+Check whether a file you are about to commit also holds someone else's edits:
+read its whole `git diff`, not only the part you remember writing.
 
-4. **No destructive tree ops while shared.** `git reset --hard`,
-   `git checkout -- .`, `git stash` (it stashes EVERYONE's edits), branch
-   deletion, and `lint-staged`-triggered stashes all hit concurrent work.
-   If you must run one, snapshot first: `git tag backup/<topic>-<step>`.
-
-5. **Re-verify after long operations.** After any multi-minute operation
-   (test suite, build, subagent fan-out), diff-check the files YOU edited
-   this session — concurrent processes have reverted tracked edits
-   mid-session more than once. New files survive clobbers better than edits
-   to tracked files; when designing a change, prefer new modules over broad
-   in-place rewrites if concurrency is active.
-
-6. **i18n messages are a shared hotspot.** The split sources under
-   `i18n/messages/{en,zh-CN}/` and the generated aggregates are touched by
-   almost every UI task; concurrent commits have swept others' keys. Add your
-   keys to the split sources, regenerate with `pnpm i18n:build`, commit them
-   with your feature files promptly, and if your keys vanish, check
-   `git log -p --` on the messages files before re-adding.
-
-7. **Schema versions are claims, not facts.** Dexie versions and similar
-   monotonic counters get taken by concurrent branches (v66, v69 were both
-   lost this way). Use the `dexie-migration` skill's claim procedure.
-
-## Commit procedure
-
-Write your paths to a file first (`paths.txt`); in zsh an unquoted variable
-holding several paths is one word.
+**Every path is entirely yours, all already tracked:**
 
 ```bash
-T=/tmp/my-commit.idx
-GIT_INDEX_FILE=$T git read-tree HEAD
-GIT_INDEX_FILE=$T git add -- $(cat paths.txt)    # new files too
-GIT_INDEX_FILE=$T git commit -F msg.txt          # hooks run normally
-diff <(sort paths.txt) <(git show --name-only --format= HEAD | sort)
-git reset -q HEAD -- $(cat paths.txt)            # shared index stops showing your paths as staged reverts
+git commit --only -F msg.txt -- path/a.ts path/a.test.ts
 ```
 
-Only some hunks of a file are yours (another session also edited it): build
-the blob from the index version plus your change
-(`git show :<path>` → edit → `git hash-object -w --stdin`), then
-`GIT_INDEX_FILE=$T git update-index --cacheinfo 100644,<blob>,<path>` instead
-of `git add`.
+**New files, or another session has staged entries:** use a private index. Write
+the paths to a file first. In zsh an unquoted variable holding several paths is
+one word.
 
-A foreign commit landing during your hook makes git refuse with
-"cannot lock ref 'HEAD'"; nothing was committed, so `read-tree` the new HEAD
-and retry.
+```bash
+T=$(mktemp -u /tmp/commit-idx.XXXXXX)
+GIT_INDEX_FILE=$T git read-tree HEAD
+GIT_INDEX_FILE=$T git add -- $(cat paths.txt)
+GIT_INDEX_FILE=$T git commit -F msg.txt          # hooks run normally
+diff <(sort paths.txt) <(git show --name-only --format= HEAD | sort)
+git reset -q HEAD -- $(cat paths.txt)            # clears the staged reverts the shared index now shows
+```
 
-**Repairing a swept commit** (local, unpushed): record the swept files' blobs
-from the commit first, then rebuild the commit without touching the working
-tree or the shared index:
+Skip that last reset for a path another session had staged. It would drop their
+entry.
+
+**Only some hunks of a file are yours:** build the blob from the committed
+version plus your change (`git show HEAD:<path>` → edit →
+`git hash-object -w --stdin`), then
+`GIT_INDEX_FILE=$T git update-index --cacheinfo 100644,<blob>,<path>` instead of
+`git add`.
+
+"cannot lock ref 'HEAD'" means another commit landed during your hook and nothing
+was committed. Run `read-tree` on the new HEAD and retry.
+
+## Repair a commit that swept in other files
+
+Only for a local, unpushed commit that is still HEAD. Record the swept files'
+blobs from it first, then rebuild it without touching the working tree or the
+shared index:
 
 ```bash
 GIT_INDEX_FILE=$T git read-tree HEAD
-GIT_INDEX_FILE=$T git update-index --cacheinfo <mode>,<blob in HEAD~1>,<swept path>   # or --force-remove for a file new in HEAD
+GIT_INDEX_FILE=$T git update-index --cacheinfo <mode>,<blob in HEAD~1>,<swept path>   # --force-remove for a file new in HEAD
 NEW=$(git commit-tree $(GIT_INDEX_FILE=$T git write-tree) -p HEAD~1 -F msg.txt)
 git update-ref refs/heads/<branch> $NEW <old HEAD>   # compare-and-swap
 ```
 
-Afterwards check that the other session's file is as it was: working-tree
-content intact, and if it had been staged, restore that staging with
+Then check the other session's file: its working-tree content must be intact. If
+it had been staged, put that back with
 `git update-index --cacheinfo <mode>,<blob from the swept commit>,<path>`.
-If another session already committed on top of the swept commit, don't
-rewrite: add a commit that sets the swept paths back to the parent's blobs.
 
-## Recovery moves
+If someone has already committed on top, don't rewrite. Add a commit that sets
+the swept paths back to the parent's blobs.
 
-- Edits reverted, file still tracked: `git log --oneline -- <file>` +
-  `git diff HEAD -- <file>` to see who/what moved it; re-apply from your
-  session context (you have the content), not from memory.
-- Wrong-branch commit: `git branch -f <right> <sha>` /
-  `git cherry-pick`, never rebase a branch a concurrent session may have
-  checked out.
-- Before any salvage: `git tag backup/pre-salvage` so the salvage itself
-  can't lose state.
+## Recover lost edits
+
+- **Your edit disappeared.** `git log --oneline -- <file>` and
+  `git diff HEAD -- <file>` show who moved it. Re-apply from this session's
+  context, not from memory of what the file looked like.
+- **Your commit landed on the wrong branch.** Tell the user. Moving it needs a
+  branch operation that affects every session here.
+- **Before any salvage**, `git tag backup/<topic>` so the salvage cannot lose
+  state.

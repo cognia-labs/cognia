@@ -251,6 +251,14 @@ export const VISUAL_OUTPUT_INTERACTIVE_PROMPT = definePrompt({
   ].join("\n"),
 })
 
+/**
+ * The built-in skills this section tells the model to load by name. The host
+ * passes them to `resolveSkillDelivery` so `load_skill` accepts them on a turn
+ * whose message matched no trigger word: the section is resident, and most
+ * requests for a figure never say "chart" or "diagram".
+ */
+export const VISUAL_OUTPUT_SKILL_IDS: readonly string[] = ["chart-design", "diagram-design"]
+
 /** Every definition this section draws from, for the catalog. */
 export const VISUAL_OUTPUT_PROMPTS: readonly PromptDefinitionV1[] = [
   VISUAL_OUTPUT_FRAME_PROMPT,

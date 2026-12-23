@@ -11,9 +11,7 @@ description: >-
   「画一张系统/流程/拓扑/数据流图」「美观一点的图」「自绘 SVG 图」「像这样的图(贴参考图)」.
   English: "draw an architecture / flow / topology diagram on a Feishu whiteboard",
   "put architecture diagrams in a Lark doc", "make a nicer styled diagram than mermaid".
-  Prefer this over raw mermaid when design quality matters, and over
-  lark-whiteboard-mindmap when the diagram is a code/system architecture (boxes +
-  connectors) rather than a page map with real screenshots.
+  Prefer this over raw mermaid when design quality matters.
 ---
 
 # Lark Architecture Diagram (styled SVG → Feishu whiteboard / doc)
@@ -155,8 +153,5 @@ Held in the generator so every diagram matches:
 
 ## Related skills
 
-- **`lark-whiteboard-mindmap`** — hierarchical mindmaps with **real screenshots** per leaf
-  (page maps / product panoramas). Use that when nodes are app screenshots; use **this** for
-  code/system architecture (styled boxes + connectors).
 - **`lark-whiteboard`** — view/export/update an existing whiteboard (incl. DSL/mermaid updates).
 - **`lark-doc`** — create/edit the surrounding Feishu doc; this skill inserts whiteboards into one.

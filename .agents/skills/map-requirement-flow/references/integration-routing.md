@@ -16,9 +16,9 @@ the missing capability; never fabricate an invocation.
 
 | Need | Preferred skill or capability | Pass back into the flow |
 |---|---|---|
-| Direction is still unclear or may not be worth pursuing | `idea-refine` | Recommended direction, rejected alternatives, assumptions, minimum validation |
-| Current external/product facts are uncertain | `research` or authoritative web/docs tools | Sources, date/version, confirmed facts, residual uncertainty |
-| Expensive ambiguity requires structured challenge | `grilling`, `grill-me`, or `grill-with-docs` when available | Decisions, constraints, rejected options, unresolved questions |
+| Direction is still unclear or may not be worth pursuing | `grilling` | Recommended direction, rejected alternatives, assumptions, minimum validation |
+| Current external/product facts are uncertain | `codex-web-search`, `context7` for library docs, or authoritative web tools | Sources, date/version, confirmed facts, residual uncertainty |
+| Expensive ambiguity requires structured challenge | `grilling` | Decisions, constraints, rejected options, unresolved questions |
 | A non-trivial decision needs adversarial review | `doubt-driven` | Failure modes, counter-evidence, revised recommendation |
 
 Do not force an interview when available evidence supports a reversible assumption. Do not use brainstorming to replace a
@@ -31,8 +31,8 @@ clear requirement.
 | Symbols, callers, dependencies, blast radius | Repository structural graph when `.codegraph/` and `codegraph_*` tools are available | Trust the graph for structure; do not duplicate with broad grep |
 | TypeScript/JavaScript definitions and references | Language-server tools when available | Use for symbol-accurate navigation and diagnostics |
 | Literal labels, routes, filenames, IDs | `rg` / `rg --files` | Use after scope is known; avoid broad structural inference |
-| Current Next.js behavior | Repository-bundled Next.js docs plus `next-best-practices` when applicable | Follow the installed version, not memory |
-| Observable UI and cross-surface behavior | Browser automation, `agent-browser`, or the applicable E2E skill/tool | Read-only inspection does not authorize product changes |
+| Current Next.js behavior | `node_modules/next/dist/docs/` plus `next-best-practices` | Follow the installed version, not memory |
+| Observable UI and cross-surface behavior | Browser automation, or `tauri-agent-debug` for the desktop shell | Read-only inspection does not authorize product changes |
 | Lark-hosted source requirement or decision record | Matching `lark-doc`, `lark-wiki`, `lark-base`, `lark-minutes`, or other Lark skill | Read the full source; external writes require explicit request |
 
 Follow current repository instructions when they prefer a narrower tool or evidence source.
@@ -41,9 +41,9 @@ Follow current repository instructions when they prefer a narrower tool or evide
 
 | User wants next | Preferred skill | Handoff contract |
 |---|---|---|
-| Test an interaction or state-model uncertainty cheaply | `prototype` | Target `HP/BR` IDs, hypothesis, decision to resolve, disposable scope |
-| Define deep module or interface boundaries | `codebase-design` | Flow owners, contracts, states, failure/recovery requirements |
-| Produce a product requirements document | `to-prd` when its publication behavior is desired and authorized | Full traceability matrix, goals, non-goals, success criteria, open decisions |
+| Test an interaction or state-model uncertainty cheaply | A disposable clickable prototype | Target `HP/BR` IDs, hypothesis, decision to resolve, disposable scope |
+| Define module or interface boundaries | `domain-modeling` for terms and ADRs, `cognia-tech-proposal` for contracts | Flow owners, contracts, states, failure/recovery requirements |
+| Produce a product requirements document | Write it from this flow; use `lark-doc` when it should live in Lark | Full traceability matrix, goals, non-goals, success criteria, open decisions |
 | Produce a Cognia implementation-accurate technical proposal | `cognia-tech-proposal` | System map, `Existing/Change/New/TBD`, dependencies, gaps, criteria |
 | Draw a review-grade architecture or flow visual | `lark-arch-diagram` or the current diagram capability | Authoritative IDs, actors, states, edges, exception semantics |
 
@@ -55,14 +55,11 @@ artifact.
 | User wants next | Preferred skill | Handoff contract |
 |---|---|---|
 | Map behavior to Cognia E2E coverage or implement E2E | `cognia-e2e` | Entry, action, observable outcome, diagnostic signal, `HP/BR/SC` IDs |
-| Add an approved journey to the canonical Cognia path model | `cognia-user-path-mindmap` | Approved topology, roles, loops, retries, priority/spec ownership |
-| Break approved scope into independent issues | `to-issues` | Requirement IDs, dependency graph, acceptance criteria, verification seams |
-| Implement approved work | `implement` or the task-specific implementation skill | Approved flow version, system ownership, branches, criteria, non-goals |
+| Break approved scope into independent issues | GitHub issues through `gh`, once the user asks for them | Requirement IDs, dependency graph, acceptance criteria, verification seams |
+| Implement approved work | The task-specific skill named in `docs/development/WORKFLOW.md` | Approved flow version, system ownership, branches, criteria, non-goals |
 | Audit a resulting Cognia code change before completion | `preflight` | Changed files, mapped criteria, known gaps, applicable platform risks |
 
-Use `cognia-user-path-mindmap` only after the requirement topology is approved; it governs source-controlled journey
-artifacts rather than discovering product intent. Use `cognia-e2e` to decide the owning test layer; do not turn every flow
-step into a browser E2E.
+Use `cognia-e2e` to decide the owning test layer; do not turn every flow step into a browser E2E.
 
 ## Publishing and remote writes
 

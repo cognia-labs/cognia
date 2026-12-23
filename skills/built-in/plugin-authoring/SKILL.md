@@ -31,7 +31,7 @@ This skill is explicit-only: use it only when the user attached or directly sele
 
 1. Determine whether the request creates a plugin or extends an existing plugin.
 2. If the request is a whole-bundle ecosystem import, export, migration, or port, stop and use `plugin-conversion`.
-3. Confirm `cognia` is available. If it is not, stop and direct the user to **Plugins → DevTools → cognia CLI** for the managed one-click install. Do not reconstruct the contract manually.
+3. Confirm `cognia` is available. If it is not, stop and direct the user to **Plugins → Devtools** for the managed one-click install of the cognia CLI. That section appears only after they turn on developer mode in **Settings → Plugins**. Do not reconstruct the contract manually.
 4. Inspect the workspace before planning. For an existing plugin, read `plugin.json`, runtime entries, package/build configuration, tests, public SDK imports, activation, cleanup, and every file referenced by contributions. Preserve unrelated files and configuration.
 5. Query only the relevant canonical records. Repeat selectors when needed:
 

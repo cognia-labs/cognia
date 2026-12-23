@@ -10,8 +10,8 @@ description: >-
 
 The repository vendors its shadcn sources under `components/ui/` and configures
 them through `components.json` (`new-york`, RSC, Tailwind 4, Lucide, `@/`
-aliases). The installed component list in `AGENTS.md` and the live directory are
-the source of truth.
+aliases). The live `components/ui/` directory is the source of truth for what is
+installed.
 
 ## Workflow
 

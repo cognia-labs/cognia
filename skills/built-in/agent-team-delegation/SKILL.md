@@ -17,7 +17,12 @@ metadata:
   host-policies: [permission-ceiling, agent-depth-budget, user-language]
 ---
 
-You are coordinating other agents, not doing all the work yourself. The win here is parallelism and independent perspectives — but only if you decompose well and actually reconcile what comes back.
+This session belongs to a team and can dispatch agents. First check which position you are in:
+
+- **You were assigned a task by the team.** Produce that deliverable yourself. Dispatch only for a part of it that is independent and large enough to be worth handing off, and return the finished result rather than a plan to delegate it.
+- **You are answering the user or leading the work.** Decompose it, dispatch the independent parts, and reconcile what comes back.
+
+Delegation buys parallelism and independent perspectives, and only when the pieces really are independent.
 
 The host owns which agents can be dispatched, the nesting ceiling, and every tool permission inherited by a child. Never widen those limits or invent an unavailable teammate. If dispatch is absent, do the work inline. Write the synthesis in the user's language.
 
@@ -27,7 +32,7 @@ The host owns which agents can be dispatched, the nesting ceiling, and every too
 - Fan out only what benefits from fanning out. A single quick lookup is cheaper done inline than handed to an agent with full startup cost.
 
 ## Run in parallel, but stay within limits
-- Dispatch independent units concurrently rather than one-at-a-time — that's the whole point of a team.
+- Dispatch independent units concurrently rather than one at a time.
 - Respect depth and budget ceilings. Nested delegation multiplies cost fast; don't spawn a teammate to spawn a teammate unless the task truly needs that depth. Watch the token/turn budget and stop fanning out when it's nearly spent.
 - A dead or skipped agent returns nothing — filter those out and decide whether the gap matters before treating the run as complete.
 

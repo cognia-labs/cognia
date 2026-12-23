@@ -220,7 +220,10 @@ import {
 } from "@/lib/agent/agent-profile-policy"
 import { loadAgentEnvSecret } from "@/lib/agent/agent-env-keyring"
 import { namespacedA2UIToolNames } from "@cognia/a2ui-core/mcp-tool-schemas"
-import { buildVisualOutputSection } from "@/lib/ai/prompts/visual-output-prompts"
+import {
+  buildVisualOutputSection,
+  VISUAL_OUTPUT_SKILL_IDS,
+} from "@/lib/ai/prompts/visual-output-prompts"
 import { resolveMessageDisplayOptions } from "@/lib/chat/message-display"
 import { finalizeToolSurface } from "@/lib/ai/agent/execution/tool-surface-finalizer"
 import {
@@ -5761,6 +5764,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         ? projectedAllowsTool(["WebFetch"])
         : false
 
+  // Whether this send carries the resident visual-output section (built after
+  // the final tool clamp, below). That section names skills to load, so the
+  // load scope has to accept them on exactly the sends that carry it.
+  const visualOutputSectionOffered =
+    !aiSdkMode || (!minimal && (a2uiEnabled || appSettings?.artifacts?.agentAuthoring === true))
+
   let persistedBuiltInRows: Skill[] = []
   try {
     persistedBuiltInRows =
@@ -5895,6 +5904,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     // explicit as an attachment and must not wait for a descriptor trigger.
     explicitSkillIds: [...explicitBuiltInSkillIds, ...enabledBuiltInSkillIds],
     requestScopedSkillIds: ctx.requestScopedSkillIds,
+    hostReferencedSkillIds: visualOutputSectionOffered ? VISUAL_OUTPUT_SKILL_IDS : [],
     surfaceSkillsEnabled: appSettings?.surfaceSkillsEnabled ?? true,
   })
   opts.residentSkillPolicies = resolveResidentSkillHostPolicies(skillDelivery.hostPolicies)
@@ -5996,7 +6006,17 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     : ctx.skillRenderMode === "hybrid"
   if (session?.id && (progressiveSkills || hasForkedSkills)) {
     const runtime = await import("@/lib/skills/runtime-loader")
-    const scopedSkills = [...skills, ...deliveredBuiltInRows]
+    const loadableBuiltInRows = progressiveLoaderReachable
+      ? await Promise.all(
+          skillDelivery.loadable.map((resolved) =>
+            builtInDescriptorSkill(
+              resolved,
+              persistedByBundle.get(resolved.bundleId)?.status ?? "enabled"
+            )
+          )
+        )
+      : []
+    const scopedSkills = [...skills, ...deliveredBuiltInRows, ...loadableBuiltInRows]
     if (scopedSkills.length > 0) {
       runtime.registerSkillLoadContext(session.id, {
         skills: scopedSkills,
@@ -6234,10 +6254,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     },
     { context: promptContext, snapshot: promptSnapshot }
   )
-  if (
-    visualOutputSection &&
-    (!aiSdkMode || (!minimal && (a2uiEnabled || appSettings?.artifacts?.agentAuthoring === true)))
-  ) {
+  if (visualOutputSection && visualOutputSectionOffered) {
     // Resolved only after the final tool clamp, so it arrives after the
     // dynamic tail was appended; it is the same every turn, so it goes in front.
     opts.appendSystemPrompt = appendStableSection(

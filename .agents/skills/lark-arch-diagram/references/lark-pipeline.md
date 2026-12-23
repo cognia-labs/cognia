@@ -53,7 +53,7 @@ it, fix that SVG, and recreate.
   `docs +update --command block_insert_after --block-id <anchor>` (see `lark-doc`).
 - **Existing standalone whiteboard**: `lark-cli whiteboard +update` accepts DSL,
   mermaid, or SVG. For the DSL mindmap route and its `--overwrite` ordering rules,
-  see the `lark-whiteboard` / `lark-whiteboard-mindmap` skills.
+  see the `lark-whiteboard` skill.
 
 ## Verify the Feishu render (do this every time)
 

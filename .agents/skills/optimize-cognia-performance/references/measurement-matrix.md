@@ -10,7 +10,7 @@ baseline shows where to drill down, and always remeasure the original outcome.
 - [Capacitor and mobile](#capacitor-and-mobile)
 - [Storage, Dexie, vector, and local data](#storage-dexie-vector-and-local-data)
 - [Sidecars, services, CLI, agents, and provider calls](#sidecars-services-cli-agents-and-provider-calls)
-- [Docs and official Web workspace](#docs-and-official-web-workspace)
+- [Docs and official website](#docs-and-official-website)
 - [Plugin, WASM, worker, and heavy-asset paths](#plugin-wasm-worker-and-heavy-asset-paths)
 - [Development and build performance](#development-and-build-performance)
 
@@ -66,8 +66,8 @@ images, fonts, scripts, or `next.config.ts`.
 - Separate cold-open, migration, indexed lookup, scan, serialization, and UI
   rendering time. A faster query that moves cost into rendering is not a win.
 - Track memory and storage growth alongside latency for indexes and caches.
-- Load `dexie-migration` before any schema or index change. Preserve its version
-  claim, upgrade, and test requirements.
+- Load `dexie-migration` before any schema or index change and follow its version
+  claim, governance and test steps.
 - For vector or model-backed operations, pin corpus, model, dimensions, device,
   warmup state, and result-quality checks.
 

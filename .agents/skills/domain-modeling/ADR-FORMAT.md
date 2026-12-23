@@ -1,47 +1,63 @@
-# ADR Format
+# ADR format
 
-ADRs live in `docs/adr/` and use sequential numbering: `0001-slug.md`, `0002-slug.md`, etc.
-
-Create the `docs/adr/` directory lazily: only when the first ADR is needed.
+ADRs are bilingual pages of the docs site. One decision is two files with the
+same slug, `docs/content/docs/en/adr/NNNN-slug.md` and
+`docs/content/docs/zh/adr/NNNN-slug.md`.
 
 ## Template
 
 ```md
-# {Short title of the decision}
+---
+title: "NNNN — The decision as a short statement"
+description: "Two or three sentences: what was decided and what follows from it."
+---
 
-{1-3 sentences: what's the context, what did we decide, and why.}
+# ADR NNNN — The decision as a short statement
+
+**Status:** Accepted
+**Date:** YYYY-MM-DD
+**Amends:** [ADR-0272](./0272-multi-user-host-and-cloud-desktop-isolation) (what changes there)
+
+## Context
+
+What forces the decision, with the facts and measurements it rests on.
+
+## Decision
+
+1. **The rule in one sentence.** What it means in practice.
+
+## Consequences
+
+- What becomes possible, what it costs, and what is now ruled out.
 ```
 
-That's it. An ADR can be a single paragraph. The value is in recording *that* a decision was made and *why*, not in filling out sections.
+The Chinese page has the same structure and uses `**状态：**`, `**日期：**`,
+`## 背景`, `## 决定` and `## 后果`. It is a full translation, not a summary.
+Identifiers and paths stay in English. Leave out `Amends` when nothing is
+amended. Record a rejected alternative only when someone is likely to suggest it
+again.
 
-## Optional sections
+## Number and register it
 
-Only include these when they add genuine value. Most ADRs won't need them.
+1. Take the next free number: list the directory and use the highest plus one.
+   Other sessions take numbers too, so check again just before committing.
+2. Add the slug to `adr/meta.json` in **both** languages.
+3. Reference the ADR in its row of `docs/development/SUBSYSTEMS.md`.
+4. Run `pnpm audit:adr-catalog` and `pnpm lint:claude-md`.
 
-- **Status** frontmatter (`proposed | accepted | deprecated | superseded by ADR-NNNN`): useful when decisions are revisited
-- **Considered Options**: only when the rejected alternatives are worth remembering
-- **Consequences**: only when non-obvious downstream effects need to be called out
+## Change an existing ADR
 
-## Numbering
+- **Same decision, new facts:** add `## Amendment (YYYY-MM-DD) — <what changed>`
+  before the references, in both languages. Keep the original text.
+- **Decision replaced:** write a new ADR that names the old one, and set the old
+  one's status to superseded with a link.
+- **Status:** keep it honest about what is built. Update it when delivery changes.
 
-Scan `docs/adr/` for the highest existing number and increment by one.
+## What usually qualifies
 
-## When to offer an ADR
-
-All three of these must be true:
-
-1. **Hard to reverse**: the cost of changing your mind later is meaningful
-2. **Surprising without context**: a future reader will look at the code and wonder "why on earth did they do it this way?"
-3. **The result of a real trade-off**: there were genuine alternatives and you picked one for specific reasons
-
-If a decision is easy to reverse, skip it: you'll just reverse it. If it's not surprising, nobody will wonder why. If there was no real alternative, there's nothing to record beyond "we did the obvious thing."
-
-### What qualifies
-
-- **Architectural shape.** "We're using a monorepo." "The write model is event-sourced, the read model is projected into Postgres."
-- **Integration patterns between contexts.** "Ordering and Billing communicate via domain events, not synchronous HTTP."
-- **Technology choices that carry lock-in.** Database, message bus, auth provider, deployment target. Not every library: just the ones that would take a quarter to swap out.
-- **Boundary and scope decisions.** "Customer data is owned by the Customer context; other contexts reference it by ID only." The explicit no-s are as valuable as the yes-s.
-- **Deliberate deviations from the obvious path.** "We're using manual SQL instead of an ORM because X." Anything where a reasonable reader would assume the opposite. These stop the next engineer from "fixing" something that was deliberate.
-- **Constraints not visible in the code.** "We can't use AWS because of compliance requirements." "Response times must be under 200ms because of the partner API contract."
-- **Rejected alternatives when the rejection is non-obvious.** If you considered GraphQL and picked REST for subtle reasons, record it; otherwise someone will suggest GraphQL again in six months.
+- The shape of a boundary: who owns a piece of data, which process may do what.
+- A contract between subsystems, or a wire or storage format.
+- A technology that is expensive to replace.
+- A deliberate departure from the obvious approach, so nobody "fixes" it later.
+- A constraint the code cannot show, such as a platform limit or a compliance
+  rule.

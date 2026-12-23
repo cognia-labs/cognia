@@ -77,6 +77,66 @@ describe("resolveSkillDelivery", () => {
     ])
   })
 
+  it("keeps a host-referenced skill loadable on a turn that matched no trigger", () => {
+    const base = {
+      hostReferencedSkillIds: ["chart-design", "diagram-design"],
+      capabilities: { artifactAuthoring: { available: true } },
+    }
+    const unmatched = resolveSkillDelivery(base)
+    expect(unmatched.catalog).toEqual([])
+    expect(unmatched.unavailable).toEqual([])
+    expect(unmatched.loadable.map((skill) => skill.bundleId)).toEqual([
+      "chart-design",
+      "diagram-design",
+    ])
+    // Its reference files have to be readable too.
+    expect(unmatched.resourceSkillIds).toEqual(["skill_builtin_diagram_design"])
+
+    // Matched: delivered through the catalog, so not listed a second time.
+    const matched = resolveSkillDelivery({ ...base, intents: ["chart"] })
+    expect(matched.catalog.map((skill) => skill.bundleId)).toEqual(["chart-design"])
+    expect(matched.loadable.map((skill) => skill.bundleId)).toEqual(["diagram-design"])
+
+    // The automatic-guidance toggle stops the catalog entry, not the load.
+    const automaticOff = resolveSkillDelivery({
+      ...base,
+      intents: ["chart"],
+      surfaceSkillsEnabled: false,
+    })
+    expect(automaticOff.catalog).toEqual([])
+    expect(automaticOff.loadable.map((skill) => skill.bundleId)).toEqual([
+      "chart-design",
+      "diagram-design",
+    ])
+  })
+
+  it("does not make a host-referenced skill loadable when it is disabled, incapable or not named", () => {
+    expect(
+      resolveSkillDelivery({
+        hostReferencedSkillIds: ["chart-design"],
+        capabilities: { artifactAuthoring: { available: true } },
+        skillStates: { "chart-design": "disabled" },
+      }).loadable
+    ).toEqual([])
+    expect(
+      resolveSkillDelivery({
+        hostReferencedSkillIds: ["chart-design"],
+        capabilities: { artifactAuthoring: { available: false } },
+      }).loadable
+    ).toEqual([])
+    expect(
+      resolveSkillDelivery({ capabilities: { artifactAuthoring: { available: true } } }).loadable
+    ).toEqual([])
+    // Only guidance the model loads on demand; never an explicit-only specialist.
+    expect(
+      resolveSkillDelivery({
+        hostReferencedSkillIds: ["plugin-authoring"],
+        capabilities: { workspace: { available: true }, cogniaCli: { available: true } },
+        skillStates: { "plugin-authoring": "enabled" },
+      }).loadable
+    ).toEqual([])
+  })
+
   it("allows onboarding for its request even when the seeded row is not enabled", () => {
     const result = resolveSkillDelivery({
       intents: ["onboarding.summarize-web"],

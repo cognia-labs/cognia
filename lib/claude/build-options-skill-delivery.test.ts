@@ -15,7 +15,7 @@ import { resolveSendOptions } from "./build-options"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { Character, ChatSession } from "@cognia/agent-config-types"
 import { createSkill } from "@/lib/db/skills"
-import { releaseSkillLoadContext } from "@/lib/skills/runtime-loader"
+import { loadSkillForSession, releaseSkillLoadContext } from "@/lib/skills/runtime-loader"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 
 const dbFixture = createDbTestFixture()
@@ -133,5 +133,44 @@ describe("resolveSendOptions — full-mode skill delivery", () => {
     expect(prompt).toContain("SELECTED_RULE_7319")
     expect(opts.pluginTools?.map((tool) => tool.name)).toContain("load_skill")
     releaseSkillLoadContext("skill-hybrid")
+  })
+})
+
+describe("resolveSendOptions — skills the resident prompt names", () => {
+  const send = async (sessionId: string, character: Character) =>
+    resolveSendOptions({
+      character,
+      session: { id: sessionId, characterId: character.id } as ChatSession,
+      executionIdentity: { runId: await runFor(sessionId) },
+      skillRenderMode: "hybrid",
+      // "Compare Q1-Q4 revenue": a chart request that matches no trigger word.
+      skillIntents: [],
+    })
+
+  it("lets the model load the chart and diagram skills without a trigger word", async () => {
+    const opts = await send("skill-visual", { ...baseCharacter, allowedTools: undefined })
+    try {
+      const prompt = opts.appendSystemPrompt ?? ""
+      expect(prompt).toContain("`diagram-design`")
+      // Named by the routing section, so not advertised a second time.
+      expect(prompt).not.toContain("## Contextual skills")
+      expect(opts.pluginTools?.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining(["load_skill", "load_skill_resource"])
+      )
+      for (const id of ["chart-design", "diagram-design"]) {
+        await expect(loadSkillForSession("skill-visual", id)).resolves.toMatchObject({ ok: true })
+      }
+      await expect(loadSkillForSession("skill-visual", "hatch-pet")).resolves.toMatchObject({
+        ok: false,
+        code: "out_of_scope",
+      })
+    } finally {
+      releaseSkillLoadContext("skill-visual")
+    }
+  })
+
+  it("offers no loader when the character's own tool list excludes it", async () => {
+    const opts = await send("skill-visual-narrow", baseCharacter)
+    expect(opts.pluginTools?.map((tool) => tool.name) ?? []).not.toContain("load_skill")
   })
 })

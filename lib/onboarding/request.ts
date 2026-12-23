@@ -251,11 +251,10 @@ function isRequiredReceipt(cardId: OnboardingIntent, name: string): boolean {
     case "extract-text":
       return false
     case "summarize-web":
-      return (
-        normalized === "web_fetch" ||
-        normalized === "web_search" ||
-        normalized === "fetch" ||
-        normalized === "browser_fetch"
+      // The native route reports `WebFetch` / `WebSearch`, Cognia's own reports
+      // `web_fetch` / `web_search`. Compare without separators so both count.
+      return ["webfetch", "websearch", "fetch", "browserfetch"].includes(
+        normalized.replaceAll("_", "")
       )
   }
 }

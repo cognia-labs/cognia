@@ -1,76 +1,50 @@
 ---
 name: domain-modeling
-description: Build and sharpen a project's domain model. Use when discussing codebase terminology, writing or editing a CONTEXT.md, or recording or editing an ADR.
+description: Build and sharpen Cognia's domain model. Use when discussing codebase terminology, writing or editing a CONTEXT.md, or recording or editing an ADR.
 ---
 
-# Domain Modeling
+# Domain modeling
 
-Actively build and sharpen the project's domain model as you design. This is the *active* discipline: challenging terms, inventing edge-case scenarios, and writing the glossary and decisions down the moment they crystallise. (Merely *reading* `CONTEXT.md` for vocabulary is not this skill: that's a one-line habit any skill can do. This skill is for when you're changing the model, not just consuming it.)
+Sharpen the model while you design: challenge terms, invent edge cases, and write
+the glossary and the decisions down as they settle. Only reading a `CONTEXT.md`
+for vocabulary does not need this skill.
 
-## File structure
+## Where things live
 
-Most repos have a single context:
+| What | Where |
+| --- | --- |
+| Mobile app and settings glossary | `CONTEXT.md` |
+| Workflow orchestration and skills glossary | `lib/workflow/CONTEXT.md` |
+| Memory glossary | `lib/memory/CONTEXT.md` |
+| Decisions | `docs/content/docs/en/adr/` and its Chinese twin `docs/content/docs/zh/adr/` |
+| Which ADR covers which subsystem | `docs/development/SUBSYSTEMS.md` |
 
-```
-/
-├── CONTEXT.md
-├── docs/
-│   └── adr/
-│       ├── 0001-event-sourced-orders.md
-│       └── 0002-postgres-for-write-model.md
-└── src/
-```
-
-If a `CONTEXT-MAP.md` exists at the root, the repo has multiple contexts. The map points to where each one lives:
-
-```
-/
-├── CONTEXT-MAP.md
-├── docs/
-│   └── adr/                          ← system-wide decisions
-├── src/
-│   ├── ordering/
-│   │   ├── CONTEXT.md
-│   │   └── docs/adr/                 ← context-specific decisions
-│   └── billing/
-│       ├── CONTEXT.md
-│       └── docs/adr/
-```
-
-Create files lazily: only when you have something to write. If no `CONTEXT.md` exists, create one when the first term is resolved. If no `docs/adr/` exists, create it when the first ADR is needed.
-
-In this repository the glossary is the root `CONTEXT.md`, and ADRs live in `docs/content/docs/en/adr/` and `docs/content/docs/zh/adr/` (bilingual, next free sequential number) — not `docs/adr/`.
+Each glossary names its own scope at the top. The root file is not a glossary for
+the whole product. If a term belongs to a subsystem without a glossary, ask the
+user before creating one beside that subsystem.
 
 ## During the session
 
-### Challenge against the glossary
+- **Challenge against the glossary.** When a term conflicts with `CONTEXT.md`, say
+  so at once: "The glossary defines *paired* as X, but you seem to mean Y. Which
+  is it?"
+- **Sharpen vague words.** Propose one precise term: "By *workspace*, do you mean
+  the project folder or the organization's workspace?"
+- **Stress-test with scenarios.** Invent concrete cases that force the boundary
+  between two concepts.
+- **Check the code.** When the user says how something works, verify it. Surface a
+  contradiction instead of choosing silently.
+- **Write a settled term down immediately**, in the format of
+  [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md).
 
-When the user uses a term that conflicts with the existing language in `CONTEXT.md`, call it out immediately. "Your glossary defines 'cancellation' as X, but you seem to mean Y. Which is it?"
+## Offer an ADR sparingly
 
-### Sharpen fuzzy language
+All three must hold:
 
-When the user uses vague or overloaded terms, propose a precise canonical term. "You're saying 'account': do you mean the Customer or the User? Those are different things."
+1. **Hard to reverse.** Changing your mind later costs something real.
+2. **Surprising without context.** A reader will wonder why it was done this way.
+3. **A real trade-off.** There were alternatives and you chose for a reason.
 
-### Discuss concrete scenarios
-
-When domain relationships are being discussed, stress-test them with specific scenarios. Invent scenarios that probe edge cases and force the user to be precise about the boundaries between concepts.
-
-### Cross-reference with code
-
-When the user states how something works, check whether the code agrees. If you find a contradiction, surface it: "Your code cancels entire Orders, but you just said partial cancellation is possible. Which is right?"
-
-### Update CONTEXT.md inline
-
-When a term is resolved, update `CONTEXT.md` right there. Don't batch these up: capture them as they happen. Use the format in [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md).
-
-`CONTEXT.md` should be totally devoid of implementation details. Do not treat `CONTEXT.md` as a spec, a scratch pad, or a repository for implementation decisions. It is a glossary and nothing else.
-
-### Offer ADRs sparingly
-
-Only offer to create an ADR when all three are true:
-
-1. **Hard to reverse**: the cost of changing your mind later is meaningful
-2. **Surprising without context**: a future reader will wonder "why did they do it this way?"
-3. **The result of a real trade-off**: there were genuine alternatives and you picked one for specific reasons
-
-If any of the three is missing, skip the ADR. Use the format in [ADR-FORMAT.md](./ADR-FORMAT.md).
+Otherwise skip it. Before writing a new one, look for the ADR that already owns
+the decision: an amendment there is usually better than a new number. Use
+[ADR-FORMAT.md](./ADR-FORMAT.md).

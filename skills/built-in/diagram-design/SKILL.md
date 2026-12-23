@@ -35,17 +35,19 @@ Two routes. The routing section of your system prompt says which one this
 channel has.
 
 **Mermaid, inline in the reply, is the default.** A fenced block tagged
-`mermaid` renders in place, needs no dock, re-themes itself with the app, and
-is the only structural route that survives every channel. Reach for it unless
-the composition itself is the deliverable.
+`mermaid` renders in place, needs no dock, and re-themes itself with the app.
+Reach for it unless the composition itself is the deliverable, or the routing
+section says Mermaid rendering is turned off. When it is off the fence stays raw
+code: use the HTML route, or a short outline or table when there is no
+`artifact_create`.
 
 **HTML with inline SVG in an artifact, when the composition is the point.** A
 figure the reader will export or present, a layout Mermaid has no grammar for,
 or a density Mermaid's auto-layout will not hold. This route needs
-`artifact_create`. Where that tool is absent, draw the Mermaid version rather
-than prose, and never a fenced HTML block: unlike a chart payload, whether an
-HTML fence gets lifted into the dock depends on a per-user setting you cannot
-see, so Mermaid is the only route that is certain to reach the reader.
+`artifact_create`. Where that tool is absent and Mermaid renders, draw the
+Mermaid version rather than prose. Never use a fenced HTML block: unlike a chart
+payload, whether an HTML fence gets lifted into the dock depends on a per-user
+setting you cannot see.
 
 ### The Mermaid contract
 

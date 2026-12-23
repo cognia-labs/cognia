@@ -22,9 +22,11 @@ description: Change Cognia's Dexie (IndexedDB) schema in lib/db/schema.ts safely
    it to `null`, never by deleting the key. Add a new table to
    `CORE_TABLE_NAMES` in `lib/data-governance/table-catalog.ts`, then run
    `pnpm db:governance:write`.
-4. **Data backfills:** `AGENTS.md` says local data is not migrated, though
-   `schema.ts` still carries `.upgrade()` steps (the v240–v242 backfills and
-   the current version's own). Ask the user before adding a new backfill.
+4. **Data backfills:** ask the user before adding an `.upgrade()` step. Only the
+   v240–v242 versions carry one; later versions declare stores alone, so rows
+   written before the change must stay readable without the new field. A
+   database whose `storageLayout` marker does not match is never upgraded:
+   `lib/db/boot.ts` sends the user to an explicit reset. Keep that path.
 5. **Update `lib/db/schema.test.ts`** in the same change (the version
    assertion and any shape tests).
 6. **Update consumers** (`lib/db/*.ts` table accessors, types) and their

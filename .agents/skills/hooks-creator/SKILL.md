@@ -23,7 +23,7 @@ contracts, runtimes, and audiences.
 |---|---|---|
 | What | External command/webhook scripts fired by the Rust + CLI runtime | In-process JS/Python callbacks dispatched to loaded plugins |
 | Author as | A self-contained `*.mjs` script + mirrored TS/Rust registry entries (or a user `settings.json` entry) | A `@hook("event")` handler in a plugin's TS/Python entry |
-| Can block? | Yes — `PreToolUse` / `UserPromptSubmit` (non-zero exit / `permissionDecision: deny`) | Depends on the hook (pipeline hooks transform; observers don't) |
+| Can block? | Yes, on the events whose runtime allows it, chiefly `PreToolUse` and `UserPromptSubmit` (exit 2 / `permissionDecision: deny`) | Depends on the hook (pipeline hooks transform; observers don't) |
 | Runs in | Desktop (Rust) + CLI (Node). Web/mobile: command hooks no-op | Anywhere the plugin is loaded |
 | Best for | Repo/policy guards shipped with the product | Plugin-specific reactions to app events |
 
@@ -33,9 +33,9 @@ build a **System-B built-in hook** (most common — start here). If the behavior
 belongs to a specific plugin reacting to an app event, build a **System-A
 plugin hook**.
 
-Read `references/hook-event-catalog.md` before choosing an event. Confirm it
-against the authoritative metadata in `lib/ai/agent/execution/hooks/event-catalog.ts`; a
-typed event can still be dormant.
+Read `references/hook-event-catalog.md` before choosing an event. An event can
+fire on one runtime and not another, and most events only observe. Confirm yours
+in `lib/ai/agent/execution/hooks/entry-point-effects.ts`.
 
 ---
 
@@ -57,7 +57,7 @@ The contract, identical across the Rust and CLI runners:
   `cwd`, `session_id`, and for tool events `tool_name` + `tool_input`; the
   runtime also threads event-specific fields (e.g. `prompt`).
 - **To allow:** `process.exit(0)` (optionally with no output).
-- **To block** (only meaningful on `PreToolUse` / `UserPromptSubmit`): write the
+- **To block** (only on an event the runtime lets a hook deny; see the catalog): write the
   human reason to **stderr** and `process.exit(2)`. Both runtimes treat exit 2
   as a block with the first stderr line as the reason. (Equivalently, on
   `PreToolUse` you may print
@@ -160,7 +160,7 @@ same interface with `cli/src/tui/runtime/lifecycle-firer.ts`.
 
 ## Before you call it done
 
-- The event you chose actually fires (catalog) — a hook on a dormant event is dead code.
+- The event fires, and allows the effect you rely on, on every runtime you target. A guard on an observe-only event protects nothing.
 - Co-located tests cover allow / block / inject.
 - Any new user-facing string (settings label, toast) has en + zh keys in the
   split sources under `i18n/messages/{en,zh-CN}/**`; `pnpm i18n:build` and

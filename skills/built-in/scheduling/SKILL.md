@@ -31,16 +31,18 @@ Reach for a schedule when the request carries a time ("every morning", "before s
 The user sees a confirmation card, but the card shows what you already decided. Getting the timezone or the cron wrong and letting them approve it is not consent, it is a rubber stamp.
 
 - Say the schedule back in plain words, not cron. "Weekdays at 9am" is checkable, `0 9 * * 1-5` is not.
-- Cron is 5-field or 6-field. `0 9 * * 1-5` is weekdays at 09:00. Day-of-week is 0-6 with 0 as Sunday. `L` and `#` are not supported.
+- Cron is 5-field or 6-field. `0 9 * * 1-5` is weekdays at 09:00. Day-of-week is 0-6 with 0 as Sunday. `L` (last) and `#` (nth weekday) work: `0 9 * * 5L` is the last Friday of the month. `W` (nearest weekday) does not.
 - Timezones are IANA names. If the user names a city, use its zone. If they say nothing, leave `timezone` unset and their setting applies.
-- For a single future moment use `{ type: "once", runAt: "<ISO-8601>" }`. Do not express a one-off as a cron that would then repeat forever.
+- For a single future moment use `{ type: "once", runAt: "2026-12-03T09:00:00+08:00" }`. The UTC offset is required (`Z` counts), and a time without one is refused. Do not express a one-off as a cron that would then repeat forever.
+- For a fixed gap between runs with no particular clock time, use `{ type: "interval", intervalMs }`. "Every 90 minutes" is an interval. "Every day at 9" is a cron.
+- To run after something else finishes, use `{ type: "event", eventType }`, for example `workflow:completed` or `goal:completed`. It fires for every matching event, not for one chosen task, so say that when you confirm it.
 
 ## Pick the right kind of task
 
 - `chat` / `agent` / `skill`: a Claude turn. `agent` binds a character, `skill` activates one extra skill.
 - `goal`: a self-driving objective that runs to terminal on its own budget. Use it when the outcome matters more than the steps.
 - `plan`: executes a plan that already exists and has been approved. Get the id from the user or from a plan tool.
-- `agent-team`: runs a squad. Needs a squad that already exists.
+- `agent-team`: runs a Squad. Needs a Squad that already exists.
 - `workflow`: runs a published visual workflow.
 - `external-agent`: drives a configured ACP agent such as Codex.
 - `im-push`: sends a message to a conversation the user has bound.

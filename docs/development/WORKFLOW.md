@@ -138,8 +138,8 @@ Q&A), `codex-web-search` (current external facts), `find-skills`.
 **Domain skills for stage 5**: `ai-sdk`, `ai-elements`, `streamdown`
 (chat and AI surfaces); `shadcn`, `next-best-practices`, `DESIGN.md` and
 `maintain-cognia-design-md` (UI); `dexie-migration` (schema); `workflow-node`
-(visual workflows); `cognia-plugin-authoring` (plugins); `jest-gotchas` and
-`component-unit-test-completer` (tests); `cognia-e2e` (E2E design).
+(visual workflows); `cognia-plugin-authoring` (plugins); `jest-gotchas`
+(tests); `cognia-e2e` (E2E design).
 
 **Reviewers for stage 7**: `preflight` dispatches `test-gap-auditor`,
 `i18n-reviewer`, `static-export-auditor`, `tauri-rust-reviewer`,

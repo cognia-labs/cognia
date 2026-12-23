@@ -1,60 +1,34 @@
-# CONTEXT.md Format
+# CONTEXT.md format
 
 ## Structure
 
 ```md
-# {Context Name}
+# CONTEXT — {Area}
 
-{One or two sentence description of what this context is and why it exists.}
+{One or two sentences: which subsystem this covers and which paths it owns.}
 
-## Language
+## Glossary
 
-**Order**:
-{A one or two sentence description of the term}
-_Avoid_: Purchase, transaction
+### {Term}
 
-**Invoice**:
-A request for payment sent to a customer after delivery.
-_Avoid_: Bill, payment request
-
-**Customer**:
-A person or organization that places orders.
-_Avoid_: Client, buyer, account
+{What it is, in one or two sentences. Name what it is easily confused with.}
 ```
 
 ## Rules
 
-- **Be opinionated.** When multiple words exist for the same concept, pick the best one and list the others under `_Avoid_`.
-- **Keep definitions tight.** One or two sentences max. Define what it IS, not what it does.
-- **Only include terms specific to this project's context.** General programming concepts (timeouts, error types, utility patterns) don't belong even if the project uses them extensively. Before adding a term, ask: is this a concept unique to this context, or a general programming concept? Only the former belongs.
-- **Group terms under subheadings** when natural clusters emerge. If all terms belong to a single cohesive area, a flat list is fine.
+- **Pick one word.** When several words exist for a concept, choose the best and
+  say which ones to avoid.
+- **Keep definitions tight.** Define what the thing is, not how the code does it.
+- **Only terms specific to the area.** General programming concepts don't belong,
+  however often the code uses them.
+- **Group terms** under a heading when clusters emerge.
 
-## Single vs multi-context repos
+## Which file
 
-**Single context (most repos):** One `CONTEXT.md` at the repo root.
+There are several glossaries: the root `CONTEXT.md` (mobile app and settings),
+`lib/workflow/CONTEXT.md` and `lib/memory/CONTEXT.md`. Add a term to the one whose
+scope covers it. If none does, ask before creating a file beside the subsystem.
 
-**Multiple contexts:** A `CONTEXT-MAP.md` at the repo root lists the contexts, where they live, and how they relate to each other:
-
-```md
-# Context Map
-
-## Contexts
-
-- [Ordering](./src/ordering/CONTEXT.md): receives and tracks customer orders
-- [Billing](./src/billing/CONTEXT.md): generates invoices and processes payments
-- [Fulfillment](./src/fulfillment/CONTEXT.md): manages warehouse picking and shipping
-
-## Relationships
-
-- **Ordering → Fulfillment**: Ordering emits `OrderPlaced` events; Fulfillment consumes them to start picking
-- **Fulfillment → Billing**: Fulfillment emits `ShipmentDispatched` events; Billing consumes them to generate invoices
-- **Ordering ↔ Billing**: Shared types for `CustomerId` and `Money`
-```
-
-The skill infers which structure applies:
-
-- If `CONTEXT-MAP.md` exists, read it to find contexts
-- If only a root `CONTEXT.md` exists, single context
-- If neither exists, create a root `CONTEXT.md` lazily when the first term is resolved
-
-When multiple contexts exist, infer which one the current topic relates to. If unclear, ask.
+Some of these files also carry load-bearing decisions with the date they were
+verified. When you touch one, recheck it against the code and update the date. Put
+a new decision in an ADR and link it.

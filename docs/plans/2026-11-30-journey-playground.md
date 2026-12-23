@@ -94,7 +94,7 @@ Jest CI ─────────── jest-shard-*.xml (7d) ─────�
 ### 旅程目录治理与单一真值（SSOT）约定
 
 - **不阻塞普通业务 PR**：P1/P2 试点阶段，`pnpm playground check` 作为**本地预检和按路径触发的提示项**（仅当改动命中 `scripts/dev/playground/**` 或已登记试点 story/spec 时运行），不纳入全仓阻断式门禁，避免无关组件重构被单条试点目录卡死。待覆盖到多条核心旅程后再评审是否升级门禁。
-- **与 CUJ / 用户路径体系对齐**：`journeys.json` 的 `journey.id` 采用稳定短 kebab-case（如 `web-chat.send-and-restore`），与仓库已有用户路径 / CUJ 体系（[ADR-0259](../content/docs/en/adr/0259-a-journey-is-judged-by-its-field-slo-and-capacity-by-an-open-arrival-rate.md) 及 `.agents/skills/cognia-user-path-mindmap/` 约定的 `tree.json`）保持 ID 可映射，不重新发明第二套业务分类树；若后续仓内落地 `tree.json`，`journeys.json` 仅保留其上的测试证据绑定层或直接由 `tree.json` 派生。
+- **与 CUJ / 用户路径体系对齐**：`journeys.json` 的 `journey.id` 采用稳定短 kebab-case（如 `web-chat.send-and-restore`），与仓库已有用户路径 / CUJ 体系（[ADR-0259](../content/docs/en/adr/0259-a-journey-is-judged-by-its-field-slo-and-capacity-by-an-open-arrival-rate.md)）保持 ID 可映射，不重新发明第二套业务分类树。
 
 ### 场景身份与运行身份的数据模型
 

@@ -6,8 +6,8 @@ description: >-
   benchmark/压测, or performance-budget requests; bundle, startup, interaction,
   memory, CPU, storage, IPC, sidecar, mobile, Rust, or build performance; and
   post-diagnosis performance work. Do not use as the primary workflow for an
-  unexplained slowdown, 卡顿, or regression (use diagnosing-bugs), Slardar daily
-  reports (use performance-daily-report), or generic correctness review.
+  unexplained slowdown, 卡顿, or regression (use evidence-driven-dev), or for
+  generic correctness review.
 ---
 
 # Optimize Cognia Performance
@@ -18,19 +18,17 @@ path, and retain no performance claim that the evidence does not support.
 
 ## Route specialized work
 
-- Route an unexplained slowdown or regression through `diagnosing-bugs` first.
-  Return here after its feedback loop identifies a bottleneck or produces a
-  stable performance baseline.
-- Route Slardar collection, interpretation, cards, and delivery through
-  `performance-daily-report`.
+- Route an unexplained slowdown or regression through `evidence-driven-dev`
+  first. Return here once it identifies a bottleneck or produces a stable
+  performance baseline.
 - For a transition or scroll effect, use `fixing-motion-performance` to
   inspect the rendering work and reduced-motion behavior. Keep the same
   experiment and measurements.
 - Load `next-best-practices` before changing Next.js routes, images, fonts,
-  client boundaries, bundling, or static-export behavior. Keep the main app's
-  static export distinct from the server-mode `docs/` app.
+  client boundaries, bundling, or static-export behavior. The main app and `docs/` are
+  separate static exports; measure the one the user path runs in.
 - Load `dexie-migration` before adding or changing a Dexie table, index, schema
-  version, or backfill. Performance does not relax its migration contract.
+  version, or backfill. Performance does not relax its rules.
 - Run `preflight` for final repository gates instead of duplicating its auditor
   and test matrix here.
 

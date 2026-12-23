@@ -153,6 +153,24 @@ and it is the mechanism, but the skill's bulk and its `assets/*.html` resources
 are dead weight where only one of its two routes exists. Named here so the next
 person does not have to re-derive it.
 
+## Amendment (2026-12-23) — A skill the prompt names is a skill the turn can load
+
+The resident routing tells the model to load `chart-design` and
+`diagram-design`. Delivery decided per message whether it could: a skill entered
+the turn's load scope only when the message matched one of its trigger words.
+"Compare Q1–Q4 revenue" matches none, so the model followed the prompt and
+`load_skill` answered `out_of_scope`, or was not offered.
+
+The host now passes the ids its own prompt names (`VISUAL_OUTPUT_SKILL_IDS`) to
+`resolveSkillDelivery` as `hostReferencedSkillIds`. An unmatched one comes back
+in `loadable`: inside the load scope, with its reference files, and not
+advertised in the catalog. A trigger match still decides the catalog entry.
+Turning off automatic guidance stops the catalog entry only. Disabling the skill
+itself, or a channel without its capability, still withholds it.
+
+**Cost.** A turn that carries the routing section and can reach the loader now
+always carries `load_skill` and `load_skill_resource`.
+
 ## References
 
 - ADR-0026 — marketplace integrations, built-in skill manifest, connector

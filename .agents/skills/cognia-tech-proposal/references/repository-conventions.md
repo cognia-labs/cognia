@@ -12,8 +12,8 @@ Always re-read repository files; this is a routing map, not a permanent snapshot
 | Mobile | `mobile/`, mobile components/hooks, `tests/e2e/mobile/` | Capacitor plugins, standalone/paired modes, offline/persistence, iOS/Android variance |
 | Plugins and SDKs | `plugins/`, `plugin-sdk/`, `packages/*` | manifests, activation/wiring, TS/Rust/WIT contract, compatibility/versioning |
 | Services/deployment | `services/`, `deploy/`, Dockerfiles | public/private ingress, auth, tenancy/workspace isolation, health, resource limits |
-| Docs | `docs/content/docs/{en,zh}/`, `docs/plans/` | bilingual parity, implementation accuracy, static/server build differences |
-| Tests/gates | co-located tests, `tests/e2e/`, `scripts/gates/`, `.github/workflows/` | ≥90% changed-file coverage, E2E governance, platform CI, generated contract checks |
+| Docs | `docs/content/docs/{en,zh}/`, `docs/plans/` | bilingual parity, implementation accuracy, static export of the docs app |
+| Tests/gates | co-located tests, `tests/e2e/`, `scripts/gates/`, `.github/workflows/` | focused tests for the changed behavior, E2E governance, platform CI, generated contract checks. Coverage runs only on request |
 
 Use `pnpm-workspace.yaml`, `Cargo.toml`, package manifests, and current directories to refine this map.
 
@@ -24,7 +24,7 @@ Use `pnpm-workspace.yaml`, `Cargo.toml`, package manifests, and current director
 - Frontend user-facing strings use `next-intl`; add both English and Chinese keys.
 - Main Next.js app is a static export. Avoid server-only assumptions in product routes.
 - Tauri commands require registration plus capability/ACL checks.
-- Dexie schema changes require a real migration, monotonic version coordination, and rollback/forward compatibility.
+- Dexie schema changes edit `CURRENT_SCHEMA` and bump `CURRENT_SCHEMA_VERSION` together (see `dexie-migration`). An `upgrade()` backfill needs the user's approval, so say what happens to existing local data without one.
 - Outbound LLM/embedding/cloud text requires the PII redaction gate.
 - New modules/components/commands/plugins must be wired into runtime reachability.
 - Use current package scripts as gates; do not invent commands from memory.
@@ -57,7 +57,7 @@ Escalate to heavy when any applies:
 
 Select exact commands from current manifests:
 
-- TS: focused Jest, `pnpm typecheck`, `pnpm lint`, `pnpm test:coverage`.
+- TS: focused Jest, `pnpm typecheck`, `pnpm lint`. Add `pnpm test:coverage` only when coverage was requested.
 - i18n/static export: `pnpm lint:i18n`, `pnpm lint:static-export`, `pnpm build`.
 - Rust: focused `cargo test`, workspace tests, clippy/fmt gates.
 - E2E: focused Playwright then static-export and platform project.

@@ -8,6 +8,16 @@ import {
   resolveBuiltinSkillIdentity,
   BUILTIN_SKILL_ID_PREFIX,
 } from "./built-in-catalog"
+import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
+import { loadBuiltInSkillResourcePayload } from "@/generated/built-in-skills/built-in-resource-loader.generated"
+import { COMPUTER_USE_PLUGIN_TOOL_NAMES } from "@/lib/claude/computer-use-tools"
+
+async function resourceContent(skillId: string, path: string): Promise<string> {
+  const payload = await loadBuiltInSkillResourcePayload(skillId)
+  const resource = payload?.find((entry) => entry.path === path)
+  if (!resource?.content) throw new Error(`${skillId} has no ${path}`)
+  return resource.content
+}
 
 describe("built-in skills catalog", () => {
   it("ships the expected functional skills", () => {
@@ -221,6 +231,38 @@ describe("built-in skills catalog", () => {
     expect(body).toContain("cognia plugin sync-types")
     expect(body).toContain("scaffolded public `cognia` module")
     expect(body).toContain("only when the user explicitly requests")
+  })
+
+  // These compare the text with the lists the app runs on, so guidance that
+  // names something Cognia no longer has fails here and not in a user's chat.
+  it("names only workflow node kinds that exist", async () => {
+    const reference = await resourceContent("workflow-authoring", "references/node-types.md")
+    const text = `${await loadBuiltInSkillContent("workflow-authoring")}\n${reference}`
+    const named = [...text.matchAll(/`(flow\.[a-z]+)`/g)].map((match) => match[1])
+    expect(named.length).toBeGreaterThan(5)
+    expect(
+      named.filter((kind) => !(WORKFLOW_NODE_KINDS as readonly string[]).includes(kind))
+    ).toEqual([])
+    // Several triggers are allowed, and a workflow without one runs manually.
+    expect(text).not.toMatch(/exactly one trigger/i)
+  })
+
+  it("teaches the desktop loop with the tools the computer-use plugin registers", async () => {
+    const playbook = await resourceContent("computer-use-safety", "references/recovery-playbook.md")
+    const text = `${await loadBuiltInSkillContent("computer-use-safety")}\n${playbook}`
+    const named = [...text.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map((match) => match[1])
+    expect(named).toEqual(
+      expect.arrayContaining(["get_app_state", "query_elements", "perform_action"])
+    )
+    expect(named.filter((tool) => !COMPUTER_USE_PLUGIN_TOOL_NAMES.includes(tool as never))).toEqual(
+      []
+    )
+  })
+
+  it("describes only messaging platforms that ship a connector", async () => {
+    const norms = await resourceContent("im-auto-reply", "references/platform-norms.md")
+    expect(norms).toContain("| WeCom |")
+    expect(norms).not.toMatch(/whatsapp/i)
   })
 
   it("every entry has a name, non-empty body, and a surface array", async () => {

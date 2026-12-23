@@ -79,6 +79,11 @@ export interface ResolveSkillDeliveryRequest {
   skillStates?: Readonly<Record<string, SkillStatus>>
   explicitSkillIds?: Iterable<string>
   requestScopedSkillIds?: Iterable<string>
+  /**
+   * Skills the host's own resident prompt tells the model to load. They become
+   * `loadable` when enabled and capable, whatever the turn's triggers matched.
+   */
+  hostReferencedSkillIds?: Iterable<string>
   surfaceSkillsEnabled?: boolean
 }
 
@@ -101,6 +106,12 @@ export interface ResolvedSkillDelivery {
   catalog: ResolvedBuiltInSkill[]
   explicit: ResolvedBuiltInSkill[]
   requestScoped: ResolvedBuiltInSkill[]
+  /**
+   * Host-referenced skills this turn did not deliver but `load_skill` must
+   * accept. Not advertised and not counted as used: the resident prompt already
+   * names them, so they belong in the load scope only.
+   */
+  loadable: ResolvedBuiltInSkill[]
   unavailable: UnavailableBuiltInSkill[]
   resourceSkillIds: string[]
 }
@@ -187,6 +198,16 @@ function requirementApplies(
   return requirement.whenIntent === undefined || intents.has(requirement.whenIntent)
 }
 
+function resolvedSkill(entry: BuiltInSkillCatalogEntry): ResolvedBuiltInSkill {
+  return {
+    bundleId: entry.id,
+    canonicalId: entry.canonicalId,
+    storageId: builtinSkillId(entry),
+    delivery: entry.delivery,
+    entry,
+  }
+}
+
 function unavailableCapabilityReason(
   entry: BuiltInSkillCatalogEntry,
   intents: ReadonlySet<string>,
@@ -212,6 +233,7 @@ export function resolveSkillDelivery(request: ResolveSkillDeliveryRequest): Reso
   const states = normalizedStates(request.skillStates)
   const explicitIds = normalizedIdSet(request.explicitSkillIds)
   const requestScopedIds = normalizedIdSet(request.requestScopedSkillIds)
+  const hostReferencedIds = normalizedIdSet(request.hostReferencedSkillIds)
   const automaticEnabled = request.surfaceSkillsEnabled !== false
   const result: ResolvedSkillDelivery = {
     hostPolicies: [],
@@ -219,14 +241,26 @@ export function resolveSkillDelivery(request: ResolveSkillDeliveryRequest): Reso
     catalog: [],
     explicit: [],
     requestScoped: [],
+    loadable: [],
     unavailable: [],
     resourceSkillIds: [],
   }
   const hostPolicies = new Set<string>()
   const resourceSkillIds = new Set<string>()
+  const offerForLoading = (entry: BuiltInSkillCatalogEntry) => {
+    if (entry.delivery !== "catalog" || !hostReferencedIds.has(entry.id)) return
+    if ((states.get(entry.id) ?? defaultStatus(entry)) !== "enabled") return
+    if (unavailableCapabilityReason(entry, intents, request.capabilities)) return
+    const resolved = resolvedSkill(entry)
+    result.loadable.push(resolved)
+    if ((entry.resourceManifest?.length ?? 0) > 0) resourceSkillIds.add(resolved.storageId)
+  }
 
   for (const entry of BUILT_IN_SKILL_CATALOG) {
-    if (!entryMatches(entry, surfaces, intents, explicitIds, requestScopedIds)) continue
+    if (!entryMatches(entry, surfaces, intents, explicitIds, requestScopedIds)) {
+      offerForLoading(entry)
+      continue
+    }
     for (const hostPolicy of entry.hostPolicies) hostPolicies.add(hostPolicy)
 
     // `surfaceSkillsEnabled` turns off the AUTOMATIC, surface-inferred
@@ -237,6 +271,9 @@ export function resolveSkillDelivery(request: ResolveSkillDeliveryRequest): Reso
       !automaticEnabled &&
       !explicitIds.has(entry.id)
     ) {
+      // The toggle stops guidance arriving uninvited. The resident prompt still
+      // names a host-referenced skill, so loading it has to keep working.
+      offerForLoading(entry)
       continue
     }
     if (
@@ -270,13 +307,7 @@ export function resolveSkillDelivery(request: ResolveSkillDeliveryRequest): Reso
       continue
     }
 
-    const resolved: ResolvedBuiltInSkill = {
-      bundleId: entry.id,
-      canonicalId: entry.canonicalId,
-      storageId: builtinSkillId(entry),
-      delivery: entry.delivery,
-      entry,
-    }
+    const resolved = resolvedSkill(entry)
     result[
       entry.delivery === "inject"
         ? "injected"

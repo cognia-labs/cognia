@@ -1,83 +1,85 @@
 # Hook event catalog (System B)
 
-The 35 lifecycle events the settings.json runtime knows, where they fire, and
-whether a hook on them can block. Canonical product metadata lives in
-`lib/ai/agent/execution/hooks/event-catalog.ts`; wire types mirror it in
-`crates/cognia-hooks/src/types.rs`, `cli/src/hooks/types.ts`, and
-`lib/ai/agent/execution/hooks/types.ts`. Agent-stream classification lives in
-`src-tauri/src/hooks/classify.rs` and `cli/src/hooks/classify.ts`.
+The 35 lifecycle events a settings.json hook can use. Two files own the facts, so
+read them instead of trusting a copy:
 
-**Before wiring a hook, confirm the event fires.** A hook on a dormant event is
-dead code.
+- **Which events exist:** `lib/ai/agent/execution/hooks/event-catalog.ts`. An event
+  marked `dormant` there never fires; none is marked today.
+- **What a hook may change, per runtime:**
+  `lib/ai/agent/execution/hooks/entry-point-effects.ts` for the two sidecar
+  runtimes (generated into `hookEntryPoints` in
+  `protocol/agent-capabilities.json`), and each engine's package manifest for
+  external agents.
 
-## Fires today — observational (can contribute `additionalContext`, cannot block)
+Wire types mirror the catalog in `crates/cognia-hooks/src/types.rs`,
+`cli/src/hooks/types.ts` and `lib/ai/agent/execution/hooks/types.ts`.
 
-| Event | Source |
-|---|---|
-| `SessionStart` | SDK `system/init` |
-| `SessionEnd` | `session_ended` |
-| `PostToolUse` / `PostToolUseFailure` | `tool_result` (user block); `is_error` → Failure |
-| `PostToolBatch` | `tool_use_summary` |
-| `Stop` / `StopFailure` | `result/success` → Stop; `result/error_*` → StopFailure |
-| `SubagentStop` | `system/task_notification` |
-| `SessionStart`/`Notification` | `system/notification`, rate-limit events |
-| `PostCompact` | `system/compact_boundary` |
-| `TaskCreated` / `TaskCompleted` | `system/task_started` / `task_notification` |
-| `PermissionRequest` / `PermissionDenied` | the permission round-trip |
-| `Interrupt` | SDK, once when an interrupt ends the main turn; output ignored, no matcher |
+## Check the runtime, not only the event
 
-Relevant lifecycle seams also fire for **external agents** (Claude Code, Codex,
-OpenCode) via the
-TS bridge `lib/ai/agent/external/agent-hooks.ts`, and for the **goal judge** and
-**team planning** via `lib/ai/agent/execution/hooks/lifecycle-firer.ts`.
+An event can fire on one runtime and not on another:
 
-## Fires today — blocking
+| Runtime | Events |
+| --- | --- |
+| `claude-agent-sdk` | All 35. The SDK fires them and reads the hook's JSON output itself |
+| `ai-sdk` | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `StopFailure`, `SessionStart`, `SessionEnd`, `PreCompact`, fired by `sidecar/src/hooks/ai-sdk-lifecycle.ts` |
+| External agents | What the engine's manifest declares, bridged by `lib/ai/agent/external/agent-hooks.ts` |
 
-| Event | Source | Block effect |
-|---|---|---|
-| `PreToolUse` | the `permission_request` path | Deny denies the tool (true suppression in streaming) |
-| `UserPromptSubmit` | before a prompt is sent; goal/team firer pre-call | Deny aborts the prompt / judge / plan |
-| `PreSkillShellCommand` | SDK, before a skill's injected `` !`command` `` runs (Claude Code 2.1.332+); matcher reads `tool_name` | Deny skips the command; `ask` / `defer` / `updatedInput` are mapped to an explicit deny (`sidecar/src/hooks/sdk-output.ts`) |
+The effects are `deny`, `ask`, `rewrite`, `inject` and `observe`. On both sidecar
+runtimes these can stop something:
 
-## Lit up by the ADR-0040 follow-up (this work) — now firing
+| Event | Effect of a block |
+| --- | --- |
+| `PreToolUse` | The tool does not run |
+| `UserPromptSubmit` | The prompt, or the judge or plan call behind it, is not sent |
+| `Stop` | The turn continues, with the block's reason |
+
+The Claude runtime can also block `PermissionRequest`, `UserPromptExpansion`,
+`SubagentStop`, `PreModelSwitch`, `Elicitation` and `PreSkillShellCommand`. For
+the last one only `deny` works: `ask`, `defer` and a rewrite count as a denial.
+
+Output on an `observe` event is ignored. A guard on an observe-only event
+protects nothing.
+
+## Events Cognia fires itself
 
 | Event | Source | Notes |
-|---|---|---|
-| `InstructionsLoaded` | `lib/claude/build-options.ts resolveSendOptions` (renderer) | fire-and-forget observational, after the system prompt assembles |
-| `ConfigChange` | `lib/ai/agent/execution/claude-settings.ts` user/project/local writers | fires after a successful settings write, with `{scope}` |
-| `PreCompact` | CLI `App` `compact` effect | just before the context window is trimmed |
-| `CwdChanged` | CLI `App` `addDir` effect | after `/add-dir` changes the agent's readable roots |
+| --- | --- | --- |
+| `InstructionsLoaded` | `resolveSendOptions` in `lib/claude/build-options.ts` | After the system prompt is assembled |
+| `ConfigChange` | The writers in `lib/ai/agent/execution/claude-settings.ts` | After a settings write succeeds, with `{scope}` |
+| `PreCompact` | The CLI's `compact` effect | Just before the context is trimmed |
+| `CwdChanged` | The CLI's `addDir` effect | After `/add-dir` |
+| `WorktreeCreate` / `WorktreeRemove` | The managed Registry and the Host's manual worktree commands | See below |
+| `UserPromptSubmit` and `Stop` around goal judging and team planning | `lib/ai/agent/execution/hooks/lifecycle-firer.ts` | The payload adds `phase` and `goalId` or `teamId` |
 
-## Worktree lifecycle — firing on the Host (ADR-0111 decision 9, ADR-0040 F33)
+### Worktree lifecycle (ADR-0111 decision 9, ADR-0040 F33)
 
 | Event | Source | Payload |
-|---|---|---|
-| `WorktreeCreate` | managed Registry (`crates/cognia-task-workspace/src/lifecycle.rs`, sink installed in `crates/cognia-task-workspace-host/src/host_surface.rs`) after a worktree is locked and Active; the Host's manual `git_worktree_add` (same file), which the source-control panel and paired clients reach through `lib/git/commands.ts:gitWorktreeAdd` | `worktree_path`, `workspace_root`, `workspace_id` (null for a manual one), `branch`, `base` (a `WorkspaceBaseSpec`), `owner_type` (`session`/`team`/`user`/…), `owner_ref`, `source` (`managed-registry` / `worktree-panel` / `git-command`) |
-| `WorktreeRemove` | Registry discard/prune; the Host's manual `git_worktree_remove` (`gitWorktreeRemove`) | same, plus `reason` (`discard`, `prune`, `cleanup`, `user`, `remove`) and, for a manual removal, `force` |
+| --- | --- | --- |
+| `WorktreeCreate` | `crates/cognia-task-workspace/src/lifecycle.rs` once a worktree is locked and active, and `git_worktree_add` in `crates/cognia-task-workspace-host/src/host_surface.rs` | `worktree_path`, `workspace_root`, `workspace_id` (null for a manual one), `branch`, `base`, `owner_type`, `owner_ref`, `source` (`managed-registry`, `worktree-panel`, `git-command`) |
+| `WorktreeRemove` | Registry discard or prune, and `git_worktree_remove` | The same, plus `reason` (`discard`, `prune`, `cleanup`, `user`, `remove`) and, for a manual removal, `force` |
 
-Both are session-scoped observational events (`block` ignored). `session_id`
-is the owning chat session for session-owned worktrees and empty for
-user-driven ones. Never fired for materialized shadows of non-Git roots.
+Fired from the Host, both only observe. `session_id` is the owning chat session,
+and empty for a worktree the user made. Shadows of folders that are not Git
+repositories fire nothing.
 
-## Still dormant (no trigger source — do NOT wire a hook here)
-
-`FileChanged`, `Elicitation`, `ElicitationResult`, `UserPromptExpansion`,
-`TeammateIdle`. These round-trip through settings but never fire; the settings
-UI badges them "no trigger source yet". Add a source before relying on them.
-
-## Payload fields by category
+## Payload fields
 
 - **All events:** `hook_event_name`, `session_id`, `cwd`.
-- **Tool events** (`PreToolUse`, `PostToolUse*`, `PermissionRequest/Denied`):
-  `tool_name`, `tool_input` (and `tool_response` / `is_error` on results).
-- **`UserPromptSubmit`:** `prompt`; goal/team firer also threads `phase`,
-  `goalId` / `teamId`.
-- **Context-injecting events** (`SessionStart`, `InstructionsLoaded`): emit
+- **Tool events:** `tool_name`, `tool_input`, and on results `tool_response` and
+  `is_error`.
+- **`UserPromptSubmit`:** `prompt`.
+- **To inject context:** print
   `{"hookSpecificOutput":{"hookEventName":"<event>","additionalContext":"…"}}`.
+
+A matcher is tested against one field per event: `tool_name` for tool events,
+`source` for `SessionStart`, `trigger` for the compaction events, and so on. The
+list is `HOOK_MATCH_FIELDS` in `crates/cognia-hooks/src/lib.rs`, which the CLI and
+sidecar share through `@cognia/hooks-kernel`. An event missing from it takes no
+matcher.
 
 ## Built-in hooks shipped today
 
-See the mirrored catalogs in `lib/ai/agent/execution/hooks/builtin-hooks.ts` and
-`crates/cognia-hooks/src/builtin.rs`, plus `hooks/builtin/`:
-
-- `pii-safety-guard.mjs` — blocks obvious PII/credentials (UserPromptSubmit + PreToolUse; default OFF).
+All are opt-in guards in `hooks/builtin/`, registered in
+`lib/ai/agent/execution/hooks/builtin-hooks.ts` and
+`crates/cognia-hooks/src/builtin.rs`: `command-auth-gate.mjs`,
+`pii-safety-guard.mjs` and `tool-provenance-guard.mjs`.

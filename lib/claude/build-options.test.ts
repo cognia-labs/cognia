@@ -3569,7 +3569,17 @@ describe("resolveSendOptions — character + skills", () => {
     expect(mRenderCatalog).toHaveBeenCalledWith([], expect.objectContaining({ maxTokens: 4000 }))
     expect(opts.systemPrompt ?? "").not.toContain("manual body")
     expect(opts.allowedTools ?? []).not.toContain("Bash")
-    expect(toolNames(opts)).not.toContain("load_skill")
+    // The loader is on for the chart and diagram skills the resident prompt
+    // names; the explicit-only skill stays outside its scope.
+    expect(toolNames(opts)).toContain("load_skill")
+    const runtime = await import("@/lib/skills/runtime-loader")
+    try {
+      await expect(
+        runtime.loadSkillForSession("session-hybrid", "manual-only")
+      ).resolves.toMatchObject({ ok: false, code: "out_of_scope" })
+    } finally {
+      runtime.clearSkillLoadContext("session-hybrid")
+    }
   })
 
   it("recordSkillUsage failures are swallowed and don't propagate", async () => {
