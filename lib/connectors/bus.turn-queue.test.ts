@@ -23,6 +23,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { waitFor } from "@testing-library/react"
 import { dispatchConnectorInboundToBots } from "@/lib/bot/sources/connector-inbound"
 import {
+  claimConnectorInboundJob,
   enqueueConnectorInboundJob,
   retryConnectorInboundJobFromStart,
   acceptConnectorAutomationFanOut,
@@ -255,6 +256,48 @@ describe("ConnectorBus turn queue — parallelism and ordering", () => {
         expect((await getDb().connectorInboundJobs.get(leftOver.id))?.status).toBe("completed")
       )
       expect(readTopic("recovery.bootReplayHolds")).toEqual({})
+    })
+
+    it("holds the recovery a restart runs, and never replays a turn it interrupted", async () => {
+      const adapterId = await seedAdapter()
+      const bus = getBus()
+      const handled: string[] = []
+      bus.routeHandler = async (event) => {
+        handled.push(event.messageId)
+      }
+      const interrupted = await enqueueConnectorInboundJob(
+        privateEvent(adapterId, "msg_interrupted", "chatB"),
+        "queue"
+      )
+      await claimConnectorInboundJob(interrupted.id, {
+        leaseOwner: "previous-process",
+        leaseMs: 60_000,
+      })
+      const leftOver = await enqueueConnectorInboundJob(
+        privateEvent(adapterId, "msg_left_over"),
+        "queue"
+      )
+      publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+
+      // The options the connector bootstrap passes on every start.
+      await expect(bus.resumeDurableInboundJobs({ reclaimRunning: true })).resolves.toEqual({
+        resumed: 0,
+        recoveryRequired: 1,
+      })
+      await bus.flushInboundTurns()
+      expect(handled).toEqual([])
+      expect((await getDb().connectorInboundJobs.get(leftOver.id))?.status).toBe("queued")
+
+      publishTopic("recovery.boot", { allowed: true })
+      await waitFor(async () =>
+        expect((await getDb().connectorInboundJobs.get(leftOver.id))?.status).toBe("completed")
+      )
+      await bus.flushInboundTurns()
+      expect(handled).toEqual(["msg_left_over"])
+      expect(await getDb().connectorInboundJobs.get(interrupted.id)).toMatchObject({
+        status: "recovery_required",
+        recoveryReason: "inbound_runtime_restarted",
+      })
     })
 
     it("retries the selected wake after capacity returns while old work stays held", async () => {

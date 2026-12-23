@@ -227,6 +227,7 @@ jest.mock("@/lib/db/schema", () => ({
     name: "connector-bootstrap-test",
     adapterInstances: { update: (...args: unknown[]) => mockAdapterInstancesUpdate(...args) },
   }),
+  onActiveDatabaseChange: () => () => undefined,
 }))
 
 // Execution bridge behavior has its own tests. Bootstrap owns starting and

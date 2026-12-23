@@ -166,10 +166,4 @@ describe("every boot replay entry waits on the gate", () => {
   ])("%s filters left-over work out of its live drain", (path) => {
     expect(read(path)).toMatch(/heldAsLeftOver\(/)
   })
-
-  it("starts the connector runtime's own recovery as a boot replay", () => {
-    expect(read("lib/connectors/bootstrap/install-connector-runtime.ts")).toMatch(
-      /resumeDurableInboundJobs\(\{\s*reclaimRunning: true,\s*bootReplay: true\s*\}\)/
-    )
-  })
 })
