@@ -19,7 +19,12 @@ function fake(state = {}) {
     asked.push(args)
     const [verb] = args
     if (verb === "info") return JSON.stringify({ ...info, ...state.info })
-    if (args.includes("sha256sum")) return `${state.sum ?? "f00d"}  /runtime`
+    if (args.at(-1) === "runsc") {
+      return (
+        state.files ??
+        `${state.sentry ?? "cafe"}  gvisor-bin/gvisor_sentry\n${state.sum ?? "f00d"}  runsc`
+      )
+    }
     if (verb === "pause") paused = !state.stuck
     if (verb === "unpause") paused = false
     if (args.includes("{{.State.Paused}}")) return String(paused)
@@ -41,7 +46,9 @@ test("any change to what was qualified is drift", async () => {
     [{ info: { KernelVersion: "6.9" } }, "kernelVersion"],
     [{ info: { ServerVersion: "30" } }, "dockerVersion"],
     [{ info: { Architecture: "x86_64" } }, "architecture"],
-    [{ sum: "beef" }, "runtime.sha256"],
+    [{ sum: "beef" }, "runtime.files.runsc"],
+    [{ sentry: "beef" }, "runtime.files.gvisor-bin/gvisor_sentry"],
+    [{ files: "f00d  runsc" }, "runtime.files.gvisor-bin/gvisor_sentry"],
     [{ image: "sha256:two" }, "services.member-volumes"],
     [{ info: { Runtimes: { runsc: { path: "/usr/bin/runsc" } } } }, "runtime.args.0"],
   ]) {
@@ -65,6 +72,7 @@ test("a failed or missing qualification opens nothing", async () => {
 test("a runtime that Docker looks up by name is refused", async () => {
   await assert.rejects(read({ info: { Runtimes: { runsc: { path: "runsc" } } } }), /full path/)
   await assert.rejects(read({ info: { Runtimes: {} } }), /full path/)
+  await assert.rejects(read({ files: "" }), /could not be read/)
 })
 
 test("a guest that does not freeze is seen, and removed either way", async () => {

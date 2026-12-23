@@ -17,7 +17,7 @@
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
@@ -32,6 +32,10 @@ export async function docker(...args) {
   return stdout.trim()
 }
 
+// gVisor's kernel is not in `runsc` itself but in `gvisor-bin/` beside it.
+const HASH_RUNTIME = `cd /runtime && find -L "$0" gvisor-bin -type f 2>/dev/null |
+  LC_ALL=C sort | xargs sha256sum`
+
 /**
  * Everything whose change could undo what the checks showed. The runtime is
  * identified by its content: its version string survives a local rebuild.
@@ -40,18 +44,22 @@ export async function facts(run, { project, desktopImage, tool, runtime = "runsc
   const info = JSON.parse(await run("info", "--format", "{{json .}}"))
   const { path, runtimeArgs = [] } = info.Runtimes?.[runtime] ?? {}
   if (!path?.startsWith("/")) throw new Error(`${runtime} must be registered by its full path`)
-  const [sum, ...images] = await Promise.all([
+  const [sums, ...images] = await Promise.all([
     run(
-      ...["run", "--rm", "--network=none", "-v", `${path}:/runtime:ro`, tool],
-      ...["sha256sum", "/runtime"]
+      ...["run", "--rm", "--network=none", "-v", `${dirname(path)}:/runtime:ro`, tool],
+      ...["sh", "-c", HASH_RUNTIME, basename(path)]
     ),
     ...SERVICES.map((name) => run("inspect", "-f", "{{.Image}}", `${project}-${name}-1`)),
   ])
+  const files = Object.fromEntries(
+    sums.split("\n").map((line) => line.trim().split(/\s+/).reverse())
+  )
+  if (!files[basename(path)]) throw new Error(`${path} could not be read`)
   return {
     architecture: info.Architecture,
     kernelVersion: info.KernelVersion,
     dockerVersion: info.ServerVersion,
-    runtime: { sha256: sum.split(/\s/)[0], args: runtimeArgs },
+    runtime: { files, args: runtimeArgs },
     desktopImage: desktopImage.split("@")[1],
     services: Object.fromEntries(SERVICES.map((name, index) => [name, images[index]])),
   }
