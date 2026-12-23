@@ -16,6 +16,7 @@ use cognia_core::sqlite::{self, SqliteOpenProfile};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
+use crate::identity::{JobProcess, ProcessIdentity};
 use crate::types::{
     JobDelivery, JobError, JobNotify, JobOrigin, JobOwner, JobRecord, JobStatus, JobStopCause,
     MonitorDelivery, MonitorDeliveryState, MonitorRecord, MonitorStatus, Result,
@@ -56,6 +57,17 @@ CREATE TABLE IF NOT EXISTS job_origins (
     dispatch_epoch INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_job_origins_session ON job_origins(session_id);
+
+-- When the job's process started, by the system's clock. With `jobs.pid` it
+-- names one process, so the next host lifetime can tell it from another
+-- process that got the pid since. The host columns name the host process that
+-- owns the job the same way: while that runs, the job is not up for takeover.
+CREATE TABLE IF NOT EXISTS job_processes (
+    job_id TEXT PRIMARY KEY,
+    started_at_s INTEGER NOT NULL,
+    host_pid INTEGER NOT NULL,
+    host_started_at_s INTEGER NOT NULL
+);
 
 -- Monitors: "wake me when X happens". Persisted for the same reason jobs are —
 -- an async watch has to survive a restart, be visible to a remote client, and
@@ -211,17 +223,19 @@ impl JobStore {
         rec: &JobRecord,
         origin: Option<&JobOrigin>,
     ) -> Result<()> {
-        self.insert_attributed(rec, origin, None)
+        self.insert_attributed(rec, origin, None, None)
     }
 
     /// Insert a job with its attribution and its delivery contract in one
     /// transaction: an exit can never be recorded for a job whose contract
-    /// is missing.
+    /// is missing. `process` is what lets a later host lifetime recognise the
+    /// process ([`Self::job_process`]).
     pub(crate) fn insert_attributed(
         &self,
         rec: &JobRecord,
         origin: Option<&JobOrigin>,
         delivery: Option<&JobDelivery>,
+        process: Option<&JobProcess>,
     ) -> Result<()> {
         #[cfg(test)]
         if self.fail_next_insert.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -267,7 +281,59 @@ impl JobStore {
             )
             .map_err(map_sql_err)?;
         }
+        if let Some(process) = process {
+            tx.execute(
+                r#"
+                INSERT INTO job_processes (job_id, started_at_s, host_pid, host_started_at_s)
+                VALUES (?1, ?2, ?3, ?4)
+                "#,
+                params![
+                    rec.id,
+                    process.started_at as i64,
+                    process.host.pid,
+                    process.host.started_at as i64
+                ],
+            )
+            .map_err(map_sql_err)?;
+        }
         tx.commit().map_err(map_sql_err)?;
+        Ok(())
+    }
+
+    /// What names the job's process and its host, if it could be read when the
+    /// job started.
+    pub(crate) fn job_process(&self, job_id: &str) -> Result<Option<JobProcess>> {
+        self.conn
+            .lock()
+            .query_row(
+                r#"
+                SELECT started_at_s, host_pid, host_started_at_s
+                  FROM job_processes WHERE job_id = ?1
+                "#,
+                [job_id],
+                |row| {
+                    Ok(JobProcess {
+                        started_at: row.get::<_, i64>(0)? as u64,
+                        host: ProcessIdentity {
+                            pid: row.get(1)?,
+                            started_at: row.get::<_, i64>(2)? as u64,
+                        },
+                    })
+                },
+            )
+            .optional()
+            .map_err(map_sql_err)
+    }
+
+    /// Record that `host` owns the job now.
+    pub(crate) fn set_job_host(&self, job_id: &str, host: &ProcessIdentity) -> Result<()> {
+        self.conn
+            .lock()
+            .execute(
+                "UPDATE job_processes SET host_pid = ?2, host_started_at_s = ?3 WHERE job_id = ?1",
+                params![job_id, host.pid, host.started_at as i64],
+            )
+            .map_err(map_sql_err)?;
         Ok(())
     }
 
@@ -498,34 +564,12 @@ impl JobStore {
             .map_err(map_sql_err)?;
         tx.execute("DELETE FROM job_deliveries WHERE job_id = ?1", params![id])
             .map_err(map_sql_err)?;
+        tx.execute("DELETE FROM job_processes WHERE job_id = ?1", params![id])
+            .map_err(map_sql_err)?;
         tx.execute("DELETE FROM jobs WHERE id = ?1", params![id])
             .map_err(map_sql_err)?;
         tx.commit().map_err(map_sql_err)?;
         Ok(())
-    }
-
-    /// Boot reconcile: every row still marked `running` belongs to a process
-    /// this supervisor no longer owns (the app died), so flip it to
-    /// `interrupted`. Returns the affected ids.
-    ///
-    /// Mirrors the renderer's `interruptBackgroundTasksOnBoot()` discipline —
-    /// a `running` row with nobody watching it is a lie.
-    pub fn interrupt_orphans_on_boot(&self, now_ms: i64) -> Result<Vec<String>> {
-        let ids: Vec<String> = self.list_running()?.into_iter().map(|r| r.id).collect();
-        if ids.is_empty() {
-            return Ok(ids);
-        }
-        let conn = self.conn.lock();
-        conn.execute(
-            r#"
-            UPDATE jobs
-               SET status = 'interrupted', ended_at_ms = COALESCE(ended_at_ms, ?1), pid = NULL
-             WHERE status = 'running'
-            "#,
-            params![now_ms],
-        )
-        .map_err(map_sql_err)?;
-        Ok(ids)
     }
 }
 
@@ -1097,36 +1141,29 @@ mod tests {
     }
 
     #[test]
-    fn boot_reconcile_flips_orphaned_running_rows_to_interrupted() {
+    fn what_names_a_process_lives_and_dies_with_its_job() {
         let store = JobStore::new_in_memory().unwrap();
+        let host = |pid| ProcessIdentity {
+            pid,
+            started_at: 1_600_000_000,
+        };
+        let process = |host| JobProcess {
+            started_at: 1_700_000_000,
+            host,
+        };
+        let known = rec("known", session("s1"), JobStatus::Running, 1);
         store
-            .insert(&rec("a", session("s1"), JobStatus::Running, 1))
+            .insert_attributed(&known, None, None, Some(&process(host(7))))
             .unwrap();
         store
-            .insert(&rec("b", session("s1"), JobStatus::Exited, 2))
+            .insert(&rec("unknown", session("s1"), JobStatus::Running, 2))
             .unwrap();
-
-        let ids = store.interrupt_orphans_on_boot(9_000).unwrap();
-        assert_eq!(ids, vec!["a".to_string()]);
-
-        let a = store.get("a").unwrap().unwrap();
-        assert_eq!(a.status, JobStatus::Interrupted);
-        assert_eq!(a.ended_at_ms, Some(9_000));
-        assert_eq!(a.pid, None);
-
-        // An already-terminal row is untouched.
-        let b = store.get("b").unwrap().unwrap();
-        assert_eq!(b.status, JobStatus::Exited);
-        assert_eq!(b.ended_at_ms, Some(102));
-    }
-
-    #[test]
-    fn boot_reconcile_on_a_clean_shutdown_is_a_no_op() {
-        let store = JobStore::new_in_memory().unwrap();
-        store
-            .insert(&rec("b", session("s1"), JobStatus::Exited, 2))
-            .unwrap();
-        assert!(store.interrupt_orphans_on_boot(9_000).unwrap().is_empty());
+        assert_eq!(store.job_process("known").unwrap(), Some(process(host(7))));
+        assert_eq!(store.job_process("unknown").unwrap(), None);
+        store.set_job_host("known", &host(8)).unwrap();
+        assert_eq!(store.job_process("known").unwrap(), Some(process(host(8))));
+        store.delete("known").unwrap();
+        assert_eq!(store.job_process("known").unwrap(), None);
     }
 
     #[test]

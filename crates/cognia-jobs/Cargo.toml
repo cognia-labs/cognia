@@ -34,6 +34,8 @@ uuid = { workspace = true, features = ["v4"] }
 bytes.workspace = true
 log.workspace = true
 regex.workspace = true
+# Recognises a job's process again after a host restart (pid + start time).
+sysinfo = { workspace = true, features = ["system"] }
 
 # Process-group creation (`setsid`) and group kill (`killpg`). Mirrors the
 # idiom in `cognia-exec-sandbox/src/macos.rs`.

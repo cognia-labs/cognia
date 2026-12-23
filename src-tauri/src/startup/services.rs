@@ -187,10 +187,14 @@ pub(crate) fn a2ui_bridge(app: &App) {
 
 /// Background-job supervisor. Installed synchronously and BEFORE the sidecar
 /// can serve its first `host_rpc`, because installation is also boot
-/// reconcile: rows left `running` by a previous lifetime must become
-/// `interrupted` before any spawn, or the concurrency caps count ghosts and
-/// reject real work.
+/// reconcile: rows left `running` by a previous lifetime are taken over or
+/// become `interrupted` before any spawn, or the concurrency caps count ghosts
+/// and reject real work.
 pub(crate) fn jobs_supervisor(app: &App) {
+    // Taking over a job that outlived a crash, and resuming a durable monitor,
+    // spawn onto the current Tokio runtime. setup() does not run inside one.
+    let runtime = tauri::async_runtime::handle();
+    let _entered = runtime.inner().enter();
     if let Ok(dir) = app.path().app_data_dir() {
         match crate::jobs::install(cognia_data_dir(&dir)) {
             Ok(supervisor) => {

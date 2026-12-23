@@ -24,9 +24,10 @@ static MONITORS: OnceLock<Arc<MonitorRegistry>> = OnceLock::new();
 /// Create the supervisor rooted at `data_dir` (`<app_data>/cognia`) and install
 /// it process-wide. Idempotent: a second call returns the existing instance.
 ///
-/// Runs boot reconcile as part of installation — rows left `running` by a
-/// previous lifetime become `interrupted` BEFORE any spawn, so the concurrency
-/// caps never count ghosts.
+/// Runs boot reconcile as part of installation, BEFORE any spawn: rows left
+/// `running` by a previous lifetime are taken over while their process runs and
+/// become `interrupted` otherwise, so the concurrency caps never count ghosts.
+/// Call it on a tokio runtime.
 pub fn install(data_dir: PathBuf) -> Result<Arc<JobSupervisor>, String> {
     if let Some(existing) = SUPERVISOR.get() {
         return Ok(Arc::clone(existing));

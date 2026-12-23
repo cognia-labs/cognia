@@ -35,6 +35,7 @@
 
 pub mod commands;
 pub mod host;
+mod identity;
 pub mod limits;
 pub mod monitor;
 pub mod output;
