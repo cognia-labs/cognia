@@ -236,6 +236,8 @@ CLI 过去只有手动 `/compact`；长会话逼近窗口上限时毫无缓解�
 
 TUI 原样复用桌面端的选项装配与智能体循环，只在某功能确实需要 Tauri 运行时处才分叉。CLI 如实呈现的已知桌面专属缺口：`/team run`（执行器需要 Tauri）、语义记忆召回（`/memory list` 仅显示已存记忆）、任务执行（`/tasks` 是增删改 + 暂停/恢复，不含运行）。其余一切——goal 运行、workflow 运行/查看/回放、MCP/插件/技能管理、计划捕获、limits、doctor——都有可用的 CLI 路径。
 
+同一个 CLI 主目录同一时间只有一个进程负责保存。第二个进程读取的是一份私有副本，退出时会被删除，因此以保存为目的的命令在那里会当场拒绝，并给出占用进程的 PID：`/remember`、`/memory delete`、`/goal`、自定节奏的 `/loop`、`/tasks pause` 与 `resume`、`/skill create` 与 `delete`、`/workflow create` 与 `edit`。聊天、列表和固定间隔的循环照常可用。要在第二个终端保存，请先关闭占用数据的进程，再重新启动。
+
 ## 测试
 
 `input/`、`state/`、`commands/`、`runtime/`、`format/`、`markdown/`、`mention/` 下的每个纯模块都有同目录 `*.test.ts`；Ink 组件使用 DOM-backed Jest mock 做快速行为测试，并由真实 Ink/Yoga 子进程探针通过生产 `TuiViewportFrame` 运行，并由通过确定性 session 挂载 `App` 的可选 native PTY 尺寸矩阵补充。用 `pnpm cli:test` 运行整套。

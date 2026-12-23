@@ -50,6 +50,8 @@
   "runtimeError": "运行时错误：{error}",
   "planRefineFailed": "计划细化失败：{error}",
   "dbRestoreFailed": "数据库恢复失败",
+  "storeInUse": "没有做任何更改。另一个 Cognia 进程正在使用这份数据，在这里做的更改会在退出时丢失。请在那个进程里操作，或关闭它后重新启动本进程。",
+  "storeInUseBy": "没有做任何更改。另一个 Cognia 进程（PID {pid}）正在使用这份数据，在这里做的更改会在退出时丢失。请在那个进程里操作，或关闭它后重新启动本进程。",
   "selection": {
     "off": "选择：关闭，交回终端自身的文本选择。",
     "manual": "选择：手动，拖动高亮后用复制选区快捷键复制。",

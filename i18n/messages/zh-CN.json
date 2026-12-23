@@ -14404,6 +14404,8 @@
     "sandboxDisabled": "已为本会话停用沙箱。",
     "sandboxEnabled": "已为本会话启用沙箱。",
     "sandboxStatus": "沙箱：{state} · 层级：{tier} · 网络：{network}",
+    "storeInUse": "没有做任何更改。另一个 Cognia 进程正在使用这份数据，在这里做的更改会在退出时丢失。请在那个进程里操作，或关闭它后重新启动本进程。",
+    "storeInUseBy": "没有做任何更改。另一个 Cognia 进程（PID {pid}）正在使用这份数据，在这里做的更改会在退出时丢失。请在那个进程里操作，或关闭它后重新启动本进程。",
     "selection": {
       "autoCopy": "选择：自动复制，松开鼠标即复制拖选内容。",
       "manual": "选择：手动，拖动高亮后用复制选区快捷键复制。",

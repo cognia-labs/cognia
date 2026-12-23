@@ -286,3 +286,27 @@ describe("the goal's wall-clock deadline (F21)", () => {
     expect(release).toHaveBeenCalledTimes(1)
   })
 })
+
+it.each([false, true])(
+  "runs no goal in a process that does not own the store (resume: %s)",
+  async (resume) => {
+    const createGoal = jest.fn()
+    const resumeGoal = jest.fn()
+    const ensureSession = jest.fn()
+    const { deps, actions, sent } = baseDeps({
+      resume,
+      ensureDb: async () => ({ mode: "read-only", heldBy: { pid: 4242 } }),
+      ensureSession,
+      createGoal,
+      resumeGoal,
+      getOpenGoal: async () => fakeGoal({ status: "paused" }),
+    })
+    await runGoalStreaming("ship it", deps)
+    expect(sent).toEqual([])
+    for (const write of [createGoal, resumeGoal, ensureSession])
+      expect(write).not.toHaveBeenCalled()
+    expect(actions).toEqual([
+      { type: "NOTICE", message: expect.stringContaining("Nothing was changed") },
+    ])
+  }
+)

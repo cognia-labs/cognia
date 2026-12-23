@@ -28,7 +28,7 @@ import { ensureSessionRow } from "../../agent/cli-session-store"
 import type { ResolvedConfig } from "../../config/schema"
 import { resolveAppSettings } from "./goal-controller"
 import { runDrivenTurns, type DrivenAdvance } from "./driven-turns"
-import { truncate } from "./shared"
+import { refuseWithoutStore, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
 /** Foreground continuation retained by the effect owner across pause/resume. */
@@ -75,7 +75,7 @@ export async function runLoopStreaming(deps: LoopRunDeps): Promise<void> {
   const ensureDb = deps.ensureDb ?? (() => ensureCliDb())
   const ensureSession = deps.ensureSession ?? ensureSessionRow
   if (deps.signal.aborted) return
-  await ensureDb()
+  const store = await ensureDb()
   if (deps.signal.aborted) return
   if (deps.action === "stop") {
     if (deps.continuation?.loopId) {
@@ -84,6 +84,12 @@ export async function runLoopStreaming(deps: LoopRunDeps): Promise<void> {
     deps.dispatch({ type: "NOTICE", message: "Loop stopped." })
     return
   }
+  // An interval loop keeps nothing in the store, so it runs in any process.
+  if (
+    deps.mode === "self_paced" &&
+    refuseWithoutStore(store, { dispatch: deps.dispatch, locale: deps.config.locale })
+  )
+    return
   await ensureSession(deps.sessionId, deps.config)
   if (deps.signal.aborted) return
 

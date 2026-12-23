@@ -50,6 +50,8 @@
   "runtimeError": "Runtime error: {error}",
   "planRefineFailed": "Plan refinement failed: {error}",
   "dbRestoreFailed": "Database restore failed",
+  "storeInUse": "Nothing was changed. Another Cognia process has this data open, so changes made here would be lost on exit. Use that process, or close it and restart this one.",
+  "storeInUseBy": "Nothing was changed. Another Cognia process (PID {pid}) has this data open, so changes made here would be lost on exit. Use that process, or close it and restart this one.",
   "selection": {
     "off": "Selection: off — the terminal's own selection is back in charge.",
     "manual": "Selection: manual — drag to highlight, then copy with the copy-selection chord.",

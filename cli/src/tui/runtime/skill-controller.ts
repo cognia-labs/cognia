@@ -25,7 +25,8 @@ import {
   type SkillScanDeps,
   type SkillBundledFile,
 } from "../../skill/discover-skills"
-import { ensureDbOf, openDocument, parseCliFlags } from "./shared"
+import { ensureDbOf, openDocument, openStoreForSaving, parseCliFlags } from "./shared"
+import type { CliLocale } from "../i18n"
 import type { TuiAction } from "../state/types"
 
 export { parseCliFlags as parseSkillFlags } from "./shared"
@@ -34,6 +35,7 @@ export interface SkillDeps extends SkillScanDeps {
   /** Suppress late results and new work after the runtime request is cancelled. */
   signal?: AbortSignal
   dispatch: (action: TuiAction) => void
+  locale?: CliLocale
   ensureDb?: () => Promise<unknown>
   list?: () => Promise<Skill[]>
   get?: (id: string) => Promise<Skill | undefined>
@@ -150,7 +152,7 @@ export async function skillCreate(args: string, deps: SkillDeps): Promise<void> 
     })
     return
   }
-  await ensureDbOf(deps)()
+  if (!(await openStoreForSaving(deps))) return
   if (deps.signal?.aborted) return
   const make =
     deps.create ??
@@ -175,7 +177,7 @@ export async function skillCreate(args: string, deps: SkillDeps): Promise<void> 
  */
 export async function skillDelete(id: string, deps: SkillDeps): Promise<void> {
   if (deps.signal?.aborted) return
-  await ensureDbOf(deps)()
+  if (!(await openStoreForSaving(deps))) return
   if (deps.signal?.aborted) return
   const skill = await (deps.get ?? getSkill)(id)
   if (deps.signal?.aborted) return

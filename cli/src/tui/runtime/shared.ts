@@ -3,6 +3,8 @@ import Dexie, { type Subscription } from "dexie"
 import { splitTemplateArgs } from "@/lib/slash-commands/apply-template"
 
 import { runGit as defaultRunGit, type ExecResult } from "../../agent/run-git"
+import type { CliDbHandle } from "../../db/bootstrap"
+import { createCliTranslator, type CliLocale } from "../i18n"
 import { clamp, errorMessage, truncate } from "../primitives"
 import type { CompanionRequirement, DocumentFormat, TuiAction } from "../state/types"
 
@@ -43,6 +45,34 @@ export function openDocument(
  */
 export function ensureDbOf(deps: { ensureDb?: () => Promise<unknown> }): () => Promise<unknown> {
   return deps.ensureDb ?? (async () => (await import("../../db/bootstrap")).ensureCliDb())
+}
+
+interface SavingDeps {
+  dispatch: (action: TuiAction) => void
+  locale?: CliLocale
+}
+
+/**
+ * Refuse a command that saves something when `store`, as its opener resolved
+ * it, belongs to another live process. This process then has a private copy
+ * that is deleted on exit, so the command would report a success that is lost.
+ */
+export function refuseWithoutStore(store: unknown, deps: SavingDeps): boolean {
+  const { mode, heldBy } = (store ?? {}) as Partial<Pick<CliDbHandle, "mode" | "heldBy">>
+  if (mode !== "read-only") return false
+  const t = createCliTranslator(deps.locale, "cliUiEffects")
+  deps.dispatch({
+    type: "NOTICE",
+    message: heldBy ? t("storeInUseBy", { pid: heldBy.pid }) : t("storeInUse"),
+  })
+  return true
+}
+
+/** Open the store for a command that saves something; false when it was refused. */
+export async function openStoreForSaving(
+  deps: SavingDeps & { ensureDb?: () => Promise<unknown> }
+): Promise<boolean> {
+  return !refuseWithoutStore(await ensureDbOf(deps)(), deps)
 }
 
 /**

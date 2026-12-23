@@ -32,7 +32,7 @@ import { ensureSessionRow } from "../../agent/cli-session-store"
 import type { ResolvedConfig } from "../../config/schema"
 import { resolveAppSettings } from "./goal-controller"
 import { runDrivenTurns, type DrivenAdvance } from "./driven-turns"
-import { truncate } from "./shared"
+import { refuseWithoutStore, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
 /** A judge client builder — `(session, appSettings) => LlmClient | null`. */
@@ -94,7 +94,8 @@ export async function runGoalStreaming(objective: string, deps: GoalRunDeps): Pr
   const readGoal = deps.getGoal ?? getGoal
   const handleTurn = deps.handleTurn ?? handleTurnComplete
 
-  await ensureDb()
+  const store = await ensureDb()
+  if (refuseWithoutStore(store, { dispatch: deps.dispatch, locale: deps.config.locale })) return
   await ensureSession(deps.sessionId, deps.config)
   const appSettings = resolveAppSettings(deps.sessionId, deps.config, deps.appSettings)
 

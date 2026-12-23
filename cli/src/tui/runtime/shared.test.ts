@@ -28,6 +28,7 @@ import {
   errorMessage,
   gitRunnerOf,
   openDocument,
+  openStoreForSaving,
   parseCliFlags,
   readCurrentBranch,
   stackParentConfigKey,
@@ -112,6 +113,37 @@ describe("ensureDbOf", () => {
   it("falls back to ensureCliDb when absent", async () => {
     await ensureDbOf({})()
     expect(mockEnsureCliDb).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("saving in a process that does not own the store", () => {
+  const refusal = async (store: unknown, locale?: "en" | "zh-CN") => {
+    const dispatch = jest.fn()
+    const opened = await openStoreForSaving({
+      dispatch,
+      ...(locale ? { locale } : {}),
+      ensureDb: async () => store,
+    })
+    return { opened, messages: dispatch.mock.calls.map(([action]) => action.message) }
+  }
+
+  it("refuses, and names the process that owns it", async () => {
+    const { opened, messages } = await refusal({ mode: "read-only", heldBy: { pid: 4242 } })
+    expect(opened).toBe(false)
+    expect(messages).toEqual([expect.stringMatching(/^Nothing was changed\..*PID 4242.*lost/)])
+  })
+
+  it("still refuses when the owner's record cannot be read, in the user's language", async () => {
+    const { opened, messages } = await refusal({ mode: "read-only", heldBy: null }, "zh-CN")
+    expect(opened).toBe(false)
+    expect(messages).toEqual([expect.stringMatching(/^没有做任何更改。.*退出时丢失/)])
+  })
+
+  it("lets the owner save without a word", async () => {
+    await expect(refusal({ mode: "writer", heldBy: null })).resolves.toEqual({
+      opened: true,
+      messages: [],
+    })
   })
 })
 

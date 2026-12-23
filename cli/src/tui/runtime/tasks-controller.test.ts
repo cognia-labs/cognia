@@ -103,3 +103,20 @@ describe("tasksPause / tasksResume", () => {
     expect((actions[0] as { message: string }).message).toContain("not found")
   })
 })
+
+it("changes no task in a process that does not own the store", async () => {
+  const { dispatch, actions } = recorder()
+  const setStatus = jest.fn()
+  const deps = {
+    dispatch,
+    ensureDb: async () => ({ mode: "read-only", heldBy: { pid: 4242 } }),
+    get: async () => task("t1", "x"),
+    setStatus,
+  }
+  await tasksPause("t1", deps)
+  await tasksResume("t1", deps)
+  expect(setStatus).not.toHaveBeenCalled()
+  expect(actions).toHaveLength(2)
+  for (const action of actions)
+    expect((action as { message: string }).message).toContain("Nothing was changed")
+})

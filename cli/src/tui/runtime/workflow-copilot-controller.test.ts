@@ -341,3 +341,21 @@ describe("last-run mirror", () => {
     }
   })
 })
+
+it("opens no draft in a process that does not own the store", async () => {
+  const { dispatch, actions } = recorder()
+  const create = jest.fn()
+  const deps = {
+    dispatch,
+    ensureDb: async () => ({ mode: "read-only", heldBy: { pid: 4242 } }),
+    create,
+    get: async () => row,
+  }
+  await copilotCreate("My flow", deps)
+  await copilotEdit("w1", deps)
+  expect(create).not.toHaveBeenCalled()
+  expect(actions).toEqual([
+    { type: "NOTICE", message: expect.stringContaining("Nothing was changed") },
+    { type: "NOTICE", message: expect.stringContaining("Nothing was changed") },
+  ])
+})

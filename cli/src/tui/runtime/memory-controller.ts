@@ -27,13 +27,15 @@ import { rememberFact, type RememberFactResult } from "@/lib/memory/write/rememb
 import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
-import { ensureDbOf, truncate } from "./shared"
+import { ensureDbOf, openStoreForSaving, truncate } from "./shared"
+import type { CliLocale } from "../i18n"
 import type { TuiAction } from "../state/types"
 
 export interface MemoryDeps {
   /** Suppress late results and new work after the runtime request is cancelled. */
   signal?: AbortSignal
   dispatch: (action: TuiAction) => void
+  locale?: CliLocale
   ensureDb?: () => Promise<unknown>
   list?: () => Promise<Memory[]>
   get?: (id: string) => Promise<Memory | undefined>
@@ -187,7 +189,7 @@ export async function memoryAdd(text: string, deps: MemoryDeps): Promise<void> {
     deps.dispatch({ type: "NOTICE", message: "Usage: /remember [--scope project|global] <text>" })
     return
   }
-  await ensureDbOf(deps)()
+  if (!(await openStoreForSaving(deps))) return
   if (deps.signal?.aborted) return
   const add =
     deps.add ??
@@ -221,7 +223,7 @@ export async function memoryDelete(id: string, deps: MemoryDeps): Promise<void> 
     deps.dispatch({ type: "NOTICE", message: "Usage: /memory delete <id>" })
     return
   }
-  await ensureDbOf(deps)()
+  if (!(await openStoreForSaving(deps))) return
   if (deps.signal?.aborted) return
   const get = deps.get ?? getMemory
   const existing = await get(key)

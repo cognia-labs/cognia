@@ -8,11 +8,13 @@
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import type { ScheduledTask } from "@cognia/plugin-contract/types/scheduler/index"
 
-import { ensureDbOf, truncate } from "./shared"
+import { ensureDbOf, openStoreForSaving, truncate } from "./shared"
+import type { CliLocale } from "../i18n"
 import type { TuiAction } from "../state/types"
 
 export interface TasksDeps {
   dispatch: (action: TuiAction) => void
+  locale?: CliLocale
   ensureDb?: () => Promise<unknown>
   getAll?: () => Promise<ScheduledTask[]>
   get?: (id: string) => Promise<ScheduledTask | null>
@@ -79,7 +81,7 @@ async function setStatus(
     deps.dispatch({ type: "NOTICE", message: `Usage: /tasks ${verb.toLowerCase()} <id>` })
     return
   }
-  await ensureDbOf(deps)()
+  if (!(await openStoreForSaving(deps))) return
   const task = await getter(deps)(key)
   if (!task) {
     deps.dispatch({ type: "NOTICE", message: `Task ${key} not found.` })

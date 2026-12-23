@@ -224,3 +224,37 @@ describe("goalList", () => {
     expect((actions[0] as { message: string }).message).toContain("No goals")
   })
 })
+
+describe("in a process that does not own the store", () => {
+  const ensureDb = async () => ({ mode: "read-only", heldBy: { pid: 4242 } })
+
+  it("starts and changes no goal", async () => {
+    const { dispatch, actions } = recorder()
+    const createGoal = jest.fn()
+    const control = { pauseGoal: jest.fn(), resumeGoal: jest.fn(), stopGoal: jest.fn() }
+    const deps = {
+      ...baseDeps({ ensureDb, getActive: async () => goal(), getOpen: async () => goal() }),
+      dispatch,
+      createGoal,
+      control,
+    }
+    await goalStart("ship it", deps)
+    await goalPause(deps)
+    await goalResume(deps)
+    await goalStop(deps)
+    for (const write of [createGoal, ...Object.values(control)])
+      expect(write).not.toHaveBeenCalled()
+    expect(actions).toHaveLength(4)
+    for (const action of actions)
+      expect(action).toMatchObject({
+        type: "NOTICE",
+        message: expect.stringContaining("PID 4242"),
+      })
+  })
+
+  it("still shows the session's goals", async () => {
+    const { dispatch, actions } = recorder()
+    await goalList({ ...baseDeps({ ensureDb }), dispatch, listGoals: async () => [goal()] })
+    expect((actions[0] as { message: string }).message).toContain("ship the release")
+  })
+})

@@ -315,3 +315,30 @@ describe("loop continuation controls", () => {
     expect(sent).toEqual([])
   })
 })
+
+describe("runLoopStreaming — in a process that does not own the store", () => {
+  const ensureDb = async () => ({ mode: "read-only", heldBy: { pid: 4242 } })
+
+  it("refuses a self-paced loop, whose state is stored", async () => {
+    const createLoop = jest.fn()
+    const { deps, actions, sent } = harness({ ensureDb, createLoop })
+    await runLoopStreaming(deps)
+    expect(createLoop).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+    expect(actions).toEqual([
+      { type: "NOTICE", message: expect.stringContaining("Nothing was changed") },
+    ])
+  })
+
+  it("runs an interval loop, which stores nothing", async () => {
+    const { deps, sent } = harness({
+      ensureDb,
+      mode: "interval",
+      prompt: "ping",
+      intervalMs: 60_000,
+      maxIterations: 2,
+    })
+    await runLoopStreaming(deps)
+    expect(sent).toEqual(["ping", "ping"])
+  })
+})

@@ -25,9 +25,15 @@ import type { ProposalOp } from "@/lib/workflow/editor/proposal-types"
 import type { VisualWorkflow, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { ensurePluginRuntime } from "../../plugin/plugin-runtime"
-import { createDexieLiveWatch, dexieLiveQuerySubscribe, ensureDbOf, errorMessage } from "./shared"
+import {
+  createDexieLiveWatch,
+  dexieLiveQuerySubscribe,
+  errorMessage,
+  openStoreForSaving,
+} from "./shared"
 import { buildProposalDoc, type ProjectEdge } from "./workflow-proposal-doc"
 import type { DagNodeLike } from "./workflow-dag"
+import type { CliLocale } from "../i18n"
 import type { TuiAction } from "../state/types"
 
 /** Plugin id of the in-tree workflow-ai plugin (its `wf_*` tools back the copilot). */
@@ -59,6 +65,7 @@ interface ProposalStoreLike {
 
 export interface CopilotDeps {
   dispatch: (action: TuiAction) => void
+  locale?: CliLocale
   /** Open the CLI-local Dexie (+ shims) before any workflow CRUD. */
   ensureDb?: () => Promise<unknown>
   /** Persist a brand-new empty workflow row. */
@@ -163,7 +170,7 @@ function snapshotGraph(store: EditorStoreLike | null): {
 
 /** `/workflow create [name]` — start a new draft and enter copilot mode. */
 export async function copilotCreate(name: string, deps: CopilotDeps): Promise<void> {
-  await ensureDbOf(deps)()
+  if (!(await openStoreForSaving(deps))) return
   let row: WorkflowRow
   try {
     row = await createOf(deps)({ name: name.trim() || "Untitled workflow" })
@@ -186,7 +193,7 @@ export async function copilotEdit(id: string, deps: CopilotDeps): Promise<void> 
     deps.dispatch({ type: "NOTICE", message: "Usage: /workflow edit <id>" })
     return
   }
-  await ensureDbOf(deps)()
+  if (!(await openStoreForSaving(deps))) return
   const row = await getOf(deps)(id.trim())
   if (!row) {
     deps.dispatch({ type: "NOTICE", message: `Workflow ${id} not found.` })

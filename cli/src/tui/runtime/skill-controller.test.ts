@@ -480,3 +480,26 @@ it("opens the tree when showing a folder skill directly", async () => {
     overlay: { kind: "skillFiles", root: "/skills/folder" },
   })
 })
+
+it("creates and deletes no skill in a process that does not own the store", async () => {
+  const { dispatch, actions } = recorder()
+  const create = jest.fn()
+  const remove = jest.fn()
+  const deps = {
+    ...base,
+    dispatch,
+    ensureDb: async () => ({ mode: "read-only", heldBy: { pid: 4242 } }),
+    get: async () => skill("c1"),
+    create,
+    remove,
+    setSkillEnabled: jest.fn(),
+  }
+  await skillCreate("--name Mine", deps)
+  await skillDelete("c1", deps)
+  expect(create).not.toHaveBeenCalled()
+  expect(remove).not.toHaveBeenCalled()
+  expect(deps.setSkillEnabled).not.toHaveBeenCalled()
+  expect(actions).toHaveLength(2)
+  for (const action of actions)
+    expect((action as { message: string }).message).toContain("Nothing was changed")
+})

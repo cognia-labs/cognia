@@ -22,7 +22,7 @@ import { ensureSessionRow } from "../../agent/cli-session-store"
 import { toBuildContext } from "../../config/to-build-context"
 import type { ResolvedConfig } from "../../config/schema"
 import { formatTokens } from "../format/usage"
-import { ensureDbOf, errorMessage, truncate } from "./shared"
+import { ensureDbOf, errorMessage, openStoreForSaving, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
 export interface GoalControl {
@@ -83,7 +83,7 @@ export async function goalStart(objective: string, deps: GoalDeps): Promise<void
     deps.dispatch({ type: "NOTICE", message: "Usage: /goal <objective>" })
     return
   }
-  await ensureDbOf(deps)()
+  if (!(await openStoreForSaving({ ...deps, locale: deps.config.locale }))) return
   await (deps.ensureSession ?? ensureSessionRow)(deps.sessionId, deps.config)
   const appSettings = appSettingsOf(deps)
   const create = deps.createGoal ?? ((input) => getGoalRuntime().createGoal(input))
@@ -158,7 +158,7 @@ async function controlActive(
   verb: "pause" | "resume" | "stop",
   run: (control: GoalControl, id: string) => Promise<unknown>
 ): Promise<void> {
-  await ensureDbOf(deps)()
+  if (!(await openStoreForSaving({ ...deps, locale: deps.config.locale }))) return
   const read =
     verb === "pause"
       ? (deps.getActive ?? getActiveGoalForSession)

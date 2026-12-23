@@ -570,6 +570,11 @@ genuinely needs the Tauri runtime. What each Cognia command does from the CLI, b
   not a semantic search (the native vector store is desktop-only). `/team list` and `/team show`
   read team definitions. Goal runs, workflow run/inspect/replay, MCP/plugin/skill management, plan
   capture, limits and doctor also run locally.
+- **Only in the process that owns the data.** One process at a time saves to a CLI home. A second one
+  reads a private copy that is deleted when it exits, so commands whose point is to save refuse there
+  and name the owner's PID: `/remember`, `/memory delete`, `/goal`, a self-paced `/loop`, `/tasks
+  pause` and `resume`, `/skill create` and `delete`, and `/workflow create` and `edit`. Chat, lists and
+  interval loops keep working. Close the owner and restart to save from the second terminal.
 - **Needs the desktop app running.** `/team run` dispatches the run to the desktop over the CLI
   bridge and watches its progress; Esc stops watching, not the run. Without the desktop it says so
   and does nothing.

@@ -225,3 +225,18 @@ describe("searchMemoriesOffline / memorySearch", () => {
     expect(msg(none.actions[0]!)).toContain('No memories matching "unrelated"')
   })
 })
+
+it("neither saves nor deletes in a process that does not own the store", async () => {
+  const { dispatch, actions } = recorder()
+  const ensureDb = async () => ({ mode: "read-only", heldBy: { pid: 4242 } })
+  const add = jest.fn()
+  const remove = jest.fn()
+  await memoryAdd("always use pnpm", { dispatch, ensureDb, add })
+  await memoryDelete("m1", { dispatch, ensureDb, get: async () => mem("m1", "x"), remove })
+  expect(add).not.toHaveBeenCalled()
+  expect(remove).not.toHaveBeenCalled()
+  expect(actions.map(msg)).toEqual([
+    expect.stringContaining("Nothing was changed"),
+    expect.stringContaining("Nothing was changed"),
+  ])
+})

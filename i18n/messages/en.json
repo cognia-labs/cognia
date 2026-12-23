@@ -14404,6 +14404,8 @@
     "sandboxDisabled": "Sandbox disabled for this session.",
     "sandboxEnabled": "Sandbox enabled for this session.",
     "sandboxStatus": "Sandbox: {state} · tier: {tier} · network: {network}",
+    "storeInUse": "Nothing was changed. Another Cognia process has this data open, so changes made here would be lost on exit. Use that process, or close it and restart this one.",
+    "storeInUseBy": "Nothing was changed. Another Cognia process (PID {pid}) has this data open, so changes made here would be lost on exit. Use that process, or close it and restart this one.",
     "selection": {
       "autoCopy": "Selection: auto-copy — a drag copies itself the moment you let go.",
       "manual": "Selection: manual — drag to highlight, then copy with the copy-selection chord.",

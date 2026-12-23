@@ -2666,6 +2666,18 @@ describe("the on-disk store while another process owns it", () => {
     expect(replicas()).toEqual([])
   })
 
+  it("refuses /remember in a follower instead of saving into its copy", async () => {
+    takeOverLock()
+    await ensureCliDb({ home })
+    const { memoryAdd } = await import("../tui/runtime/memory-controller")
+    const messages: string[] = []
+    await memoryAdd("always use pnpm", {
+      dispatch: (action) => messages.push((action as { message: string }).message),
+    })
+    expect(messages).toEqual([expect.stringContaining(`PID ${process.pid}`)])
+    expect(await (await memories()).toCollection().primaryKeys()).toEqual(["kept"])
+  })
+
   it("removes a follower's copy when the store cannot be opened", async () => {
     fs.writeFileSync(sqliteFile, "not a database")
     takeOverLock()

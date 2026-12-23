@@ -406,8 +406,9 @@ export async function runRuntimeRequest(
       if (req.action === "replay") return impl.workflowReplay(arg, wd)
       // Workflow Copilot mode (create/edit enter the mode; apply/discard/save/exit
       // act on the open draft — App bridges the COPILOT_* actions to the session).
-      if (req.action === "create") return impl.copilotCreate(arg, { dispatch })
-      if (req.action === "edit") return impl.copilotEdit(arg, { dispatch })
+      if (req.action === "create")
+        return impl.copilotCreate(arg, { dispatch, locale: config.locale })
+      if (req.action === "edit") return impl.copilotEdit(arg, { dispatch, locale: config.locale })
       if (req.action === "apply") return impl.copilotApply(arg, { dispatch })
       if (req.action === "discard") return impl.copilotDiscard(arg, { dispatch })
       if (req.action === "save") return impl.copilotSave(arg, { dispatch })
@@ -479,7 +480,7 @@ export async function runRuntimeRequest(
       return impl.teamList(td)
     }
     case "memory": {
-      const md = { dispatch, signal }
+      const md = { dispatch, signal, locale: config.locale }
       if (req.action === "search") return impl.memorySearch(arg, md)
       if (req.action === "show") return impl.memoryShow(arg, md)
       if (req.action === "add") return impl.memoryAdd(arg, md)
@@ -527,6 +528,7 @@ export async function runRuntimeRequest(
       const sk = {
         dispatch,
         signal,
+        locale: config.locale,
         home: deps.home,
         cwd,
         osHome: deps.osHome,
@@ -705,7 +707,7 @@ export async function runRuntimeRequest(
         ...(deps.capabilities?.presetId ? { presetId: deps.capabilities.presetId } : {}),
       })
     case "tasks": {
-      const tk = { dispatch }
+      const tk = { dispatch, locale: config.locale }
       if (req.action === "show") return impl.tasksShow(arg, tk)
       if (req.action === "pause") return impl.tasksPause(arg, tk)
       if (req.action === "resume") return impl.tasksResume(arg, tk)
