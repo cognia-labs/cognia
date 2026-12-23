@@ -82,7 +82,7 @@ ed25519-dalek.workspace = true
 url.workspace = true
 dirs.workspace = true
 notify.workspace = true
-rusqlite = { workspace = true, features = ["backup", "bundled"] }
+rusqlite = { workspace = true, features = ["backup", "bundled", "hooks"] }
 reqwest = { workspace = true, features = ["json", "rustls-no-provider", "stream", "socks", "http2", "multipart"] }
 # Magic-byte sniffing for plugin media (`media_entry`). Already in the tree
 # through tauri-utils; `default-features = false` drops the OLE/CFB reader.

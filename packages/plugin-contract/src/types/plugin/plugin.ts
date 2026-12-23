@@ -3624,6 +3624,10 @@ export interface ChildProcess {
  *
  * One statement may run for 30 seconds. A write waits a few seconds for a
  * transaction that is writing, then fails.
+ *
+ * SQL reaches only this database. `ATTACH` accepts `':memory:'` and no file,
+ * `VACUUM` works without `INTO`, and pragmas that set a path or a limit for the
+ * whole process (`temp_store_directory`, `hard_heap_limit`, …) are refused.
  */
 export interface PluginDatabaseAPI {
   /**

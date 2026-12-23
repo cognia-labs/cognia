@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use parking_lot::Mutex;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -36,6 +37,15 @@ const MAX_DB_STATEMENT_TIME: Duration = Duration::from_secs(30);
 const MAX_DB_RESULT_BYTES: usize = 16 * 1024 * 1024;
 /// The one key of a BLOB on the wire, in parameters and in rows.
 const BLOB_KEY: &str = "$blob";
+/// Pragmas whose effect leaves the plugin's own database: a path SQLite writes
+/// to, or a limit on every SQLite connection in this process.
+const OUTSIDE_PRAGMAS: [&str; 5] = [
+    "temp_store_directory",
+    "data_store_directory",
+    "lock_proxy_file",
+    "hard_heap_limit",
+    "soft_heap_limit",
+];
 
 pub(crate) type Transactions = HashMap<(String, String), Arc<Transaction>>;
 
@@ -59,6 +69,29 @@ impl Transaction {
     }
 }
 
+/// Keeps a plugin's SQL inside its own database. SQLite asks this while it
+/// compiles a statement, so a refused one has no effect, not even through
+/// `query`, where `ATTACH` counts as a read.
+fn authorize(context: AuthContext<'_>) -> Authorization {
+    let allowed = match context.action {
+        // `VACUUM` attaches the empty name, a private temporary database.
+        // `VACUUM INTO` attaches the file it writes.
+        AuthAction::Attach { filename } => matches!(filename, "" | ":memory:"),
+        // `ATTACH ?` or an expression: the file is unknown until it runs.
+        AuthAction::Unknown { code, .. } => code != rusqlite::ffi::SQLITE_ATTACH,
+        AuthAction::Pragma { pragma_name, .. } => !OUTSIDE_PRAGMAS
+            .iter()
+            .any(|name| pragma_name.eq_ignore_ascii_case(name)),
+        _ => true,
+    };
+    if allowed {
+        Authorization::Allow
+    } else {
+        Authorization::Deny
+    }
+}
+
+/// Every connection that runs plugin SQL comes from here.
 fn open_connection(state: &PluginRuntimeState, plugin_id: &str) -> DbResult<Connection> {
     if state.active_account.read().is_none() {
         return Err(PluginApiError::permission_denied(
@@ -71,6 +104,10 @@ fn open_connection(state: &PluginRuntimeState, plugin_id: &str) -> DbResult<Conn
         directory.join(crate::plugin_data::PLUGIN_DB),
         cognia_core::sqlite::SqliteOpenProfile::DurableFull,
     )
+    .and_then(|connection| {
+        connection.authorizer(Some(authorize))?;
+        Ok(connection)
+    })
     .map_err(|e| PluginApiError::internal(format!("db: open: {e}")))
 }
 
@@ -242,6 +279,13 @@ fn sql_error(op: &str, error: &rusqlite::Error) -> PluginApiError {
         return PluginApiError::invalid(format!(
             "db:{op} was stopped after {} seconds; narrow it or split it into batches",
             MAX_DB_STATEMENT_TIME.as_secs()
+        ));
+    }
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) {
+        return PluginApiError::invalid(format!(
+            "db:{op} may only use this plugin's own database: it cannot attach or VACUUM INTO \
+             another file, or set {}",
+            OUTSIDE_PRAGMAS.join(", ")
         ));
     }
     PluginApiError::invalid(format!("db:{op}: {error}"))
@@ -1303,6 +1347,127 @@ mod tests {
         assert_eq!(
             query(&state, "SELECT 1 AS a_id, 3 AS b_id").unwrap(),
             json!([{ "a_id": 1, "b_id": 3 }])
+        );
+    }
+
+    fn assert_refused(error: &PluginApiError) {
+        assert_eq!(error.code, "INVALID_REQUEST");
+        assert!(
+            error.message.contains("this plugin's own database"),
+            "{}",
+            error.message
+        );
+    }
+
+    /// `ATTACH` counts as a read, so `database:read` alone used to open any
+    /// SQLite file on the machine, Cognia's own included, for reading and
+    /// writing.
+    #[test]
+    fn a_statement_cannot_open_another_database() {
+        let tmp = TempDir::new().unwrap();
+        let state = state_with_items(&tmp);
+        let host = tmp.path().join("host.db");
+        Connection::open(&host)
+            .unwrap()
+            .execute_batch("CREATE TABLE secrets (value TEXT); INSERT INTO secrets VALUES ('key')")
+            .unwrap();
+        let host = host.to_str().unwrap();
+        handle_db(&state, "demo", "beginTransaction", &json!({ "txId": "t" })).unwrap();
+
+        for (sql, params) in [
+            (format!("ATTACH DATABASE '{host}' AS host"), json!([])),
+            (format!("attach \"{host}\" as host"), json!([])),
+            (format!("ATTACH 'file:{host}?mode=ro' AS host"), json!([])),
+            (format!("ATTACH '' || '{host}' AS host"), json!([])),
+            ("ATTACH ? AS host".into(), json!([host])),
+        ] {
+            for op in ["query", "execute", "txQuery", "txExecute"] {
+                let payload = json!({ "txId": "t", "sql": sql, "params": params });
+                let error = handle_db(&state, "demo", op, &payload)
+                    .expect_err(&format!("{op} accepted {sql}"));
+                assert_refused(&error);
+            }
+        }
+
+        let databases = "SELECT name FROM pragma_database_list WHERE name <> 'temp'";
+        for op in ["query", "txQuery"] {
+            let payload = json!({ "txId": "t", "sql": databases });
+            assert_eq!(
+                handle_db(&state, "demo", op, &payload).unwrap(),
+                json!([{ "name": "main" }])
+            );
+        }
+        // A refused statement leaves the transaction usable.
+        let insert = json!({ "txId": "t", "sql": "INSERT INTO items (name) VALUES ('kept')" });
+        handle_db(&state, "demo", "txExecute", &insert).unwrap();
+        handle_db(&state, "demo", "commit", &json!({ "txId": "t" })).unwrap();
+        assert_eq!(
+            query(&state, "SELECT name FROM items").unwrap(),
+            json!([{ "name": "kept" }])
+        );
+    }
+
+    #[test]
+    fn a_statement_cannot_write_a_copy_somewhere_else() {
+        let tmp = TempDir::new().unwrap();
+        let state = state_with_items(&tmp);
+        let copy = tmp.path().join("copy.db");
+        for (sql, params) in [
+            (format!("VACUUM INTO '{}'", copy.display()), json!([])),
+            ("VACUUM main INTO ?".into(), json!([copy])),
+        ] {
+            let payload = json!({ "sql": sql, "params": params });
+            let error = handle_db(&state, "demo", "execute", &payload)
+                .expect_err(&format!("accepted {sql}"));
+            assert_refused(&error);
+            assert!(!copy.exists(), "{sql}");
+        }
+    }
+
+    /// SQLite applies these while it compiles the statement, to a path or to
+    /// the whole process.
+    #[test]
+    fn a_pragma_cannot_reach_outside_the_database() {
+        let tmp = TempDir::new().unwrap();
+        let state = state_with_items(&tmp);
+        let elsewhere = tmp.path().display().to_string();
+        for sql in [
+            format!("PRAGMA temp_store_directory = '{elsewhere}'"),
+            format!("pragma main.Temp_Store_Directory('{elsewhere}')"),
+            format!("PRAGMA data_store_directory = '{elsewhere}'"),
+            format!("PRAGMA lock_proxy_file = '{elsewhere}/lock'"),
+            "PRAGMA hard_heap_limit = 1099511627776".into(),
+            "PRAGMA soft_heap_limit = 1099511627776".into(),
+        ] {
+            assert_refused(&query(&state, &sql).expect_err(&format!("accepted {sql}")));
+        }
+        // SQLite's own refusal, off unless a host turns it on.
+        assert!(query(&state, "SELECT load_extension('/tmp/x')").is_err());
+    }
+
+    #[test]
+    fn a_plugin_still_maintains_its_own_database() {
+        let tmp = TempDir::new().unwrap();
+        let state = state_with_items(&tmp);
+        execute(&state, "INSERT INTO items (name) VALUES ('kept')").unwrap();
+        for sql in [
+            "VACUUM",
+            "ANALYZE",
+            "REINDEX",
+            "ATTACH ':memory:' AS scratch",
+        ] {
+            execute(&state, sql).unwrap_or_else(|error| panic!("{sql}: {}", error.message));
+        }
+        execute(&state, "CREATE TABLE scratch.seen (id INTEGER)").unwrap();
+        execute(&state, "DETACH scratch").unwrap();
+        query(&state, "PRAGMA user_version = 3").unwrap();
+        assert_eq!(
+            query(&state, "PRAGMA user_version").unwrap(),
+            json!([{ "user_version": 3 }])
+        );
+        assert_eq!(
+            query(&state, "SELECT name FROM items").unwrap(),
+            json!([{ "name": "kept" }])
         );
     }
 
