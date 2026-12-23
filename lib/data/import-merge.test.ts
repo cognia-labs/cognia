@@ -291,6 +291,7 @@ describe("applyImportedMerged", () => {
     await applyImportedMerged(first, { conflictStrategy: "overwrite" })
     const sessionId = first[0]!.session.id
     const staleMsgId = first[0]!.messages[1]!.id
+    await db.mentionLinks.put({ linkId: "stale-link", messageId: staleMsgId, sessionId } as never)
     // Simulate a legacy pre-marker row (no metadata.importSourceOwned) AND a local note.
     await db.messages.update(staleMsgId, { metadata: undefined })
     await db.messages.put({
@@ -311,6 +312,8 @@ describe("applyImportedMerged", () => {
     expect(texts).toContain("Keep local note")
     expect(texts).not.toContain("First answer")
     expect(await db.chatSearchText.get(staleMsgId)).toBeUndefined()
+    expect(await db.mentionLinks.where("messageId").equals(staleMsgId).count()).toBe(0)
+    expect(await db.syncTombstones.get(["messages", staleMsgId])).toBeDefined()
   })
 
   it("does not duplicate live runtime turns from a native-bound watch echo", async () => {

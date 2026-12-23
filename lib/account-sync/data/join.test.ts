@@ -5,10 +5,11 @@ import { encodeHlc } from "@cognia/sync-protocol"
 
 import { TEST_SPACE } from "../enrollment/test-support"
 import { __clearAccountSyncKeyCache } from "../vault-store"
+import { StaleBindingError, isArmedFor } from "./binding"
 import {
+  applyClasses,
   armAndSeed,
   disarm,
-  isArmedFor,
   joinWithChoice,
   planJoin,
   remoteLogLength,
@@ -30,7 +31,7 @@ const session = (id: string, extra: Record<string, unknown> = {}) =>
 /** Two enrolled devices whose databases are not armed yet (what enrollment leaves behind). */
 async function unarmedPair() {
   const { server, devices } = await syncedDevices(["a", "b"])
-  for (const device of devices) await disarm(device.db)
+  for (const device of devices) await disarm(device.db, { spaceId: TEST_SPACE })
   const target = async (device: SyncDevice): Promise<JoinTarget> => ({
     db: device.db,
     spaceId: TEST_SPACE,
@@ -111,7 +112,7 @@ describe("planJoin for a database that synced with another space", () => {
     })
     await a.db.sessions.put(session("s1"))
     // A removal disarms capture; the cursor still names the old space.
-    await disarm(a.db)
+    await disarm(a.db, { spaceId: TEST_SPACE })
     expect(await planJoin(other, a.context.api, keysA)).toMatchObject({
       kind: "ask",
       question: "other-account",
@@ -497,9 +498,110 @@ describe("an interrupted seed", () => {
     expect(await planJoin(join, a.context.api, keys)).toMatchObject({ kind: "seed" })
     await armAndSeed(join)
     expect(await planJoin(join, a.context.api, keys)).toEqual({ kind: "armed" })
+    await armAndSeed(await target(b))
     await settleAll(devices)
     expect(await b.db.sessions.get("s-before-join")).toBeDefined()
     expect((await b.db.settings.get("singleton"))?.theme).toBe("dark")
     closeAll(devices)
   })
+})
+
+it.each(["queueing its rows", "recording it as on"] as const)(
+  "turns a class on after an attempt interrupted while %s (S10)",
+  async (stage) => {
+    const { devices, a, b, target } = await unarmedPair()
+    const join = await target(b)
+    await armAndSeed(await target(a))
+    await armAndSeed(join)
+    await applyClasses(join, { content: false, settings: true })
+    await a.db.sessions.put(session("while-off"))
+    await a.round()
+    await b.round()
+    expect(await b.db.sessions.get("while-off")).toBeUndefined()
+    const passedOver = await b.db.accountSyncState.get("cursor")
+    expect(passedOver).toMatchObject({ serverSeq: 1 })
+
+    const broken = new Error("interrupted")
+    const spy =
+      stage === "queueing its rows"
+        ? jest.spyOn(b.db.syncFieldClocks, "bulkGet").mockRejectedValue(broken)
+        : jest
+            .spyOn(b.db.accountSyncState, "put")
+            .mockImplementation(((row: { id: string }) =>
+              row.id === "cursor"
+                ? Dexie.Promise.reject(broken)
+                : b.db.accountSyncState.bulkPut([row as never])) as never)
+    await b.db.sessions.put(session("local"))
+    await expect(applyClasses(join, { content: true, settings: true })).rejects.toBe(broken)
+    spy.mockRestore()
+    // Nothing says the class is ready, so asking for the same thing again works.
+    expect(await b.db.accountSyncState.get("capture")).toMatchObject({
+      classes: { content: false, settings: true },
+    })
+    expect(await b.db.accountSyncState.get("cursor")).toEqual(passedOver)
+
+    expect(await applyClasses(join, { content: true, settings: true })).toEqual(["content"])
+    await b.round()
+    expect(await b.db.sessions.get("while-off")).toBeDefined()
+    closeAll(devices)
+  }
+)
+
+it("turns one class off at once while another is still being turned on", async () => {
+  const { devices, a, target } = await unarmedPair()
+  const join = await target(a)
+  await armAndSeed(join)
+  await applyClasses(join, { content: false, settings: true })
+  await a.db.sessions.put(session("s1"))
+  const seen: unknown[] = []
+  await applyClasses(
+    {
+      ...join,
+      now: () => {
+        void Dexie.ignoreTransaction(async () => {
+          seen.push(
+            ((await a.db.accountSyncState.get("capture")) as AccountSyncCaptureState).classes
+          )
+        })
+        return NOW
+      },
+    },
+    { content: true, settings: false }
+  )
+  expect(seen[0]).toEqual({ content: false, settings: false })
+  expect(await a.db.accountSyncState.get("capture")).toMatchObject({
+    classes: { content: true, settings: false },
+  })
+  closeAll(devices)
+})
+
+it("does nothing more for an engine that stopped (S11)", async () => {
+  const { devices, a, target } = await unarmedPair()
+  const abort = new AbortController()
+  const join = { ...(await target(a)), signal: abort.signal }
+  await a.db.sessions.put(session("s1"))
+  await armAndSeed(join)
+  abort.abort()
+  const before = await a.db.accountSyncState.toArray()
+  await expect(armAndSeed(join)).rejects.toBeInstanceOf(StaleBindingError)
+  await expect(replaceWithAccount(join)).rejects.toBeInstanceOf(StaleBindingError)
+  await expect(seedClass(join, "content")).rejects.toBeInstanceOf(StaleBindingError)
+  await expect(applyClasses(join, { content: false, settings: false })).rejects.toBeInstanceOf(
+    StaleBindingError
+  )
+  expect(await a.db.accountSyncState.toArray()).toEqual(before)
+  expect(await a.db.sessions.count()).toBe(1)
+  closeAll(devices)
+})
+
+it("disarms only the binding a removal was for (S11)", async () => {
+  const { devices, a, target } = await unarmedPair()
+  const join = await target(a)
+  await armAndSeed(join)
+  await disarm(a.db, { spaceId: "o".repeat(43) })
+  await disarm(a.db, { spaceId: TEST_SPACE, deviceId: "dev_before" })
+  expect(await a.db.accountSyncState.get("capture")).toMatchObject({ deviceId: join.deviceId })
+  await disarm(a.db, join)
+  expect(await a.db.accountSyncState.get("capture")).toBeUndefined()
+  closeAll(devices)
 })

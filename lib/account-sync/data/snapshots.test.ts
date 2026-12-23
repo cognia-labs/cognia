@@ -246,6 +246,27 @@ describe("createAndUploadSnapshot & restoreFromLatestSnapshot", () => {
         })
         await b.db.accountSyncOutbox.delete(["sessions", row.id])
       }
+      await b.db.messages.put({
+        id: "message-deleted-on-a",
+        sessionId: "s1",
+        role: "user",
+        parts: [{ type: "text", text: "gone" }],
+        createdAt: 1,
+      } as never)
+      await b.db.syncFieldClocks.put({
+        table: "messages",
+        rowId: "message-deleted-on-a",
+        fields: { parts: pulledFromA, role: pulledFromA, sessionId: pulledFromA },
+      })
+      await b.db.accountSyncOutbox.delete(["messages", "message-deleted-on-a"])
+      await b.db.chatSearchText.put({
+        messageId: "message-deleted-on-a",
+        sessionId: "s1",
+        projectId: "",
+        role: "user",
+        createdAt: 1,
+        text: "gone",
+      })
       await b.db.characters.put({
         id: "char-builtin-b",
         name: "BuiltInB",
@@ -314,6 +335,8 @@ describe("createAndUploadSnapshot & restoreFromLatestSnapshot", () => {
       expect(await b.db.sessions.get("deleted-on-a")).toBeUndefined()
       expect(await b.db.syncFieldClocks.get(["sessions", "deleted-on-a"])).toBeUndefined()
       expect(await b.db.syncTombstones.get(["sessions", "deleted-on-a"])).toBeDefined()
+      expect(await b.db.messages.get("message-deleted-on-a")).toBeUndefined()
+      expect(await b.db.chatSearchText.get("message-deleted-on-a")).toBeUndefined()
       expect(await b.db.characters.get("char-builtin-b")).toMatchObject({ name: "BuiltInB" })
       expect(await b.db.characters.get("char-builtin-a")).toBeUndefined()
       expect(await b.db.promptPresets.get("preset-builtin-b")).toMatchObject({

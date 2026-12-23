@@ -352,6 +352,9 @@ describe("project-scope helper", () => {
     it("records deletion markers for project sessions, messages and unread state atomically", async () => {
       await seedProjectMedia()
       const db = getDb()
+      // A row stamped while the clock was ahead: a marker behind it never crosses.
+      const ahead = Date.now() + 86_400_000
+      await db.sessions.update("session-A", { updatedAt: ahead })
       await deleteProjectCascade("A")
       for (const [table, id] of [
         ["sessions", "session-A"],
@@ -360,6 +363,9 @@ describe("project-scope helper", () => {
       ]) {
         expect(await db.syncTombstones.get([table, id])).toMatchObject({ table, id })
       }
+      expect((await db.syncTombstones.get(["sessions", "session-A"]))!.deletedAt).toBeGreaterThan(
+        ahead
+      )
       expect(await db.syncTombstones.get(["sessions", "session-B"])).toBeUndefined()
     })
 

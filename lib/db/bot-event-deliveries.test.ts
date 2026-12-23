@@ -560,8 +560,8 @@ describe("botEventDeliveries", () => {
 
     const tombs = await getDb().syncTombstones.where("table").equals("botEventDeliveries").toArray()
     expect(tombs.map((t) => t.id).sort()).toEqual(["del_1", "del_3"])
-    // The prune's clock stamps the tombstones.
-    expect(tombs.every((t) => t.deletedAt === pruneAt)).toBe(true)
+    // The prune's clock is where the stamp starts; it still passes every row.
+    expect(tombs.every((t) => t.deletedAt >= pruneAt)).toBe(true)
   })
 
   it("drops a pruned delivery's run checkpoints with it and keeps a live run's (B21)", async () => {

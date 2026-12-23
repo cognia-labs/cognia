@@ -38,6 +38,8 @@ import { resolveSharedAttachmentParts } from "./shared-chat-conversion"
 import { sharedAttachmentId } from "./shared-attachment-part"
 import { normalizeStoredMessageMedia } from "@/lib/chat/media/normalize-message-media"
 import { messageMediaRefRows } from "@/lib/db/message-media-refs"
+import { removeSessionProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
+import { recordTombstones } from "@/lib/db/tombstones"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
 import { readReplyTo } from "@/lib/chat/reply-to"
@@ -511,8 +513,11 @@ async function purgeLocalProjection(
       .where("messageId")
       .anyOf(messageIds as string[])
       .delete()
+    await recordTombstones("messages", messageIds as string[], Date.now(), undefined, db)
     await db.messages.bulkDelete(messageIds as string[])
+    await removeSessionProjections(db, [local.id])
   }
+  await recordTombstones("sessions", [local.id], Date.now(), undefined, db)
   await db.sessions.delete(local.id)
 }
 
@@ -528,6 +533,8 @@ export async function purgeRevokedSharedSession(
       db.sessions,
       db.messages,
       db.messageMediaRefs,
+      db.syncTombstones,
+      ...searchProjectionStores(db),
       db.collabChatSessions,
       db.collabChatMemberships,
       db.collabChatEvents,

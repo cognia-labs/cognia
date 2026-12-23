@@ -857,7 +857,6 @@ export async function hardDeleteMemories(ids: string[]): Promise<number> {
           })
         }
       }
-      await db.memories.bulkDelete(rows.map((row) => row.id))
       // `retrievalTombstones` drives the retrieval-content purge; paired
       // clients mirror `memories` through sync and learn about a delete only
       // from a sync tombstone, so a deleted fact would otherwise stay readable
@@ -869,6 +868,7 @@ export async function hardDeleteMemories(ids: string[]): Promise<number> {
         undefined,
         db
       )
+      await db.memories.bulkDelete(rows.map((row) => row.id))
       return owners.length
     }
   )

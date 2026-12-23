@@ -117,7 +117,7 @@ it("offline cleanup survives reopen and retention until an acknowledged retry", 
 it("a rolled-back database cascade aborts the provisional freeze without committing evidence deletion", async () => {
   const row = await source()
   const removal = jest
-    .spyOn(getDb().sessions, "delete")
+    .spyOn(getDb().sessions, "bulkDelete")
     .mockRejectedValueOnce(new Error("disk transaction failure"))
   await expect(deleteSession(row.id)).rejects.toThrow("disk transaction failure")
   removal.mockRestore()

@@ -4,6 +4,7 @@ import { revokeDevice, rotateKeys } from "../enrollment/manage"
 import { TEST_SPACE, testContext, testServer } from "../enrollment/test-support"
 import { SyncApiError } from "../sync-api"
 import { __clearAccountSyncKeyCache } from "../vault-store"
+import { markRemoteTransaction } from "./capture-middleware"
 import { SyncDeviceRemovedError, runSyncRound } from "./sync-round"
 import { closeAll, syncedDevices, type SyncDevice } from "./test-support"
 import type { AccountSyncCursorState } from "./types"
@@ -129,6 +130,42 @@ describe("runSyncRound", () => {
         await a.keys()
       )
     ).rejects.toMatchObject({ code: "space_empty" })
+    closeAll(devices)
+  })
+
+  it("pulls again from where the cursor went when it moved during a pull (S10)", async () => {
+    // A class switched on in another window rewinds the cursor. The answer in
+    // flight was pulled past the ops the rewind asked for.
+    const { devices } = await syncedDevices(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    await a.db.sessions.put(session("passed-over"))
+    await a.round()
+    await b.round()
+    await b.db.transaction("rw", b.db.sessions, async (tx) => {
+      markRemoteTransaction(tx.idbtrans)
+      await b.db.sessions.clear()
+    })
+    await b.db.syncFieldClocks.clear()
+    await a.db.sessions.put(session("newer"))
+    await a.round()
+
+    const real = b.context.api.pullOps.bind(b.context.api)
+    let rewound = false
+    b.context.api.pullOps = async (...args) => {
+      const view = await real(...args)
+      if (!rewound) {
+        rewound = true
+        const cursor = (await b.db.accountSyncState.get("cursor")) as AccountSyncCursorState
+        await b.db.accountSyncState.put({ ...cursor, serverSeq: 0 })
+      }
+      return view
+    }
+    await b.round({ pullOnly: true })
+    expect((await b.db.sessions.toCollection().primaryKeys()).sort()).toEqual([
+      "newer",
+      "passed-over",
+    ])
+    expect(await b.db.accountSyncState.get("cursor")).toMatchObject({ serverSeq: 2 })
     closeAll(devices)
   })
 

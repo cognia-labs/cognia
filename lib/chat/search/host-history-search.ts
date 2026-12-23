@@ -263,8 +263,13 @@ export async function handleHostChatHistorySearch(
   )
   const { withheldMessageIds } = await preparePairedHistory(storedMessages, pairedReader)
   const withheldSet = new Set(withheldMessageIds)
+  // A hit whose message is gone has nothing to open, and nothing to decide its
+  // visibility by.
+  const storedSet = new Set(storedMessages.map((message) => message.id))
 
-  const results = sessionFiltered.filter((r) => !withheldSet.has(r.messageId))
+  const results = sessionFiltered.filter(
+    (r) => storedSet.has(r.messageId) && !withheldSet.has(r.messageId)
+  )
   return {
     results,
     moreOlderHistory: outcome.moreOlderHistory,

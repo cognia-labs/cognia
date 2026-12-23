@@ -60,7 +60,13 @@ describe("syncSessionState", () => {
     expect(out.ok).toBe(true)
 
     const stored = await getDb().sessionState.get("s1")
-    expect(stored).toEqual({ sessionId: "s1", lastReadAt: 10, unreadCount: 3, updatedAt: 20 })
+    expect(stored).toEqual({
+      sessionId: "s1",
+      lastReadAt: 10,
+      unreadCount: 3,
+      updatedAt: 20,
+      syncedFromHostAt: 20,
+    })
     expect(stored).not.toHaveProperty("id")
   })
 
@@ -285,6 +291,7 @@ describe("pending read/unread relay", () => {
     )
     expect(await getDb().sessionState.get("a1")).toEqual({
       sessionId: "a1",
+      syncedFromHostAt: 20,
       lastReadAt: 10,
       unreadCount: 2,
       updatedAt: 20,

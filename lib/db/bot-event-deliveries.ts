@@ -1240,15 +1240,15 @@ export async function pruneSettledBotDeliveries(now = Date.now()): Promise<numbe
   if (pruned.length === 0) return 0
   const ids = pruned.map((row) => row.id)
   await db.transaction("rw", db.botEventDeliveries, db.botRunSteps, db.syncTombstones, async () => {
+    // Paired clients mirror the delivery-status projection and hear about a
+    // pruned row only through this tombstone.
+    await recordTombstones("botEventDeliveries", ids, now)
     await db.botEventDeliveries.bulkDelete(ids)
     // The run's checkpoints (business steps, its policy snapshot, its final
     // result) go with the delivery that owns them, as the data catalog
     // declares. A run id is derived per delivery, so no other delivery can
     // still need them; a retry mints a successor delivery with its own run.
     await deleteBotRunStepsForRuns(pruned.flatMap((row) => (row.runId ? [row.runId] : [])))
-    // Paired clients mirror the delivery-status projection and hear about a
-    // pruned row only through this tombstone.
-    await recordTombstones("botEventDeliveries", ids, now)
   })
   return ids.length
 }

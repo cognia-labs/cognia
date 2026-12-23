@@ -271,8 +271,8 @@ export async function publishWorkflowLifecycle(
  * otherwise stay callable-looking on every paired phone.
  */
 async function deleteGeneratedSkill(skillId: string): Promise<void> {
-  await getDb().skills.delete(skillId)
   await recordTombstones("skills", [skillId])
+  await getDb().skills.delete(skillId)
 }
 
 /** Explicitly remove a workflow's callable contract and generated Skill. */
@@ -721,8 +721,8 @@ export async function deleteWorkflowWithPublication(workflowId: string): Promise
       }
       const skill = await findWorkflowSkill(workflowId)
       if (skill) await deleteGeneratedSkill(skill.id)
-      await db.workflows.delete(workflowId)
       await recordTombstones("workflows", [workflowId])
+      await db.workflows.delete(workflowId)
     }
   )
 }

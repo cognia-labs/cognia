@@ -113,7 +113,8 @@ export async function transitionPausedGoal(
   accepted?: boolean
 ): Promise<Goal | undefined> {
   const db = getDb()
-  return db.transaction("rw", db.chatGoals, db.loops, async () => {
+  // The tombstones too: the goal's new stamp has to pass them (`nextSyncStampInDb`).
+  return db.transaction("rw", db.chatGoals, db.loops, db.syncTombstones, async () => {
     const current = await getGoal(goalId)
     if (current?.status !== "paused") return current
     if (accepted !== undefined && !current.awaitingAcceptance) return current

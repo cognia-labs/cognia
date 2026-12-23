@@ -619,11 +619,11 @@ export async function deleteWorkflowRun(runId: string): Promise<void> {
     if (isActiveWorkflowRunStatus(row.status)) {
       throw new ActiveWorkflowRunDeleteError([runId])
     }
-    await db.workflowRunEvents.where("runId").equals(runId).delete()
-    await db.workflowRuns.delete(runId)
     // Paired clients mirror `workflowRuns` for the runs feed and hear about a
     // deleted run only through this tombstone.
     await recordTombstones("workflowRuns", [runId])
+    await db.workflowRunEvents.where("runId").equals(runId).delete()
+    await db.workflowRuns.delete(runId)
   })
 }
 
@@ -657,9 +657,9 @@ export async function deleteTerminalWorkflowRuns(
       if (deletedIds.length === 0) {
         return { deletedIds, skippedActiveIds }
       }
+      await recordTombstones("workflowRuns", deletedIds)
       await db.workflowRunEvents.where("runId").anyOf(deletedIds).delete()
       await db.workflowRuns.bulkDelete(deletedIds)
-      await recordTombstones("workflowRuns", deletedIds)
       return { deletedIds, skippedActiveIds }
     }
   )
@@ -708,9 +708,9 @@ export async function clearTerminalRunsForWorkflow(
       if (deletedIds.length === 0) {
         return { deletedCount: 0, skippedActiveCount }
       }
+      await recordTombstones("workflowRuns", deletedIds)
       await db.workflowRunEvents.where("runId").anyOf(deletedIds).delete()
       await db.workflowRuns.bulkDelete(deletedIds)
-      await recordTombstones("workflowRuns", deletedIds)
       return { deletedCount: deletedIds.length, skippedActiveCount }
     }
   )

@@ -38,12 +38,6 @@ function storeWith(state: Partial<AccountStoreState>) {
   return { getState: () => full, state: full }
 }
 
-function dbWithCapture(capture: unknown) {
-  return {
-    accountSyncState: { get: jest.fn(async () => capture) },
-  } as unknown as CogniaDB
-}
-
 beforeEach(() => jest.clearAllMocks())
 
 describe("appRemovedProfileHost", () => {
@@ -95,22 +89,15 @@ describe("appRemovedProfileHost", () => {
 
   it("disarms capture for the removed space on the profile's own database only", async () => {
     const store = storeWith({})
-    const armed = dbWithCapture({ id: "capture", spaceId: SPACE, deviceId: "dev_a" })
+    const armed = {} as CogniaDB
     const ownDatabase = jest.fn(() => armed)
     await appRemovedProfileHost({ store, ownDatabase }).stopCapture("acct_a", SPACE)
     expect(ownDatabase).toHaveBeenCalledWith("acct_a")
-    expect(disarm).toHaveBeenCalledWith(armed)
+    // `disarm` itself leaves a database armed for another space alone (join.test.ts).
+    expect(disarm).toHaveBeenCalledWith(armed, { spaceId: SPACE })
 
     jest.mocked(disarm).mockClear()
-    // Armed for another space, not armed, or not this profile's database: untouched.
-    await appRemovedProfileHost({
-      store,
-      ownDatabase: () => dbWithCapture({ id: "capture", spaceId: "t".repeat(43) }),
-    }).stopCapture("acct_a", SPACE)
-    await appRemovedProfileHost({
-      store,
-      ownDatabase: () => dbWithCapture(undefined),
-    }).stopCapture("acct_a", SPACE)
+    // Not this profile's database: untouched.
     await appRemovedProfileHost({ store, ownDatabase: () => null }).stopCapture("acct_a", SPACE)
     expect(disarm).not.toHaveBeenCalled()
   })

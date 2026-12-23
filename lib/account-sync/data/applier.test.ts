@@ -8,6 +8,10 @@ import {
   type OpPayload,
 } from "@cognia/sync-protocol"
 
+import { invalidateResidentCorpus, searchChatHistory } from "@/lib/chat/search/engine"
+import { __resetSearchIndexerForTesting, drainSearchIndex } from "@/lib/chat/search/indexer"
+import { __enableDbRuntimeForTesting, getDb } from "@/lib/db/schema"
+
 import { rotateKeys } from "../enrollment/manage"
 import { TEST_SPACE } from "../enrollment/test-support"
 import { __clearAccountSyncKeyCache } from "../vault-store"
@@ -19,7 +23,14 @@ import {
   type ApplyDeps,
 } from "./applier"
 import { createOpOriginChecker } from "./op-origin"
-import { closeAll, sealedOp, syncedDevices, verifiedKeys, type SyncDevice } from "./test-support"
+import {
+  armCapture,
+  closeAll,
+  sealedOp,
+  syncedDevices,
+  verifiedKeys,
+  type SyncDevice,
+} from "./test-support"
 import type { AccountSyncCaptureState, AccountSyncCursorState } from "./types"
 import { SYNC_SCHEMA_VERSION } from "./tables"
 
@@ -115,7 +126,12 @@ describe("applyBatches", () => {
     const deps = await depsFor()
     await applyBatches(deps, [
       batch([
-        await fromB({ t: "sessions", id: "old", k: "upsert", f: { title: ["Old", at(1_000)] } }),
+        await fromB({
+          t: "sessions",
+          id: "old",
+          k: "upsert",
+          f: { title: ["Old", at(1_000)], updatedAt: [NOW + 60_000, at(1_000)] },
+        }),
         await fromB({ t: "sessions", id: "new", k: "upsert", f: { title: ["New", at(3_000)] } }),
       ]),
     ])
@@ -132,7 +148,8 @@ describe("applyBatches", () => {
     expect(await a.db.syncTombstones.get(["sessions", "old"])).toMatchObject({
       table: "sessions",
       id: "old",
-      deletedAt: NOW,
+      // Past the row's own stamp, which a paired phone's cursor may already hold.
+      deletedAt: NOW + 60_001,
     })
     expect(await a.db.syncFieldClocks.get(["sessions", "old"])).toMatchObject({
       fields: {},
@@ -532,3 +549,53 @@ it.each([undefined, { note: "legacy" }])(
     }
   }
 )
+
+describe("the search index of messages another device changed (S01)", () => {
+  const message = (id: string, text: string, at: (ms: number) => string): OpPayload => ({
+    t: "messages",
+    id,
+    k: "upsert",
+    f: {
+      sessionId: ["s1", at(1_000)],
+      role: ["user", at(1_000)],
+      parts: [[{ type: "text", text }], at(1_000)],
+      createdAt: [1_000, at(1_000)],
+    },
+  })
+
+  it("drops a deleted message for good and finds a new one, in the open database", async () => {
+    __resetSearchIndexerForTesting()
+    const { a, devices, depsFor, at, fromB, batch } = await setup()
+    // The index follows the open database, so this device's rows live there.
+    __enableDbRuntimeForTesting()
+    const db = getDb()
+    await armCapture(db, (await a.keys()).deviceId)
+    const deps = { ...(await depsFor()), db }
+    await db.sessions.put({ id: "s1", title: "Chat", createdAt: 1, updatedAt: 1 } as never)
+    await db.chatSearchState.put({
+      id: "singleton",
+      oldestProjectedAt: 0,
+      oldestProjectedId: "",
+      complete: true,
+      updatedAt: 1,
+    })
+    const found = async (query: string) => {
+      await drainSearchIndex(undefined, { backfill: false })
+      return (await searchChatHistory({ query })).results.map((hit) => hit.messageId)
+    }
+    await applyBatches(deps, [
+      batch([await fromB(message("m1", "kestrel", at)), await fromB(message("m2", "heron", at))]),
+    ])
+    expect(await found("kestrel")).toEqual(["m1"])
+    expect(await found("heron")).toEqual(["m2"])
+
+    const deletion = await fromB({ t: "messages", id: "m1", k: "delete", at: at(2_000) })
+    await applyBatches(deps, [batch([deletion], 3)])
+    // Gone from disk before any drain ran, and from what this window had loaded after it.
+    expect(await db.chatSearchText.toCollection().primaryKeys()).toEqual(["m2"])
+    expect(await found("kestrel")).toEqual([])
+    __resetSearchIndexerForTesting()
+    invalidateResidentCorpus()
+    closeAll(devices)
+  })
+})

@@ -27,7 +27,13 @@ import type { ChatImportConflictStrategy, ImportedConversation } from "./importe
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 import { normalizeStoredMessageMedia } from "@/lib/chat/media/normalize-message-media"
 import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
-import { projectMessageToSearchRow, type ChatSearchTextRow } from "@/lib/db/chat-search-text"
+import {
+  projectMessageToSearchRow,
+  removeMessageProjections,
+  searchProjectionStores,
+  type ChatSearchTextRow,
+} from "@/lib/db/chat-search-text"
+import { recordTombstones } from "@/lib/db/tombstones"
 import { collectUnreferencedMessageMedia, messageMediaRefRows } from "@/lib/db/message-media-refs"
 import { getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { collectMediaRefsFromMessages } from "./importers/cognia-import"
@@ -576,7 +582,13 @@ export async function applyImportedMerged(
 
     await db.transaction(
       "rw",
-      [db.sessions, db.messages, db.messageMediaRefs, db.chatSearchText],
+      [
+        db.sessions,
+        db.messages,
+        db.messageMediaRefs,
+        db.syncTombstones,
+        ...searchProjectionStores(db),
+      ],
       async () => {
         const sessionRows: ChatSession[] = []
         const messageRows: StoredMessage[] = []
@@ -663,8 +675,9 @@ export async function applyImportedMerged(
             const staleRefs = await db.messageMediaRefs.where("messageId").anyOf(staleIds).toArray()
             for (const ref of staleRefs) orphanCandidates.add(ref.hash)
             await db.messageMediaRefs.where("messageId").anyOf(staleIds).delete()
-            await db.chatSearchText.bulkDelete(staleIds)
+            await recordTombstones("messages", staleIds, Date.now(), undefined, db)
             await db.messages.bulkDelete(staleIds)
+            await removeMessageProjections(db, staleIds)
           }
           sessionRows.push({
             ...merged,

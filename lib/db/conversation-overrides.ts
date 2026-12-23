@@ -127,10 +127,10 @@ export async function deleteByConversationKey(conversationKey: string): Promise<
   if (!row) return false
   const db = getDb()
   await db.transaction("rw", db.conversationOverrides, db.syncTombstones, async () => {
-    await db.conversationOverrides.delete(row.id)
     // Paired clients mirror `conversationOverrides` (pinned, archived, unread
     // buckets) and hear about a delete only through this tombstone.
     await recordTombstones("conversationOverrides", [row.id])
+    await db.conversationOverrides.delete(row.id)
   })
   invalidate(conversationKey)
   return true

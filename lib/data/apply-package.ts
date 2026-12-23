@@ -2257,6 +2257,18 @@ interface ApplyArgs<T extends { id: string }> {
   syncFieldClocks?: Pick<CogniaDB["syncFieldClocks"], "bulkGet">
 }
 
+/**
+ * A restored row belongs to this database. The stamp says it is an untouched
+ * mirror of a paired Host's row, which a later rebuild of the mirror may remove
+ * (`SNAPSHOT_MIRROR_TABLES`).
+ */
+function ownRow<T>(row: T): T {
+  if (!row || typeof row !== "object" || !("syncedFromHostAt" in row)) return row
+  const own: T & { syncedFromHostAt?: unknown } = { ...row }
+  delete own.syncedFromHostAt
+  return own
+}
+
 export async function applyCollection<T extends { id: string }>(args: ApplyArgs<T>): Promise<void> {
   const { rows, table, kind, opts, summary, idPrefix, syncFieldClocks } = args
   const respectBuiltIn = args.respectBuiltIn ?? true
@@ -2269,7 +2281,7 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
   const duplicating = opts.mergeStrategy === "duplicate"
 
   for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
-    const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE)
+    const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE).map(ownRow)
     const keys = batch.map((row) => row.id)
     const fetched = table.bulkGet
       ? await table.bulkGet(keys)
@@ -2361,7 +2373,7 @@ async function applyUniqueIndexedCollection<T extends { id: string }>(args: {
 }): Promise<void> {
   const { rows, table, kind, opts, summary, findUniqueConflict } = args
   if (!rows || rows.length === 0) return
-  for (const row of rows) {
+  for (const row of rows.map(ownRow)) {
     const natural = await findUniqueConflict(row)
     const conflict = natural ?? (await table.get(row.id))
     if (
@@ -2564,7 +2576,7 @@ export async function applyKeyedCollection<T>(args: KeyedApplyArgs<T>): Promise<
   const { rows, table, kind, opts, summary, keyOf } = args
   if (!rows || rows.length === 0) return
   for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
-    const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE)
+    const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE).map(ownRow)
     const keys = batch.map(keyOf)
     const fetched = table.bulkGet
       ? await table.bulkGet(keys)
@@ -3284,7 +3296,8 @@ interface MappedRowArgs<T extends { id: string }> {
 async function applyMappedRow<T extends { id: string }>(
   args: MappedRowArgs<T>
 ): Promise<string | undefined> {
-  const { row, table, kind, idPrefix, opts, summary } = args
+  const { table, kind, idPrefix, opts, summary } = args
+  const row = ownRow(args.row)
   const existing = await table.get(row.id)
   if (!existing) {
     await table.put(row)

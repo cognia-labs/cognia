@@ -541,8 +541,8 @@ export async function uninstallBot(id: string, now = Date.now()): Promise<void> 
   // only through it, and a delta read after an untombstoned delete returned no
   // row and no deleted id, so its mirror kept the installation.
   await db.transaction("rw", db.botInstallations, db.syncTombstones, async () => {
-    await db.botInstallations.delete(id)
     await recordTombstones("botInstallations", [id], now)
+    await db.botInstallations.delete(id)
   })
   // Before the row is gone the reconciler could still resolve it; after, only
   // the id is left, so removal is by tag prefix rather than by diffing.

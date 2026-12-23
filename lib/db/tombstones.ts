@@ -18,39 +18,120 @@
  * are indexed for the per-table read and the retention prune.
  */
 
-import Dexie from "dexie"
+import Dexie, { type PromiseExtended } from "dexie"
 
 import { preserveGeneratedVideoRecords } from "@/lib/db/files-library-items"
+import { SYNC_REVISION_CLOCK_OF } from "@/lib/db/message-sync-revision"
 import { getDb } from "@/lib/db/schema"
 import { uniqueIndexKeys } from "@/lib/db/unique-keys"
 
+import { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
 import type { SyncTombstoneRow, SyncableTable } from "@/lib/sync/types"
 
 /** Default retention for tombstone rows — pruned on boot. */
 export const TOMBSTONE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
 
+/** The top-level fields a table without an `updatedAt` index is cursored by. */
+const ROW_STAMPS = [
+  "updatedAt",
+  "createdAt",
+  "importedAt",
+  "completedAt",
+  "artifactCollectedAt",
+  "reviewedAt",
+  "lastReadAt",
+  "attentionAt",
+  "contextSnapshotAt",
+  "lastSeenAt",
+] as const
+
+/**
+ * The newest stamp among a table's rows: from its index, else from the rows,
+ * which the Host's reader of that table also scans on every pull. A table
+ * stamped with a revision is not scanned: paired clients page it by that, so
+ * no time decides what they are sent.
+ */
+function newestRowStamp(
+  db: ReturnType<typeof getDb>,
+  table: SyncableTable
+): PromiseLike<unknown> | undefined {
+  const rows = db.table<Record<string, unknown>>(SYNC_TABLE_SOURCES[table])
+  // Only a finished workflow run is deleted, and it finished after it started.
+  const indexed = ["updatedAt", "ts", "completedAt"].find((name) => rows.schema.idxByName[name])
+  if (indexed) return rows.orderBy(indexed).lastKey()
+  if (rows.name in SYNC_REVISION_CLOCK_OF) return undefined
+  return rows
+    .toArray()
+    .then((all) =>
+      all.reduce(
+        (newest, row) => Math.max(newest, ...ROW_STAMPS.map((name) => Number(row[name]) || 0)),
+        0
+      )
+    )
+}
+
+/**
+ * `now`, or just past everything `table` holds when the clock is not ahead of
+ * it. A client's numeric cursor is the newest stamp it was sent and it asks
+ * only for later ones, so a write stamped by a clock that was set back, or in
+ * the millisecond already sent, would never cross.
+ *
+ * Reads what the caller's transaction can see of both. Chains Dexie promises,
+ * because some callers' scope functions are not `async` and a native `await`
+ * leaves their transaction.
+ */
+export function nextSyncStampInDb(
+  db: ReturnType<typeof getDb>,
+  table: SyncableTable,
+  now: number = Date.now()
+): PromiseExtended<number> {
+  const tx = Dexie.currentTransaction
+  const source = SYNC_TABLE_SOURCES[table]
+  const readable = (name: string) => !tx || tx.db !== db || tx.storeNames.includes(name)
+  const past = (newest: number, stamp: unknown) =>
+    typeof stamp === "number" && Number.isFinite(stamp) ? Math.max(newest, stamp + 1) : newest
+  // Both reads are requested at once, ahead of a delete the caller queues next.
+  return Dexie.Promise.all([
+    readable("syncTombstones")
+      ? db.syncTombstones
+          .where("[table+deletedAt]")
+          .between([table, Dexie.minKey], [table, Dexie.maxKey])
+          .lastKey()
+      : undefined,
+    readable(source) ? newestRowStamp(db, table) : undefined,
+  ]).then(([tombstone, row]) =>
+    past(past(now, (tombstone as unknown as [string, number] | undefined)?.[1]), row)
+  ) as PromiseExtended<number>
+}
+
 /**
  * Record a tombstone per id for `table`. Idempotent (PK is `[table+id]`).
  * The caller's transaction must abort if deletion evidence cannot be written.
  *
- * Pass `at` to share a single timestamp across a cascade (so a session and
- * its messages tombstone at the same watermark).
+ * Call it BEFORE deleting the rows: the stamp has to pass theirs, and once
+ * they are gone nothing says what it was ({@link nextSyncStampInDb}).
+ *
+ * Pass `at` to start a cascade from a single timestamp (a session and its
+ * messages); it is a lower bound, not the stamp itself.
  */
-export async function recordTombstones(
+export function recordTombstones(
   table: SyncableTable,
   ids: readonly string[],
   at: number = Date.now(),
   host?: { generation: number; sequence: number },
   dbOverride?: ReturnType<typeof getDb>
 ): Promise<void> {
-  if (ids.length === 0) return
-  const rows: SyncTombstoneRow[] = ids.map((id) => ({
-    table,
-    id,
-    deletedAt: at,
-    ...(host ? { hostGeneration: host.generation, hostSeq: host.sequence } : {}),
-  }))
-  await (dbOverride ?? getDb()).syncTombstones.bulkPut(rows)
+  if (ids.length === 0) return Promise.resolve()
+  const db = dbOverride ?? getDb()
+  return nextSyncStampInDb(db, table, at).then((deletedAt) => {
+    const rows: SyncTombstoneRow[] = ids.map((id) => ({
+      table,
+      id,
+      deletedAt,
+      ...(host ? { hostGeneration: host.generation, hostSeq: host.sequence } : {}),
+    }))
+    return db.syncTombstones.bulkPut(rows).then(() => undefined)
+  })
 }
 
 /**
@@ -79,34 +160,6 @@ export async function readTombstonesSinceInDb(
     }
   }
   return { ids, maxDeletedAt }
-}
-
-/**
- * Highest `deletedAt` recorded for `table`, or 0 when none exist. Runs inside
- * the caller's Dexie transaction so writers can keep timestamps strictly
- * monotonic across host clock rollbacks.
- */
-export async function latestTombstoneAtInDb(
-  db: ReturnType<typeof getDb>,
-  table: SyncableTable
-): Promise<number> {
-  try {
-    const last = await db.syncTombstones
-      .where("[table+deletedAt]")
-      .between([table, Dexie.minKey], [table, Dexie.maxKey])
-      .last()
-    return last && Number.isFinite(last.deletedAt) ? last.deletedAt : 0
-  } catch {
-    return 0
-  }
-}
-
-export async function readTombstonesSince(
-  table: SyncableTable,
-  since: number,
-  until = Infinity
-): Promise<{ ids: string[]; maxDeletedAt: number }> {
-  return readTombstonesSinceInDb(getDb(), table, since, until)
 }
 
 /**

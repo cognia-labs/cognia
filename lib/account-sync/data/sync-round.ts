@@ -20,6 +20,7 @@ import type { AccountSyncVault } from "@/lib/account-sync/vault-store"
 import type { CogniaDB } from "@/lib/db/schema"
 
 import { applyBatches, replayInbox, type ApplyDeps } from "./applier"
+import { CursorMovedError, assertRunning } from "./binding"
 import { createOpOriginChecker, type OpOriginChecker } from "./op-origin"
 import { pushOutbox, storeDeviceSeq } from "./pusher"
 import { restoreFromLatestSnapshot } from "./snapshots"
@@ -38,6 +39,11 @@ export interface SyncRoundContext {
   vault: AccountSyncVault
   spaceId: string
   now: () => number
+  /**
+   * Aborted when the engine running this round stops. The round then commits
+   * nothing more and sends nothing more (`binding.ts`).
+   */
+  signal?: AbortSignal
   /**
    * Remote changes were committed to these tables. Called as each batch
    * commits (`applier.ts`), not once at the end: a round that fails on a later
@@ -113,6 +119,7 @@ export async function runSyncRound(
     chain: keys.chain,
     origin: keys.origin,
     now: ctx.now,
+    signal: ctx.signal,
     ...(ctx.onApplied ? { onApplied: ctx.onApplied } : {}),
   })
   const result: SyncRoundResult = {
@@ -141,6 +148,7 @@ export async function runSyncRound(
           device,
           chain: keys.chain,
           epoch: keys.registry.state.epoch,
+          signal: ctx.signal,
           push: (ops) => ctx.api.pushOps(device, ops),
         })
         result.pushed += pushed.pushed
@@ -149,7 +157,15 @@ export async function runSyncRound(
       } catch (error) {
         if (!(error instanceof SyncApiError) || attempt > 0) throw error
         if (error.code === "seq_gap" && typeof error.details.expected === "number") {
-          await storeDeviceSeq(ctx.db, ctx.spaceId, error.details.expected - 1)
+          await storeDeviceSeq(
+            {
+              db: ctx.db,
+              spaceId: ctx.spaceId,
+              deviceId: device.deviceId,
+              signal: ctx.signal,
+            },
+            error.details.expected - 1
+          )
         } else if (error.code === "epoch_stale") {
           keys = await keysFor(ctx, device)
           if (!options.pushOnly) absorb(await replayInbox(applyDeps()))
@@ -166,6 +182,7 @@ export async function runSyncRound(
   let snapshotRecovered = false
   for (;;) {
     if (options.pushOnly) break
+    assertRunning(ctx.signal)
     const cursor = await cursorOf(ctx)
     let view
     try {
@@ -187,6 +204,7 @@ export async function runSyncRound(
           chain: keys.chain,
           spaceId: ctx.spaceId,
           now: ctx.now,
+          signal: ctx.signal,
         })
         for (const table of restored.tables) result.tables.add(table)
         if (restored.tables.size > 0) ctx.onApplied?.(restored.tables)
@@ -200,7 +218,12 @@ export async function runSyncRound(
       keys = await keysFor(ctx, device)
       absorb(await replayInbox(applyDeps()))
     }
-    absorb(await applyBatches(applyDeps(), view.batches))
+    try {
+      absorb(await applyBatches(applyDeps(), view.batches, cursor.serverSeq))
+    } catch (error) {
+      if (error instanceof CursorMovedError) continue
+      throw error
+    }
     if (!view.more || view.batches.length === 0) break
   }
   result.epoch = keys.registry.state.epoch

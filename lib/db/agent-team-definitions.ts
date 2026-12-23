@@ -187,16 +187,16 @@ export async function writeAgentTeamDefinitions(input: {
         // Each of the three tables is mirrored to paired clients on its own, and a
         // client hears about a removal only through that table's tombstone.
         if (input.deleteTeamIds?.length) {
-          await db.agentTeams.bulkDelete(input.deleteTeamIds)
           await recordTombstones("agentTeams", input.deleteTeamIds, stamp)
+          await db.agentTeams.bulkDelete(input.deleteTeamIds)
         }
         if (input.deleteTeammateIds?.length) {
-          await db.agentTeammates.bulkDelete(input.deleteTeammateIds)
           await recordTombstones("agentTeammates", input.deleteTeammateIds, stamp)
+          await db.agentTeammates.bulkDelete(input.deleteTeammateIds)
         }
         if (input.deleteTaskIds?.length) {
-          await db.agentTeamTasks.bulkDelete(input.deleteTaskIds)
           await recordTombstones("agentTeamTasks", input.deleteTaskIds, stamp)
+          await db.agentTeamTasks.bulkDelete(input.deleteTaskIds)
         }
         if (input.teams.length) {
           await db.agentTeams.bulkPut(input.teams.map((team) => agentTeamToRow(team, stamp)))
@@ -238,13 +238,13 @@ export async function deleteAgentTeamsForWorkspace(projectId: string): Promise<n
           .where("teamId")
           .anyOf(ids)
           .primaryKeys()) as string[]
-        await db.agentTeams.bulkDelete(ids)
-        await db.agentTeammates.bulkDelete(teammateIds)
-        await db.agentTeamTasks.bulkDelete(taskIds)
         const at = Date.now()
         await recordTombstones("agentTeams", ids, at)
         await recordTombstones("agentTeammates", teammateIds, at)
         await recordTombstones("agentTeamTasks", taskIds, at)
+        await db.agentTeams.bulkDelete(ids)
+        await db.agentTeammates.bulkDelete(teammateIds)
+        await db.agentTeamTasks.bulkDelete(taskIds)
         return ids.length
       }
     )

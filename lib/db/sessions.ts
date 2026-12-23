@@ -24,6 +24,7 @@ import { collectUnreferencedMessageMedia } from "./message-media-refs"
 import { preserveGeneratedVideoRecords } from "./files-library-items"
 import { clearTemporarySessionAssets } from "./session-assets"
 import { clearDraft } from "./chat-drafts"
+import { removeSessionProjections, searchProjectionStores } from "./chat-search-text"
 import { recordTombstones } from "./tombstones"
 import { deletePlansForSessionsInTransaction } from "./plans"
 import { DEFAULT_PROJECT_ID, rehomeRemovedSession, resolveScopeProjectId } from "./project-scope"
@@ -1503,6 +1504,7 @@ export async function prepareBulkDeleteSessions(
     db.executionRunInterrupts,
     db.runResultSummaries,
     db.notificationProjectionWork,
+    ...searchProjectionStores(db),
     ...(scope?.assertSessionsDeletable ? [db.hostStateChannels] : []),
   ]
   return {
@@ -1536,10 +1538,22 @@ export async function prepareBulkDeleteSessions(
       const doomedRows = await db.sessions.where("id").anyOf(deletedIds).toArray()
       const doomedById = new Map(doomedRows.map((row) => [row.id, row]))
 
+      // Paired clients learn what is gone from these records alone, each
+      // written before its rows are deleted. Goals are mirrored on their own
+      // (`goals`): without records of their own they outlive the conversation.
       const goalIds = (await db.chatGoals
         .where("sessionId")
         .anyOf(deletedIds)
         .primaryKeys()) as string[]
+      const messageIds = (await db.messages
+        .where("sessionId")
+        .anyOf(deletedIds)
+        .primaryKeys()) as string[]
+      await recordTombstones("sessions", deletedIds, at, undefined, db)
+      await recordTombstones("messages", messageIds, at, undefined, db)
+      await recordTombstones("sessionState", deletedIds, at, undefined, db)
+      await recordTombstones("goals", goalIds, at, undefined, db)
+      scope?.assertActive()
       if (goalIds.length > 0) {
         await db.chatGoalEvents.where("goalId").anyOf(goalIds).delete()
         await db.chatGoals.bulkDelete(goalIds)
@@ -1585,7 +1599,6 @@ export async function prepareBulkDeleteSessions(
       // A generated video kept in Files keeps what its job recorded; read
       // before the refs and jobs below go.
       await preserveGeneratedVideoRecords(db, deletedIds)
-      const allMessageIds: string[] = []
       const mediaRefs = await db.messageMediaRefs.where("sessionId").anyOf(deletedIds).toArray()
       for (const ref of mediaRefs) {
         if (ref.sessionAsset) sessionAssetOrphans.add(ref.hash)
@@ -1606,12 +1619,9 @@ export async function prepareBulkDeleteSessions(
       // counting it until the usage retention window drops the rows. Deleting
       // them took the spend out of the project budget but not the global
       // rollup, and a rebuild then took it out of that too.
-      for (const id of deletedIds) {
-        const msgIds = (await db.messages.where("sessionId").equals(id).primaryKeys()) as string[]
-        allMessageIds.push(...msgIds)
-        await db.messages.where("sessionId").equals(id).delete()
-        await db.sessions.delete(id)
-      }
+      await db.messages.where("sessionId").anyOf(deletedIds).delete()
+      await db.sessions.bulkDelete(deletedIds)
+      await removeSessionProjections(db, deletedIds)
       await db.sessionPeerMessages
         .filter(
           (row) =>
@@ -1622,17 +1632,6 @@ export async function prepareBulkDeleteSessions(
       // Video jobs a conversation started (ADR-0205); their video is one of
       // the session assets released above.
       await db.mediaGenerationJobs.where("sessionId").anyOf(deletedIds).delete()
-      scope?.assertActive()
-      await recordTombstones("sessions", deletedIds, at)
-      scope?.assertActive()
-      await recordTombstones("messages", allMessageIds, at)
-      scope?.assertActive()
-      await recordTombstones("sessionState", deletedIds, at)
-      // Goals are mirrored on their own (`goals`), so the ones this cascade
-      // dropped need their own tombstones or they outlive their session on
-      // every paired client.
-      scope?.assertActive()
-      await recordTombstones("goals", goalIds, at)
       scope?.assertActive()
     },
     async finish(committed: boolean): Promise<void> {

@@ -28,6 +28,7 @@ import type {
   MobileOutboundStatus,
 } from "./mobile-outbound-types"
 import { decideNextAttempt } from "@/lib/queue/retry-policy"
+import { removeMessageProjections, searchProjectionStores } from "./chat-search-text"
 import { getDb, type CogniaDB } from "./schema"
 import type { CollabFieldClash } from "@/lib/collab/client"
 import {
@@ -1612,7 +1613,8 @@ export async function withdrawUnsentHostStateMessages(
   const { local, scope } = target
   const channel = sessionStateChannel(scope.targetId, sessionId)
   const db = getDb()
-  return db.transaction("rw", db.mobileOutboundQueue, db.messages, async () => {
+  const tables = [db.mobileOutboundQueue, db.messages, ...searchProjectionStores(db)]
+  return db.transaction("rw", tables, async () => {
     const rows = await db.mobileOutboundQueue
       .where("status")
       .equals("pending")
@@ -1642,6 +1644,7 @@ export async function withdrawUnsentHostStateMessages(
         { actionId?: unknown; optimistic?: unknown } | undefined
       if (metadata?.actionId === action.actionId && metadata.optimistic === true) {
         await db.messages.delete(intent.messageId)
+        await removeMessageProjections(db, [intent.messageId])
       }
     }
     // A regenerate is withdrawn like any send, but it is no words of the

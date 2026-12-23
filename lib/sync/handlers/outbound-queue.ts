@@ -22,6 +22,7 @@
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
+import { jobExecutionTables } from "@/lib/db/execution-runs"
 import {
   deleteOutboundJobs,
   isOutboundTerminal,
@@ -87,6 +88,7 @@ export function syncOutboundQueue(transport: Transport, cursor: SyncCursor): Pro
         assertCurrent()
         await deleteOutboundJobs(ids, { tombstones: false })
       },
+      relatedTables: ["syncTombstones", ...jobExecutionTables(getDb()).map((store) => store.name)],
     },
     transport,
     cursor

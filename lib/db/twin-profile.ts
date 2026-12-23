@@ -319,10 +319,10 @@ export async function upsertDecisions(
 export async function deleteTwinProfile(twinId: string): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.twinProfile, db.syncTombstones, async () => {
-    await db.twinProfile.delete(twinId)
     // Paired clients mirror `twinProfile` for the twin switcher and hear
     // about a delete only through this tombstone.
     await recordTombstones("twinProfile", [twinId])
+    await db.twinProfile.delete(twinId)
   })
 }
 

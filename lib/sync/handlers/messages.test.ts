@@ -111,3 +111,33 @@ it("hands synced additions and tombstones to the search index once committed (A0
     __resetSearchIndexerForTesting()
   }
 })
+
+it("leaves nothing searchable of a deleted message when the process ends right after (S03)", async () => {
+  const { __resetSearchIndexerForTesting } = await import("@/lib/chat/search/indexer")
+  const { reprojectMessages } = await import("@/lib/db/chat-search-text")
+  const db = getDb()
+  await db.messages.put({
+    id: "crash-1",
+    sessionId: "paired-crash",
+    role: "user",
+    parts: [{ type: "text", text: "kestrel" }],
+    createdAt: 10,
+    metadata: { mentions: [{ kind: "entity", id: "issue:1", label: "One" }] },
+  } as never)
+  await reprojectMessages(["crash-1"])
+  expect(await db.chatSearchText.get("crash-1")).toBeDefined()
+  expect(await db.mentionLinks.where("messageId").equals("crash-1").count()).toBe(1)
+  const call = jest.fn().mockResolvedValue({ rows: [], deleted_ids: ["crash-1"], next_since: 11 })
+  try {
+    expect(
+      (await syncMessages({ call, subscribe: () => () => {} } as Transport, { since: 10 })).ok
+    ).toBe(true)
+    // The in-memory queue dies with the process; the cursor is already past the deletion.
+    __resetSearchIndexerForTesting()
+    expect(await db.messages.get("crash-1")).toBeUndefined()
+    expect(await db.chatSearchText.get("crash-1")).toBeUndefined()
+    expect(await db.mentionLinks.where("messageId").equals("crash-1").count()).toBe(0)
+  } finally {
+    __resetSearchIndexerForTesting()
+  }
+})

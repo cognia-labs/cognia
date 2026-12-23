@@ -31,6 +31,7 @@ import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence
 import type { StoredMessage } from "@cognia/agent-config-types"
 import {
   deleteUncommittedTargetSession,
+  threadHandoffDeletionTables,
   ThreadHandoffConflictError,
 } from "@/lib/db/thread-handoff-tickets"
 
@@ -376,7 +377,7 @@ export async function acceptThreadHandoff(
   let deletedOnAbort = false
   const outcome = await db.transaction(
     "rw",
-    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs, db.hostStateChannels],
+    threadHandoffDeletionTables(db),
     async (): Promise<{ ok: true; ticket: ThreadHandoffTicket } | { ok: false; error: Error }> => {
       const current = await db.threadHandoffTickets.get([input.ticket.ticketId, "target"])
       if (!current) return { ok: false, error: new Error("thread_handoff_target_ticket_missing") }
@@ -584,56 +585,52 @@ export async function abortThreadHandoff(
   const at = input.at ?? Date.now()
   const db = getDb()
   let deletedTargetSessionId: string | undefined
-  const ticket = await db.transaction(
-    "rw",
-    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs, db.hostStateChannels],
-    async () => {
-      const current = await db.threadHandoffTickets.get([input.ticketId, input.role])
-      if (!current) throw new Error("thread_handoff_ticket_not_found")
-      if (current.state === "aborted") {
-        // Idempotent cleanup: an interrupted import swept or aborted before
-        // `accepted` may still have a frozen target copy in `db.sessions` (ADV02).
-        if (input.role === "target" && (await deleteUncommittedTargetSession(db, current))) {
-          deletedTargetSessionId = current.target.sessionId
-        }
-        return current
+  const ticket = await db.transaction("rw", threadHandoffDeletionTables(db), async () => {
+    const current = await db.threadHandoffTickets.get([input.ticketId, input.role])
+    if (!current) throw new Error("thread_handoff_ticket_not_found")
+    if (current.state === "aborted") {
+      // Idempotent cleanup: an interrupted import swept or aborted before
+      // `accepted` may still have a frozen target copy in `db.sessions` (ADV02).
+      if (input.role === "target" && (await deleteUncommittedTargetSession(db, current))) {
+        deletedTargetSessionId = current.target.sessionId
       }
-      if (current.state === "committed") throw new ThreadHandoffConflictError(current, "aborted")
-      if (current.state === "frozen" && input.role === "source" && !input.peerDisposition) {
-        throw new Error("thread_handoff_abort requires proof that the target did not accept")
-      }
-      if (current.state === "accepted") {
-        if (input.role !== "target" || input.peerDisposition !== "deleted") {
-          throw new Error("thread_handoff_abort requires proof that the target copy was deleted")
-        }
-        if (await deleteUncommittedTargetSession(db, current, { force: true })) {
-          deletedTargetSessionId = current.target.sessionId
-        }
-      } else if (input.role === "target") {
-        if (await deleteUncommittedTargetSession(db, current)) {
-          deletedTargetSessionId = current.target.sessionId
-        }
-      }
-
-      const aborted: ThreadHandoffTicket = {
-        ...current,
-        state: "aborted",
-        updatedAt: at,
-        history: [
-          ...current.history,
-          { state: "aborted", at, actor: input.role, note: input.peerDisposition },
-        ],
-      }
-      if (input.role === "source") {
-        await db.sessions.update(current.source.sessionId, {
-          handoffLock: undefined,
-          updatedAt: at,
-        })
-      }
-      await db.threadHandoffTickets.put(aborted)
-      return aborted
+      return current
     }
-  )
+    if (current.state === "committed") throw new ThreadHandoffConflictError(current, "aborted")
+    if (current.state === "frozen" && input.role === "source" && !input.peerDisposition) {
+      throw new Error("thread_handoff_abort requires proof that the target did not accept")
+    }
+    if (current.state === "accepted") {
+      if (input.role !== "target" || input.peerDisposition !== "deleted") {
+        throw new Error("thread_handoff_abort requires proof that the target copy was deleted")
+      }
+      if (await deleteUncommittedTargetSession(db, current, { force: true })) {
+        deletedTargetSessionId = current.target.sessionId
+      }
+    } else if (input.role === "target") {
+      if (await deleteUncommittedTargetSession(db, current)) {
+        deletedTargetSessionId = current.target.sessionId
+      }
+    }
+
+    const aborted: ThreadHandoffTicket = {
+      ...current,
+      state: "aborted",
+      updatedAt: at,
+      history: [
+        ...current.history,
+        { state: "aborted", at, actor: input.role, note: input.peerDisposition },
+      ],
+    }
+    if (input.role === "source") {
+      await db.sessions.update(current.source.sessionId, {
+        handoffLock: undefined,
+        updatedAt: at,
+      })
+    }
+    await db.threadHandoffTickets.put(aborted)
+    return aborted
+  })
   if (deletedTargetSessionId) invalidateSessionHistory(deletedTargetSessionId)
   return ticket
 }

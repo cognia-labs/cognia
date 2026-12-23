@@ -6,6 +6,7 @@ import { commitFirstDevice, prepareFirstDevice } from "../enrollment/first-devic
 import { revokeDevice } from "../enrollment/manage"
 import { recoverWithKey } from "../enrollment/recover"
 import { createFakeSyncServer } from "../testing/fake-sync-server"
+import { armAndSeed } from "./join"
 import { runSyncRound } from "./sync-round"
 import { TEST_SPACE } from "../enrollment/test-support"
 import type { SyncSession } from "../sync-session"
@@ -258,6 +259,13 @@ describe("a sign-in as someone else on the same host", () => {
       await sync.check()
       await until(async () => (await db.sessions.get("a-row")) === undefined)
       expect(backup).toHaveBeenCalledTimes(1)
+      const receiverDevice = (await receiver.vault.loadDeviceKeys())!
+      await armAndSeed({
+        db: receiverDb,
+        spaceId: spaceB,
+        deviceId: receiverDevice.deviceId,
+        now: receiver.now,
+      })
       await runSyncRound(
         {
           db: receiverDb,
@@ -266,7 +274,7 @@ describe("a sign-in as someone else on the same host", () => {
           spaceId: spaceB,
           now: receiver.now,
         },
-        (await receiver.vault.loadDeviceKeys())!
+        receiverDevice
       )
       expect(await receiverDb.sessions.get("a-row")).toBeUndefined()
     } finally {

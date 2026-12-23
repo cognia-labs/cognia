@@ -24,6 +24,7 @@ export function syncMcpServers(transport: Transport, cursor: SyncCursor): Promis
         await getDb().mcpServerSummaries.bulkPut(
           rows.map((row) => {
             const legacy = row as McpServerSummary & {
+              syncedFromHostAt?: number
               name?: string
               trust?: { state?: McpServerSummary["trustState"] }
             }
@@ -34,6 +35,9 @@ export function syncMcpServers(transport: Transport, cursor: SyncCursor): Promis
               enabled: Boolean(row.enabled),
               trustState: row.trustState ?? legacy.trust?.state ?? "legacy",
               updatedAt: Number(row.updatedAt ?? 0),
+              ...(legacy.syncedFromHostAt === undefined
+                ? {}
+                : { syncedFromHostAt: legacy.syncedFromHostAt }),
             }
           })
         )

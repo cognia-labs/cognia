@@ -164,8 +164,8 @@ export async function markTwinDraftEdited(
 export async function deleteTwinDraft(id: string): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.twinDrafts, db.syncTombstones, async () => {
-    await db.twinDrafts.delete(id)
     await recordTombstones("twinDrafts", [id])
+    await db.twinDrafts.delete(id)
   })
 }
 
@@ -173,8 +173,8 @@ export async function deleteTwinDraftsByJob(jobId: string): Promise<number> {
   const db = getDb()
   return db.transaction("rw", db.twinDrafts, db.syncTombstones, async () => {
     const ids = await db.twinDrafts.where("jobId").equals(jobId).primaryKeys()
-    await db.twinDrafts.bulkDelete(ids)
     await recordTombstones("twinDrafts", ids)
+    await db.twinDrafts.bulkDelete(ids)
     return ids.length
   })
 }

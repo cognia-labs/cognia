@@ -1,4 +1,6 @@
 import type { ChatSession } from "@cognia/agent-config-types"
+import { markSessionRemoved } from "@/lib/chat/search/indexer"
+import { removeSessionProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 
@@ -6,11 +8,37 @@ import type { SyncCursor, SyncOutcome } from "../types"
 import { runSyncHandler } from "./base"
 import { mergePortableManagedContext } from "@/lib/task-workspace/managed-workspace"
 
+/** The stores {@link dropMirroredSessions} writes besides `sessions`. */
+function sessionCascadeStores(db: ReturnType<typeof getDb>) {
+  return [db.messages, db.chatDrafts, ...searchProjectionStores(db)]
+}
+
+/** Drop conversations the Host deleted, and what the search index holds of them. */
+export async function dropMirroredSessions(
+  db: ReturnType<typeof getDb>,
+  sessionIds: string[]
+): Promise<void> {
+  await db.transaction("rw", [db.sessions, ...sessionCascadeStores(db)], async () => {
+    await db.sessions.bulkDelete(sessionIds)
+    await db.messages.where("sessionId").anyOf(sessionIds).delete()
+    await db.chatDrafts.bulkDelete(sessionIds)
+    await removeSessionProjections(db, sessionIds)
+  })
+  for (const sessionId of sessionIds) markSessionRemoved(sessionId)
+}
+
 export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<SyncOutcome> {
   return runSyncHandler<ChatSession>(
     {
       table: "sessions",
       getTable: () => getDb().sessions,
+      // A rebuild after the tombstones expired learns of the session only, so
+      // its messages go with it here.
+      applyDeletes: async (ids, assertCurrent) => {
+        assertCurrent()
+        await dropMirroredSessions(getDb(), ids)
+      },
+      relatedTables: sessionCascadeStores(getDb()).map((store) => store.name),
       applyRows: async (rows, assertCurrent) => {
         const db = getDb()
         const table = db.sessions

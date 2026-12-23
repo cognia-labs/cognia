@@ -30,7 +30,15 @@ import { startToolExecutionRun, finishToolExecutionRun } from "@/lib/execution/a
 
 jest.mock("@/lib/db/schema", () => {
   const actual = jest.requireActual("@/lib/db/schema")
-  return { ...actual, getDb: jest.fn(actual.getDb) }
+  // Copied as getters: a cycle can ask for this mock while the schema module is
+  // still loading, when reading its exports would throw.
+  return Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(actual),
+      getDb: { enumerable: true, value: jest.fn(actual.getDb) },
+    }
+  )
 })
 
 beforeEach(() => __clearAccountSyncKeyCache())

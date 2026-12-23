@@ -41,14 +41,14 @@
  *
  * **Deletions.** `deleteSiteProjectMetadata` is the only path that deletes
  * these rows, and it tombstones every one inside its transaction, so the
- * shared `finalizeDelta` folds them into `deleted_ids`.
+ * shared `readTableDelta` folds them into `deleted_ids`.
  */
 
 import type { Table } from "dexie"
 
 import { getDb } from "@/lib/db/schema"
 import type { ModuleSyncHandlersModule } from "@/lib/modules/manifest-types"
-import { finalizeDelta } from "@/lib/sync/delta"
+import { DELTA_PAGE_ROWS, readTableDelta } from "@/lib/sync/delta"
 import { runSyncHandler } from "@/lib/sync/handlers/base"
 import type { SyncDelta, SyncPull, SyncableTable } from "@/lib/sync/types"
 import type {
@@ -101,51 +101,60 @@ export function projectSiteOperation(row: SiteOperationRow): MirroredSiteOperati
 
 /* ------------------------------------------------------------- host readers */
 
-async function readSiteProjectsDelta(since: number): Promise<SyncDelta<SiteProjectRow>> {
-  const rows = (await getDb().siteProjects.toArray()).filter(
-    (row) => siteProjectCursor(row) > since
-  )
-  return finalizeDelta("siteProjects", rows, since, false, siteProjectCursor)
+function readSiteProjectsDelta(since: number): Promise<SyncDelta<SiteProjectRow>> {
+  return readTableDelta("siteProjects", since, {
+    read: async (db) =>
+      (await db.siteProjects.toArray()).filter((row) => siteProjectCursor(row) > since),
+    cursorOf: siteProjectCursor,
+  })
 }
 
-async function readSiteVersionsDelta(since: number): Promise<SyncDelta<SiteVersionRow>> {
-  const rows = (await getDb().siteVersions.toArray()).filter(
-    (row) => siteVersionCursor(row) > since
-  )
-  return finalizeDelta("siteVersions", rows, since, false, siteVersionCursor)
+function readSiteVersionsDelta(since: number): Promise<SyncDelta<SiteVersionRow>> {
+  return readTableDelta("siteVersions", since, {
+    read: async (db) =>
+      (await db.siteVersions.toArray()).filter((row) => siteVersionCursor(row) > since),
+    cursorOf: siteVersionCursor,
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
-async function readSiteEnvironmentRevisionsDelta(
+function readSiteEnvironmentRevisionsDelta(
   since: number
 ): Promise<SyncDelta<SiteEnvironmentRevisionRow>> {
-  const rows = await getDb().siteEnvironmentRevisions.where("createdAt").above(since).toArray()
-  return finalizeDelta("siteEnvironmentRevisions", rows, since)
+  return readTableDelta("siteEnvironmentRevisions", since, {
+    read: (db, limit) =>
+      db.siteEnvironmentRevisions.where("createdAt").above(since).limit(limit).toArray(),
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
-async function readSiteDeploymentsDelta(since: number): Promise<SyncDelta<SiteDeploymentRow>> {
-  const rows = await getDb().siteDeployments.where("updatedAt").above(since).toArray()
-  return finalizeDelta("siteDeployments", rows, since)
+function readSiteDeploymentsDelta(since: number): Promise<SyncDelta<SiteDeploymentRow>> {
+  return readTableDelta("siteDeployments", since, {
+    read: (db, limit) => db.siteDeployments.where("updatedAt").above(since).limit(limit).toArray(),
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
-async function readSiteOperationsDelta(
-  since: number
-): Promise<SyncDelta<MirroredSiteOperationRow>> {
-  const rows = (await getDb().siteOperations.toArray())
-    .filter((row) => row.updatedAt > since)
-    .map(projectSiteOperation)
-  return finalizeDelta("siteOperations", rows, since)
+function readSiteOperationsDelta(since: number): Promise<SyncDelta<MirroredSiteOperationRow>> {
+  return readTableDelta("siteOperations", since, {
+    read: async (db) => (await db.siteOperations.toArray()).filter((row) => row.updatedAt > since),
+    wire: projectSiteOperation,
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
-async function readSiteOperationEventsDelta(
-  since: number
-): Promise<SyncDelta<SiteOperationEventRow>> {
-  const rows = await getDb().siteOperationEvents.where("createdAt").above(since).toArray()
-  return finalizeDelta("siteOperationEvents", rows, since)
+function readSiteOperationEventsDelta(since: number): Promise<SyncDelta<SiteOperationEventRow>> {
+  return readTableDelta("siteOperationEvents", since, {
+    read: (db, limit) =>
+      db.siteOperationEvents.where("createdAt").above(since).limit(limit).toArray(),
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
-async function readSiteResourcesDelta(since: number): Promise<SyncDelta<SiteResourceRow>> {
-  const rows = (await getDb().siteResources.toArray()).filter((row) => row.updatedAt > since)
-  return finalizeDelta("siteResources", rows, since)
+function readSiteResourcesDelta(since: number): Promise<SyncDelta<SiteResourceRow>> {
+  return readTableDelta("siteResources", since, {
+    read: async (db) => (await db.siteResources.toArray()).filter((row) => row.updatedAt > since),
+  })
 }
 
 /* ------------------------------------------------------------ client pulls */

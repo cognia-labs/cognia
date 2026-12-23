@@ -2931,6 +2931,19 @@ describe("applyCollection — Account Sync field clocks", () => {
     expect(result.skipped).toEqual({ sessions: 1 })
   })
 
+  it("restores a Host's mirrored row as this database's own, which no rebuild may remove (S08)", async () => {
+    const table = memoryTable()
+    await applyCollection({
+      rows: [{ id: "mine", updatedAt: 5, syncedFromHostAt: 5 } as { id: string }],
+      table,
+      kind: "characters",
+      opts: skip,
+      summary: emptySummary(),
+      idPrefix: "",
+    })
+    expect(table.rows.get("mine")).toEqual({ id: "mine", updatedAt: 5 })
+  })
+
   it("never reads field clocks for a table account sync does not carry", async () => {
     expect(ACCOUNT_SYNC_TABLES.has("workflows" as CoreTableName)).toBe(false)
     const bulkGet = jest.fn(async (keys: [string, string][]) => keys.map(() => undefined))

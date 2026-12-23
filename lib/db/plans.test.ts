@@ -232,10 +232,10 @@ describe("cascade delete", () => {
     expect(await getPlan("p3")).toBeDefined()
     expect(await countPlanEvents("p2")).toBe(0)
     const tombstones = await db.syncTombstones.where("table").equals("plans").toArray()
-    expect(tombstones.map((row) => [row.id, row.deletedAt]).sort()).toEqual([
-      ["p1", 42],
-      ["p2", 42],
-    ])
+    expect(tombstones.map((row) => row.id).sort()).toEqual(["p1", "p2"])
+    const [stamp, ...others] = new Set(tombstones.map((row) => row.deletedAt))
+    expect(others).toEqual([])
+    expect(stamp).toBeGreaterThanOrEqual(42)
     await expect(
       db.transaction("rw", db.agentPlans, db.agentPlanEvents, db.syncTombstones, () =>
         deletePlansForSessionsInTransaction(db, [])

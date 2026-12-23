@@ -190,22 +190,6 @@ export async function putChatResultRows(rows: readonly ChatResultIndexRow[]): Pr
   await getDb().chatResultIndex.bulkPut(rows as ChatResultIndexRow[])
 }
 
-export async function deleteChatResultsForMessages(ids: readonly string[]): Promise<void> {
-  if (ids.length === 0) return
-  const db = getDb()
-  // Keyed by `${messageId}:${index}`, so a message's rows are found by its
-  // `messageId` index rather than by reconstructing every possible key.
-  const keys = await db.chatResultIndex
-    .where("messageId")
-    .anyOf(ids as string[])
-    .primaryKeys()
-  if (keys.length > 0) await db.chatResultIndex.bulkDelete(keys as string[])
-}
-
-export async function deleteChatResultsForSession(sessionId: string): Promise<void> {
-  await getDb().chatResultIndex.where("sessionId").equals(sessionId).delete()
-}
-
 /**
  * Reconcile one session's result rows against a freshly-read message list.
  *
@@ -233,18 +217,6 @@ export async function reconcileSessionResults(
 export async function getChatResultIndexState(): Promise<ChatResultIndexStateRow> {
   const row = await getDb().chatResultIndexState.get("singleton")
   return row ?? DEFAULT_CHAT_RESULT_INDEX_STATE
-}
-
-export async function setChatResultIndexState(
-  patch: Partial<Omit<ChatResultIndexStateRow, "id" | "updatedAt">>
-): Promise<void> {
-  const current = await getChatResultIndexState()
-  await getDb().chatResultIndexState.put({
-    ...current,
-    ...patch,
-    id: "singleton",
-    updatedAt: Date.now(),
-  })
 }
 
 /** A position in the newest-first walk: the last row a page returned. */

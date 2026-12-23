@@ -30,6 +30,24 @@ describe("readHostFacts", () => {
     })
   })
 
+  it("reads a paged table to its last page (S09)", async () => {
+    const transport = transportAnswering({
+      sync_pull: (args) =>
+        args.since === 0
+          ? { rows: [{ id: "wf-1" }], next_since: 10, has_more: true }
+          : { rows: [{ id: "wf-2" }], next_since: 20, has_more: false },
+    })
+    expect([...(await readHostFacts(transport).ids("workflows"))]).toEqual(["wf-1", "wf-2"])
+    expect(transport.calls.mock.calls.map(([, args]) => args?.since)).toEqual([0, 10])
+  })
+
+  it("fails instead of answering from part of a table (S09)", async () => {
+    const transport = transportAnswering({
+      sync_pull: () => ({ rows: [{ id: "wf-1" }], next_since: 0, has_more: true }),
+    })
+    await expect(readHostFacts(transport).ids("workflows")).rejects.toThrow("did not advance")
+  })
+
   it("does not cache a read that failed", async () => {
     let fail = true
     const transport = transportAnswering({

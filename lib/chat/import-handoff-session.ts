@@ -41,6 +41,8 @@ import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import { buildHandoffContext } from "@/lib/chat/handoff-context"
 import { normalizeMessageMedia } from "@/lib/chat/media/normalize-message-media"
 import { messageMediaRefRows } from "@/lib/db/message-media-refs"
+import { removeMessageProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
+import { recordTombstones } from "@/lib/db/tombstones"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 
@@ -254,7 +256,14 @@ export async function importHandoffSession(params: ImportHandoffParams): Promise
   )
   const normalized = await Promise.all(uiMessages.map(normalizeMessageMedia))
   const resolvedProjectId = await resolveScopeProjectId(params.projectId)
-  return db.transaction("rw", db.sessions, db.messages, db.messageMediaRefs, async () => {
+  const tables = [
+    db.sessions,
+    db.messages,
+    db.messageMediaRefs,
+    db.syncTombstones,
+    ...searchProjectionStores(db),
+  ]
+  return db.transaction("rw", tables, async () => {
     const priorReceipt =
       handoffSource === "cli"
         ? await db.sessions
@@ -350,7 +359,7 @@ export async function importHandoffSession(params: ImportHandoffParams): Promise
         })
       )
       if (params.handoffLock) session.handoffLock = params.handoffLock
-      await db.transaction("rw", db.sessions, db.messages, db.messageMediaRefs, async () => {
+      await db.transaction("rw", tables, async () => {
         const previousRows = await db.messages.bulkGet(rows.map((row) => row.id))
         rows.forEach((row, index) => {
           row.metadata = preservePersonalMarkMetadata(row.metadata, previousRows[index]?.metadata, {
@@ -358,7 +367,13 @@ export async function importHandoffSession(params: ImportHandoffParams): Promise
           })
         })
         await db.sessions.put(session)
-        await db.messages.where("sessionId").equals(sessionId).delete()
+        const kept = new Set(rows.map((row) => row.id))
+        const stale = (
+          (await db.messages.where("sessionId").equals(sessionId).primaryKeys()) as string[]
+        ).filter((id) => !kept.has(id))
+        await recordTombstones("messages", stale, now, undefined, db)
+        await db.messages.bulkDelete(stale)
+        await removeMessageProjections(db, stale)
         await db.messageMediaRefs.where("sessionId").equals(sessionId).delete()
         await db.messages.bulkPut(rows)
         const refs = rows.flatMap((row) => messageMediaRefRows(row.id, row.sessionId, row.parts))

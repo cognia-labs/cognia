@@ -63,7 +63,7 @@ flowchart TB
     RPC[cognia-companion-rpc/src/rpc/data_sync.rs<br/>sync_pull 分支]
     Registry[sync_registry.rs<br/>default_tables · 48]
     Bridge[sync_bridge.rs<br/>SyncBridge.pull · 30 s]
-    Source[lib/sync/desktop-sync-source.ts<br/>readDexieDelta · finalizeDelta]
+    Source[lib/sync/desktop-sync-source.ts<br/>readDexieDelta · readTableDelta]
     Tomb[lib/db/tombstones.ts<br/>syncTombstones]
     Hooks[host-table-invalidation.ts<br/>Dexie 钩子]
     Inval[host-invalidate.ts<br/>150 ms 合并]
@@ -105,7 +105,7 @@ flowchart TB
 | `lib/sync/handlers/base.ts` | `runSyncHandler`：一张表的拉取、`has_more` 分页循环、分片 `bulkPut` / `bulkDelete`、`classifyTransportError` |
 | `lib/sync/handlers/*.ts` | 每张表一个 handler（38 个文件、48 个同步函数）；按表的 `rowFilter`、`applyRows` 合并和待发写入遮罩 |
 | `lib/sync/handlers/app-settings.ts` | 基于 `CROSS_PLATFORM_SETTING_KEYS` 的 `settings` 合并 |
-| `lib/sync/cursor-store.ts` | 基于 `hostSyncCursors` 的 `loadCursors` / `saveCursor` / `clearCursorsForServer` |
+| `lib/sync/cursor-store.ts` | 基于 `hostSyncCursors` 的 `loadCursors` / `saveCursor` |
 | `lib/sync/scheduling.ts` | `whenIdle` / `yieldToMain`，在阶段之间和分页之间使用 |
 | `lib/db/mobile-outbound-queue.ts` | 持久写入队列：入队、认领、重试、死信 |
 | `components/providers/companion-boot-provider.tsx` | 移动端接线：先跑 critical 阶段，再安装触发器 |
@@ -115,9 +115,10 @@ flowchart TB
 
 | 文件 | 作用 |
 | --- | --- |
-| `lib/sync/desktop-sync-source.ts` | `installDesktopSyncSource`：从 Dexie 应答 `companion://sync-pull-request`；`readDexieDelta`（每张表一个分支）、`readCursorDelta`（分页表）、`finalizeDelta`（墓碑与 `next_since`） |
-| `lib/db/tombstones.ts` | `recordTombstones`、`readTombstonesSince`、`pruneTombstones`（保留 90 天） |
-| `lib/sync/host-table-invalidation.ts` | `SYNC_TABLE_SOURCES`，以及在任一同步表变化时发出通知的 Dexie 钩子 |
+| `lib/sync/desktop-sync-source.ts` | `installDesktopSyncSource`：从 Dexie 应答 `companion://sync-pull-request`；`readDexieDelta`（每张表一个分支）、`readCursorDelta`（分页表） |
+| `lib/sync/delta.ts` | `readTableDelta` / `readTableSnapshot`：在一个事务里读出一张表的行、墓碑和 `next_since`；随使用增长的表按页切分 |
+| `lib/db/tombstones.ts` | `recordTombstones`、`nextSyncStampInDb`（客户端游标一定会到达的时间戳）、`readTombstonesSinceInDb`、`pruneTombstones`（保留 90 天） |
+| `lib/sync/host-table-invalidation.ts` | 在任一同步表变化时发出通知的 Dexie 钩子（表清单是治理目录中的 `SYNC_TABLE_SOURCES`） |
 | `lib/sync/host-invalidate.ts` | `publishSyncInvalidate`：按表 150 ms 合并 `sync://invalidate` |
 | `lib/headless/runtimes/desktop-sync-source.ts` | 无头 brain 的注册：同一个 source，换成 socket 桥 |
 | `components/providers/desktop-sync-source-provider.tsx` | 桌面（Tauri）上安装 source 与失效钩子 |
@@ -161,7 +162,7 @@ sequenceDiagram
       Br->>S: companion://sync-pull-request
       S->>S: 与已解锁账户核对 account
       S->>D: readDexieDelta / readCursorDelta
-      S->>D: readTombstonesSince(table, since)
+      S->>D: 同一张表在游标之后的墓碑
       S-->>Br: companion_sync_pull_response（delta）
       Br-->>T: SyncDelta：rows、deleted_ids、next_since、next_cursor?、has_more?
     end
@@ -213,8 +214,8 @@ sequenceDiagram
 
 | 类型 | 表 | 如何前进 |
 | --- | --- | --- |
-| 水位 | 44 张表 | `since` 是见过的最大 `updatedAt`（否则 `createdAt`）与最新墓碑 `deletedAt` 中较晚者。Host 返回其上的行 |
-| 不透明、分页 | `messages`、`executionRuns`、`workflowRuns`、`connectorHeartbeats`、`goalEvents`（`PAGED_SYNC_TABLES`） | 客户端发送 `cursor`（从空字符串开始）；Host 返回 `next_cursor` 与 `has_more`。游标是包含版本、表、位置、id 与墓碑水位的 JSON，上限 4096 字节 |
+| 水位 | 下一行没有列出的所有表 | `since` 是见过的最大 `updatedAt`（否则 `createdAt`）与最新墓碑 `deletedAt` 中较晚者。Host 返回其上的行；随使用增长的表还有下一页时返回 `has_more` |
+| 不透明、分页 | `messages`、`executionRuns`、`workflowRuns`、`connectorHeartbeats`、`goalEvents`、`sessionUsage`、`sessions`、`characters`、`skills`、`projects`、`sessionFolders`、`chatTemplates`（`PAGED_SYNC_TABLES`） | 客户端发送 `cursor`（从空字符串开始）；Host 返回 `next_cursor` 与 `has_more`。游标是包含版本、表、位置、id 与墓碑水位的 JSON，上限 4096 字节 |
 
 分页表（由 `readCursorDelta` 读取）：
 
@@ -224,11 +225,22 @@ sequenceDiagram
 - **`connectorHeartbeats`**：按 `at` 每页 500 条；首次同步回看一小时。客户端会清理超过 48 小时的镜像心跳。
 - **`goalEvents`**：按 `ts` 与事件 id 每页 500 条，同步完整历史（Host 每个目标保留最新 5000 条）。它不记录自己的墓碑：被删除目标的 `goals` 墓碑会在客户端一并删除其事件，客户端也把每个目标裁剪到同样的 5000 条。`judge_parse_failed.raw` 会被清空。
 
+- **`sessionUsage`**：先按 `at` 每页 500 条走完最近 90 天，之后按变更修订号。
+- **`sessions`、`characters`、`skills`、`projects`、`sessionFolders`、`chatTemplates`**（`REVISION_CURSOR_SYNC_TABLES`）：先按主键每页 500 条走一遍，之后每次写入都按修订号送达，与 `updatedAt` 的值无关。
+
+随使用增长的水位表（`issues`、`workflows`、`outboundQueue`、`issueEvents`、站点相关的表等）同样分页发送：每页最多 500 行（`DELTA_PAGE_ROWS`）或 512 KiB（`DELTA_PAGE_BYTES`），保证一页能放进一条 WebRTC 消息。一页总在某个毫秒结束的地方切开，因为数字游标无法从一个毫秒的中间继续。由人或插件配置出来的表，例如 `adapterInstances`、`goals`、`plans`，仍然整表发送。
+
 `memories` 在冷客户端上同样从最新 500 条开始，并要求 `content_protocol_version: 1`。handler 在 `has_more` 为真时持续拉取，每页之间让出主线程，每次运行最多 100 页；游标不前进的一页属于 `schema` 失败。
 
 ### 墓碑
 
-`finalizeDelta` 把 `readTombstonesSince(table, since)` 作为 `deleted_ids` 并入每一张表的每个 delta。因此 Host 上的删除恰好在删除路径调用了 `recordTombstones` 时才会到达客户端（会话级联删除会以同一时间戳为会话、消息和会话状态记录墓碑）。注册表的 `has_tombstones` 标志并不控制这一点，它只是 `sync_list_tables` 返回的元数据。客户端在应用行之后以 `bulkDelete` 应用 `deleted_ids`。
+`readTableDelta` 在一个事务里读出一张表的行与墓碑，并把墓碑作为 `deleted_ids` 返回，对每一张表都是如此。一页只确认到它的行结束处为止的删除；如果某个 id 又有了活着的行，就只发送这一行，不发送删除。因此 Host 上的删除恰好在删除路径调用了 `recordTombstones` 时才会到达客户端。
+
+`recordTombstones` 要在同一事务里、删除之前调用。它的时间戳取当前时间；如果时钟落后于这张表最新的行或墓碑，就取刚好超过它们的值。否则 Host 时钟被回拨之后的删除会落在所有客户端的游标后面，永远送不到。
+
+墓碑保留 90 天。客户端如果有这么久没有同步某张表，会从零重新读取，并移除 Host 不再发送的镜像行（`SNAPSHOT_MIRROR_TABLES`）；在客户端创建或改过的行会保留。首次拉取只取最近一段的表（`messages`、`memories`、`workflowRuns`、`sessionUsage`）不参与，因为在那里缺一行说明不了什么；被移除会话的消息会随会话一起移除。
+
+注册表的 `has_tombstones` 标志并不控制这一点，它只是 `sync_list_tables` 返回的元数据。客户端在应用行之后以 `bulkDelete` 应用 `deleted_ids`。
 
 ### 按表行为
 
@@ -250,20 +262,20 @@ sequenceDiagram
 同步读取 Host 已有的表，另外自带三张表：
 
 - `hostSyncCursors`（`&[serverKey+table]`）：客户端按 Host、按表持久化的游标，重启后从中断处继续，不再拉全量快照。`serverKey` 按账户和 Host 划分命名空间，因此一部手机配对多个 Host 时互不干扰。
-- `syncTombstones`（`[table+id]`）：Host 在删除的同一事务里，为每次真正的用户删除记一行（`lib/db/tombstones.ts`），并作为 `deleted_ids` 并入每次 delta。90 天后清理。
+- `syncTombstones`（`[table+id]`）：Host 在删除的同一事务里、删除之前，为每次真正的用户删除记一行（`lib/db/tombstones.ts`），并在每次 delta 中作为 `deleted_ids` 发送。90 天后清理。
 - `mobileOutboundQueue`：客户端的持久写入队列（见「已知限制」）。
 
 ## 配置项与扩展点
 
 ### 游标命名空间
 
-`serverKey` 是 `companionCursorNamespace(config)`：URI 编码后的账户命名空间与 Host id（`targetId`，否则 `deviceId`）以 `:` 连接。游标按 Host、数据库和配置代次各加载一次。如果 `hostSyncCursors` 中存在别的 Host 的键，客户端会在拉取之前清空除 `settings` 之外的所有镜像表，确保两个 Host 永远不共用一份镜像。以旧的设备 id 为键保存的游标会被接管。
+`serverKey` 是 `companionCursorNamespace(config)`：URI 编码后的账户命名空间与 Host id（`targetId`，否则 `deviceId`）以 `:` 连接。游标按 Host、数据库和配置代次各加载一次。如果 `hostSyncCursors` 中存在别的 Host 的键，客户端会在拉取之前清空除 `settings`、`outboundQueue` 和 `sessionUsage` 之外的所有镜像表，并一并清空消息搜索索引和所有已保存的游标，确保两个 Host 永远不共用一份镜像。每个 Host 都会在存入第一行数据之前先记入 `hostSyncCursors`；这次写入失败，拉取也会失败。以旧的设备 id 为键保存的游标会被接管。
 
 ### 新增一张表
 
 1. 把线上名称加入 `lib/data-governance/table-catalog.ts` 的 `COMPANION_SYNC_PROTOCOL_TABLE_NAMES`。`SyncableTable` 随之变化，下面这些带类型的映射在补上条目之前无法编译。
 2. 在 `crates/cognia-companion-bus/src/sync_registry.rs` 的 `default_tables()` 中加一个描述符。
-3. 在 `lib/sync/desktop-sync-source.ts` 的 `readDexieDelta` 中加一个分支，并在 `lib/sync/host-table-invalidation.ts` 的 `SYNC_TABLE_SOURCES` 中加一个源表。
+3. 在 `lib/sync/desktop-sync-source.ts` 的 `readDexieDelta` 中加一个分支，并在 `lib/data-governance/table-catalog.ts` 的 `SYNC_TABLE_SOURCES` 中加一个源表。
 4. 编写 `lib/sync/handlers/<table>.ts`，在 `DEFAULT_HANDLERS` 中以一个阶段和所需的 `after` 边注册；添加它的 `COMPANION_SYNC_DOMAINS` 条目（敏感度、游标类型、删除策略）。
 5. 如果删除必须到达客户端，在该表的删除路径中记录墓碑。
 6. 更新 `protocol/companion-request-schemas.json` 中 `sync_pull` 的表枚举。
@@ -313,7 +325,7 @@ sequenceDiagram
 
 ## 已知限制
 
-- **墓碑按表记录，并非每张表都有。** 只有 Host 的删除路径调用了 `recordTombstones`，删除才会到达客户端；会话、消息、工作流、角色、议题以及大多数标记 `has_tombstones: true` 的表都会这样做。`botDefinitions` 与 `botInstallations` 虽被标记，删除路径却不记录任何东西。技能、记忆、MCP 服务器、插件和模板相关的表在用户删除时还不记墓碑，所以 Host 上删掉的行会留在客户端。见 `docs/plans/2026-09-30-collaboration-multi-device-gap-analysis.md` 缺口 B2。
+- **并非每张表都记录墓碑。** `lib/data-governance/table-catalog.ts` 中的 `COMPANION_SYNC_DELETE_STRATEGY` 写明每张表如何处理删除。标为 `retention-pruned` 的表（`goalEvents`、`terminalHistory`、`connectorHeartbeats`、`connectorCallbackBindings`）改为两端各自按期限清理，所以 Host 已清掉的行可能还会在客户端留到它自己的期限。
 - **客户端写入走 outbound 队列，不走同步。** `MOBILE_OUTBOUND_COMMANDS` 中的命令被持久排队（`pending → sending → sent | deadlettered | rejected | conflicted`），由 Host 的 24 小时幂等账本去重。待发写入在落定前会遮住传入的行。
 - **Host 优先。** 传入的行直接覆盖镜像（`bulkPut`）；只有 `settings` 会合并一组白名单内的跨平台键。这个平面上没有字段级合并。
 - **消息历史分页获取。** 新客户端先收到最新 500 条消息，更早的历史走会话记录分页，不走同步拉取。

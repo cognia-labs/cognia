@@ -1452,22 +1452,6 @@ export async function deleteSiteProjectMetadata(id: string): Promise<void> {
         .where("siteId")
         .equals(id)
         .primaryKeys()) as string[]
-      await db.siteOperationEvents.bulkDelete(eventIds)
-      await db.siteBuildLogs.where("siteId").equals(id).delete()
-      await db.siteOperations.where("siteId").equals(id).delete()
-      await db.siteDeployments.where("siteId").equals(id).delete()
-      await db.siteEnvironmentRevisions.where("siteId").equals(id).delete()
-      await db.siteVersions.where("siteId").equals(id).delete()
-      await db.siteResources.where("siteId").equals(id).delete()
-      for (const digest of new Set(
-        versions.flatMap((row) => (row.artifactDigest ? [row.artifactDigest] : []))
-      )) {
-        const references = await db.siteVersions.where("artifactDigest").equals(digest).count()
-        if (references === 0) await db.siteArtifacts.delete(digest)
-      }
-      await db.siteProjects.delete(id)
-      // One watermark for the whole cascade, so a client that pulls the Site's
-      // tombstone in the same run also drops everything that hung off it.
       const at = Date.now()
       await recordTombstones("siteOperationEvents", eventIds, at)
       await recordTombstones(
@@ -1484,6 +1468,20 @@ export async function deleteSiteProjectMetadata(id: string): Promise<void> {
       )
       await recordTombstones("siteResources", resourceIds, at)
       await recordTombstones("siteProjects", [id], at)
+      await db.siteOperationEvents.bulkDelete(eventIds)
+      await db.siteBuildLogs.where("siteId").equals(id).delete()
+      await db.siteOperations.where("siteId").equals(id).delete()
+      await db.siteDeployments.where("siteId").equals(id).delete()
+      await db.siteEnvironmentRevisions.where("siteId").equals(id).delete()
+      await db.siteVersions.where("siteId").equals(id).delete()
+      await db.siteResources.where("siteId").equals(id).delete()
+      for (const digest of new Set(
+        versions.flatMap((row) => (row.artifactDigest ? [row.artifactDigest] : []))
+      )) {
+        const references = await db.siteVersions.where("artifactDigest").equals(digest).count()
+        if (references === 0) await db.siteArtifacts.delete(digest)
+      }
+      await db.siteProjects.delete(id)
     }
   )
 }

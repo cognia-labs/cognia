@@ -104,8 +104,8 @@ async function commitProjection(
   const db = getDb()
   await db.transaction("rw", db.agentTeamBoard, db.syncTombstones, async () => {
     await putAgentTeamBoardRows(puts)
-    await deleteAgentTeamBoardRows(deletes)
     await recordTombstones("agentTeamBoard", deletes, now)
+    await deleteAgentTeamBoardRows(deletes)
   })
 }
 

@@ -51,6 +51,7 @@ import {
   appendRunEventInsideTransaction,
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
+import { searchProjectionStores } from "@/lib/db/chat-search-text"
 import { getDb, withDbReopenRetry } from "@/lib/db/schema"
 import {
   recordedRunMetadata,
@@ -291,7 +292,8 @@ export async function acceptWorkSubmission(
       // `commitMessageDelta`, not just the three tables it names: image
       // ingest reaches `messageMedia`, resolving a session with no project
       // reaches `settings` and `projects`, and a transcript that drops a
-      // message records it in `syncTombstones`. A Dexie sub-transaction
+      // message records it in `syncTombstones` and removes what search holds
+      // of it. A Dexie sub-transaction
       // may only narrow its parent's scope, so anything it can touch has to
       // be listed here or the write throws on exactly the paths — attachments,
       // first-run sessions — that are hardest to notice.
@@ -303,6 +305,7 @@ export async function acceptWorkSubmission(
         db.settings,
         db.projects,
         db.syncTombstones,
+        ...searchProjectionStores(db),
         db.workSubmissions,
         db.workInputBatches,
         db.executionContextBundles,
@@ -572,6 +575,7 @@ export async function settleWorkSubmission(
         db.settings,
         db.projects,
         db.syncTombstones,
+        ...searchProjectionStores(db),
         db.workSubmissions,
         db.executionRuns,
         db.executionRunEvents,

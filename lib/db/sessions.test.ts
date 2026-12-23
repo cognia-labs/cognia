@@ -175,16 +175,15 @@ it("keeps session rows when scope changes during external cleanup", async () => 
   expect(await db.sessions.get(session.id)).toBeDefined()
 })
 
-it("rolls back a scoped cascade when the account changes before tombstones", async () => {
+it("rolls back a scoped cascade when the account changes before it commits", async () => {
   const db = getDb()
   const session = await createSession({ characterId: "eval-character" })
   let active = true
-  const remove = db.sessions.delete.bind(db.sessions)
-  const deletion = jest.spyOn(db.sessions, "delete").mockImplementationOnce((id) =>
-    remove(id).then(() => {
+  const remove = db.sessions.bulkDelete.bind(db.sessions) as (ids: string[]) => PromiseLike<void>
+  const deletion = jest.spyOn(db.sessions, "bulkDelete").mockImplementationOnce(((ids: string[]) =>
+    remove(ids).then(() => {
       active = false
-    })
-  )
+    })) as never)
   try {
     await expect(
       deleteSession(session.id, {
@@ -1702,6 +1701,20 @@ describe("bulkDeleteSessions", () => {
     expect(await db.syncTombstones.count()).toBe(0)
   })
 
+  it("records deletions past rows stamped while the clock was ahead (S06)", async () => {
+    const session = await createSession({ title: "From the future" })
+    const db = getDb()
+    const ahead = Date.now() + 86_400_000
+    await db.sessions.update(session.id, { updatedAt: ahead })
+    await db.chatGoals.put({ id: "ahead", sessionId: session.id, updatedAt: ahead } as never)
+    await bulkDeleteSessions([session.id])
+    for (const key of [
+      ["sessions", session.id],
+      ["goals", "ahead"],
+    ])
+      expect((await db.syncTombstones.get(key))!.deletedAt).toBeGreaterThan(ahead)
+  })
+
   it.each(["commit", "rollback"])(
     "keeps encrypted session cascade %s atomic after prior reads",
     async (outcome) => {
@@ -1734,7 +1747,7 @@ describe("bulkDeleteSessions", () => {
         await db.sessions.where("parentSessionId").equals("encrypted-session").toArray()
         if (outcome === "rollback") {
           const failure = new Error("Encrypted cascade write rejected")
-          const remove = jest.spyOn(db.sessions, "delete").mockRejectedValueOnce(failure)
+          const remove = jest.spyOn(db.sessions, "bulkDelete").mockRejectedValueOnce(failure)
           try {
             await expect(bulkDeleteSessions(["encrypted-session"])).rejects.toBe(failure)
             for (const id of sessionIds) {

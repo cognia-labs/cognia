@@ -56,6 +56,11 @@ import {
   withTranscriptRuntimeLock,
 } from "@/lib/chat/transcript/revision-events"
 import { getDb, withDbReopenRetry } from "./schema"
+import {
+  removeMessageProjections,
+  removeSessionProjections,
+  searchProjectionStores,
+} from "./chat-search-text"
 import { recordTombstones } from "./tombstones"
 import { resolveScopeProjectId } from "./project-scope"
 import {
@@ -196,7 +201,7 @@ export async function refreshDeletedMessageProjections(
   const ids = rows.map((row) => row.id)
   const sessions = new Set(rows.map((row) => row.sessionId))
   await tombstoneAgentTurnOperations(sessions, db, new Set(ids))
-  await db.chatSearchText.bulkDelete(ids)
+  await removeMessageProjections(db, ids)
   const revisions = new Map<string, number>()
   for (const id of sessions) {
     await refreshSessionLastMessageInTransaction(db, id)
@@ -687,6 +692,7 @@ async function replaceSessionTranscriptNow(
         transactionDb.messageMediaRefs,
         transactionDb.sessions,
         transactionDb.syncTombstones,
+        ...searchProjectionStores(transactionDb),
         ...messageRunStores(transactionDb),
         ...(options?.deleteIds?.length ? [transactionDb.sharedRunJournals] : []),
       ],
@@ -852,7 +858,10 @@ async function replaceSessionTranscriptNow(
                 // Before the delete, and in its commit: a paired client learns
                 // that a message is gone only from here.
                 await recordTombstones("messages", toDelete, now, undefined, transactionDb)
-                if (toDelete.length > 0) await transactionDb.messages.bulkDelete(toDelete)
+                if (toDelete.length > 0) {
+                  await transactionDb.messages.bulkDelete(toDelete)
+                  await removeMessageProjections(transactionDb, toDelete)
+                }
                 if (rows.length > 0) await transactionDb.messages.bulkPut(rows)
                 // Stamp while holding the message write transaction: a delayed
                 // post-commit preview must not undo a concurrent recall.
@@ -1142,7 +1151,9 @@ async function commitMessageDeltaNow(
       db.messageMediaRefs,
       db.sessions,
       ...messageRunStores(db),
-      ...(deleteIds.length ? [db.sharedRunJournals, db.syncTombstones] : []),
+      ...(deleteIds.length
+        ? [db.sharedRunJournals, db.syncTombstones, ...searchProjectionStores(db)]
+        : []),
     ],
     async () => {
       delta.scope?.assertActive()
@@ -1268,6 +1279,7 @@ async function commitMessageDeltaNow(
         await tombstoneAgentTurnOperations(new Set([sessionId]), db, new Set(effectiveDeleteIds))
         await recordTombstones("messages", effectiveDeleteIds, now, undefined, db)
         await db.messages.bulkDelete(effectiveDeleteIds)
+        await removeMessageProjections(db, effectiveDeleteIds)
       }
       if (rows.length > 0) await db.messages.bulkPut(rows)
       if (effectiveDeleteIds.length > 0) {
@@ -1574,17 +1586,21 @@ async function clearMessagesNow(sessionId: string): Promise<void> {
   let revision: number | null = null
   await db.transaction(
     "rw",
-    db.messages,
-    db.messageMediaRefs,
-    db.sessions,
-    db.sharedRunJournals,
-    db.syncTombstones,
+    [
+      db.messages,
+      db.messageMediaRefs,
+      db.sessions,
+      db.sharedRunJournals,
+      db.syncTombstones,
+      ...searchProjectionStores(db),
+    ],
     async () => {
       assertSessionWritable(await db.sessions.get(sessionId), "send-message")
       await tombstoneAgentTurnOperations(new Set([sessionId]), db)
       const ids = await db.messages.where("sessionId").equals(sessionId).primaryKeys()
       await recordTombstones("messages", ids as string[], Date.now(), undefined, db)
       await db.messages.bulkDelete(ids as string[])
+      await removeSessionProjections(db, [sessionId])
       await db.messageMediaRefs
         .where("sessionId")
         .equals(sessionId)
@@ -1650,11 +1666,14 @@ async function deleteStoredMessageNow(messageId: string, sessionId: string): Pro
   let deleted = false
   await db.transaction(
     "rw",
-    db.messages,
-    db.messageMediaRefs,
-    db.sessions,
-    db.sharedRunJournals,
-    db.syncTombstones,
+    [
+      db.messages,
+      db.messageMediaRefs,
+      db.sessions,
+      db.sharedRunJournals,
+      db.syncTombstones,
+      ...searchProjectionStores(db),
+    ],
     async () => {
       assertSessionWritable(await db.sessions.get(sessionId), "send-message")
       const row = await db.messages.get(messageId)
@@ -1662,6 +1681,7 @@ async function deleteStoredMessageNow(messageId: string, sessionId: string): Pro
       await tombstoneAgentTurnOperations(new Set([sessionId]), db, new Set([messageId]))
       await recordTombstones("messages", [messageId], Date.now(), undefined, db)
       await db.messages.delete(messageId)
+      await removeMessageProjections(db, [messageId])
       deleted = true
       await db.messageMediaRefs
         .where("messageId")
@@ -1834,11 +1854,14 @@ async function truncateAfterNow(
   let revision: number | null = null
   await db.transaction(
     "rw",
-    db.messages,
-    db.messageMediaRefs,
-    db.sessions,
-    db.sharedRunJournals,
-    db.syncTombstones,
+    [
+      db.messages,
+      db.messageMediaRefs,
+      db.sessions,
+      db.sharedRunJournals,
+      db.syncTombstones,
+      ...searchProjectionStores(db),
+    ],
     async () => {
       assertSessionWritable(await db.sessions.get(sessionId), "send-message")
       const ids = await db.messages
@@ -1856,6 +1879,7 @@ async function truncateAfterNow(
         for (const ref of refs) orphanCandidates.add(ref.hash)
         await recordTombstones("messages", ids as string[], Date.now(), undefined, db)
         await db.messages.bulkDelete(ids as string[])
+        await removeMessageProjections(db, ids as string[])
         await db.messageMediaRefs
           .where("messageId")
           .anyOf(ids as string[])

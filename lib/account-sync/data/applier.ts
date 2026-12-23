@@ -42,8 +42,17 @@ import {
 } from "@cognia/sync-protocol"
 
 import type { EpochKeyChain } from "@/lib/account-sync/crypto"
-import type { CogniaDB } from "@/lib/db/schema"
+import {
+  markMessagesDirty,
+  markMessagesRemoved,
+  scheduleSearchIndexDrain,
+} from "@/lib/chat/search/indexer"
+import { removeMessageProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
+import { activeDatabaseName, type CogniaDB } from "@/lib/db/schema"
+import { recordTombstones } from "@/lib/db/tombstones"
+import type { SyncableTable } from "@/lib/sync/types"
 
+import { assertBound, assertCursorAt } from "./binding"
 import { SETTINGS_VALUE_FIELD, classOn, markRemoteTransaction } from "./capture-middleware"
 import type { OpOriginChecker } from "./op-origin"
 import {
@@ -81,6 +90,8 @@ export interface ApplyDeps {
   chain: EpochKeyChain
   origin: OpOriginChecker
   now: () => number
+  /** Aborted when the engine this work belongs to stops (`binding.ts`). */
+  signal?: AbortSignal
   /** Called with the tables a batch wrote to, once its transaction committed. */
   onApplied?: (tables: ReadonlySet<SyncedTableName>) => void
 }
@@ -250,19 +261,66 @@ function parseCompositeKey(key: string): [SyncedTableName, string] {
   return [key.slice(0, sep) as SyncedTableName, key.slice(sep + 1)]
 }
 
+interface WriteOptions {
+  /** Moves the pull cursor here. */
+  cursorSeq?: number
+  /** Where the cursor must still be for {@link cursorSeq} to follow on from it. */
+  cursorFrom?: number
+  fromInbox?: readonly number[]
+}
+
 /** Writes one batch, adds it to `result`, and announces what it changed once committed. */
 async function write(
   deps: ApplyDeps,
   prepared: readonly Prepared[],
-  options: { cursorSeq?: number; fromInbox?: readonly number[] },
+  options: WriteOptions,
   result: ApplyResult
 ): Promise<void> {
   const batch: ApplyResult = { applied: 0, parked: 0, tables: new Set() }
-  await writeBatch(deps, prepared, options, batch)
+  const messages = new MessageIndexChanges()
+  await writeBatch(deps, prepared, options, batch, messages)
+  messages.queue(deps.db)
   result.applied += batch.applied
   result.parked += batch.parked
   for (const table of batch.tables) result.tables.add(table)
   if (batch.tables.size > 0) deps.onApplied?.(batch.tables)
+}
+
+/**
+ * The messages one commit wrote or deleted, for this window's search index
+ * (these writes bypass the message store, which queues its own). A deletion's
+ * stored projections already went in the commit; this drops it from what is
+ * loaded, and queues new text to be projected.
+ */
+export class MessageIndexChanges {
+  private readonly removed = new Set<string>()
+  private readonly written = new Map<string, string>()
+
+  remove(ids: Iterable<string>): void {
+    for (const id of ids) {
+      this.removed.add(id)
+      this.written.delete(id)
+    }
+  }
+
+  write(rows: readonly Record<string, unknown>[]): void {
+    for (const row of rows) this.written.set(String(row.id), String(row.sessionId))
+  }
+
+  /** Call once the transaction committed. The index follows the open database only. */
+  queue(db: CogniaDB): void {
+    if (activeDatabaseName() !== db.name) return
+    if (this.removed.size > 0) markMessagesRemoved([...this.removed])
+    const bySession = new Map<string, string[]>()
+    for (const [id, sessionId] of this.written) {
+      const ids = bySession.get(sessionId)
+      if (ids) ids.push(id)
+      else bySession.set(sessionId, [id])
+    }
+    for (const [sessionId, ids] of bySession) markMessagesDirty(sessionId, ids)
+    // A removal does not arm the index's own drain.
+    if (this.removed.size > 0 && typeof window !== "undefined") scheduleSearchIndexDrain()
+  }
 }
 
 /** Tables whose deletes paired phones learn about through `syncTombstones`. */
@@ -286,18 +344,23 @@ export function mergeStores(db: CogniaDB) {
     db.accountSyncState,
     db.accountSyncInbox,
     db.syncTombstones,
+    ...searchProjectionStores(db),
   ]
 }
 
 async function writeBatch(
   deps: ApplyDeps,
   prepared: readonly Prepared[],
-  options: { cursorSeq?: number; fromInbox?: readonly number[] },
-  result: ApplyResult
+  options: WriteOptions,
+  result: ApplyResult,
+  messages: MessageIndexChanges
 ): Promise<void> {
   await deps.db.transaction("rw", mergeStores(deps.db), async (tx) => {
     markRemoteTransaction(tx.idbtrans)
-    await mergeInTransaction(deps, prepared, options, result)
+    await assertBound(deps)
+    if (options.cursorFrom !== undefined)
+      await assertCursorAt(deps.db, deps.spaceId, options.cursorFrom)
+    await mergeInTransaction(deps, prepared, options, result, messages)
   })
 }
 
@@ -310,16 +373,18 @@ async function writeBatch(
 export async function mergeSnapshotState(
   deps: Pick<ApplyDeps, "db" | "spaceId" | "now">,
   items: readonly SnapshotStateItem[],
-  result: ApplyResult
+  result: ApplyResult,
+  messages: MessageIndexChanges
 ): Promise<void> {
-  await mergeInTransaction(deps, items, {}, result)
+  await mergeInTransaction(deps, items, {}, result, messages)
 }
 
 async function mergeInTransaction(
   deps: Pick<ApplyDeps, "db" | "spaceId" | "now">,
   prepared: readonly Prepared[],
-  options: { cursorSeq?: number; fromInbox?: readonly number[] },
-  result: ApplyResult
+  options: WriteOptions,
+  result: ApplyResult,
+  messages: MessageIndexChanges
 ): Promise<void> {
   const { db } = deps
   const capture = (await db.accountSyncState.get("capture")) as AccountSyncCaptureState | undefined
@@ -403,12 +468,12 @@ async function mergeInTransaction(
   const dirtyClocks = new Map<string, SyncFieldClocksRow>()
   const outboxDeletes = new Set<string>()
   const resendTargets = new Set<string>()
-  const tombstonesToWrite = new Map<string, { table: string; id: string; deletedAt: number }>()
+  const tombstones = new Map<SyncedTableName, Set<string>>()
   let settingsDirty = false
 
   const markRowDirty = (table: SyncedTableName, rowId: string) => {
     deletedRows.get(table)?.delete(rowId)
-    tombstonesToWrite.delete(compositeKey(table, rowId))
+    tombstones.get(table)?.delete(rowId)
     let set = dirtyRows.get(table)
     if (!set) {
       set = new Set()
@@ -499,7 +564,9 @@ async function mergeInTransaction(
             wrote = true
           }
           if (COMPANION_TOMBSTONE_TABLES.has(table)) {
-            tombstonesToWrite.set(ck, { table, id: payload.id, deletedAt: now })
+            const ids = tombstones.get(table)
+            if (ids) ids.add(payload.id)
+            else tombstones.set(table, new Set([payload.id]))
           }
           const nextClock: SyncFieldClocksRow = {
             table,
@@ -598,8 +665,16 @@ async function mergeInTransaction(
   }
 
   // Sequential grouped writes per table (strictly one encrypted table hold at a time).
+  for (const [table, ids] of tombstones) {
+    await recordTombstones(table as SyncableTable, [...ids], now, undefined, db)
+  }
   for (const [table, ids] of deletedRows) {
-    if (ids.size > 0) await db.table(table).bulkDelete([...ids])
+    if (ids.size === 0) continue
+    await db.table(table).bulkDelete([...ids])
+    if (table === "messages") {
+      await removeMessageProjections(db, [...ids])
+      messages.remove(ids)
+    }
   }
   for (const [table, ids] of dirtyRows) {
     if (ids.size === 0) continue
@@ -610,15 +685,13 @@ async function mergeInTransaction(
       if (value) toPut.push(value)
     }
     if (toPut.length > 0) await db.table(table).bulkPut(toPut)
+    if (table === "messages") messages.write(toPut)
   }
   if (settingsDirty && settingsRow) {
     await db.settings.put(settingsRow as never)
   }
   if (dirtyClocks.size > 0) {
     await db.syncFieldClocks.bulkPut([...dirtyClocks.values()])
-  }
-  if (tombstonesToWrite.size > 0) {
-    await db.syncTombstones.bulkPut([...tombstonesToWrite.values()] as never)
   }
   if (outboxDeletes.size > 0) {
     await db.accountSyncOutbox.bulkDelete([...outboxDeletes].map(parseCompositeKey))
@@ -686,13 +759,19 @@ async function mergeInTransaction(
   }
 }
 
-/** Applies pulled batches in order and moves the cursor past each. */
+/**
+ * Applies pulled batches in order and moves the cursor past each. `pulledFrom`
+ * is the cursor they were pulled at; a batch that no longer follows on from the
+ * stored cursor is refused with `CursorMovedError`.
+ */
 export async function applyBatches(
   deps: ApplyDeps,
-  batches: readonly PulledBatch[]
+  batches: readonly PulledBatch[],
+  pulledFrom?: number
 ): Promise<ApplyResult> {
   const result: ApplyResult = { applied: 0, parked: 0, tables: new Set() }
   const keyCache = new Map<number, Promise<CryptoKey>>()
+  let cursorFrom = pulledFrom
   for (const batch of batches) {
     const prepared: Prepared[] = []
     for (let index = 0; index < batch.ops.length; index++) {
@@ -706,7 +785,13 @@ export async function applyBatches(
       }
       prepared.push(await prepare(deps, op, batch.firstSeq + index, keyCache))
     }
-    await write(deps, prepared, { cursorSeq: batch.lastSeq }, result)
+    await write(
+      deps,
+      prepared,
+      { cursorSeq: batch.lastSeq, ...(cursorFrom === undefined ? {} : { cursorFrom }) },
+      result
+    )
+    if (cursorFrom !== undefined) cursorFrom = batch.lastSeq
   }
   return result
 }

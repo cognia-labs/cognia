@@ -25,25 +25,21 @@ import type {
   StoredMessage,
   ChatSession,
   Character,
-  McpServerSummary,
   SessionFolder,
 } from "@cognia/agent-config-types"
 import { CROSS_PLATFORM_SETTING_KEYS } from "@cognia/agent-config-types/settings-sync"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
-import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import type { TerminalHistoryRow } from "@/lib/db/terminal-history"
-import { sessionStateSyncWatermark, type SessionStateRow } from "@/lib/db/session-state"
+import { sessionStateSyncWatermark } from "@/lib/db/session-state"
 import type {
-  ConnectorDraftRow,
   ConnectorHeartbeatRow,
   OutboundJobRow,
   PlatformIdentityRow,
 } from "@/lib/db/connector-types"
 import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
-import type { WorkflowDeployment } from "@cognia/plugin-contract/types/workflow/deployment"
 import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
-import type { BotDefinitionRow, BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
+import type { BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { activeDatabaseName, getDb } from "@/lib/db/schema"
 import { resolveTurnServerCredentials } from "@/lib/credentials/turn-credentials"
@@ -56,7 +52,7 @@ import { invoke } from "@tauri-apps/api/core"
 import Dexie from "dexie"
 
 import { SYNC_REVISION_CLOCK_OF } from "@/lib/db/message-sync-revision"
-import { readTombstonesFrom, readTombstonesSinceInDb } from "@/lib/db/tombstones"
+import { readTombstonesFrom } from "@/lib/db/tombstones"
 import { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
 import { sha256String } from "@/lib/utils/hash"
 import {
@@ -65,7 +61,14 @@ import {
   type SyncDelta,
   type SyncableTable,
 } from "./types"
-import { excludeLiveKeys, finalizeDelta, type UpdatedAtRow } from "./delta"
+import {
+  DELTA_PAGE_ROWS,
+  excludeLiveIds,
+  readTableDelta,
+  readTableSnapshot,
+  type TableDeltaReader,
+  type UpdatedAtRow,
+} from "./delta"
 import { portableExecutionContext } from "@/lib/task-workspace/managed-workspace"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { serveModuleSyncTable } from "./module-handlers"
@@ -217,82 +220,34 @@ export async function readDexieDelta(
       return readSessionsDelta(since, pairedReader)
     case "messages":
       return readMessagesDelta(since, pairedReader)
-    case "workflows":
-      return readWorkflowsDelta(since)
     case "workflowRuns":
       return readWorkflowRunsDelta(since)
-    case "executionRuns":
-      return readExecutionRunsDelta(since)
     case "twinProfile":
       return readTwinProfileDelta(since)
     case "plugins":
       return readPluginsDelta(since)
-    case "pluginCogsets":
-      return readPluginCogsetsDelta(since)
     case "pluginCogsetState":
       return readPluginCogsetStateDelta(since)
-    case "adapterInstances":
-      return readAdapterInstancesDelta(since)
-    case "mcpServers":
-      return readMcpServersDelta(since)
     case "terminalHistory":
       return readTerminalHistoryDelta(since)
     case "settings":
       return readSettingsDelta(since)
-    case "conversationOverrides":
-      return readConversationOverridesDelta(since)
     case "sessionState":
       return readSessionStateDelta(since)
-    case "twins":
-      return readTwinsDelta(since)
     case "twinDrafts":
       return readTwinDraftsDelta(since)
     case "projects":
       return readProjectsDelta(since)
-    case "issues":
-      return readIssuesDelta(since)
-    case "issueProjects":
-      return readIssueProjectsDelta(since)
-    case "labels":
-      return readLabelsDelta(since)
     case "issueEvents":
       return readIssueEventsDelta(since)
-    case "issueRuns":
-      return readIssueRunsDelta(since)
-    case "issueCycles":
-      return readIssueCyclesDelta(since)
-    case "goals":
-      return readGoalsDelta(since)
     case "goalEvents":
       return readGoalEventsDelta(since)
-    case "plans":
-      return readPlansDelta(since)
-    case "agentTeamBoard":
-      return readAgentTeamBoardDelta(since)
-    case "agentTasks":
-      return readAgentTasksDelta(since)
-    case "agentTaskAttempts":
-      return readAgentTaskAttemptsDelta(since)
     case "chatTemplates":
       return readChatTemplatesDelta(since)
-    case "templateDefinitions":
-      return readTemplateDefinitionsDelta(since)
     case "templatePackages":
       return readTemplatePackagesDelta(since)
-    case "templateInstances":
-      return readTemplateInstancesDelta(since)
-    case "agentTeams":
-      return readAgentTeamsDelta(since)
-    case "agentTeammates":
-      return readAgentTeammatesDelta(since)
-    case "agentTeamTasks":
-      return readAgentTeamTasksDelta(since)
-    case "connectorDrafts":
-      return readConnectorDraftsDelta(since)
     case "outboundQueue":
       return readOutboundQueueDelta(since)
-    case "botDefinitions":
-      return readBotDefinitionsDelta(since)
     case "botInstallations":
       return readBotInstallationsDelta(since)
     case "botEventDeliveries":
@@ -303,97 +258,109 @@ export async function readDexieDelta(
       return readPlatformIdentitiesDelta(since)
     case "connectorCallbackBindings":
       return readConnectorCallbackBindingsDelta(since)
-    case "workflowDeployments":
-      return readWorkflowDeploymentsDelta(since)
     case "executionRunBindings":
       return readExecutionRunBindingsDelta(since)
     case "sessionFolders":
       return readSessionFoldersDelta(since)
     case "sessionUsage":
       return readSessionUsageDelta(since)
+    case "executionRuns":
+      // Event rows stay device-local because they can carry private detail;
+      // `latestSnapshot` is the remote-safe summary Agent Runs reads.
+      return readUpdatedDelta(table, since, { pageRows: RUN_PAGE_SIZE })
+    // Not paged. A desktop from before `readHostTable` takes an adapter missing
+    // from its one response as gone from the Host, and would leave it running
+    // on both. A client reconciles `goals` and `plans` against a full snapshot.
+    // The rest is what a person or a plugin set up, not a record that grows.
+    case "templateDefinitions":
+    case "templateInstances":
+    case "agentTeammates":
+    case "twins":
+    case "issueProjects":
+    case "labels":
+    case "issueCycles":
+    case "pluginCogsets":
+    case "adapterInstances":
+    case "botDefinitions":
+    case "workflowDeployments":
+    case "goals":
+    case "plans":
+      return readUpdatedDelta(table, since)
+    // `connectorDrafts` cross whole, segments included: a thin client renders
+    // and edits a draft before approving it (ADR-0131).
+    case "workflows":
+    case "agentTeams":
+    case "agentTeamTasks":
+    case "mcpServers":
+    case "issues":
+    case "issueRuns":
+    case "conversationOverrides":
+    case "connectorDrafts":
+    case "agentTeamBoard":
+    case "agentTasks":
+    case "agentTaskAttempts":
+      return readUpdatedDelta(table, since, { pageRows: DELTA_PAGE_ROWS })
     default:
       throw new Error(`unknown sync table: ${table}`)
   }
 }
 
 /**
- * A stale live row must never suppress a deletion committed after the read.
- * Capture both clocks and tombstones with the rows, then project outside the
- * transaction (personal-history projection can await non-IndexedDB work).
+ * A table whose paged clients continue by revision ({@link REVISION_CURSOR_SYNC_TABLES}),
+ * read whole for a client without that cursor yet. The answer carries the
+ * cursor to continue with, so its clocks are read in the rows' own snapshot.
  */
-async function readSnapshot<R extends { id: string }>(
+async function readRevisionTableDelta<R, W extends UpdatedAtRow>(
   table: SyncableTable,
   since: number,
-  read: () => Promise<R[]>
-) {
+  reader: TableDeltaReader<R, W> & { project?: (rows: W[]) => Promise<W[]> }
+): Promise<SyncDelta<W>> {
   const db = getDb()
-  const store = db.table<R, string>(SYNC_TABLE_SOURCES[table])
-  const clockId = SYNC_REVISION_CLOCK_OF[table]
-  const { rows, revision, deletedRevision, tombstones } = await db.transaction(
+  const { snapshot, revision, deletedRevision } = await db.transaction(
     "r",
-    store,
-    db.syncTombstones,
-    db.messageSyncClock,
+    [db.table(SYNC_TABLE_SOURCES[table]), db.syncTombstones, db.messageSyncClock],
     async () => {
-      const rows = await read()
-      const tombstones = await readTombstonesSinceInDb(db, table, since)
-      // Restoring a backup can recreate a tombstoned key with its original
-      // updatedAt. Read those live rows in this snapshot before applying
-      // per-table projections, or the client would delete the restored copy.
-      if (tombstones.ids.length) {
-        const included = new Set(rows.map((row) => row.id))
-        const missing = tombstones.ids.filter((id) => !included.has(id))
-        for (let i = 0; i < missing.length; i += REVISION_PAGE_SIZE) {
-          const restored = await store.bulkGet(missing.slice(i, i + REVISION_PAGE_SIZE))
-          for (const row of restored) if (row) rows.push(row)
-        }
+      const revisionOf = async (clock: string) =>
+        (await db.messageSyncClock.get(clock as never))?.revision ?? 0
+      return {
+        snapshot: await readTableSnapshot(table, since, reader, db),
+        // A numeric watermark cannot acknowledge stamped rows with an older
+        // remote updatedAt. Drain those revisions once on the next token pull.
+        revision: since === 0 ? await revisionOf(SYNC_REVISION_CLOCK_OF[table]!) : 0,
+        deletedRevision: since === 0 ? await revisionOf("syncTombstones") : undefined,
       }
-      // A numeric watermark cannot acknowledge stamped rows with an older
-      // remote updatedAt. Drain those revisions once on the next token pull.
-      const revision =
-        clockId && since === 0 ? ((await db.messageSyncClock.get(clockId))?.revision ?? 0) : 0
-      const deletedRevision =
-        clockId && since === 0
-          ? ((await db.messageSyncClock.get("syncTombstones"))?.revision ?? 0)
-          : undefined
-      return { rows, revision, deletedRevision, tombstones }
     }
   )
-  async function finish<T extends UpdatedAtRow>(projected: T[]): Promise<SyncDelta<T>> {
-    const delta = await finalizeDelta(table, projected, since, false, undefined, tombstones)
-    if (!clockId) return delta
-    const nextCursor: PagedSyncCursor = {
-      version: 2,
-      table,
-      at: revision,
-      id: "",
-      // A legacy number may have come from a newer upsert. It cannot prove
-      // delivery of older or tied deletions, including pre-revision markers.
-      deletedAt: since === 0 ? delta.next_since : 0,
-      deletedRevision,
-    }
-    return { ...delta, next_cursor: JSON.stringify(nextCursor) }
+  const nextCursor: PagedSyncCursor = {
+    version: 2,
+    table,
+    at: revision,
+    id: "",
+    // A legacy number may have come from a newer upsert. It cannot prove
+    // delivery of older or tied deletions, including pre-revision markers.
+    deletedAt: since === 0 ? snapshot.nextSince : 0,
+    deletedRevision,
   }
-  return { rows, finish }
+  return {
+    rows: reader.project ? await reader.project(snapshot.rows) : snapshot.rows,
+    deleted_ids: snapshot.deletedIds,
+    next_since: snapshot.nextSince,
+    has_more: false,
+    next_cursor: JSON.stringify(nextCursor),
+  }
 }
 
-async function readCharactersDelta(since: number): Promise<SyncDelta<Character>> {
-  const { rows: raw, finish } = await readSnapshot("characters", since, () =>
-    getDb().characters.where("updatedAt").above(since).toArray()
-  )
-  const rows = raw.filter((row) => !row.isBuiltIn)
-  return finish(rows)
+function readCharactersDelta(since: number): Promise<SyncDelta<Character>> {
+  return readRevisionTableDelta("characters", since, {
+    read: (db) => db.characters.where("updatedAt").above(since).toArray(),
+    serves: (row) => !row.isBuiltIn,
+  })
 }
 
-async function readSkillsDelta(since: number): Promise<SyncDelta<Skill>> {
-  // skills carries an `updatedAt` index (schema `id, name, updatedAt, ...`),
-  // so pull only the rows past the cursor instead of scanning the whole
-  // table into memory and filtering — a large skill library otherwise
-  // hydrated every row on every pull. Mirrors readSessionsDelta.
-  const { rows, finish } = await readSnapshot("skills", since, () =>
-    getDb().skills.where("updatedAt").above(since).toArray()
-  )
-  return finish(rows)
+function readSkillsDelta(since: number): Promise<SyncDelta<Skill>> {
+  return readRevisionTableDelta("skills", since, {
+    read: (db) => db.skills.where("updatedAt").above(since).toArray(),
+  })
 }
 
 async function projectSessionsForCompanion(
@@ -419,72 +386,50 @@ async function projectSessionsForCompanion(
   return mapBounded(projected, 8, (session) => projectPersonalSessionHistory(session, pairedReader))
 }
 
-async function readSessionsDelta(
-  since: number,
-  pairedReader?: unknown
-): Promise<SyncDelta<ChatSession>> {
-  // The client applies this complete delta in slices. Send recent sessions
-  // first so a cold sidebar fills with recent history before older rows.
-  // finalizeDelta still advances the cursor to the maximum across all rows.
-  const { rows: raw, finish } = await readSnapshot("sessions", since, () =>
-    getDb().sessions.where("updatedAt").above(since).reverse().toArray()
-  )
-  const rows = await projectSessionsForCompanion(raw, pairedReader)
-  return finish(rows)
+function readSessionsDelta(since: number, pairedReader?: unknown): Promise<SyncDelta<ChatSession>> {
+  return readRevisionTableDelta("sessions", since, {
+    // The client applies this complete delta in slices. Send recent sessions
+    // first so a cold sidebar fills with recent history before older rows.
+    read: (db) => db.sessions.where("updatedAt").above(since).reverse().toArray(),
+    project: (rows: ChatSession[]) => projectSessionsForCompanion(rows, pairedReader),
+  })
 }
 
-async function readMessagesDelta(
+function readMessagesDelta(
   since: number,
   pairedReader?: unknown
 ): Promise<SyncDelta<StoredMessage>> {
-  const index = getDb().messages.orderBy("[createdAt+id]")
-
+  const cursorOf = (row: StoredMessage) => row.createdAt
+  const project = async (rows: StoredMessage[]) =>
+    (await preparePairedHistory(rows, pairedReader)).messages
   if (since === 0) {
     // Cold-start fold: transfer only the newest global tail. The session rows
     // already carry list previews, and opening a conversation hydrates its
     // complete transcript through `message_get_by_session`. This bounds boot
     // payload/round-trips independently of account age while retaining full
     // history on demand.
-    const newest = await index.reverse().limit(MESSAGES_PAGE_SIZE).toArray()
-    newest.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
-    return finalizeDelta(
-      "messages",
-      (await preparePairedHistory(newest, pairedReader)).messages,
-      since,
-      false,
-      (row) => row.createdAt
-    )
+    return readTableDelta<StoredMessage>("messages", since, {
+      read: async (db) => {
+        const newest = await db.messages
+          .orderBy("[createdAt+id]")
+          .reverse()
+          .limit(MESSAGES_PAGE_SIZE)
+          .toArray()
+        return newest.reverse()
+      },
+      cursorOf,
+      project,
+    })
   }
-
   // Incremental pulls still drain every newly-created row after the durable
   // cursor, in ascending order, so live/offline changes are never folded away.
-  const page = await getDb()
-    .messages.where("[createdAt+id]")
-    .above([since, Dexie.maxKey])
-    .limit(MESSAGES_PAGE_SIZE)
-    .toArray()
-  // A legacy numeric cursor cannot split a timestamp tie. Include its complete
-  // boundary group; cursor-aware clients above retain the bounded 500-row page.
-  let hasMore = false
-  if (page.length === MESSAGES_PAGE_SIZE) {
-    const boundary = page[page.length - 1].createdAt
-    const lastId = page[page.length - 1].id
-    const remainder = await getDb()
-      .messages.where("[createdAt+id]")
-      .between([boundary, lastId], [boundary, Dexie.maxKey], false, true)
-      .toArray()
-    page.push(...remainder)
-    hasMore = Boolean(
-      await getDb().messages.where("[createdAt+id]").above([boundary, Dexie.maxKey]).first()
-    )
-  }
-  return finalizeDelta(
-    "messages",
-    (await preparePairedHistory(page, pairedReader)).messages,
-    since,
-    hasMore,
-    (row) => row.createdAt
-  )
+  return readTableDelta<StoredMessage>("messages", since, {
+    read: (db, limit) =>
+      db.messages.where("[createdAt+id]").above([since, Dexie.maxKey]).limit(limit).toArray(),
+    cursorOf,
+    project,
+    pageRows: MESSAGES_PAGE_SIZE,
+  })
 }
 
 interface PagedSyncCursor {
@@ -851,7 +796,7 @@ async function readCursorDelta(
   if ("error" in deleted && nextCursor === token) throw deleted.error
   return {
     rows,
-    deleted_ids: excludeLiveKeys(table, rows, deleted.ids),
+    deleted_ids: excludeLiveIds(rows, deleted.ids),
     next_since: Math.max(
       since,
       next.deletedAt,
@@ -936,9 +881,21 @@ async function readSessionUsagePage(
   return { rows: sent.map(sessionUsageWireRow) as unknown as UpdatedAtRow[], hasMore: true }
 }
 
-async function readWorkflowsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().workflows.where("updatedAt").above(since).toArray()
-  return finalizeDelta("workflows", rows as UpdatedAtRow[], since)
+/**
+ * A table read as it is stored, by an indexed `updatedAt` that every writer of
+ * it stamps. `pageRows` is for the ones that grow with use
+ * ({@link TableDeltaReader.pageRows}).
+ */
+function readUpdatedDelta<R = UpdatedAtRow>(
+  table: SyncableTable,
+  since: number,
+  options: Pick<TableDeltaReader<R>, "pageRows"> = {}
+): Promise<SyncDelta<R>> {
+  return readTableDelta<R>(table, since, {
+    read: (db, limit) =>
+      db.table<R>(SYNC_TABLE_SOURCES[table]).where("updatedAt").above(since).limit(limit).toArray(),
+    ...options,
+  })
 }
 
 /**
@@ -949,52 +906,19 @@ async function readWorkflowsDelta(since: number): Promise<SyncDelta<unknown>> {
  * writes the row without touching it, which is deliberate: the usage counters
  * fire on every send and change nothing the phone renders, so they stay out of
  * the cursor rather than pushing the whole row across the wire per message.
- * Deletions ride the shared tombstone fold in `finalizeDelta`.
  */
-async function readChatTemplatesDelta(since: number): Promise<SyncDelta<unknown>> {
-  const { rows, finish } = await readSnapshot("chatTemplates", since, () =>
-    getDb().chatTemplates.where("updatedAt").above(since).toArray()
-  )
-  return finish(rows)
+function readChatTemplatesDelta(since: number): Promise<SyncDelta<unknown>> {
+  return readRevisionTableDelta("chatTemplates", since, {
+    read: (db) => db.chatTemplates.where("updatedAt").above(since).toArray(),
+  })
 }
 
-async function readTemplateDefinitionsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().templateDefinitions.where("updatedAt").above(since).toArray()
-  return finalizeDelta("templateDefinitions", rows, since)
-}
-
-async function readTemplatePackagesDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().templatePackages.where("importedAt").above(since).toArray()
-  return finalizeDelta(
-    "templatePackages",
-    rows.map((item) => ({ ...item, updatedAt: item.importedAt })),
-    since
-  )
-}
-
-async function readTemplateInstancesDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().templateInstances.where("updatedAt").above(since).toArray()
-  return finalizeDelta("templateInstances", rows, since)
-}
-
-/**
- * Squad definitions. `updatedAt` is stamped by the Dexie mirror rather than by
- * the domain types, which never had one, so the cursor is the mirror's record
- * of when it last wrote the row.
- */
-async function readAgentTeamsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().agentTeams.where("updatedAt").above(since).toArray()
-  return finalizeDelta("agentTeams", rows, since)
-}
-
-async function readAgentTeammatesDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().agentTeammates.where("updatedAt").above(since).toArray()
-  return finalizeDelta("agentTeammates", rows, since)
-}
-
-async function readAgentTeamTasksDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().agentTeamTasks.where("updatedAt").above(since).toArray()
-  return finalizeDelta("agentTeamTasks", rows, since)
+function readTemplatePackagesDelta(since: number): Promise<SyncDelta<unknown>> {
+  return readTableDelta("templatePackages", since, {
+    read: (db) => db.templatePackages.where("importedAt").above(since).toArray(),
+    cursorOf: (row) => row.importedAt,
+    wire: (row) => ({ ...row, updatedAt: row.importedAt }),
+  })
 }
 
 /**
@@ -1053,37 +977,20 @@ function projectRunForSync(run: WorkflowRunRow): WorkflowRunRow {
   return remote as WorkflowRunRow
 }
 
-async function readWorkflowRunsDelta(since: number): Promise<SyncDelta<WorkflowRunRow>> {
-  const db = getDb()
+function readWorkflowRunsDelta(since: number): Promise<SyncDelta<WorkflowRunRow>> {
   // Floor the first full sync to a recent window so a years-deep run history
   // doesn't hydrate in one shot; incremental pulls use the real cursor.
   const floor = since === 0 ? Math.max(0, Date.now() - RUN_FIRST_SYNC_WINDOW_MS) : since
-  const [started, completed] = await Promise.all([
-    db.workflowRuns.where("startedAt").above(floor).toArray(),
-    db.workflowRuns.where("completedAt").above(floor).toArray(),
-  ])
-  const byId = new Map<string, WorkflowRunRow>()
-  for (const run of [...started, ...completed]) {
-    if (runActivityAt(run) > since) byId.set(run.id, run)
-  }
-  const ordered = [...byId.values()].sort((a, b) => runActivityAt(a) - runActivityAt(b))
-  const page = ordered.slice(0, RUN_PAGE_SIZE).map(projectRunForSync)
-  const hasMore = ordered.length > RUN_PAGE_SIZE
-  return finalizeDelta("workflowRuns", page, since, hasMore, runActivityAt)
-}
-
-/**
- * Canonical execution summaries. Event rows stay device-local because they can
- * carry private detail; `latestSnapshot` is the deliberately remote-safe
- * projection consumed by Agent Runs and the execution monitor.
- */
-async function readExecutionRunsDelta(since: number): Promise<SyncDelta<ExecutionRun>> {
-  const rows = await getDb()
-    .executionRuns.where("updatedAt")
-    .above(since)
-    .limit(RUN_PAGE_SIZE)
-    .toArray()
-  return finalizeDelta("executionRuns", rows, since, rows.length === RUN_PAGE_SIZE)
+  return readTableDelta("workflowRuns", since, {
+    read: async (db) => {
+      const started = await db.workflowRuns.where("startedAt").above(floor).toArray()
+      const completed = await db.workflowRuns.where("completedAt").above(floor).toArray()
+      return [...new Map([...started, ...completed].map((run) => [run.id, run])).values()]
+    },
+    cursorOf: runActivityAt,
+    wire: projectRunForSync,
+    pageRows: RUN_PAGE_SIZE,
+  })
 }
 
 /**
@@ -1101,26 +1008,20 @@ async function readExecutionRunsDelta(since: number): Promise<SyncDelta<Executio
  * orphaned state row counts toward nothing, because every reader resolves the
  * session before counting it (`aggregateGuildUnread` drops the misses).
  */
-async function readSessionStateDelta(since: number): Promise<SyncDelta<unknown>> {
-  const all = await getDb().sessionState.toArray()
-  // A row crosses when its unread pointer or its attention state (snooze,
-  // handled errors; ADR-0270 §4) moved. The wire `updatedAt` stays the unread
-  // watermark a device read reports back, so the cursor reads both instead.
-  const rows = all
-    .filter((row) => sessionStateSyncWatermark(row) > since)
-    .map((row) => ({ ...row, id: row.sessionId, updatedAt: row.updatedAt ?? row.lastReadAt ?? 0 }))
-  return finalizeDelta("sessionState", rows as UpdatedAtRow[], since, false, (row) =>
-    sessionStateSyncWatermark(row as unknown as SessionStateRow)
-  )
-}
-
-/**
- * The Twin registry itself. Carries an `updatedAt` index, so this is a plain
- * range read like `skills`.
- */
-async function readTwinsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().twins.where("updatedAt").above(since).toArray()
-  return finalizeDelta("twins", rows as UpdatedAtRow[], since)
+function readSessionStateDelta(since: number): Promise<SyncDelta<unknown>> {
+  return readTableDelta("sessionState", since, {
+    // A row crosses when its unread pointer or its attention state (snooze,
+    // handled errors; ADR-0270 §4) moved. The wire `updatedAt` stays the unread
+    // watermark a device read reports back, so the cursor reads both instead.
+    read: async (db) =>
+      (await db.sessionState.toArray()).filter((row) => sessionStateSyncWatermark(row) > since),
+    cursorOf: sessionStateSyncWatermark,
+    wire: (row) => ({
+      ...row,
+      id: row.sessionId,
+      updatedAt: row.updatedAt ?? row.lastReadAt ?? 0,
+    }),
+  })
 }
 
 /**
@@ -1139,12 +1040,14 @@ async function readTwinsDelta(since: number): Promise<SyncDelta<unknown>> {
  * index here would cost every existing install a schema upgrade for a table
  * measured in tens of rows.
  */
-async function readTwinDraftsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const all = await getDb().twinDrafts.toArray()
-  const rows = all
-    .map((row) => ({ ...row, updatedAt: Math.max(row.createdAt ?? 0, row.reviewedAt ?? 0) }))
-    .filter((row) => row.updatedAt > since)
-  return finalizeDelta("twinDrafts", rows as UpdatedAtRow[], since)
+function readTwinDraftsDelta(since: number): Promise<SyncDelta<unknown>> {
+  const changedAt = (row: { createdAt?: number; reviewedAt?: number }) =>
+    Math.max(row.createdAt ?? 0, row.reviewedAt ?? 0)
+  return readTableDelta("twinDrafts", since, {
+    read: async (db) => (await db.twinDrafts.toArray()).filter((row) => changedAt(row) > since),
+    cursorOf: changedAt,
+    wire: (row) => ({ ...row, updatedAt: changedAt(row) }),
+  })
 }
 
 /**
@@ -1160,137 +1063,82 @@ async function readTwinDraftsDelta(since: number): Promise<SyncDelta<unknown>> {
  * The table indexes only `id` and `lastAccessedAt`, so this scans. There are
  * as many rows as the user has workspaces.
  */
-async function readProjectsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const { rows: all, finish } = await readSnapshot("projects", since, async () =>
-    (await getDb().projects.toArray()).filter((row) => new Date(row.updatedAt).getTime() > since)
-  )
-  const rows = all.map((row) => ({
-    ...row,
-    createdAt: new Date(row.createdAt).getTime(),
-    updatedAt: new Date(row.updatedAt).getTime(),
-    lastAccessedAt: new Date(row.lastAccessedAt).getTime(),
-  }))
-  return finish(rows as UpdatedAtRow[])
-}
-
-async function readIssuesDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().issues.where("updatedAt").above(since).toArray()
-  return finalizeDelta("issues", rows as UpdatedAtRow[], since)
-}
-
-async function readIssueProjectsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().issueProjects.where("updatedAt").above(since).toArray()
-  return finalizeDelta("issueProjects", rows as UpdatedAtRow[], since)
-}
-
-async function readLabelsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().labels.where("updatedAt").above(since).toArray()
-  return finalizeDelta("labels", rows as UpdatedAtRow[], since)
+function readProjectsDelta(since: number): Promise<SyncDelta<unknown>> {
+  const updatedAt = (row: { updatedAt: Date | number | string }) =>
+    new Date(row.updatedAt).getTime()
+  return readRevisionTableDelta("projects", since, {
+    read: async (db) => (await db.projects.toArray()).filter((row) => updatedAt(row) > since),
+    cursorOf: updatedAt,
+    wire: (row) => ({
+      ...row,
+      createdAt: new Date(row.createdAt).getTime(),
+      updatedAt: updatedAt(row),
+      lastAccessedAt: new Date(row.lastAccessedAt).getTime(),
+    }),
+  })
 }
 
 /**
  * The activity trail.
  *
  * An event is appended and never edited, so it carries no `updatedAt` and the
- * cursor is `ts`, which is indexed. `finalizeDelta` reads `updatedAt ??
- * createdAt` by default and would find neither, so the watermark is passed
- * explicitly rather than aliased onto the row: an `updatedAt` written here
- * would end up persisted on a type that has no such field.
+ * cursor is `ts`, which is indexed. The watermark is passed explicitly rather
+ * than aliased onto the row: an `updatedAt` written here would end up
+ * persisted on a type that has no such field.
  */
 async function readIssueEventsDelta(since: number): Promise<SyncDelta<unknown>> {
   const { issueEventsForSync } = await import("@/lib/db/issue-events")
-  const rows = issueEventsForSync(await getDb().issueEvents.where("ts").above(since).toArray())
-  return finalizeDelta("issueEvents", rows as UpdatedAtRow[], since, false, (row) =>
-    Number((row as { ts?: number }).ts ?? 0)
-  )
+  return readTableDelta("issueEvents", since, {
+    read: (db, limit) => db.issueEvents.where("ts").above(since).limit(limit).toArray(),
+    cursorOf: (row) => row.ts,
+    wire: (row) => issueEventsForSync([row])[0],
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
-/**
- * Dispatch history. Unlike the trail, a run row IS rewritten in place when the
- * engine settles it, so `updatedAt` is both present and indexed.
- */
-async function readIssueRunsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().issueRuns.where("updatedAt").above(since).toArray()
-  return finalizeDelta("issueRuns", rows as UpdatedAtRow[], since)
+function readTwinProfileDelta(since: number): Promise<SyncDelta<unknown>> {
+  return readTableDelta("twinProfile", since, {
+    // Not indexed, and rows older than the field have none.
+    read: async (db) =>
+      (await db.twinProfile.toArray()).filter((row) => Number(row.updatedAt ?? 0) > since),
+  })
 }
 
-/** Cycles and milestones are edited in place, so `updatedAt` is the cursor. */
-async function readIssueCyclesDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().issueCycles.where("updatedAt").above(since).toArray()
-  return finalizeDelta("issueCycles", rows as UpdatedAtRow[], since)
+function readPluginsDelta(since: number): Promise<SyncDelta<unknown>> {
+  return readTableDelta("plugins", since, {
+    read: async (db) =>
+      (await db.plugins.toArray()).filter((row) => Number(row.updatedAt ?? 0) > since),
+    // Plugin storage belongs to the execution host, including encrypted values.
+    wire: ({ storage: _storage, ...row }) => row,
+  })
 }
 
-async function readTwinProfileDelta(since: number): Promise<SyncDelta<unknown>> {
-  // twinProfile rows track changes via updatedAt; older rows without an
-  // updatedAt always sync once and then settle.
-  const all = await getDb().twinProfile.toArray()
-  const rows = all.filter((row) => Number((row as { updatedAt?: number }).updatedAt ?? 0) > since)
-  return finalizeDelta("twinProfile", rows as UpdatedAtRow[], since)
-}
-
-async function readPluginsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const all = await getDb().plugins.toArray()
-  const rows = all.filter((row) => Number((row as { updatedAt?: number }).updatedAt ?? 0) > since)
-  // Plugin storage belongs to the execution host, including encrypted values.
-  const publicRows = rows.map(({ storage: _storage, ...row }) => row)
-  return finalizeDelta("plugins", publicRows as UpdatedAtRow[], since)
-}
-
-async function readPluginCogsetsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().pluginCogsets.where("updatedAt").above(since).toArray()
-  return finalizeDelta("pluginCogsets", rows as UpdatedAtRow[], since)
-}
-
-async function readPluginCogsetStateDelta(since: number): Promise<SyncDelta<unknown>> {
-  // A singleton, so there is no index worth keeping on `updatedAt`.
-  const rows = (await getDb().pluginCogsetState.toArray()).filter((row) => row.updatedAt > since)
-  return finalizeDelta("pluginCogsetState", rows as UpdatedAtRow[], since)
-}
-
-async function readAdapterInstancesDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().adapterInstances.where("updatedAt").above(since).toArray()
-  return finalizeDelta("adapterInstances", rows as UpdatedAtRow[], since)
-}
-
-async function readMcpServersDelta(since: number): Promise<SyncDelta<McpServerSummary>> {
-  const rows = await getDb().mcpServerSummaries.where("updatedAt").above(since).toArray()
-  return finalizeDelta("mcpServers", rows, since)
+function readPluginCogsetStateDelta(since: number): Promise<SyncDelta<unknown>> {
+  return readTableDelta("pluginCogsetState", since, {
+    // A singleton, so there is no index worth keeping on `updatedAt`.
+    read: async (db) =>
+      (await db.pluginCogsetState.toArray()).filter((row) => row.updatedAt > since),
+  })
 }
 
 /**
  * Durable terminal command history (ADR-0039). Unlike every other
  * synced table, `terminalHistory` rows carry no `updatedAt`/`createdAt` — the
  * only monotonic field is `ts` (last-execution epoch ms), which schema v74
- * indexes. So we range-query on `ts` and ride the cursor on `ts` via the
- * `finalizeDelta` override, exactly the way `readWorkflowRunsDelta` cursors on
- * `max(startedAt, completedAt)`.
+ * indexes. So we range-query on `ts` and ride the cursor on it, the way
+ * `readWorkflowRunsDelta` cursors on `max(startedAt, completedAt)`.
  *
  * Re-run semantics are correct as-is: re-executing a command bumps `ts` on the
  * same `id`, so the row re-crosses the wire and the phone's `bulkPut`
  * overwrites in place. Prune-deletions are not tombstoned (same as
  * mcpServers/settings) — the phone ages stale rows out passively.
  */
-async function readTerminalHistoryDelta(since: number): Promise<SyncDelta<TerminalHistoryRow>> {
-  const rows = await getDb().terminalHistory.where("ts").above(since).toArray()
-  return finalizeDelta("terminalHistory", rows, since, false, (r) => r.ts)
-}
-
-async function readConversationOverridesDelta(since: number): Promise<SyncDelta<unknown>> {
-  // v49 table; carries an `updatedAt` index (schema `&id, &conversationKey,
-  // sessionId, pinned, archived, updatedAt`). Mobile mirrors pinned /
-  // archived / lastReadAt so the Inbox renders correct buckets offline.
-  const rows = await getDb().conversationOverrides.where("updatedAt").above(since).toArray()
-  return finalizeDelta("conversationOverrides", rows as unknown as UpdatedAtRow[], since)
-}
-
-/**
- * ADR-0131 inbox relay — drafts are mirrored in FULL (segments included): a
- * thin client renders and edits them before approving. Cursor is the v173
- * `updatedAt` index that every writer in `lib/db/connector-drafts.ts` stamps.
- */
-async function readConnectorDraftsDelta(since: number): Promise<SyncDelta<ConnectorDraftRow>> {
-  const rows = await getDb().connectorDrafts.where("updatedAt").above(since).toArray()
-  return finalizeDelta("connectorDrafts", rows, since)
+function readTerminalHistoryDelta(since: number): Promise<SyncDelta<TerminalHistoryRow>> {
+  return readTableDelta("terminalHistory", since, {
+    read: (db, limit) => db.terminalHistory.where("ts").above(since).limit(limit).toArray(),
+    cursorOf: (row) => row.ts,
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
 /**
@@ -1350,15 +1198,16 @@ export function projectOutboundJobRow(row: OutboundJobRow): OutboundQueueProject
   }
 }
 
-async function readOutboundQueueDelta(
-  since: number
-): Promise<SyncDelta<OutboundQueueProjectionRow>> {
-  const rows = await getDb().outboundQueue.where("updatedAt").above(since).toArray()
-  // Never re-export a projection this host itself mirrored from a further
-  // upstream host (desktop-as-thin-client): its own paired phones would see a
-  // row this host does not own.
-  const owned = rows.filter((row) => row.syncedFromHost !== true)
-  return finalizeDelta("outboundQueue", owned.map(projectOutboundJobRow), since)
+function readOutboundQueueDelta(since: number): Promise<SyncDelta<OutboundQueueProjectionRow>> {
+  return readTableDelta("outboundQueue", since, {
+    read: (db, limit) => db.outboundQueue.where("updatedAt").above(since).limit(limit).toArray(),
+    // Never re-export a projection this host itself mirrored from a further
+    // upstream host (desktop-as-thin-client): its own paired phones would see a
+    // row this host does not own.
+    serves: (row) => row.syncedFromHost !== true,
+    wire: projectOutboundJobRow,
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
 // ── The Bot control plane ────────────────────────────────────────────────
@@ -1495,20 +1344,17 @@ export function projectBotDeliveryRow(row: BotEventDeliveryRow): BotDeliveryProj
   }
 }
 
-async function readBotDefinitionsDelta(since: number): Promise<SyncDelta<BotDefinitionRow>> {
-  const rows = await getDb().botDefinitions.where("updatedAt").above(since).toArray()
-  return finalizeDelta("botDefinitions", rows, since)
-}
-
-async function readBotInstallationsDelta(
+function readBotInstallationsDelta(
   since: number
 ): Promise<SyncDelta<BotInstallationProjectionRow>> {
-  const rows = await getDb().botInstallations.where("updatedAt").above(since).toArray()
-  // Never re-export a projection this host itself mirrored from a further
-  // upstream Host: its own paired devices would see a row this host does not
-  // own, and its `updatedAt` would keep winning the cursor race.
-  const owned = rows.filter((row) => row.syncedFromHost !== true)
-  return finalizeDelta("botInstallations", owned.map(projectBotInstallationRow), since)
+  return readTableDelta("botInstallations", since, {
+    read: (db) => db.botInstallations.where("updatedAt").above(since).toArray(),
+    // Never re-export a projection this host itself mirrored from a further
+    // upstream Host: its own paired devices would see a row this host does not
+    // own, and its `updatedAt` would keep winning the cursor race.
+    serves: (row) => row.syncedFromHost !== true,
+    wire: projectBotInstallationRow,
+  })
 }
 
 /**
@@ -1523,12 +1369,14 @@ async function readBotInstallationsDelta(
  * and a client cut off at its arrival never heard it finished. The table is
  * that retention window already, which `pruneSettledBotDeliveries` also walks.
  */
-async function readBotEventDeliveriesDelta(
-  since: number
-): Promise<SyncDelta<BotDeliveryProjectionRow>> {
-  const rows = await getDb().botEventDeliveries.toArray()
-  const changed = rows.filter((row) => row.syncedFromHost !== true && row.updatedAt > since)
-  return finalizeDelta("botEventDeliveries", changed.map(projectBotDeliveryRow), since)
+function readBotEventDeliveriesDelta(since: number): Promise<SyncDelta<BotDeliveryProjectionRow>> {
+  return readTableDelta("botEventDeliveries", since, {
+    read: async (db) =>
+      (await db.botEventDeliveries.toArray()).filter((row) => row.updatedAt > since),
+    serves: (row) => row.syncedFromHost !== true,
+    wire: projectBotDeliveryRow,
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
 // ── The Inbox sidebar's host-only tables ─────────────────────────────────
@@ -1570,42 +1418,16 @@ export function sessionUsageWireRow(row: SessionUsageRow): SessionUsageRow & { i
  * Per-turn usage for a client that did not negotiate the paged cursor: the
  * same rows, bounded the way heartbeats are.
  */
-async function readSessionUsageDelta(since: number): Promise<SyncDelta<unknown>> {
+function readSessionUsageDelta(since: number): Promise<SyncDelta<unknown>> {
   const floor = since === 0 ? Math.max(0, Date.now() - SESSION_USAGE_FIRST_SYNC_WINDOW_MS) : since
-  const db = getDb()
-  let page = await db.sessionUsage
-    .where("at")
-    .above(floor)
-    .filter(syncsSessionUsage)
-    .limit(SESSION_USAGE_PAGE_SIZE)
-    .toArray()
-  const full = page.length === SESSION_USAGE_PAGE_SIZE
-  page = await completeLastInstant(db, page, full)
-  return finalizeDelta(
-    "sessionUsage",
-    page.map(sessionUsageWireRow) as unknown as UpdatedAtRow[],
-    since,
-    full,
-    (row) => (row as unknown as SessionUsageRow).at
-  )
-}
-
-/**
- * A numeric cursor can only say "after this millisecond", so a full page must
- * end on a whole millisecond: one that ran out mid-millisecond resumed after
- * it and never sent the rest (500 rows of 501 sharing one `at`, then 0).
- * Drop the last millisecond's rows for the next page, or, when the whole page
- * is that one millisecond, send all of it.
- */
-async function completeLastInstant(
-  db: ReturnType<typeof getDb>,
-  page: SessionUsageRow[],
-  full: boolean
-): Promise<SessionUsageRow[]> {
-  if (!full || page.length === 0) return page
-  const lastAt = page[page.length - 1].at
-  if (page[0].at !== lastAt) return page.filter((row) => row.at !== lastAt)
-  return db.sessionUsage.where("at").equals(lastAt).filter(syncsSessionUsage).toArray()
+  return readTableDelta("sessionUsage", since, {
+    read: (db, limit) =>
+      db.sessionUsage.where("at").above(floor).filter(syncsSessionUsage).limit(limit).toArray(),
+    serves: syncsSessionUsage,
+    cursorOf: (row) => row.at,
+    wire: sessionUsageWireRow,
+    pageRows: SESSION_USAGE_PAGE_SIZE,
+  })
 }
 
 /** Heartbeats a cold client pulls: the newest hour, then incremental. */
@@ -1621,22 +1443,13 @@ export const HEARTBEAT_PAGE_SIZE = 500
  * bounded slices. The host prunes after 48 h without tombstones; the client
  * handler ages its mirror out on the same window.
  */
-async function readConnectorHeartbeatsDelta(
-  since: number
-): Promise<SyncDelta<ConnectorHeartbeatRow>> {
+function readConnectorHeartbeatsDelta(since: number): Promise<SyncDelta<ConnectorHeartbeatRow>> {
   const floor = since === 0 ? Math.max(0, Date.now() - HEARTBEAT_FIRST_SYNC_WINDOW_MS) : since
-  const rows = await getDb()
-    .connectorHeartbeats.where("at")
-    .above(floor)
-    .limit(HEARTBEAT_PAGE_SIZE)
-    .toArray()
-  return finalizeDelta(
-    "connectorHeartbeats",
-    rows,
-    since,
-    rows.length === HEARTBEAT_PAGE_SIZE,
-    (row) => row.at
-  )
+  return readTableDelta("connectorHeartbeats", since, {
+    read: (db, limit) => db.connectorHeartbeats.where("at").above(floor).limit(limit).toArray(),
+    cursorOf: (row) => row.at,
+    pageRows: HEARTBEAT_PAGE_SIZE,
+  })
 }
 
 /** When an identity row last changed: the writer stamp, or the sighting for legacy rows. */
@@ -1655,11 +1468,12 @@ export function identityChangedAt(row: Pick<PlatformIdentityRow, "updatedAt" | "
  * on every inbound message, so the reader costs nothing new. Merges delete
  * the absorbed row through a tombstone.
  */
-async function readPlatformIdentitiesDelta(since: number): Promise<SyncDelta<PlatformIdentityRow>> {
-  const rows = await getDb()
-    .platformIdentities.filter((row) => identityChangedAt(row) > since)
-    .toArray()
-  return finalizeDelta("platformIdentities", rows, since, false, identityChangedAt)
+function readPlatformIdentitiesDelta(since: number): Promise<SyncDelta<PlatformIdentityRow>> {
+  return readTableDelta("platformIdentities", since, {
+    read: (db) => db.platformIdentities.filter((row) => identityChangedAt(row) > since).toArray(),
+    cursorOf: identityChangedAt,
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
 /** When a callback binding last changed: written, or consumed. */
@@ -1679,40 +1493,28 @@ export function bindingActivityAt(
  * only sweep them again. Deletions are TTL-driven and not tombstoned; the
  * client handler expires its mirror on the row's own `expiresAt`.
  */
-async function readConnectorCallbackBindingsDelta(
+function readConnectorCallbackBindingsDelta(
   since: number
 ): Promise<SyncDelta<ConnectorCallbackBindingRow>> {
   const now = Date.now()
-  const rows = await getDb()
-    .connectorCallbackBindings.filter(
-      (row) =>
-        bindingActivityAt(row) > since && !(row.expiresAt !== undefined && row.expiresAt < now)
-    )
-    .toArray()
-  return finalizeDelta("connectorCallbackBindings", rows, since, false, bindingActivityAt)
+  return readTableDelta("connectorCallbackBindings", since, {
+    read: (db) =>
+      db.connectorCallbackBindings.filter((row) => bindingActivityAt(row) > since).toArray(),
+    serves: (row) => !(row.expiresAt !== undefined && row.expiresAt < now),
+    cursorOf: bindingActivityAt,
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
 /**
  * Conversation folders. Every writer in `lib/db/session-folders.ts` stamps the
  * indexed `updatedAt` (create, rename, a reorder's moved rows), and a delete
- * leaves a `sessionFolders` tombstone, so this is a plain range read plus the
- * tombstones `finalizeDelta` folds in.
+ * leaves a `sessionFolders` tombstone, so this is a plain range read.
  */
-async function readSessionFoldersDelta(since: number): Promise<SyncDelta<SessionFolder>> {
-  const { rows, finish } = await readSnapshot("sessionFolders", since, () =>
-    getDb().sessionFolders.where("updatedAt").above(since).toArray()
-  )
-  return finish(rows)
-}
-
-/**
- * Published deployments, one per workflow × environment. Every writer in
- * `publication-lifecycle.ts` stamps the indexed `updatedAt`, and a deployment
- * is disabled in place rather than deleted, so this is a plain range read.
- */
-async function readWorkflowDeploymentsDelta(since: number): Promise<SyncDelta<WorkflowDeployment>> {
-  const rows = await getDb().workflowDeployments.where("updatedAt").above(since).toArray()
-  return finalizeDelta("workflowDeployments", rows, since)
+function readSessionFoldersDelta(since: number): Promise<SyncDelta<SessionFolder>> {
+  return readRevisionTableDelta("sessionFolders", since, {
+    read: (db) => db.sessionFolders.where("updatedAt").above(since).toArray(),
+  })
 }
 
 /**
@@ -1724,22 +1526,14 @@ async function readWorkflowDeploymentsDelta(since: number): Promise<SyncDelta<Wo
  * delegated, which bounds the table by run history, not by traffic. Never
  * deleted, so no tombstones.
  */
-async function readExecutionRunBindingsDelta(
-  since: number
-): Promise<SyncDelta<ExecutionRunBinding>> {
-  const rows = await getDb()
-    .executionRunBindings.filter((row) => Number(row.updatedAt ?? row.createdAt ?? 0) > since)
-    .toArray()
-  return finalizeDelta("executionRunBindings", rows, since)
-}
-
-async function readGoalsDelta(since: number): Promise<SyncDelta<unknown>> {
-  // chatGoals carries an `updatedAt` index (schema `…, createdAt, updatedAt`),
-  // so pull only the rows past the cursor instead of scanning the whole table.
-  const { rows, finish } = await readSnapshot("goals", since, () =>
-    getDb().chatGoals.where("updatedAt").above(since).toArray()
-  )
-  return finish(rows as UpdatedAtRow[])
+function readExecutionRunBindingsDelta(since: number): Promise<SyncDelta<ExecutionRunBinding>> {
+  return readTableDelta("executionRunBindings", since, {
+    read: (db) =>
+      db.executionRunBindings
+        .filter((row) => Number(row.updatedAt ?? row.createdAt ?? 0) > since)
+        .toArray(),
+    pageRows: DELTA_PAGE_ROWS,
+  })
 }
 
 /** Goal events one pull carries at most; a page boundary never splits a timestamp. */
@@ -1749,58 +1543,19 @@ export const GOAL_EVENTS_PAGE_SIZE = 500
  * The goal event log (`chatGoalEvents`, wire name `goalEvents`), for a client
  * that did not negotiate the paged cursor (`readCursorDelta` is the normal
  * path). Events are appended once and never edited, so the indexed `ts` is
- * the watermark. A numeric cursor cannot split a timestamp tie, so a full
- * page is extended to the end of its last millisecond, the way the legacy
- * `messages` reader does, and `has_more` tells the client to keep pulling.
+ * the watermark.
  *
  * Deletion needs no tombstone here: every host path that deletes events also
  * deletes and tombstones their goal, and the client drops a tombstoned goal's
  * events (`handlers/goals.ts`). The per-goal cap is mirrored client-side.
  */
-async function readGoalEventsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const table = getDb().chatGoalEvents
-  const page = await table.where("ts").above(since).limit(GOAL_EVENTS_PAGE_SIZE).toArray()
-  let hasMore = false
-  if (page.length === GOAL_EVENTS_PAGE_SIZE) {
-    const boundary = page[page.length - 1].ts
-    const seen = new Set(page.map((event) => event.id))
-    const remainder = await table.where("ts").equals(boundary).toArray()
-    page.push(...remainder.filter((event) => !seen.has(event.id)))
-    hasMore = Boolean(await table.where("ts").above(boundary).first())
-  }
-  return finalizeDelta(
-    "goalEvents",
-    page.map(projectGoalEventForSync) as unknown as UpdatedAtRow[],
-    since,
-    hasMore,
-    (row) => (row as unknown as GoalEvent).ts
-  )
-}
-
-async function readPlansDelta(since: number): Promise<SyncDelta<unknown>> {
-  // `agentPlans` carries an `updatedAt` index (schema v71), so this is a range
-  // read rather than a table scan — same shape as `readGoalsDelta`.
-  const { rows, finish } = await readSnapshot("plans", since, () =>
-    getDb().agentPlans.where("updatedAt").above(since).toArray()
-  )
-  return finish(rows as UpdatedAtRow[])
-}
-
-async function readAgentTeamBoardDelta(since: number): Promise<SyncDelta<unknown>> {
-  // v104 board projection rows carry an indexed `updatedAt` stamped by the
-  // desktop projector (`lib/db/agent-team-projection.ts`) — cursor directly.
-  const rows = await getDb().agentTeamBoard.where("updatedAt").above(since).toArray()
-  return finalizeDelta("agentTeamBoard", rows as UpdatedAtRow[], since)
-}
-
-async function readAgentTasksDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().agentTasks.where("updatedAt").above(since).toArray()
-  return finalizeDelta("agentTasks", rows, since)
-}
-
-async function readAgentTaskAttemptsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const rows = await getDb().agentTaskAttempts.where("updatedAt").above(since).toArray()
-  return finalizeDelta("agentTaskAttempts", rows, since)
+function readGoalEventsDelta(since: number): Promise<SyncDelta<unknown>> {
+  return readTableDelta("goalEvents", since, {
+    read: (db, limit) => db.chatGoalEvents.where("ts").above(since).limit(limit).toArray(),
+    cursorOf: (row) => row.ts,
+    wire: projectGoalEventForSync,
+    pageRows: GOAL_EVENTS_PAGE_SIZE,
+  })
 }
 
 /**

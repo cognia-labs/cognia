@@ -25,6 +25,7 @@ import {
 } from "@/lib/chat/engine-session"
 import { getDb, withDbReopenRetry } from "./schema"
 import { deleteSession, updateSession } from "./sessions"
+import { removeSessionProjections, searchProjectionStores } from "./chat-search-text"
 import { recordTombstones } from "./tombstones"
 import { invalidatePersistSnapshot } from "./messages"
 import { resolveScopeProjectId } from "./project-scope"
@@ -335,10 +336,12 @@ export async function clearResourceWorkbenchSession(id: string): Promise<void> {
     // Retire the live provider loop and fence its queued frames before clearing
     // local rows; otherwise a late reply can repopulate the deleted thread.
     await invalidateTranscriptRuntime(id)
-    await db.transaction("rw", db.messages, db.sessions, db.syncTombstones, async () => {
+    const tables = [db.messages, db.sessions, db.syncTombstones, ...searchProjectionStores(db)]
+    await db.transaction("rw", tables, async () => {
       const messageIds = await db.messages.where("sessionId").equals(id).primaryKeys()
       await recordTombstones("messages", messageIds as string[])
       await db.messages.bulkDelete(messageIds as string[])
+      await removeSessionProjections(db, [id])
       const generation = (await db.sessions.get(id))?.engineSession?.generation
       await db.sessions.update(id, {
         // Only the transcript fence survives: no native conversation, no

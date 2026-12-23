@@ -134,7 +134,7 @@ describe("applyBotInstallationRows", () => {
 
 describe("syncBotInstallations", () => {
   it("holds its cursor below a deferred row, so a failed relayed write still converges (B24)", async () => {
-    // The Host's rows, answered by cursor the way `finalizeDelta` does.
+    // The Host's rows, answered by cursor the way `readTableDelta` does.
     const host = [
       installation("boti_1", { paused: true, triggerOverrides: { cron: false }, updatedAt: 20 }),
       installation("boti_2", { updatedAt: 25 }),

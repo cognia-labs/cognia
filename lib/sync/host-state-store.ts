@@ -50,6 +50,8 @@ import {
 import { isPlaceholderTitle } from "@/lib/ai/generation/run-title-task"
 import { instantSessionTitle } from "@/lib/chat/placeholder-title"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
+import { removeMessageProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
+import { recordTombstones } from "@/lib/db/tombstones"
 import {
   carryPromptPreamble,
   stripPromptPreamble,
@@ -810,8 +812,11 @@ export async function commitHostStateAction(
       db.projectEnvironments,
       ...sessionOwnedRowTables(db),
       // The folder intents write `sessionFolders`, unfile member sessions and
-      // tombstone a deleted folder, all inside this ledger transaction.
+      // tombstone a deleted folder, all inside this ledger transaction. The
+      // tombstones serve the message deletes below too.
       ...folderWriteTables(db),
+      // A truncate or a regenerate deletes messages, and their index with them.
+      ...searchProjectionStores(db),
     ],
     async () => {
       const meta = await db.hostStateMeta.get(HOST_STATE_META_ID)
@@ -2058,7 +2063,11 @@ async function persistBusinessProjection(
         )
         if (!plan) throw new HostStateStoreError("host_state_regenerate_anchor_moved")
         if (plan.upserts.length > 0) await db.messages.bulkPut(plan.upserts)
-        if (plan.deleteIds.length > 0) await db.messages.bulkDelete(plan.deleteIds)
+        if (plan.deleteIds.length > 0) {
+          await recordTombstones("messages", plan.deleteIds, now, undefined, db)
+          await db.messages.bulkDelete(plan.deleteIds)
+          await removeMessageProjections(db, plan.deleteIds)
+        }
         markSessionDirty(action.sessionId)
         await db.sessions.update(action.sessionId, {
           activeBranchByGroup: withoutBranchSelection(session, plan.groupId),
@@ -2175,10 +2184,13 @@ async function persistBusinessProjection(
       const removed = messages.slice(keepThrough + 1)
       if (removed.length > 0) {
         const removedIds = removed.map((message) => message.id)
+        await recordTombstones("messages", removedIds, now, undefined, db)
         await Promise.all([
           db.messages.bulkDelete(removedIds),
           db.messageMediaRefs.where("messageId").anyOf(removedIds).delete(),
         ])
+        await removeMessageProjections(db, removedIds)
+        markSessionDirty(action.sessionId)
       }
       const last = keepThrough >= 0 ? messages[keepThrough] : undefined
       const lastText = last

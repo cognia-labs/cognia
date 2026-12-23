@@ -6,20 +6,21 @@ import {
   RESULT_PREVIEW_MAX_CHARS,
   RESULT_TITLE_MAX_CHARS,
   countChatResults,
-  deleteChatResultsForMessages,
-  deleteChatResultsForSession,
   getChatResultIndexState,
   projectMessageResults,
   putChatResultRows,
   reconcileSessionResults,
   searchChatResultPage,
-  setChatResultIndexState,
   type ChatResultIndexRow,
+  type ChatResultIndexStateRow,
 } from "./chat-result-index"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
 jest.setTimeout(30_000)
+
+const setState = async (patch: Partial<ChatResultIndexStateRow>) =>
+  getDb().chatResultIndexState.put({ ...(await getChatResultIndexState()), ...patch })
 
 function message(over: Partial<StoredMessage> = {}): StoredMessage {
   return {
@@ -316,7 +317,7 @@ describe("the result index table", () => {
       ),
       row({ resultId: "a:1", sessionId: "a", createdAt: 2 }),
     ])
-    await setChatResultIndexState({ complete: true })
+    await setState({ complete: true })
     const page = await searchChatResultPage({ limit: 5, sessionId: "a", scanLimit: 10 })
     expect(page.rows.map((r) => r.resultId)).toEqual(["a:1", "a:0"])
     expect(page.shortfall).toBeUndefined()
@@ -379,7 +380,7 @@ describe("the result index table", () => {
   it("says the index is still backfilling when the walk reached its oldest row", async () => {
     await putChatResultRows([row()])
     expect((await searchChatResultPage({ needle: "nothing", limit: 5 })).shortfall).toBe("indexing")
-    await setChatResultIndexState({ complete: true })
+    await setState({ complete: true })
     expect((await searchChatResultPage({ needle: "nothing", limit: 5 })).shortfall).toBeUndefined()
   })
 
@@ -388,30 +389,6 @@ describe("the result index table", () => {
     const controller = new AbortController()
     controller.abort()
     await expect(searchChatResultPage({ limit: 5, signal: controller.signal })).rejects.toThrow()
-  })
-
-  // A stale result row is worse than a stale search projection: a stale hit
-  // jumps nowhere, but a stale result is INLINED into a prompt.
-  it("drops a message's rows by message id", async () => {
-    await putChatResultRows([
-      row({ resultId: "m1:0" }),
-      row({ resultId: "m1:1" }),
-      row({ resultId: "m2:0", messageId: "m2" }),
-    ])
-    await deleteChatResultsForMessages(["m1"])
-    expect((await loadNewestChatResults(10)).map((r) => r.resultId)).toEqual(["m2:0"])
-  })
-
-  it("drops a session's rows", async () => {
-    await putChatResultRows([row(), row({ resultId: "x", sessionId: "s2" })])
-    await deleteChatResultsForSession("s1")
-    expect((await loadNewestChatResults(10)).map((r) => r.sessionId)).toEqual(["s2"])
-  })
-
-  it("is a no-op for an empty delete", async () => {
-    await putChatResultRows([row()])
-    await deleteChatResultsForMessages([])
-    expect(await countChatResults()).toBe(1)
   })
 
   // Edits and truncation REMOVE messages; an append-only index would keep
@@ -431,7 +408,7 @@ describe("the result index table", () => {
       complete: false,
       oldestProjectedAt: null,
     })
-    await setChatResultIndexState({ oldestProjectedAt: 7, oldestProjectedId: "m", complete: true })
+    await setState({ oldestProjectedAt: 7, oldestProjectedId: "m", complete: true })
     expect(await getChatResultIndexState()).toMatchObject({
       oldestProjectedAt: 7,
       oldestProjectedId: "m",

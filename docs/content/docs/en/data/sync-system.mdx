@@ -69,7 +69,7 @@ flowchart TB
     RPC[cognia-companion-rpc/src/rpc/data_sync.rs<br/>sync_pull arm]
     Registry[sync_registry.rs<br/>default_tables · 48]
     Bridge[sync_bridge.rs<br/>SyncBridge.pull · 30 s]
-    Source[lib/sync/desktop-sync-source.ts<br/>readDexieDelta · finalizeDelta]
+    Source[lib/sync/desktop-sync-source.ts<br/>readDexieDelta · readTableDelta]
     Tomb[lib/db/tombstones.ts<br/>syncTombstones]
     Hooks[host-table-invalidation.ts<br/>Dexie hooks]
     Inval[host-invalidate.ts<br/>150 ms coalesce]
@@ -111,7 +111,7 @@ flowchart TB
 | `lib/sync/handlers/base.ts` | `runSyncHandler`: one table's pull, the `has_more` page loop, sliced `bulkPut` / `bulkDelete`, `classifyTransportError` |
 | `lib/sync/handlers/*.ts` | One handler per table (38 files, 48 syncers); per-table `rowFilter`, `applyRows` merges and pending-write masks |
 | `lib/sync/handlers/app-settings.ts` | The `settings` merge over `CROSS_PLATFORM_SETTING_KEYS` |
-| `lib/sync/cursor-store.ts` | `loadCursors` / `saveCursor` / `clearCursorsForServer` over `hostSyncCursors` |
+| `lib/sync/cursor-store.ts` | `loadCursors` / `saveCursor` over `hostSyncCursors` |
 | `lib/sync/scheduling.ts` | `whenIdle` / `yieldToMain`, used between stages and pages |
 | `lib/db/mobile-outbound-queue.ts` | The durable write queue: enqueue, claim, retry, dead-letter |
 | `components/providers/companion-boot-provider.tsx` | Mobile wiring: critical stage first, then the triggers |
@@ -121,9 +121,10 @@ flowchart TB
 
 | File | Purpose |
 | --- | --- |
-| `lib/sync/desktop-sync-source.ts` | `installDesktopSyncSource`: answers `companion://sync-pull-request` from Dexie; `readDexieDelta` (one branch per table), `readCursorDelta` (paged tables), `finalizeDelta` (tombstones and `next_since`) |
-| `lib/db/tombstones.ts` | `recordTombstones`, `readTombstonesSince`, `pruneTombstones` (90-day retention) |
-| `lib/sync/host-table-invalidation.ts` | `SYNC_TABLE_SOURCES` and the Dexie hooks that announce a change to any synced table |
+| `lib/sync/desktop-sync-source.ts` | `installDesktopSyncSource`: answers `companion://sync-pull-request` from Dexie; `readDexieDelta` (one branch per table), `readCursorDelta` (paged tables) |
+| `lib/sync/delta.ts` | `readTableDelta` / `readTableSnapshot`: a table's rows, tombstones and `next_since` from one transaction, cut into pages where the table grows with use |
+| `lib/db/tombstones.ts` | `recordTombstones`, `nextSyncStampInDb` (the stamp a client's cursor will reach), `readTombstonesSinceInDb`, `pruneTombstones` (90-day retention) |
+| `lib/sync/host-table-invalidation.ts` | The Dexie hooks that announce a change to any synced table (`SYNC_TABLE_SOURCES` in the governance catalog) |
 | `lib/sync/host-invalidate.ts` | `publishSyncInvalidate`: per-table 150 ms coalescing of `sync://invalidate` |
 | `lib/headless/runtimes/desktop-sync-source.ts` | The headless brain's registration: the same source with the socket bridge |
 | `components/providers/desktop-sync-source-provider.tsx` | Desktop (Tauri) installation of the source and the invalidation hooks |
@@ -167,7 +168,7 @@ sequenceDiagram
       Br->>S: companion://sync-pull-request
       S->>S: account check against the unlocked account
       S->>D: readDexieDelta / readCursorDelta
-      S->>D: readTombstonesSince(table, since)
+      S->>D: tombstones since the cursor, for the same table
       S-->>Br: companion_sync_pull_response (delta)
       Br-->>T: SyncDelta: rows, deleted_ids, next_since, next_cursor?, has_more?
     end
@@ -236,8 +237,8 @@ handler. Results come back in registry order.
 
 | Kind | Tables | How it advances |
 | --- | --- | --- |
-| Watermark | 44 tables | `since` is the highest `updatedAt` (else `createdAt`) seen, or the newest tombstone's `deletedAt`, whichever is later. The Host returns rows above it |
-| Opaque, paged | `messages`, `executionRuns`, `workflowRuns`, `connectorHeartbeats`, `goalEvents` (`PAGED_SYNC_TABLES`) | The client sends `cursor` (empty string to start); the Host returns `next_cursor` and `has_more`. The cursor is JSON of version, table, position, id and tombstone watermark, capped at 4096 bytes |
+| Watermark | Every table not listed below | `since` is the highest `updatedAt` (else `createdAt`) seen, or the newest tombstone's `deletedAt`, whichever is later. The Host returns rows above it, and `has_more` when a growing table has another page |
+| Opaque, paged | `messages`, `executionRuns`, `workflowRuns`, `connectorHeartbeats`, `goalEvents`, `sessionUsage`, `sessions`, `characters`, `skills`, `projects`, `sessionFolders`, `chatTemplates` (`PAGED_SYNC_TABLES`) | The client sends `cursor` (empty string to start); the Host returns `next_cursor` and `has_more`. The cursor is JSON of version, table, position, id and tombstone watermark, capped at 4096 bytes |
 
 Paged tables, as read by `readCursorDelta`:
 
@@ -254,6 +255,17 @@ Paged tables, as read by `readCursorDelta`:
   events per goal). It records no tombstones: a deleted goal's `goals` tombstone removes its events
   on the client, which also trims each goal to the same 5000. `judge_parse_failed.raw` is emptied.
 
+- **`sessionUsage`**: pages of 500 by `at` over the last 90 days, then by change revision.
+- **`sessions`, `characters`, `skills`, `projects`, `sessionFolders`, `chatTemplates`**
+  (`REVISION_CURSOR_SYNC_TABLES`): a first walk over the primary key in pages of 500, then every
+  write by its revision, whatever its `updatedAt` says.
+
+A watermark table that grows with use (`issues`, `workflows`, `outboundQueue`, `issueEvents`, the
+Sites tables and others) is also sent in pages: at most 500 rows (`DELTA_PAGE_ROWS`) or 512 KiB
+(`DELTA_PAGE_BYTES`), so a page fits in one WebRTC message. A page always ends where a millisecond
+ends, because a numeric cursor cannot continue inside one. Tables a person or a plugin sets up, such
+as `adapterInstances`, `goals` and `plans`, are still sent whole.
+
 `memories` also starts with the newest 500 on a cold client, and requires
 `content_protocol_version: 1`. The handler keeps pulling while `has_more` is set, yielding to the main
 thread between pages, up to 100 pages per run; a page whose cursor does not advance is a `schema`
@@ -261,10 +273,20 @@ failure.
 
 ### Tombstones
 
-`finalizeDelta` folds `readTombstonesSince(table, since)` into every delta as `deleted_ids`, for
-every table. A Host deletion therefore reaches the client exactly when the delete path called
-`recordTombstones` (the session cascade records sessions, messages and session state with one
-timestamp). The registry's `has_tombstones` flag does not gate this; it is metadata returned by
+`readTableDelta` reads a table's rows and its tombstones in one transaction and returns the
+tombstones as `deleted_ids`, for every table. A page acknowledges deletions only up to where its rows
+end, and an id that holds a live row again is sent as a row, never as a deletion. A Host deletion
+therefore reaches the client exactly when the delete path called `recordTombstones`.
+
+Call `recordTombstones` before the delete, in the same transaction. Its stamp is the current time, or
+just past the newest row and tombstone of that table when the clock is behind them. Without that, a
+deletion made after the Host's clock was set back would sit behind every client's cursor.
+
+Tombstones are kept for 90 days. A client that has not synced a table for that long reads it again
+from zero and removes the mirrored rows the Host no longer sent (`SNAPSHOT_MIRROR_TABLES`). Rows
+created or edited on the client are kept. Tables whose first pull is only a recent window
+(`messages`, `memories`, `workflowRuns`, `sessionUsage`) are left out, since a missing row proves
+nothing there; the messages of a removed session go with it. The registry's `has_tombstones` flag does not gate this; it is metadata returned by
 `sync_list_tables`. The client applies `deleted_ids` with `bulkDelete` after the rows.
 
 ### Per-table behavior
@@ -290,7 +312,7 @@ Sync reads the Host's existing tables and adds three of its own:
   restart resumes where it stopped instead of pulling a full snapshot. `serverKey` namespaces the
   cursor by account and Host, so one phone paired to several Hosts keeps them apart.
 - `syncTombstones` (`[table+id]`): the Host records one row per genuine user deletion, in the same
-  transaction as the delete (`lib/db/tombstones.ts`), and folds them into each delta as
+  transaction as the delete and before it (`lib/db/tombstones.ts`), and sends them in each delta as
   `deleted_ids`. Rows are pruned after 90 days.
 - `mobileOutboundQueue`: the client's durable write queue (see Known Limitations).
 
@@ -301,8 +323,10 @@ Sync reads the Host's existing tables and adds three of its own:
 `serverKey` is `companionCursorNamespace(config)`: the URI-encoded account namespace and Host id
 (`targetId`, else `deviceId`) joined by `:`. Cursors load once per Host, database and config
 generation. If `hostSyncCursors` holds another Host's key, the client clears every mirrored table
-except `settings` before pulling, so two Hosts never share one mirror. Cursors saved under the old
-device-id key are adopted.
+except `settings`, `outboundQueue` and `sessionUsage`, together with the message search index, before
+pulling, and drops every saved cursor with them, so two Hosts never share one mirror. A Host is
+recorded in `hostSyncCursors` before its first row is stored; if that write fails, the pull fails.
+Cursors saved under the old device-id key are adopted.
 
 ### Adding a table
 
@@ -310,7 +334,7 @@ device-id key are adopted.
    `SyncableTable` follows, and the typed maps below stop compiling until they have an entry.
 2. Add a descriptor to `default_tables()` in `crates/cognia-companion-bus/src/sync_registry.rs`.
 3. Add a branch to `readDexieDelta` in `lib/sync/desktop-sync-source.ts`, and a source table to
-   `SYNC_TABLE_SOURCES` in `lib/sync/host-table-invalidation.ts`.
+   `SYNC_TABLE_SOURCES` in `lib/data-governance/table-catalog.ts`.
 4. Write `lib/sync/handlers/<table>.ts` and register it in `DEFAULT_HANDLERS` with a stage and any
    `after` edges; add its `COMPANION_SYNC_DOMAINS` entry (sensitivity, cursor kind, deletion policy).
 5. Record tombstones in the table's delete path if deletions must reach clients.
@@ -373,12 +397,11 @@ transport errors; `runSyncHandler` raises `schema` and `upgrade_required` itself
 
 ## Known Limitations
 
-- **Tombstones are per table, and not every table records them.** A deletion reaches the client
-  only when the Host's delete path calls `recordTombstones`; sessions, messages, workflows,
-  characters, issues and most tables marked `has_tombstones: true` do. `botDefinitions` and
-  `botInstallations` are marked but their delete paths record nothing. Skills, memories, MCP servers, plugins and the template tables do not record a tombstone
-  on user delete yet, so a row deleted on the Host stays on the client. See
-  `docs/plans/2026-09-30-collaboration-multi-device-gap-analysis.md`, gap B2.
+- **Not every table records tombstones.** `COMPANION_SYNC_DELETE_STRATEGY` in
+  `lib/data-governance/table-catalog.ts` states how each table handles deletion. The ones marked
+  `retention-pruned` (`goalEvents`, `terminalHistory`, `connectorHeartbeats`,
+  `connectorCallbackBindings`) age out on both sides instead, so a row pruned on the Host can stay on
+  the client until its own limit removes it.
 - **The client writes through the outbound queue, not through sync.** Commands in
   `MOBILE_OUTBOUND_COMMANDS` are queued durably (`pending → sending → sent | deadlettered |
   rejected | conflicted`) and deduplicated by the Host's 24-hour idempotency ledger. Pending writes

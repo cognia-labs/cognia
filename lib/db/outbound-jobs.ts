@@ -871,10 +871,10 @@ export async function deleteOutboundJobs(
       const ids = "primaryKeys" in jobs ? await jobs.primaryKeys() : [...jobs]
       if (ids.length === 0) return 0
       for (const id of ids) await settleOutboundJobExecution(db, id)
+      if (options.tombstones !== false) await recordTombstones("outboundQueue", ids, options.now)
       await db.outboundQueue.bulkDelete(ids)
       for (const id of ids)
         await settleJobExecutionInsideTransaction(db, `outbound:${id}`, "cancelled")
-      if (options.tombstones !== false) await recordTombstones("outboundQueue", ids, options.now)
       return ids.length
     }
   )

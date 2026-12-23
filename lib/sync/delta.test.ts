@@ -1,94 +1,145 @@
-const mockReadTombstonesSince = jest.fn()
+/**
+ * @jest-environment jsdom
+ */
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 
-jest.mock("@/lib/db/tombstones", () => ({
-  readTombstonesSince: (...args: unknown[]) => mockReadTombstonesSince(...args),
-}))
+import { excludeLiveIds, readTableDelta, readTableSnapshot, type TableDeltaReader } from "./delta"
 
-import { excludeLiveKeys, finalizeDelta } from "./delta"
+interface Row {
+  id: string
+  updatedAt: number
+  body?: string
+  mirrored?: boolean
+}
 
-describe("finalizeDelta", () => {
-  beforeEach(() => {
-    mockReadTombstonesSince.mockReset()
-    mockReadTombstonesSince.mockResolvedValue({ ids: [], maxDeletedAt: 0 })
+describe("a paged table (S09)", () => {
+  const dbFixture = createDbTestFixture()
+  beforeAll(dbFixture.initialize)
+  beforeEach(dbFixture.restore)
+  afterAll(dbFixture.dispose)
+
+  const put = (rows: Row[]) => getDb().table("issues").bulkPut(rows)
+  const remove = async (id: string, deletedAt: number) => {
+    await getDb().table("issues").delete(id)
+    await getDb().syncTombstones.put({ table: "issues", id, deletedAt })
+  }
+  const reader = (over: Partial<TableDeltaReader<Row>> = {}) => ({
+    read: (since: number) => (db: ReturnType<typeof getDb>, limit: number) =>
+      db.table<Row>("issues").where("updatedAt").above(since).limit(limit).toArray(),
+    options: { pageRows: 3, ...over },
   })
 
-  it("advances the cursor to the newest row's updatedAt, falling back to createdAt", async () => {
-    const delta = await finalizeDelta(
-      "sessions",
-      [
-        { id: "a", updatedAt: 20 },
-        { id: "b", createdAt: 30 },
-      ],
-      10
-    )
-    expect(delta).toEqual({
-      rows: [
-        { id: "a", updatedAt: 20 },
-        { id: "b", createdAt: 30 },
-      ],
-      deleted_ids: [],
-      next_since: 30,
-      has_more: false,
-    })
-    expect(mockReadTombstonesSince).toHaveBeenCalledWith("sessions", 10, undefined)
+  /** Pull the way a client does: to the last page, each from where the last ended. */
+  async function drain(over: Partial<TableDeltaReader<Row>> = {}, from = 0) {
+    const { read, options } = reader(over)
+    const pages = []
+    for (let since = from; ;) {
+      const page = await readTableDelta<Row>("issues", since, { read: read(since), ...options })
+      pages.push(page)
+      if (!page.has_more) return pages
+      expect(page.next_since).toBeGreaterThan(since)
+      since = page.next_since
+    }
+  }
+  const idsOf = (pages: Array<{ rows: Row[] }>) =>
+    pages.map((page) => page.rows.map((row) => row.id).sort())
+
+  it("sends every row once, a page at a time", async () => {
+    await put(Array.from({ length: 7 }, (_, i) => ({ id: `r${i}`, updatedAt: i + 1 })))
+    expect(idsOf(await drain())).toEqual([["r0", "r1", "r2"], ["r3", "r4", "r5"], ["r6"]])
   })
 
-  it("folds in tombstones and lets a later deletion advance the cursor", async () => {
-    mockReadTombstonesSince.mockResolvedValue({ ids: ["gone", "a"], maxDeletedAt: 50 })
-    const delta = await finalizeDelta("sessions", [{ id: "a", updatedAt: 20 }], 10)
-    expect(delta.deleted_ids).toEqual(["gone"])
-    expect(delta.next_since).toBe(50)
-  })
-
-  it("bounds tombstones to the delivered page when more rows remain", async () => {
-    await finalizeDelta("messages", [{ id: "m", updatedAt: 40 }], 10, true)
-    expect(mockReadTombstonesSince).toHaveBeenCalledWith("messages", 10, 40)
-  })
-
-  it("reads the watermark through a custom cursor", async () => {
-    const delta = await finalizeDelta("sessionUsage", [{ id: "7" }], 3, false, (row) =>
-      Number(row.id)
-    )
-    expect(delta.next_since).toBe(7)
-  })
-
-  it("keeps the client's cursor when nothing changed", async () => {
-    const delta = await finalizeDelta("sessions", [], 12)
-    expect(delta).toEqual({ rows: [], deleted_ids: [], next_since: 12, has_more: false })
-  })
-})
-
-describe("excludeLiveKeys", () => {
-  it("drops tombstoned ids whose row is in the same delta, keyed by id", () => {
-    expect(
-      excludeLiveKeys("plugins", [{ id: "back" }, { id: "fresh" }], ["back", "gone", "also-gone"])
-    ).toEqual(["gone", "also-gone"])
-  })
-
-  it("keys templateDefinitions by storageKey rather than id", () => {
-    const rows = [{ id: "def-1", storageKey: "pkg/def-1@2" }]
-    expect(excludeLiveKeys("templateDefinitions", rows, ["pkg/def-1@2", "def-1"])).toEqual([
-      "def-1",
+  it("never cuts a page inside one instant", async () => {
+    await put([
+      { id: "a", updatedAt: 1 },
+      { id: "b", updatedAt: 2 },
+      { id: "tie-1", updatedAt: 3 },
+      { id: "tie-2", updatedAt: 3 },
+      { id: "z", updatedAt: 4 },
+    ])
+    expect(idsOf(await drain())).toEqual([
+      ["a", "b"],
+      ["tie-1", "tie-2", "z"],
     ])
   })
 
-  it("keys templatePackages by key rather than id", () => {
-    const rows = [{ id: "pkg-row", key: "acme/pack" }]
-    expect(excludeLiveKeys("templatePackages", rows, ["acme/pack", "pkg-row"])).toEqual(["pkg-row"])
+  it("sends an instant over the limit whole", async () => {
+    await put([
+      ...Array.from({ length: 9 }, (_, i) => ({ id: `tie-${i}`, updatedAt: 5 })),
+      { id: "after", updatedAt: 6 },
+    ])
+    const pages = await drain()
+    expect(pages.map((page) => page.rows.length)).toEqual([9, 1])
   })
 
-  it("returns the ids unchanged (as a copy) when the delta carries no rows", () => {
-    const deleted = ["a", "b"]
-    const result = excludeLiveKeys("sessions", [], deleted)
-    expect(result).toEqual(["a", "b"])
-    expect(result).not.toBe(deleted)
+  it("bounds a page by the bytes its rows take on the wire", async () => {
+    const body = "\u4e2d".repeat(100) // 300 bytes encoded
+    await put(Array.from({ length: 4 }, (_, i) => ({ id: `r${i}`, updatedAt: i + 1, body })))
+    expect(idsOf(await drain({ pageRows: 100, pageBytes: 700 }))).toEqual([
+      ["r0", "r1"],
+      ["r2", "r3"],
+    ])
+    // What a projection drops does not count.
+    const slim = await drain({
+      pageRows: 100,
+      pageBytes: 700,
+      wire: ({ body: _body, ...row }) => row,
+    })
+    expect(slim).toHaveLength(1)
+    // A row over the limit by itself still crosses.
+    expect(idsOf(await drain({ pageRows: 100, pageBytes: 10 }))).toHaveLength(4)
   })
 
-  it("returns an empty list when nothing was deleted", () => {
-    expect(excludeLiveKeys("sessions", [{ id: "s1" }], [])).toEqual([])
+  it("reads past rows it does not serve", async () => {
+    await put([
+      ...Array.from({ length: 10 }, (_, i) => ({ id: `m${i}`, updatedAt: i + 1, mirrored: true })),
+      { id: "own", updatedAt: 20 },
+    ])
+    expect(idsOf(await drain({ serves: (row) => !row.mirrored }))).toEqual([["own"]])
   })
 
-  it("ignores rows that are null or carry a non-string key", () => {
-    expect(excludeLiveKeys("plugins", [null, { id: 7 }, {}], ["7", "x"])).toEqual(["7", "x"])
+  it("holds back a deletion newer than the page it sends", async () => {
+    await put(Array.from({ length: 5 }, (_, i) => ({ id: `r${i}`, updatedAt: (i + 1) * 10 })))
+    await remove("gone-early", 15)
+    await remove("gone-late", 45)
+    const pages = await drain()
+    expect(pages.map((page) => page.deleted_ids)).toEqual([["gone-early"], ["gone-late"]])
+    expect(pages.map((page) => page.next_since)).toEqual([30, 50])
+  })
+
+  it("sends a key deleted and made again as a row, wherever its own page is", async () => {
+    await put([
+      { id: "back", updatedAt: 1 },
+      { id: "x", updatedAt: 20 },
+    ])
+    await getDb().syncTombstones.put({ table: "issues", id: "back", deletedAt: 10 })
+    // The client already passed the row's own time; only its tombstone is new.
+    const { read, options } = reader()
+    const page = await readTableSnapshot<Row>("issues", 5, { read: read(5), ...options })
+    expect(page.rows.map((row) => row.id).sort()).toEqual(["back", "x"])
+    expect(page.deletedIds).toEqual([])
+  })
+
+  it("compares tombstones with the table's own key, which is not always its id", async () => {
+    await getDb()
+      .table("templateDefinitions")
+      .put({ id: "def-1", storageKey: "pkg/def-1@2", updatedAt: 20 })
+    await getDb().syncTombstones.bulkPut([
+      { table: "templateDefinitions", id: "pkg/def-1@2", deletedAt: 10 },
+      { table: "templateDefinitions", id: "def-1", deletedAt: 10 },
+    ])
+    const page = await readTableSnapshot<Row>("templateDefinitions", 0, {
+      read: (db) => db.table<Row>("templateDefinitions").toArray(),
+    })
+    expect(page.deletedIds).toEqual(["def-1"])
+  })
+})
+
+describe("excludeLiveIds", () => {
+  it("drops tombstoned ids whose row is in the same delta", () => {
+    expect(excludeLiveIds([{ id: "back" }, { id: "fresh" }], ["back", "gone"])).toEqual(["gone"])
+    expect(excludeLiveIds([], ["a", "b"])).toEqual(["a", "b"])
+    expect(excludeLiveIds([{ id: "s1" }], [])).toEqual([])
   })
 })

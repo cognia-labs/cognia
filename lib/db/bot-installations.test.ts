@@ -230,7 +230,7 @@ describe("botInstallations", () => {
   })
 
   it("publishes the removal to a paired client's next delta (B25)", async () => {
-    const { finalizeDelta } = await import("@/lib/sync/delta")
+    const { readDexieDelta } = await import("@/lib/sync/desktop-sync-source")
     await getDb().syncTombstones.clear()
     const row = await installBot(input())
     // The client's cursor after it last mirrored the installation.
@@ -238,7 +238,7 @@ describe("botInstallations", () => {
 
     await uninstallBot(row.id, since + 5)
 
-    const delta = await finalizeDelta("botInstallations", [], since)
+    const delta = await readDexieDelta("botInstallations", since)
     expect(delta.deleted_ids).toEqual([row.id])
     expect(delta.next_since).toBe(since + 5)
   })

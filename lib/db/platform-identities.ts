@@ -197,10 +197,10 @@ export async function mergeIdentities(
       updatedAt: now,
     }
     await db.platformIdentities.put(merged)
-    await db.platformIdentities.delete(secondaryId)
     // The absorbed row is the one genuine deletion this directory performs;
     // without the tombstone a paired client would list the contact twice.
     await recordTombstones("platformIdentities", [secondaryId], now)
+    await db.platformIdentities.delete(secondaryId)
     return { ok: true, primary: merged }
   })
 }

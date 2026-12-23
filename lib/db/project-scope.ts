@@ -17,6 +17,8 @@ import { loggers } from "@cognia/logging"
 import { collectUnreferencedMessageMedia } from "./message-media-refs"
 import { managedGatewayLinksOf } from "@/lib/ai/agent/external/session/session-models"
 import { stampOrganizationalWrite } from "./session-row-stamps"
+import { removeMessageProjections, searchProjectionStores } from "./chat-search-text"
+import { recordTombstones } from "./tombstones"
 
 export { DEFAULT_PROJECT_ID } from "./project-defaults"
 
@@ -649,6 +651,7 @@ export async function deleteProjectCascade(
     ...libraryProjectCascadeTables(db),
     db.artifactAppInstalls,
     db.sessionFolders,
+    ...searchProjectionStores(db),
     ...(settle ? [db.projects] : []),
   ]
   const orphanCandidates = new Set<string>()
@@ -742,6 +745,24 @@ export async function deleteProjectCascade(
       .where("projectId")
       .equals(projectId)
       .primaryKeys()) as string[]
+    // The workspace's folders go too, as a folder delete does, each with a
+    // tombstone for a paired device.
+    const deletedFolderIds = (await db.sessionFolders
+      .where("projectId")
+      .equals(projectId)
+      .primaryKeys()) as string[]
+    // Deletion evidence comes first, on this captured database: its stamps have
+    // to pass the rows', and the cascade fails if it cannot be committed.
+    for (const [table, ids] of [
+      ["sessions", sessionIds],
+      ["sessionState", sessionIds],
+      ["messages", deletedMessageIds],
+      ["goals", deletedGoalIds],
+      ["plans", deletedPlanIds],
+      ["workflowRuns", deletedRunIds],
+      ["sessionFolders", deletedFolderIds],
+    ] as const)
+      await recordTombstones(table, ids, now, undefined, db)
     if (sessionIds.length > 0) {
       const refs = await db.messageMediaRefs.where("sessionId").anyOf(sessionIds).toArray()
       for (const ref of refs) orphanCandidates.add(ref.hash)
@@ -776,13 +797,8 @@ export async function deleteProjectCascade(
     // from a conversation that moved out follows that conversation instead.
     const library = await deleteLibraryItemsForProjectInTransaction(db, projectId, sessionIds)
     for (const hash of library.released) orphanCandidates.add(hash)
-    // The workspace's folders go too, as a folder delete does: a
-    // conversation still filed in one (one of no workspace can be) is unfiled
-    // and stamped, and each folder leaves a tombstone for a paired device.
-    const deletedFolderIds = (await db.sessionFolders
-      .where("projectId")
-      .equals(projectId)
-      .primaryKeys()) as string[]
+    // A conversation still filed in one of the deleted folders (one of no
+    // workspace can be) is unfiled and stamped.
     if (deletedFolderIds.length > 0) {
       await db.sessions
         .where("folderId")
@@ -793,17 +809,7 @@ export async function deleteProjectCascade(
         })
       await db.sessionFolders.bulkDelete(deletedFolderIds)
     }
-    // Keep deletion evidence on this captured database and fail the cascade if
-    // it cannot be committed; a delayed draft must not resurrect deleted data.
-    await db.syncTombstones.bulkPut([
-      ...sessionIds.map((id) => ({ table: "sessions" as const, id, deletedAt: now })),
-      ...sessionIds.map((id) => ({ table: "sessionState" as const, id, deletedAt: now })),
-      ...deletedMessageIds.map((id) => ({ table: "messages" as const, id, deletedAt: now })),
-      ...deletedGoalIds.map((id) => ({ table: "goals" as const, id, deletedAt: now })),
-      ...deletedPlanIds.map((id) => ({ table: "plans" as const, id, deletedAt: now })),
-      ...deletedRunIds.map((id) => ({ table: "workflowRuns" as const, id, deletedAt: now })),
-      ...deletedFolderIds.map((id) => ({ table: "sessionFolders" as const, id, deletedAt: now })),
-    ])
+    await removeMessageProjections(db, deletedMessageIds)
     await settle?.(["media", "runtime-objects", "vectors"])
   })
 

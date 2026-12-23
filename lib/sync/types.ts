@@ -7,6 +7,7 @@
  */
 
 import {
+  COMPANION_SYNC_DELETE_STRATEGY,
   COMPANION_SYNC_PROTOCOL_TABLE_NAMES,
   type CompanionSyncProtocolTableName,
 } from "@/lib/data-governance/table-catalog"
@@ -37,6 +38,26 @@ export const PAGED_SYNC_TABLES: readonly SyncableTable[] = [
   ...REVISION_CURSOR_SYNC_TABLES,
 ]
 
+/** A pull from zero brings only a recent window of these, so a row it lacks may still exist. */
+const WINDOWED_FIRST_PULL: ReadonlySet<SyncableTable> = new Set([
+  "messages",
+  "memories",
+  "workflowRuns",
+  "sessionUsage",
+])
+
+/**
+ * Tables a client can rebuild after its tombstones expired on the Host: a pull
+ * from zero is every row the Host serves, so a mirrored row missing from it
+ * was deleted.
+ */
+export const SNAPSHOT_MIRROR_TABLES: ReadonlySet<SyncableTable> = new Set(
+  SYNCABLE_TABLE_NAMES.filter(
+    (table) =>
+      COMPANION_SYNC_DELETE_STRATEGY[table] === "tombstoned" && !WINDOWED_FIRST_PULL.has(table)
+  )
+)
+
 export interface SyncCursor {
   /** Server-defined opaque cursor; defaults to 0 for the first sync. */
   since: number
@@ -44,6 +65,12 @@ export interface SyncCursor {
   assertCurrent?: () => void
   /** Versioned row/tombstone continuation returned by a cursor-aware host. */
   cursor?: string
+  /**
+   * Set while a {@link SNAPSHOT_MIRROR_TABLES} table is rebuilt: the keys seen
+   * since its pull from zero began, over as many runs as that takes. Mirrored
+   * rows outside it are removed when the last page lands. Never serialized.
+   */
+  rebuild?: Set<string>
 }
 
 export interface SyncDelta<TRow> {
@@ -71,6 +98,8 @@ export interface SyncResult {
   /** Cursor saved after this run. */
   nextSince: number
   nextCursor?: string
+  /** Rows were held back (`SyncApplyHold`), so the pull stopped before them. */
+  held?: true
   /** Server time the snapshot was taken; for diagnostics only. */
   serverTime?: number
 }

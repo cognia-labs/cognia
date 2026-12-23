@@ -43,7 +43,7 @@ import type { Transport } from "@/lib/tauri/transport-types"
 import type { ItemOwner, OwnedItemKind } from "@cognia/plugin-contract/types/placement/item-owner"
 import type { ScheduledTask, ScheduledTaskStatus } from "@/types/scheduler"
 
-import type { HostFacts } from "./host-facts"
+import { readHostTable, type HostFacts } from "./host-facts"
 import type { MigrationBlocker, MigrationItemRef, MigrationNote } from "./types"
 
 export interface LoadedScheduledTask {
@@ -742,11 +742,9 @@ export async function remoteStatus(
     const row = answer?.rows?.find((candidate) => candidate.id === remoteItemId)
     return row && typeof row.status === "string" ? row.status : null
   }
-  const delta = await transport.call<{ rows?: Array<{ id?: unknown; enabled?: unknown }> }>(
-    "sync_pull",
-    { table: "adapterInstances", since: 0, content_protocol_version: 1 }
+  const row = (await readHostTable(transport, "adapterInstances")).find(
+    (candidate) => candidate.id === remoteItemId
   )
-  const row = delta?.rows?.find((candidate) => candidate.id === remoteItemId)
   if (!row) return null
   return row.enabled === true ? "enabled" : "disabled"
 }

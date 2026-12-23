@@ -51,7 +51,7 @@ describe("chat template mobile sync", () => {
 
     const outcome = await syncChatTemplates({ call } as never, { since: 0 })
 
-    expect(mirror.bulkPut).toHaveBeenCalledWith([row])
+    expect(mirror.bulkPut).toHaveBeenCalledWith([{ ...row, syncedFromHostAt: 9 }])
     expect(mirror.bulkDelete).toHaveBeenCalledWith(["tpl_gone"])
     expect(outcome).toEqual({
       ok: true,

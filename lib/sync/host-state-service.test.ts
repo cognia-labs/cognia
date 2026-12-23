@@ -67,6 +67,7 @@ import {
   type HostStateSnapshot,
 } from "@cognia/agent-config-types/host-state"
 import { createDiagnostic } from "@cognia/diagnostics"
+import { reprojectMessages } from "@/lib/db/chat-search-text"
 import { activateAccountDatabase, __resetDbForTesting, getDb } from "@/lib/db/schema"
 import {
   __resetProjectedFailuresForTesting,
@@ -89,6 +90,8 @@ import type { InterruptedHostStateTurn } from "@/lib/work-submission/host-adapte
 import { replaceSessionTranscript } from "@/lib/db/messages"
 import { refusedHostMessageOf, refusedHostMessageId } from "@/lib/chat/refused-host-message"
 import { syncMessages } from "./handlers/messages"
+import { syncSessions } from "./handlers/sessions"
+import { __setCompanionConfigCacheForTests } from "@/lib/tauri/transport-companion"
 import { publishTopic } from "@/lib/runtime/topics"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
@@ -3738,6 +3741,72 @@ describe("HostStateService", () => {
     sync.stop()
   })
 
+  it("claims the mirror first, and leaves the sessions it lists removable by a rebuild (S04, S08)", async () => {
+    const db = getDb()
+    const row = (id: string) => ({ id, title: id, titleAuto: false, createdAt: 1, updatedAt: 1 })
+    await db.sessions.bulkPut([row("from-other-host")])
+    await db.hostSyncCursors.put({
+      serverKey: "acct:other-host",
+      table: "sessions",
+      since: 5,
+      lastSyncAt: 5,
+      lastError: null,
+    })
+    useChatStore.setState({ activeSessionId: null, openSessionIds: [], splitSessionId: null })
+    __setCompanionConfigCacheForTests({ accountId: "acct", targetId: "this-host" } as never)
+    const indexChannel = sessionIndexChannel(scope.runtimeTargetId)
+    const transport: Transport = {
+      subscribe: () => () => {},
+      call: async (command, payload) => {
+        if (command === "host_state_status") return writableStatus as never
+        const requested = payload!.channel as string
+        const state =
+          requested === indexChannel
+            ? {
+                kind: "session-index" as const,
+                channel: requested,
+                revision: 0,
+                sessions: ["listed", "opened"].map((sessionId) => ({
+                  sessionId,
+                  conversation: "present" as const,
+                  turn: "idle" as const,
+                  revision: 0,
+                  transcriptRevision: 0,
+                })),
+              }
+            : createEmptyHostStateSession(requested, "opened")
+        return {
+          channel: requested,
+          hostId,
+          hostGeneration: 4,
+          cutHostSeq: 8,
+          revision: 0,
+          digest: hostStateDigest(state as HostStateChannelState),
+          state,
+        } as never
+      },
+    }
+    try {
+      const sync = await installHostStateSyncForTarget({ transport, ...scope })
+      await sync.hydrateSession("opened")
+      sync.stop()
+      expect(await db.hostSyncCursors.toCollection().primaryKeys()).toEqual([
+        ["acct:this-host", "settings"],
+      ])
+      expect((await db.sessions.toCollection().primaryKeys()).sort()).toEqual(["listed", "opened"])
+
+      await db.sessions.put(row("made-here"))
+      const host = {
+        ...transport,
+        call: async () => ({ rows: [], deleted_ids: [], next_since: 20 }) as never,
+      }
+      await syncSessions(host, { since: 0, rebuild: new Set() })
+      expect(await db.sessions.toCollection().primaryKeys()).toEqual(["made-here"])
+    } finally {
+      __setCompanionConfigCacheForTests(null)
+    }
+  })
+
   it("records what the Host offers this caller, re-reads it on resync and forgets it on stop", async () => {
     const indexChannel = sessionIndexChannel(scope.runtimeTargetId)
     let supportedActions: HostStateIntentKind[] | undefined = ["session.rename", "turn.steer"]
@@ -4254,6 +4323,8 @@ describe("HostStateService", () => {
       createdAt: 2,
     })
     await getDb().chatDrafts.put({ sessionId: "session-1", text: "unsent", updatedAt: 2 })
+    await reprojectMessages(["m-1"])
+    expect(await getDb().chatSearchText.get("m-1")).toBeDefined()
     useChatStore.setState({ activeSessionId: "session-1" })
     const live = createEmptyHostStateSession(channel, "session-1")
     const snapshot: HostStateSnapshot = {
@@ -4296,6 +4367,7 @@ describe("HostStateService", () => {
     })
     await expect(getDb().sessions.get("session-1")).resolves.toBeUndefined()
     await expect(getDb().messages.get("m-1")).resolves.toBeUndefined()
+    await expect(getDb().chatSearchText.get("m-1")).resolves.toBeUndefined()
     await expect(getDb().chatDrafts.get("session-1")).resolves.toBeUndefined()
     expect(useChatStore.getState().activeSessionId).toBeNull()
     sync.stop()
@@ -4481,6 +4553,65 @@ describe("HostStateService", () => {
       parts: [{ type: "text", text: "survives reload" }],
       metadata: { hostState: { actionId: "pending-action", optimistic: true } },
     })
+    sync.stop()
+  })
+
+  it("takes a rejected send back out of the transcript and the search index", async () => {
+    const initial = createEmptyHostStateSession(channel, "session-1")
+    const rejected = action(
+      { kind: "message.enqueue", messageId: "rejected-message", text: "refused", attachments: [] },
+      { hostGeneration: 4, actionId: "rejected-action", baseRevision: undefined }
+    )
+    await getDb().messages.put({
+      id: "rejected-message",
+      sessionId: "session-1",
+      role: "user",
+      parts: [{ type: "text", text: "refused" }],
+      metadata: { hostState: { actionId: "rejected-action", optimistic: true } },
+      createdAt: 100,
+    })
+    await reprojectMessages(["rejected-message"])
+    await getDb().mobileOutboundQueue.put({
+      id: rejected.actionId,
+      accountId: scope.accountId,
+      targetId: scope.runtimeTargetId,
+      command: "host_state_submit",
+      payload: { actions: [rejected] },
+      status: "rejected",
+      attempts: 1,
+      createdAt: 100,
+      nextAttemptAt: 100,
+      idempotencyKey: rejected.actionId,
+      protocol: "host-state",
+      channel,
+      hostGeneration: 4,
+      clientId: rejected.clientId,
+      clientSeq: rejected.clientSeq,
+      actionId: rejected.actionId,
+    })
+    const snapshot: HostStateSnapshot = {
+      channel,
+      hostId,
+      hostGeneration: 4,
+      cutHostSeq: 8,
+      revision: 0,
+      digest: hostStateDigest(initial),
+      state: initial,
+    }
+    const transport: Transport = {
+      subscribe: () => () => undefined,
+      call: async (command) =>
+        (command === "host_state_status" ? writableStatus : snapshot) as never,
+    }
+
+    const sync = await installHostStateSync({
+      transport,
+      ...scope,
+      channels: async () => [channel],
+    })
+
+    await expect(getDb().messages.get("rejected-message")).resolves.toBeUndefined()
+    await expect(getDb().chatSearchText.get("rejected-message")).resolves.toBeUndefined()
     sync.stop()
   })
 

@@ -3,15 +3,12 @@
 import type { StoredMessage } from "@cognia/agent-config-types"
 
 import {
-  deleteMentionLinksForMessages,
-  deleteMentionLinksForSession,
   getMentionLinkState,
   listMentionLinksFor,
   mentionLinkId,
   projectMessageMentionLinks,
   putMentionLinks,
   reconcileSessionMentionLinks,
-  setMentionLinkState,
 } from "./mention-links"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
@@ -177,22 +174,6 @@ describe("the backlink table", () => {
     expect((await listMentionLinksFor("entity", "memory:mem_1")).length).toBe(1)
   })
 
-  it("drops a message's links", async () => {
-    await putMentionLinks([row(), row({ linkId: "x", messageId: "m2" })])
-    await deleteMentionLinksForMessages(["m1"])
-    expect((await listMentionLinksFor("entity", "memory:mem_1")).map((r) => r.messageId)).toEqual([
-      "m2",
-    ])
-  })
-
-  it("drops a session's links", async () => {
-    await putMentionLinks([row(), row({ linkId: "x", sessionId: "s2" })])
-    await deleteMentionLinksForSession("s1")
-    expect((await listMentionLinksFor("entity", "memory:mem_1")).map((r) => r.sessionId)).toEqual([
-      "s2",
-    ])
-  })
-
   // An edited turn REMOVES citations; an append-only index would keep claiming
   // a record is referenced by a message that no longer mentions it.
   it("reconciles a session against a fresh message list", async () => {
@@ -207,7 +188,13 @@ describe("the backlink table", () => {
 
   it("carries its own backfill watermark", async () => {
     expect(await getMentionLinkState()).toMatchObject({ complete: false })
-    await setMentionLinkState({ oldestProjectedAt: 9, oldestProjectedId: "m", complete: true })
+    await getDb().mentionLinkState.put({
+      id: "singleton",
+      oldestProjectedAt: 9,
+      oldestProjectedId: "m",
+      complete: true,
+      updatedAt: 1,
+    })
     expect(await getMentionLinkState()).toMatchObject({ oldestProjectedAt: 9, complete: true })
   })
 })

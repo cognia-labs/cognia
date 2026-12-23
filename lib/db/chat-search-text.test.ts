@@ -7,6 +7,7 @@ import {
   BACKFILL_BATCH_SIZE,
   DEFAULT_CHAT_SEARCH_STATE,
   backfillChatSearchTextStep,
+  clearSearchProjections,
   countChatSearchText,
   deleteChatSearchTextForMessages,
   deleteChatSearchTextForSession,
@@ -19,6 +20,8 @@ import {
   reprojectMessages,
   reprojectSession,
   readSessionChatSearchText,
+  removeMessageProjections,
+  removeSessionProjections,
   scanOlderChatSearchText,
   setChatSearchState,
   type ChatSearchTextRow,
@@ -38,6 +41,19 @@ import {
 } from "@/lib/accounts/content-cipher"
 import { createRecreatedDbTestFixture } from "./test-fixture"
 import { invalidateResidentCorpus, searchChatHistory } from "@/lib/chat/search/engine"
+import { purgeRevokedSharedSession } from "@/lib/collab/shared-chat-sync"
+import {
+  clearMessages,
+  commitMessageDelta,
+  deleteStoredMessage,
+  refreshDeletedMessageProjections,
+  replaceSessionTranscript,
+  truncateAfter,
+} from "./messages"
+import { deleteProjectCascade } from "./project-scope"
+import { clearResourceWorkbenchSession } from "./resource-workbench-sessions"
+import { bulkDeleteSessions } from "./sessions"
+import { sweepExpiredThreadHandoffTickets } from "./thread-handoff-tickets"
 
 async function loadNewestChatResults(limit: number) {
   return (await searchChatResultPage({ limit })).rows
@@ -795,5 +811,183 @@ describe("reprojectMessages (incremental)", () => {
       clearAccountDatabaseSelection()
       invalidateResidentCorpus()
     }
+  })
+})
+
+// Every removal has to happen in the commit that deletes the message: the
+// indexer's queue is lost when the process ends, so it takes no part here.
+jest.mock("@/lib/chat/search/indexer", () => ({
+  ...jest.requireActual<typeof import("@/lib/chat/search/indexer")>("@/lib/chat/search/indexer"),
+  markMessagesRemoved: jest.fn(),
+  markSessionRemoved: jest.fn(),
+  markSessionDirty: jest.fn(),
+  markMessagesDirty: jest.fn(),
+}))
+
+describe("projections and the messages they came from (S01-S03)", () => {
+  /** A message that has a row in all three projections. */
+  const indexed = (id: string, sessionId = "s1", createdAt = 1) =>
+    message({
+      id,
+      sessionId,
+      createdAt,
+      parts: [
+        { type: "text", text: `needle ${id}` },
+        {
+          type: "tool-search",
+          toolCallId: `call-${id}`,
+          state: "output-available",
+          input: {},
+          output: `output ${id}`,
+        },
+      ] as never,
+      metadata: { mentions: [{ kind: "entity", id: `issue:${id}`, label: id }] } as never,
+    })
+  async function indexedIds() {
+    const db = getDb()
+    return {
+      text: ((await db.chatSearchText.toCollection().primaryKeys()) as string[]).sort(),
+      results: [
+        ...new Set((await db.chatResultIndex.toArray()).map((row) => row.messageId)),
+      ].sort(),
+      links: [...new Set((await db.mentionLinks.toArray()).map((row) => row.messageId))].sort(),
+    }
+  }
+  const all = (...ids: string[]) => ({ text: ids, results: ids, links: ids })
+  /** What a deletion path does: the message and its projections in one commit. */
+  const deleteMessage = (id: string) => {
+    const db = getDb()
+    return db.transaction("rw", db.tables, async () => {
+      await db.messages.delete(id)
+      await removeMessageProjections(db, [id])
+    })
+  }
+
+  beforeEach(async () => {
+    const db = getDb()
+    await db.messages.bulkPut([indexed("m1", "s1", 1), indexed("m2", "s2", 2)] as never)
+    await reprojectSession("s1")
+    await reprojectSession("s2")
+    expect(await indexedIds()).toEqual(all("m1", "m2"))
+  })
+
+  it.each([
+    ["clearing a conversation", "s1", () => clearMessages("s1")],
+    ["deleting a message", "s1", () => deleteStoredMessage("m1")],
+    ["truncating at a message", "s1", () => truncateAfter("s1", "m1", { inclusive: true })],
+    ["a delta that deletes it", "s1", () => commitMessageDelta("s1", { deleteIds: ["m1"] })],
+    ["a transcript that omits it", "s1", () => replaceSessionTranscript("s1", [])],
+    ["deleting a conversation", "s1", () => bulkDeleteSessions(["s1"])],
+    ["clearing an aside", "s1", () => clearResourceWorkbenchSession("s1")],
+    ["deleting a workspace", "s1", () => deleteProjectCascade("p-gone")],
+    ["an expired handoff copy", "s1", () => sweepExpiredThreadHandoffTickets(2)],
+    ["a revoked shared conversation", "s1", () => purgeRevokedSharedSession("remote-1", "org-1")],
+    [
+      "a page of a storage cleanup",
+      "s1",
+      () => {
+        const db = getDb()
+        return db.transaction("rw", db.tables, async () => {
+          const row = (await db.messages.get("m1"))!
+          await db.messages.delete("m1")
+          await refreshDeletedMessageProjections(db, [row])
+        })
+      },
+    ],
+  ] as const)("%s takes all three with the message", async (path, sessionId, run) => {
+    const db = getDb()
+    await db.sessions.put({
+      id: sessionId,
+      title: "Doomed",
+      projectId: "p-gone",
+      createdAt: 1,
+      updatedAt: 1,
+      ...(path === "an expired handoff copy"
+        ? { handoffLock: { ticketId: "t", state: "frozen", targetHostRef: "h", at: 1 } }
+        : {}),
+      ...(path === "a revoked shared conversation"
+        ? { collaboration: { sessionId: "remote-1", orgId: "org-1" } }
+        : {}),
+    } as never)
+    await db.threadHandoffTickets.put({
+      ticketId: "t",
+      role: "target",
+      state: "preparing",
+      target: { sessionId },
+      history: [],
+      expiresAt: 1,
+    } as never)
+    await run()
+    expect(await db.messages.get("m1")).toBeUndefined()
+    expect(await indexedIds()).toEqual(all("m2"))
+    if (path !== "a page of a storage cleanup")
+      expect(await db.syncTombstones.get(["messages", "m1"])).toBeDefined()
+  })
+
+  it("removes all three by message, by session, and all at once with the checkpoints", async () => {
+    const db = getDb()
+    await removeMessageProjections(db, ["m1"])
+    expect(await indexedIds()).toEqual(all("m2"))
+    await removeSessionProjections(db, ["s2"])
+    expect(await indexedIds()).toEqual(all())
+    await backfillChatSearchTextStep()
+    expect(await indexedIds()).toEqual(all("m1", "m2"))
+    await clearSearchProjections(db)
+    expect(await indexedIds()).toEqual(all())
+    expect(await getChatSearchState()).toEqual(DEFAULT_CHAT_SEARCH_STATE)
+    expect((await getChatResultIndexState()).complete).toBe(false)
+    expect((await getMentionLinkState()).complete).toBe(false)
+  })
+
+  it("does not index a message again that was deleted while it was being projected", async () => {
+    const db = getDb()
+    const read = db.messages.bulkGet.bind(db.messages)
+    const spy = jest.spyOn(db.messages, "bulkGet").mockImplementationOnce((async (
+      ids: string[]
+    ) => {
+      const rows = await read(ids)
+      await deleteMessage("m1")
+      return rows
+    }) as never)
+    expect(await reprojectMessages(["m1", "m2"])).toMatchObject({
+      written: [{ messageId: "m2" }],
+      removed: ["m1"],
+    })
+    spy.mockRestore()
+    expect(await indexedIds()).toEqual(all("m2"))
+  })
+
+  it("does not index it again from a whole-session or a backfill pass either", async () => {
+    const db = getDb()
+    /** Runs `between` once a pass has read its messages and before it writes. */
+    const afterRead = (between: () => Promise<unknown>) => {
+      const transaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>
+      return jest.spyOn(db, "transaction").mockImplementationOnce((async (...args: unknown[]) => {
+        await between()
+        return transaction(...args)
+      }) as never)
+    }
+    afterRead(() => deleteMessage("m1"))
+    expect(await reprojectSession("s1")).toEqual({ written: [], removed: [] })
+    expect(await indexedIds()).toEqual(all("m2"))
+
+    afterRead(() => deleteMessage("m2"))
+    expect(await backfillChatSearchTextStep()).toEqual({ projected: 0, complete: true })
+    expect(await indexedIds()).toEqual(all())
+    jest.restoreAllMocks()
+  })
+
+  it("drops a backfill step whose walk was restarted underneath it", async () => {
+    const db = getDb()
+    const transaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>
+    await setChatSearchState({ oldestProjectedAt: 9, oldestProjectedId: "old", complete: false })
+    jest.spyOn(db, "transaction").mockImplementationOnce((async (...args: unknown[]) => {
+      await clearSearchProjections(db)
+      return transaction(...args)
+    }) as never)
+    expect(await backfillChatSearchTextStep()).toEqual({ projected: 0, complete: false })
+    jest.restoreAllMocks()
+    expect(await getChatSearchState()).toEqual(DEFAULT_CHAT_SEARCH_STATE)
+    expect(await backfillChatSearchTextStep()).toEqual({ projected: 2, complete: true })
   })
 })

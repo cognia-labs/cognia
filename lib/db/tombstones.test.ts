@@ -9,7 +9,7 @@ import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 
 import {
   recordTombstones,
-  readTombstonesSince,
+  readTombstonesSinceInDb,
   readTombstonesFrom,
   pruneTombstones,
   TOMBSTONE_RETENTION_MS,
@@ -39,7 +39,7 @@ describe("tombstones", () => {
     jest.spyOn(getDb().syncTombstones, "where").mockImplementationOnce(() => {
       throw new Error("read failed")
     })
-    await expect(readTombstonesSince("goals", 10)).rejects.toThrow("read failed")
+    await expect(readTombstonesSinceInDb(getDb(), "goals", 10)).rejects.toThrow("read failed")
   })
 
   it("records one row per id with a shared timestamp", async () => {
@@ -65,6 +65,84 @@ describe("tombstones", () => {
     expect(await getDb().syncTombstones.count()).toBe(0)
   })
 
+  it("stamps a deletion past the table's rows and tombstones, not before (S06)", async () => {
+    const db = getDb()
+    const stampOf = async (id: string) => (await db.syncTombstones.get(["labels", id]))?.deletedAt
+    await db.labels.put({ id: "doomed", updatedAt: 1000 } as never)
+    await db.transaction("rw", db.labels, db.syncTombstones, async () => {
+      await recordTombstones("labels", ["doomed"], 400)
+      await db.labels.delete("doomed")
+    })
+    expect(await stampOf("doomed")).toBe(1001)
+    await recordTombstones("labels", ["next"], 400)
+    expect(await stampOf("next")).toBe(1002)
+    // A clock ahead of both is used as it is, and other tables do not count.
+    await recordTombstones("labels", ["later"], 5000)
+    expect(await stampOf("later")).toBe(5000)
+    await recordTombstones("goals", ["g"], 400)
+    expect((await db.syncTombstones.get(["goals", "g"]))?.deletedAt).toBe(400)
+  })
+
+  it("stays in a transaction whose scope function is not async", async () => {
+    const db = getDb()
+    await db.agentPlans.put({ id: "p", updatedAt: 1000 } as never)
+    await db.transaction("rw", db.agentPlans, db.syncTombstones, () =>
+      Promise.all([recordTombstones("plans", ["p"], 400), db.agentPlans.delete("p")])
+    )
+    expect((await db.syncTombstones.get(["plans", "p"]))?.deletedAt).toBe(1001)
+  })
+
+  it("records from a transaction that does not hold the source table", async () => {
+    const db = getDb()
+    await db.labels.put({ id: "l", updatedAt: 1000 } as never)
+    await db.transaction("rw", db.syncTombstones, async () => {
+      await recordTombstones("labels", ["l"], 400)
+    })
+    expect((await db.syncTombstones.get(["labels", "l"]))?.deletedAt).toBe(400)
+  })
+
+  // Through the real delete paths, since the stamp only passes the deleted row
+  // when they record before they delete.
+  it.each([
+    ["labels", "labels", async () => (await import("./labels")).deleteLabel("doomed")],
+    ["plans", "agentPlans", async () => (await import("./plans")).deletePlan("doomed")],
+    ["plugins", "plugins", async () => (await import("./plugins")).deletePlugin("doomed")],
+    [
+      "twinDrafts",
+      "twinDrafts",
+      async () => (await import("./twin-drafts")).deleteTwinDraft("doomed"),
+    ],
+  ] as const)(
+    "sends a %s delete made after the clock was set back (S06)",
+    async (table, store, remove) => {
+      const { readDexieDelta } = await import("@/lib/sync/desktop-sync-source")
+      const db = getDb()
+      const T = 1_800_000_000_000
+      await db.table(store).clear()
+      await db.table(store).put({ id: "doomed", createdAt: T, updatedAt: T })
+      const { next_since } = await readDexieDelta(table, 0)
+      expect(next_since).toBe(T)
+      const clock = jest.spyOn(Date, "now").mockReturnValue(T - 50_000)
+      try {
+        await remove()
+      } finally {
+        clock.mockRestore()
+      }
+      expect(await db.table(store).get("doomed")).toBeUndefined()
+      expect((await readDexieDelta(table, next_since)).deleted_ids).toEqual(["doomed"])
+    }
+  )
+
+  it("drops the tombstone recorded ahead of a delete that fails", async () => {
+    const { deleteLabel } = await import("./labels")
+    const db = getDb()
+    await db.labels.put({ id: "kept", updatedAt: 1000 } as never)
+    jest.spyOn(db.labels, "delete").mockRejectedValueOnce(new Error("delete failed"))
+    await expect(deleteLabel("kept")).rejects.toThrow("delete failed")
+    expect(await db.labels.get("kept")).toBeDefined()
+    expect(await db.syncTombstones.get(["labels", "kept"])).toBeUndefined()
+  })
+
   it("is idempotent on the [table+id] primary key (latest wins)", async () => {
     await recordTombstones("sessions", ["s1"], 1)
     await recordTombstones("sessions", ["s1"], 2)
@@ -83,14 +161,14 @@ describe("tombstones", () => {
     await recordTombstones("sessions", ["a"], 10)
     await recordTombstones("sessions", ["b"], 50)
     await recordTombstones("messages", ["c"], 99)
-    const res = await readTombstonesSince("sessions", 20)
+    const res = await readTombstonesSinceInDb(getDb(), "sessions", 20)
     expect(res.ids).toEqual(["b"])
     expect(res.maxDeletedAt).toBe(50)
   })
 
   it("returns `since` as maxDeletedAt when nothing is newer", async () => {
     await recordTombstones("sessions", ["a"], 5)
-    const res = await readTombstonesSince("sessions", 10)
+    const res = await readTombstonesSinceInDb(getDb(), "sessions", 10)
     expect(res.ids).toEqual([])
     expect(res.maxDeletedAt).toBe(10)
   })
@@ -100,11 +178,11 @@ describe("tombstones", () => {
     await recordTombstones("messages", ["page-boundary"], 20)
     await recordTombstones("messages", ["later-deletion"], 30)
     await recordTombstones("sessions", ["other-table"], 15)
-    expect(await readTombstonesSince("messages", 10, 20)).toEqual({
+    expect(await readTombstonesSinceInDb(getDb(), "messages", 10, 20)).toEqual({
       ids: ["page-boundary"],
       maxDeletedAt: 20,
     })
-    expect(await readTombstonesSince("messages", 20)).toEqual({
+    expect(await readTombstonesSinceInDb(getDb(), "messages", 20)).toEqual({
       ids: ["later-deletion"],
       maxDeletedAt: 30,
     })

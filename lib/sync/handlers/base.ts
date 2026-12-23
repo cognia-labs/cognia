@@ -11,7 +11,7 @@ import type { Table } from "dexie"
 
 import { applyInSlices, yieldToMain } from "../scheduling"
 import type { SyncCursor, SyncDelta, SyncFailure, SyncOutcome, SyncableTable } from "../types"
-import { PAGED_SYNC_TABLES } from "../types"
+import { PAGED_SYNC_TABLES, SNAPSHOT_MIRROR_TABLES } from "../types"
 
 export interface SyncHandlerOptions<TRow extends { id: string }> {
   table: SyncableTable
@@ -19,8 +19,6 @@ export interface SyncHandlerOptions<TRow extends { id: string }> {
   getTable: () => Table<TRow, string>
   /** Optional row filter applied before the apply step (e.g. drop built-in rows). */
   rowFilter?: (row: TRow) => boolean
-  /** Host-owned mirrors with a complete, single-response cold snapshot. */
-  snapshotMirror?: { updatedAt: (row: TRow) => number; relatedTables?: string[] }
   /**
    * Optional override for how upsert rows are written. Defaults to
    * `getTable().bulkPut(rows)`. Used by the settings singleton to merge only
@@ -44,6 +42,8 @@ export interface SyncHandlerOptions<TRow extends { id: string }> {
    * Called once per slice, like {@link applyRows}.
    */
   applyDeletes?: (ids: string[], assertCurrent: () => void) => Promise<void>
+  /** The other stores {@link applyDeletes} writes, for the transaction a rebuild calls it in. */
+  relatedTables?: readonly string[]
   /** Override the write slice size (tests). */
   applySliceSize?: number
 }
@@ -72,6 +72,13 @@ export interface SyncApplyHold {
  * against the work it lets the browser interleave.
  */
 export const SYNC_APPLY_SLICE_SIZE = 200
+
+/** A mirrored row's own time, which any local edit moves away from its stamp. */
+function rowTime(row: object): number | undefined {
+  const { updatedAt, importedAt, ts, createdAt } = row as Record<string, number | Date | undefined>
+  const time = updatedAt ?? importedAt ?? ts ?? createdAt
+  return time === undefined ? undefined : new Date(time).getTime()
+}
 
 const SYNC_RPC = "sync_pull"
 export const RETRIEVAL_CONTENT_PROTOCOL_VERSION = 1
@@ -105,6 +112,7 @@ export async function runSyncHandler<TRow extends { id: string }>(
   let nextCursor = cursor.cursor
   let useCursor = PAGED_SYNC_TABLES.includes(opts.table) || nextCursor !== undefined
   let applied = 0
+  const { rebuild } = cursor
   const result = () => ({
     table: opts.table,
     applied,
@@ -211,13 +219,16 @@ export async function runSyncHandler<TRow extends { id: string }>(
 
     try {
       const t = target
-      const mirror = opts.snapshotMirror
+      const mirrored = SNAPSHOT_MIRROR_TABLES.has(opts.table)
       const sliceSize = opts.applySliceSize ?? SYNC_APPLY_SLICE_SIZE
       const applySlice = opts.applyRows ?? ((rows: TRow[]) => t.bulkPut(rows).then(() => undefined))
       const deleteSlice =
         opts.applyDeletes ?? ((ids: string[]) => t.bulkDelete(ids).then(() => undefined))
-      const upserts = mirror
-        ? filtered.map((row) => ({ ...row, syncedFromHostAt: mirror.updatedAt(row) }))
+      const upserts = mirrored
+        ? filtered.map((row) => {
+            const syncedFromHostAt = rowTime(row)
+            return syncedFromHostAt === undefined ? row : { ...row, syncedFromHostAt }
+          })
         : filtered
       await applyInSlices(upserts, sliceSize, async (slice) => {
         assertCurrent()
@@ -233,24 +244,29 @@ export async function runSyncHandler<TRow extends { id: string }>(
         await deleteSlice(slice as string[], assertCurrent)
         assertCurrent()
       })
-      if (mirror && page === 0 && since === 0 && !delta.has_more && !deferred) {
-        // Tombstones may have expired. Only a complete snapshot proves
-        // absence, and only unchanged copies are ours to evict. Check and
-        // remove in one transaction so a local edit cannot land in between.
-        const live = new Set(filtered.map((row) => row.id))
-        const stores = [t, ...(mirror.relatedTables ?? []).map((name) => t.db.table(name))]
-        applied += await t.db.transaction("rw", stores, async () => {
-          assertCurrent()
-          const stale = await t
-            .filter((row) => {
-              const stamp = (row as TRow & { syncedFromHostAt?: number }).syncedFromHostAt
-              return stamp !== undefined && stamp === mirror.updatedAt(row) && !live.has(row.id)
-            })
-            .primaryKeys()
-          if (stale.length) await deleteSlice(stale, assertCurrent)
-          assertCurrent()
-          return stale.length
-        })
+      if (rebuild) {
+        const key = t.schema.primKey.keyPath as string
+        const keyOf = (row: object) => String((row as Record<string, unknown>)[key])
+        for (const row of filtered) rebuild.add(keyOf(row))
+        for (const id of delta.deleted_ids) rebuild.delete(id)
+        if (!delta.has_more) {
+          // Only an unchanged copy is ours to evict: a row without a stamp was
+          // made here, and one whose time moved was edited here. Check and
+          // remove in one transaction so an edit cannot land in between.
+          const stores = [t, ...(opts.relatedTables ?? []).map((name) => t.db.table(name))]
+          applied += await t.db.transaction("rw", stores, async () => {
+            assertCurrent()
+            const stale = await t
+              .filter((row) => {
+                const stamp = (row as TRow & { syncedFromHostAt?: number }).syncedFromHostAt
+                return stamp !== undefined && stamp === rowTime(row) && !rebuild.has(keyOf(row))
+              })
+              .primaryKeys()
+            if (stale.length) await deleteSlice(stale, assertCurrent)
+            assertCurrent()
+            return stale.length
+          })
+        }
       }
     } catch (err: unknown) {
       try {
@@ -269,7 +285,7 @@ export async function runSyncHandler<TRow extends { id: string }>(
     if (deferredFrom !== undefined) {
       // Never past a deferred row, and never behind where this pull started.
       since = Math.max(since, Math.min(delta.next_since, deferredFrom - 1))
-      return { ok: true, result: result() }
+      return { ok: true, result: { ...result(), held: true } }
     }
     since = delta.next_since
     nextCursor = delta.next_cursor

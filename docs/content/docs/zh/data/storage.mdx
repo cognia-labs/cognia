@@ -52,7 +52,9 @@ pnpm audit:data-governance:test
 
 manifest 附带诊断性的写入者元数据（`writer`：pid、host、CLI 版本、写入时间），用于恢复错误信息；格式错误的元数据按缺失处理而非判为损坏。由于快照文件可能被多个进程共享，存储通过独占的 `${file}.lock` 锁文件（`cli/src/db/store-lock.ts`，复用 session-lease 原语：原子创建、pid 存活检测、心跳、过期回收）串行化写入者。抢占锁失败的进程成为只读跟随者：仍可恢复并读取快照，记录一次警告，但绝不刷盘、隔离、采纳或删除文件；状态通过 `CliDbHandle.mode`/`heldBy` 暴露。写入者若在运行中丢失心跳，同样切换为只读，而不与其他写入者争抢。
 
-serve brain 不使用这个快照存储。`cli/src/serve/persistence/` 把每个账号持久化在一个 SQLite 数据库中（`<home>/durability/<account>/sqlite/store.sqlite`，WAL，`synchronous=FULL`）：每个已提交的 Dexie 事务在 resolve 之前就是一次 SQLite `COMMIT`，大于 16 KiB 的二进制值放在旁边按内容寻址的旁文件里。周期性维护（WAL checkpoint、二进制 GC）按提交计数触发；只有当前 schema 偏离已固定的 schema 时才做整体重写，并且必须包含读取期间已接受的提交。`cognia-agent durability verify` 检查一次性副本并解码每一行；`durability compact` 离线执行 VACUUM。恢复即 Host 备份还原（ADR-0059，2026-11-15）。
+serve brain 不使用这个快照存储。`cli/src/serve/persistence/` 把每个账号持久化在一个 SQLite 数据库中（`<home>/durability/<account>/sqlite/store.sqlite`，WAL，`synchronous=FULL`）：每个已提交的 Dexie 事务在 resolve 之前就是一次 SQLite `COMMIT`，大于 16 KiB 的二进制值放在旁边按内容寻址的旁文件里。周期性维护（WAL checkpoint、二进制 GC）按提交计数触发；只有当前 schema 偏离已固定的 schema 时才做整体重写，并且必须包含读取期间已接受的提交。`cognia-agent durability verify` 检查该账号全部存储的一次性副本（`store.sqlite` 及同目录的 `db-*.sqlite`），解码每一行，校验每个被引用的旁文件，并把索引条目与对应记录逐一比较。发现任何故障时以 1 退出；`index-inconsistent` 表示只有派生的查找数据有误，因此 Host 备份仍会保留该存储并记录警告。`durability compact` 离线执行 VACUUM。恢复即 Host 备份还原（ADR-0059，2026-11-15）。
+
+磁盘存储的每个写事务都会在 `BEGIN` 前和 `COMMIT` 前各确认一次本进程仍拥有该存储；丢失锁的进程写入时得到 `ReadOnlyError`，仍可读取。从未拥有过存储的进程使用私有副本，退出时删除，因此任何承诺持久化的操作都要先检查 `CliDbHandle.mode`。
 
 ## 原生 SQLite 归属
 
@@ -81,6 +83,10 @@ Integration spool 与 workflow mirror 共用数据库路径，Companion AppStore
 ## 删除与保留
 
 使用领域删除入口，包括 `lib/db/sessions.ts` 和 `lib/db/project-scope.ts`。删除父记录时，应在事务内清理其拥有的派生数据及引用，并记录适用的同步 tombstone。普通会话分支和共享媒体有独立归属。
+
+数据设置中的清理与重置（`lib/storage/cleanup.ts`、`lib/data/clear.ts`）通过上述归属入口删除数据行，并一并删除其拥有的技能文件、凭据和其他 Agent 配置中的条目。预览返回其统计到的行，执行时只删除这些行。只有清空后会由归属方自动补回的表才能列入快速清理。完整重置会在 `localStorage` 中记录尚未完成的步骤（只记名称，`lib/data/reset-journal.ts`），中断后可在同一页面继续完成。
+
+`recordTombstones` 要在同一事务中先于删除执行：它的时间戳必须晚于被删除行自身的时间戳。
 
 媒体清理复用 `lib/db/message-media-refs.ts` 中的引用 hash 和宽限期。少量候选不得扫描整个媒体库；提交后的垃圾回收失败，不应把已提交的父记录删除报告为回滚。
 

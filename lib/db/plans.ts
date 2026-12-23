@@ -209,11 +209,11 @@ export async function deletePlan(id: string): Promise<void> {
     const db = getDb()
     return db.transaction("rw", db.agentPlans, db.agentPlanEvents, db.syncTombstones, () =>
       Promise.all([
-        db.agentPlanEvents.where("planId").equals(id).delete(),
-        db.agentPlans.delete(id),
         // Paired clients mirror plans as `plans` and hear about a delete only
         // through this tombstone.
         recordTombstones("plans", [id]),
+        db.agentPlanEvents.where("planId").equals(id).delete(),
+        db.agentPlans.delete(id),
       ]).then(() => undefined)
     )
   })
@@ -237,9 +237,9 @@ export async function deletePlansForSessionsInTransaction(
     .anyOf([...sessionIds])
     .primaryKeys()) as string[]
   if (ids.length === 0) return []
+  await recordTombstones("plans", ids, at)
   await db.agentPlanEvents.where("planId").anyOf(ids).delete()
   await db.agentPlans.bulkDelete(ids)
-  await recordTombstones("plans", ids, at)
   return ids
 }
 

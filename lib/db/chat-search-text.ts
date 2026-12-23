@@ -33,22 +33,8 @@ import { getMessageMentions } from "@/lib/chat/mentions/read"
 // (`@result:` / `^`) and the backlink index (which turns cited which record)
 // ride along on the walk that is already paying for it rather than opening two
 // more. What each table KEEPS is entirely different; only the read is shared.
-import {
-  deleteChatResultsForMessages,
-  deleteChatResultsForSession,
-  projectMessageResults,
-  putChatResultRows,
-  reconcileSessionResults,
-  setChatResultIndexState,
-} from "./chat-result-index"
-import {
-  deleteMentionLinksForMessages,
-  deleteMentionLinksForSession,
-  projectMessageMentionLinks,
-  putMentionLinks,
-  reconcileSessionMentionLinks,
-  setMentionLinkState,
-} from "./mention-links"
+import { projectMessageResults, reconcileSessionResults } from "./chat-result-index"
+import { projectMessageMentionLinks, reconcileSessionMentionLinks } from "./mention-links"
 import { captureDatabaseScope, getDb } from "./schema"
 import { readVerifiedSessionListRows } from "./session-list"
 
@@ -200,31 +186,118 @@ export function projectMessageToSearchRow(message: StoredMessage): ChatSearchTex
 }
 
 /** Upsert a batch of projections. Idempotent by `messageId`. */
-export async function putChatSearchText(rows: readonly ChatSearchTextRow[]): Promise<void> {
+export async function putChatSearchText(
+  rows: readonly ChatSearchTextRow[],
+  db: ReturnType<typeof getDb> = getDb()
+): Promise<void> {
   if (rows.length === 0) return
-  await getDb().chatSearchText.bulkPut(rows as ChatSearchTextRow[])
+  await db.chatSearchText.bulkPut(rows as ChatSearchTextRow[])
+}
+
+type ProjectionDb = ReturnType<typeof getDb>
+
+/**
+ * Every store that holds something derived from `messages`: the three
+ * projections and their backfill checkpoints.
+ *
+ * Whoever deletes a message owns removing its projections, in the transaction
+ * that deletes it: add these stores to that transaction and call
+ * {@link removeMessageProjections} (or the session or source-switch form) in
+ * it. The indexer's queue lives in memory, so a removal left to it is lost
+ * when the process ends first, and nothing later notices: the backfill walks
+ * messages, never projections without one.
+ */
+export function searchProjectionStores(db: ProjectionDb) {
+  return [
+    db.chatSearchText,
+    db.chatResultIndex,
+    db.mentionLinks,
+    db.chatSearchState,
+    db.chatResultIndexState,
+    db.mentionLinkState,
+  ]
 }
 
 /**
- * Drop projections for specific messages. Called from the message delete /
- * truncate paths — a surviving projection would keep producing hits that jump to
- * a message that is no longer there.
+ * Remove what was derived from these messages. Runs in the caller's
+ * transaction over {@link searchProjectionStores}. The result rows matter
+ * most: a stale hit jumps nowhere, a stale result is inlined into a prompt as
+ * though the message still said it.
  */
+export async function removeMessageProjections(
+  db: ProjectionDb,
+  ids: readonly string[]
+): Promise<void> {
+  if (ids.length === 0) return
+  await db.chatSearchText.bulkDelete([...ids])
+  await db.chatResultIndex
+    .where("messageId")
+    .anyOf([...ids])
+    .delete()
+  await db.mentionLinks
+    .where("messageId")
+    .anyOf([...ids])
+    .delete()
+}
+
+/** {@link removeMessageProjections} for every message of these sessions. */
+export async function removeSessionProjections(
+  db: ProjectionDb,
+  sessionIds: readonly string[]
+): Promise<void> {
+  if (sessionIds.length === 0) return
+  for (const store of [db.chatSearchText, db.chatResultIndex, db.mentionLinks])
+    await store
+      .where("sessionId")
+      .anyOf([...sessionIds])
+      .delete()
+}
+
+/**
+ * Remove every projection and restart the backfill, for a transaction that
+ * replaces the whole `messages` table (another Host's mirror, the account's
+ * copy). The checkpoints go too: they say how far a walk of the old messages
+ * got.
+ */
+export async function clearSearchProjections(db: ProjectionDb): Promise<void> {
+  for (const store of searchProjectionStores(db)) await store.clear()
+}
+
+/** The indexer's removals: {@link removeMessageProjections} as a write of its own. */
 export async function deleteChatSearchTextForMessages(ids: readonly string[]): Promise<void> {
   if (ids.length === 0) return
-  await getDb().chatSearchText.bulkDelete(ids as string[])
-  // The result rows go with them. A surviving one is worse than a surviving
-  // search projection: a stale hit jumps nowhere, but a stale result would be
-  // INLINED into a prompt as though the message still said it.
-  await deleteChatResultsForMessages(ids)
-  await deleteMentionLinksForMessages(ids)
+  const db = getDb()
+  await db.transaction("rw", searchProjectionStores(db), async () => {
+    await removeMessageProjections(db, ids)
+  })
 }
 
 /** Drop every projection of a session. Called from the session delete paths. */
 export async function deleteChatSearchTextForSession(sessionId: string): Promise<void> {
-  await getDb().chatSearchText.where("sessionId").equals(sessionId).delete()
-  await deleteChatResultsForSession(sessionId)
-  await deleteMentionLinksForSession(sessionId)
+  const db = getDb()
+  await db.transaction("rw", searchProjectionStores(db), async () => {
+    await removeSessionProjections(db, [sessionId])
+  })
+}
+
+/**
+ * Write projections of messages read earlier. A message deleted since took its
+ * projections with it, so the write shares a transaction with `messages` and
+ * goes by what is stored there now, or it would put them back for good.
+ * `write` must be an `async` function: Dexie keeps its transaction across a
+ * native `await` only in one.
+ */
+function writeProjections<T>(db: ProjectionDb, write: () => Promise<T>): Promise<T> {
+  return db.transaction("rw", [db.messages, ...searchProjectionStores(db)], write)
+}
+
+async function storedMessageIds(db: ProjectionDb, ids: readonly string[]): Promise<Set<string>> {
+  return new Set(
+    (await db.messages
+      .where(":id")
+      .anyOf([...ids])
+      .primaryKeys()) as string[]
+  )
 }
 
 export async function countChatSearchText(): Promise<number> {
@@ -254,33 +327,40 @@ export async function reprojectSession(sessionId: string): Promise<{
     .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
     .toArray()) as StoredMessage[]
 
-  const written: ChatSearchTextRow[] = []
-  const live = new Set<string>()
-  for (const message of messages) {
-    live.add(message.id)
-    const projected = projectMessageToSearchRow(message)
-    if (projected) written.push(projected)
-  }
+  const projected = messages.flatMap((message) => projectMessageToSearchRow(message) ?? [])
+  const read = new Set(messages.map((message) => message.id))
 
-  const existing = await db.chatSearchText.where("sessionId").equals(sessionId).primaryKeys()
-  // A message that is gone, and one that now projects to nothing (its text was
-  // edited away), are the same case: drop the projection.
-  const keep = new Set(written.map((row) => row.messageId))
-  const removed = (existing as string[]).filter((id) => !keep.has(id) || !live.has(id))
+  return writeProjections(db, async () => {
+    const stored = new Set(
+      (await db.messages.where("sessionId").equals(sessionId).primaryKeys()) as string[]
+    )
+    const present = messages.filter((message) => stored.has(message.id))
+    const written = projected.filter((row) => stored.has(row.messageId))
 
-  if (removed.length > 0) await db.chatSearchText.bulkDelete(removed)
-  await putChatSearchText(written)
-  // Same message list, second projection. Reconciled rather than appended for
-  // the same reason the search rows are: an edit or a truncate REMOVES
-  // messages, and a stale result row would keep offering something whose
-  // message no longer renders.
-  await reconcileSessionResults(sessionId, messages)
-  // Third projection off the same list. Reconciled for the same reason: an
-  // edited turn REMOVES citations, and an append-only index would keep claiming
-  // a record is referenced by a message that no longer mentions it.
-  await reconcileSessionMentionLinks(sessionId, messages)
+    const existing = (await db.chatSearchText
+      .where("sessionId")
+      .equals(sessionId)
+      .primaryKeys()) as string[]
+    // A message that is gone, and one that now projects to nothing (its text was
+    // edited away), are the same case: drop the projection. One stored since
+    // the read is neither.
+    const keep = new Set(written.map((row) => row.messageId))
+    const removed = existing.filter((id) => !keep.has(id) && (read.has(id) || !stored.has(id)))
 
-  return { written, removed }
+    if (removed.length > 0) await db.chatSearchText.bulkDelete(removed)
+    await putChatSearchText(written, db)
+    // Same message list, second projection. Reconciled rather than appended for
+    // the same reason the search rows are: an edit or a truncate REMOVES
+    // messages, and a stale result row would keep offering something whose
+    // message no longer renders.
+    await reconcileSessionResults(sessionId, present)
+    // Third projection off the same list. Reconciled for the same reason: an
+    // edited turn REMOVES citations, and an append-only index would keep claiming
+    // a record is referenced by a message that no longer mentions it.
+    await reconcileSessionMentionLinks(sessionId, present)
+
+    return { written, removed }
+  })
 }
 
 /**
@@ -302,36 +382,25 @@ export async function reprojectMessages(messageIds: readonly string[]): Promise<
   const db = getDb()
   const fetched = (await db.messages.bulkGet(uniqueIds)) as Array<StoredMessage | undefined>
 
-  const present: StoredMessage[] = []
-  const written: ChatSearchTextRow[] = []
-  const removed: string[] = []
-  for (let i = 0; i < uniqueIds.length; i++) {
-    const id = uniqueIds[i]
-    const message = fetched[i]
-    if (!message) {
-      removed.push(id)
-      continue
-    }
-    present.push(message)
-    const projected = projectMessageToSearchRow(message)
-    if (projected) written.push(projected)
-    else removed.push(id)
-  }
+  const messages = fetched.filter((message): message is StoredMessage => message !== undefined)
+  const projected = messages.flatMap((message) => projectMessageToSearchRow(message) ?? [])
 
-  if (removed.length > 0) await db.chatSearchText.bulkDelete(removed)
-  await putChatSearchText(written)
+  return writeProjections(db, async () => {
+    const stored = await storedMessageIds(db, uniqueIds)
+    const present = messages.filter((message) => stored.has(message.id))
+    const written = projected.filter((row) => stored.has(row.messageId))
+    const keep = new Set(written.map((row) => row.messageId))
+    const removed = uniqueIds.filter((id) => !keep.has(id))
 
-  await deleteChatResultsForMessages(uniqueIds)
-  if (present.length > 0) {
-    await putChatResultRows(present.flatMap((message) => projectMessageResults(message)))
-  }
+    await removeMessageProjections(db, uniqueIds)
+    await putChatSearchText(written, db)
+    const results = present.flatMap((message) => projectMessageResults(message))
+    if (results.length > 0) await db.chatResultIndex.bulkPut(results)
+    const links = present.flatMap((message) => projectMessageMentionLinks(message))
+    if (links.length > 0) await db.mentionLinks.bulkPut(links)
 
-  await deleteMentionLinksForMessages(uniqueIds)
-  if (present.length > 0) {
-    await putMentionLinks(present.flatMap((message) => projectMessageMentionLinks(message)))
-  }
-
-  return { written, removed }
+    return { written, removed }
+  })
 }
 
 export async function getChatSearchState(): Promise<ChatSearchStateRow> {
@@ -416,9 +485,29 @@ export async function backfillChatSearchTextStep({
 
   const batch = (await ordered.reverse().limit(batchSize).toArray()) as StoredMessage[]
 
+  /**
+   * Whether the walk is still where this step read it. The projections were
+   * cleared, or another window walked on, otherwise: this step's rows and
+   * checkpoint belong to a walk that no longer exists.
+   */
+  const stillHere = async () => {
+    const now = (await db.chatSearchState.get("singleton")) ?? DEFAULT_CHAT_SEARCH_STATE
+    return (
+      now.oldestProjectedAt === state.oldestProjectedAt &&
+      now.oldestProjectedId === state.oldestProjectedId &&
+      now.complete === state.complete
+    )
+  }
+
   if (batch.length === 0) {
     if (!scope.isActive()) return { projected: 0, complete: false }
-    await setChatSearchState({ complete: true })
+    const finished = await db.transaction("rw", db.chatSearchState, async () => {
+      if (!(await stillHere())) return false
+      const current = (await db.chatSearchState.get("singleton")) ?? DEFAULT_CHAT_SEARCH_STATE
+      await db.chatSearchState.put({ ...current, complete: true, updatedAt: Date.now() })
+      return true
+    })
+    if (!finished) return { projected: 0, complete: false }
     notifyChatSearchTextBackfilled({
       rows: [],
       complete: true,
@@ -428,41 +517,42 @@ export async function backfillChatSearchTextStep({
     return { projected: 0, complete: true }
   }
 
-  const rows: ChatSearchTextRow[] = []
-  const results = []
-  const links = []
-  for (const message of batch) {
-    const projected = projectMessageToSearchRow(message)
-    if (projected) rows.push(projected)
-    results.push(...projectMessageResults(message))
-    links.push(...projectMessageMentionLinks(message))
-  }
-  if (!scope.isActive()) return { projected: 0, complete: false }
-  await putChatSearchText(rows)
-  await putChatResultRows(results)
-  await putMentionLinks(links)
-
+  const projected = batch.flatMap((message) => projectMessageToSearchRow(message) ?? [])
+  const projectedResults = batch.flatMap((message) => projectMessageResults(message))
+  const projectedLinks = batch.flatMap((message) => projectMessageMentionLinks(message))
   const oldest = batch[batch.length - 1]
   const complete = batch.length < batchSize
   if (!scope.isActive()) return { projected: 0, complete: false }
-  await setChatSearchState({
-    oldestProjectedAt: oldest.createdAt,
-    oldestProjectedId: oldest.id,
-    complete,
+  const rows = await writeProjections(db, async () => {
+    if (!scope.isActive() || !(await stillHere())) return null
+    const stored = await storedMessageIds(
+      db,
+      batch.map((message) => message.id)
+    )
+    const isStored = (row: { messageId: string }) => stored.has(row.messageId)
+    const live = projected.filter(isStored)
+    await putChatSearchText(live, db)
+    const results = projectedResults.filter(isStored)
+    if (results.length > 0) await db.chatResultIndex.bulkPut(results)
+    const links = projectedLinks.filter(isStored)
+    if (links.length > 0) await db.mentionLinks.bulkPut(links)
+    // The three indexes share this walk, so they share its checkpoint. Kept as
+    // a row each rather than read off `chatSearchState` so they can be rewound
+    // independently later without one migration meaning two things.
+    const checkpoint = {
+      id: "singleton" as const,
+      oldestProjectedAt: oldest.createdAt,
+      oldestProjectedId: oldest.id,
+      complete,
+      updatedAt: Date.now(),
+    }
+    const current = await db.chatSearchState.get("singleton")
+    await db.chatSearchState.put({ ...current, ...checkpoint })
+    await db.chatResultIndexState.put(checkpoint)
+    await db.mentionLinkState.put(checkpoint)
+    return live
   })
-  // The result index shares this walk, so it shares its watermark. Kept as its
-  // own row rather than read off `chatSearchState` so the two can be rewound
-  // independently later without one migration meaning two things.
-  await setChatResultIndexState({
-    oldestProjectedAt: oldest.createdAt,
-    oldestProjectedId: oldest.id,
-    complete,
-  })
-  await setMentionLinkState({
-    oldestProjectedAt: oldest.createdAt,
-    oldestProjectedId: oldest.id,
-    complete,
-  })
+  if (rows === null) return { projected: 0, complete: false }
 
   notifyChatSearchTextBackfilled({
     rows,

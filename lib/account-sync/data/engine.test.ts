@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto"
 
 import { revokeDevice } from "../enrollment/manage"
+import { TEST_SPACE } from "../enrollment/test-support"
 import type { FakeSyncServer } from "../testing/fake-sync-server"
 import { __clearAccountSyncKeyCache } from "../vault-store"
 import {
@@ -13,7 +14,7 @@ import {
   type LockManagerLike,
   type SocketLike,
 } from "./engine"
-import { disarm } from "./join"
+import { disarm, replaceWithAccount } from "./join"
 import { closeAll, settleAll, syncedDevices, type SyncDevice } from "./test-support"
 import type { AccountSyncCaptureState } from "./types"
 
@@ -276,7 +277,7 @@ describe("startAccountSyncEngine", () => {
     const [a, b] = devices as [SyncDevice, SyncDevice]
     await a.db.sessions.put(session("from-a"))
     await a.round()
-    await disarm(b.db)
+    await disarm(b.db, { spaceId: TEST_SPACE })
     await b.db.sessions.put(session("from-b"))
     const backup = jest.fn(async () => undefined)
     const { engine, statuses } = await engineFor(b)
@@ -310,7 +311,7 @@ describe("startAccountSyncEngine", () => {
   it("seeds on its own when the account is still empty", async () => {
     const { server, devices } = await syncedDevices(["a"])
     const a = devices[0] as SyncDevice
-    await disarm(a.db)
+    await disarm(a.db, { spaceId: TEST_SPACE })
     await a.db.sessions.bulkPut([session("s1"), session("s2")])
     const { engine } = await engineFor(a)
     await until(() => server.batches.length > 0)
@@ -435,6 +436,120 @@ describe("startAccountSyncEngine", () => {
     closeAll(devices)
   })
 
+  /** Holds the first answer of `method` until released, after the server handled the call. */
+  function holdAnswer(device: SyncDevice, method: "pullOps" | "pushOps") {
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const real = device.context.api[method].bind(device.context.api) as (
+      ...args: unknown[]
+    ) => Promise<never>
+    let calls = 0
+    device.context.api[method] = (async (...args: unknown[]) => {
+      calls += 1
+      const answer = await real(...args)
+      if (calls === 1) {
+        started.resolve()
+        await gate.promise
+      }
+      return answer
+    }) as never
+    return { started: started.promise, release: () => gate.resolve(), calls: () => calls }
+  }
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 150))
+  const NEXT_DEVICE = "dev_00000000000000000000000000"
+  /** Another person signs in on the same profile and takes their own account's data. */
+  const rebind = (device: SyncDevice) =>
+    replaceWithAccount({
+      db: device.db,
+      spaceId: "n".repeat(43),
+      deviceId: NEXT_DEVICE,
+      now: device.context.now,
+    })
+
+  it("drops a pull answer that arrives after it stopped and the database was re-bound (S11)", async () => {
+    const { devices } = await syncedDevices(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    await a.db.sessions.put(session("previous-owner"))
+    await a.round()
+    const pull = holdAnswer(b, "pullOps")
+    const { engine, applied } = await engineFor(b)
+    await pull.started
+    engine.stop()
+    await rebind(b)
+    const bound = await b.db.accountSyncState.toArray()
+
+    pull.release()
+    await settled()
+    expect(await b.db.sessions.toArray()).toEqual([])
+    expect(await b.db.accountSyncState.toArray()).toEqual(bound)
+    expect(applied).toEqual([])
+    closeAll(devices)
+  })
+
+  it("neither settles nor sends the next binding's changes after a late push answer (S11)", async () => {
+    const { devices } = await syncedDevices(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    await b.db.sessions.put(session("previous-owner"))
+    const push = holdAnswer(b, "pushOps")
+    const { engine } = await engineFor(b)
+    await push.started
+    engine.stop()
+    await rebind(b)
+    await b.db.sessions.put(session("next-owner"))
+    const cursor = await b.db.accountSyncState.get("cursor")
+    const outbox = await b.db.accountSyncOutbox.toArray()
+    expect(outbox).toHaveLength(1)
+
+    push.release()
+    await settled()
+    expect(push.calls()).toBe(1)
+    expect(await b.db.accountSyncState.get("cursor")).toEqual(cursor)
+    expect(await b.db.accountSyncOutbox.toArray()).toEqual(outbox)
+    await a.round()
+    expect((await a.db.sessions.toArray()).map((row) => row.id)).toEqual(["previous-owner"])
+    closeAll(devices)
+  })
+
+  it("leaves a binding made since armed when a removal answer arrives late (S11)", async () => {
+    const { devices } = await syncedDevices(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    const { engine } = await engineFor(b, { delays: SLOW })
+    await until(() => running(engine))
+    await revokeDevice(a.context, await a.keys(), (await b.keys()).deviceId)
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const forget = b.context.vault.forgetDevice.bind(b.context.vault)
+    b.context.vault.forgetDevice = async (removal) => {
+      started.resolve()
+      await gate.promise
+      return forget(removal)
+    }
+    engine.syncNow()
+    await started.promise
+    engine.stop()
+    await rebind(b)
+
+    gate.resolve()
+    await settled()
+    expect(await b.db.accountSyncState.get("capture")).toMatchObject({ deviceId: NEXT_DEVICE })
+    closeAll(devices)
+  })
+
+  it("sends what waited for a class as soon as the class is on again", async () => {
+    const { devices } = await syncedDevices(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    const { engine } = await engineFor(b, { delays: { ...SLOW, pushDebounceMs: 60_000 } })
+    await until(() => running(engine))
+    await engine.setClasses({ content: false, settings: true })
+    await b.db.sessions.put(session("waited"))
+    await engine.setClasses({ content: true, settings: true })
+    await until(async () => (await b.db.accountSyncOutbox.count()) === 0)
+    await a.round()
+    expect(await a.db.sessions.get("waited")).toBeDefined()
+    engine.stop()
+    closeAll(devices)
+  })
+
   it("keeps a push failure standing through a successful pull", async () => {
     const { devices } = await syncedDevices(["a", "b"])
     const b = devices[1] as SyncDevice
@@ -529,7 +644,7 @@ describe("startAccountSyncEngine", () => {
   it("backs off exponentially when joining fails repeatedly instead of pinning retryMs(1)", async () => {
     const { devices } = await syncedDevices(["a"])
     const a = devices[0] as SyncDevice
-    await disarm(a.db)
+    await disarm(a.db, { spaceId: TEST_SPACE })
     await a.db.sessions.put(session("local-only"))
     const pullSpy = jest
       .spyOn(a.context.api, "pullOps")

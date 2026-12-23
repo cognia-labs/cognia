@@ -1,7 +1,7 @@
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 
-import { clearCursors, clearCursorsForServer, loadCursors, saveCursor } from "./cursor-store"
+import { clearCursors, loadCursors, saveCursor } from "./cursor-store"
 import type { SyncCursorRow } from "./types"
 
 const dbFixture = createDbTestFixture()
@@ -156,31 +156,5 @@ describe("clearCursors", () => {
     await expect(clearCursors()).resolves.toBeUndefined()
 
     getDb().hostSyncCursors.clear = original
-  })
-})
-
-describe("clearCursorsForServer", () => {
-  it("removes one host's rows and leaves the others", async () => {
-    await getDb().hostSyncCursors.bulkPut([
-      { serverKey: "host-a", table: "characters", since: 1, lastSyncAt: 1, lastError: null },
-      { serverKey: "host-b", table: "messages", since: 2, lastSyncAt: 2, lastError: null },
-    ])
-
-    await clearCursorsForServer("host-a")
-
-    const remaining = await getDb().hostSyncCursors.toArray()
-    expect(remaining).toHaveLength(1)
-    expect(remaining[0]?.serverKey).toBe("host-b")
-  })
-
-  it("never throws when Dexie rejects", async () => {
-    const original = getDb().hostSyncCursors.where
-    getDb().hostSyncCursors.where = jest.fn(() => {
-      throw new Error("locked")
-    }) as never
-
-    await expect(clearCursorsForServer("host-a")).resolves.toBeUndefined()
-
-    getDb().hostSyncCursors.where = original
   })
 })

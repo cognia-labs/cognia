@@ -8,7 +8,7 @@ import {
   type ProfileDekHandle,
 } from "@/lib/rag/profile-dek-store"
 
-import { finalizeDelta } from "@/lib/sync/delta"
+import { readTableSnapshot } from "@/lib/sync/delta"
 import { runSyncHandler } from "@/lib/sync/handlers/base"
 import {
   createMemorySyncRowV1,
@@ -210,16 +210,29 @@ export async function readMemoriesDelta(
   const authorized = await authorizeMemoryRead(caller)
 
   if (!authorized.ok) {
-    const base = await finalizeDelta("memories", [], since)
-    if (since === 0) return base
-    const existingIds = (await getDb().memories.toCollection().primaryKeys()) as string[]
+    const { deletedIds, nextSince } = await readTableSnapshot("memories", since, {
+      read: async () => [],
+    })
+    const existingIds =
+      since === 0 ? [] : ((await getDb().memories.toCollection().primaryKeys()) as string[])
     return {
-      ...base,
-      deleted_ids: [...new Set([...base.deleted_ids, ...existingIds])],
+      rows: [],
+      deleted_ids: [...new Set([...deletedIds, ...existingIds])],
+      next_since: nextSince,
+      has_more: false,
     }
   }
 
   if (since === 0) {
+    // The walk below awaits more than this table, so no transaction can hold
+    // it. The cut it answers up to is read first: whatever is written or
+    // deleted during the walk is stamped after the cut and comes next pull.
+    const cut = await readTableSnapshot<Memory>("memories", 0, {
+      read: async (db) => {
+        const newest = await db.memories.orderBy("updatedAt").last()
+        return newest ? [newest] : []
+      },
+    })
     // Bounded cursor walk from newest to oldest: avoids both loading the entire
     // `memories` table and O(N²) `.offset()` re-traversal across pages.
     const visible: Memory[] = []
@@ -282,19 +295,22 @@ export async function readMemoriesDelta(
         cursorUpdatedAt = oldestUpdatedAt
       }
     }
-    if (visible.length === 0) return finalizeDelta("memories", [], 0)
-    const dek = await (
-      deps.getMemoryDek ?? (() => createProfileDekStore().getOrCreate(MEMORY_SYNC_PROFILE_ID))
-    )()
-    const encryptedRows = await Promise.all(visible.map((row) => createMemorySyncRowV1(row, dek)))
-    return finalizeDelta("memories", encryptedRows, 0)
+    const sent = new Set(visible.map((row) => row.id))
+    return {
+      rows: await encryptMemories(visible, deps),
+      deleted_ids: cut.deletedIds.filter((id) => !sent.has(id)),
+      next_since: cut.nextSince,
+      has_more: false,
+    }
   }
 
-  const changed = await getDb().memories.where("updatedAt").above(since).toArray()
-  let highestChangedAt = since
-  for (const row of changed) {
-    if (row.updatedAt > highestChangedAt) highestChangedAt = row.updatedAt
-  }
+  const {
+    rows: changed,
+    deletedIds,
+    nextSince,
+  } = await readTableSnapshot<Memory>("memories", since, {
+    read: (db) => db.memories.where("updatedAt").above(since).toArray(),
+  })
   const namespaceAllowed = changed.filter((row) => authorized.read.isAuthorized(row))
   const visible =
     namespaceAllowed.length > 0 ? await filterPairedMemories(namespaceAllowed, pairedReader) : []
@@ -323,19 +339,21 @@ export async function readMemoriesDelta(
     }
   }
 
-  let encryptedRows: EncryptedMemorySyncRowV1[] = []
-  if (visible.length > 0) {
-    const dek = await (
-      deps.getMemoryDek ?? (() => createProfileDekStore().getOrCreate(MEMORY_SYNC_PROFILE_ID))
-    )()
-    encryptedRows = await Promise.all(visible.map((row) => createMemorySyncRowV1(row, dek)))
-  }
-  const base = await finalizeDelta("memories", encryptedRows, since)
   return {
-    ...base,
-    deleted_ids: [...new Set([...base.deleted_ids, ...withheldIds])].filter(
-      (id) => !visibleIds.has(id)
-    ),
-    next_since: Math.max(base.next_since, highestChangedAt),
+    rows: await encryptMemories(visible, deps),
+    deleted_ids: [...new Set([...deletedIds, ...withheldIds])].filter((id) => !visibleIds.has(id)),
+    next_since: nextSince,
+    has_more: false,
   }
+}
+
+async function encryptMemories(
+  rows: readonly Memory[],
+  deps: MemorySyncServeDeps
+): Promise<EncryptedMemorySyncRowV1[]> {
+  if (rows.length === 0) return []
+  const dek = await (
+    deps.getMemoryDek ?? (() => createProfileDekStore().getOrCreate(MEMORY_SYNC_PROFILE_ID))
+  )()
+  return Promise.all(rows.map((row) => createMemorySyncRowV1(row, dek)))
 }

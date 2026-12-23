@@ -28,6 +28,8 @@ import { subscribeResume } from "@/lib/capacitor/app"
 import { subscribe as subscribeNetwork } from "@/lib/capacitor/network"
 import { companionCursorNamespace } from "@/lib/companion/credential-book/adapter"
 import { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
+import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
+import { clearSearchProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
 import { getDb } from "@/lib/db/schema"
 import { TOMBSTONE_RETENTION_MS } from "@/lib/db/tombstones"
 import { deleteOutboundJobs } from "@/lib/db/outbound-jobs"
@@ -82,7 +84,14 @@ import {
   syncTemplatePackages,
 } from "./handlers/template-platform"
 import { moduleSyncPull } from "./module-handlers"
-import type { SyncCursor, SyncFailure, SyncOutcome, SyncableTable } from "./types"
+import {
+  SNAPSHOT_MIRROR_TABLES,
+  type SyncCursor,
+  type SyncCursorRow,
+  type SyncFailure,
+  type SyncOutcome,
+  type SyncableTable,
+} from "./types"
 
 export type SyncFn = (transport: Transport, cursor: SyncCursor) => Promise<SyncOutcome>
 
@@ -549,6 +558,8 @@ interface SyncState {
   cursor?: string
   /** Last failure, retained until the next success. */
   lastError: string | null
+  /** A rebuild in progress ({@link SyncCursor.rebuild}); lost with the process, then begun again. */
+  rebuild?: Set<string>
 }
 
 const stateMap = new Map<SyncableTable, SyncState>()
@@ -586,7 +597,11 @@ let hydratedServerKey: string | null = null
 let hydratedDatabase: ReturnType<typeof getDb> | null = null
 let hydratedGeneration = -1
 
-async function ensureHydrated(): Promise<void> {
+/**
+ * Load the paired host's watermarks and name it the owner of the mirror. Every
+ * writer of host rows awaits this before its first write.
+ */
+export async function ensureHydrated(): Promise<void> {
   const serverKey = currentHostCursorKey()
   const database = getDb()
   const generation = getCompanionConfigGeneration()
@@ -615,7 +630,7 @@ async function ensureHydrated(): Promise<void> {
   hydratedDatabase = database
   hydratedGeneration = generation
   const pending = (async () => {
-    await resetMirrorsSharedWithAnotherHost(serverKey, assertCurrent)
+    await claimMirrorsForHost(serverKey, assertCurrent)
     assertCurrent()
     const persisted = await loadCursors(serverKey)
     assertCurrent()
@@ -644,7 +659,8 @@ async function ensureHydrated(): Promise<void> {
 }
 
 /**
- * Drop the mirrored rows when this database also holds another host's state.
+ * Drop the mirrored rows when this database also holds another host's state,
+ * and record this host as their owner.
  *
  * Partitioning the cursors alone is not enough *when two hosts share one
  * database*. It stops a client resuming from the wrong watermark, but the
@@ -653,14 +669,17 @@ async function ensureHydrated(): Promise<void> {
  * together. These tables are a cache of a host's state, not the client's own
  * data, so clearing and re-pulling loses nothing.
  *
- * Clearing the stores and forgetting the old host must commit together.
- * A failed wipe keeps the foreign cursor so the next pull retries first.
+ * Clearing the stores, forgetting every watermark over them and naming the new
+ * host must commit together. A failed wipe keeps the foreign cursor so the next
+ * pull retries first.
+ * The search index is derived from those messages and goes in the same commit:
+ * a session id both hosts use would otherwise show the old host's text under
+ * the new host's title.
  */
 async function resetMirrorsForHostChange(
-  previousServerKeys: readonly string[],
+  serverKey: string,
   assertCurrent: () => void
 ): Promise<void> {
-  if (previousServerKeys.length === 0) return
   assertCurrent()
   const db = getDb()
   // Settle local deliveries before clearing summaries. Usage has its own
@@ -672,15 +691,16 @@ async function resetMirrorsForHostChange(
   const mirrors = SYNC_HANDLER_TABLES.filter(
     (table) => table !== "settings" && table !== "outboundQueue" && table !== "sessionUsage"
   ).map((table) => db.table(SYNC_TABLE_SOURCES[table]))
-  await db.transaction("rw", [...mirrors, db.hostSyncCursors], async () => {
+  const stores = [...mirrors, ...searchProjectionStores(db), db.hostSyncCursors]
+  await db.transaction("rw", stores, async () => {
     assertCurrent()
     await Promise.all(mirrors.map((store) => store.clear()))
+    await clearSearchProjections(db)
     assertCurrent()
-    await db.hostSyncCursors
-      .where("serverKey")
-      .anyOf([...previousServerKeys])
-      .delete()
+    await db.hostSyncCursors.clear()
+    await db.hostSyncCursors.put(ownerRow(serverKey))
   })
+  invalidateResidentCorpus()
 }
 
 /**
@@ -700,13 +720,23 @@ async function resetUsageMirror(
 }
 
 /**
- * Decide whether the wipe above is needed at all, from the database itself.
+ * The cursor that names `serverKey` as a host this database mirrors: where any
+ * host starts, so it changes nothing about the first pull.
+ */
+function ownerRow(serverKey: string): SyncCursorRow {
+  return { serverKey, table: "settings", since: 0, lastSyncAt: null, lastError: null }
+}
+
+/**
+ * Decide whether the wipe above is needed at all, from the database itself, and
+ * record this host as an owner of what it holds.
  *
  * The rule is one question: **does the database we are about to sync into
- * already hold cursors for a host other than this one?** Cursors are written
- * per host on every handler run into the same database as the mirrored rows,
- * so a foreign key here means that host's rows are in these very tables, and
- * nothing else does.
+ * already hold cursors for a host other than this one?** A host's first cursor
+ * commits here, before any of its rows can land, and a failure to write it
+ * fails the pull. The cursors the handlers write afterwards may be lost
+ * ({@link saveCursor} swallows a failure), so they alone cannot be the record
+ * of whose rows these are (S04).
  *
  * Asking the database rather than tracking the switch in memory is what lets
  * host switching stop being destructive (ADR-0061 L3 / ADR-0097). Once an
@@ -715,9 +745,9 @@ async function resetUsageMirror(
  * `lib/runtime/account-runtime-target.ts`), so switching activates the other
  * host's database and this scan finds nothing foreign: both hosts keep their
  * mirror and their watermark, and switching back re-pulls nothing. When the
- * two hosts *do* share one database — an install with no runtime target, and
- * the legacy account-level database — the scan finds the foreign key and the
- * wipe still fires, exactly as before.
+ * two hosts *do* share one database — a phone in standalone mode whose pairing
+ * loads anyway (`/pair` hydrates it), or an account-level database folded into
+ * a target — the scan finds the foreign key and the wipe fires.
  *
  * It also covers the switch this process never saw. Re-pairing is normally a
  * restart, and on iOS the app is routinely killed between the
@@ -731,16 +761,14 @@ async function resetUsageMirror(
  * hydration would otherwise destroy the mirror of the host it is still paired
  * to.
  */
-async function resetMirrorsSharedWithAnotherHost(
-  serverKey: string,
-  assertCurrent: () => void
-): Promise<void> {
+async function claimMirrorsForHost(serverKey: string, assertCurrent: () => void): Promise<void> {
   if (serverKey === "") return
-  const { listCursorServerKeys } = await import("./cursor-store")
+  const cursors = getDb().hostSyncCursors
+  const owners = new Set((await cursors.toArray()).map((row) => row.serverKey))
   assertCurrent()
-  const foreign = (await listCursorServerKeys()).filter((key) => key !== serverKey)
-  assertCurrent()
-  await resetMirrorsForHostChange(foreign, assertCurrent)
+  if (owners.size === 0) await cursors.put(ownerRow(serverKey))
+  else if (owners.size > 1 || !owners.has(serverKey))
+    await resetMirrorsForHostChange(serverKey, assertCurrent)
 }
 
 function getState(table: SyncableTable): SyncState {
@@ -774,6 +802,7 @@ export function rewindSyncTable(table: SyncableTable): void {
   const state = getState(table)
   state.since = 0
   state.cursor = undefined
+  state.rebuild = undefined
   const serverKey = hydratedServerKey ?? currentHostCursorKey()
   void saveCursor({
     serverKey,
@@ -1193,18 +1222,22 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
         const state = getState(table)
         const rewindAtStart = rewindGenerations.get(table) ?? 0
         const rewound = () => (rewindGenerations.get(table) ?? 0) !== rewindAtStart
-        // Only these host-authored mirrors support authoritative replacement.
-        // A message tail or a mixed local/remote table is never a snapshot.
+        // The Host no longer has every deletion since this client last heard
+        // from it, so the table is read again from zero and compared.
         const expired =
-          (table === "goals" || table === "plans") &&
+          SNAPSHOT_MIRROR_TABLES.has(table) &&
           state.lastSyncAt !== null &&
           Date.now() - state.lastSyncAt >= TOMBSTONE_RETENTION_MS
-        let resumeCursor: SyncCursor = expired
-          ? { since: 0 }
-          : {
-              since: state.since,
-              ...(state.cursor === undefined ? {} : { cursor: state.cursor }),
-            }
+        if (expired && !state.rebuild) {
+          state.rebuild = new Set()
+          state.since = 0
+          state.cursor = undefined
+        }
+        const rebuild = expired ? state.rebuild : undefined
+        let resumeCursor: SyncCursor = {
+          since: state.since,
+          ...(state.cursor === undefined ? {} : { cursor: state.cursor }),
+        }
         // A refusal recorded by any chain parks every table, including this one,
         // before it spends a token that is not there.
         await awaitQuotaCooldown(opts.signal)
@@ -1212,7 +1245,11 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
         const assertCurrent = () => {
           if (hostChanged()) throw new Error("Sync scope changed")
         }
-        const guardedCursor = () => ({ ...resumeCursor, assertCurrent })
+        const guardedCursor = () => ({
+          ...resumeCursor,
+          assertCurrent,
+          ...(rebuild ? { rebuild } : {}),
+        })
         let outcome = await run(t, guardedCursor())
         if (hostChanged()) return staleHost
         // A quota refusal says nothing about this table, so retrying it is the
@@ -1250,12 +1287,16 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
         // restarts. The outcome still reaches the caller, which says so.
         if (!outcome.ok && outcome.failure.reason === "no_host") return outcome
         const progress = outcome.ok ? outcome.result : outcome.failure.progress
-        if (progress && !rewound() && (expired ? outcome.ok : progress.nextSince >= state.since)) {
+        if (progress && !rewound() && progress.nextSince >= state.since) {
           state.since = progress.nextSince
           state.cursor = progress.nextCursor
         }
         if (outcome.ok) {
-          state.lastSyncAt = Date.now()
+          // A rebuild stopped by a held row has not compared yet.
+          if (!rebuild || !outcome.result.held) {
+            state.lastSyncAt = Date.now()
+            state.rebuild = undefined
+          }
           state.lastError = null
         } else {
           state.lastError = outcome.failure.message

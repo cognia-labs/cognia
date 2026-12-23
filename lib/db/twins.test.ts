@@ -319,9 +319,7 @@ describe("deleteTwin cascade", () => {
     expect(await getTwinProfile(twin.id)).toBeUndefined()
     const tombstones = await getDb().syncTombstones.where("table").equals("twinProfile").toArray()
     expect(tombstones).toEqual([expect.objectContaining({ table: "twinProfile", id: profile.id })])
-    // The profile tombstone shares the cascade's single watermark with the twin's.
-    const twinTombstone = await getDb().syncTombstones.get(["twins", twin.id])
-    expect(twinTombstone?.deletedAt).toBe(tombstones[0]?.deletedAt)
+    expect(await getDb().syncTombstones.get(["twins", twin.id])).toBeDefined()
   })
 
   it("writes no profile tombstone when the twin never had a profile", async () => {

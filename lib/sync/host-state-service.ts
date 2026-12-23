@@ -62,7 +62,7 @@ import { createDiagnostic, type CogniaDiagnostic } from "@cognia/diagnostics"
 import { diagnoseCommandError } from "@/lib/diagnostics/adapters/from-command-error"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
 import { isCanonicalSession } from "@cognia/agent-config-types/canonical-session"
-import type { SendContent, StoredMessage } from "@cognia/agent-config-types"
+import type { ChatSession, SendContent, StoredMessage } from "@cognia/agent-config-types"
 import type { SubmittedFile } from "@/lib/chat/attachments/dispatch"
 import { deviceLocalDraftFields, rejoinDraftAttachments } from "./chat-draft-projection"
 import { getDb } from "@/lib/db/schema"
@@ -97,6 +97,8 @@ import {
 import { subscribeTopic } from "@/lib/runtime/topics"
 import type {} from "@/types/account-sync/events"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
+import { removeMessageProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
+import { dropMirroredSessions } from "./handlers/sessions"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import {
@@ -1430,7 +1432,11 @@ export async function installHostStateSyncForTarget(options: {
   runtimeTargetId: string
   onState?: (state: HostStateChannelState) => void
 }): Promise<InstalledHostStateSync> {
-  const { useChatStore } = await import("@/stores/chat/chat-store")
+  const [{ useChatStore }, { ensureHydrated }] = await Promise.all([
+    import("@/stores/chat/chat-store"),
+    import("./companion-sync"),
+  ])
+  await ensureHydrated()
   const databaseName = getDb().name
   let installed: InstalledHostStateSync | undefined
   const openSessionIds = async (): Promise<string[]> => {
@@ -1523,11 +1529,7 @@ async function persistConfirmedState(
       .filter((summary) => summary.tombstone)
       .map((summary) => summary.sessionId)
     if (deletedIds.length > 0) {
-      await Promise.all([
-        db.sessions.bulkDelete(deletedIds),
-        db.messages.where("sessionId").anyOf(deletedIds).delete(),
-        db.chatDrafts.bulkDelete(deletedIds),
-      ])
+      await dropMirroredSessions(db, deletedIds)
     }
     const live = summaries.filter((summary) => !summary.tombstone)
     if (live.length > 0) {
@@ -1549,6 +1551,9 @@ async function persistConfirmedState(
             archivedAt:
               summary.conversation === "archived" ? (existing?.archivedAt ?? now) : undefined,
             updatedAt: now,
+            // The Host lists it, so the row is still the Host's to remove
+            // (`SyncCursor.rebuild`), not one edited here.
+            syncedFromHostAt: now,
           }
         })
       )
@@ -1561,11 +1566,7 @@ async function persistConfirmedState(
     // index branch above — drop the local rows — and stop here: the draft
     // `put` below would otherwise re-create a draft for a conversation that no
     // longer exists anywhere.
-    await Promise.all([
-      db.sessions.delete(state.sessionId),
-      db.messages.where("sessionId").equals(state.sessionId).delete(),
-      db.chatDrafts.delete(state.sessionId),
-    ])
+    await dropMirroredSessions(db, [state.sessionId])
     const { useChatStore } = await import("@/stores/chat/chat-store")
     assertCurrent()
     const chat = useChatStore.getState()
@@ -1581,12 +1582,15 @@ async function persistConfirmedState(
     optimisticState.draft.attachments,
     existingDraft?.attachments
   )
+  const projectedAt = Date.now()
+  const projection: Partial<ChatSession> & { syncedFromHostAt: number } = {
+    ...(optimisticState.title ? { title: optimisticState.title } : {}),
+    archivedAt: optimisticState.conversation === "archived" ? projectedAt : undefined,
+    updatedAt: projectedAt,
+    syncedFromHostAt: projectedAt,
+  }
   await Promise.all([
-    db.sessions.update(state.sessionId, {
-      ...(optimisticState.title ? { title: optimisticState.title } : {}),
-      archivedAt: optimisticState.conversation === "archived" ? Date.now() : undefined,
-      updatedAt: Date.now(),
-    }),
+    db.sessions.update(state.sessionId, projection),
     db.chatDrafts.put({
       sessionId: state.sessionId,
       text: optimisticState.draft.text,
@@ -1891,7 +1895,11 @@ async function materializeOptimisticMessages(
     const metadata = message?.metadata?.hostState as
       { actionId?: unknown; optimistic?: unknown } | undefined
     if (metadata?.actionId === action.actionId && metadata.optimistic === true) {
-      await db.messages.delete(action.action.messageId)
+      const messageId = action.action.messageId
+      await db.transaction("rw", [db.messages, ...searchProjectionStores(db)], async () => {
+        await db.messages.delete(messageId)
+        await removeMessageProjections(db, [messageId])
+      })
     }
   }
 }

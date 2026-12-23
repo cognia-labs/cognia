@@ -31,6 +31,33 @@ export type HostFactTable =
 
 interface SyncDeltaLike {
   rows?: Array<Record<string, unknown>>
+  next_since?: number
+  has_more?: boolean
+}
+
+/**
+ * Every row the host serves of one table. A caller reads an id that is not
+ * here as "the host does not have it", so a table that cannot be read to its
+ * last page is an error, never a shorter answer.
+ */
+export async function readHostTable(
+  transport: Pick<Transport, "call">,
+  table: HostFactTable
+): Promise<Array<Record<string, unknown>>> {
+  const rows: Array<Record<string, unknown>> = []
+  for (let since = 0; ;) {
+    const delta = await transport.call<SyncDeltaLike>("sync_pull", {
+      table,
+      since,
+      content_protocol_version: 1,
+    })
+    if (Array.isArray(delta?.rows)) rows.push(...delta.rows)
+    if (!delta?.has_more) return rows
+    if (typeof delta.next_since !== "number" || delta.next_since <= since) {
+      throw new Error(`sync_pull(${table}): the host's page did not advance`)
+    }
+    since = delta.next_since
+  }
 }
 
 export interface HostBotCatalogEntry {
@@ -68,20 +95,12 @@ function memo<T>(load: () => Promise<T>): () => Promise<T> {
 
 /** One preflight's view of one host, over its management channel. */
 export function readHostFacts(transport: Pick<Transport, "call">): HostFacts {
-  const pull = async (table: HostFactTable): Promise<Array<Record<string, unknown>>> => {
-    const delta = await transport.call<SyncDeltaLike>("sync_pull", {
-      table,
-      since: 0,
-      content_protocol_version: 1,
-    })
-    return Array.isArray(delta?.rows) ? delta.rows : []
-  }
   const tables = new Map<HostFactTable, () => Promise<ReadonlySet<string>>>()
   const ids = (table: HostFactTable) => {
     let load = tables.get(table)
     if (!load) {
       load = memo(async () => {
-        const rows = await pull(table)
+        const rows = await readHostTable(transport, table)
         return new Set(
           rows.map((row) => row.id).filter((id): id is string => typeof id === "string")
         )
@@ -92,7 +111,7 @@ export function readHostFacts(transport: Pick<Transport, "call">): HostFacts {
   }
 
   const plugins = memo(async () => {
-    const rows = await pull("plugins")
+    const rows = await readHostTable(transport, "plugins")
     const out = new Map<string, string>()
     for (const row of rows) {
       if (typeof row.id !== "string") continue

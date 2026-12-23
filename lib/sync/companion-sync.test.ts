@@ -40,7 +40,13 @@ import {
   SYNC_TABLE_STAGES,
   syncTablesForStage,
 } from "./companion-sync"
-import { SYNCABLE_TABLE_NAMES, type SyncOutcome, type SyncableTable } from "./types"
+import { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
+import {
+  SNAPSHOT_MIRROR_TABLES,
+  SYNCABLE_TABLE_NAMES,
+  type SyncOutcome,
+  type SyncableTable,
+} from "./types"
 import { syncSessions } from "./handlers/sessions"
 
 function makeOkOutcome(table: SyncableTable, applied = 1, nextSince = 1): SyncOutcome {
@@ -106,6 +112,127 @@ describe("resumable table cursors", () => {
       cursor: "row-600",
       lastError: null,
     })
+  })
+})
+
+describe("a client away longer than the Host keeps its deletions (S08)", () => {
+  function hostRow(table: SyncableTable, id: string, at = 10) {
+    const key = getDb().table(SYNC_TABLE_SOURCES[table]).schema.primKey.keyPath as string
+    return {
+      ...{ id, sessionId: "s", conversationKey: id, title: id, name: id, status: "queued" },
+      ...{ createdAt: at, updatedAt: at, importedAt: at, ts: at, lastReadAt: at },
+      ...{ lastAccessedAt: at, unreadCount: 0, request: {}, envelope: {}, parts: [] },
+      [key]: id,
+    }
+  }
+
+  /** Answers each pull with the next page; a page that is an Error fails it. */
+  function hostAnswering(pages: Array<object[] | Error>): Transport {
+    let sent = 0
+    return {
+      ...makeTransport(),
+      call: jest.fn(async () => {
+        const page = pages[sent++]
+        if (page instanceof Error) throw page
+        return {
+          rows: page,
+          deleted_ids: [],
+          next_since: sent,
+          next_cursor: `page-${sent}`,
+          has_more: sent < pages.length,
+        }
+      }) as unknown as Transport["call"],
+    }
+  }
+
+  async function mirrorThenLeave(table: SyncableTable) {
+    await whenSeeded()
+    const store = getDb().table(SYNC_TABLE_SOURCES[table])
+    await store.clear()
+    const row = (id: string) => hostRow(table, id)
+    const pull = (transport: Transport) => runSyncDown({ transport, only: [table] })
+    const first = await pull(hostAnswering([[row("gone"), row("edited"), row("kept")]]))
+    expect(first).toMatchObject([{ ok: true }])
+    await store.put(row("local"))
+    await store.put({ ...(await store.get("edited")), ...hostRow(table, "edited", 20) })
+    __resetSyncStateForTests()
+    await getDb().hostSyncCursors.put({
+      serverKey: "",
+      table,
+      since: 500,
+      cursor: "before-leaving",
+      lastSyncAt: Date.now() - 91 * 86_400_000,
+      lastError: null,
+    })
+    const ids = async () => ((await store.toCollection().primaryKeys()) as string[]).sort()
+    return { row, pull, ids }
+  }
+
+  it.each([...SNAPSHOT_MIRROR_TABLES])(
+    "rebuilds %s and keeps what was made or edited here",
+    async (table) => {
+      const { row, pull, ids } = await mirrorThenLeave(table)
+      const host = hostAnswering([[row("kept")], [row("second")]])
+      expect(await pull(host)).toMatchObject([{ ok: true }])
+      expect((host.call as jest.Mock).mock.calls[0][1]).toMatchObject({ since: 0 })
+      expect(await ids()).toEqual(["edited", "kept", "local", "second"])
+      expect(getSyncStateFor(table)).toMatchObject({ cursor: "page-2" })
+    }
+  )
+
+  it("removes nothing until the last page, and goes on from a page that failed", async () => {
+    const { row, pull, ids } = await mirrorThenLeave("issues")
+    const dropped = await pull(hostAnswering([[row("kept")], new Error("relay dropped"), []]))
+    expect(dropped).toMatchObject([{ ok: false }])
+    expect(await ids()).toEqual(["edited", "gone", "kept", "local"])
+    const rest = hostAnswering([[row("second")]])
+    await pull(rest)
+    expect((rest.call as jest.Mock).mock.calls[0][1]).toMatchObject({ since: 1, cursor: "page-1" })
+    expect(await ids()).toEqual(["edited", "kept", "local", "second"])
+  })
+
+  it("starts over when the process that began the rebuild is gone", async () => {
+    const { row, pull, ids } = await mirrorThenLeave("issues")
+    await pull(hostAnswering([[row("kept")], new Error("app killed"), []]))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const saved = await getDb().hostSyncCursors.get(["", "issues"])
+    __resetSyncStateForTests()
+    await getDb().hostSyncCursors.put(saved!)
+    const again = hostAnswering([[row("kept")]])
+    await pull(again)
+    expect((again.call as jest.Mock).mock.calls[0][1]).toMatchObject({ since: 0 })
+    expect(await ids()).toEqual(["edited", "kept", "local"])
+  })
+
+  it("goes on with the rebuild after a held row ended the pull", async () => {
+    await mirrorThenLeave("issues")
+    const answer = (extra: object) => ({
+      ok: true as const,
+      result: { table: "issues" as const, applied: 1, nextSince: 9, ...extra },
+    })
+    const run = jest
+      .fn()
+      .mockResolvedValue(answer({}))
+      .mockResolvedValueOnce(answer({ held: true }))
+    const opts = { transport: makeTransport(), handlers: [{ table: "issues" as const, run }] }
+    for (let pull = 0; pull < 3; pull++) await runSyncDown(opts)
+    const cursors = run.mock.calls.map(([, cursor]) => cursor)
+    expect(cursors[0]).toMatchObject({ since: 0, rebuild: new Set() })
+    expect(cursors[1]).toMatchObject({ since: 9 })
+    expect(cursors[1].rebuild).toBe(cursors[0].rebuild)
+    expect(cursors[2].rebuild).toBeUndefined()
+  })
+
+  it("never removes a row on a first pull, whatever stamp it carries", async () => {
+    await whenSeeded()
+    await getDb().issues.clear()
+    // As a backup of another paired device restores it.
+    await getDb().issues.put({ ...hostRow("issues", "restored"), syncedFromHostAt: 10 } as never)
+    await runSyncDown({
+      transport: hostAnswering([[hostRow("issues", "host")]]),
+      only: ["issues"],
+    })
+    expect((await getDb().issues.toCollection().primaryKeys()).sort()).toEqual(["host", "restored"])
   })
 })
 
@@ -594,7 +721,7 @@ describe("runSyncDown", () => {
     expect((transport.call as jest.Mock).mock.calls.map(([, args]) => args.since)).toEqual([
       0, 1_000,
     ])
-    expect(await getDb().sessions.get(laterRow.id)).toEqual(laterRow)
+    expect(await getDb().sessions.get(laterRow.id)).toMatchObject(laterRow)
     expect(snapshotSyncStates().sessions.since).toBe(1_001)
   })
 
@@ -900,7 +1027,7 @@ describe("cursor persistence (Wave 4 / ADR-0026)", () => {
       serverKey: "",
       table: "characters",
       since: 777,
-      lastSyncAt: 1_700_000_000_000,
+      lastSyncAt: Date.now(),
       lastError: null,
     })
 
@@ -1436,8 +1563,14 @@ describe("host isolation (v130)", () => {
   it("keeps each host's watermark separately", async () => {
     await whenSeeded()
     await getDb().hostSyncCursors.bulkPut([
-      { serverKey: "", table: "characters", since: 11, lastSyncAt: 1, lastError: null },
-      { serverKey: "other-host", table: "characters", since: 99, lastSyncAt: 1, lastError: null },
+      { serverKey: "", table: "characters", since: 11, lastSyncAt: Date.now(), lastError: null },
+      {
+        serverKey: "other-host",
+        table: "characters",
+        since: 99,
+        lastSyncAt: Date.now(),
+        lastError: null,
+      },
     ])
 
     const handler = jest.fn().mockResolvedValue(makeOkOutcome("characters", 1, 12))
@@ -1620,7 +1753,7 @@ describe("cursor namespace keying (ADR-0097 D13)", () => {
       serverKey,
       table: "characters",
       since,
-      lastSyncAt: 1,
+      lastSyncAt: Date.now(),
       lastError: null,
     })
   }
@@ -1726,6 +1859,106 @@ describe("cursor namespace keying (ADR-0097 D13)", () => {
     } finally {
       clear.mockRestore()
     }
+  })
+
+  it("still tells two hosts apart when no progress of the first could be saved (S04)", async () => {
+    await whenSeeded()
+    const db = getDb()
+    await db.hostSyncCursors.clear()
+    const put = db.hostSyncCursors.put.bind(db.hostSyncCursors)
+    const full = jest
+      .spyOn(db.hostSyncCursors, "put")
+      .mockImplementation((row) =>
+        row.since > 0 ? (Promise.reject(new Error("quota")) as never) : put(row)
+      )
+    const pullFrom = async (host: string) => {
+      companionConfig = { deviceId: `dev-${host}`, targetId: host }
+      const run = jest.fn(async () => {
+        await db.characters.put({ id: `from-${host}`, name: host } as never)
+        return makeOkOutcome("characters", 1, 5)
+      })
+      return runSyncDown({
+        transport: makeTransport(),
+        handlers: [{ table: "characters" as const, run }],
+      })
+    }
+    try {
+      expect(await pullFrom("host-a")).toMatchObject([{ ok: true }])
+      expect(await db.characters.get("from-host-a")).toBeDefined()
+      expect(await pullFrom("host-b")).toMatchObject([{ ok: true }])
+      expect(await db.characters.get("from-host-a")).toBeUndefined()
+      expect(await db.characters.get("from-host-b")).toBeDefined()
+    } finally {
+      full.mockRestore()
+    }
+  })
+
+  it("pulls nothing until the host it pulls from is on record (S04)", async () => {
+    await whenSeeded()
+    const db = getDb()
+    await db.hostSyncCursors.clear()
+    companionConfig = { deviceId: "dev-a", targetId: "host-a" }
+    const run = handlerFor(1)
+    const options = {
+      transport: makeTransport(),
+      handlers: [{ table: "characters" as const, run }],
+    }
+    const put = jest
+      .spyOn(db.hostSyncCursors, "put")
+      .mockRejectedValueOnce(new Error("quota") as never)
+    try {
+      expect(await runSyncDown(options)).toMatchObject([{ ok: false }])
+      expect(run).not.toHaveBeenCalled()
+      expect(await runSyncDown(options)).toMatchObject([{ ok: true }])
+      expect(run).toHaveBeenCalledTimes(1)
+    } finally {
+      put.mockRestore()
+    }
+  })
+
+  it("reads this host from zero again when its rows went with another host's", async () => {
+    await seedCursor("__local__:host-a", 500)
+    await seedCursor("__local__:host-b", 700)
+    companionConfig = { deviceId: "dev-b", targetId: "host-b" }
+    const run = handlerFor(1)
+    await runSyncDown({
+      transport: makeTransport(),
+      handlers: [{ table: "characters" as const, run }],
+    })
+    expect(run.mock.calls[0][1]).toMatchObject({ since: 0 })
+  })
+
+  it("offers nothing of the old host's text under a session id both hosts use (S02)", async () => {
+    await seedCursor("__local__:host-a", 500)
+    const db = getDb()
+    const { backfillChatSearchTextStep } = await import("@/lib/db/chat-search-text")
+    const { invalidateResidentCorpus, searchChatHistory } = await import("@/lib/chat/search/engine")
+    await db.sessions.put({ id: "s", title: "On A", createdAt: 1, updatedAt: 1 } as never)
+    await db.messages.put({
+      id: "m",
+      sessionId: "s",
+      role: "user",
+      parts: [{ type: "text", text: "kestrel" }],
+      createdAt: 1,
+    } as never)
+    await db.chatSearchState.clear()
+    await backfillChatSearchTextStep()
+    invalidateResidentCorpus()
+    expect((await searchChatHistory({ query: "kestrel" })).results).toHaveLength(1)
+
+    companionConfig = { deviceId: "dev-b", targetId: "host-b" }
+    const run = jest.fn(async () => {
+      await db.sessions.put({ id: "s", title: "On B", createdAt: 1, updatedAt: 1 } as never)
+      return makeOkOutcome("sessions")
+    })
+    await runSyncDown({
+      transport: makeTransport(),
+      handlers: [{ table: "sessions" as const, run }],
+    })
+    expect((await searchChatHistory({ query: "kestrel" })).results).toEqual([])
+    expect(await db.chatSearchText.count()).toBe(0)
+    // The new host's history is walked from its newest message again.
+    expect(await db.chatSearchState.count()).toBe(0)
   })
 
   it("still wipes when the two hosts share one database", async () => {

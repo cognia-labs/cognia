@@ -147,6 +147,14 @@ describe("host-history-search (F16)", () => {
       pairedReader: "owner",
     })
     expect(response.results.map((r) => r.messageId)).toEqual(["m-old-host"])
+
+    // An index row that outlived its message has no visibility left to check.
+    await db.messages.delete("m-old-host")
+    const gone = await handleHostChatHistorySearch({
+      query: "ancient Host-only",
+      pairedReader: "owner",
+    })
+    expect(gone.results).toEqual([])
   })
 
   it("merges Host-only old history with local results on paired clients and falls back when offline", async () => {

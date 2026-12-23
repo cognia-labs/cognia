@@ -18,6 +18,7 @@ import {
   mcpServerDeletionTables,
 } from "@/lib/db/mcp-servers"
 import { isMediaClaimed } from "@/lib/db/message-media"
+import { searchProjectionStores } from "@/lib/db/chat-search-text"
 import { refreshDeletedMessageProjections } from "@/lib/db/messages"
 import { getDb } from "@/lib/db/schema"
 import { bulkDeleteSessions, type SessionPersistenceScope } from "@/lib/db/sessions"
@@ -190,7 +191,7 @@ const DOMAIN_DELETIONS: Readonly<Record<string, PageDeletion>> = {
     },
   },
   messages: {
-    tables: (db) => [db.sessions, db.chatSearchText, db.sharedRunJournals],
+    tables: (db) => [db.sessions, db.sharedRunJournals, ...searchProjectionStores(db)],
     async remove(db, rows) {
       await recordTombstones("messages", rowIds(rows))
       await db.messages.bulkDelete(rowIds(rows))

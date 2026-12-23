@@ -97,10 +97,10 @@ export class DexieTemplateRepository implements TemplateRepository {
     const db = getDb()
     const key = draftKey(id)
     await db.transaction("rw", db.templateDefinitions, db.syncTombstones, async () => {
-      await db.templateDefinitions.delete(key)
       // Paired clients mirror `templateDefinitions` keyed by `storageKey` and
       // hear about a delete only through this tombstone.
       await recordTombstones("templateDefinitions", [key])
+      await db.templateDefinitions.delete(key)
     })
   }
 
@@ -239,14 +239,13 @@ export class DexieTemplateRepository implements TemplateRepository {
         const removedKeys: string[] = []
         for (const identity of storedPackage.manifest.definitions) {
           const storageKey = releaseKey(identity.id, identity.version)
-          if (!(await db.templateDefinitions.get(storageKey))) continue
-          await db.templateDefinitions.delete(storageKey)
-          removedKeys.push(storageKey)
+          if (await db.templateDefinitions.get(storageKey)) removedKeys.push(storageKey)
         }
-        await db.templatePackages.delete(key)
         // Both tables are mirrored to paired clients by their own primary keys.
         await recordTombstones("templateDefinitions", removedKeys)
         await recordTombstones("templatePackages", [key])
+        await db.templateDefinitions.bulkDelete(removedKeys)
+        await db.templatePackages.delete(key)
         return removedKeys.length
       }
     )

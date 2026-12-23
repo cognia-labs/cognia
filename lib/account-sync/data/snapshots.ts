@@ -37,15 +37,20 @@ import type {
   SnapshotManifestView,
   SyncApi,
 } from "@/lib/account-sync/sync-api"
+import { removeMessageProjections } from "@/lib/db/chat-search-text"
 import type { CogniaDB } from "@/lib/db/schema"
+import { recordTombstones } from "@/lib/db/tombstones"
+import type { SyncableTable } from "@/lib/sync/types"
 
 import {
   COMPANION_TOMBSTONE_TABLES,
+  MessageIndexChanges,
   mergeSnapshotState,
   mergeStores,
   type ApplyResult,
   type SnapshotStateItem,
 } from "./applier"
+import { assertBound } from "./binding"
 import { SETTINGS_VALUE_FIELD, classOn, markRemoteTransaction } from "./capture-middleware"
 import {
   SETTINGS_MERGED_BY_PROPERTY,
@@ -364,6 +369,8 @@ export interface RestoreSnapshotDeps {
   chain: EpochKeyChain
   spaceId: string
   now?: () => number
+  /** Aborted when the engine this work belongs to stops (`binding.ts`). */
+  signal?: AbortSignal
 }
 
 export interface RestoreSnapshotResult {
@@ -437,9 +444,11 @@ export async function restoreFromLatestSnapshot(
   const now = deps.now ?? Date.now
   const state = snapshotStateItems(rowsByTable, settingsOverlay, clocks, manifest.createdBy)
   const merged: ApplyResult = { applied: 0, parked: 0, tables: new Set() }
+  const messages = new MessageIndexChanges()
 
   await deps.db.transaction("rw", mergeStores(deps.db), async (tx) => {
     markRemoteTransaction(tx.idbtrans)
+    await assertBound({ ...deps, deviceId: deps.device.deviceId })
     const capture = (await deps.db.accountSyncState.get("capture")) as
       AccountSyncCaptureState | undefined
     for (const table of await dropRowsDeletedBeforeSnapshot(
@@ -447,11 +456,17 @@ export async function restoreFromLatestSnapshot(
       capture,
       deps.device.deviceId,
       state.keys,
-      now()
+      now(),
+      messages
     )) {
       merged.tables.add(table)
     }
-    await mergeSnapshotState({ db: deps.db, spaceId: deps.spaceId, now }, state.items, merged)
+    await mergeSnapshotState(
+      { db: deps.db, spaceId: deps.spaceId, now },
+      state.items,
+      merged,
+      messages
+    )
     // Parked ops at or below `upToSeq` are in the snapshot; the pull that
     // follows re-delivers every later one.
     await deps.db.accountSyncInbox.clear()
@@ -465,11 +480,11 @@ export async function restoreFromLatestSnapshot(
       serverSeq: manifest.upToSeq,
     })
   })
-  const touchedTables = merged.tables
+  messages.queue(deps.db)
 
   return {
     upToSeq: manifest.upToSeq,
-    tables: touchedTables,
+    tables: merged.tables,
     chunksRestored: manifest.chunks.length,
   }
 }
@@ -581,7 +596,8 @@ async function dropRowsDeletedBeforeSnapshot(
   capture: AccountSyncCaptureState | undefined,
   deviceId: string,
   held: ReadonlyMap<SyncedTableName, ReadonlySet<string>>,
-  now: number
+  now: number,
+  messages: MessageIndexChanges
 ): Promise<Set<SyncedTableName>> {
   const changed = new Set<SyncedTableName>()
   for (const table of SYNCED_TABLES) {
@@ -609,11 +625,15 @@ async function dropRowsDeletedBeforeSnapshot(
       return hlcs.length > 0 && hlcs.every((hlc) => parseHlc(hlc)?.deviceId !== deviceId)
     })
     if (deleted.length === 0) continue
-    await db.table(table).bulkDelete(deleted)
-    await db.syncFieldClocks.bulkDelete(deleted.map((id) => [table, id]))
     if (COMPANION_TOMBSTONE_TABLES.has(table)) {
-      await db.syncTombstones.bulkPut(deleted.map((id) => ({ table, id, deletedAt: now })) as never)
+      await recordTombstones(table as SyncableTable, deleted, now, undefined, db)
     }
+    await db.table(table).bulkDelete(deleted)
+    if (table === "messages") {
+      await removeMessageProjections(db, deleted)
+      messages.remove(deleted)
+    }
+    await db.syncFieldClocks.bulkDelete(deleted.map((id) => [table, id]))
     changed.add(table)
   }
   return changed

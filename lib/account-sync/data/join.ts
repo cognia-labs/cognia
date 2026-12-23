@@ -40,11 +40,13 @@ import { encodeHlc, type Hlc } from "@cognia/sync-protocol"
 import type { DeviceKeys } from "@/lib/account-sync/crypto"
 import type { SyncApi } from "@/lib/account-sync/sync-api"
 import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
+import { clearSearchProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
 import { activeDatabaseName, type CogniaDB } from "@/lib/db/schema"
 import { DEFAULTS } from "@/lib/db/settings"
 
 import { settingsPropertyField } from "@cognia/sync-protocol"
 
+import { assertBound, assertRunning, isArmedFor, type SyncBinding } from "./binding"
 import { SETTINGS_VALUE_FIELD, markRemoteTransaction } from "./capture-middleware"
 import { ownProperties } from "./settings-properties"
 import { sameValue } from "@/lib/utils/stable-json"
@@ -101,10 +103,7 @@ export interface SeedProgress {
   total: number
 }
 
-export interface JoinTarget {
-  db: CogniaDB
-  spaceId: string
-  deviceId: string
+export interface JoinTarget extends SyncBinding {
   now: () => number
 }
 
@@ -123,14 +122,6 @@ async function cursorState(db: CogniaDB): Promise<AccountSyncCursorState | undef
  */
 export async function lastSyncedSpace(db: CogniaDB): Promise<string | undefined> {
   return (await captureState(db))?.spaceId ?? (await cursorState(db))?.spaceId
-}
-
-export function isArmedFor(
-  state: AccountSyncCaptureState | undefined,
-  spaceId: string,
-  deviceId: string
-): boolean {
-  return state?.spaceId === spaceId && state.deviceId === deviceId
 }
 
 /**
@@ -212,6 +203,7 @@ async function arm(target: JoinTarget, options: { seed: boolean }): Promise<void
   const { db, spaceId, deviceId } = target
   await db.transaction("rw", [db.accountSyncState, db.accountSyncInbox], async () => {
     const previous = await captureState(db)
+    assertRunning(target.signal)
     if (isArmedFor(previous, spaceId, deviceId)) {
       if (options.seed && !previous!.seedPending)
         await db.accountSyncState.put({ ...previous!, seedPending: true })
@@ -286,8 +278,9 @@ async function seedRecords(
     // captured between the page read and the outbox write.
     const count = await db.transaction(
       "rw",
-      [store, db.syncFieldClocks, db.accountSyncOutbox],
+      [store, db.syncFieldClocks, db.accountSyncOutbox, db.accountSyncState],
       async () => {
+        await assertBound(target)
         const page = (await (
           after === null
             ? store.orderBy(":id").limit(SEED_PAGE)
@@ -356,7 +349,9 @@ async function seedSettings(target: JoinTarget): Promise<void> {
   if (!row || keys.length === 0) return
   const now = target.now()
   const at = seedClock(row, deviceId, now)
-  await db.transaction("rw", [db.syncFieldClocks, db.accountSyncOutbox], async () => {
+  const stores = [db.syncFieldClocks, db.accountSyncOutbox, db.accountSyncState]
+  await db.transaction("rw", stores, async () => {
+    await assertBound(target)
     const ids = keys.map((key) => ["settings", key] as [string, string])
     const [clocks, queued] = await Promise.all([
       db.syncFieldClocks.bulkGet(ids),
@@ -426,12 +421,7 @@ export async function replaceWithAccount(target: JoinTarget): Promise<void> {
   const { db } = target
   const stores = [
     ...RECORD_TABLES.map((table) => db.table(table)),
-    db.chatSearchText,
-    db.chatSearchState,
-    db.chatResultIndex,
-    db.chatResultIndexState,
-    db.mentionLinks,
-    db.mentionLinkState,
+    ...searchProjectionStores(db),
     db.syncFieldClocks,
     db.accountSyncOutbox,
     db.accountSyncInbox,
@@ -439,6 +429,9 @@ export async function replaceWithAccount(target: JoinTarget): Promise<void> {
   ]
   await db.transaction("rw", stores, async (tx) => {
     markRemoteTransaction(tx.idbtrans)
+    // Keep this transaction open across the check, then refuse a stopped engine.
+    await captureState(db)
+    assertRunning(target.signal)
     for (const table of RECORD_TABLES) {
       const policy = TABLE_POLICIES[table]
       if (policy.syncsRow === syncsEveryRow) {
@@ -451,14 +444,8 @@ export async function replaceWithAccount(target: JoinTarget): Promise<void> {
         .primaryKeys()) as string[]
       await db.table(table).bulkDelete(ids)
     }
-    // All messages were removed. Retire all three projections and their
-    // backfill checkpoints before a remote session can reuse a local ID.
-    await db.chatSearchText.clear()
-    await db.chatSearchState.clear()
-    await db.chatResultIndex.clear()
-    await db.chatResultIndexState.clear()
-    await db.mentionLinks.clear()
-    await db.mentionLinkState.clear()
+    // All messages were removed; a remote session can reuse a local id.
+    await clearSearchProjections(db)
     await db.syncFieldClocks.clear()
     await db.accountSyncOutbox.clear()
     // The replacement cursor and capture identity are part of the same
@@ -486,7 +473,63 @@ export async function joinWithChoice(
   else await armAndSeed(target, options.onProgress)
 }
 
-/** Stops capturing on this database (removal, or sync turned off): queued data stays. */
-export async function disarm(db: CogniaDB): Promise<void> {
-  await db.accountSyncState.delete("capture")
+/**
+ * Turns classes on or off for this device (protocol §9). A class turned off
+ * stops at once. A class turned on is queued again first, and only then
+ * recorded as on, in one commit with the pull cursor going back to the start:
+ * the account's ops for it were passed over while it was off. Interrupted
+ * anywhere before that commit the class is still off, so asking again does it
+ * all over (queueing is idempotent); after it, the cursor remembers the pull.
+ * Returns the classes turned on.
+ */
+export async function applyClasses(
+  target: JoinTarget,
+  classes: SyncClasses
+): Promise<(keyof SyncClasses)[]> {
+  const { db } = target
+  const armedState = async () => {
+    const state = await captureState(db)
+    if (!state) throw new Error("this database is not syncing")
+    await assertBound(target)
+    return state
+  }
+  const turnedOn = await db.transaction("rw", db.accountSyncState, async () => {
+    const state = await armedState()
+    await db.accountSyncState.put({
+      ...state,
+      classes: {
+        content: classes.content && state.classes.content,
+        settings: classes.settings && state.classes.settings,
+      },
+    })
+    return (["content", "settings"] as const).filter((cls) => classes[cls] && !state.classes[cls])
+  })
+  if (turnedOn.length === 0) return turnedOn
+  for (const cls of turnedOn) await seedClass(target, cls)
+  await db.transaction("rw", db.accountSyncState, async () => {
+    const state = await armedState()
+    const cursor = await cursorState(db)
+    await db.accountSyncState.put({ ...state, classes })
+    // A pull in flight cannot undo this: it moves the cursor only from where
+    // it was pulled at (`assertCursorAt`).
+    if (cursor) await db.accountSyncState.put({ ...cursor, serverSeq: 0 })
+  })
+  return turnedOn
+}
+
+/**
+ * Stops capturing for `bound` (a removal): queued data stays. The database may
+ * have been armed for another space or device since the removal was seen, and
+ * that binding is not this removal's to end.
+ */
+export async function disarm(
+  db: CogniaDB,
+  bound: { spaceId: string; deviceId?: string }
+): Promise<void> {
+  await db.transaction("rw", db.accountSyncState, async () => {
+    const state = await captureState(db)
+    if (state?.spaceId !== bound.spaceId) return
+    if (bound.deviceId !== undefined && state.deviceId !== bound.deviceId) return
+    await db.accountSyncState.delete("capture")
+  })
 }

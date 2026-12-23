@@ -35,11 +35,11 @@ import type { CogniaDB } from "@/lib/db/schema"
 
 import { parkedCounts } from "./applier"
 import {
+  applyClasses,
   armAndSeed,
   disarm,
   joinWithChoice,
   planJoin,
-  seedClass,
   type JoinChoice,
   type JoinQuestion,
   type JoinTarget,
@@ -47,12 +47,7 @@ import {
   type SeedProgress,
 } from "./join"
 import { SyncDeviceRemovedError, runSyncRound, type SyncRoundResult } from "./sync-round"
-import type {
-  AccountSyncCaptureState,
-  AccountSyncCursorState,
-  SyncClasses,
-  SyncedTableName,
-} from "./types"
+import type { AccountSyncCaptureState, SyncClasses, SyncedTableName } from "./types"
 
 export const PUSH_DEBOUNCE_MS = 1_500
 export const PUSH_MAX_DELAY_MS = 10_000
@@ -190,13 +185,14 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   const delays = { ...DEFAULT_DELAYS, ...deps.delays }
   const locks = deps.locks === undefined ? defaultLocks() : deps.locks
   const openSocket = deps.openSocket === undefined ? defaultSocket() : deps.openSocket
+  const abort = new AbortController()
   const target: JoinTarget = {
     db,
     spaceId: context.session.spaceId,
     deviceId: device.deviceId,
     now: context.now,
+    signal: abort.signal,
   }
-  const abort = new AbortController()
   const stopped = () => abort.signal.aborted
   const roundContext = {
     db,
@@ -204,6 +200,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     vault: context.vault,
     spaceId: context.session.spaceId,
     now: context.now,
+    signal: abort.signal,
     // Announced as each batch commits; nothing after the engine stopped (the
     // window may already be showing another account's database).
     onApplied: (tables: ReadonlySet<SyncedTableName>) => {
@@ -276,7 +273,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   async function onRemoved(): Promise<boolean> {
     const removal = await handleRevokedAnswer(context, device)
     if (!removal) return false
-    await disarm(db)
+    await disarm(db, target)
     setStatus({ kind: "removed", removal })
     shutDown()
     return true
@@ -409,13 +406,6 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     } finally {
       if (!stopped()) await refreshCounts().catch(() => undefined)
     }
-  }
-
-  /** Runs `task` between pulls, so no pull in flight writes over what it changes. */
-  function betweenPulls<T>(task: () => Promise<T>): Promise<T> {
-    const next = pullQueue.then(task)
-    pullQueue = next.catch(() => undefined)
-    return next
   }
 
   /** Pulls run one at a time, in the order asked. */
@@ -691,27 +681,13 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     },
     setClasses(classes) {
       const task = classQueue.then(async () => {
-        const turnedOn = await db.transaction("rw", db.accountSyncState, async () => {
-          const state = (await db.accountSyncState.get("capture")) as
-            AccountSyncCaptureState | undefined
-          if (!state) throw new Error("this database is not syncing")
-          await db.accountSyncState.put({ ...state, classes })
-          return (["content", "settings"] as const).filter(
-            (cls) => classes[cls] && !state.classes[cls]
-          )
-        })
-        if (current.kind === "running") await refreshCounts()
+        const turnedOn = await applyClasses(target, classes)
+        if (current.kind !== "running") return
+        await refreshCounts()
         if (turnedOn.length === 0) return
-        for (const cls of turnedOn) await seedClass(target, cls)
-        // Pull the account again: ops of the class were passed over while it was off.
-        await betweenPulls(() =>
-          db.transaction("rw", db.accountSyncState, async () => {
-            const cursor = (await db.accountSyncState.get("cursor")) as
-              AccountSyncCursorState | undefined
-            if (cursor) await db.accountSyncState.put({ ...cursor, serverSeq: 0 })
-          })
-        )
-        if (current.kind === "running") void pull()
+        // The outbox watcher saw these rows queued while the class was off.
+        void push()
+        void pull()
       })
       classQueue = task.catch(() => undefined)
       return task

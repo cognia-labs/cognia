@@ -34,6 +34,7 @@ import {
   type HostStateAction,
   type HostStateMutation,
 } from "@cognia/agent-config-types/host-state"
+import { reprojectMessages } from "@/lib/db/chat-search-text"
 import { activateAccountDatabase, __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
 import {
@@ -1349,6 +1350,27 @@ describe("HostState durable store", () => {
       expect((await getDb().sessions.get("session-1"))?.activeBranchByGroup).toBeUndefined()
     })
 
+    it("takes what a regenerate drops out of the search index too", async () => {
+      await seedTurn()
+      // A notice under the question is no reply, so it is no sibling either.
+      await getDb().messages.put({
+        id: "notice",
+        sessionId: "session-1",
+        role: "system",
+        parts: [{ type: "text", text: "compacted" }],
+        createdAt: 3,
+      })
+      await reprojectMessages(["u1", "a1", "notice"])
+      await acquireWritableLease()
+      const action = branchAction("u1", { kind: "regenerate" })
+      await commitHostStateAction({ action, mutation: queued(action), now: 10 })
+
+      expect(await getDb().messages.get("notice")).toBeUndefined()
+      // Other paired devices hold the row and hear of it only from this record.
+      expect(await getDb().syncTombstones.get(["messages", "notice"])).toBeDefined()
+      expect(await getDb().chatSearchText.toCollection().primaryKeys()).toEqual(["a1", "u1"])
+    })
+
     it("edits by adding the replacement as the original's next sibling", async () => {
       await seedTurn()
       await acquireWritableLease()
@@ -1496,6 +1518,7 @@ describe("HostState durable store", () => {
           createdAt: 6,
         },
       ])
+      await reprojectMessages(["parent-message", "aside-message"])
       const input = {
         action: draftAction({
           action: {
@@ -1520,6 +1543,13 @@ describe("HostState durable store", () => {
       }
       expect(await getDb().messages.get("aside-message")).toBeDefined()
       expect(await getDb().sessions.get("unrelated")).toEqual(aside("unrelated", "other"))
+      // A truncated message leaves the search index in the same commit.
+      expect(Boolean(await getDb().syncTombstones.get(["messages", "parent-message"]))).toBe(
+        !afterMessageId
+      )
+      expect(await getDb().chatSearchText.toCollection().primaryKeys()).toEqual(
+        afterMessageId ? ["aside-message", "parent-message"] : ["aside-message"]
+      )
       const calls = jest.mocked(invalidateTranscriptRuntime).mock.calls.length
       await commitHostStateAction(input)
       expect(invalidateTranscriptRuntime).toHaveBeenCalledTimes(calls)

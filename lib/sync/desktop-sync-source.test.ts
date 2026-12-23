@@ -6,7 +6,12 @@ import "fake-indexeddb/auto"
 
 import Dexie from "dexie"
 
+import {
+  COMPANION_SYNC_DELETE_STRATEGY,
+  SYNC_TABLE_SOURCES,
+} from "@/lib/data-governance/table-catalog"
 import { getDb } from "@/lib/db/schema"
+import type { SyncableTable } from "./types"
 import { invoke as tauriInvoke } from "@tauri-apps/api/core"
 import { listen as tauriListen } from "@tauri-apps/api/event"
 
@@ -33,10 +38,6 @@ jest.mock("@/lib/db/tombstones", () => {
   const actual = jest.requireActual("@/lib/db/tombstones") as typeof import("@/lib/db/tombstones")
   return {
     ...actual,
-    readTombstonesSince: async (...args: Parameters<typeof actual.readTombstonesSince>) => {
-      await runMockTombstoneHook()
-      return actual.readTombstonesSince(...args)
-    },
     readTombstonesFrom: async (...args: Parameters<typeof actual.readTombstonesFrom>) => {
       await runMockTombstoneHook()
       return actual.readTombstonesFrom(...args)
@@ -830,41 +831,154 @@ describe("readDexieDelta", () => {
     }
   )
 
-  it.each(["goals", "sessions"] as const)(
-    "delivers a %s delete racing the initial snapshot",
-    async (table) => {
+  // Every synced table whose deletions travel as tombstones, so a new one is
+  // covered by declaring it.
+  const TOMBSTONED = (Object.keys(COMPANION_SYNC_DELETE_STRATEGY) as SyncableTable[]).filter(
+    (table) => COMPANION_SYNC_DELETE_STRATEGY[table] === "tombstoned"
+  )
+
+  /** A row with every field any table's reader cursors on or projects. */
+  function doomedRow(table: SyncableTable, at: number) {
+    const key = getDb().table(SYNC_TABLE_SOURCES[table]).schema.primKey.keyPath as string
+    return {
+      ...{ id: "doomed", sessionId: "s", createdAt: at, updatedAt: at, importedAt: at, ts: at, at },
+      ...{ startedAt: at, lastSeenAt: at, lastReadAt: at, lastAccessedAt: at },
+      ...{ request: {}, envelope: {}, parts: [], text: "note", type: "semantic", scope: "global" },
+      ...{ status: "active", tags: [], importance: 5, accessCount: 0, version: 1 },
+      [key]: "doomed",
+    }
+  }
+
+  async function pullerOf(table: SyncableTable) {
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+      "encrypt",
+      "decrypt",
+    ])
+    const deps = {
+      getMemoryDek: async () => ({ profileId: "memory-shared", keyId: "dek-1", key }),
+    }
+    return (since: number, cursor?: string) => readDexieDelta(table, since, 1, deps, cursor)
+  }
+
+  it.each(TOMBSTONED.flatMap((table) => [[table, "first"] as const, [table, "next"] as const]))(
+    "delivers a %s delete that lands while a %s pull reads the rows (S05)",
+    async (table, pullKind) => {
       const db = getDb()
-      const store = db.table(table === "goals" ? "chatGoals" : table)
-      await store.put({ id: "doomed", title: "Plan", createdAt: 1, updatedAt: 50 })
+      const store = db.table(SYNC_TABLE_SOURCES[table])
+      const at = Date.now() - 1_000
+      await store.put(doomedRow(table, at))
+      const pull = await pullerOf(table)
       let deleted: Promise<void> | undefined
       const onRead = (row: unknown) => {
         deleted ??= Dexie.ignoreTransaction(() =>
           db.transaction("rw", store, db.syncTombstones, async () => {
             await store.delete("doomed")
-            await db.syncTombstones.put({ table, id: "doomed", deletedAt: 100 })
+            await db.syncTombstones.put({ table, id: "doomed", deletedAt: at + 50 })
           })
         )
         return row
       }
       store.hook("reading", onRead)
+      const since = pullKind === "first" ? 0 : at - 1
       let first
       try {
-        first = await readDexieDelta(table, 0)
+        first = await pull(since)
         await deleted
       } finally {
         store.hook("reading").unsubscribe(onRead)
       }
+      expect(deleted).toBeDefined()
       expect(await store.get("doomed")).toBeUndefined()
-      const next = await readDexieDelta(
-        table,
-        first.next_since,
-        undefined,
-        undefined,
-        first.next_cursor
-      )
+      const next = await pull(first.next_since, first.next_cursor)
       expect([...first.deleted_ids, ...next.deleted_ids]).toContain("doomed")
     }
   )
+
+  // The other half of the race: the deletion's later stamp must not carry the
+  // cursor past a row written between the two reads. A memory first pull reads
+  // its cut before the walk, so its walk starts at the second row read.
+  it.each([
+    ["issues", "first", 1],
+    ["issues", "next", 1],
+    ["labels", "first", 1],
+    ["memories", "first", 1],
+    ["memories", "first", 2],
+    ["memories", "next", 1],
+  ] as const)(
+    "sends a %s row rewritten while a %s pull reads, whatever is deleted after it (S05, read %i)",
+    async (table, pullKind, atRead) => {
+      const db = getDb()
+      const store = db.table(SYNC_TABLE_SOURCES[table])
+      const at = Date.now() - 1_000
+      await store.bulkPut([
+        { ...doomedRow(table, at), id: "edited" },
+        { ...doomedRow(table, at + 1), id: "doomed" },
+      ])
+      const pull = await pullerOf(table)
+      let reads = 0
+      let written: Promise<void> | undefined
+      const onRead = (row: unknown) => {
+        if (++reads === atRead) {
+          written = Dexie.ignoreTransaction(() =>
+            db.transaction("rw", store, db.syncTombstones, async () => {
+              await store.put({ ...doomedRow(table, at + 20), id: "edited" })
+              await store.delete("doomed")
+              await db.syncTombstones.put({ table, id: "doomed", deletedAt: at + 50 })
+            })
+          )
+        }
+        return row
+      }
+      store.hook("reading", onRead)
+      let first
+      try {
+        first = await pull(pullKind === "first" ? 0 : at - 1)
+        await written
+      } finally {
+        store.hook("reading").unsubscribe(onRead)
+      }
+      expect(written).toBeDefined()
+      const next = await pull(first.next_since, first.next_cursor)
+      const stamps = [...first.rows, ...next.rows]
+        .filter((row) => (row as { id: string }).id === "edited")
+        .map((row) => (row as { updatedAt: number }).updatedAt)
+      expect(stamps.at(-1)).toBe(at + 20)
+      expect([...first.deleted_ids, ...next.deleted_ids]).toContain("doomed")
+    }
+  )
+
+  it("pages a first issue pull and resumes it from any page (S09)", async () => {
+    const total = 1_501
+    await getDb().issues.clear()
+    await getDb().issues.bulkPut(
+      Array.from({ length: total }, (_, i) => ({
+        id: `issue-${i}`,
+        title: `Issue ${i}`,
+        createdAt: 1,
+        // Three share each instant, so a page boundary always meets a tie.
+        updatedAt: 1 + Math.floor(i / 3),
+      })) as never
+    )
+    const seen: string[] = []
+    for (let since = 0; ;) {
+      const page = await readDexieDelta("issues", since)
+      expect(page.rows.length).toBeLessThanOrEqual(500)
+      seen.push(...page.rows.map((row) => (row as { id: string }).id))
+      if (!page.has_more) break
+      since = page.next_since
+    }
+    expect(seen).toHaveLength(total)
+    expect(new Set(seen).size).toBe(total)
+  })
+
+  it("sends connector instances in one response, which an older desktop reads as all of them", async () => {
+    await getDb().adapterInstances.bulkPut(
+      Array.from({ length: 600 }, (_, i) => ({ id: `cai_${i}`, updatedAt: i + 1 })) as never
+    )
+    const delta = await readDexieDelta("adapterInstances", 0)
+    expect(delta.rows).toHaveLength(600)
+    expect(delta.has_more).toBe(false)
+  })
 
   it("catches older remote sessions while upgrading a numeric watermark", async () => {
     await getDb().sessions.put({ id: "behind", title: "Plan", createdAt: 1, updatedAt: 50 })
@@ -2442,12 +2556,11 @@ describe("the goal event log reader (goalEvents)", () => {
       ev("after", boundaryTs + 1),
     ])
     const first = await readDexieDelta("goalEvents", 0)
-    expect(first.rows).toHaveLength(GOAL_EVENTS_PAGE_SIZE + 2)
-    expect(ids(first.rows)).toEqual(expect.arrayContaining(["tie-1", "tie-2", "tie-3"]))
-    expect(first.next_since).toBe(boundaryTs)
+    expect(first.rows).toHaveLength(GOAL_EVENTS_PAGE_SIZE - 1)
+    expect(first.next_since).toBe(boundaryTs - 1)
     expect(first.has_more).toBe(true)
     const second = await readDexieDelta("goalEvents", first.next_since)
-    expect(ids(second.rows)).toEqual(["after"])
+    expect(ids(second.rows)).toEqual(["tie-1", "tie-2", "tie-3", "after"])
     expect(second.has_more).toBe(false)
   })
 

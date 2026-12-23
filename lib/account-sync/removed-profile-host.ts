@@ -12,7 +12,6 @@
 import { isDeviceManagedAccount, isRememberedOnDevice } from "@/lib/accounts/desktop-local-account"
 import { useAccountStore, type AccountStore } from "@/stores/account/account-store"
 
-import type { AccountSyncCaptureState } from "./data/types"
 import { disarm } from "./data/join"
 import { ownAccountDatabase } from "./data/own-database"
 import type { RemovedProfileHost } from "./enrollment/revoked"
@@ -51,10 +50,7 @@ export function appRemovedProfileHost(deps: RemovedProfileHostDeps = {}): Remove
     async stopCapture(localAccountId, spaceId) {
       // Only the profile's own database captures for it, and only while open here.
       const db = ownDatabase(localAccountId)
-      if (!db) return
-      const capture = (await db.accountSyncState.get("capture")) as
-        AccountSyncCaptureState | undefined
-      if (capture?.spaceId === spaceId) await disarm(db)
+      if (db) await disarm(db, { spaceId })
     },
   }
 }

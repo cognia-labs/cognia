@@ -62,6 +62,33 @@ describe("importHandoffSession", () => {
     )
   })
 
+  it("a repeated import takes a turn the source no longer has, for search and paired devices too", async () => {
+    const db = getDb()
+    const lock = { ticketId: "again", state: "frozen" as const, targetHostRef: "phone", at: 1 }
+    const importTurns = (...ids: string[]) =>
+      importHandoffSession({
+        sessionId: "repeat",
+        messages: ids.map((turnId) =>
+          canonicalTurnToHandoffMessage({ turnId, role: "assistant", text: turnId })
+        ),
+        handoffSource: "desktop",
+        handoffLock: lock,
+      } as never)
+    await importTurns("kept", "gone")
+    await db.chatSearchText.bulkPut(
+      ["repeat:kept", "repeat:gone"].map((messageId) => ({
+        messageId,
+        sessionId: "repeat",
+      })) as never
+    )
+    await importTurns("kept")
+    expect(await db.messages.toCollection().primaryKeys()).toEqual(["repeat:kept"])
+    expect(await db.chatSearchText.toCollection().primaryKeys()).toEqual(["repeat:kept"])
+    expect(await db.syncTombstones.where("table").equals("messages").primaryKeys()).toEqual([
+      ["messages", "repeat:gone"],
+    ])
+  })
+
   it("imports structured turns and the target lock atomically, with stable scoped message ids", async () => {
     const message = canonicalTurnToHandoffMessage({
       turnId: "turn",

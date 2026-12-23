@@ -137,9 +137,9 @@ export async function deleteCogset(id: string, now = Date.now()): Promise<void> 
     "rw",
     [db.pluginCogsets, db.pluginCogsetState, db.projects, db.cogpackInstalls, db.syncTombstones],
     async () => {
-      await db.pluginCogsets.delete(id)
       // Paired clients mirror cogsets and learn about a deletion only from this.
       await recordTombstones("pluginCogsets", [id])
+      await db.pluginCogsets.delete(id)
       const state = await db.pluginCogsetState.get(COGSET_STATE_ID)
       if (state) {
         const next: CogsetStateRow = { ...state, updatedAt: now }

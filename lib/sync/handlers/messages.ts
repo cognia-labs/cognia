@@ -5,6 +5,7 @@ import {
   markMessagesRemoved,
   scheduleSearchIndexDrain,
 } from "@/lib/chat/search/indexer"
+import { removeMessageProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 
@@ -23,6 +24,10 @@ import { runSyncHandler } from "./base"
  * without this a database whose backfill had finished kept offering — in
  * `@msg:`, `^` and backlinks, and in the device's own fallback search — records
  * the host had deleted, and never offered the ones it had added.
+ *
+ * That hand-over is a queue in memory, and the sync cursor moves past the page
+ * as soon as this returns. So a removal takes the message's projections in the
+ * same commit; the queue only refreshes what is already loaded.
  */
 export function syncMessages(transport: Transport, cursor: SyncCursor): Promise<SyncOutcome> {
   return runSyncHandler<StoredMessage>(
@@ -51,7 +56,12 @@ export function syncMessages(transport: Transport, cursor: SyncCursor): Promise<
         for (const [sessionId, ids] of bySession) markMessagesDirty(sessionId, ids)
       },
       applyDeletes: async (ids, assertCurrent) => {
-        await getDb().messages.bulkDelete(ids)
+        const db = getDb()
+        await db.transaction("rw", [db.messages, ...searchProjectionStores(db)], async () => {
+          assertCurrent()
+          await db.messages.bulkDelete(ids)
+          await removeMessageProjections(db, ids)
+        })
         assertCurrent()
         markMessagesRemoved(ids)
         // A removal does not arm the indexer's trailing drain by itself, and a

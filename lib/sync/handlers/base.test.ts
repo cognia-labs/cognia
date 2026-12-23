@@ -41,15 +41,18 @@ function makeTransport(response: SyncDelta<FakeRow> | Error): Transport {
 }
 
 describe("runSyncHandler", () => {
-  it("tags mirrored rows with the host version only on opted-in tables", async () => {
+  it("tags the rows of a table it can rebuild with the host version", async () => {
     const { table, store } = makeFakeTable()
     await runSyncHandler(
       {
         table: "goals",
         getTable: () => table,
-        snapshotMirror: { updatedAt: () => 25 },
       },
-      makeTransport({ rows: [{ id: "goal", name: "host" }], deleted_ids: [], next_since: 25 }),
+      makeTransport({
+        rows: [{ id: "goal", name: "host", updatedAt: 25 } as FakeRow],
+        deleted_ids: [],
+        next_since: 25,
+      }),
       { since: 10 }
     )
     expect(store.get("goal")).toMatchObject({ syncedFromHostAt: 25 })
@@ -396,7 +399,7 @@ describe("runSyncHandler", () => {
     // instead of past it; a held page is not fetched again in the same round.
     expect(out).toEqual({
       ok: true,
-      result: { table: "botInstallations", applied: 1, nextSince: 29 },
+      result: { table: "botInstallations", applied: 1, nextSince: 29, held: true },
     })
     expect(transport.call).toHaveBeenCalledTimes(1)
   })

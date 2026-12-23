@@ -62,6 +62,7 @@ describe("syncMcpServers", () => {
 
     await syncMcpServers(tx, { since: 0 })
     expect(await getDb().mcpServerSummaries.get("mcp-1")).toEqual({
+      syncedFromHostAt: 12,
       id: "mcp-1",
       displayName: "GitHub",
       transport: "http",

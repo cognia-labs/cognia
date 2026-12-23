@@ -133,10 +133,10 @@ export async function deleteLabel(id: string): Promise<void> {
     db.issues,
     db.syncTombstones,
     async () => {
-      await db.labels.delete(id)
       // Companion-synced. Without a tombstone a deleted label lingers in the
       // phone's catalogue and keeps resolving on chips the host has stripped.
       await recordTombstones("labels", [id])
+      await db.labels.delete(id)
 
       const now = Date.now()
 

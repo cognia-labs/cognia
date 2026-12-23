@@ -72,7 +72,7 @@ describe("syncGoals deletion", () => {
     await db.chatGoals.put(goal("local"))
     await db.chatGoals.update("edited", { updatedAt: 2 })
     await db.chatGoalEvents.bulkPut([event("orphan", "gone", 1), event("kept", "kept", 1)])
-    const result = await syncGoals(makeTransport([goal("kept")]), { since: 0 })
+    const result = await syncGoals(makeTransport([goal("kept")]), { since: 0, rebuild: new Set() })
     expect(result).toMatchObject({ ok: true, result: { applied: 2 } })
     expect(await db.chatGoals.toCollection().primaryKeys()).toEqual(["edited", "kept", "local"])
     expect(await db.chatGoalEvents.toCollection().primaryKeys()).toEqual(["kept"])

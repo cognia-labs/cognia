@@ -45,6 +45,6 @@ describe("syncExecutionRuns", () => {
       ok: true,
       result: { table: "executionRuns", applied: 1, nextSince: 7 },
     })
-    expect(await getDb().executionRuns.get(row.id)).toEqual(row)
+    expect(await getDb().executionRuns.get(row.id)).toEqual({ ...row, syncedFromHostAt: 7 })
   })
 })

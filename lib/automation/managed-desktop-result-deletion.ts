@@ -4,6 +4,7 @@ import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 import type { SessionPersistenceScope } from "@/lib/db/sessions"
 import type { CogniaDB } from "@/lib/db/schema"
 import { getDb } from "@/lib/db/schema"
+import { recordTombstones } from "@/lib/db/tombstones"
 import { getActiveRemoteEndpoint, getActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { localTransport, transport, onTransportChange } from "@/lib/tauri/transport-instance"
 import {
@@ -540,20 +541,14 @@ export async function deleteManagedDesktopRunProjections(
 async function deleteAcceptanceProjections(db: CogniaDB, runIds: string[]): Promise<void> {
   if (!runIds.length) return
   const bindingIds = await db.executionRunBindings.where("runId").anyOf(runIds).primaryKeys()
+  await recordTombstones("executionRuns", runIds, Date.now(), undefined, db)
+  await recordTombstones("executionRunBindings", bindingIds, Date.now(), undefined, db)
   await db.executionRunEvents.where("runId").anyOf(runIds).delete()
   await db.executionRunBindings.bulkDelete(bindingIds)
   await db.executionRunInterrupts.where("runId").anyOf(runIds).delete()
   await db.runResultSummaries.where("runId").anyOf(runIds).delete()
   await db.notificationProjectionWork.where("runId").anyOf(runIds).delete()
   await db.executionRuns.bulkDelete(runIds)
-  await db.syncTombstones.bulkPut([
-    ...runIds.map((id) => ({ table: "executionRuns" as const, id, deletedAt: Date.now() })),
-    ...bindingIds.map((id) => ({
-      table: "executionRunBindings" as const,
-      id,
-      deletedAt: Date.now(),
-    })),
-  ])
 }
 
 /** Acceptance-only variant of the canonical history delete, never a raw viewer RPC. */

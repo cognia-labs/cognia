@@ -9,7 +9,9 @@ import {
   validateThreadHandoffTicket,
 } from "@cognia/agent-config-types/thread-handoff"
 
+import { removeSessionProjections, searchProjectionStores } from "./chat-search-text"
 import { getDb } from "./schema"
+import { recordTombstones } from "./tombstones"
 import { invalidateSessionHistory } from "@/lib/sync/session-history"
 
 export class ThreadHandoffConflictError extends Error {
@@ -85,6 +87,19 @@ export interface ThreadHandoffSweepResult {
   stranded: number
 }
 
+/** Stores for a transaction that settles tickets and may call {@link deleteUncommittedTargetSession}. */
+export function threadHandoffDeletionTables(db: ReturnType<typeof getDb>) {
+  return [
+    db.threadHandoffTickets,
+    db.sessions,
+    db.messages,
+    db.messageMediaRefs,
+    db.hostStateChannels,
+    db.syncTombstones,
+    ...searchProjectionStores(db),
+  ]
+}
+
 /**
  * Delete a target handoff session copy that never committed.
  *
@@ -108,7 +123,15 @@ export async function deleteUncommittedTargetSession(
   ) {
     return false
   }
-  await db.messages.where("sessionId").equals(sessionId).delete()
+  // The copy was stored like any conversation, so a paired client may hold it.
+  const messageIds = (await db.messages
+    .where("sessionId")
+    .equals(sessionId)
+    .primaryKeys()) as string[]
+  await recordTombstones("sessions", [sessionId], Date.now(), undefined, db)
+  await recordTombstones("messages", messageIds, Date.now(), undefined, db)
+  await db.messages.bulkDelete(messageIds)
+  await removeSessionProjections(db, [sessionId])
   await db.messageMediaRefs.where("sessionId").equals(sessionId).delete()
   // Clean up any HostState channel row left behind when a remote desktop host
   // imported the session via `session.import` before abort/expiry.
@@ -123,52 +146,48 @@ export async function sweepExpiredThreadHandoffTickets(
 ): Promise<ThreadHandoffSweepResult> {
   const db = getDb()
   const deletedSessionIds: string[] = []
-  const result = await db.transaction(
-    "rw",
-    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs, db.hostStateChannels],
-    async () => {
-      const expired = await db.threadHandoffTickets.where("expiresAt").belowOrEqual(now).toArray()
-      let abortedPreparing = 0
-      const abortedFrozenSource = 0
-      let stranded = 0
+  const result = await db.transaction("rw", threadHandoffDeletionTables(db), async () => {
+    const expired = await db.threadHandoffTickets.where("expiresAt").belowOrEqual(now).toArray()
+    let abortedPreparing = 0
+    const abortedFrozenSource = 0
+    let stranded = 0
 
-      const retire = async (ticket: ThreadHandoffTicket, note: string): Promise<void> => {
-        await db.threadHandoffTickets.put({
-          ...ticket,
-          state: "aborted",
-          updatedAt: now,
-          history: [...ticket.history, { state: "aborted", at: now, actor: "sweeper", note }],
-        })
-      }
-
-      for (const ticket of expired) {
-        if (ticket.state === "preparing") {
-          if (await deleteUncommittedTargetSession(db, ticket)) {
-            deletedSessionIds.push(ticket.target.sessionId!)
-          }
-          await retire(ticket, "preflight expired")
-          abortedPreparing += 1
-        } else if (ticket.state === "aborted" && ticket.role === "target") {
-          // Close the race where a sweep retired `preparing` -> `aborted` while
-          // `importSession` was still in flight and wrote a frozen copy after.
-          if (await deleteUncommittedTargetSession(db, ticket)) {
-            deletedSessionIds.push(ticket.target.sessionId!)
-          }
-        } else if (ticket.state === "frozen" || ticket.state === "accepted") {
-          // ADR-0103 §29 / A08: NEVER unilaterally unlock a `frozen` source
-          // ticket on local TTL expiry. The target may have already accepted
-          // before TTL with a lost or delayed ack; unlocking the source would
-          // reject a late valid `AcceptedThreadHandoffProof` and strand the
-          // target permanently frozen (or produce two writable copies). Keep
-          // frozen/accepted tickets locked and surface them as stranded for
-          // peer-verified reconciliation or coordinated abort.
-          stranded += 1
-        }
-      }
-
-      return { abortedPreparing, abortedFrozenSource, stranded }
+    const retire = async (ticket: ThreadHandoffTicket, note: string): Promise<void> => {
+      await db.threadHandoffTickets.put({
+        ...ticket,
+        state: "aborted",
+        updatedAt: now,
+        history: [...ticket.history, { state: "aborted", at: now, actor: "sweeper", note }],
+      })
     }
-  )
+
+    for (const ticket of expired) {
+      if (ticket.state === "preparing") {
+        if (await deleteUncommittedTargetSession(db, ticket)) {
+          deletedSessionIds.push(ticket.target.sessionId!)
+        }
+        await retire(ticket, "preflight expired")
+        abortedPreparing += 1
+      } else if (ticket.state === "aborted" && ticket.role === "target") {
+        // Close the race where a sweep retired `preparing` -> `aborted` while
+        // `importSession` was still in flight and wrote a frozen copy after.
+        if (await deleteUncommittedTargetSession(db, ticket)) {
+          deletedSessionIds.push(ticket.target.sessionId!)
+        }
+      } else if (ticket.state === "frozen" || ticket.state === "accepted") {
+        // ADR-0103 §29 / A08: NEVER unilaterally unlock a `frozen` source
+        // ticket on local TTL expiry. The target may have already accepted
+        // before TTL with a lost or delayed ack; unlocking the source would
+        // reject a late valid `AcceptedThreadHandoffProof` and strand the
+        // target permanently frozen (or produce two writable copies). Keep
+        // frozen/accepted tickets locked and surface them as stranded for
+        // peer-verified reconciliation or coordinated abort.
+        stranded += 1
+      }
+    }
+
+    return { abortedPreparing, abortedFrozenSource, stranded }
+  })
   for (const sessionId of deletedSessionIds) invalidateSessionHistory(sessionId)
   return result
 }

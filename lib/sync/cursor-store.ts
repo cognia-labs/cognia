@@ -54,47 +54,12 @@ export async function saveCursor(row: SyncCursorRow): Promise<void> {
 }
 
 /**
- * Every host we hold cursors for.
- *
- * This is the durable record of who the client has talked to. Cursors are
- * written per host on every handler run and deleted for the host we leave
- * (`clearCursorsForServer`), so a key here that is not the host we are talking
- * to now means a switch happened while this process was not running — which is
- * how `companion-sync` catches a re-pair that never got a mirror wipe.
- *
- * Returns an empty list when Dexie is unavailable, for the same reason
- * `loadCursors` does: no record is indistinguishable from no switch, and the
- * caller's fallback (leave the mirror alone) is the non-destructive one.
- */
-export async function listCursorServerKeys(): Promise<string[]> {
-  try {
-    // Full read rather than an index scan: `serverKey` is only the leading
-    // component of the compound primary key, not an index of its own, and the
-    // table holds one row per (host × handler) — a handful either way.
-    const rows = await getDb().hostSyncCursors.toArray()
-    return [...new Set(rows.map((row) => row.serverKey))]
-  } catch {
-    // See jsdoc.
-    return []
-  }
-}
-
-/**
  * Wipe every persisted cursor, for every host. Used by
  * `__resetSyncStateForTests` and by the "Resync from scratch" diagnostic.
  */
 export async function clearCursors(): Promise<void> {
   try {
     await getDb().hostSyncCursors.clear()
-  } catch {
-    // Same rationale as `saveCursor` — non-fatal.
-  }
-}
-
-/** Wipe one host's cursors, leaving other hosts' intact. */
-export async function clearCursorsForServer(serverKey: string): Promise<void> {
-  try {
-    await getDb().hostSyncCursors.where("serverKey").equals(serverKey).delete()
   } catch {
     // Same rationale as `saveCursor` — non-fatal.
   }

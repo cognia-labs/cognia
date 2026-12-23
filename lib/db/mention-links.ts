@@ -114,20 +114,6 @@ export async function putMentionLinks(rows: readonly MentionLinkRow[]): Promise<
   await getDb().mentionLinks.bulkPut(rows as MentionLinkRow[])
 }
 
-export async function deleteMentionLinksForMessages(ids: readonly string[]): Promise<void> {
-  if (ids.length === 0) return
-  const db = getDb()
-  const keys = await db.mentionLinks
-    .where("messageId")
-    .anyOf(ids as string[])
-    .primaryKeys()
-  if (keys.length > 0) await db.mentionLinks.bulkDelete(keys as string[])
-}
-
-export async function deleteMentionLinksForSession(sessionId: string): Promise<void> {
-  await getDb().mentionLinks.where("sessionId").equals(sessionId).delete()
-}
-
 /**
  * Reconcile one session's links against a freshly-read message list.
  *
@@ -155,18 +141,6 @@ export async function reconcileSessionMentionLinks(
 export async function getMentionLinkState(): Promise<MentionLinkStateRow> {
   const row = await getDb().mentionLinkState.get("singleton")
   return row ?? DEFAULT_MENTION_LINK_STATE
-}
-
-export async function setMentionLinkState(
-  patch: Partial<Omit<MentionLinkStateRow, "id" | "updatedAt">>
-): Promise<void> {
-  const current = await getMentionLinkState()
-  await getDb().mentionLinkState.put({
-    ...current,
-    ...patch,
-    id: "singleton",
-    updatedAt: Date.now(),
-  })
 }
 
 /**

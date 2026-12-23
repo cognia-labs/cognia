@@ -222,14 +222,17 @@ export async function deleteTwin(
       // deleted Twin in its selector and its drafts in the review queue
       // forever, because a pull only ever carries rows that still exist.
       const draftIds = (await db.twinDrafts.where("twinId").equals(id).primaryKeys()) as string[]
+      const profile = await db.twinProfile.where("twinId").equals(id).first()
+      const at = Date.now()
+      await recordTombstones("twins", [id], at)
+      await recordTombstones("twinDrafts", draftIds, at)
+      await recordTombstones("twinProfile", profile ? [profile.id] : [], at)
       result.drafts = await db.twinDrafts.where("twinId").equals(id).delete()
       result.jobs = await db.twinJobs.where("twinId").equals(id).delete()
-      const profile = await db.twinProfile.where("twinId").equals(id).first()
       if (profile) {
         await db.twinProfile.delete(profile.id)
         result.profileDeleted = true
       }
-      const profileIds = profile ? [profile.id] : []
       // Detach any character that still references this id so it doesn't
       // dangle with a stale twinId pointing at a now-missing row. We scan
       // in memory because `characters.twinId` is not indexed (the field
@@ -245,10 +248,6 @@ export async function deleteTwin(
         result.detachedCharacterIds.push(character.id)
       }
       await db.twins.delete(id)
-      const at = Date.now()
-      await recordTombstones("twins", [id], at)
-      await recordTombstones("twinDrafts", draftIds, at)
-      await recordTombstones("twinProfile", profileIds, at)
     }
   )
   // The imported files go with their sources: always, not "external" cleanup.

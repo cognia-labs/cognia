@@ -57,7 +57,7 @@ export async function applyBotInstallationRows(
     await getDb().botInstallations.bulkPut(writable.map(normalizeMirroredInstallation))
   }
   if (deferred.length === 0) return undefined
-  // `updatedAt` is this table's cursor watermark on the Host (`finalizeDelta`).
+  // `updatedAt` is this table's cursor watermark on the Host (`readTableDelta`).
   return {
     deferred: deferred.length,
     deferredFrom: Math.min(...deferred.map((row) => row.updatedAt)),

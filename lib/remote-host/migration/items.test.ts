@@ -470,6 +470,16 @@ describe("removeFromHost and remoteStatus", () => {
     expect(await remoteStatus("connector-instance", "cai_1", transport)).toBe("enabled")
     expect(await remoteStatus("connector-instance", "cai_2", transport)).toBeNull()
   })
+
+  it("finds a connector the host sends on a later page (S09)", async () => {
+    const call = fakeTransport({
+      sync_pull: (args) =>
+        args.since === 0
+          ? { rows: [{ id: "cai_1", enabled: true }], next_since: 5, has_more: true }
+          : { rows: [{ id: "cai_2", enabled: false }], next_since: 9, has_more: false },
+    })
+    expect(await remoteStatus("connector-instance", "cai_2", { call } as never)).toBe("disabled")
+  })
 })
 
 /** A workspace with a repository, as this machine records one. */

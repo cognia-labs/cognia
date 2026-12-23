@@ -2061,6 +2061,9 @@ describe("Stop: turn fence, priority and withdrawal", () => {
         createdAt: 1,
       }))
     )
+    await getDb().chatSearchText.bulkPut(
+      ["m1", "m2", "m3"].map((messageId) => ({ messageId, sessionId: "s-stop" })) as never
+    )
 
     await expect(withdrawUnsentHostStateMessages("s-stop")).resolves.toEqual([
       {
@@ -2075,6 +2078,7 @@ describe("Stop: turn fence, priority and withdrawal", () => {
     expect(left.map((row) => row.id)).toEqual([offered!.id])
     expect(left.some((row) => row.id === unsent!.id || row.id === later!.id)).toBe(false)
     expect((await getDb().messages.toArray()).map((message) => message.id)).toEqual(["m2"])
+    expect(await getDb().chatSearchText.toCollection().primaryKeys()).toEqual(["m2"])
   })
 
   it("never queues minimal for a Host whose closed validator rejects it", async () => {

@@ -261,6 +261,48 @@ describe("chatGoals CRUD", () => {
     expect(tombstones.map((row) => row.id).sort()).toEqual(["g_a1", "g_a2"])
   })
 
+  describe("when the clock is set back after a paired client pulled (S06)", () => {
+    const T = 1_800_000_000_000
+    let clock: jest.SpyInstance
+    beforeEach(() => {
+      clock = jest.spyOn(Date, "now").mockReturnValue(T)
+    })
+    afterEach(() => clock.mockRestore())
+
+    async function pulledThenSetBack() {
+      const { readDexieDelta } = await import("@/lib/sync/desktop-sync-source")
+      await createGoal(buildGoal({ id: "g_kept", sessionId: "ses_b" }))
+      await createGoal(buildGoal({ id: "g_gone" }))
+      const { next_since } = await readDexieDelta("goals", 0)
+      clock.mockReturnValue(T - 50_000)
+      return () => readDexieDelta("goals", next_since)
+    }
+
+    it("still sends a deleted goal", async () => {
+      const pull = await pulledThenSetBack()
+      await deleteGoal("g_gone")
+      expect((await pull()).deleted_ids).toEqual(["g_gone"])
+    })
+
+    it("still sends the goals deleted with their session", async () => {
+      const pull = await pulledThenSetBack()
+      await deleteGoalsForSession("ses_a")
+      expect((await pull()).deleted_ids).toEqual(["g_gone"])
+    })
+
+    it("still sends a changed goal and a new one, in a caller's transaction too", async () => {
+      const pull = await pulledThenSetBack()
+      await updateGoal("g_kept", { turnsUsed: 1 })
+      await createGoal(buildGoal({ id: "g_new", sessionId: "ses_c" }))
+      const db = getDb()
+      await db.transaction("rw", db.chatGoals, db.loops, async () => {
+        await updateGoal("g_gone", { turnsUsed: 2 })
+      })
+      const ids = (await pull()).rows.map((row) => (row as Goal).id)
+      expect(ids.sort()).toEqual(["g_gone", "g_kept", "g_new"])
+    })
+  })
+
   it("deleteGoalsForSession writes no tombstone when nothing matches", async () => {
     await deleteGoalsForSession("ses_missing")
     expect(await getDb().syncTombstones.where("table").equals("goals").count()).toBe(0)
@@ -311,6 +353,36 @@ describe("chatGoalEvents", () => {
       expect(second.ts).toBe(first.ts + 1)
     } finally {
       now.mockRestore()
+    }
+  })
+
+  it("stamps an event past every goal's, so the log's cursor never skips it (S07)", async () => {
+    const goal = await createGoal(buildGoal({ id: "g_one" }))
+    const other = await createGoal(buildGoal({ id: "g_two", sessionId: "ses_b" }))
+    const append = (goalId: string, id: string) =>
+      appendGoalEvent({
+        id,
+        goalId,
+        kind: "user_resumed",
+        payload: { kind: "user_resumed" },
+      })
+    const { readDexieDelta } = await import("@/lib/sync/desktop-sync-source")
+    const pull = (cursor: { next_since: number; next_cursor?: string }) =>
+      readDexieDelta("goalEvents", cursor.next_since, undefined, undefined, cursor.next_cursor)
+    const clock = jest.spyOn(Date, "now").mockReturnValue(5_000)
+    try {
+      await append(goal.id, "z")
+      const paged = await pull({ next_since: 0, next_cursor: "" })
+      const numeric = await pull({ next_since: 0 })
+      // Same millisecond, another goal, an id that sorts before the one sent.
+      await append(other.id, "a")
+      clock.mockReturnValue(1_000)
+      await append(other.id, "b")
+      const idsOf = (delta: { rows: unknown[] }) => delta.rows.map((row) => (row as Goal).id)
+      expect(idsOf(await pull(paged))).toEqual(["a", "b"])
+      expect(idsOf(await pull(numeric))).toEqual(["a", "b"])
+    } finally {
+      clock.mockRestore()
     }
   })
 

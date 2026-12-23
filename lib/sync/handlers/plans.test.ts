@@ -20,7 +20,7 @@ describe("syncPlans", () => {
   it("reconciles an empty replacement snapshot after the host prunes deletion evidence", async () => {
     await syncPlans(makeTransport([{ id: "gone", updatedAt: 1 } as AgentPlan]), { since: 0 })
     await getDb().agentPlans.put({ id: "local", updatedAt: 2 } as AgentPlan)
-    await syncPlans(makeTransport([]), { since: 0 })
+    await syncPlans(makeTransport([]), { since: 0, rebuild: new Set() })
     expect(await getDb().agentPlans.get("gone")).toBeUndefined()
     expect(await getDb().agentPlans.get("local")).toBeDefined()
   })

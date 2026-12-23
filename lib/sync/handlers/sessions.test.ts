@@ -153,8 +153,8 @@ describe("syncSessions managed workspace boundary", () => {
     try {
       expect((await syncSessions(transportFor(rows), { since: 0 })).ok).toBe(true)
       expect(read).toHaveBeenCalledWith(["plain", "local"])
-      expect(await table.get("plain")).toEqual(rows[0])
-      expect(await table.get("local")).toEqual(rows[1])
+      expect(await table.get("plain")).toEqual({ ...rows[0], syncedFromHostAt: 20 })
+      expect(await table.get("local")).toEqual({ ...rows[1], syncedFromHostAt: 20 })
     } finally {
       read.mockRestore()
     }
@@ -500,6 +500,43 @@ it("does not shadow a Host handoff workingDir with stale local executionContext 
   expect(row?.workingDir).toBe("/host/checkouts/handoff-1")
   expect(row?.executionContext).toBeUndefined()
 })
+
+it.each([
+  ["deletes", { rows: [], deleted_ids: ["gone"] }, { since: 5 }],
+  [
+    "leaves out of a rebuild",
+    { rows: [], deleted_ids: [] },
+    { since: 0, rebuild: new Set<string>() },
+  ],
+] as const)(
+  "a session the Host %s takes its messages, draft and index with it (S08)",
+  async (_, delta, cursor) => {
+    const db = getDb()
+    await db.sessions.clear()
+    const text = { content: "text", createdAt: 1, sessionId: "gone", messageId: "m" }
+    await db.sessions.bulkPut([
+      { id: "gone", title: "Gone", createdAt: 1, updatedAt: 10, syncedFromHostAt: 10 },
+      { id: "local", title: "Made here", createdAt: 1, updatedAt: 10 },
+    ] as never[])
+    await db.messages.bulkPut([
+      { id: "m", sessionId: "gone", role: "user", parts: [], createdAt: 1 },
+      { id: "n", sessionId: "local", role: "user", parts: [], createdAt: 1 },
+    ] as never[])
+    await db.chatDrafts.put({ sessionId: "gone", updatedAt: 1 } as never)
+    await db.chatSearchText.put(text as never)
+
+    const host = {
+      ...transportFor([]),
+      call: jest.fn(async () => ({ ...delta, next_since: 20 })) as unknown as Transport["call"],
+    }
+    expect((await syncSessions(host, { ...cursor })).ok).toBe(true)
+
+    expect(await db.sessions.toCollection().primaryKeys()).toEqual(["local"])
+    expect(await db.messages.toCollection().primaryKeys()).toEqual(["n"])
+    expect(await db.chatDrafts.count()).toBe(0)
+    expect(await db.chatSearchText.count()).toBe(0)
+  }
+)
 
 it("drops stale local executionContext when Host changes projectId and strips remoteExternalOwners (F2, F8)", async () => {
   await getDb().sessions.put({

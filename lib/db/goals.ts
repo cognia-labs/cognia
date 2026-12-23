@@ -23,7 +23,7 @@ import type {
 } from "@cognia/plugin-contract/types/goal"
 import { isTerminalGoalStatus } from "@cognia/plugin-contract/types/goal"
 import { getDb, withDbReopenRetry } from "./schema"
-import { recordTombstones } from "./tombstones"
+import { nextSyncStampInDb, recordTombstones } from "./tombstones"
 import { DEFAULT_PROJECT_ID, resolveSessionProjectId } from "./project-scope"
 import { getSettings } from "./settings"
 
@@ -41,6 +41,21 @@ export const EVENTS_PER_GOAL_CAP = 5000
 export type GoalCreateInput = Omit<Goal, "createdAt" | "updatedAt" | "endedAt">
 
 /**
+ * Write a goal with the next stamp a paired client's cursor will reach, read
+ * and written in one transaction: the caller's own when it holds one.
+ */
+function stampGoalWrite<T>(
+  now: number,
+  write: (db: ReturnType<typeof getDb>, updatedAt: number) => PromiseLike<T>
+): PromiseLike<T> {
+  const db = getDb()
+  const run = () => nextSyncStampInDb(db, "goals", now).then((stamp) => write(db, stamp))
+  return Dexie.currentTransaction?.db === db
+    ? run()
+    : db.transaction("rw", db.chatGoals, db.syncTombstones, run)
+}
+
+/**
  * Insert a fresh goal row. Caller is responsible for ensuring no other row
  * with the same `sessionId` has `status==="active"` — typically by calling
  * `getActiveGoalForSession` first and transitioning it away.
@@ -49,14 +64,10 @@ export async function createGoal(input: GoalCreateInput): Promise<Goal> {
   const now = Date.now()
   // Inherit the session's workspace (Workspace isolation, Dexie v86).
   const projectId = await resolveSessionProjectId(input.sessionId, input.projectId)
-  const row: Goal = {
-    ...input,
-    projectId,
-    createdAt: now,
-    updatedAt: now,
-  }
-  await getDb().chatGoals.add(row)
-  return row
+  return stampGoalWrite(now, (db, updatedAt) => {
+    const row: Goal = { ...input, projectId, createdAt: now, updatedAt }
+    return db.chatGoals.add(row).then(() => row)
+  })
 }
 
 export async function getGoal(id: string): Promise<Goal | undefined> {
@@ -203,17 +214,18 @@ export interface GoalUpdatePatch {
 }
 
 /**
- * Apply a partial patch to a goal. Always bumps `updatedAt`. When the patch
- * transitions the status into a terminal state, `endedAt` is back-filled
- * automatically if the caller didn't supply one.
+ * Apply a partial patch to a goal. Always moves `updatedAt` past every goal's,
+ * so a paired client's cursor reaches the change. When the patch transitions
+ * the status into a terminal state, `endedAt` is back-filled automatically if
+ * the caller didn't supply one.
  */
 export async function updateGoal(id: string, patch: GoalUpdatePatch): Promise<void> {
   const now = Date.now()
-  const next: Partial<Goal> = { ...patch, updatedAt: now }
+  const next: Partial<Goal> = { ...patch }
   if (patch.status && isTerminalGoalStatus(patch.status) && patch.endedAt == null) {
     next.endedAt = now
   }
-  await getDb().chatGoals.update(id, next)
+  await stampGoalWrite(now, (db, updatedAt) => db.chatGoals.update(id, { ...next, updatedAt }))
 }
 
 /**
@@ -225,12 +237,12 @@ export async function deleteGoal(id: string): Promise<void> {
     await withDbReopenRetry(async () => {
       const db = getDb()
       await db.transaction("rw", db.chatGoals, db.chatGoalEvents, db.syncTombstones, async () => {
+        // Paired clients mirror goals as `goals` and hear about a delete only
+        // through this tombstone.
+        await recordTombstones("goals", [id])
         await Promise.all([
           db.chatGoalEvents.where("goalId").equals(id).delete(),
           db.chatGoals.delete(id),
-          // Paired clients mirror goals as `goals` and hear about a delete
-          // only through this tombstone.
-          recordTombstones("goals", [id]),
         ])
       })
     })
@@ -256,12 +268,12 @@ export async function deleteGoalsForSession(sessionId: string): Promise<void> {
   await db.transaction("rw", db.chatGoals, db.chatGoalEvents, db.syncTombstones, async () => {
     const goalIds = await db.chatGoals.where("sessionId").equals(sessionId).primaryKeys()
     if (goalIds.length === 0) return
+    await recordTombstones("goals", goalIds as string[])
     await db.chatGoalEvents
       .where("goalId")
       .anyOf(goalIds as string[])
       .delete()
     await db.chatGoals.bulkDelete(goalIds as string[])
-    await recordTombstones("goals", goalIds as string[])
   })
 }
 
@@ -282,6 +294,10 @@ export interface AppendEventInput {
 /**
  * Append a lifecycle event for a goal. Runs in a transaction together with
  * the per-goal cap-prune so the table can't blow up under heavy looping.
+ *
+ * Its `ts` is past every event's, not only its own goal's: paired clients pull
+ * the whole log by `ts`, so an event of another goal in a millisecond already
+ * sent, or stamped by a clock that was set back, would never cross.
  */
 export async function appendGoalEvent(input: AppendEventInput): Promise<GoalEvent> {
   let row: GoalEvent | undefined
@@ -289,12 +305,10 @@ export async function appendGoalEvent(input: AppendEventInput): Promise<GoalEven
     const db = getDb()
     return db.transaction("rw", db.chatGoalEvents, () =>
       db.chatGoalEvents
-        .where("[goalId+ts]")
-        .between([input.goalId, -Infinity], [input.goalId, Infinity])
-        .reverse()
-        .first()
+        .orderBy("ts")
+        .lastKey()
         .then((newest) => {
-          const ts = input.ts ?? Math.max(Date.now(), (newest?.ts ?? -1) + 1)
+          const ts = input.ts ?? Math.max(Date.now(), Number(newest ?? -1) + 1)
           row = {
             id: input.id ?? crypto.randomUUID(),
             goalId: input.goalId,

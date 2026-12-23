@@ -45,6 +45,7 @@ import type { DeviceKeys, EpochKeyChain } from "@/lib/account-sync/crypto"
 import type { PushView } from "@/lib/account-sync/sync-api"
 import type { CogniaDB } from "@/lib/db/schema"
 
+import { assertBound, assertRunning, type SyncBinding } from "./binding"
 import { SETTINGS_VALUE_FIELD, classOn } from "./capture-middleware"
 import { propertyValueToPush, wholeValueToPush } from "./settings-properties"
 import {
@@ -156,6 +157,8 @@ export interface PushDeps {
   device: DeviceKeys
   chain: EpochKeyChain
   epoch: number
+  /** Aborted when the engine this push belongs to stops (`binding.ts`). */
+  signal?: AbortSignal
   push: (ops: Op[]) => Promise<PushView>
 }
 
@@ -241,14 +244,25 @@ function payloadFor(
 /**
  * Rows and their clocks, read in one transaction so an op never pairs a value
  * with a clock from before or after it (the pull lane may be applying meanwhile).
+ * The binding is checked in it too: settings keys and restored rows keep their
+ * ids across accounts, so an entry read for the old binding would otherwise
+ * pick up the new one's value.
  */
-function readOutgoing(db: CogniaDB, entries: AccountSyncOutboxRow[]): Promise<(Outgoing | null)[]> {
+function readOutgoing(
+  binding: SyncBinding,
+  entries: AccountSyncOutboxRow[]
+): Promise<(Outgoing | null)[]> {
+  const { db } = binding
   const stores = [
     ...SYNCED_TABLES.map((table) => db.table(table)),
     db.syncFieldClocks,
     db.adapterInstances,
+    db.accountSyncState,
   ]
-  return db.transaction("r", stores, () => readOutgoingIn(db, entries))
+  return db.transaction("r", stores, async () => {
+    await assertBound(binding)
+    return readOutgoingIn(db, entries)
+  })
 }
 
 async function readOutgoingIn(
@@ -360,21 +374,29 @@ async function sealAll(
 }
 
 /** Moves only the device sequence: the pull lane may have moved `serverSeq` meanwhile. */
-export async function storeDeviceSeq(
-  db: CogniaDB,
-  spaceId: string,
-  deviceSeq: number
-): Promise<void> {
+export async function storeDeviceSeq(binding: SyncBinding, deviceSeq: number): Promise<void> {
+  const { db, spaceId } = binding
   await db.transaction("rw", db.accountSyncState, async () => {
+    await assertBound(binding)
     const cursor = await readCursor(db, spaceId)
     await db.accountSyncState.put({ ...cursor, deviceSeq })
   })
 }
 
-/** Removes outbox entries a push covered, unless they changed meanwhile. */
-async function settle(db: CogniaDB, entries: readonly AccountSyncOutboxRow[]): Promise<void> {
-  if (entries.length === 0) return
-  await db.transaction("rw", db.accountSyncOutbox, async () => {
+/**
+ * Removes outbox entries a push covered, unless they changed meanwhile, and
+ * records the sequence the server acknowledged them under.
+ */
+async function settle(
+  binding: SyncBinding,
+  entries: readonly AccountSyncOutboxRow[],
+  deviceSeq?: number
+): Promise<void> {
+  if (entries.length === 0 && deviceSeq === undefined) return
+  const { db } = binding
+  await db.transaction("rw", [db.accountSyncOutbox, db.accountSyncState], async () => {
+    await assertBound(binding)
+    if (deviceSeq !== undefined) await storeDeviceSeq(binding, deviceSeq)
     const keys = entries.map((entry) => [entry.table, entry.rowId] as [string, string])
     const current = await db.accountSyncOutbox.bulkGet(keys)
     const done = keys.filter((_, index) => {
@@ -391,12 +413,14 @@ async function settle(db: CogniaDB, entries: readonly AccountSyncOutboxRow[]): P
 
 /** Marks oversized outbox entries quarantined unless they changed meanwhile. */
 async function quarantine(
-  db: CogniaDB,
+  binding: SyncBinding,
   entries: readonly AccountSyncOutboxRow[],
   now: number
 ): Promise<void> {
   if (entries.length === 0) return
-  await db.transaction("rw", db.accountSyncOutbox, async () => {
+  const { db } = binding
+  await db.transaction("rw", [db.accountSyncOutbox, db.accountSyncState], async () => {
+    await assertBound(binding)
     const keys = entries.map((entry) => [entry.table, entry.rowId] as [string, string])
     const current = await db.accountSyncOutbox.bulkGet(keys)
     const updated: AccountSyncOutboxRow[] = []
@@ -425,9 +449,16 @@ async function quarantine(
 export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
   const result: PushResult = { pushed: 0, dropped: 0, tooLarge: [] }
   const skipped = new Set<string>()
+  const binding: SyncBinding = {
+    db: deps.db,
+    spaceId: deps.spaceId,
+    deviceId: deps.device.deviceId,
+    signal: deps.signal,
+  }
   for (;;) {
     const stores = [deps.db.accountSyncOutbox, deps.db.accountSyncState]
     const entries = await deps.db.transaction("rw", stores, async () => {
+      await assertBound(binding)
       const capture = (await deps.db.accountSyncState.get("capture")) as
         AccountSyncCaptureState | undefined
       const sends = (entry: AccountSyncOutboxRow) =>
@@ -447,9 +478,9 @@ export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
       return rows
     })
     if (entries.length === 0) return result
-    const read = await readOutgoing(deps.db, entries)
+    const read = await readOutgoing(binding, entries)
     const empty = entries.filter((_, index) => read[index] === null)
-    await settle(deps.db, empty)
+    await settle(binding, empty)
     result.dropped += empty.length
     const outgoing = read.filter((item): item is Outgoing => item !== null)
     if (outgoing.length === 0) continue
@@ -457,7 +488,7 @@ export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
     const { ops, sent, tooLarge } = await sealAll(deps, outgoing, cursor.deviceSeq + 1)
     if (tooLarge.length > 0) {
       await quarantine(
-        deps.db,
+        binding,
         tooLarge.map((item) => item.entry),
         Date.now()
       )
@@ -467,6 +498,7 @@ export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
       }
     }
     if (ops.length === 0) continue
+    assertRunning(deps.signal)
     const answer = await deps.push(ops)
     // The server stores the tail of the batch past its last sequence number.
     const stored =
@@ -476,10 +508,10 @@ export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
     // A stalled acknowledgement leaves the remaining edits for the next round.
     // An advanced deviceSeq, even with no stored ops, lets us re-seal and retry.
     if (stored === 0 && answer.deviceSeq <= cursor.deviceSeq) return result
-    await storeDeviceSeq(deps.db, deps.spaceId, answer.deviceSeq)
     await settle(
-      deps.db,
-      sent.slice(sent.length - stored).map((item) => item.entry)
+      binding,
+      sent.slice(sent.length - stored).map((item) => item.entry),
+      answer.deviceSeq
     )
     result.pushed += stored
   }

@@ -24,7 +24,6 @@ export function syncPlans(transport: Transport, cursor: SyncCursor): Promise<Syn
     {
       table: "plans",
       getTable: () => getDb().agentPlans,
-      snapshotMirror: { updatedAt: (row) => row.updatedAt },
     },
     transport,
     cursor
