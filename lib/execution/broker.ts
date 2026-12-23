@@ -95,6 +95,8 @@ interface ManagedLease {
   controller: AbortController
   externalSignal?: AbortSignal
   externalAbortHandler?: () => void
+  /** Whether this lease holds its weight of the shared pool. */
+  heldPermit?: boolean
   /** The execution slot this lease holds while running, if any. */
   heldSlot?: string
   /**
@@ -190,46 +192,15 @@ export class ExecutionBroker {
     const resource = request.resource ?? DEFAULT_RESOURCE
     const pool = this.poolFor(resource)
     const weight = normalizeWeight(request.weight)
-    const providerLimit = normalizeProviderLimit(request.providerLimit)
-    if (request.providerId && providerLimit !== undefined) {
-      const existingProviderPool = this.providerPools.get(request.providerId)
-      if (existingProviderPool) existingProviderPool.limit = providerLimit
-      else this.providerPools.set(request.providerId, { limit: providerLimit, inUse: 0 })
-    }
+    this.applyProviderLimit(request)
 
     if (request.signal?.aborted) {
       return Promise.reject(new ExecutionAbortError("aborted before acquire"))
     }
 
-    const id = this.idFactory()
-    const controller = new AbortController()
     // Continuation exemption: a session with a RUNNING leg is never blocked.
     const exempt = this.isExemptRequest(request, resource)
-
-    const managed: ManagedLease = {
-      id,
-      request,
-      resource,
-      weight,
-      exempt,
-      startedAt: this.now(),
-      state: "queued",
-      cancelled: false,
-      released: false,
-      controller,
-      lease: undefined as unknown as ExecutionLease,
-    }
-    managed.lease = this.makeLease(managed)
-
-    // Chain the caller's signal: aborting it cancels the lease.
-    if (request.signal) {
-      const handler = () => this.cancel(id)
-      managed.externalSignal = request.signal
-      managed.externalAbortHandler = handler
-      request.signal.addEventListener("abort", handler, { once: true })
-    }
-
-    this.active.set(id, managed)
+    const managed = this.register(request, resource, weight, exempt)
 
     // Unconditional: the continuation exemption is a LIVENESS guarantee, not a
     // scheduling preference. A nested turn is only ever reached from a leg that
@@ -272,6 +243,86 @@ export class ExecutionBroker {
       managed.reject = reject
       pool.queue.push(managed)
     })
+  }
+
+  /**
+   * Continue a running leg on another provider's lane: a new leg that takes
+   * over the old one's permit and slot, after which the old one ends as failed.
+   *
+   * Acquiring a second lease for the same session and then releasing the first
+   * does not do this. The second is an exempt continuation and holds neither,
+   * so the release hands the turn's permit and its directory to whoever waits
+   * for them while the turn is still running.
+   *
+   * The new lane may go over its limit by this leg, as a nested leg may: two
+   * turns moving between two full lanes would otherwise wait for each other.
+   *
+   * Throws an {@link ExecutionAbortError} when the leg is not running any more
+   * or was cancelled. The lease it had is then left as it was.
+   */
+  switchProvider(
+    id: string,
+    provider: Pick<ExecutionLeaseRequest, "providerId" | "providerLimit">
+  ): ExecutionLease {
+    const from = this.active.get(id)
+    if (!from || from.released || from.cancelled || from.state !== "running") {
+      throw new ExecutionAbortError("lease is no longer running")
+    }
+    const request: ExecutionLeaseRequest = { ...from.request, ...provider }
+    this.applyProviderLimit(request)
+    const managed = this.register(request, from.resource, from.weight, from.exempt)
+    managed.heldPermit = from.heldPermit
+    from.heldPermit = false
+    if (from.heldSlot) {
+      this.slotHolders.delete(from.heldSlot)
+      from.heldSlot = undefined
+    }
+    this.admit(managed, this.poolFor(from.resource), /* consumeResourcePermit */ false)
+    this.release(from, "error")
+    return managed.lease
+  }
+
+  /** The latest limit named for a provider is the one its lane keeps. */
+  private applyProviderLimit(request: ExecutionLeaseRequest): void {
+    const limit = normalizeProviderLimit(request.providerLimit)
+    if (!request.providerId || limit === undefined) return
+    const existing = this.providerPools.get(request.providerId)
+    if (existing) existing.limit = limit
+    else this.providerPools.set(request.providerId, { limit, inUse: 0 })
+  }
+
+  private register(
+    request: ExecutionLeaseRequest,
+    resource: ExecutionResourceClass,
+    weight: number,
+    exempt: boolean
+  ): ManagedLease {
+    const id = this.idFactory()
+    const managed: ManagedLease = {
+      id,
+      request,
+      resource,
+      weight,
+      exempt,
+      startedAt: this.now(),
+      state: "queued",
+      cancelled: false,
+      released: false,
+      controller: new AbortController(),
+      lease: undefined as unknown as ExecutionLease,
+    }
+    managed.lease = this.makeLease(managed)
+
+    // Chain the caller's signal: aborting it cancels the lease.
+    if (request.signal) {
+      const handler = () => this.cancel(id)
+      managed.externalSignal = request.signal
+      managed.externalAbortHandler = handler
+      request.signal.addEventListener("abort", handler, { once: true })
+    }
+
+    this.active.set(id, managed)
+    return managed
   }
 
   /**
@@ -405,6 +456,7 @@ export class ExecutionBroker {
     managed.waitingForProvider = false
     if (consumeResourcePermit) {
       pool.inUse += managed.weight
+      managed.heldPermit = true
     }
     const providerPool = this.providerPoolFor(managed)
     if (providerPool && managed.request.providerId) {
@@ -475,7 +527,10 @@ export class ExecutionBroker {
     const pool = this.poolFor(managed.resource)
     let freedProvider: string | undefined
     if (managed.state === "running") {
-      if (!managed.exempt) pool.inUse = Math.max(0, pool.inUse - managed.weight)
+      if (managed.heldPermit) {
+        pool.inUse = Math.max(0, pool.inUse - managed.weight)
+        managed.heldPermit = false
+      }
       if (managed.heldProvider) {
         const providerPool = this.providerPools.get(managed.heldProvider)
         if (providerPool) providerPool.inUse = Math.max(0, providerPool.inUse - 1)

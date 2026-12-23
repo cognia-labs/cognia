@@ -8,7 +8,12 @@ import {
   switchChatLeaseProvider,
   __resetChatLeasesForTesting,
 } from "./chat-lease"
-import { ExecutionBroker, __resetExecutionBrokerForTesting, getExecutionBroker } from "./broker"
+import {
+  ExecutionAbortError,
+  ExecutionBroker,
+  __resetExecutionBrokerForTesting,
+  getExecutionBroker,
+} from "./broker"
 import { useChatStore } from "@/stores/chat"
 import { interruptSession } from "@/lib/ai/agent/execution/sidecar-client"
 
@@ -237,6 +242,60 @@ describe("chat-lease", () => {
     expect(broker.list()).toContainEqual(
       expect.objectContaining({ sessionId: "s", providerId: "anthropic" })
     )
+    // The turn never stopped running, so its permit was never free.
+    await Promise.resolve()
+    expect(queuedAdmitted).toBe(false)
+    expect(broker.permitsInUse()).toBe(1)
+    releaseChatLease("s")
+    await Promise.resolve()
+    expect(queuedAdmitted).toBe(true)
+  })
+
+  it("keeps the working tree to itself across a provider fallback", async () => {
+    const broker = getExecutionBroker()
+    await acquireChatLease({
+      sessionId: "s",
+      label: "x",
+      slotKey: "/repo",
+      providerId: "openai",
+      providerLimit: 1,
+    })
+    let otherAdmitted = false
+    void broker
+      .acquire({ kind: "chat", label: "other", sessionId: "other", slotKey: "/repo" })
+      .then(() => {
+        otherAdmitted = true
+      })
+
+    await switchChatLeaseProvider("s", "anthropic", 1)
+    await Promise.resolve()
+    expect(otherAdmitted).toBe(false)
+    expect(broker.countRunning()).toBe(1)
+
+    releaseChatLease("s")
+    await Promise.resolve()
+    expect(otherAdmitted).toBe(true)
+  })
+
+  it("bridges a cancel to the interrupt after a provider fallback", async () => {
+    const broker = getExecutionBroker()
+    await acquireChatLease({ sessionId: "s", label: "x", providerId: "openai", providerLimit: 1 })
+    await switchChatLeaseProvider("s", "anthropic", 1)
+    expect(interruptMock).not.toHaveBeenCalled()
+    expect(broker.cancelBySession("s")).toBe(1)
+    expect(interruptMock).toHaveBeenCalledWith("s")
+  })
+
+  it("does not move a turn that was cancelled onto another provider", async () => {
+    const broker = getExecutionBroker()
+    await acquireChatLease({ sessionId: "s", label: "x", providerId: "openai", providerLimit: 1 })
+    broker.cancelBySession("s")
+    await expect(switchChatLeaseProvider("s", "anthropic", 1)).rejects.toThrow(ExecutionAbortError)
+    expect(broker.providerPermitsInUse("openai")).toBe(1)
+    expect(broker.providerPermitsInUse("anthropic")).toBe(0)
+    releaseChatLease("s", "cancelled")
+    expect(broker.countRunning()).toBe(0)
+    expect(broker.permitsInUse()).toBe(0)
   })
 
   it("reset releases held leases and detaches the watcher", async () => {

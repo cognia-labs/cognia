@@ -246,6 +246,71 @@ describe("ExecutionBroker — provider admission", () => {
     expect(broker.providerPermitsInUse("openai")).toBe(0)
   })
 
+  it("moves a running leg to another lane with its permit and slot", async () => {
+    const broker = makeBroker(1)
+    const events: string[] = []
+    const first = await broker.acquire(
+      req({ providerId: "openai", providerLimit: 1, sessionId: "s1", slotKey: "/repo" })
+    )
+    broker.onEvent((event) =>
+      events.push(
+        `${event.type}:${event.snapshot.providerId}:${event.type === "leg-completed" ? event.outcome : ""}`
+      )
+    )
+    const waiting = broker.acquire(req({ sessionId: "s2", slotKey: "/repo" }))
+
+    const second = broker.switchProvider(first.id, { providerId: "anthropic", providerLimit: 2 })
+
+    expect(events).toEqual(["leg-started:anthropic:", "leg-completed:openai:error"])
+    expect(second.exempt).toBe(false)
+    expect(broker.slotHolder("/repo")).toBe(second.id)
+    expect(broker.permitsInUse()).toBe(1)
+    expect(broker.countRunning()).toBe(1)
+    expect(broker.providerPermitsInUse("openai")).toBe(0)
+    expect(broker.providerPermitsInUse("anthropic")).toBe(1)
+
+    // The old lease is spent: releasing it again gives nothing back.
+    first.release("ok")
+    expect(broker.permitsInUse()).toBe(1)
+    expect(broker.slotHolder("/repo")).toBe(second.id)
+
+    second.release("ok")
+    const next = await waiting
+    expect(broker.slotHolder("/repo")).toBe(next.id)
+    next.release("ok")
+    expect(broker.permitsInUse()).toBe(0)
+  })
+
+  it("keeps an exempt leg exempt when it moves to another lane", async () => {
+    const broker = makeBroker(1)
+    const outer = await broker.acquire(req({ sessionId: "s1", slotKey: "/repo" }))
+    const nested = await broker.acquire(
+      req({ sessionId: "s1", slotKey: "/repo", providerId: "openai", providerLimit: 1 })
+    )
+    const moved = broker.switchProvider(nested.id, { providerId: "anthropic", providerLimit: 1 })
+    expect(moved.exempt).toBe(true)
+    moved.release("ok")
+    expect(broker.permitsInUse()).toBe(1)
+    expect(broker.slotHolder("/repo")).toBe(outer.id)
+    outer.release("ok")
+    expect(broker.permitsInUse()).toBe(0)
+  })
+
+  it("does not move a leg that was cancelled, released or never admitted", async () => {
+    const broker = makeBroker(1)
+    const lane = { providerId: "anthropic", providerLimit: 1 }
+    const running = await broker.acquire(req({ sessionId: "s1" }))
+    void broker.acquire(req({ sessionId: "s2" })).catch(() => undefined)
+    const queued = broker.list().find((leg) => leg.state === "queued")!
+    expect(() => broker.switchProvider(queued.id, lane)).toThrow(ExecutionAbortError)
+    broker.cancel(running.id)
+    expect(() => broker.switchProvider(running.id, lane)).toThrow(ExecutionAbortError)
+    expect(broker.permitsInUse()).toBe(1)
+    running.release("ok")
+    expect(() => broker.switchProvider(running.id, lane)).toThrow(ExecutionAbortError)
+    expect(broker.providerPermitsInUse("anthropic")).toBe(0)
+  })
+
   it("steps over a provider-blocked waiter to admit one for a free provider", async () => {
     const broker = makeBroker(2)
     // Holds the only openai lane permit for the whole test.
