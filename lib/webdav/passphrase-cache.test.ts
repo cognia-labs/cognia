@@ -1,7 +1,7 @@
 // Session cache semantics + the opt-in keyring persistence layer. The keyring
 // and settings are mocked; the contract under test is: persistence happens
-// ONLY when rememberPassphrase === true, hydration never throws, and
-// forget wipes both copies.
+// ONLY when rememberPassphrase === true, hydration never throws, and neither
+// copy reaches another account.
 
 import type { AppSettings } from "@cognia/agent-config-types"
 
@@ -14,18 +14,13 @@ jest.mock("@/lib/db/settings", () => ({
 jest.mock("./config", () => ({
   setStoredSyncPassphrase: jest.fn(async () => undefined),
   getStoredSyncPassphrase: jest.fn(async () => null),
-  clearStoredSyncPassphrase: jest.fn(async () => undefined),
 }))
 
+import { activateAccountDatabase, activeDatabaseName, captureDatabaseScope } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
-import {
-  clearStoredSyncPassphrase,
-  getStoredSyncPassphrase,
-  setStoredSyncPassphrase,
-} from "./config"
+import { getStoredSyncPassphrase, setStoredSyncPassphrase } from "./config"
 import {
   clearSyncPassphrase,
-  forgetSyncPassphrase,
   getSyncPassphrase,
   hasSyncPassphrase,
   loadPersistedSyncPassphrase,
@@ -35,13 +30,13 @@ import {
 
 const mockSet = setStoredSyncPassphrase as jest.Mock
 const mockGet = getStoredSyncPassphrase as jest.Mock
-const mockClear = clearStoredSyncPassphrase as jest.Mock
 const mockGetSettings = getSettings as jest.Mock
 
 beforeEach(() => {
   jest.clearAllMocks()
   settings = {}
-  mockGet.mockResolvedValue(null)
+  mockGet.mockReset().mockResolvedValue(null)
+  activateAccountDatabase("account_a")
 })
 
 afterEach(() => {
@@ -80,7 +75,7 @@ describe("persistSyncPassphrase", () => {
   it("writes to the keyring only when rememberPassphrase is true", async () => {
     settings = { webdavSync: { rememberPassphrase: true } }
     await persistSyncPassphrase("pass")
-    expect(mockSet).toHaveBeenCalledWith("pass")
+    expect(mockSet).toHaveBeenCalledWith("pass", activeDatabaseName())
   })
 
   it("is a no-op when the user did not opt in (default)", async () => {
@@ -140,16 +135,32 @@ describe("loadPersistedSyncPassphrase", () => {
   })
 })
 
-describe("forgetSyncPassphrase", () => {
-  it("wipes both the session cache and the keyring copy", async () => {
-    setSyncPassphrase("pass")
-    await forgetSyncPassphrase()
-    expect(hasSyncPassphrase()).toBe(false)
-    expect(mockClear).toHaveBeenCalled()
+describe("another account", () => {
+  it("starts without the passphrase of the previous one, also after a lock", () => {
+    setSyncPassphrase("secret")
+    activateAccountDatabase("account_b")
+    expect(getSyncPassphrase()).toBeNull()
+    activateAccountDatabase("account_a")
+    expect(getSyncPassphrase()).toBeNull()
   })
 
-  it("never throws when the keyring clear fails", async () => {
-    mockClear.mockRejectedValueOnce(new Error("nope"))
-    await expect(forgetSyncPassphrase()).resolves.toBeUndefined()
+  it("is not unlocked by an operation started for the previous one", async () => {
+    settings = { webdavSync: { rememberPassphrase: true } }
+    const scope = captureDatabaseScope()
+    activateAccountDatabase("account_b")
+    setSyncPassphrase("secret", scope)
+    await persistSyncPassphrase("secret", scope)
+    expect(getSyncPassphrase()).toBeNull()
+    expect(mockSet).not.toHaveBeenCalled()
+  })
+
+  it("does not receive a stored passphrase that was being read during the switch", async () => {
+    settings = { webdavSync: { rememberPassphrase: true } }
+    mockGet.mockImplementationOnce(async () => {
+      activateAccountDatabase("account_b")
+      return "stored-pass"
+    })
+    expect(await loadPersistedSyncPassphrase()).toBe(false)
+    expect(getSyncPassphrase()).toBeNull()
   })
 })

@@ -220,6 +220,10 @@ const pkg = await buildBackupPackage({
 
 内置行始终保留（导入器跳过它们）。
 
+`duplicate` 会在写入前先规划好所有新 ID（`lib/data/restore-copies.ts`），因此复制出来的会话、评论和计划都指向复制后的行。消息正文里引用的 ID 保持原样。
+
+一次恢复只属于选择备份时的数据库。用户选中备份时调用 `captureRestoreTarget()`（`lib/data/restore-target.ts`），并把结果作为 `expectedScope` 传入：切换账号或运行目标后不会再写入任何内容。如果此前已有分段提交，`PartialBackupRestoreError` 会带上这部分的摘要。
+
 ## 还原 / 导入流程
 
 ```mermaid
@@ -308,6 +312,10 @@ Cron 备份的内容选择会由备份包构建器严格执行：
 | 其他 / 自托管 | 使用服务器提供的准确 collection 根地址 | 密码或应用专用密码 | [WebDAV RFC 4918](https://www.rfc-editor.org/rfc/rfc4918) |
 
 桌面连接器支持 WebDAV 所需的 `PROPFIND` 与 `MKCOL` 方法，因此 Tauri 中的测试连接、目录列举、恢复和首次创建目录均可工作。TLS 默认严格校验证书。“允许无效或自签名证书”必须按目标地址显式开启，并且只应用于你自行控制的服务器；开启后会跳过该地址的证书验证。
+
+每次上传会写入 `cognia-backup-<时间>-owner-<哈希>.enc.cbk`，然后移动 `latest.enc.cbk` 指针。哈希标识生成快照的设备和账号，保留策略只删除带有本机哈希的快照。只有当指针的 ETag 仍是本机上次看到的值时才会移动它，否则上传会报告冲突。GitHub 和 Google Drive 遵循同样的归属规则；插件目标只删除本机备份历史中有记录的快照。
+
+服务器密码和记住的同步口令按账号分别保存（`lib/keyring/sync-secrets.ts`）。同一账号的所有远端目标共用一个同步口令。删除账号或清空其数据时，两者都会被移除。
 
 <Callout type="warning" title="不要把秘密发到对话">
 服务器密码、应用专用密码、私有服务器地址与同步口令只能填入本地设置控件。同步口令独立于服务器凭据，用于在上传前完成零知识加密。

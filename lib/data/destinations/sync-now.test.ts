@@ -86,7 +86,9 @@ describe("runRemoteBackupSyncNow", () => {
       "github",
       "envelope",
       {
-        filename: "cognia-backup-2026-08-16T02-00-00-000Z.enc.cbk",
+        filename: expect.stringMatching(
+          /^cognia-backup-2026-08-16T02-00-00-000Z-owner-[a-f0-9]{64}\.enc\.cbk$/
+        ),
         exportedAt: "2026-08-16T02:00:00.000Z",
         sizeBytes: "envelope".length,
       },

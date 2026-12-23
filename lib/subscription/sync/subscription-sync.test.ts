@@ -43,7 +43,12 @@ import {
   encryptSubscriptionPackage,
   decryptSubscriptionPackage,
 } from "@/lib/subscription/core/encrypted-package"
-import { clearSubscriptionSyncPassphrase, setSubscriptionSyncPassphrase } from "./passphrase-cache"
+import { activateAccountDatabase } from "@/lib/db/schema"
+import {
+  clearSubscriptionSyncPassphrase,
+  hasSubscriptionSyncPassphrase,
+  setSubscriptionSyncPassphrase,
+} from "./passphrase-cache"
 import {
   MIN_SUBSCRIPTION_AUTO_SYNC_INTERVAL_MS,
   SUBSCRIPTION_LATEST_POINTER,
@@ -168,6 +173,16 @@ describe("runSubscriptionSyncNow", () => {
     )
   })
 
+  it("writes nothing for the account that became active while it was uploading", async () => {
+    activateAccountDatabase("account-a")
+    clientMock.putFile.mockImplementationOnce(async () => activateAccountDatabase("account-b"))
+    expect(await runSubscriptionSyncNow("pw-a")).toMatchObject({ ok: false })
+    expect(hasSubscriptionSyncPassphrase()).toBe(false)
+    expect(appendBackupHistoryMock).not.toHaveBeenCalled()
+    expect(saveSettingsMock).not.toHaveBeenCalled()
+    expect(clientMock.deleteFile).not.toHaveBeenCalled()
+  })
+
   it("falls back to the cached session passphrase", async () => {
     setSubscriptionSyncPassphrase("cached-pw")
     const got = await runSubscriptionSyncNow("")
@@ -235,6 +250,19 @@ describe("maybeAutoUploadSubscription", () => {
 })
 
 describe("restoreSubscriptionFromWebDav", () => {
+  it("previews nothing in the account that became active during the download", async () => {
+    activateAccountDatabase("account-a")
+    await runSubscriptionSyncNow("pw-a")
+    const json = clientMock.putFile.mock.calls[0][1] as string
+    clearSubscriptionSyncPassphrase()
+    clientMock.getFile.mockImplementationOnce(async () => {
+      activateAccountDatabase("account-b")
+      return json
+    })
+    await expect(restoreSubscriptionFromWebDav("pw-a")).rejects.toThrow()
+    expect(hasSubscriptionSyncPassphrase()).toBe(false)
+  })
+
   it("downloads, decrypts and previews without applying", async () => {
     const envelope = await encryptSubscriptionPackage(
       {

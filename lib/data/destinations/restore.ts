@@ -1,6 +1,7 @@
 import { getBackupDestination, withBackupDestination, readBackupDestinationBody } from "./index"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { HOST_BACKGROUND } from "@/lib/plugin/core/invocation-identity"
+import { captureRestoreTarget } from "@/lib/data/restore-target"
 import { restoreBackupCiphertext, type RestoreOptions } from "@/lib/webdav/restore"
 import type { BackupDestinationSnapshot } from "@cognia/plugin-contract/types/plugin/plugin-backup-destinations"
 
@@ -50,6 +51,8 @@ export async function restoreFromBackupDestination(
   signal?: AbortSignal,
   credentialContext?: PersonalCredentialContext
 ) {
+  const expectedScope = opts.expectedScope ?? captureRestoreTarget()
+  expectedScope.assertActive()
   const context = { ...(credentialContext ?? HOST_BACKGROUND) }
   const raw = await withBackupDestination(
     id,
@@ -66,5 +69,5 @@ export async function restoreFromBackupDestination(
   )
   // The remote read has completed. A user-kept ciphertext copy now belongs to
   // the Host restore flow; disposing its provider cannot race a local commit.
-  return restoreBackupCiphertext(raw, opts, () => signal?.throwIfAborted())
+  return restoreBackupCiphertext(raw, { ...opts, expectedScope }, () => signal?.throwIfAborted())
 }

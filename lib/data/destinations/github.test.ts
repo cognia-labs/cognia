@@ -43,7 +43,12 @@ class MemoryStore {
   }
 }
 
-const meta = { filename: "f", exportedAt: "2026-08-16T02:00:00.000Z", sizeBytes: 3 }
+const OWNED = `-owner-${"a".repeat(64)}.enc.cbk`
+const meta = {
+  filename: `cognia-backup-2026-08-16T02-00-00-000Z${OWNED}`,
+  exportedAt: "2026-08-16T02:00:00.000Z",
+  sizeBytes: 3,
+}
 const config = {
   owner: "octo",
   repo: "vault",
@@ -156,30 +161,47 @@ describe("uploadSnapshotToGithub", () => {
     expect(gh.calls.filter((c) => c.method === "PUT")).toHaveLength(0)
   })
 
-  it("commits the snapshot + latest pointer, prunes beyond retainCount, stamps lastSyncAt", async () => {
+  it("commits the snapshot + latest pointer, prunes its own beyond retainCount, stamps lastSyncAt", async () => {
     const gh = makeGithub({
       existingLatestSha: "old-sha",
       entries: [
         {
           type: "file",
-          name: "cognia-backup-2026-08-10T00-00-00-000Z.enc.cbk",
+          name: `cognia-backup-2026-08-10T00-00-00-000Z${OWNED}`,
           path: "cognia-backups/a",
           sha: "1",
         },
         {
           type: "file",
-          name: "cognia-backup-2026-08-12T00-00-00-000Z.enc.cbk",
+          name: `cognia-backup-2026-08-12T00-00-00-000Z${OWNED}`,
           path: "cognia-backups/b",
           sha: "2",
         },
         {
           type: "file",
-          name: "cognia-backup-2026-08-16T02-00-00-000Z.enc.cbk",
+          name: meta.filename,
           path: "cognia-backups/c",
           sha: "3",
         },
         { type: "file", name: "latest.enc.cbk", path: "cognia-backups/latest.enc.cbk", sha: "4" },
-        { type: "dir", name: "cognia-backup-x.enc.cbk", path: "x", sha: "5" },
+        {
+          type: "file",
+          name: `cognia-backup-2026-08-01T00-00-00-000Z${OWNED.replace(/a{64}/, "b".repeat(64))}`,
+          path: "cognia-backups/other-device",
+          sha: "5",
+        },
+        {
+          type: "file",
+          name: "cognia-backup-user-kept.enc.cbk",
+          path: "cognia-backups/kept",
+          sha: "6",
+        },
+        {
+          type: "dir",
+          name: `cognia-backup-2026-08-02T00-00-00-000Z${OWNED}`,
+          path: "x",
+          sha: "7",
+        },
       ],
     })
     const result = await uploadSnapshotToGithub("body", meta, {
@@ -190,18 +212,18 @@ describe("uploadSnapshotToGithub", () => {
     })
     expect(result).toEqual({
       ok: true,
-      remotePath: "octo/vault:cognia-backups/cognia-backup-2026-08-16T02-00-00-000Z.enc.cbk",
+      remotePath: `octo/vault:cognia-backups/${meta.filename}`,
       commitSha: "c0ffee",
     })
     const puts = gh.calls.filter((c) => c.method === "PUT")
     expect(puts.map((c) => new URL(c.url).pathname)).toEqual([
-      "/repos/octo/vault/contents/cognia-backups/cognia-backup-2026-08-16T02-00-00-000Z.enc.cbk",
+      `/repos/octo/vault/contents/cognia-backups/${meta.filename}`,
       "/repos/octo/vault/contents/cognia-backups/latest.enc.cbk",
     ])
     const latestBody = JSON.parse(puts[1].body ?? "{}")
     expect(latestBody).toMatchObject({ sha: "old-sha", branch: "main" })
     expect(Buffer.from(latestBody.content, "base64").toString("utf8")).toBe("body")
-    // retainCount 2 → the oldest of the three timestamped snapshots is pruned.
+    // retainCount 2 → the oldest of the three this device wrote is pruned.
     const deletes = gh.calls.filter((c) => c.method === "DELETE")
     expect(deletes.map((c) => new URL(c.url).pathname)).toEqual([
       "/repos/octo/vault/contents/cognia-backups/a",

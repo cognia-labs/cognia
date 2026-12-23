@@ -439,7 +439,10 @@ export interface ExportOptions {
   includePlugins?: boolean
   /** Include localStorage-backed persisted state. Defaults to true. */
   includeLocalStorage?: boolean
-  /** Include the artifact store within localStorage snapshots. Defaults to true. */
+  /**
+   * Include artifacts: their tables, their store snapshot, comments on them and
+   * their Files entries. Defaults to `includeCoreData`.
+   */
   includeArtifacts?: boolean
 }
 

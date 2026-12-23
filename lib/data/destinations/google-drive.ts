@@ -3,11 +3,11 @@
  * under My Drive with the `drive.file` scope (spec 2026-08-16, D).
  *
  * Layout inside the folder (mirrors the WebDAV/GitHub destinations):
- *   cognia-backup-<iso>.enc.cbk — immutable timestamped history
- *   latest.enc.cbk              — overwritten each run (O(1) restore pointer)
+ *   cognia-backup-<iso>-owner-<hash>.enc.cbk — immutable timestamped history
+ *   latest.enc.cbk — overwritten each run (O(1) restore pointer)
  *
- * Retention prunes timestamped copies down to `retainCount`. Every request
- * goes through the host-neutral HTTP helper; the access token comes from
+ * Retention prunes the copies this account wrote from this device down to
+ * `retainCount`. Every request goes through the host-neutral HTTP helper; the access token comes from
  * the bound Google Host connection. Rust owns refresh.
  */
 
@@ -28,10 +28,10 @@ import {
 import type { BackupDestinationSnapshot } from "@cognia/plugin-contract/types/plugin/plugin-backup-destinations"
 import { backupHttpRequest, parseJsonBody, type BackupHttpFn } from "./http"
 import {
+  expiredSnapshots,
   LATEST_POINTER,
   resolveRetainCount,
   SNAPSHOT_RE,
-  webdavSnapshotName,
   type SnapshotMeta,
 } from "./webdav"
 
@@ -212,7 +212,12 @@ async function updateFileContent(
   }
 }
 
-async function pruneSnapshots(http: BackupHttpFn, token: string, folderId: string): Promise<void> {
+async function pruneSnapshots(
+  http: BackupHttpFn,
+  token: string,
+  folderId: string,
+  uploaded: string
+): Promise<void> {
   const retain = await resolveRetainCount()
   try {
     const files = await listFiles(
@@ -221,10 +226,7 @@ async function pruneSnapshots(http: BackupHttpFn, token: string, folderId: strin
       `'${escapeQuery(folderId)}' in parents and trashed = false and name contains 'cognia-backup-'`,
       { orderBy: "name desc" }
     )
-    const snapshots = files
-      .filter((f) => f.name !== LATEST_POINTER && SNAPSHOT_RE.test(f.name))
-      .sort((a, b) => (a.name < b.name ? 1 : -1))
-    for (const stale of snapshots.slice(retain)) {
+    for (const stale of expiredSnapshots(files, uploaded, retain)) {
       try {
         await http({
           url: `${DRIVE_API}/files/${encodeURIComponent(stale.id)}`,
@@ -269,7 +271,7 @@ export async function uploadSnapshotToGoogleDrive(
 
   try {
     const folderId = await ensureGoogleDriveFolder(config, token, http, assertActive)
-    const snapshotName = webdavSnapshotName(meta.exportedAt)
+    const snapshotName = meta.filename
     const fileId = await createFile(http, token, folderId, snapshotName, envelopeJson)
 
     const latest = await listFiles(
@@ -280,7 +282,7 @@ export async function uploadSnapshotToGoogleDrive(
     if (latest[0]) await updateFileContent(http, token, latest[0].id, envelopeJson)
     else await createFile(http, token, folderId, LATEST_POINTER, envelopeJson)
 
-    await pruneSnapshots(http, token, folderId)
+    await pruneSnapshots(http, token, folderId, snapshotName)
     await assertCurrent()
     const stamp = new Date(deps.now?.() ?? Date.now()).toISOString()
     await updateBackupDestinationsSettings(

@@ -6,7 +6,7 @@ import Dexie from "dexie"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { clearAllCredentials } from "@/lib/browser/passwords"
 import { clearBrowserPreviewData } from "@/lib/browser/preview-data"
-import type { McpServer } from "@cognia/agent-config-types"
+import type { AppSettings, McpServer } from "@cognia/agent-config-types"
 import { purgeWebMcpCredentialsForAccount } from "@/lib/mcp/credentials"
 import {
   eraseMcpStoredCredentials,
@@ -16,6 +16,7 @@ import {
   withoutMcpStoredCredentials,
   type McpStoredCredentials,
 } from "@/lib/mcp/stored-credentials"
+import { forgetSyncSecretsForDatabases, type SyncSecret } from "@/lib/keyring/sync-secrets"
 import { isCapacitor } from "@/lib/platform/detect"
 import { isTauri } from "@/lib/tauri"
 import {
@@ -274,6 +275,8 @@ export async function clearTables(names: ClearableTable[]): Promise<ClearTablesR
     clearLocalTelemetryState()
     const { failed } = await forgetProviderSecretsForDatabases([db.name])
     if (failed.length > 0) cleanupFailures.push("providerSecrets")
+    const sync = await forgetSyncSecretsForDatabases([db.name])
+    if (sync.failed.length > 0) cleanupFailures.push("syncSecrets")
   }
   if (deletedMcpServers.length > 0) {
     const left = await finishMcpServerDeletion(deletedMcpServers, { accountId: localAccountId })
@@ -357,7 +360,16 @@ export interface ClearAllResult {
 /** What the live database uses now, so a late cleanup leaves it alone. */
 interface LiveCredentials {
   providerSecrets: boolean
+  sync: SyncSecret[]
   mcp: McpStoredCredentials
+}
+
+/** The sync secrets a database set up again since the reset may have stored anew. */
+function liveSyncSecrets(sync: AppSettings["webdavSync"]): SyncSecret[] {
+  return [
+    ...(sync?.baseUrl ? (["server-password"] as const) : []),
+    ...(sync?.rememberPassphrase ? (["sync-passphrase", "subscription-passphrase"] as const) : []),
+  ]
 }
 
 async function readLiveCredentials(db: CogniaDB): Promise<LiveCredentials> {
@@ -365,6 +377,7 @@ async function readLiveCredentials(db: CogniaDB): Promise<LiveCredentials> {
     Record<string, unknown> | undefined
   return {
     providerSecrets: settings?.[PROVIDER_SECRETS_REF_FIELD] !== undefined,
+    sync: liveSyncSecrets(settings?.webdavSync as AppSettings["webdavSync"]),
     mcp: await listMcpStoredCredentials(await db.mcpServers.toArray()),
   }
 }
@@ -397,7 +410,7 @@ async function runCleanupSteps(
   } = {}
 ): Promise<ResetCleanupStep[]> {
   const { databaseName, localAccountId } = record
-  const live = options.live ?? { providerSecrets: false, mcp: noMcpCredentials() }
+  const live = options.live ?? { providerSecrets: false, sync: [], mcp: noMcpCredentials() }
   const owed = { ...record, steps: [...record.steps] }
   const run: Record<ResetCleanupStep, () => Promise<void>> = {
     async providerSecrets() {
@@ -406,6 +419,10 @@ async function runCleanupSteps(
       if (live.providerSecrets) return
       const { failed } = await forgetProviderSecretsForDatabases([databaseName])
       if (failed.length > 0) throw new Error("The secret store refused the deletion")
+    },
+    async syncSecrets() {
+      const { failed } = await forgetSyncSecretsForDatabases([databaseName], live.sync)
+      if (failed.length > 0) throw new Error("The keyring refused the deletion")
     },
     async mcpSecrets() {
       owed.mcp = await removeMcpCredentials(record.mcp, localAccountId, live.mcp)
@@ -483,8 +500,8 @@ export async function retryUnfinishedReset(
  * silently did nothing must not be reported as "all data cleared". A failure
  * here leaves the main database in place, and running the reset again finishes.
  *
- * What the database kept elsewhere goes next: its provider and MCP credentials
- * (ADR-0256), the built-in browser's preferences and cookies (otherwise a reset
+ * What the database kept elsewhere goes next: its provider, backup sync and MCP
+ * credentials (ADR-0256), the built-in browser's preferences and cookies (otherwise a reset
  * device stays signed in to every site the preview visited) and its files under
  * AppData. A step that fails is recorded and returned, never thrown: the data
  * is already gone. A file held open is removed by the retention sweep once no
@@ -504,7 +521,12 @@ export async function clearAll(options: ClearAllOptions = {}): Promise<ClearAllR
   await listPluginDatabaseNamesForMain(mainName, { requireVerified: true })
 
   const earlier = readResetRecord(target)
-  const steps = new Set<ResetCleanupStep>(["providerSecrets", "mcpSecrets", "browserPreview"])
+  const steps = new Set<ResetCleanupStep>([
+    "providerSecrets",
+    "syncSecrets",
+    "mcpSecrets",
+    "browserPreview",
+  ])
   if (options.includePasswordVault || earlier?.steps.includes("passwordVault"))
     steps.add("passwordVault")
   steps.add("appData")

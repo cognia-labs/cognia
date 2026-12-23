@@ -43,6 +43,7 @@ import {
   persistSyncPassphrase,
   setSyncPassphrase,
 } from "@/lib/webdav/passphrase-cache"
+import { clearStoredSubscriptionSyncPassphrase } from "@/lib/subscription/sync/passphrase-cache"
 import { runWebDavSyncNow, type WebDavSyncPhase } from "@/lib/webdav/sync-now"
 import { WebDavRestoreDialog } from "@/components/data/import/webdav-restore-dialog"
 import {
@@ -126,12 +127,11 @@ export function WebDavSyncCard() {
       const current = getSyncPassphrase()
       if (current) await persistSyncPassphrase(current)
     } else {
-      // Wipe the keyring copy; the session cache stays valid until app exit.
-      try {
-        await clearStoredSyncPassphrase()
-      } catch {
-        // Best-effort.
-      }
+      // Wipe both keyring copies; the session caches stay valid until app exit.
+      await Promise.allSettled([
+        clearStoredSyncPassphrase(),
+        clearStoredSubscriptionSyncPassphrase(),
+      ])
     }
   }
 

@@ -37,7 +37,17 @@ import {
   restoreFromBackupDestination,
   supportsBackupDestinationRestore,
 } from "@/lib/data/destinations/restore"
+import { ImportSummary as ImportSummaryView } from "@/components/data/import/import-summary"
+import { PartialRestoreNotice } from "@/components/data/import/partial-restore-notice"
+import {
+  captureRestoreTarget,
+  isRestoreIncomplete,
+  isRestoreTargetChanged,
+  PartialBackupRestoreError,
+} from "@/lib/data/restore-target"
+import type { ImportSummary } from "@/lib/data/types"
 import { listBackupHistory } from "@/lib/db/backup-history"
+import type { DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { getSyncPassphrase } from "@/lib/webdav/passphrase-cache"
 import type {
   BackupDestinationReadiness,
@@ -58,6 +68,8 @@ export function PluginBackupDestinations() {
 
 export function PluginBackupDestinationCard({ entry }: { entry: RegisteredBackupDestination }) {
   const t = useTranslations("settings.data.pluginDestinations")
+  const tData = useTranslations("settings.data")
+  const tCommon = useTranslations("common")
   const tRoot = useTranslations()
   const [passphrase, setPassphrase] = useState("")
   const [readiness, setReadiness] = useState<BackupDestinationReadiness>({ state: "unavailable" })
@@ -66,6 +78,9 @@ export function PluginBackupDestinationCard({ entry }: { entry: RegisteredBackup
   const [restoreOpen, setRestoreOpen] = useState(false)
   const [snapshots, setSnapshots] = useState<BackupDestinationSnapshot[]>([])
   const [remoteId, setRemoteId] = useState("")
+  /** The database the snapshots were listed for; the restore writes to no other. */
+  const [target, setTarget] = useState<DatabaseScopeSnapshot>()
+  const [outcome, setOutcome] = useState<{ summary: ImportSummary; partial: boolean }>()
   const operation = useRef<AbortController | null>(null)
   const last = useLiveQuery(
     async () => (await listBackupHistory()).find((row) => row.destination === entry.id),
@@ -119,31 +134,43 @@ export function PluginBackupDestinationCard({ entry }: { entry: RegisteredBackup
     })
   const openRestore = () =>
     run(async (signal) => {
+      const expectedScope = captureRestoreTarget()
       const rows = await listBackupDestinationSnapshots(entry.id, signal, {
         localAuthorization: LOCAL_PERSON_RUN,
       })
       if (signal.aborted) return
+      setTarget(expectedScope)
+      setOutcome(undefined)
       setSnapshots(rows)
       setRemoteId(rows[0]?.remoteId ?? "")
       setRestoreOpen(true)
     })
   const restore = () =>
     run(async (signal) => {
-      await restoreFromBackupDestination(
-        entry.id,
-        remoteId,
-        {
-          passphrase: passphrase || getSyncPassphrase() || "",
-          mergeStrategy: "skip",
-          includeApiKey: false,
-          onImportStart: () => setImporting(true),
-        },
-        signal,
-        { localAuthorization: LOCAL_PERSON_RUN }
-      )
-      if (!signal.aborted) {
-        setRestoreOpen(false)
-        toast.success(t("restored"))
+      setOutcome(undefined)
+      try {
+        const { summary } = await restoreFromBackupDestination(
+          entry.id,
+          remoteId,
+          {
+            passphrase: passphrase || getSyncPassphrase() || "",
+            mergeStrategy: "skip",
+            includeApiKey: false,
+            expectedScope: target,
+            onImportStart: () => setImporting(true),
+          },
+          signal,
+          { localAuthorization: LOCAL_PERSON_RUN }
+        )
+        if (signal.aborted) return
+        setOutcome({ summary, partial: false })
+        if (isRestoreIncomplete(summary)) toast.warning(tData("importIncomplete"))
+        else toast.success(t("restored"))
+      } catch (error) {
+        if (signal.aborted) return
+        if (error instanceof PartialBackupRestoreError)
+          setOutcome({ summary: error.partialSummary, partial: true })
+        toast.error(isRestoreTargetChanged(error) ? tData("restoreTargetChanged") : t("failed"))
       }
     })
   const reason = readiness.reasonKey
@@ -217,38 +244,50 @@ export function PluginBackupDestinationCard({ entry }: { entry: RegisteredBackup
           if (!importing) setRestoreOpen(open)
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{t("restoreTitle", { label: entry.label })}</DialogTitle>
             <DialogDescription>{t("restoreDescription")}</DialogDescription>
           </DialogHeader>
-          <Label htmlFor={`restore-${passphraseId}`}>{t("passphrase")}</Label>
-          <Input
-            id={`restore-${passphraseId}`}
-            type="password"
-            value={passphrase}
-            onChange={(event) => setPassphrase(event.target.value)}
-            disabled={busy}
-          />
-          <Select value={remoteId} onValueChange={setRemoteId}>
-            <SelectTrigger aria-label={t("snapshot")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {snapshots.map((snapshot) => (
-                <SelectItem key={snapshot.remoteId} value={snapshot.remoteId}>
-                  {snapshot.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {!snapshots.length ? <p>{t("empty")}</p> : null}
-          <Button
-            disabled={busy || !remoteId || !(passphrase || getSyncPassphrase())}
-            onClick={() => void restore()}
-          >
-            {importing ? t("importing") : t("restore")}
-          </Button>
+          {outcome?.partial ? <PartialRestoreNotice summary={outcome.summary} /> : null}
+          {outcome && !outcome.partial ? (
+            <>
+              <ImportSummaryView summary={outcome.summary} />
+              <Button variant="outline" onClick={() => setRestoreOpen(false)}>
+                {tCommon("close")}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Label htmlFor={`restore-${passphraseId}`}>{t("passphrase")}</Label>
+              <Input
+                id={`restore-${passphraseId}`}
+                type="password"
+                value={passphrase}
+                onChange={(event) => setPassphrase(event.target.value)}
+                disabled={busy}
+              />
+              <Select value={remoteId} onValueChange={setRemoteId}>
+                <SelectTrigger aria-label={t("snapshot")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {snapshots.map((snapshot) => (
+                    <SelectItem key={snapshot.remoteId} value={snapshot.remoteId}>
+                      {snapshot.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {!snapshots.length ? <p>{t("empty")}</p> : null}
+              <Button
+                disabled={busy || !remoteId || !(passphrase || getSyncPassphrase())}
+                onClick={() => void restore()}
+              >
+                {importing ? t("importing") : t("restore")}
+              </Button>
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </Card>

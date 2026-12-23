@@ -16,6 +16,7 @@ import {
 } from "./read-stream-package"
 import { createBackupStream, type BackupStreamSection } from "./stream-format"
 import { applyBackupPackage } from "./apply-package"
+import { loadPetAssetsBackupPort } from "./pet-assets-restore"
 import { visibleThread } from "@/lib/chat/branch-visibility"
 import { putMessageMedia } from "@/lib/db/message-media"
 import { sha256Hex } from "./crypto"
@@ -26,7 +27,7 @@ beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
 afterAll(fixture.dispose)
 
-it("sessions-only streaming never exports a new session whose organizational parents were not emitted", async () => {
+it("sessions-only streaming leaves out a conversation created while the file is written", async () => {
   const sections: BackupStreamSection[] = []
   for await (const section of buildBackupSections(
     { includeSessions: true, includeApiKey: false, includeCoreData: false },
@@ -80,10 +81,10 @@ it("sessions-only streaming never exports a new session whose organizational par
       })(),
     })
   )
-  const late = restored.pkg.payload.sessions?.find((session) => session.id === "late-organized")
-  expect(late).toBeDefined()
-  expect(late?.projectId).toBeUndefined()
-  expect(late?.folderId).toBeUndefined()
+  const { sessions, projects, sessionFolders } = restored.pkg.payload
+  expect(sessions?.map((session) => session.id)).not.toContain("late-organized")
+  expect(projects?.map((project) => project.id) ?? []).not.toContain("late-project")
+  expect(sessionFolders?.map((folder) => folder.id) ?? []).not.toContain("late-folder")
 })
 
 it("restores encrypted stream metadata and binary attachments through the atomic package importer", async () => {
@@ -156,6 +157,56 @@ it("carries every populated legacy package section through the streaming adapter
   expect(streamed.pkg.payload.canvasComments).toEqual([
     expect.objectContaining({ id: "legacy-comment" }),
   ])
+})
+
+describe("the memory a preview may take", () => {
+  /** A conversation of a few long messages: far below the row limit. */
+  const streamOfText = (characters: number) =>
+    createBackupStream({
+      manifest: {
+        traceId: "long-text",
+        exportedAt: "2026-12-23T00:00:00.000Z",
+        appVersion: "test",
+        backend: "web-dexie",
+        sourceSchemaVersion: 1,
+      },
+      maxChunkBytes: 64 * 1024,
+      sections: (async function* () {
+        for (let index = 0; index < 4; index++) {
+          yield {
+            section: "messages",
+            rows: [
+              {
+                id: `m${index}`,
+                sessionId: "s",
+                role: "user",
+                parts: [{ type: "text", text: "x".repeat(characters / 4) }],
+                createdAt: index,
+              },
+            ],
+          }
+        }
+      })(),
+    })
+
+  it("keeps no rows once the text read passes the limit", async () => {
+    const preview = await readStreamForPreview(streamOfText(200_000), undefined, {
+      maxBytes: 100_000,
+    })
+    expect(preview.mode).toBe("streaming")
+    expect(preview).not.toHaveProperty("pkg")
+    expect(preview.sectionCounts).toEqual({ messages: 4 })
+  })
+
+  it("applies that limit by default", async () => {
+    expect((await readStreamForPreview(streamOfText(10 * 1024 * 1024))).mode).toBe("streaming")
+  })
+
+  it("still shows the rows of a small backup", async () => {
+    const preview = await readStreamForPreview(streamOfText(200_000))
+    expect(preview.mode).toBe("buffered")
+    if (preview.mode === "buffered") expect(preview.pkg.payload.messages).toHaveLength(4)
+  })
 })
 
 it("rejects unknown sections and a missing authenticated footer before returning a preview", async () => {
@@ -1373,6 +1424,45 @@ describe("the pet's appearance files (ADR-0058 D20)", () => {
     await expectRestored()
     expect(summary.added).toMatchObject({ petModels: 1, petModelFiles: 2, petSpritePacks: 1 })
     expect(summary.missingPetAssets).toBeUndefined()
+  })
+
+  it("projects no MCP servers when the account changes during the last step before them", async () => {
+    await seedPetAppearance()
+    const records = await bytesOf()
+    await fixture.restore()
+    const port = (await loadPetAssetsBackupPort())!
+    let ended = false
+    jest.spyOn(port, "findMissing").mockImplementation(async () => {
+      ended = true
+      return []
+    })
+    const projectMcp = jest.fn(async () => [])
+    try {
+      await expect(
+        applyBackupStreamPackage(
+          () =>
+            (async function* () {
+              yield* records
+            })(),
+          { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false },
+          {
+            storage: null,
+            projectMcp,
+            expectedScope: {
+              databaseName: getDb().name,
+              databaseEpoch: 0,
+              isActive: () => !ended,
+              assertActive() {
+                if (ended) throw new Error("account switched during restore")
+              },
+            },
+          }
+        )
+      ).rejects.toMatchObject({ code: "partial_backup_restore" })
+      expect(projectMcp).not.toHaveBeenCalled()
+    } finally {
+      jest.restoreAllMocks()
+    }
   })
 
   it("restores every file through the buffered preview and package importer", async () => {

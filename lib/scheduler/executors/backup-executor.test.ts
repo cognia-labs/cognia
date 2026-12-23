@@ -227,7 +227,9 @@ describe("executeBackupTask", () => {
     expect(dispatchMock).toHaveBeenCalledWith(
       "webdav",
       expect.any(String),
-      expect.objectContaining({ filename: expect.stringMatching(/^cognia-backup-.*\.enc\.cbk$/) }),
+      expect.objectContaining({
+        filename: expect.stringMatching(/-owner-[a-f0-9]{64}\.enc\.cbk$/),
+      }),
       expect.any(Function),
       expect.any(AbortSignal),
       { executionRunId: "exec-1" }

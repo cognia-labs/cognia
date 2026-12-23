@@ -21,6 +21,13 @@ export interface WebDavEntry {
   size?: number
   /** Epoch ms parsed from `getlastmodified` when present. */
   lastModified?: number
+  /** Entity tag with its quotes and `W/` marker. */
+  etag?: string
+}
+
+/** A download, with the entity tag of exactly these bytes when the server sent one. */
+export interface WebDavFile {
+  body: string
   etag?: string
 }
 

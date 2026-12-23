@@ -15,10 +15,11 @@ jest.mock("@/lib/keyring", () => ({
   },
 }))
 
+import { activateAccountDatabase, activeDatabaseName, captureDatabaseScope } from "@/lib/db/schema"
+import { syncSecretRef } from "@/lib/keyring/sync-secrets"
 import {
-  SUBSCRIPTION_SYNC_PASSPHRASE_REF,
+  clearStoredSubscriptionSyncPassphrase,
   clearSubscriptionSyncPassphrase,
-  forgetSubscriptionSyncPassphrase,
   getSubscriptionSyncPassphrase,
   hasSubscriptionSyncPassphrase,
   loadPersistedSubscriptionSyncPassphrase,
@@ -26,7 +27,10 @@ import {
   setSubscriptionSyncPassphrase,
 } from "./passphrase-cache"
 
-const KEYRING_KEY = `${SUBSCRIPTION_SYNC_PASSPHRASE_REF.namespace}/${SUBSCRIPTION_SYNC_PASSPHRASE_REF.key}`
+const keyringKey = () => {
+  const ref = syncSecretRef("subscription-passphrase", activeDatabaseName())
+  return `${ref.namespace}/${ref.key}`
+}
 
 beforeEach(() => {
   settings = {}
@@ -55,30 +59,30 @@ describe("session cache", () => {
 describe("persistSubscriptionSyncPassphrase", () => {
   it("writes to the keyring only when the user opted in", async () => {
     await persistSubscriptionSyncPassphrase("pw")
-    expect(secrets.has(KEYRING_KEY)).toBe(false)
+    expect(secrets.has(keyringKey())).toBe(false)
 
     settings = { webdavSync: { rememberPassphrase: true } }
     await persistSubscriptionSyncPassphrase("pw")
-    expect(secrets.get(KEYRING_KEY)).toBe("pw")
+    expect(secrets.get(keyringKey())).toBe("pw")
   })
 
   it("ignores empty passphrases", async () => {
     settings = { webdavSync: { rememberPassphrase: true } }
     await persistSubscriptionSyncPassphrase("")
-    expect(secrets.has(KEYRING_KEY)).toBe(false)
+    expect(secrets.has(keyringKey())).toBe(false)
   })
 })
 
 describe("loadPersistedSubscriptionSyncPassphrase", () => {
   it("hydrates the cache from the keyring when opted in", async () => {
     settings = { webdavSync: { rememberPassphrase: true } }
-    secrets.set(KEYRING_KEY, "stored")
+    secrets.set(keyringKey(), "stored")
     expect(await loadPersistedSubscriptionSyncPassphrase()).toBe(true)
     expect(getSubscriptionSyncPassphrase()).toBe("stored")
   })
 
   it("returns false when not opted in or nothing stored", async () => {
-    secrets.set(KEYRING_KEY, "stored")
+    secrets.set(keyringKey(), "stored")
     expect(await loadPersistedSubscriptionSyncPassphrase()).toBe(false)
 
     settings = { webdavSync: { rememberPassphrase: true } }
@@ -88,19 +92,49 @@ describe("loadPersistedSubscriptionSyncPassphrase", () => {
 
   it("is a no-op when the cache already holds a value", async () => {
     setSubscriptionSyncPassphrase("session")
-    secrets.set(KEYRING_KEY, "stored")
+    secrets.set(keyringKey(), "stored")
     settings = { webdavSync: { rememberPassphrase: true } }
     expect(await loadPersistedSubscriptionSyncPassphrase()).toBe(true)
     expect(getSubscriptionSyncPassphrase()).toBe("session")
   })
 })
 
-describe("forgetSubscriptionSyncPassphrase", () => {
-  it("wipes both the cache and the keyring copy", async () => {
+describe("clearStoredSubscriptionSyncPassphrase", () => {
+  it("removes the keyring copy and leaves this session unlocked", async () => {
     setSubscriptionSyncPassphrase("pw")
-    secrets.set(KEYRING_KEY, "pw")
-    await forgetSubscriptionSyncPassphrase()
+    secrets.set(keyringKey(), "pw")
+    await clearStoredSubscriptionSyncPassphrase()
+    expect(getSubscriptionSyncPassphrase()).toBe("pw")
+    expect(secrets.size).toBe(0)
+  })
+})
+
+describe("another account on this device", () => {
+  afterEach(() => activateAccountDatabase("account-a"))
+
+  it("starts without the passphrase of the previous one", async () => {
+    activateAccountDatabase("account-a")
+    settings = { webdavSync: { rememberPassphrase: true } }
+    setSubscriptionSyncPassphrase("pw-a")
+    await persistSubscriptionSyncPassphrase("pw-a")
+
+    activateAccountDatabase("account-b")
     expect(hasSubscriptionSyncPassphrase()).toBe(false)
-    expect(secrets.has(KEYRING_KEY)).toBe(false)
+    expect(await loadPersistedSubscriptionSyncPassphrase()).toBe(false)
+
+    activateAccountDatabase("account-a")
+    expect(await loadPersistedSubscriptionSyncPassphrase()).toBe(true)
+    expect(getSubscriptionSyncPassphrase()).toBe("pw-a")
+  })
+
+  it("is not unlocked by an operation started in the previous one", async () => {
+    activateAccountDatabase("account-a")
+    settings = { webdavSync: { rememberPassphrase: true } }
+    const scope = captureDatabaseScope()
+    activateAccountDatabase("account-b")
+    setSubscriptionSyncPassphrase("pw-a", scope)
+    await persistSubscriptionSyncPassphrase("pw-a", scope)
+    expect(hasSubscriptionSyncPassphrase()).toBe(false)
+    expect(secrets.size).toBe(0)
   })
 })

@@ -1,10 +1,14 @@
 import type { AppSettings } from "@cognia/agent-config-types"
 
 let settings: Partial<AppSettings> = {}
+let duringSettingsRead: (() => void) | undefined
 const secrets = new Map<string, string>()
 
 jest.mock("@/lib/db/settings", () => ({
-  getSettings: async () => settings,
+  getSettings: async () => {
+    duringSettingsRead?.()
+    return settings
+  },
 }))
 
 jest.mock("@/lib/keyring", () => ({
@@ -23,6 +27,7 @@ jest.mock("./client", () => ({
   createWebDavClient: (...args: unknown[]) => createWebDavClientMock(...args),
 }))
 
+import { activateAccountDatabase } from "@/lib/db/schema"
 import {
   resolveWebDavConfig,
   setWebDavPassword,
@@ -31,19 +36,19 @@ import {
   setStoredSyncPassphrase,
   getStoredSyncPassphrase,
   clearStoredSyncPassphrase,
-  hasStoredSyncPassphrase,
-  WEBDAV_PASSWORD_REF,
-  WEBDAV_PASSPHRASE_REF,
+  webDavPasswordRef,
   DEFAULT_WEBDAV_REMOTE_DIR,
 } from "./config"
 
+let PWD_KEY = ""
 beforeEach(() => {
   settings = {}
+  duringSettingsRead = undefined
+  activateAccountDatabase("account_a")
+  PWD_KEY = `${webDavPasswordRef().namespace}:${webDavPasswordRef().key}`
   secrets.clear()
   createWebDavClientMock.mockClear()
 })
-
-const PWD_KEY = `${WEBDAV_PASSWORD_REF.namespace}:${WEBDAV_PASSWORD_REF.key}`
 
 describe("resolveWebDavConfig", () => {
   it("returns null when disabled", async () => {
@@ -99,30 +104,18 @@ describe("password helpers", () => {
 })
 
 describe("stored sync passphrase helpers", () => {
-  const PASS_KEY = `${WEBDAV_PASSPHRASE_REF.namespace}:${WEBDAV_PASSPHRASE_REF.key}`
-
-  it("lives in the same keyring namespace as the server password", () => {
-    expect(WEBDAV_PASSPHRASE_REF.namespace).toBe(WEBDAV_PASSWORD_REF.namespace)
-    expect(WEBDAV_PASSPHRASE_REF.key).not.toBe(WEBDAV_PASSWORD_REF.key)
-  })
-
-  it("sets, reads, reports, and clears the persisted passphrase", async () => {
-    expect(await hasStoredSyncPassphrase()).toBe(false)
+  it("sets, reads, and clears the persisted passphrase", async () => {
     expect(await getStoredSyncPassphrase()).toBeNull()
-
     await setStoredSyncPassphrase("correct horse")
-    expect(secrets.get(PASS_KEY)).toBe("correct horse")
-    expect(await hasStoredSyncPassphrase()).toBe(true)
     expect(await getStoredSyncPassphrase()).toBe("correct horse")
-
     await clearStoredSyncPassphrase()
-    expect(await hasStoredSyncPassphrase()).toBe(false)
+    expect(await getStoredSyncPassphrase()).toBeNull()
   })
 
   it("setStoredSyncPassphrase('') clears instead of storing empty", async () => {
     await setStoredSyncPassphrase("x")
     await setStoredSyncPassphrase("")
-    expect(await hasStoredSyncPassphrase()).toBe(false)
+    expect(await getStoredSyncPassphrase()).toBeNull()
   })
 
   it("does not collide with the server password slot", async () => {
@@ -130,6 +123,32 @@ describe("stored sync passphrase helpers", () => {
     await setStoredSyncPassphrase("sync-pass")
     expect(await getStoredSyncPassphrase()).toBe("sync-pass")
     expect(secrets.get(PWD_KEY)).toBe("server-pwd")
+  })
+})
+
+describe("another account on the same device", () => {
+  it("finds neither the password nor the passphrase of the first", async () => {
+    settings = { webdavSync: { enabled: true, baseUrl: "https://d", username: "u" } }
+    await setWebDavPassword("server-pwd")
+    await setStoredSyncPassphrase("sync-pass")
+    expect((await resolveWebDavConfig())?.password).toBe("server-pwd")
+
+    activateAccountDatabase("account_b")
+    expect(await getStoredSyncPassphrase()).toBeNull()
+    expect(await hasWebDavPassword()).toBe(false)
+    expect(await resolveWebDavConfig()).toBeNull()
+
+    activateAccountDatabase("account_a")
+    expect(await getStoredSyncPassphrase()).toBe("sync-pass")
+  })
+
+  it("never pairs one account's server with another's password", async () => {
+    settings = { webdavSync: { enabled: true, baseUrl: "https://d", username: "u" } }
+    activateAccountDatabase("account_b")
+    await setWebDavPassword("password-b")
+    activateAccountDatabase("account_a")
+    duringSettingsRead = () => activateAccountDatabase("account_b")
+    await expect(resolveWebDavConfig()).rejects.toThrow("database scope changed")
   })
 })
 

@@ -5,6 +5,7 @@
 // DOMParser is available in every WebView (Tauri + Capacitor) and in the
 // jsdom test environment, so no XML dependency is needed.
 
+import { parseEntityTag } from "./entity-tag"
 import type { WebDavEntry } from "./types"
 
 function firstLocalChildText(el: Element, localName: string): string | undefined {
@@ -64,8 +65,7 @@ export function parseMultiStatus(xml: string): WebDavEntry[] {
     const parsedMs = modifiedText ? Date.parse(modifiedText) : NaN
     const lastModified = Number.isNaN(parsedMs) ? undefined : parsedMs
 
-    const etagRaw = firstLocalChildText(response, "getetag")
-    const etag = etagRaw ? etagRaw.replace(/^"|"$/g, "") : undefined
+    const etag = parseEntityTag(firstLocalChildText(response, "getetag"))
 
     entries.push({
       href,

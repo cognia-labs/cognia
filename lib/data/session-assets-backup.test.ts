@@ -1,9 +1,14 @@
-import type { ChatSession } from "@cognia/agent-config-types"
+import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getSessionAsset, putSessionAsset } from "@/lib/db/session-assets"
+import { mediaRef, type MessageMediaRow } from "@/lib/db/message-media"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
-import { exportSessionAssetRecords, prepareSessionAssetBackup } from "./session-assets-backup"
+import {
+  exportSessionAssetRecords,
+  prepareSessionAssetBackup,
+  readSessionAssets,
+} from "./session-assets-backup"
 import { buildBackupPackage } from "./build-package"
 import { applyBackupPackage } from "./apply-package"
 import { buildBackupSections } from "./build-stream"
@@ -34,7 +39,8 @@ async function seed(sessionId = "source") {
 
 async function records() {
   const payload: BackupPayloadV3 = {}
-  for await (const record of exportSessionAssetRecords(new Set(["source"]))) {
+  const assets = await readSessionAssets(getDb(), new Set(["source"]))
+  for await (const record of exportSessionAssetRecords(getDb(), assets)) {
     if (record.section === "sessionAssets") (payload.sessionAssets ??= []).push(...record.rows)
     else (payload.sessionAssetSourceChunks ??= []).push(...record.rows)
   }
@@ -78,11 +84,100 @@ it("exports bounded chunks, validates content hashes and restores exact original
 
 it("fails backup explicitly when original bytes are absent and never exports another session", async () => {
   await seed()
-  const excluded = []
-  for await (const record of exportSessionAssetRecords(new Set(["other"]))) excluded.push(record)
-  expect(excluded).toEqual([])
+  expect(await readSessionAssets(getDb(), new Set(["other"]))).toEqual([])
   await getDb().messageMedia.clear()
   await expect(records()).rejects.toThrow("session_asset_backup_source_missing")
+})
+
+describe("reading the bytes of an export", () => {
+  const COUNT = 6
+  const options = {
+    includeSessions: true,
+    includeApiKey: false,
+    includeCoreData: false,
+    includePlugins: false,
+    includeSettings: false,
+    includeLocalStorage: false,
+  }
+
+  /** One conversation with `COUNT` attached files and `COUNT` images in its transcript. */
+  async function seedMany() {
+    const db = getDb()
+    await db.sessions.put({ id: "source", title: "S", createdAt: 1, updatedAt: 1 } as ChatSession)
+    const parts: StoredMessage["parts"] = []
+    for (let index = 0; index < COUNT; index++) {
+      const blob = new Blob([new Uint8Array(900).fill(index + 1)], { type: "application/pdf" })
+      await putSessionAsset({
+        sessionId: "source",
+        assetId: `a${index}`,
+        filename: `${index}.pdf`,
+        mediaType: blob.type,
+        blob,
+      })
+      const hash = String(index + 1).repeat(64)
+      await db.messageMedia.put({
+        hash,
+        mediaType: "image/png",
+        byteSize: 700,
+        thumbByteSize: 0,
+        createdAt: 1,
+        blob: new Blob([new Uint8Array(700).fill(index + 101)], { type: "image/png" }),
+      } as MessageMediaRow)
+      parts.push({ type: "file", mediaType: "image/png", url: mediaRef(hash) })
+    }
+    await db.messages.put({ id: "m", sessionId: "source", role: "user", parts, createdAt: 1 })
+  }
+
+  /** Counts the media rows asked for, however they are asked for. */
+  function countMediaReads() {
+    let rows = 0
+    const reading = (row: unknown) => {
+      rows += 1
+      return row
+    }
+    getDb().messageMedia.hook("reading", reading)
+    return {
+      rows: () => rows,
+      stop: () => getDb().messageMedia.hook("reading").unsubscribe(reading),
+    }
+  }
+
+  it("reads each media row only when its own bytes are written", async () => {
+    await seedMany()
+    const reads = countMediaReads()
+    try {
+      let written = 0
+      let ahead = 0
+      for await (const section of buildBackupSections(options)) {
+        if (
+          section.section === "sessionAssetSourceChunks" ||
+          section.section === "messageMediaChunks"
+        )
+          written += 1
+        ahead = Math.max(ahead, reads.rows() - written)
+      }
+      expect(written).toBe(COUNT * 2)
+      expect(reads.rows()).toBe(COUNT * 2)
+      expect(ahead).toBe(1)
+    } finally {
+      reads.stop()
+    }
+  })
+
+  it.each([
+    ["an attached file", "original:", "session_asset_backup_source_missing"],
+    ["an image", "6".repeat(64), "message_media_backup_source_missing"],
+  ])("fails when %s is deleted after the rows were read", async (_what, prefix, message) => {
+    await seedMany()
+    const stream = buildBackupSections(options)
+    await stream[Symbol.asyncIterator]().next()
+    await getDb().messageMedia.where("hash").startsWith(prefix).delete()
+    await expect(
+      (async () => {
+        for await (const section of stream) void section
+      })()
+    ).rejects.toThrow(message)
+  })
 })
 
 it("round trips JSON backups and duplicates the whole session source bundle", async () => {

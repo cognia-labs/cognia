@@ -6,19 +6,17 @@
 
 import { personalMessageForCopy } from "@/lib/execution/personal-marks"
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
-import { sha256 } from "@noble/hashes/sha2.js"
-import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { backupOwner } from "./backup-owner"
 import {
   exportAuthoredContent,
   portableSessionReferences,
   type AuthoredIdMaps,
 } from "./authored-content"
-import { getDb } from "@/lib/db/schema"
+import { getDb, type CogniaDB } from "@/lib/db/schema"
 import { isPortableVideoJob } from "@/lib/db/media-generation-jobs"
 import { COGSET_STATE_ID } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { PET_STATE_ID } from "@cognia/plugin-contract/types/pet/index"
 import { portableCogset, portableCogsetState } from "./apply-cogsets"
-import { getSettings } from "@/lib/db/settings"
 import { getDeviceMetadata } from "@/lib/device/device-identity"
 import { isTauri } from "@/lib/tauri"
 import { canonicalStringify } from "./migrate"
@@ -37,7 +35,7 @@ import { readAllSnapshots } from "./snapshots/helpers"
 import type { SnapshotEnv, SnapshotStorage } from "./snapshots/types"
 import { collectMessageMediaHashes } from "@/lib/db/message-media-refs"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
-import { listAllCanvasCommentRows } from "@/lib/db/context-comments"
+import { canvasCommentRowFromContext } from "@/lib/db/context-comments"
 import { exportStoredProfilesRedacted } from "@/lib/db/provider-profiles"
 import { deepStripSecrets, settingsForBackup } from "@/lib/settings/profile-transfer"
 import { createPagedTableReader } from "./paged-table-reader"
@@ -48,7 +46,17 @@ import {
   exportMessageMediaRecords,
   exportSessionAssetRecords,
   listOwnedMediaHashes,
+  readSessionAssets,
 } from "./session-assets-backup"
+import type { SessionAsset } from "@/lib/db/session-assets"
+import {
+  exportScope,
+  isCommentExported,
+  isLibraryItemExported,
+  withExportSnapshot,
+  type ExportScope,
+} from "./export-snapshot"
+import type { AppSettings } from "@cognia/agent-config-types"
 import { exportWallpaperAssets } from "./wallpaper-assets-backup"
 
 const APP_VERSION = "0.1.0"
@@ -80,17 +88,87 @@ export async function buildBackupPackage(
   extras: BuildBackupExtras = {}
 ): Promise<BackupPackageV3> {
   await assertLegacyBackupFits(opts)
-  const db = getDb()
-  const includeBuiltIns = opts.includeBuiltIns ?? false
-  const includeSettings = opts.includeSettings ?? true
-  const includeCoreData = opts.includeCoreData ?? true
-  const includeMemories = includeCoreData && (opts.includeMemories ?? true)
-  const includePlugins = opts.includePlugins ?? true
-  const includeLocalStorage = opts.includeLocalStorage ?? true
+  const scope = exportScope(opts)
+  const live = getDb()
+  const { payload, settingsRow, sessionAssets, mediaHashes } = await withExportSnapshot(
+    live,
+    scope,
+    (snapshot, settings) => readPayload(snapshot, settings, scope, opts)
+  )
+
+  // Bytes and other storage, outside the snapshot.
+  const wallpaperAssets = await exportWallpaperAssets(settingsRow?.wallpapers)
+  if (wallpaperAssets.length > 0) payload.wallpaperAssets = wallpaperAssets
+  for await (const record of exportSessionAssetRecords(live, sessionAssets)) {
+    if (record.section === "sessionAssets") (payload.sessionAssets ??= []).push(...record.rows)
+    else (payload.sessionAssetSourceChunks ??= []).push(...record.rows)
+  }
+  for await (const record of exportMessageMediaRecords(live, mediaHashes)) {
+    if (record.section === "messageMedia") (payload.messageMedia ??= []).push(...record.rows)
+    else (payload.messageMediaChunks ??= []).push(...record.rows)
+  }
+
+  // localStorage-backed Zustand persist faces (external agents, custom
+  // modes, agent teams, custom themes, artifacts, canvas prefs, …). Each
+  // module's `read` is non-throwing — a single corrupt persist key cannot
+  // brick the build.
+  const storage = !scope.localStorage
+    ? null
+    : extras.storage === undefined
+      ? browserSnapshotStorage()
+      : extras.storage
+  if (storage) {
+    const env: SnapshotEnv = { storage, warn: extras.warn }
+    const snapshotModules = scope.artifacts
+      ? SNAPSHOT_MODULES
+      : SNAPSHOT_MODULES.filter((module) => module.key !== artifactsSnapshot.key)
+    const { snapshots } = readAllSnapshots(snapshotModules, env)
+    if (Object.keys(snapshots).length > 0) {
+      payload.localStorageSnapshots = snapshots
+    }
+  }
+
+  assertLegacyPayloadFits(payload)
+  const checksum = await sha256Hex(canonicalStringify(payload))
+  // Optional provenance — restore + history surface "which device wrote this".
+  const device = (await getDeviceMetadata()) ?? undefined
+  const manifest: BackupManifestV3 = {
+    version: "3.0",
+    schemaVersion: EXPORT_SCHEMA_VERSION,
+    traceId: newTraceId(),
+    exportedAt: new Date().toISOString(),
+    appVersion: APP_VERSION,
+    backend: isTauri() ? "tauri-dexie" : "web-dexie",
+    integrity: { algorithm: "SHA-256", checksum },
+    ...(device ? { device } : {}),
+  }
+
+  return { version: "3.0", manifest, payload }
+}
+
+/** Everything the package takes from the snapshot; the bytes it names are read as they are encoded. */
+interface PayloadRead {
+  payload: BackupPayloadV3
+  settingsRow: AppSettings | undefined
+  sessionAssets: SessionAsset[]
+  mediaHashes: string[]
+}
+
+/** Runs inside the snapshot: awaits nothing but `db` and plain computation. */
+async function readPayload(
+  db: CogniaDB,
+  settingsRow: AppSettings | undefined,
+  scope: ExportScope,
+  opts: ExportOptions
+): Promise<PayloadRead> {
+  const includeBuiltIns = scope.builtIns
+  const includeSettings = scope.settings
+  const includeCoreData = scope.coreData
+  const includeMemories = scope.memories
+  const includePlugins = scope.plugins
   const readTable = createPagedTableReader({ pageSize: 500, concurrency: 4 })
 
   const [
-    settingsRow,
     characters,
     skills,
     skillResources,
@@ -108,7 +186,7 @@ export async function buildBackupPackage(
     artifactAppDataSnapshots,
     canvasDocuments,
     canvasVersions,
-    canvasComments,
+    legacyCanvasComments,
     contextComments,
     canvasSessions,
     a2uiApps,
@@ -168,7 +246,6 @@ export async function buildBackupPackage(
     ownedMediaHashes,
     mediaGenerationJobs,
   ] = await Promise.all([
-    includeSettings ? getSettings() : Promise.resolve(undefined),
     includeCoreData ? readTable(db.characters) : Promise.resolve([]),
     includeCoreData ? readTable(db.skills) : Promise.resolve([]),
     includeCoreData ? readTable(db.skillResources) : Promise.resolve([]),
@@ -179,15 +256,15 @@ export async function buildBackupPackage(
     opts.includeSessions ? readTable(db.messages) : Promise.resolve([]),
     opts.includeSessions ? readTable(db.sessionState) : Promise.resolve([]),
     includeCoreData ? readTable(db.workspaceApprovals) : Promise.resolve([]),
-    includeCoreData ? readTable(db.artifacts) : Promise.resolve([]),
-    includeCoreData ? readTable(db.artifactVersions) : Promise.resolve([]),
-    includeCoreData ? readTable(db.artifactPublications) : Promise.resolve([]),
-    includeCoreData ? readTable(db.artifactAppData) : Promise.resolve([]),
-    includeCoreData ? readTable(db.artifactAppDataSnapshots) : Promise.resolve([]),
+    scope.artifacts ? readTable(db.artifacts) : Promise.resolve([]),
+    scope.artifacts ? readTable(db.artifactVersions) : Promise.resolve([]),
+    scope.artifacts ? readTable(db.artifactPublications) : Promise.resolve([]),
+    scope.artifacts ? readTable(db.artifactAppData) : Promise.resolve([]),
+    scope.artifacts ? readTable(db.artifactAppDataSnapshots) : Promise.resolve([]),
     includeCoreData ? readTable(db.canvasDocuments) : Promise.resolve([]),
     includeCoreData ? readTable(db.canvasVersions) : Promise.resolve([]),
-    includeCoreData ? listAllCanvasCommentRows() : Promise.resolve([]),
-    includeCoreData ? readTable(db.contextComments) : Promise.resolve([]),
+    includeCoreData ? readTable(db.canvasComments) : Promise.resolve([]),
+    includeCoreData || scope.artifacts ? readTable(db.contextComments) : Promise.resolve([]),
     includeCoreData ? readTable(db.canvasSessions) : Promise.resolve([]),
     includeCoreData ? readTable(db.a2uiApps) : Promise.resolve([]),
     includeCoreData ? readTable(db.a2uiTemplates) : Promise.resolve([]),
@@ -233,7 +310,7 @@ export async function buildBackupPackage(
     includeCoreData ? readTable(db.libraryItems) : Promise.resolve([]),
     includeCoreData ? readTable(db.libraryFolders) : Promise.resolve([]),
     includeCoreData ? readTable(db.libraryCollections) : Promise.resolve([]),
-    includeCoreData ? exportLibraryAssets() : Promise.resolve([]),
+    includeCoreData ? exportLibraryAssets(db) : Promise.resolve([]),
     includeCoreData ? readTable(db.botDefinitions) : Promise.resolve([]),
     includeCoreData ? readTable(db.botInstallations) : Promise.resolve([]),
     includeCoreData ? readTable(db.siteProjects) : Promise.resolve([]),
@@ -247,16 +324,22 @@ export async function buildBackupPackage(
     includeCoreData ? readTable(db.loops) : Promise.resolve([]),
     includeCoreData ? readTable(db.agentPlans) : Promise.resolve([]),
     includeCoreData ? readTable(db.workflowApps) : Promise.resolve([]),
-    includeCoreData ? listOwnedMediaHashes() : Promise.resolve([] as string[]),
+    includeCoreData ? listOwnedMediaHashes(db) : Promise.resolve([] as string[]),
     includeCoreData || opts.includeSessions
       ? readTable(db.mediaGenerationJobs)
       : Promise.resolve([]),
   ])
 
   const settings = settingsRow ? settingsForBackup(settingsRow, opts.includeApiKey) : undefined
-  const wallpaperAssets = includeSettings
-    ? await exportWallpaperAssets(settingsRow?.wallpapers)
-    : []
+  // The older table keeps what was never moved; a moved comment counts once.
+  const movedCanvasComments = contextComments.filter(
+    (row) => row.resourceKind === "canvas-document"
+  )
+  const movedCanvasCommentIds = new Set(movedCanvasComments.map((row) => row.id))
+  const canvasComments = [
+    ...movedCanvasComments.map(canvasCommentRowFromContext),
+    ...legacyCanvasComments.filter((row) => !movedCanvasCommentIds.has(row.id)),
+  ]
 
   const filteredCharacters = includeBuiltIns ? characters : characters.filter((c) => !c.isBuiltIn)
   const filteredSkills = includeBuiltIns ? skills : skills.filter((s) => !s.isBuiltIn)
@@ -315,7 +398,7 @@ export async function buildBackupPackage(
     canvasDocuments,
     canvasVersions,
     canvasComments,
-    contextComments,
+    contextComments: contextComments.filter((row) => isCommentExported(scope, row)),
     canvasSessions,
     // A2UI: built-in apps stay local; only user-created apps round-trip.
     a2uiApps: includeBuiltIns ? a2uiApps : a2uiApps.filter((a) => !a.isBuiltIn),
@@ -382,11 +465,10 @@ export async function buildBackupPackage(
     browserRecordings,
     providerProfileStore,
     // Files page (ADR-0200). Gated with the rest of the core data below.
-    libraryItems,
+    libraryItems: libraryItems.filter((row) => isLibraryItemExported(scope, row)),
     libraryFolders,
     libraryCollections,
     libraryAssets,
-    ...(wallpaperAssets.length > 0 ? { wallpaperAssets } : {}),
     botDefinitions,
     botInstallations: opts.includeApiKey
       ? botInstallations
@@ -439,10 +521,6 @@ export async function buildBackupPackage(
     }
     payload.messages = exportedMessages
     payload.sessionState = sessionState.filter((state) => exportedSessionIds.has(state.sessionId))
-    for await (const record of exportSessionAssetRecords(exportedSessionIds, 48 * 1024, db)) {
-      if (record.section === "sessionAssets") (payload.sessionAssets ??= []).push(...record.rows)
-      else (payload.sessionAssetSourceChunks ??= []).push(...record.rows)
-    }
   }
   // Images and sources: the exported transcripts' media, plus whatever the
   // Files page keeps or owns (its conversations may not be exported, or may no
@@ -457,18 +535,6 @@ export async function buildBackupPackage(
   // Emitted whenever the domains that own jobs are exported (the payload
   // carries every portable section, even empty); absent otherwise.
   if (includeCoreData || opts.includeSessions) payload.mediaGenerationJobs = portableJobs
-  if (emittedMessageMediaHashes.size > 0 || ownedMediaHashes.length > 0) {
-    for await (const record of exportMessageMediaRecords(
-      exportedSessionIds,
-      48 * 1024,
-      ownedMediaHashes,
-      { db, messageMediaHashes: emittedMessageMediaHashes }
-    )) {
-      if (record.section === "messageMedia") (payload.messageMedia ??= []).push(...record.rows)
-      else (payload.messageMediaChunks ??= []).push(...record.rows)
-    }
-  }
-
   if (!includeSettings) delete payload.settings
   if (!includeSettings) delete payload.providerProfileStore
   if (!includeCoreData) {
@@ -482,15 +548,9 @@ export async function buildBackupPackage(
       "mcpCredentialManifest",
       "workspaceApprovals",
       "ttsProviderKeys",
-      "artifacts",
-      "artifactVersions",
-      "artifactPublications",
-      "artifactAppData",
-      "artifactAppDataSnapshots",
       "canvasDocuments",
       "canvasVersions",
       "canvasComments",
-      "contextComments",
       "canvasSessions",
       "a2uiApps",
       "a2uiTemplates",
@@ -539,6 +599,14 @@ export async function buildBackupPackage(
       delete payload[key]
     }
   }
+  if (!scope.artifacts) {
+    delete payload.artifacts
+    delete payload.artifactVersions
+    delete payload.artifactPublications
+    delete payload.artifactAppData
+    delete payload.artifactAppDataSnapshots
+  }
+  if (!includeCoreData && !scope.artifacts) delete payload.contextComments
   if (!includePlugins) {
     delete payload.plugins
     delete payload.pluginPermissions
@@ -550,44 +618,12 @@ export async function buildBackupPackage(
     delete payload.cogpackInstalls
   }
 
-  // localStorage-backed Zustand persist faces (external agents, custom
-  // modes, agent teams, custom themes, artifacts, canvas prefs, …). Each
-  // module's `read` is non-throwing — a single corrupt persist key cannot
-  // brick the build.
-  const storage =
-    includeLocalStorage && extras.storage === undefined
-      ? browserSnapshotStorage()
-      : includeLocalStorage
-        ? extras.storage
-        : null
-  if (storage) {
-    const env: SnapshotEnv = { storage, warn: extras.warn }
-    const snapshotModules =
-      opts.includeArtifacts === false
-        ? SNAPSHOT_MODULES.filter((module) => module.key !== artifactsSnapshot.key)
-        : SNAPSHOT_MODULES
-    const { snapshots } = readAllSnapshots(snapshotModules, env)
-    if (Object.keys(snapshots).length > 0) {
-      payload.localStorageSnapshots = snapshots
-    }
+  return {
+    payload,
+    settingsRow,
+    sessionAssets: await readSessionAssets(db, exportedSessionIds),
+    mediaHashes: [...emittedMessageMediaHashes, ...ownedMediaHashes],
   }
-
-  assertLegacyPayloadFits(payload)
-  const checksum = await sha256Hex(canonicalStringify(payload))
-  // Optional provenance — restore + history surface "which device wrote this".
-  const device = (await getDeviceMetadata()) ?? undefined
-  const manifest: BackupManifestV3 = {
-    version: "3.0",
-    schemaVersion: EXPORT_SCHEMA_VERSION,
-    traceId: newTraceId(),
-    exportedAt: new Date().toISOString(),
-    appVersion: APP_VERSION,
-    backend: isTauri() ? "tauri-dexie" : "web-dexie",
-    integrity: { algorithm: "SHA-256", checksum },
-    ...(device ? { device } : {}),
-  }
-
-  return { version: "3.0", manifest, payload }
 }
 
 /** Pretty-printed JSON serialization of a backup package. */
@@ -610,17 +646,7 @@ export function defaultExportFileName(
   const m = String(now.getMonth() + 1).padStart(2, "0")
   const d = String(now.getDate()).padStart(2, "0")
   const ext = mode === "encrypted" ? "enc.cbk" : "cbk"
-  // The physical database name includes the runtime target. Do not include
-  // routing generations: switching away and back must retain the same owner.
-  const owner = Array.from(
-    sha256(
-      new TextEncoder().encode(
-        JSON.stringify([getActiveAccountId(), getDb().name, ...(deviceId ? [deviceId] : [])])
-      )
-    ),
-    (byte) => byte.toString(16).padStart(2, "0")
-  ).join("")
-  return `cognia-backup-${y}-${m}-${d}-owner-${owner}.${ext}`
+  return `cognia-backup-${y}-${m}-${d}-owner-${backupOwner(deviceId)}.${ext}`
 }
 
 export const __TESTING__ = { APP_VERSION }

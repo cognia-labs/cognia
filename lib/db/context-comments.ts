@@ -273,10 +273,4 @@ export async function listAllContextCommentRows(): Promise<ContextCommentRow[]> 
   return getDb().contextComments.toArray()
 }
 
-export async function listAllCanvasCommentRows(): Promise<CanvasCommentRow[]> {
-  return (await listAllContextCommentRows())
-    .filter((row) => row.resourceKind === "canvas-document")
-    .map(canvasCommentRowFromContext)
-}
-
 export const __TESTING__ = { toRow, fromRow }

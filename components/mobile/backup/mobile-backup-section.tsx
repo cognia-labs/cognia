@@ -58,6 +58,11 @@ import { attachPortableRetrievalKeys } from "@/lib/data/retrieval-key-backup"
 import { buildBackupPackage } from "@/lib/data/build-package"
 import { decryptBackupPackage, encryptBackupPackage } from "@/lib/data/crypto"
 import { isEncryptedEnvelope, migrateEnvelope } from "@/lib/data/migrate"
+import {
+  captureRestoreTarget,
+  isRestoreIncomplete,
+  PartialBackupRestoreError,
+} from "@/lib/data/restore-target"
 import type { ImportMergeStrategy } from "@/lib/data/types"
 import { listBackupHistory } from "@/lib/db/backup-history"
 import { BACKUP_REMINDER_NOTIFICATION_ID } from "@/lib/data/backup-reminder"
@@ -264,7 +269,7 @@ export function MobileBackupSection({ className }: MobileBackupSectionProps) {
     const file = e.target.files?.[0]
     if (!file || importing) return
     // The restore lands in the account it was started from, or nowhere.
-    const scope = captureDatabaseScope()
+    const target = captureRestoreTarget()
     const secret = passphrase
     setImporting(true)
     try {
@@ -293,16 +298,23 @@ export function MobileBackupSection({ className }: MobileBackupSectionProps) {
         }
       }
       const pkg = await migrateEnvelope(parsed)
-      scope.assertActive()
-      await applyBackupPackage(pkg, {
-        mergeStrategy: strategy,
-        includeSessions: true,
-        includeApiKey: false,
-        retrievalDekPassphrase: secret,
-      })
-      toast.success(t("importSuccess"))
+      target.assertActive()
+      const summary = await applyBackupPackage(
+        pkg,
+        {
+          mergeStrategy: strategy,
+          includeSessions: true,
+          includeApiKey: false,
+          retrievalDekPassphrase: secret,
+        },
+        { expectedScope: target }
+      )
+      if (isRestoreIncomplete(summary)) toast.warning(t("importIncomplete"))
+      else toast.success(t("importSuccess"))
     } catch (err) {
-      if (err instanceof DatabaseScopeChangedError) toast.error(t("importAccountChanged"))
+      if (err instanceof PartialBackupRestoreError)
+        toast.error(t("importPartial", { message: err.message }))
+      else if (err instanceof DatabaseScopeChangedError) toast.error(t("importAccountChanged"))
       else
         toast.error(t("importFailed", { message: err instanceof Error ? err.message : String(err) }))
     } finally {

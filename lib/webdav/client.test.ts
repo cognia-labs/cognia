@@ -49,6 +49,19 @@ describe("WebDavClient", () => {
     await expect(missing.getFile("/a.txt")).rejects.toBeInstanceOf(WebDavNotFoundError)
   })
 
+  it("ties a downloaded or uploaded version to the entity tag of the same response", async () => {
+    const transport = new FakeTransport([
+      { status: 200, body: "hello", headers: { etag: '"v1"' } },
+      { status: 204, headers: { etag: 'W/"v2"' } },
+      { status: 201 },
+    ])
+    const client = new WebDavClient(creds, transport)
+    expect(await client.readFile("/a.txt")).toEqual({ body: "hello", etag: '"v1"' })
+    expect(transport.requests[0].headers).toMatchObject({ "Accept-Encoding": "identity" })
+    expect(await client.putFile("/a.txt", "x")).toEqual({ etag: 'W/"v2"' })
+    expect(await client.putFile("/a.txt", "x")).toEqual({ etag: undefined })
+  })
+
   it("putFile maps 401 to an auth error", async () => {
     const client = new WebDavClient(creds, new FakeTransport([{ status: 401 }]))
     await expect(client.putFile("/a", "b")).rejects.toBeInstanceOf(WebDavAuthError)
@@ -142,7 +155,7 @@ describe("WebDavClient", () => {
     const client = new WebDavClient(creds, new FakeTransport([{ status: 207, body: xml }]))
     expect(await client.stat("/d/latest.cbk")).toMatchObject({
       name: "latest.cbk",
-      etag: "abc-123",
+      etag: '"abc-123"',
       lastModified: Date.parse("Sat, 30 May 2026 12:30:00 GMT"),
     })
 

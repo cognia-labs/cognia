@@ -9,6 +9,7 @@ import {
   __resetProviderSecretStoreForTesting,
   __setProviderSecretBackendForTesting,
   deleteProviderSecrets,
+  deleteDatabaseAndSecrets,
   forgetProviderSecretsForDatabases,
   ProviderSecretStoreUnavailableError,
   readOwnProviderSecrets,
@@ -38,6 +39,12 @@ class MemoryBackend implements KeyringStore {
     this.values.delete(key)
   }
 }
+
+const mockClearSecret = jest.fn(async (_ref: { key: string }) => undefined)
+jest.mock("@/lib/keyring", () => ({
+  ...jest.requireActual<typeof import("@/lib/keyring")>("@/lib/keyring"),
+  clearSecret: (ref: { key: string }) => mockClearSecret(ref),
+}))
 
 const secrets = (apiKey: string) => ({ ...emptySecretSet(), apiKey })
 
@@ -105,6 +112,20 @@ describe("provider secret store", () => {
     expect(backend.values.size).toBe(0)
     backend.failing = true
     expect(await forgetProviderSecretsForDatabases(["c"])).toEqual({ failed: ["c"] })
+  })
+
+  it("reports secrets a deleted database leaves behind instead of failing", async () => {
+    await writeProviderSecrets("gone", secrets("1"))
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+    mockClearSecret.mockRejectedValue(new Error("keyring locked"))
+    try {
+      await expect(deleteDatabaseAndSecrets("gone")).resolves.toBeUndefined()
+      expect(backend.values.has("gone")).toBe(false)
+      expect(warn).toHaveBeenCalledWith(expect.any(String), { databases: ["gone"] })
+    } finally {
+      mockClearSecret.mockReset().mockResolvedValue(undefined)
+      warn.mockRestore()
+    }
   })
 
   it("releases an adopted source only once its database is gone", async () => {

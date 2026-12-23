@@ -6,14 +6,24 @@
 
 import Link from "next/link"
 import { useTranslations } from "next-intl"
+import { isRestoreIncomplete } from "@/lib/data/restore-target"
 import type { ImportSummary as Summary } from "@/lib/data/types"
 import { settingsHref } from "@/lib/settings/deep-link"
 
-export function ImportSummary({ summary }: { summary: Summary }) {
+export function ImportSummary({
+  summary,
+  partial = false,
+}: {
+  summary: Summary
+  /** The import failed; `summary` is what it had written until then. */
+  partial?: boolean
+}) {
   const t = useTranslations("settings.data")
   return (
     <div className="space-y-1 rounded-md border border-transparent bg-muted/60 p-3 text-xs [overflow-wrap:anywhere]">
-      <p className="mb-1 font-medium">{t("summary")}</p>
+      <p className="mb-1 font-medium">
+        {t(partial || isRestoreIncomplete(summary) ? "summaryIncomplete" : "summary")}
+      </p>
       <SummaryGroup label={t("summaryAdded")} map={summary.added} />
       <SummaryGroup label={t("summaryOverwritten")} map={summary.overwritten} />
       <SummaryGroup label={t("summarySkipped")} map={summary.skipped} />

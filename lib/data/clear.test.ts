@@ -41,6 +41,12 @@ const secretsOf = (accountId: string) => {
 const deleteSecret = jest.fn((accountId: string, ref: string) => {
   secretsOf(accountId).delete(ref)
 })
+const mockClearSecret = jest.fn(async (_ref: { key: string }) => undefined)
+jest.mock("@/lib/keyring", () => ({
+  ...jest.requireActual<typeof import("@/lib/keyring")>("@/lib/keyring"),
+  clearSecret: (ref: { key: string }) => mockClearSecret(ref),
+}))
+
 jest.mock("@/lib/mcp/credentials", () => ({
   ...jest.requireActual("@/lib/mcp/credentials"),
   createMcpCredentialStore: (accountId?: string) => ({
@@ -898,6 +904,57 @@ describe("provider credentials (ADR-0256)", () => {
     expect(await retryUnfinishedReset()).toEqual([])
     expect(values.get(getDb().name)).toContain("sk-new")
     expect(values.get(getDb().name)).not.toContain("sk-old")
+  })
+})
+
+describe("backup sync secrets", () => {
+  const ALL = ["server-password", "sync-passphrase", "subscription-passphrase"]
+  const stored = new Set<string>()
+  let locked = false
+  beforeEach(() => {
+    locked = false
+    stored.clear()
+    for (const secret of ALL)
+      for (const database of [getDb().name, "another-account"]) stored.add(`${secret}:${database}`)
+    mockClearSecret.mockImplementation(async (ref) => {
+      if (locked) throw new Error("keyring locked")
+      stored.delete(ref.key)
+    })
+  })
+  afterEach(() => mockClearSecret.mockReset().mockResolvedValue(undefined))
+
+  const left = () => [...stored].filter((key) => key.endsWith(`:${getDb().name}`))
+
+  it.each([
+    ["all data", () => clearAll()],
+    ["the settings table", () => clearTables(["settings"])],
+  ])("of this account go when %s is cleared", async (_what, clear) => {
+    expect((await clear()).cleanupFailures).toEqual([])
+    expect(left()).toEqual([])
+    expect(stored.size).toBe(ALL.length)
+  })
+
+  it("stay when only other tables are cleared", async () => {
+    await clearTables(["mcpServers"])
+    expect(left()).toHaveLength(ALL.length)
+  })
+
+  it("left behind are reported and can be retried", async () => {
+    locked = true
+    expect((await clearAll()).cleanupFailures).toEqual(["syncSecrets"])
+    expect(await retryUnfinishedReset()).toEqual(["syncSecrets"])
+    locked = false
+    expect(await retryUnfinishedReset()).toEqual([])
+    expect(left()).toEqual([])
+  })
+
+  it("entered again since the reset are kept by a late retry", async () => {
+    locked = true
+    await clearTables(["settings"])
+    locked = false
+    await saveSettings({ webdavSync: { baseUrl: "https://dav.example" } }, { mirrorToHost: false })
+    expect(await retryUnfinishedReset()).toEqual([])
+    expect(left()).toEqual([`server-password:${getDb().name}`])
   })
 })
 

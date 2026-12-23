@@ -22,10 +22,18 @@ jest.mock("@/lib/webdav/restore", () => ({
 jest.mock("./import-summary", () => ({
   ImportSummary: () => <div data-testid="summary">summary</div>,
 }))
+let account = "first"
+jest.mock("@/lib/data/restore-target", () => ({
+  ...jest.requireActual("@/lib/data/restore-target"),
+  captureRestoreTarget: () => ({ databaseName: account }),
+}))
 
+import { PartialBackupRestoreError } from "@/lib/data/restore-target"
+import { DatabaseScopeChangedError } from "@/lib/db/schema"
 import { WebDavRestoreDialog } from "./webdav-restore-dialog"
 
 beforeEach(() => {
+  account = "first"
   listMock.mockClear()
   restoreMock.mockClear()
   restoreMock.mockResolvedValue({
@@ -88,6 +96,54 @@ describe("WebDavRestoreDialog", () => {
     await user.type(screen.getByLabelText("Passphrase"), "x")
     await user.click(screen.getByRole("button", { name: "Restore" }))
     await waitFor(() => expect(screen.getByText(/bad passphrase/)).toBeInTheDocument())
+
+    // The snapshot is still on offer: the passphrase can be corrected here.
+    await user.type(screen.getByLabelText("Passphrase"), "y")
+    await user.click(screen.getByRole("button", { name: "Restore" }))
+    expect(await screen.findByTestId("summary")).toBeInTheDocument()
+    expect(restoreMock).toHaveBeenLastCalledWith(expect.objectContaining({ passphrase: "xy" }))
+  })
+
+  async function openAndRestore() {
+    const user = userEvent.setup()
+    render(<WebDavRestoreDialog trigger={<Button>Open</Button>} />)
+    await user.click(screen.getByRole("button", { name: "Open" }))
+    await user.type(await screen.findByLabelText("Passphrase"), "secret")
+    account = "second"
+    await user.click(screen.getByRole("button", { name: "Restore" }))
+  }
+
+  it("restores to the account the snapshots were listed for", async () => {
+    await openAndRestore()
+    await waitFor(() =>
+      expect(restoreMock).toHaveBeenCalledWith(
+        expect.objectContaining({ expectedScope: { databaseName: "first" } })
+      )
+    )
+  })
+
+  it("asks to choose again after an account change, without showing database names", async () => {
+    restoreMock.mockRejectedValueOnce(new DatabaseScopeChangedError("first", "second"))
+    await openAndRestore()
+    expect(await screen.findByText(/active account or target changed/)).toBeInTheDocument()
+    expect(screen.queryByLabelText("Passphrase")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("summary")).not.toBeInTheDocument()
+  })
+
+  it("lists what a restore had written when it stopped partway", async () => {
+    restoreMock.mockRejectedValueOnce(
+      new PartialBackupRestoreError("disk full", {
+        added: { skills: 1 },
+        overwritten: {},
+        skipped: {},
+        builtInsSkipped: {},
+      })
+    )
+    await openAndRestore()
+    expect(await screen.findByText(/disk full/)).toBeInTheDocument()
+    expect(screen.getByText(/Earlier sections were already written/)).toBeInTheDocument()
+    expect(screen.getByTestId("summary")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Restore" })).toBeEnabled()
   })
 })
 

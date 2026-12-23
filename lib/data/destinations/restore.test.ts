@@ -30,7 +30,7 @@ it("offers restore only with list AND download and forwards ciphertext to the ex
     await restoreFromBackupDestination("plugin:restore/archive", "one", options)
     expect(restoreBackupCiphertext).toHaveBeenCalledWith(
       "ciphertext",
-      options,
+      { ...options, expectedScope: expect.objectContaining({ databaseName: expect.any(String) }) },
       expect.any(Function)
     )
   } finally {
@@ -108,7 +108,7 @@ it("routes built-in Drive listing and restore through the shared connection-chec
   })
   expect(restoreBackupCiphertext).toHaveBeenCalledWith(
     "drive-ciphertext",
-    options,
+    { ...options, expectedScope: expect.objectContaining({ databaseName: expect.any(String) }) },
     expect.any(Function)
   )
 })

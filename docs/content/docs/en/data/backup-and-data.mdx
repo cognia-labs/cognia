@@ -213,6 +213,10 @@ Built-in characters / skills / teams are filtered out of the payload — they re
 
 Built-in rows are always preserved (the importer skips them).
 
+`duplicate` plans every new ID before it writes (`lib/data/restore-copies.ts`), so a copied session, comment or plan points at the copied rows. IDs quoted inside message text stay as they were.
+
+A restore belongs to the database it was chosen for. Call `captureRestoreTarget()` (`lib/data/restore-target.ts`) when the user picks a backup and pass the result as `expectedScope`: after an account or runtime-target switch nothing more is written. If some sections were already committed, `PartialBackupRestoreError` carries their summary.
+
 ## Restore / import flow
 
 ```mermaid
@@ -301,6 +305,10 @@ There are two supported cloud models:
 | Other / self-hosted | Use the exact collection root supplied by the server | Password or app password | [WebDAV RFC 4918](https://www.rfc-editor.org/rfc/rfc4918) |
 
 The desktop connector supports the WebDAV contract methods `PROPFIND` and `MKCOL`, so connection testing, directory listing, restore, and first-time folder creation work through Tauri. TLS verification is strict by default. “Allow an invalid or self-signed certificate” is an explicit per-endpoint opt-in intended only for a server you control; it disables certificate verification for that endpoint.
+
+Each upload writes `cognia-backup-<time>-owner-<hash>.enc.cbk` and then moves the `latest.enc.cbk` pointer. The hash names the device and account that made the snapshot, and retention deletes only snapshots with this device's own hash. The pointer moves only if it still has the ETag this device last saw; otherwise the upload reports a conflict. GitHub and Google Drive follow the same ownership rule; for a plugin destination, only snapshots listed in this device's backup history are deleted.
+
+The server password and the remembered sync passphrase are stored per account (`lib/keyring/sync-secrets.ts`). Every remote destination of an account shares its one sync passphrase. Deleting the account or clearing its data removes both.
 
 <Callout type="warning" title="Keep secrets out of chat">
 Enter server passwords, app passwords, private server URLs, and sync passphrases only in the local settings controls. The sync passphrase is separate from the server credential and provides zero-knowledge encryption before upload.

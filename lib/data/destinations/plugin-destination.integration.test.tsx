@@ -10,7 +10,7 @@ import { unregisterBackupDestinationsForPlugin } from "@/lib/plugin/bridge/backu
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { getDb, whenSeeded } from "@/lib/db/schema"
 import { saveSettings } from "@/lib/db/settings"
-import { listBackupHistory } from "@/lib/db/backup-history"
+import { appendBackupHistory, listBackupHistory } from "@/lib/db/backup-history"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { executeBackupTask } from "@/lib/scheduler/executors/backup-executor"
 import { clearSyncPassphrase, setSyncPassphrase } from "@/lib/webdav/passphrase-cache"
@@ -279,8 +279,23 @@ it("reports Host needs-setup without a key and refuses plaintext even at the dis
   expect(contribution.upload).not.toHaveBeenCalled()
 })
 
-it("keeps plugin retention in the Host, preserving the current snapshot and pruning only dated older snapshots", async () => {
+it("keeps plugin retention in the Host and prunes only dated older snapshots this database uploaded", async () => {
   await saveSettings({ backupAutoSchedule: { enabled: false, intervalDays: 7, retainCount: 2 } })
+  const uploaded = (remoteId: string, extra: Partial<Parameters<typeof appendBackupHistory>[0]>) =>
+    appendBackupHistory({
+      completedAt: 1,
+      type: "scheduled",
+      success: true,
+      encryption: "passphrase",
+      destination,
+      result: { status: "success", remoteId },
+      ...extra,
+    })
+  await uploaded("recent", {})
+  await uploaded("old", {})
+  await uploaded("undated", {})
+  await uploaded("other-destination", { destination: "github" })
+  await uploaded("never-stored", { success: false })
   const remove = jest.fn(async () => undefined)
   register({
     list: async () => [
@@ -288,6 +303,10 @@ it("keeps plugin retention in the Host, preserving the current snapshot and prun
       { remoteId: "recent", label: "Recent", createdAt: "2026-10-31" },
       { remoteId: "old", label: "Old", createdAt: "2026-10-30" },
       { remoteId: "undated", label: "Undated" },
+      { remoteId: "other-device", label: "Other device", createdAt: "2026-10-01" },
+      { remoteId: "user-kept", label: "Kept", createdAt: "2026-09-01" },
+      { remoteId: "other-destination", label: "Other", createdAt: "2026-09-01" },
+      { remoteId: "never-stored", label: "Failed", createdAt: "2026-09-01" },
     ],
     delete: remove,
   })

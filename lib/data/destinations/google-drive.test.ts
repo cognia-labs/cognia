@@ -35,7 +35,12 @@ import type { BackupHttpFn, BackupHttpRequest } from "./http"
 jest.mock("./google-oauth", () => ({ getGoogleDriveCredentialLease: jest.fn() }))
 const assertCurrent = jest.fn(async () => undefined)
 
-const meta = { filename: "f", exportedAt: "2026-08-16T02:00:00.000Z", sizeBytes: 3 }
+const OWNED = `-owner-${"a".repeat(64)}.enc.cbk`
+const meta = {
+  filename: `cognia-backup-2026-08-16T02-00-00-000Z${OWNED}`,
+  exportedAt: "2026-08-16T02:00:00.000Z",
+  sizeBytes: 3,
+}
 const config = { clientId: "cid", folderName: "Cognia Backups" }
 
 interface DriveState {
@@ -178,8 +183,13 @@ describe("uploadSnapshotToGoogleDrive", () => {
       folderExists: true,
       latestId: "latest-1",
       files: [
-        { id: "old", name: "cognia-backup-2026-08-01T00-00-00-000Z.enc.cbk" },
-        { id: "new", name: "cognia-backup-2026-08-16T02-00-00-000Z.enc.cbk" },
+        { id: "old", name: `cognia-backup-2026-08-01T00-00-00-000Z${OWNED}` },
+        { id: "new", name: meta.filename },
+        {
+          id: "other-device",
+          name: `cognia-backup-2026-07-01T00-00-00-000Z${OWNED.replace(/a{64}/, "b".repeat(64))}`,
+        },
+        { id: "kept", name: "cognia-backup-user-kept.enc.cbk" },
         { id: "latest-1", name: "latest.enc.cbk" },
       ],
     })
@@ -191,7 +201,7 @@ describe("uploadSnapshotToGoogleDrive", () => {
     })
     expect(result).toMatchObject({
       ok: true,
-      remotePath: "Cognia Backups/cognia-backup-2026-08-16T02-00-00-000Z.enc.cbk",
+      remotePath: `Cognia Backups/${meta.filename}`,
     })
     expect(getGoogleDriveCredentialLease).toHaveBeenLastCalledWith({
       localAuthorization: LOCAL_PERSON_RUN,
@@ -201,7 +211,7 @@ describe("uploadSnapshotToGoogleDrive", () => {
     expect(upload.body).toContain('"parents":["folder-1"]')
     expect(upload.body).toContain("body")
     expect(drive.calls.some((c) => c.method === "PATCH" && c.url.includes("/latest-1?"))).toBe(true)
-    // retainCount 1 → the older timestamped snapshot is deleted; latest is untouched.
+    // retainCount 1 → the older snapshot of this device is deleted, nothing else.
     const deletes = drive.calls
       .filter((c) => c.method === "DELETE")
       .map((c) => new URL(c.url).pathname)

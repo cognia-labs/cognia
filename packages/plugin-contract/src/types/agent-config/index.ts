@@ -6353,11 +6353,11 @@ export interface AppSettings {
   /**
    * WebDAV snapshot sync (ADR-0001 extension). Periodically uploads the
    * encrypted backup package to a WebDAV server so another device can
-   * download + restore it. The server password lives in the OS keyring
-   * (`WEBDAV_PASSWORD_REF`); the zero-knowledge sync passphrase is
-   * session-only by default (`lib/webdav/passphrase-cache.ts`) and is
-   * persisted to the keyring (`WEBDAV_PASSPHRASE_REF`) only when the user
-   * opts into {@link rememberPassphrase}.
+   * download + restore it. The server password lives in the OS keyring; the
+   * zero-knowledge sync passphrase is session-only by default
+   * (`lib/webdav/passphrase-cache.ts`) and is persisted to the keyring only
+   * when the user opts into {@link rememberPassphrase}. Both entries belong
+   * to one account database (`lib/keyring/sync-secrets.ts`).
    */
   webdavSync?: {
     enabled?: boolean

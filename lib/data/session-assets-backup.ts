@@ -17,7 +17,6 @@ import {
   SESSION_ASSET_OWNER_PREFIX,
 } from "@/lib/db/message-media-refs"
 import { libraryAssetOwnerKey } from "@/lib/db/session-assets"
-import { collectMessageMediaHashes } from "@/lib/db/message-media-refs"
 import type { MessageMediaRow } from "@/lib/db/message-media"
 import type {
   MessageMediaBackupRow,
@@ -52,43 +51,24 @@ export async function* encodeSourceChunks(
 }
 
 /**
- * Canonical images, thumbnails and their retained originals follow the
- * exported transcript. `extraHashes` adds media the Files page keeps or owns
- * (ADR-0200) — pinned images and `original:` sources whose conversations may
- * not be exported, or may no longer exist. One pass, so a hash shared by both
- * is emitted once.
+ * Canonical images, thumbnails and their retained originals: what the exported
+ * transcript shows, plus the media the Files page and Twin sources keep or own
+ * (ADR-0200), whose conversations may not be exported or may no longer exist.
+ * One pass, so a hash shared by both is emitted once.
+ *
+ * The hashes come from the export's snapshot and each row is read when its turn
+ * to be encoded comes: a hash never names other bytes, and reading them all
+ * first would hold every image of the account in memory at once. A row deleted
+ * in between fails the export, which can be run again.
  */
 export async function* exportMessageMediaRecords(
-  sessionIds: ReadonlySet<string>,
-  chunkBytes = 48 * 1024,
-  extraHashes: Iterable<string> = [],
-  options: {
-    db?: CogniaDB
-    /**
-     * Media hashes already collected from the exact exported messages snapshot.
-     * When provided, avoids re-scanning live `db.messages` (preventing cross-time
-     * skew between exported messages and exported media bytes).
-     */
-    messageMediaHashes?: Iterable<string>
-  } = {}
+  db: CogniaDB,
+  hashes: Iterable<string>,
+  chunkBytes = 48 * 1024
 ): AsyncIterable<MessageMediaBackupRecord> {
-  const db = options.db ?? getDb()
-  const hashes = new Set<string>()
-  if (options.messageMediaHashes !== undefined) {
-    for (const hash of options.messageMediaHashes) hashes.add(hash)
-  } else if (sessionIds.size) {
-    await db.messages
-      .where("sessionId")
-      .anyOf([...sessionIds])
-      .each((message) => {
-        for (const hash of collectMessageMediaHashes(message.parts)) hashes.add(hash)
-      })
-  }
-  for (const hash of extraHashes) hashes.add(hash)
-  if (!hashes.size) return
   const emitted = new Set<string>()
   let byteTotal = 0
-  for (const hash of hashes) {
+  for (const hash of new Set(hashes)) {
     const row = await db.messageMedia.get(hash)
     if (!row || !(row.blob instanceof Blob)) throw new Error("message_media_backup_source_missing")
     const { blob, thumbBlob, originalBlob, ...metadata } = row
@@ -128,16 +108,24 @@ export async function* exportMessageMediaRecords(
   }
 }
 
-/** Every referenced original must exist; an incomplete backup is an error. */
-export async function* exportSessionAssetRecords(
-  sessionIds: ReadonlySet<string>,
-  chunkBytes = 48 * 1024,
-  db: CogniaDB = getDb()
-): AsyncIterable<SessionAssetBackupRecord> {
+/** The files attached to exported conversations. Their originals are read as they are encoded. */
+export async function readSessionAssets(
+  db: CogniaDB,
+  sessionIds: ReadonlySet<string>
+): Promise<SessionAsset[]> {
+  if (sessionIds.size === 0) return []
   const refs = await db.messageMediaRefs.filter((row) => !!row.sessionAsset).toArray()
-  const assets = refs.flatMap((row) =>
+  return refs.flatMap((row) =>
     row.sessionAsset && sessionIds.has(row.sessionId) ? [row.sessionAsset] : []
   )
+}
+
+/** Every referenced original must exist; an incomplete backup is an error. */
+export async function* exportSessionAssetRecords(
+  db: CogniaDB,
+  assets: Iterable<SessionAsset>,
+  chunkBytes = 48 * 1024
+): AsyncIterable<SessionAssetBackupRecord> {
   const emitted = new Set<string>()
   for (const asset of assets) {
     if (asset.sourceRetained === false) {
@@ -450,6 +438,7 @@ export async function restoreSessionAssetBackup(
         hash,
         blob: blob.slice(0, blob.size, asset.mediaType),
         byteSize: blob.size,
+        thumbByteSize: 0,
         mediaType: asset.mediaType,
         width: 0,
         height: 0,
@@ -490,9 +479,9 @@ export async function listOwnedMediaHashes(db: CogniaDB = getDb()): Promise<stri
 }
 
 /** Metadata of files uploaded straight into Files; their bytes ride the media section. */
-export async function exportLibraryAssets(): Promise<SessionAsset[]> {
+export async function exportLibraryAssets(db: CogniaDB = getDb()): Promise<SessionAsset[]> {
   const prefix = libraryAssetOwnerKey("")
-  const refs = await getDb().messageMediaRefs.where("messageId").startsWith(prefix).toArray()
+  const refs = await db.messageMediaRefs.where("messageId").startsWith(prefix).toArray()
   return refs.flatMap((ref) =>
     ref.sessionAsset && !ref.sessionAsset.deletedAt ? [ref.sessionAsset] : []
   )

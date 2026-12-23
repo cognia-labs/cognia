@@ -12,7 +12,7 @@ import type { McpStoredCredentials } from "@/lib/mcp/stored-credentials"
 
 /** What a reset removes outside the database. */
 export type ResetCleanupStep =
-  "providerSecrets" | "mcpSecrets" | "browserPreview" | "passwordVault" | "appData"
+  "providerSecrets" | "syncSecrets" | "mcpSecrets" | "browserPreview" | "passwordVault" | "appData"
 
 export interface ResetTarget {
   databaseName: string
@@ -35,6 +35,7 @@ const recordKey = ({ localAccountId, databaseName }: ResetTarget) =>
   `cognia-reset-pending:${localAccountId}:${databaseName}`
 const STEPS: readonly ResetCleanupStep[] = [
   "providerSecrets",
+  "syncSecrets",
   "mcpSecrets",
   "browserPreview",
   "passwordVault",

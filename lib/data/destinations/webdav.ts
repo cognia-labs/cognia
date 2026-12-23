@@ -1,31 +1,37 @@
 // Upload an encrypted backup snapshot to a WebDAV server.
 //
 // Layout on the server (under the configured collection):
-//   cognia-backup-<iso>.enc.cbk   — immutable, timestamped history
-//   latest.enc.cbk                — overwritten each run; O(1) restore + the
-//                                   target the startup "remote is newer" check
-//                                   PROPFINDs.
+//   cognia-backup-<iso>-owner-<hash>.enc.cbk — immutable, timestamped history
+//   latest.enc.cbk                           — overwritten each run; O(1)
+//                                              restore + the target the startup
+//                                              "remote is newer" check PROPFINDs.
 //
-// Retention prunes the timestamped copies down to the user's `retainCount`
-// (shared with the local auto-backup schedule); `latest.enc.cbk` is never
-// pruned.
+// Retention prunes the copies this account wrote from this device down to the
+// user's `retainCount` (shared with the local auto-backup schedule). Another
+// device's copies, files somebody renamed or added, and `latest.enc.cbk` stay.
 
 import { getSettings } from "@/lib/db/settings"
 import { makeWebDavClient } from "@/lib/webdav/config"
+import { tagOfKnownContent } from "@/lib/webdav/content-tag"
+import { isStrongEntityTag, sameEntityTag } from "@/lib/webdav/entity-tag"
 import { WebDavAuthError, WebDavConflictError } from "@/lib/webdav/errors"
+import { backupOwner } from "@/lib/data/backup-owner"
 import { encryptBackupPackage } from "@/lib/data/crypto"
 import { loggers } from "@cognia/logging"
 import type { BackupPackageV3 } from "@/lib/data/types"
 
 const log = loggers.export
 export const LATEST_POINTER = "latest.enc.cbk"
+/** Anything that may be restored. Retention goes by `expiredSnapshots`. */
 export const SNAPSHOT_RE = /^cognia-backup-.*\.enc\.cbk$/
+const OWNED_SNAPSHOT_RE =
+  /^cognia-backup-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)-owner-([a-f0-9]{64})\.enc\.cbk$/
 const DEFAULT_RETAIN = 5
 
 export interface SnapshotMeta {
-  /** Local filename hint (unused on the server, kept for history rows). */
+  /** Name of the remote file, from `webdavSnapshotName`. */
   filename: string
-  /** ISO timestamp from the package manifest — drives the server filename. */
+  /** ISO timestamp from the package manifest. */
   exportedAt: string
   sizeBytes: number
 }
@@ -38,11 +44,37 @@ export interface WebDavUploadOptions {
   forceOverwrite?: boolean
 }
 
-/** Server filename for a timestamped snapshot, derived from the manifest time. */
-export function webdavSnapshotName(exportedAt: string): string {
-  // `2026-05-30T12:30:00.000Z` → `cognia-backup-2026-05-30T12-30-00-000Z.enc.cbk`
+/**
+ * Remote filename of a snapshot: when it was exported and who wrote it. The
+ * destination may be shared with other accounts and devices, so without a
+ * device id the name claims no owner, and retention never deletes the file.
+ */
+export function webdavSnapshotName(exportedAt: string, deviceId?: string): string {
+  // `2026-05-30T12:30:00.000Z` → `cognia-backup-2026-05-30T12-30-00-000Z…`
   const stamp = exportedAt.replace(/[:.]/g, "-")
-  return `cognia-backup-${stamp}.enc.cbk`
+  return `cognia-backup-${stamp}${deviceId ? `-owner-${backupOwner(deviceId)}` : ""}.enc.cbk`
+}
+
+/**
+ * What retention may delete once `uploaded` is stored: older snapshots with
+ * exactly the name its owner gives them. The one just uploaded counts as the
+ * newest, whatever the clock said.
+ */
+export function expiredSnapshots<T extends { name: string }>(
+  entries: readonly T[],
+  uploaded: string,
+  retain: number
+): T[] {
+  const owner = OWNED_SNAPSHOT_RE.exec(uploaded)?.[2]
+  if (!owner) return []
+  return entries
+    .flatMap((entry) => {
+      const [, stamp, writer] = OWNED_SNAPSHOT_RE.exec(entry.name) ?? []
+      return stamp && writer === owner && entry.name !== uploaded ? [{ entry, stamp }] : []
+    })
+    .sort((a, b) => (a.stamp < b.stamp ? 1 : -1))
+    .slice(retain - 1)
+    .map(({ entry }) => entry)
 }
 
 /**
@@ -108,41 +140,40 @@ export async function uploadSnapshotToWebDav(
     const expectedEtag = settings?.webdavSync?.lastRemoteEtag
 
     // What `latest.enc.cbk` is now: absent (a 404), present with an entity
-    // tag, or unknown (no PROPFIND, or it failed, or no ETag came back).
+    // tag, or unknown (PROPFIND failed, or no ETag came back).
     let remoteLatest: RemoteLatest = { state: "unknown" }
-    if (typeof client.stat === "function") {
-      try {
-        const entry = await client.stat(latestPath)
-        assertActive()
-        remoteLatest = !entry
-          ? { state: "absent" }
-          : entry.etag
-            ? { state: "tagged", etag: entry.etag }
-            : { state: "unknown" }
-      } catch (statErr) {
-        if (statErr instanceof WebDavAuthError) throw statErr
-        assertActive()
-      }
-      if (
-        !opts.forceOverwrite &&
-        expectedEtag &&
-        remoteLatest.state === "tagged" &&
-        remoteLatest.etag !== expectedEtag
-      ) {
-        return {
-          ok: false,
-          conflict: true,
-          error:
-            "Remote WebDAV snapshot changed on another device since last sync (ETag mismatch). Restore or review the newer remote backup before uploading.",
-        }
+    try {
+      const entry = await client.stat(latestPath)
+      assertActive()
+      remoteLatest = !entry
+        ? { state: "absent" }
+        : entry.etag
+          ? { state: "tagged", etag: entry.etag }
+          : { state: "unknown" }
+    } catch (statErr) {
+      if (statErr instanceof WebDavAuthError) throw statErr
+      assertActive()
+      // The version this device last saw still guards the write.
+      if (expectedEtag) remoteLatest = { state: "tagged", etag: expectedEtag }
+    }
+    if (
+      !opts.forceOverwrite &&
+      expectedEtag &&
+      remoteLatest.state === "tagged" &&
+      !sameEntityTag(remoteLatest.etag, expectedEtag)
+    ) {
+      return {
+        ok: false,
+        conflict: true,
+        error:
+          "Remote WebDAV snapshot changed on another device since last sync (ETag mismatch). Restore or review the newer remote backup before uploading.",
       }
     }
 
-    const snapshotName = webdavSnapshotName(meta.exportedAt)
-    const snapshotPath = `${config.remoteDir}/${snapshotName}`
+    const snapshotPath = `${config.remoteDir}/${meta.filename}`
     await client.putFile(snapshotPath, envelopeJson)
     assertActive()
-    await writeLatest(client, {
+    const writtenEtag = await writeLatest(client, {
       snapshotPath,
       latestPath,
       envelopeJson,
@@ -152,12 +183,11 @@ export async function uploadSnapshotToWebDav(
     })
 
     assertActive()
-    let nextEtag: string | undefined
-    if (typeof client.stat === "function") {
-      nextEtag = (await client.stat(latestPath).catch(() => null))?.etag
-    }
+    const nextEtag =
+      writtenEtag ??
+      (await tagOfKnownContent(client, latestPath, envelopeJson).catch(() => undefined))
 
-    await pruneSnapshots(client, config.remoteDir, assertActive)
+    await pruneSnapshots(client, config.remoteDir, meta.filename, assertActive)
     assertActive()
 
     return { ok: true, remotePath: snapshotPath, ...(nextEtag ? { etag: nextEtag } : {}) }
@@ -184,6 +214,11 @@ export async function uploadSnapshotToWebDav(
  * WebDAV ignore. So COPY runs only where the destination must not exist (or
  * the user chose to overwrite it); replacing a tagged `latest` is a PUT with
  * `If-Match`. A 412 from either surfaces as a conflict.
+ *
+ * `If-Match` never holds for a weak tag. A server that offers no strong one
+ * cannot guard the write, so `latest` is looked at again right before it.
+ *
+ * Resolves with the entity tag the server gave the version written here.
  */
 async function writeLatest(
   client: NonNullable<Awaited<ReturnType<typeof makeWebDavClient>>>["client"],
@@ -202,19 +237,28 @@ async function writeLatest(
     forceOverwrite: boolean
     assertActive: () => void
   }
-): Promise<void> {
+): Promise<string | undefined> {
+  let ifMatch = remoteLatest.state === "tagged" ? remoteLatest.etag : undefined
+  if (ifMatch && !isStrongEntityTag(ifMatch) && !forceOverwrite) {
+    const current = (await client.stat(latestPath))?.etag
+    assertActive()
+    if (!current || !sameEntityTag(current, ifMatch)) {
+      throw new WebDavConflictError("WebDAV latest snapshot changed during the upload", 412)
+    }
+    ifMatch = isStrongEntityTag(current) ? current : undefined
+  }
   const precondition = forceOverwrite
     ? undefined
     : remoteLatest.state === "absent"
       ? ({ ifNoneMatch: "*" } as const)
-      : remoteLatest.state === "tagged"
-        ? { ifMatch: `"${remoteLatest.etag}"` }
+      : ifMatch
+        ? { ifMatch }
         : undefined
   const canCopy = forceOverwrite || remoteLatest.state === "absent"
-  if (canCopy && typeof client.copyFile === "function") {
+  if (canCopy) {
     try {
       await client.copyFile(snapshotPath, latestPath, { overwrite: forceOverwrite })
-      return
+      return undefined
     } catch (copyErr) {
       if (copyErr instanceof WebDavAuthError || copyErr instanceof WebDavConflictError) {
         throw copyErr
@@ -226,30 +270,21 @@ async function writeLatest(
     }
   }
   assertActive()
-  await client.putFile(latestPath, envelopeJson, precondition)
+  return (await client.putFile(latestPath, envelopeJson, precondition)).etag
 }
 
 async function pruneSnapshots(
   client: NonNullable<Awaited<ReturnType<typeof makeWebDavClient>>>["client"],
   remoteDir: string,
+  uploaded: string,
   assertActive: () => void
 ): Promise<void> {
   const retain = await resolveRetainCount()
   try {
     assertActive()
     const entries = await client.propfindList(remoteDir)
-    const snapshots = entries
-      .filter((e) => !e.isCollection && e.name !== LATEST_POINTER && SNAPSHOT_RE.test(e.name))
-      // Newest first: prefer mtime, fall back to the lexicographic name (the
-      // ISO stamp sorts chronologically).
-      .sort((a, b) => {
-        const am = a.lastModified ?? 0
-        const bm = b.lastModified ?? 0
-        if (am !== bm) return bm - am
-        return a.name < b.name ? 1 : -1
-      })
-
-    for (const stale of snapshots.slice(retain)) {
+    const files = entries.filter((entry) => !entry.isCollection)
+    for (const stale of expiredSnapshots(files, uploaded, retain)) {
       try {
         assertActive()
         await client.deleteFile(`${remoteDir}/${stale.name}`)

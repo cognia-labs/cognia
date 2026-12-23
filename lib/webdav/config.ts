@@ -2,15 +2,16 @@
 // non-secret fields (url/user/dir) live in `AppSettings.webdavSync`; the server
 // password lives in the OS keyring, never in IndexedDB plaintext.
 
+import { activeDatabaseName, captureDatabaseScope } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { getSecret, setSecret, clearSecret, type KeyringRef } from "@/lib/keyring"
+import { syncSecretRef } from "@/lib/keyring/sync-secrets"
 import { createWebDavClient, type WebDavClient } from "./client"
 
 export const DEFAULT_WEBDAV_REMOTE_DIR = "/cognia-backups"
 
-export const WEBDAV_PASSWORD_REF: KeyringRef = {
-  namespace: "webdav-sync",
-  key: "server-password",
+export function webDavPasswordRef(databaseName = activeDatabaseName()): KeyringRef {
+  return syncSecretRef("server-password", databaseName)
 }
 
 /**
@@ -24,9 +25,8 @@ export const WEBDAV_PASSWORD_REF: KeyringRef = {
  * unattended, but anyone able to unlock this device's keyring can decrypt
  * synced data. The settings toggle's description must say so.
  */
-export const WEBDAV_PASSPHRASE_REF: KeyringRef = {
-  namespace: "webdav-sync",
-  key: "sync-passphrase",
+export function webDavPassphraseRef(databaseName = activeDatabaseName()): KeyringRef {
+  return syncSecretRef("sync-passphrase", databaseName)
 }
 
 /** Fully resolved config — only returned when sync is enabled AND complete. */
@@ -61,11 +61,14 @@ export interface ResolveWebDavConfigOptions {
 /**
  * Resolve the live WebDAV config from settings + keyring. Returns `null` when
  * sync is disabled or any required field (url / username / password) is missing.
+ * Throws when the account changes meanwhile.
  */
 export async function resolveWebDavConfig(
   opts: ResolveWebDavConfigOptions = {}
 ): Promise<WebDavSyncConfig | null> {
+  const scope = captureDatabaseScope()
   const settings = await getSettings()
+  scope.assertActive()
   const cfg = settings.webdavSync
   if (opts.requireEnabled !== false && !cfg?.enabled) return null
   if (!cfg) return null
@@ -74,7 +77,8 @@ export async function resolveWebDavConfig(
   const username = (cfg.username ?? "").trim()
   if (!baseUrl || !username) return null
 
-  const password = (await getSecret(WEBDAV_PASSWORD_REF)) ?? ""
+  const password = (await getSecret(webDavPasswordRef(scope.databaseName))) ?? ""
+  scope.assertActive()
   if (!password) return null
 
   return {
@@ -88,34 +92,33 @@ export async function resolveWebDavConfig(
 
 /** Upsert (or clear, when empty) the WebDAV server password in the keyring. */
 export async function setWebDavPassword(password: string): Promise<void> {
-  if (password) await setSecret(WEBDAV_PASSWORD_REF, password)
-  else await clearSecret(WEBDAV_PASSWORD_REF)
+  if (password) await setSecret(webDavPasswordRef(), password)
+  else await clearSecret(webDavPasswordRef())
 }
 
 /** Upsert (or clear, when empty) the persisted sync passphrase in the keyring. */
-export async function setStoredSyncPassphrase(passphrase: string): Promise<void> {
-  if (passphrase) await setSecret(WEBDAV_PASSPHRASE_REF, passphrase)
-  else await clearSecret(WEBDAV_PASSPHRASE_REF)
+export async function setStoredSyncPassphrase(
+  passphrase: string,
+  databaseName?: string
+): Promise<void> {
+  if (passphrase) await setSecret(webDavPassphraseRef(databaseName), passphrase)
+  else await clearSecret(webDavPassphraseRef(databaseName))
 }
 
-export async function getStoredSyncPassphrase(): Promise<string | null> {
-  return getSecret(WEBDAV_PASSPHRASE_REF)
+export async function getStoredSyncPassphrase(databaseName?: string): Promise<string | null> {
+  return getSecret(webDavPassphraseRef(databaseName))
 }
 
 export async function clearStoredSyncPassphrase(): Promise<void> {
-  await clearSecret(WEBDAV_PASSPHRASE_REF)
-}
-
-export async function hasStoredSyncPassphrase(): Promise<boolean> {
-  return Boolean(await getSecret(WEBDAV_PASSPHRASE_REF))
+  await clearSecret(webDavPassphraseRef())
 }
 
 export async function hasWebDavPassword(): Promise<boolean> {
-  return Boolean(await getSecret(WEBDAV_PASSWORD_REF))
+  return Boolean(await getWebDavPassword())
 }
 
 export async function getWebDavPassword(): Promise<string | null> {
-  return getSecret(WEBDAV_PASSWORD_REF)
+  return getSecret(webDavPasswordRef())
 }
 
 /**

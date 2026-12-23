@@ -3,6 +3,7 @@
 // table, build an export, then apply it back into a fresh DB and confirm the
 // rows are restored.
 
+import Dexie from "dexie"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   applyDomainImport,
@@ -10,10 +11,14 @@ import {
   defaultDomainFileName,
   detectDomainFile,
   getDomain,
+  projectDomainPayload,
   serializeDomainFile,
   DOMAIN_TRANSFERS,
 } from "./index"
+import { DOMAIN_SNAPSHOT_MODULES } from "@/lib/data/snapshots/registry"
+import type { BackupPayloadV3 } from "@/lib/data/types"
 import { getDb } from "@/lib/db/schema"
+import type { AppSettings } from "@cognia/agent-config-types"
 
 const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
@@ -104,6 +109,7 @@ describe("dynamic domain transfer overlay", () => {
       {
         key: "plug-domain" as never,
         labelKey: "plug",
+        contents: { sections: [] },
         read: async () => ({}),
         defaultStrategy: "skip",
       },
@@ -117,6 +123,7 @@ describe("dynamic domain transfer overlay", () => {
       {
         key: "skills",
         labelKey: "shadowed",
+        contents: { sections: [] },
         read: async () => ({}),
         defaultStrategy: "skip",
       },
@@ -133,6 +140,7 @@ describe("dynamic domain transfer overlay", () => {
       {
         key: "plug-extra" as never,
         labelKey: "x",
+        contents: { sections: [] },
         read: async () => ({}),
         defaultStrategy: "skip",
       },
@@ -143,15 +151,33 @@ describe("dynamic domain transfer overlay", () => {
 
   it("unregisterDomainTransfersByPlugin removes only that plugin's specs", () => {
     overlay.registerDomainTransfer(
-      { key: "a" as never, labelKey: "a", read: async () => ({}), defaultStrategy: "skip" },
+      {
+        key: "a" as never,
+        labelKey: "a",
+        contents: { sections: [] },
+        read: async () => ({}),
+        defaultStrategy: "skip",
+      },
       { pluginId: "p1" }
     )
     overlay.registerDomainTransfer(
-      { key: "b" as never, labelKey: "b", read: async () => ({}), defaultStrategy: "skip" },
+      {
+        key: "b" as never,
+        labelKey: "b",
+        contents: { sections: [] },
+        read: async () => ({}),
+        defaultStrategy: "skip",
+      },
       { pluginId: "p1" }
     )
     overlay.registerDomainTransfer(
-      { key: "c" as never, labelKey: "c", read: async () => ({}), defaultStrategy: "skip" },
+      {
+        key: "c" as never,
+        labelKey: "c",
+        contents: { sections: [] },
+        read: async () => ({}),
+        defaultStrategy: "skip",
+      },
       { pluginId: "p2" }
     )
 
@@ -228,6 +254,63 @@ describe("buildDomainExport — skills", () => {
     expect(file.payload.skills?.map((s) => s.id)).toEqual(["s-user"])
     expect(file.payload.skillResources?.map((r) => r.id)).toEqual(["r-1"])
   })
+})
+
+it("exports linked tables as they were at one moment", async () => {
+  const db = getDb()
+  const store = (revision: number) =>
+    db.transaction("rw", [db.skills, db.skillResources], async () => {
+      await db.skills.put({
+        id: "s",
+        name: `revision ${revision}`,
+        isBuiltIn: false,
+        createdAt: 1,
+        updatedAt: revision,
+      } as never)
+      await db.skillResources.put({
+        id: "r",
+        skillId: "s",
+        path: "notes.md",
+        content: `revision ${revision}`,
+        createdAt: 1,
+        updatedAt: revision,
+      } as never)
+    })
+  await store(1)
+  let edit: Promise<unknown> | undefined
+  const editOnce = (row: unknown) => {
+    edit ??= Dexie.ignoreTransaction(() => store(2))
+    return row
+  }
+  db.skills.hook("reading", editOnce)
+  try {
+    const { payload } = await buildDomainExport("skills")
+    expect(edit).toBeDefined()
+    expect(payload.skills).toMatchObject([{ name: "revision 1" }])
+    expect(payload.skillResources).toMatchObject([{ content: "revision 1" }])
+  } finally {
+    db.skills.hook("reading").unsubscribe(editOnce)
+  }
+  await edit
+  expect(await db.skillResources.get("r")).toMatchObject({ content: "revision 2" })
+})
+
+it("exports canvas comments from the shared comment table, and no other resource's", async () => {
+  const db = getDb()
+  const comment = (id: string, resourceKind: string) => ({
+    id,
+    resourceKind,
+    resourceId: "doc",
+    resourceTitle: "Doc",
+    content: id,
+    anchor: { kind: "resource" },
+    createdAt: 1,
+  })
+  await db
+    .table("contextComments")
+    .bulkPut([comment("on-canvas", "canvas-document"), comment("on-file", "project-file")])
+  const { payload } = await buildDomainExport("canvas")
+  expect(payload.canvasComments).toMatchObject([{ id: "on-canvas", documentId: "doc" }])
 })
 
 describe("detectDomainFile", () => {
@@ -378,6 +461,150 @@ describe("settingsTheme — projection", () => {
     expect(file.payload.settings?.theme).toBe("dark")
     expect(file.payload.settings?.fontScale).toBe("lg")
     expect(file.payload.settings?.apiKey).toBeUndefined()
+  })
+})
+
+describe("domain projection", () => {
+  const tools = {
+    fileExtras: true,
+    git: true,
+    process: false,
+    environment: true,
+    shellAdvanced: false,
+  }
+  const themeFile = (payload: Record<string, unknown>) => ({
+    version: "cognia-domain-1.0" as const,
+    domain: "settingsTheme" as const,
+    exportedAt: "2026-12-23T00:00:00.000Z",
+    appVersion: "0.1.0",
+    payload: payload as BackupPayloadV3,
+  })
+
+  it("exports no tool permission or tool switch with a theme", async () => {
+    await getDb().settings.put({
+      id: "singleton",
+      alwaysAllowTools: ["Bash"],
+      builtinTools: tools,
+      theme: "dark",
+      defaultModel: "m",
+      defaultProvider: "p",
+    } as AppSettings)
+    const file = await buildDomainExport("settingsTheme")
+    expect(file.payload).toEqual({ settings: { id: "singleton", theme: "dark" } })
+  })
+
+  it("imports only the theme fields and keeps every other setting", async () => {
+    const db = getDb()
+    const local = {
+      id: "singleton",
+      alwaysAllowTools: ["Read"],
+      builtinTools: tools,
+      theme: "light",
+      defaultModel: "local-model",
+      defaultProvider: "local-provider",
+      telemetryEnabled: true,
+    } as unknown as AppSettings
+    await db.settings.put(local)
+    const summary = await applyDomainImport(
+      themeFile({
+        settings: {
+          id: "singleton",
+          theme: "dark",
+          reduceMotion: true,
+          alwaysAllowTools: ["Bash"],
+          builtinTools: { ...tools, process: true },
+          defaultModel: "foreign-model",
+          telemetryEnabled: false,
+        },
+        characters: [{ id: "smuggled", name: "x" }],
+        localStorageSnapshots: {
+          "cognia-external-agents": { key: "cognia-external-agents", raw: { state: {} } },
+        },
+      }),
+      "overwrite"
+    )
+    expect(await db.settings.get("singleton")).toEqual({
+      ...local,
+      theme: "dark",
+      reduceMotion: true,
+    })
+    expect(await db.characters.get("smuggled")).toBeUndefined()
+    expect(localStorage.getItem("cognia-external-agents")).toBeNull()
+    expect(summary.overwritten).toEqual({ settings: 1 })
+    expect(summary.added).toEqual({})
+  })
+
+  it("starts a settings row from the theme fields alone", async () => {
+    const db = getDb()
+    await db.settings.clear()
+    await applyDomainImport(themeFile({ settings: { theme: "dark" } }), "overwrite")
+    expect(await db.settings.get("singleton")).toEqual({ id: "singleton", theme: "dark" })
+  })
+
+  it.each(DOMAIN_TRANSFERS.map((spec) => [spec.key, spec] as const))(
+    "%s owns every section it exports and nothing else",
+    async (key, spec) => {
+      const everything = Object.fromEntries(
+        [
+          "characters",
+          "skills",
+          "skillResources",
+          "teams",
+          "mcpServers",
+          "promptPresets",
+          "chatTemplates",
+          "documentTemplates",
+          "scheduledTasks",
+          "plugins",
+          "artifacts",
+          "canvasDocuments",
+          "a2uiApps",
+          "memories",
+          "sessions",
+          "workspaceApprovals",
+        ].map((section) => [section, [{ id: "row" }]])
+      ) as BackupPayloadV3
+      const projected = projectDomainPayload(key, {
+        ...everything,
+        settings: { id: "singleton", theme: "dark", apiKey: "sk-secret" } as AppSettings,
+        localStorageSnapshots: Object.fromEntries(
+          DOMAIN_SNAPSHOT_MODULES.map((module) => [
+            module.key,
+            { key: module.key, raw: { state: {}, version: 0 } },
+          ])
+        ) as never,
+      })
+      const owned = new Set<string>(spec.contents.sections)
+      expect(Object.keys(projected).filter((section) => !owned.has(section))).toEqual([])
+      expect(projected.settings).toEqual(
+        key === "settingsTheme" ? { id: "singleton", theme: "dark" } : undefined
+      )
+      expect(Object.keys(projected.localStorageSnapshots ?? {})).toEqual(
+        spec.contents.snapshotKeys ?? []
+      )
+      // A section `read` returns but `contents` forgets would vanish from every file.
+      expect(
+        Object.entries(await spec.read(getDb())).filter(
+          ([section, value]) => value !== undefined && !owned.has(section)
+        )
+      ).toEqual([])
+    }
+  )
+
+  it("refuses to write once the database it was chosen for is gone", async () => {
+    const target = {
+      databaseName: "earlier",
+      databaseEpoch: 0,
+      isActive: () => false,
+      assertActive: () => {
+        throw new Error("scope changed")
+      },
+    }
+    await expect(
+      applyDomainImport(themeFile({ settings: { theme: "dark" } }), "overwrite", {
+        expectedScope: target,
+      })
+    ).rejects.toThrow("scope changed")
   })
 })
 

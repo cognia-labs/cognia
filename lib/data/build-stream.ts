@@ -12,11 +12,11 @@ import { portableCogset, portableCogsetState } from "./apply-cogsets"
 import { canvasCommentRowFromContext } from "@/lib/db/context-comments"
 import { isSessionExposed } from "@/lib/chat/session-exposure"
 import { collectMessageMediaHashes } from "@/lib/db/message-media-refs"
-import { getDb } from "@/lib/db/schema"
-import { getSettings } from "@/lib/db/settings"
+import { getDb, type CogniaDB } from "@/lib/db/schema"
 import { getDeviceMetadata } from "@/lib/device/device-identity"
 import { redactMcpServerForExport } from "@/lib/mcp/credentials"
 import { deepStripSecrets, settingsForBackup } from "@/lib/settings/profile-transfer"
+import type { AppSettings } from "@cognia/agent-config-types"
 import { isTauri } from "@/lib/tauri"
 import { artifactsSnapshot } from "./snapshots/artifacts"
 import { readAllSnapshots } from "./snapshots/helpers"
@@ -36,7 +36,18 @@ import {
   exportMessageMediaRecords,
   exportSessionAssetRecords,
   listOwnedMediaHashes,
+  readSessionAssets,
 } from "./session-assets-backup"
+import {
+  exportScope,
+  holdSection,
+  isCommentExported,
+  isLibraryItemExported,
+  releaseSection,
+  withExportSnapshot,
+  type ExportScope,
+  type HeldSection,
+} from "./export-snapshot"
 import { exportWallpaperAssets } from "./wallpaper-assets-backup"
 import { loadPort } from "@/lib/modules/ports"
 
@@ -62,8 +73,8 @@ export interface BuildBackupStreamExtras {
 
 /**
  * Build an additive v4 byte stream. Unlike `buildBackupPackage`, this API does
- * not create a `BackupPayloadV3`; each IndexedDB page is released after the
- * consumer pulls the corresponding encoded record.
+ * not create a `BackupPayloadV3`; each page is released after the consumer
+ * pulls the corresponding encoded record.
  */
 export async function* buildBackupStream(
   options: ExportOptions,
@@ -87,19 +98,50 @@ export async function* buildBackupStream(
   })
 }
 
-/** Public page seam used by future file, WebDAV, and restore adapters. */
+/** Records with bytes: read and encoded from the live database once the writer asks for them. */
+interface LaterSections {
+  later: (live: CogniaDB) => AsyncIterable<BackupStreamSection>
+}
+
+/**
+ * Public page seam used by future file, WebDAV, and restore adapters.
+ *
+ * The consumer sets the pace here, and a file or network writer is far slower
+ * than IndexedDB keeps a transaction open. So every row is read first, at one
+ * moment, and held outside the heap until it is asked for.
+ */
 export async function* buildBackupSections(
   options: ExportOptions,
   extras: BuildBackupStreamExtras = {}
 ): AsyncIterable<BackupStreamSection> {
-  const db = getDb()
+  const scope = exportScope(options)
+  const live = getDb()
+  const held = await withExportSnapshot(live, scope, async (snapshot, settings) => {
+    const steps: (HeldSection | LaterSections)[] = []
+    for await (const step of readSections(snapshot, settings, scope, options, extras)) {
+      steps.push("later" in step ? step : holdSection(step))
+    }
+    return steps
+  })
+  held.reverse()
+  for (let step = held.pop(); step; step = held.pop()) {
+    if ("later" in step) yield* step.later(live)
+    else yield await releaseSection(step)
+  }
+}
+
+/** Runs inside the snapshot: awaits nothing but `db` and plain computation. */
+async function* readSections(
+  db: CogniaDB,
+  settingsRow: AppSettings | undefined,
+  scope: ExportScope,
+  options: ExportOptions,
+  extras: BuildBackupStreamExtras
+): AsyncIterable<BackupStreamSection | LaterSections> {
   const iterate = createPagedTablePageIterator({ pageSize: extras.pageSize ?? 500, concurrency: 1 })
-  const includeBuiltIns = options.includeBuiltIns ?? false
-  const includeCoreData = options.includeCoreData ?? true
-  const includeMemories = includeCoreData && (options.includeMemories ?? true)
-  const includePlugins = options.includePlugins ?? true
-  const includeSettings = options.includeSettings ?? true
-  const includeLocalStorage = options.includeLocalStorage ?? true
+  const includeBuiltIns = scope.builtIns
+  const includeCoreData = scope.coreData
+  const includeMemories = scope.memories
 
   // Base64 source chunks sized so one fits a stream record of `maxChunkBytes`.
   const sourceChunkBytes = extras.maxChunkBytes
@@ -112,13 +154,14 @@ export async function* buildBackupSections(
     pageSize: extras.pageSize,
   })
 
-  if (includeSettings) {
-    const settingsRow = await getSettings()
+  if (settingsRow) {
     const settings = settingsForBackup(settingsRow, options.includeApiKey)
     yield { section: "settings", rows: [settings] }
-    const wallpaperAssets = await exportWallpaperAssets(settingsRow.wallpapers)
-    if (wallpaperAssets.length > 0) {
-      yield { section: "wallpaperAssets", rows: wallpaperAssets }
+    yield {
+      later: async function* () {
+        const wallpaperAssets = await exportWallpaperAssets(settingsRow.wallpapers)
+        if (wallpaperAssets.length > 0) yield { section: "wallpaperAssets", rows: wallpaperAssets }
+      },
     }
   }
 
@@ -154,11 +197,17 @@ export async function* buildBackupSections(
     }
     if (!emittedMcp) yield { section: "mcpServers", rows: [] }
     yield* tableSections("workspaceApprovals", db.workspaceApprovals, iterate)
+  }
+
+  if (scope.artifacts) {
     yield* tableSections("artifacts", db.artifacts, iterate)
     yield* tableSections("artifactVersions", db.artifactVersions, iterate)
     yield* tableSections("artifactPublications", db.artifactPublications, iterate)
     yield* tableSections("artifactAppData", db.artifactAppData, iterate)
     yield* tableSections("artifactAppDataSnapshots", db.artifactAppDataSnapshots, iterate)
+  }
+
+  if (includeCoreData) {
     yield* tableSections("canvasDocuments", db.canvasDocuments, iterate)
     yield* tableSections("canvasVersions", db.canvasVersions, iterate)
     const emittedCanvasCommentIds = new Set<string>()
@@ -183,7 +232,15 @@ export async function* buildBackupSections(
       }
     }
     if (!emittedCanvasComments) yield { section: "canvasComments", rows: [] }
-    yield* tableSections("contextComments", db.contextComments, iterate)
+  }
+
+  if (includeCoreData || scope.artifacts) {
+    yield* tableSections("contextComments", db.contextComments, iterate, (row) =>
+      isCommentExported(scope, row)
+    )
+  }
+
+  if (includeCoreData) {
     yield* tableSections("canvasSessions", db.canvasSessions, iterate)
     yield* tableSections("a2uiApps", db.a2uiApps, iterate, (row) =>
       includeBuiltIns ? true : !row.isBuiltIn
@@ -205,13 +262,13 @@ export async function* buildBackupSections(
     yield* tableSections("petModels", db.petModels, iterate)
     // The pet's appearance files ride their own binary section (ADR-0058),
     // through the pet module's port; without one they stay behind.
-    const petAssets = await loadPort("pet-assets-backup")
-    if (petAssets) {
-      for await (const record of petAssets.exportRecords({
-        chunkBytes: sourceChunkBytes ?? 48 * 1024,
-      })) {
-        yield record
-      }
+    yield {
+      later: async function* () {
+        const petAssets = await loadPort("pet-assets-backup")
+        if (petAssets) {
+          yield* petAssets.exportRecords({ chunkBytes: sourceChunkBytes ?? 48 * 1024 })
+        }
+      },
     }
     yield* tableSections("scheduledTasks", db.scheduledTasks, iterate)
     yield* tableSections("templateDefinitions", db.templateDefinitions, iterate)
@@ -220,10 +277,12 @@ export async function* buildBackupSections(
     yield* tableSections("browserRecordings", db.browserRecordings, iterate)
     // Files page (ADR-0200). Pinned and owned bytes follow in the media
     // section below, together with the transcripts' media.
-    yield* tableSections("libraryItems", db.libraryItems, iterate)
+    yield* tableSections("libraryItems", db.libraryItems, iterate, (row) =>
+      isLibraryItemExported(scope, row)
+    )
     yield* tableSections("libraryFolders", db.libraryFolders, iterate)
     yield* tableSections("libraryCollections", db.libraryCollections, iterate)
-    const libraryAssets = await exportLibraryAssets()
+    const libraryAssets = await exportLibraryAssets(db)
     if (libraryAssets.length > 0) yield { section: "libraryAssets", rows: libraryAssets }
     yield* tableSections("botDefinitions", db.botDefinitions, iterate)
     yield* tableSections("botInstallations", db.botInstallations, iterate, undefined, (row) =>
@@ -231,8 +290,7 @@ export async function* buildBackupSections(
         ? row
         : { ...row, config: deepStripSecrets(row.config) as Record<string, unknown> }
     )
-    // A child may arrive after its parent table was paged. Only export
-    // children of parents that were actually emitted in this stream.
+    // Only export children of parents that are in this stream.
     const siteIds = new Set<string>()
     yield* tableSections("siteProjects", db.siteProjects, iterate, (row) => {
       siteIds.add(row.id)
@@ -284,12 +342,14 @@ export async function* buildBackupSections(
           ? options.includeSessions
           : includeCoreData
     )
-    if (extras.encryption?.passphrase) {
-      const envelopes = await exportPortableRetrievalKeys(
-        extras.encryption.passphrase,
-        extras.profileDekStore
-      )
-      yield { section: "retrievalProfileDeks", rows: envelopes }
+    const passphrase = extras.encryption?.passphrase
+    if (passphrase) {
+      yield {
+        later: async function* () {
+          const envelopes = await exportPortableRetrievalKeys(passphrase, extras.profileDekStore)
+          yield { section: "retrievalProfileDeks", rows: envelopes }
+        },
+      }
     }
   }
 
@@ -300,8 +360,6 @@ export async function* buildBackupSections(
     Pick<import("@cognia/agent-config-types").ChatSession, "platformBinding">
   >()
   if (options.includeSessions) {
-    // Pin parent membership to rows actually emitted, not later live reads.
-    // A new conversation may be created while the sink encrypts/writes a page.
     yield* tableSections(
       "sessions",
       db.sessions,
@@ -327,8 +385,6 @@ export async function* buildBackupSections(
           row,
           portableSessionsById.get(row.sessionId)
         )
-        // Collect media hashes directly from the exact emitted messages so a
-        // concurrent edit cannot make exported messages and media diverge.
         for (const hash of collectMessageMediaHashes(projected.parts)) {
           emittedMessageMediaHashes.add(hash)
         }
@@ -338,7 +394,8 @@ export async function* buildBackupSections(
     yield* tableSections("sessionState", db.sessionState, iterate, (row) =>
       portableSessionIds.has(row.sessionId)
     )
-    yield* exportSessionAssetRecords(portableSessionIds, sourceChunkBytes, db)
+    const sessionAssets = await readSessionAssets(db, portableSessionIds)
+    yield { later: (live) => exportSessionAssetRecords(live, sessionAssets, sourceChunkBytes) }
   }
 
   // Session-linked core tables follow `sessions` so streaming restores already
@@ -360,14 +417,10 @@ export async function* buildBackupSections(
   // Transcript media plus the bytes Files and Twin sources keep, in one pass so a hash
   // shared by both is emitted once (the reader requires contiguous chunks).
   const ownedMediaHashes = includeCoreData ? await listOwnedMediaHashes(db) : []
-  if (emittedMessageMediaHashes.size > 0 || ownedMediaHashes.length > 0) {
-    yield* exportMessageMediaRecords(portableSessionIds, sourceChunkBytes, ownedMediaHashes, {
-      db,
-      messageMediaHashes: emittedMessageMediaHashes,
-    })
-  }
+  const mediaHashes = [...emittedMessageMediaHashes, ...ownedMediaHashes]
+  yield { later: (live) => exportMessageMediaRecords(live, mediaHashes, sourceChunkBytes) }
 
-  if (includePlugins) {
+  if (scope.plugins) {
     const portablePluginIds = new Set<string>()
     yield* tableSections("plugins", db.plugins, iterate, (row) => {
       if (!includeBuiltIns && row.source === "builtin") return false
@@ -402,7 +455,7 @@ export async function* buildBackupSections(
     yield* tableSections("cogpackInstalls", db.cogpackInstalls, iterate)
   }
 
-  if (includeSettings) {
+  if (scope.settings) {
     const profileMeta = await db.profileStoreMeta.get("singleton")
     yield {
       section: "providerProfileStore",
@@ -421,13 +474,12 @@ export async function* buildBackupSections(
     yield* taggedTableSections("transportProfile", db.transportProfiles, iterate)
   }
 
-  if (includeLocalStorage) {
+  if (scope.localStorage) {
     const storage = extras.storage === undefined ? browserSnapshotStorage() : extras.storage
     if (storage) {
-      const modules =
-        options.includeArtifacts === false
-          ? SNAPSHOT_MODULES.filter((module) => module.key !== artifactsSnapshot.key)
-          : SNAPSHOT_MODULES
+      const modules = scope.artifacts
+        ? SNAPSHOT_MODULES
+        : SNAPSHOT_MODULES.filter((module) => module.key !== artifactsSnapshot.key)
       const { snapshots } = readAllSnapshots(modules, { storage, warn: extras.warn })
       for (const [key, snapshot] of Object.entries(snapshots)) {
         yield { section: "localStorageSnapshots", rows: [{ key, snapshot }] }

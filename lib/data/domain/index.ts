@@ -4,6 +4,7 @@
 // (skip / overwrite / duplicate), respecting built-ins.
 
 import type {
+  AppSettings,
   Character,
   McpServer,
   Skill,
@@ -22,10 +23,9 @@ import {
   type PluginInstallOriginRecord,
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { portableCogset, portableCogsetState } from "@/lib/data/apply-cogsets"
-import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
-import { getDb } from "@/lib/db/schema"
-import { listAllCanvasCommentRows } from "@/lib/db/context-comments"
-import { applyBackupPackage } from "@/lib/data/apply-package"
+import { getDb, type CogniaDB } from "@/lib/db/schema"
+import { canvasCommentRowFromContext } from "@/lib/db/context-comments"
+import { applyBackupPackage, type ApplyBackupExtras } from "@/lib/data/apply-package"
 import {
   EXPORT_SCHEMA_VERSION,
   type BackupPackageV3,
@@ -34,6 +34,8 @@ import {
   type ImportSummary,
 } from "@/lib/data/types"
 import { sha256Hex } from "@/lib/data/crypto"
+import { readAtOneMoment } from "@/lib/data/export-snapshot"
+import { captureRestoreTarget } from "@/lib/data/restore-target"
 import { canonicalStringify } from "@/lib/data/migrate"
 import { browserSnapshotStorage, DOMAIN_SNAPSHOT_MODULES } from "@/lib/data/snapshots/registry"
 import type { LocalStorageSnapshot, SnapshotEnv, SnapshotModule } from "@/lib/data/snapshots/types"
@@ -71,6 +73,20 @@ export interface DomainExportFile {
   payload: BackupPayloadV3
 }
 
+/**
+ * What a domain owns. Export, preview and import read a payload only through
+ * `projectDomainPayload`, so a file cannot carry or write anything else,
+ * whatever it contains.
+ */
+export interface DomainContents {
+  /** The payload sections of the domain. */
+  sections: readonly (keyof BackupPayloadV3)[]
+  /** The only fields of the settings row it owns, for a domain with `settings`. */
+  settingsFields?: readonly Exclude<keyof AppSettings, "id">[]
+  /** The only persisted stores it owns, for a domain with `localStorageSnapshots`. */
+  snapshotKeys?: readonly string[]
+}
+
 export interface DomainSpec {
   key: DomainKey
   /** UI label key under `settings.data.domain.<key>.title`. */
@@ -82,8 +98,12 @@ export interface DomainSpec {
    * path. The UI prefers `displayName` when present.
    */
   displayName?: string
-  /** Read the rows currently in Dexie. Returns the v3 payload subset. */
-  read: () => Promise<BackupPayloadV3>
+  contents: DomainContents
+  /**
+   * Read the domain from `db`, which holds the tables of its sections at one
+   * moment: await nothing else. Returns the v3 payload subset.
+   */
+  read: (db: CogniaDB) => Promise<BackupPayloadV3>
   /** Default merge strategy applied when the user hasn't picked one. */
   defaultStrategy: ImportMergeStrategy
 }
@@ -93,10 +113,11 @@ const APP_VERSION = "0.1.0"
 function makeSpec(
   key: DomainKey,
   labelKey: string,
-  read: () => Promise<BackupPayloadV3>,
+  contents: DomainContents,
+  read: DomainSpec["read"],
   defaultStrategy: ImportMergeStrategy = "skip"
 ): DomainSpec {
-  return { key, labelKey, read, defaultStrategy }
+  return { key, labelKey, contents, read, defaultStrategy }
 }
 
 /** Wrap a {@link SnapshotModule} as a domain spec. The exported file
@@ -111,6 +132,7 @@ function makeSnapshotSpec(
   return makeSpec(
     key,
     labelKey,
+    { sections: ["localStorageSnapshots"], snapshotKeys: [module.key] },
     async () => {
       const storage = browserSnapshotStorage()
       if (!storage) return {}
@@ -139,9 +161,35 @@ const SNAPSHOT_DOMAIN_KEYS: Record<string, DomainKey> = {
   "cognia-scheduler": "schedulerPrefs",
 }
 
+const PLUGINS_SECTIONS = [
+  "plugins",
+  "pluginPermissions",
+  "pluginAnalytics",
+  "pluginInstallOrigins",
+  "pluginCogsets",
+  "pluginCogsetState",
+  "cogpackInstalls",
+] as const
+
+const ARTIFACTS_SECTIONS = [
+  "artifacts",
+  "artifactVersions",
+  "artifactPublications",
+  "artifactAppData",
+  "artifactAppDataSnapshots",
+] as const
+
+const CANVAS_SECTIONS = [
+  "canvasDocuments",
+  "canvasVersions",
+  "canvasComments",
+  "canvasSessions",
+] as const
+
+const A2UI_SECTIONS = ["a2uiApps", "a2uiTemplates", "a2uiEventHistory"] as const
+
 export const DOMAIN_TRANSFERS: DomainSpec[] = [
-  makeSpec("skills", "skills", async () => {
-    const db = getDb()
+  makeSpec("skills", "skills", { sections: ["skills", "skillResources"] }, async (db) => {
     // IndexedDB doesn't reliably index booleans; filter in memory.
     const allSkills = (await db.skills.toArray()) as Skill[]
     const userSkills = allSkills.filter((s) => !s.isBuiltIn)
@@ -150,12 +198,10 @@ export const DOMAIN_TRANSFERS: DomainSpec[] = [
     const resources = allResources.filter((r) => userIds.includes(r.skillId))
     return { skills: userSkills, skillResources: resources }
   }),
-  makeSpec("mcpServers", "mcp", async () => {
-    const db = getDb()
+  makeSpec("mcpServers", "mcp", { sections: ["mcpServers"] }, async (db) => {
     return { mcpServers: (await db.mcpServers.toArray()) as McpServer[] }
   }),
-  makeSpec("promptPresets", "presets", async () => {
-    const db = getDb()
+  makeSpec("promptPresets", "presets", { sections: ["promptPresets"] }, async (db) => {
     // Only carry user-created rows. Built-ins are re-seeded locally on
     // every launch via `seedBuiltInPresets`, so shipping them in an export
     // would bloat the file and risk overwriting locally-tuned seed copy
@@ -165,39 +211,38 @@ export const DOMAIN_TRANSFERS: DomainSpec[] = [
       promptPresets: all.filter((p) => p.isBuiltIn !== true),
     }
   }),
-  makeSpec("chatTemplates", "chatTemplates", async () => {
-    const db = getDb()
+  makeSpec("chatTemplates", "chatTemplates", { sections: ["chatTemplates"] }, async (db) => {
     // Everything, unfiltered: there are no built-in chat templates, and the
     // usage counters travel with the row because they are what orders the `/`
     // menu on the far side.
     return { chatTemplates: (await db.chatTemplates.toArray()) as ChatTemplateRow[] }
   }),
-  makeSpec("documentTemplates", "documentTemplates", async () => {
-    const db = getDb()
-    // Everything: the built-in document templates are code, never rows.
-    return {
-      documentTemplates: (await db.documentTemplates.toArray()) as DocumentTemplateRow[],
+  makeSpec(
+    "documentTemplates",
+    "documentTemplates",
+    { sections: ["documentTemplates"] },
+    async (db) => {
+      // Everything: the built-in document templates are code, never rows.
+      return {
+        documentTemplates: (await db.documentTemplates.toArray()) as DocumentTemplateRow[],
+      }
     }
-  }),
-  makeSpec("scheduledTasks", "scheduledTasks", async () => {
-    const db = getDb()
+  ),
+  makeSpec("scheduledTasks", "scheduledTasks", { sections: ["scheduledTasks"] }, async (db) => {
     // Stored rows, unconverted. The scheduler's deserializer is a lossy view by
     // design (it applies load-time defaults), so exporting through it would
     // bake this build's defaults into the archive.
     return { scheduledTasks: await db.scheduledTasks.toArray() }
   }),
-  makeSpec("characters", "characters", async () => {
-    const db = getDb()
+  makeSpec("characters", "characters", { sections: ["characters"] }, async (db) => {
     const characters = await db.characters.toArray()
     return { characters: characters.filter((c: Character) => !c.isBuiltIn) }
   }),
-  makeSpec("teams", "teams", async () => {
-    const db = getDb()
+  makeSpec("teams", "teams", { sections: ["teams"] }, async (db) => {
     const teams = await db.teams.toArray()
     return { teams: teams.filter((t: Team) => !t.isBuiltIn) }
   }),
-  makeSpec("plugins", "plugins", async () => {
-    const db = getDb()
+  makeSpec("plugins", "plugins", { sections: PLUGINS_SECTIONS }, async (db) => {
     const [
       plugins,
       pluginPermissions,
@@ -239,8 +284,7 @@ export const DOMAIN_TRANSFERS: DomainSpec[] = [
       cogpackInstalls,
     }
   }),
-  makeSpec("artifacts", "artifacts", async () => {
-    const db = getDb()
+  makeSpec("artifacts", "artifacts", { sections: ARTIFACTS_SECTIONS }, async (db) => {
     const [
       artifacts,
       artifactVersions,
@@ -263,18 +307,21 @@ export const DOMAIN_TRANSFERS: DomainSpec[] = [
       artifactAppDataSnapshots,
     }
   }),
-  makeSpec("canvas", "canvas", async () => {
-    const db = getDb()
-    const [canvasDocuments, canvasVersions, canvasComments, canvasSessions] = await Promise.all([
+  makeSpec("canvas", "canvas", { sections: CANVAS_SECTIONS }, async (db) => {
+    const [canvasDocuments, canvasVersions, comments, canvasSessions] = await Promise.all([
       db.canvasDocuments.toArray(),
       db.canvasVersions.toArray(),
-      listAllCanvasCommentRows(),
+      db.contextComments.where("resourceKind").equals("canvas-document").toArray(),
       db.canvasSessions.toArray(),
     ])
-    return { canvasDocuments, canvasVersions, canvasComments, canvasSessions }
+    return {
+      canvasDocuments,
+      canvasVersions,
+      canvasComments: comments.map(canvasCommentRowFromContext),
+      canvasSessions,
+    }
   }),
-  makeSpec("a2ui", "a2ui", async () => {
-    const db = getDb()
+  makeSpec("a2ui", "a2ui", { sections: A2UI_SECTIONS }, async (db) => {
     const [a2uiApps, a2uiTemplates, a2uiEventHistory] = await Promise.all([
       db.a2uiApps.toArray(),
       db.a2uiTemplates.toArray(),
@@ -290,23 +337,13 @@ export const DOMAIN_TRANSFERS: DomainSpec[] = [
   makeSpec(
     "settingsTheme",
     "theme",
-    async () => {
-      const db = getDb()
+    {
+      sections: ["settings"],
+      settingsFields: ["theme", "fontScale", "language", "reduceMotion"],
+    },
+    async (db) => {
       const settings = await db.settings.get("singleton")
-      if (!settings) return {}
-      // Carry only the appearance-y fields. We strip everything else to keep
-      // theme exports portable + privacy-friendly (no API key, no telemetry).
-      return {
-        settings: {
-          id: "singleton",
-          alwaysAllowTools: settings.alwaysAllowTools ?? [],
-          builtinTools: settings.builtinTools ?? DEFAULT_BUILTIN_TOOLS,
-          theme: settings.theme,
-          fontScale: settings.fontScale,
-          language: settings.language,
-          reduceMotion: settings.reduceMotion,
-        },
-      }
+      return settings ? { settings } : {}
     },
     "overwrite"
   ),
@@ -387,11 +424,50 @@ export function getDomain(key: DomainKey): DomainSpec | undefined {
   )
 }
 
-/** Build an exportable JSON file for a single domain. */
-export async function buildDomainExport(key: DomainKey): Promise<DomainExportFile> {
+function requireDomain(key: DomainKey): DomainSpec {
   const spec = getDomain(key)
   if (!spec) throw new Error(`Unknown domain: ${key}`)
-  const payload = await spec.read()
+  return spec
+}
+
+function pickOwn(source: unknown, keys: readonly string[]): Record<string, unknown> | undefined {
+  if (!source || typeof source !== "object") return undefined
+  const entries = keys.flatMap((key) => {
+    const value = Object.hasOwn(source, key) ? (source as Record<string, unknown>)[key] : undefined
+    return value === undefined ? [] : [[key, value] as const]
+  })
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined
+}
+
+/** The part of `payload` the domain owns; everything else is dropped. */
+export function projectDomainPayload(key: DomainKey, payload: BackupPayloadV3): BackupPayloadV3 {
+  const { sections, settingsFields = [], snapshotKeys = [] } = requireDomain(key).contents
+  const projected = pickOwn(payload, sections) ?? {}
+  if (projected.settings !== undefined) {
+    const fields = pickOwn(projected.settings, settingsFields)
+    if (fields) projected.settings = { id: "singleton", ...fields }
+    else delete projected.settings
+  }
+  if (projected.localStorageSnapshots !== undefined) {
+    const snapshots = pickOwn(projected.localStorageSnapshots, snapshotKeys)
+    if (snapshots) projected.localStorageSnapshots = snapshots
+    else delete projected.localStorageSnapshots
+  }
+  return projected as BackupPayloadV3
+}
+
+function readDomain(spec: DomainSpec): Promise<BackupPayloadV3> {
+  const db = getDb()
+  // Canvas comments are rows of the comment table every resource shares.
+  const tables = spec.contents.sections
+    .map((section) => (section === "canvasComments" ? "contextComments" : section))
+    .filter((name) => db.tables.some((table) => table.name === name))
+  return tables.length > 0 ? readAtOneMoment(db, tables, spec.read) : spec.read(db)
+}
+
+/** Build an exportable JSON file for a single domain. */
+export async function buildDomainExport(key: DomainKey): Promise<DomainExportFile> {
+  const payload = projectDomainPayload(key, await readDomain(requireDomain(key)))
   return {
     version: "cognia-domain-1.0",
     domain: key,
@@ -416,11 +492,17 @@ export function detectDomainFile(input: unknown): input is DomainExportFile {
   )
 }
 
-/** Apply a domain file under the chosen merge strategy. Reuses the backup engine. */
+/**
+ * Apply a domain file under the chosen merge strategy. Reuses the backup
+ * engine. `expectedScope` is the database the file was chosen for.
+ */
 export async function applyDomainImport(
   file: DomainExportFile,
-  strategy: ImportMergeStrategy
+  strategy: ImportMergeStrategy,
+  extras: Pick<ApplyBackupExtras, "expectedScope"> = {}
 ): Promise<ImportSummary> {
+  const scope = extras.expectedScope ?? captureRestoreTarget()
+  const payload = projectDomainPayload(file.domain, file.payload)
   // Wrap the domain payload as a v3 package so we can reuse `applyBackupPackage`
   // — same merge logic, same built-in protection, same transactional safety.
   const pkg: BackupPackageV3 = {
@@ -434,16 +516,21 @@ export async function applyDomainImport(
       backend: "web-dexie",
       integrity: {
         algorithm: "SHA-256",
-        checksum: await sha256Hex(canonicalStringify(file.payload)),
+        checksum: await sha256Hex(canonicalStringify(payload)),
       },
     },
-    payload: file.payload,
+    payload,
   }
-  return applyBackupPackage(pkg, {
-    mergeStrategy: strategy,
-    includeSessions: false,
-    includeApiKey: false,
-  })
+  return applyBackupPackage(
+    pkg,
+    { mergeStrategy: strategy, includeSessions: false, includeApiKey: false },
+    {
+      expectedScope: scope,
+      settingsFieldsOnly: true,
+      // Other agents' config files follow the MCP servers, which only that domain touches.
+      ...(payload.mcpServers ? {} : { projectMcp: async () => [] }),
+    }
+  )
 }
 
 export function defaultDomainFileName(key: DomainKey, now: Date = new Date()): string {

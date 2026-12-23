@@ -36,12 +36,21 @@ import {
   applyDomainImport,
   detectDomainFile,
   getDomain,
+  projectDomainPayload,
   type DomainExportFile,
   type DomainKey,
 } from "@/lib/data/domain"
+import {
+  captureRestoreTarget,
+  isRestoreIncomplete,
+  isRestoreTargetChanged,
+  PartialBackupRestoreError,
+} from "@/lib/data/restore-target"
+import type { DatabaseScopeSnapshot } from "@/lib/db/schema"
 import type { ImportMergeStrategy, ImportSummary } from "@/lib/data/types"
 import { ImportSummary as ImportSummaryView } from "./import-summary"
 import { PayloadRowCounts } from "./import-preview"
+import { PartialRestoreNotice } from "./partial-restore-notice"
 import { toast } from "sonner"
 
 const log = createLogger("data-import")
@@ -59,17 +68,23 @@ export function DomainImportDialog({ domain, labelKey, trigger }: Props) {
   const [strategy, setStrategy] = useState<ImportMergeStrategy>(
     getDomain(domain)?.defaultStrategy ?? "skip"
   )
-  const [pending, setPending] = useState<DomainExportFile | null>(null)
+  const [pending, setPending] = useState<{
+    file: DomainExportFile
+    target: DatabaseScopeSnapshot
+  } | null>(null)
   const [summary, setSummary] = useState<ImportSummary | null>(null)
+  const [partial, setPartial] = useState<ImportSummary | null>(null)
   const [busy, setBusy] = useState(false)
 
   const reset = () => {
     setPending(null)
     setSummary(null)
+    setPartial(null)
   }
 
   const pick = async () => {
     setBusy(true)
+    const target = captureRestoreTarget()
     try {
       const picked = await pickAndReadFiles({
         filters: [{ name: "Cognia domain", extensions: ["json"] }],
@@ -85,7 +100,11 @@ export function DomainImportDialog({ domain, labelKey, trigger }: Props) {
         toast.error(t("domain.importDomainMismatch", { expected: domain, actual: parsed.domain }))
         return
       }
-      setPending(parsed)
+      // What is previewed is what is written: only the domain's own part.
+      setPending({
+        file: { ...parsed, payload: projectDomainPayload(domain, parsed.payload) },
+        target,
+      })
     } catch (err) {
       log.error("domain-import-pick-failed", { domain, error: err })
       toast.error(err instanceof Error ? err.message : String(err))
@@ -97,13 +116,21 @@ export function DomainImportDialog({ domain, labelKey, trigger }: Props) {
   const commit = async () => {
     if (!pending) return
     setBusy(true)
+    setPartial(null)
     try {
-      const result = await applyDomainImport(pending, strategy)
+      const result = await applyDomainImport(pending.file, strategy, {
+        expectedScope: pending.target,
+      })
       setSummary(result)
-      toast.success(t("importSuccess"))
+      if (isRestoreIncomplete(result)) toast.warning(t("importIncomplete"))
+      else toast.success(t("importSuccess"))
     } catch (err) {
       log.error("domain-import-apply-failed", { domain, strategy, error: err })
-      toast.error(err instanceof Error ? err.message : String(err))
+      if (err instanceof PartialBackupRestoreError) setPartial(err.partialSummary)
+      if (isRestoreTargetChanged(err)) {
+        setPending(null)
+        toast.error(t("restoreTargetChanged"))
+      } else toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
@@ -153,14 +180,15 @@ export function DomainImportDialog({ domain, labelKey, trigger }: Props) {
             >
               <p>
                 {t("domain.importLoaded", {
-                  domain: pending.domain,
-                  exportedAt: new Date(pending.exportedAt).toLocaleString(),
+                  domain: pending.file.domain,
+                  exportedAt: new Date(pending.file.exportedAt).toLocaleString(),
                 })}
               </p>
-              <PayloadRowCounts payload={pending.payload} />
+              <PayloadRowCounts payload={pending.file.payload} />
             </div>
           )}
 
+          {partial && <PartialRestoreNotice summary={partial} />}
           {summary && <ImportSummaryView summary={summary} />}
         </div>
 

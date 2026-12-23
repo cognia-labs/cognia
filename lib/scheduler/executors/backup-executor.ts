@@ -251,7 +251,7 @@ export async function executeBackupTask(
           const pkg = await attachPortableRetrievalKeys(basePackage, syncPass)
           const plaintext = serializePackage(pkg)
           const body = await encryptSnapshotBody(plaintext, pkg, syncPass)
-          const filename = webdavSnapshotName(pkg.manifest.exportedAt)
+          const filename = webdavSnapshotName(pkg.manifest.exportedAt, pkg.manifest.device?.id)
           const meta = { filename, exportedAt: pkg.manifest.exportedAt, sizeBytes: body.length }
           let anyRemoteSucceeded = false
           for (const leg of readyLegs) {

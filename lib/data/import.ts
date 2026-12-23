@@ -4,6 +4,7 @@
 
 import { migrateEnvelope } from "./migrate"
 import { applyBackupPackage } from "./apply-package"
+import { captureRestoreTarget } from "./restore-target"
 import type { BackupPackageV3, ImportOptions, ImportSummary } from "./types"
 
 /**
@@ -18,8 +19,9 @@ export async function importEnvelope(
   envelope: unknown,
   opts: ImportOptions
 ): Promise<ImportSummary> {
+  const expectedScope = captureRestoreTarget()
   const pkg = await migrateEnvelope(envelope)
-  return applyBackupPackage(pkg, opts)
+  return applyBackupPackage(pkg, opts, { expectedScope })
 }
 
 export { applyBackupPackage, migrateEnvelope }

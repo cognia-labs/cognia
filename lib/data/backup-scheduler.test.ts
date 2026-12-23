@@ -9,7 +9,20 @@ import {
 } from "@/cli/src/serve/backup-filesystem"
 
 let mockDatabase = { name: "account-a" }
-jest.mock("@/lib/db/schema", () => ({ getDb: () => mockDatabase }))
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => mockDatabase,
+  captureDatabaseScope: () => {
+    const { name } = mockDatabase
+    return {
+      databaseName: name,
+      databaseEpoch: 0,
+      isActive: () => mockDatabase.name === name,
+      assertActive() {
+        if (mockDatabase.name !== name) throw new Error("database scope changed")
+      },
+    }
+  },
+}))
 jest.mock("./crypto", () => ({ sha256Hex: async (value: string) => `hash:${value}` }))
 const mockGetSettings = jest.fn()
 const mockSaveSettings = jest.fn(async (_input?: unknown) => undefined)
@@ -27,6 +40,7 @@ const mockGetAutoKey = jest.fn(async (): Promise<string | null> => "auto-key")
 const mockShouldRun = jest.fn((_input?: unknown): boolean => true)
 const mockPrune = jest.fn()
 const mockUpload = jest.fn()
+const mockSnapshotName = jest.fn((..._args: unknown[]) => "remote.enc.cbk")
 const mockEncrypt = jest.fn(
   async (_plaintext?: unknown, _pkg?: unknown, _passphrase?: unknown) => "encrypted"
 )
@@ -70,7 +84,7 @@ jest.mock("@/lib/data/destinations/webdav", () => ({
   encryptSnapshotBody: (plaintext: unknown, pkg: unknown, passphrase: unknown) =>
     mockEncrypt(plaintext, pkg, passphrase),
   uploadSnapshotToWebDav: (body: unknown, metadata: unknown) => mockUpload(body, metadata),
-  webdavSnapshotName: () => "remote.enc.cbk",
+  webdavSnapshotName: (...args: unknown[]) => mockSnapshotName(...args),
 }))
 jest.mock("@/lib/webdav/passphrase-cache", () => ({
   getSyncPassphrase: () => mockGetSyncPassphrase(),
@@ -816,6 +830,8 @@ it("preserves every WebDAV outcome in backup history", async () => {
     webdavSync: expect.objectContaining({ enabled: true, lastSyncAt: expect.any(String) }),
   })
   expect(mockAttachPortableRetrievalKeys).toHaveBeenLastCalledWith(pkg, "sync-passphrase")
+  // The name says which device wrote it, so retention leaves other devices' files alone.
+  expect(mockSnapshotName).toHaveBeenLastCalledWith(pkg.manifest.exportedAt, "device-a")
 
   mockUpload.mockResolvedValueOnce({ ok: false, error: "remote unavailable" })
   await maybeUploadToWebDav(true, pkg as never, "plain", messages)

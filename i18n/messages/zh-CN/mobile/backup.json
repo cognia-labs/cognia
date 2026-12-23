@@ -19,6 +19,8 @@
   "historyHeader": "历史",
   "importAccountChanged": "恢复已取消：完成前账号发生了切换，未恢复任何数据。",
   "importFailed": "恢复失败：{message}",
+  "importIncomplete": "恢复已结束，但备份中有部分内容没有放回。",
+  "importPartial": "只恢复了备份的一部分。选择「保留本地」后再次导入该文件，可以补齐剩余内容。（{message}）",
   "importPassphraseRequired": "导入前请先输入备份口令（至少 8 位）——移动端备份始终是加密的。",
   "importPick": "导入备份文件",
   "importStrategy": "合并策略",

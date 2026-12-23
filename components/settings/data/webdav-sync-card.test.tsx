@@ -46,6 +46,10 @@ jest.mock("@/lib/webdav/passphrase-cache", () => ({
   loadPersistedSyncPassphrase: (...a: unknown[]) => loadPersistedMock(...a),
   persistSyncPassphrase: (...a: unknown[]) => persistSyncPassphraseMock(...a),
 }))
+const clearStoredSubscriptionMock = jest.fn(async () => {})
+jest.mock("@/lib/subscription/sync/passphrase-cache", () => ({
+  clearStoredSubscriptionSyncPassphrase: () => clearStoredSubscriptionMock(),
+}))
 jest.mock("@/lib/db/backup-history", () => ({
   listBackupHistory: jest.fn(async () => []),
 }))
@@ -245,7 +249,8 @@ describe("WebDavSyncCard", () => {
     expect(persistSyncPassphraseMock).toHaveBeenCalledWith("cached-pass")
   })
 
-  it("remember toggle wipes the keyring copy when turned off", async () => {
+  it("remember toggle wipes both keyring copies when turned off", async () => {
+    clearStoredSyncPassphraseMock.mockRejectedValueOnce(new Error("keyring locked"))
     storedSettings = { webdavSync: { rememberPassphrase: true } }
     const user = userEvent.setup()
     render(<WebDavSyncCard />)
@@ -262,6 +267,8 @@ describe("WebDavSyncCard", () => {
       )
     )
     expect(clearStoredSyncPassphraseMock).toHaveBeenCalled()
+    // The subscription sync keeps its own passphrase behind the same switch.
+    expect(clearStoredSubscriptionMock).toHaveBeenCalledTimes(1)
     expect(persistSyncPassphraseMock).not.toHaveBeenCalled()
   })
 

@@ -16,6 +16,7 @@
 
 import { getDeviceMetadata } from "@/lib/device/device-identity"
 import { appendBackupHistory, type BackupHistoryType } from "@/lib/db/backup-history"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { loggers } from "@cognia/logging"
 import {
@@ -85,6 +86,8 @@ export async function runSubscriptionSyncNow(
 
   const pass = passphrase || getSubscriptionSyncPassphrase() || ""
   if (!pass) return { ok: false, error: "A sync passphrase is required." }
+  // Everything below belongs to the account the upload was started in.
+  const scope = captureDatabaseScope()
 
   // requireEnabled false: the subscription toggle is independent of the
   // data-backup toggle; only the connection fields gate here.
@@ -98,6 +101,7 @@ export async function runSubscriptionSyncNow(
   let filename: string | undefined
   let device: Awaited<ReturnType<typeof getDeviceMetadata>> = null
   try {
+    scope.assertActive()
     onProgress("building")
     const vaults = await snapshotVaults()
     device = await getDeviceMetadata()
@@ -112,16 +116,20 @@ export async function runSubscriptionSyncNow(
     const json = JSON.stringify(envelope)
     filename = subscriptionSnapshotName(body.manifest.createdAtIso)
 
+    scope.assertActive()
     onProgress("uploading")
     await client.ensureCollection(config.remoteDir)
     await client.putFile(`${config.remoteDir}/${filename}`, json)
     await client.putFile(`${config.remoteDir}/${SUBSCRIPTION_LATEST_POINTER}`, json)
+    scope.assertActive()
     await pruneSubscriptionSnapshots(client, config.remoteDir)
+    scope.assertActive()
     sizeBytes = json.length
     ok = true
   } catch (err) {
     error = err instanceof Error ? err.message : String(err)
     log.error("subscription_webdav_upload_failed", undefined, { error })
+    if (!scope.isActive()) return { ok: false, error }
   }
 
   await appendBackupHistory({
@@ -139,11 +147,12 @@ export async function runSubscriptionSyncNow(
 
   if (!ok) return { ok: false, error: error ?? "upload failed" }
 
-  setSubscriptionSyncPassphrase(pass)
+  setSubscriptionSyncPassphrase(pass, scope)
   // Opt-in keyring persistence — the upload just proved the passphrase.
-  await persistSubscriptionSyncPassphrase(pass)
+  await persistSubscriptionSyncPassphrase(pass, scope)
   try {
     const settings = await getSettings()
+    scope.assertActive()
     await saveSettings({
       webdavSync: {
         ...(settings.webdavSync ?? {}),
@@ -264,15 +273,17 @@ export async function restoreSubscriptionFromWebDav(
   passphrase: string
 ): Promise<SubscriptionRestorePreview> {
   if (!passphrase) throw new Error("A sync passphrase is required.")
+  const scope = captureDatabaseScope()
   const made = await makeWebDavClient({ requireEnabled: false })
   if (!made) throw new Error("WebDAV connection is not configured.")
   const { client, config } = made
   const json = await client.getFile(`${config.remoteDir}/${SUBSCRIPTION_LATEST_POINTER}`)
   const envelope = JSON.parse(json) as SubscriptionEncryptedEnvelope
   const body = await decryptSubscriptionPackage(envelope, passphrase)
+  scope.assertActive()
   // Decryption proved the passphrase — cache + optionally persist it.
-  setSubscriptionSyncPassphrase(passphrase)
-  await persistSubscriptionSyncPassphrase(passphrase)
+  setSubscriptionSyncPassphrase(passphrase, scope)
+  await persistSubscriptionSyncPassphrase(passphrase, scope)
   return { body }
 }
 

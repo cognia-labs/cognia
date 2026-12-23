@@ -42,7 +42,7 @@ describe("parseMultiStatus", () => {
     expect(file.isCollection).toBe(false)
     expect(file.name).toBe("latest.enc.cbk")
     expect(file.size).toBe(2048)
-    expect(file.etag).toBe("abc123")
+    expect(file.etag).toBe('"abc123"')
     expect(file.lastModified).toBe(Date.parse("Sat, 30 May 2026 12:30:00 GMT"))
   })
 

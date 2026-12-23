@@ -83,7 +83,6 @@ import type { TemplateDefinitionRow, TemplatePackageRow } from "@/lib/db/templat
 import type { TemplateInstanceRecord } from "@/lib/templates/repository"
 import type { BrowserRecordingRow } from "@/lib/db/browser-recordings"
 import {
-  captureDatabaseScope,
   getDb,
   type CogniaDB,
   type DatabaseScopeSnapshot,
@@ -176,15 +175,18 @@ import {
   reconcileTwinSourceOriginals,
 } from "@/lib/db/twin-source-originals"
 import { withBackupLock } from "./backup-write-lock"
+import {
+  newRestoreId as newId,
+  planPackageCopies,
+  remapToCopies,
+  type RestoreCopies,
+} from "./restore-copies"
+import { asPartialRestore, captureRestoreTarget } from "./restore-target"
 import { putMessageMedia } from "@/lib/db/message-media"
 
 interface BuiltInRow {
   id: string
   isBuiltIn?: boolean
-}
-
-function newId(prefix: string): string {
-  return prefix + "_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
 }
 
 /** Optional knobs primarily used by tests so we can inject a stub
@@ -207,6 +209,12 @@ export interface ApplyBackupExtras {
   profileDekStore?: PortableImportStore
   /** Optional pinned database scope from preview time; aborts if the target database switched. */
   expectedScope?: DatabaseScopeSnapshot
+  /**
+   * The package's settings row holds only the fields one domain owns. They are
+   * merged into the local row, which keeps every other field, the default
+   * model and provider among them.
+   */
+  settingsFieldsOnly?: boolean
 }
 
 /**
@@ -253,6 +261,8 @@ export async function applyBackupSectionSlice(
 
 /** What a streamed restore decided before its slices apply. */
 export interface SectionSlicePlan {
+  /** The rows the whole restore copies; a package on its own plans them itself. */
+  copies?: RestoreCopies
   relations?: ReturnType<typeof createRestoreRelations>
   /**
    * The id every session in the package gets in this restore. A stream
@@ -494,7 +504,7 @@ export async function applyBackupPackage(
   opts: ImportOptions,
   extras: ApplyBackupExtras = {}
 ): Promise<ImportSummary> {
-  const scope = extras.expectedScope ?? captureDatabaseScope()
+  const scope = extras.expectedScope ?? captureRestoreTarget()
   scope.assertActive()
   const db = getDb()
   const applied = await withBackupLock(`db-op:${db.name}`, () => {
@@ -510,8 +520,9 @@ async function applyBackupPackageLocked(
   opts: ImportOptions,
   extras: ApplyBackupExtras,
   plan: SectionSlicePlan,
-  settlePetAppearance: boolean
+  wholePackage: boolean
 ): Promise<AppliedBackupPackage> {
+  const assertTarget = () => extras.expectedScope?.assertActive()
   const summary = emptySummary()
   const env = { ...pkg.payload }
   const attachmentBackup = opts.includeSessions
@@ -566,6 +577,7 @@ async function applyBackupPackageLocked(
   // Wallpaper binary blobs live in their own IndexedDB (`cognia-wallpapers`)
   // or Tauri disk directory, outside the Dexie transaction below. Restore them
   // first so settings.wallpapers sources reconcile cleanly across platforms.
+  assertTarget()
   const restoredWallpaperAssets =
     env.wallpaperAssets && env.wallpaperAssets.length > 0
       ? await restoreWallpaperAssets(
@@ -596,6 +608,7 @@ async function applyBackupPackageLocked(
   const importableRetrievalContent = retrievalEncryptedContent.filter(
     (row) => !tombstonedEntityKeys.has(`${row.entityType}:${row.entityId}`)
   )
+  assertTarget()
   summary.restoredRetrievalKeyProfiles = await importPortableRetrievalKeys(
     env.retrievalProfileDeks,
     opts.retrievalDekPassphrase,
@@ -618,10 +631,7 @@ async function applyBackupPackageLocked(
   const restoredSettings = env.settings
     ? splitSettingsSecrets(withoutProviderSecretsRef(env.settings))
     : null
-  const restoreScope = {
-    db,
-    assertActive: () => extras.expectedScope?.assertActive(),
-  }
+  const restoreScope = { db, assertActive: assertTarget }
   let restoredSecretsRef: ProviderSecretsRef | undefined
   if (restoredSettings && opts.includeApiKey && !isEmptySecretSet(restoredSettings.secrets)) {
     restoreScope.assertActive()
@@ -737,7 +747,8 @@ async function applyBackupPackageLocked(
       db.syncFieldClocks,
     ],
     async () => {
-      extras.expectedScope?.assertActive()
+      assertTarget()
+      const copies = plan.copies ?? (await planPackageCopies(db, env, opts))
       const sessionMapping = new Map<string, string>(plan.sessionMapping)
       const skippedSessionIds = new Set<string>(plan.skippedSessionIds)
       const checkSessionTombstones = opts.mergeStrategy === "skip" && !opts.restoreDeleted
@@ -763,7 +774,8 @@ async function applyBackupPackageLocked(
             if (sessionMapping.has(session.id)) continue
             sessionMapping.set(
               session.id,
-              existing && opts.mergeStrategy === "duplicate" ? newId("s") : session.id
+              copies.copyOf("sessions", session.id) ??
+                (existing && opts.mergeStrategy === "duplicate" ? newId("s") : session.id)
             )
           }
         }
@@ -841,6 +853,16 @@ async function applyBackupPackageLocked(
             authoredMapsWithoutSessions
           )
       }
+      if (opts.mergeStrategy === "duplicate") {
+        const target = env as Record<string, unknown>
+        for (const [section, rows] of Object.entries(env)) {
+          if (Array.isArray(rows))
+            target[section] = remapToCopies(section, rows, copies, authoredMaps)
+        }
+        if (env.petState) {
+          env.petState = remapToCopies("petState", [env.petState], copies, authoredMaps)[0]
+        }
+      }
       // Every section below starts by renewing the transaction's zone:
       // `renewRestoreTransactionZone` says why a sparse package needs it.
       await renewRestoreTransactionZone()
@@ -863,7 +885,10 @@ async function applyBackupPackageLocked(
           ? { ...baseIncoming, wallpapers: restoredWallpaperAssets.updatedWallpapers }
           : baseIncoming
         const incomingWithoutConsent = withoutDeviceConsent(incomingRaw)
-        if (!existing) {
+        if (extras.settingsFieldsOnly && !(existing && opts.mergeStrategy === "skip")) {
+          await db.settings.put({ ...existing, ...incomingWithoutConsent } as AppSettings)
+          incrementCounter(existing ? summary.overwritten : summary.added, "settings")
+        } else if (!existing) {
           await db.settings.put({
             ...incomingWithoutConsent,
             telemetryEnabled: false,
@@ -909,6 +934,7 @@ async function applyBackupPackageLocked(
       await applyCollection<Character>({
         rows: env.characters,
         table: db.characters,
+        duplicateIds: copies.ids("characters"),
         kind: "characters",
         opts,
         summary,
@@ -918,6 +944,7 @@ async function applyBackupPackageLocked(
       await applyCollection<Skill>({
         rows: env.skills,
         table: db.skills,
+        duplicateIds: copies.ids("skills"),
         kind: "skills",
         opts,
         summary,
@@ -939,6 +966,7 @@ async function applyBackupPackageLocked(
       await applyCollection<Team>({
         rows: env.teams,
         table: db.teams,
+        duplicateIds: copies.ids("teams"),
         kind: "teams",
         opts,
         summary,
@@ -1041,6 +1069,7 @@ async function applyBackupPackageLocked(
           recentRunReceipts: undefined,
         })),
         table: db.scheduledTasks,
+        duplicateIds: copies.ids("scheduledTasks"),
         kind: "scheduledTasks",
         opts,
         summary,
@@ -1132,6 +1161,7 @@ async function applyBackupPackageLocked(
       await applyCollection<SystemPromptPreset>({
         rows: env.promptPresets,
         table: db.promptPresets,
+        duplicateIds: copies.ids("promptPresets"),
         kind: "promptPresets",
         opts,
         summary,
@@ -1146,6 +1176,7 @@ async function applyBackupPackageLocked(
       await applyCollection<McpServer>({
         rows: env.mcpServers,
         table: db.mcpServers,
+        duplicateIds: copies.ids("mcpServers"),
         kind: "mcpServers",
         opts,
         summary,
@@ -1175,14 +1206,10 @@ async function applyBackupPackageLocked(
       // history without a parent rather than a parent with no history — the
       // first is invisible, the second renders an artifact whose version list
       // silently lost entries.
-      //
-      // Under `duplicate` the copied artifact gets a fresh id and its versions
-      // keep pointing at the original, exactly as canvas documents and their
-      // versions already behave. The duplicate therefore starts with no
-      // history rather than sharing the original's.
       await applyCollection({
         rows: env.artifacts,
         table: db.artifacts,
+        duplicateIds: copies.ids("artifacts"),
         kind: "artifacts",
         opts,
         summary,
@@ -1202,6 +1229,7 @@ async function applyBackupPackageLocked(
         publications: env.artifactPublications,
         data: env.artifactAppData,
         snapshots: env.artifactAppDataSnapshots,
+        copies,
         db,
         opts,
         summary,
@@ -1212,6 +1240,7 @@ async function applyBackupPackageLocked(
       await applyCollection({
         rows: env.canvasDocuments,
         table: db.canvasDocuments,
+        duplicateIds: copies.ids("canvasDocuments"),
         kind: "canvasDocuments",
         opts,
         summary,
@@ -1221,6 +1250,7 @@ async function applyBackupPackageLocked(
       await applyCollection({
         rows: env.canvasVersions,
         table: db.canvasVersions,
+        duplicateIds: copies.ids("canvasVersions"),
         kind: "canvasVersions",
         opts,
         summary,
@@ -1228,8 +1258,17 @@ async function applyBackupPackageLocked(
         respectBuiltIn: false,
       })
       await applyCollection({
-        rows: env.contextComments ?? env.canvasComments?.map(contextCommentRowFromCanvas),
+        rows:
+          env.contextComments ??
+          (env.canvasComments &&
+            remapToCopies(
+              "contextComments",
+              env.canvasComments.map(contextCommentRowFromCanvas),
+              copies,
+              authoredMaps
+            )),
         table: db.contextComments,
+        duplicateIds: copies.ids("contextComments"),
         kind: env.contextComments ? "contextComments" : "canvasComments",
         opts,
         summary,
@@ -1394,30 +1433,20 @@ async function applyBackupPackageLocked(
 
       await renewRestoreTransactionZone()
       // --- twin tables (schema v14 / parent registry `twins`) ------------
-      // Parent `twins` rows apply first so duplicated twins remap their child
-      // `twinId` references (sources / chunks / profile / drafts / jobs) onto
-      // the newly minted twin id instead of leaving orphan children behind.
-      const twinIdMap = new Map<string, string>()
-      for (const twin of env.twins ?? []) {
-        const importedId = await applyMappedRow<Twin>({
-          row: twin,
-          table: db.twins,
-          kind: "twins",
-          idPrefix: "twin",
-          opts,
-          summary,
-        })
-        if (importedId) twinIdMap.set(twin.id, importedId)
-      }
-      const remapTwinId = (twinId: string): string => twinIdMap.get(twinId) ?? twinId
-
-      // Sources / chunks / drafts / jobs use the standard applyCollection
-      // strategy switch (skip / overwrite / duplicate). Profile is special:
-      // 1:1 with twinId, so duplicating without a remapped twinId collapses
-      // "duplicate" to "overwrite" via applyKeyedCollection.
+      await applyCollection<Twin>({
+        rows: env.twins,
+        table: db.twins,
+        duplicateIds: copies.ids("twins"),
+        kind: "twins",
+        opts,
+        summary,
+        idPrefix: "twin",
+        respectBuiltIn: false,
+      })
       await applyCollection<TwinSource>({
-        rows: env.twinSources?.map((row) => ({ ...row, twinId: remapTwinId(row.twinId) })),
+        rows: env.twinSources,
         table: db.twinSources,
+        duplicateIds: copies.ids("twinSources"),
         kind: "twinSources",
         opts,
         summary,
@@ -1425,25 +1454,19 @@ async function applyBackupPackageLocked(
         respectBuiltIn: false,
       })
       await applyCollection<TwinChunk>({
-        rows: env.twinChunks?.map((row) => ({ ...row, twinId: remapTwinId(row.twinId) })),
+        rows: env.twinChunks,
         table: db.twinChunks,
+        duplicateIds: copies.ids("twinChunks"),
         kind: "twinChunks",
         opts,
         summary,
         idPrefix: "tchk",
         respectBuiltIn: false,
       })
+      // A profile is 1:1 with its twin, so a copied twin's profile arrives
+      // under the copy's id and only a twin restored in place replaces one.
       await applyKeyedCollection<TwinProfile>({
-        rows: env.twinProfile?.map((row) => {
-          const nextTwinId = remapTwinId(row.twinId)
-          return nextTwinId === row.twinId && row.id === row.twinId
-            ? row
-            : {
-                ...row,
-                id: row.id === row.twinId ? nextTwinId : remapTwinId(row.id),
-                twinId: nextTwinId,
-              }
-        }),
+        rows: env.twinProfile,
         table: db.twinProfile,
         kind: "twinProfile",
         opts,
@@ -1451,8 +1474,9 @@ async function applyBackupPackageLocked(
         keyOf: (r) => r.id,
       })
       await applyCollection<TwinDraft>({
-        rows: env.twinDrafts?.map((row) => ({ ...row, twinId: remapTwinId(row.twinId) })),
+        rows: env.twinDrafts,
         table: db.twinDrafts,
+        duplicateIds: copies.ids("twinDrafts"),
         kind: "twinDrafts",
         opts,
         summary,
@@ -1460,8 +1484,9 @@ async function applyBackupPackageLocked(
         respectBuiltIn: false,
       })
       await applyCollection<TwinJob>({
-        rows: env.twinJobs?.map((row) => ({ ...row, twinId: remapTwinId(row.twinId) })),
+        rows: env.twinJobs,
         table: db.twinJobs,
+        duplicateIds: copies.ids("twinJobs"),
         kind: "twinJobs",
         opts,
         summary,
@@ -1536,7 +1561,7 @@ async function applyBackupPackageLocked(
       // owners (and of kept Files items). Duplicate restore remaps them together.
       if (opts.includeSessions) {
         const restoredSessionIds = new Set<string>()
-        const messageIdMap = new Map<string, string>()
+        const messageIdMap = copies.ids("messages")
         const deferredMessagePatches: DeferredMessageRefPatch[] = []
         if (env.sessions?.length) {
           for (let i = 0; i < env.sessions.length; i += IMPORT_BATCH_SIZE) {
@@ -1681,6 +1706,7 @@ async function applyBackupPackageLocked(
       await applyCollection<BotDefinitionRow>({
         rows: env.botDefinitions,
         table: db.botDefinitions,
+        duplicateIds: copies.ids("botDefinitions"),
         kind: "botDefinitions",
         opts,
         summary,
@@ -1815,7 +1841,10 @@ async function applyBackupPackageLocked(
         respectBuiltIn: false,
       })
       await applyUniqueIndexedCollection<TraceAnnotationRow>({
-        rows: env.traceAnnotations,
+        rows: env.traceAnnotations?.map((row) => {
+          const savedAsCaseId = row.savedAsCaseId && relations.caseIds.get(row.savedAsCaseId)
+          return savedAsCaseId ? { ...row, savedAsCaseId } : row
+        }),
         table: db.traceAnnotations,
         kind: "traceAnnotations",
         opts,
@@ -1869,6 +1898,7 @@ async function applyBackupPackageLocked(
             : row
         ),
         table: db.agentPlans,
+        duplicateIds: copies.ids("agentPlans"),
         kind: "agentPlans",
         opts,
         summary,
@@ -1933,85 +1963,101 @@ async function applyBackupPackageLocked(
   if (restoredSecretsRef) {
     await commitRestoredProviderSecrets(restoredSecretsRef).catch(() => undefined)
   }
-  await collectReleasedTwinSourceOriginals(releasedTwinOriginals)
-  // Restore pet appearance files after the transaction commits: their bytes
-  // are verified by content hash, which cannot run inside the Dexie
-  // transaction, and orphan pruning needs the model rows in place.
-  if (settlePetAppearance && carriesPetAppearance(env)) {
-    const port = await loadPetAssetsBackupPort()
-    if (port) {
-      extras.expectedScope?.assertActive()
-      const state = emptyPetAppearanceRestore()
-      state.carried = true
-      await restorePetAssetBatch({
-        port,
-        rows: env.petAssets ?? [],
-        sources: extras.petAssetSources ?? collectPetAssetSources(env.petAssetChunks),
-        mergeStrategy: opts.mergeStrategy,
-        summary,
-        state,
-      })
-      await finishPetAppearanceRestore({ port, summary, state })
-    }
-  }
-  invalidateStorageStatsCache()
-  await invalidateBuiltInSeedState(db).catch(() => undefined)
-  if (opts.includeSessions && (env.sessions?.length || env.messages?.length)) {
-    invalidateResidentCorpus()
-  }
 
-  // --- Stage 3: write the localStorage face --------------------------------
-  // Dexie has committed. Anything that fails from here on triggers a
-  // best-effort restore from `preSnap` so the localStorage face stays in
-  // lockstep with what the user had before the import.
-  let lsReport: LocalStorageImportReport | undefined
-  if (snapshotEnv && env.localStorageSnapshots) {
-    try {
-      const result = writeAllSnapshots(
-        SNAPSHOT_MODULES,
-        env.localStorageSnapshots,
-        opts.mergeStrategy,
-        snapshotEnv
-      )
-      lsReport = {
-        written: result.written,
-        skipped: result.skipped,
-        errors: result.errors,
-      }
-      if (result.errors.length > 0) {
-        const restored = restoreFromPreSnap(SNAPSHOT_MODULES, preSnap, snapshotEnv)
-        lsReport.restoredFromPreSnap = [...restored.restored, ...restored.cleared]
-      }
-    } catch (err) {
-      const restored = restoreFromPreSnap(SNAPSHOT_MODULES, preSnap, snapshotEnv)
-      lsReport = {
-        written: [],
-        skipped: [],
-        errors: [
-          {
-            key: "*",
-            error: err instanceof Error ? err.message : String(err),
-          },
-        ],
-        restoredFromPreSnap: [...restored.restored, ...restored.cleared],
-      }
-    }
+  // The rows are committed. What follows writes to stores of this device or of
+  // the active account, so it stops once that is no longer this restore's.
+  let step = "twinSources"
+  const afterCommit = (next: string) => {
+    step = next
+    assertTarget()
   }
-  if (lsReport) summary.localStorage = lsReport
-
-  // --- Stage 4: Tauri MCP projection (best-effort) -------------------------
-  const project = extras.projectMcp ?? projectMcpToAllAgents
   try {
-    const syncResults = await project()
-    if (syncResults.length > 0) summary.syncResults = syncResults
-  } catch (err) {
-    summary.syncResults = [
-      {
-        agentId: "*",
-        ok: false,
-        reason: err instanceof Error ? err.message : String(err),
-      },
-    ]
+    afterCommit("twinSources")
+    await collectReleasedTwinSourceOriginals(releasedTwinOriginals)
+    // Restore pet appearance files after the transaction commits: their bytes
+    // are verified by content hash, which cannot run inside the Dexie
+    // transaction, and orphan pruning needs the model rows in place.
+    if (wholePackage && carriesPetAppearance(env)) {
+      const port = await loadPetAssetsBackupPort()
+      if (port) {
+        afterCommit("petAssets")
+        const state = emptyPetAppearanceRestore()
+        state.carried = true
+        await restorePetAssetBatch({
+          port,
+          rows: env.petAssets ?? [],
+          sources: extras.petAssetSources ?? collectPetAssetSources(env.petAssetChunks),
+          mergeStrategy: opts.mergeStrategy,
+          summary,
+          state,
+        })
+        await finishPetAppearanceRestore({ port, summary, state })
+      }
+    }
+    invalidateStorageStatsCache()
+    await invalidateBuiltInSeedState(db).catch(() => undefined)
+    if (opts.includeSessions && (env.sessions?.length || env.messages?.length)) {
+      invalidateResidentCorpus()
+    }
+
+    // --- Stage 3: write the localStorage face --------------------------------
+    // Dexie has committed. Anything that fails from here on triggers a
+    // best-effort restore from `preSnap` so the localStorage face stays in
+    // lockstep with what the user had before the import.
+    let lsReport: LocalStorageImportReport | undefined
+    if (snapshotEnv && env.localStorageSnapshots) {
+      afterCommit("localStorageSnapshots")
+      try {
+        const result = writeAllSnapshots(
+          SNAPSHOT_MODULES,
+          env.localStorageSnapshots,
+          opts.mergeStrategy,
+          snapshotEnv
+        )
+        lsReport = {
+          written: result.written,
+          skipped: result.skipped,
+          errors: result.errors,
+        }
+        if (result.errors.length > 0) {
+          const restored = restoreFromPreSnap(SNAPSHOT_MODULES, preSnap, snapshotEnv)
+          lsReport.restoredFromPreSnap = [...restored.restored, ...restored.cleared]
+        }
+      } catch (err) {
+        const restored = restoreFromPreSnap(SNAPSHOT_MODULES, preSnap, snapshotEnv)
+        lsReport = {
+          written: [],
+          skipped: [],
+          errors: [
+            {
+              key: "*",
+              error: err instanceof Error ? err.message : String(err),
+            },
+          ],
+          restoredFromPreSnap: [...restored.restored, ...restored.cleared],
+        }
+      }
+    }
+    if (lsReport) summary.localStorage = lsReport
+
+    // --- Stage 4: Tauri MCP projection (best-effort) -------------------------
+    afterCommit("mcpServers")
+    const project = extras.projectMcp ?? projectMcpToAllAgents
+    try {
+      const syncResults = await project()
+      if (syncResults.length > 0) summary.syncResults = syncResults
+    } catch (err) {
+      summary.syncResults = [
+        {
+          agentId: "*",
+          ok: false,
+          reason: err instanceof Error ? err.message : String(err),
+        },
+      ]
+    }
+  } catch (error) {
+    // A streamed restore counts the slices before this one in as well.
+    throw wholePackage ? asPartialRestore(error, summary, step) : error
   }
 
   return { summary, authoredMaps }
@@ -2176,11 +2222,11 @@ async function applyRetrievalTombstones(args: {
       .equals([row.entityType, row.entityId])
       .delete()
     if (row.entityType === "memory") {
+      // This Host's paired clients mirror `memories` too, and hear about the
+      // purge only through a sync tombstone, stamped past the row it replaces.
+      await recordTombstones("memories", [row.entityId])
       await db.memories.delete(row.entityId)
       await db.memoryEvidence.where("memoryId").equals(row.entityId).delete()
-      // This Host's paired clients mirror `memories` too, and hear about the
-      // purge only through a sync tombstone.
-      await recordTombstones("memories", [row.entityId])
     }
   }
 }
@@ -2196,6 +2242,7 @@ interface BatchableTable<T> {
 }
 
 interface ApplyArgs<T extends { id: string }> {
+  /** The ids planned for copies, by original id. An unplanned copy's id is added. */
   duplicateIds?: Map<string, string>
   beforeWrite?: (replaced: T[], writes: T[]) => Promise<void>
   rows: T[] | undefined
@@ -2219,6 +2266,7 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
     !opts.restoreDeleted &&
     Boolean(syncFieldClocks) &&
     ACCOUNT_SYNC_TABLES.has(kind as CoreTableName)
+  const duplicating = opts.mergeStrategy === "duplicate"
 
   for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
     const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE)
@@ -2238,6 +2286,19 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
       const existing = seen.get(row.id) ?? fetched[index]
       if (existing && respectBuiltIn && (existing as BuiltInRow).isBuiltIn) {
         incrementCounter(summary.builtInsSkipped, kind)
+        continue
+      }
+      const planned = duplicating ? args.duplicateIds?.get(row.id) : undefined
+      const plannedCopy = planned !== undefined && planned !== row.id ? planned : undefined
+      if (duplicating && (existing || plannedCopy)) {
+        const copy = { ...row, id: plannedCopy ?? newId(idPrefix) }
+        args.duplicateIds?.set(row.id, copy.id)
+        if ("isBuiltIn" in copy) {
+          ;(copy as Record<string, unknown>).isBuiltIn = false
+        }
+        toPut.push(copy as T)
+        seen.set(copy.id, copy as T)
+        incrementCounter(summary.added, kind)
         continue
       }
       if (!existing) {
@@ -2260,17 +2321,6 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
           seen.set(row.id, row)
           incrementCounter(summary.overwritten, kind)
           break
-        case "duplicate": {
-          const copy = { ...row, id: newId(idPrefix) }
-          args.duplicateIds?.set(row.id, copy.id)
-          if ("isBuiltIn" in copy) {
-            ;(copy as Record<string, unknown>).isBuiltIn = false
-          }
-          toPut.push(copy as T)
-          seen.set(copy.id, copy as T)
-          incrementCounter(summary.added, kind)
-          break
-        }
       }
     }
 
@@ -2390,8 +2440,8 @@ export async function applyMessagesBatch(args: {
         continue
       }
       const id =
-        existing && opts.mergeStrategy === "duplicate"
-          ? (localMessageIdMap.get(message.id) ?? newId("m"))
+        opts.mergeStrategy === "duplicate"
+          ? (localMessageIdMap.get(message.id) ?? (existing ? newId("m") : message.id))
           : message.id
       if (id !== message.id) {
         localMessageIdMap.set(message.id, id)
@@ -2547,6 +2597,7 @@ export async function applyKeyedCollection<T>(args: KeyedApplyArgs<T>): Promise<
 }
 
 interface ArtifactAppsArgs {
+  copies: RestoreCopies
   publications: ArtifactPublication[] | undefined
   data: ArtifactAppDataRow[] | undefined
   snapshots: ArtifactAppDataSnapshot[] | undefined
@@ -2560,17 +2611,24 @@ interface ArtifactAppsArgs {
  * that exists is a no-op. An app's data is one set per Artifact, as are the
  * snapshots that pair with it: where this database already holds data for an
  * Artifact, `overwrite` replaces the set and its snapshots wholesale, and
- * `skip` and `duplicate` keep the local set (a duplicated Artifact gets a new
- * id, so the package's data still names the original). Merging key by key
- * could mix two versions of the app's data the app never wrote together.
+ * `skip` and `duplicate` keep the local set. Merging key by key could mix two
+ * versions of the app's data the app never wrote together.
+ *
+ * A copied Artifact takes its data along under its new id. Its publications
+ * stay behind: each one's digest covers the id of the Artifact it was
+ * published from, so the copy is published again when it is installed. The
+ * data snapshots pair with those publications and stay behind with them.
  *
  * Installs never travel. A window already open on this device keeps the data
  * it started with until it is relaunched.
  */
 async function applyArtifactApps(args: ArtifactAppsArgs): Promise<void> {
-  const { db, opts, summary } = args
+  const { copies, db, opts, summary } = args
   for (const row of args.publications ?? []) {
-    if (await db.artifactPublications.get(row.publicationId)) {
+    if (
+      copies.copyOf("artifacts", row.artifactId) ||
+      (await db.artifactPublications.get(row.publicationId))
+    ) {
       incrementCounter(summary.skipped, "artifactPublications")
       continue
     }
@@ -2579,10 +2637,17 @@ async function applyArtifactApps(args: ArtifactAppsArgs): Promise<void> {
   }
   const byArtifact = new Map<string, ArtifactAppDataRow[]>()
   for (const row of args.data ?? []) {
-    byArtifact.set(row.artifactId, [...(byArtifact.get(row.artifactId) ?? []), row])
+    const artifactId = copies.copyOf("artifacts", row.artifactId) ?? row.artifactId
+    const rows = byArtifact.get(artifactId) ?? []
+    rows.push(artifactId === row.artifactId ? row : { ...row, artifactId })
+    byArtifact.set(artifactId, rows)
   }
   const snapshotsByArtifact = new Map<string, ArtifactAppDataSnapshot[]>()
   for (const row of args.snapshots ?? []) {
+    if (copies.copyOf("artifacts", row.artifactId)) {
+      incrementCounter(summary.skipped, "artifactAppDataSnapshots")
+      continue
+    }
     snapshotsByArtifact.set(row.artifactId, [
       ...(snapshotsByArtifact.get(row.artifactId) ?? []),
       row,

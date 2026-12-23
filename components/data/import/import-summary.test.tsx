@@ -45,6 +45,30 @@ it("wraps unbroken imported profile identifiers without removing their content",
   expect(screen.getByText(new RegExp(id))).toBeInTheDocument()
 })
 
+describe("the heading", () => {
+  const base = { added: { skills: 1 }, overwritten: {}, skipped: {}, builtInsSkipped: {} }
+
+  it.each([
+    ["everything is in place", base, "summary"],
+    [
+      "a store could not be written",
+      {
+        ...base,
+        localStorage: { written: [], skipped: [], errors: [{ key: "k", error: "quota" }] },
+      },
+      "summaryIncomplete",
+    ],
+    [
+      "a pet file is missing",
+      { ...base, missingPetAssets: [{ kind: "live2d", id: "m", reason: "absent" }] },
+      "summaryIncomplete",
+    ],
+  ])("when %s", (_when, summary, heading) => {
+    render(<ImportSummary summary={summary as never} />)
+    expect(screen.getByText(heading)).toBeInTheDocument()
+  })
+})
+
 describe("missing pet appearance assets", () => {
   const base = { added: {}, overwritten: {}, skipped: {}, builtInsSkipped: {} }
 

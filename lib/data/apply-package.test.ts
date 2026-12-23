@@ -7,6 +7,8 @@ import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { restoreVersion } from "@/lib/db/eval-dataset-versions"
 import { applyBackupPackage, applyCollection } from "./apply-package"
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { PartialBackupRestoreError } from "./restore-target"
+import { restoreWallpaperAssets } from "./wallpaper-assets-backup"
 import { emptySummary, type BackupPackageV3, type BackupPayloadV3 } from "./types"
 import { buildBackupPackage } from "./build-package"
 import type { AppSettings } from "@cognia/agent-config-types"
@@ -18,6 +20,11 @@ import {
 import { resolveBuiltInSkillSessionBinding } from "@/lib/skills/built-in/context"
 import { assertLarkActingIdentity } from "@/lib/auth-providers/feishu/cli/acting-identity"
 import { ACCOUNT_SYNC_TABLES, type CoreTableName } from "@/lib/data-governance/table-catalog"
+
+jest.mock("./wallpaper-assets-backup", () => ({
+  ...jest.requireActual("./wallpaper-assets-backup"),
+  restoreWallpaperAssets: jest.fn(async () => ({ restoredCount: 0 })),
+}))
 
 function pkg(payload: BackupPayloadV3): BackupPackageV3 {
   return {
@@ -2520,6 +2527,28 @@ describe("applyBackupPackage — retrieval tombstones", () => {
     expect(tombs[0]?.deletedAt).toEqual(expect.any(Number))
   })
 
+  it("stamps that sync tombstone past the memory it purges", async () => {
+    const db = getDb()
+    const ahead = Date.now() + 3_600_000
+    await db.memories.put({
+      id: "mem_1",
+      scope: "global",
+      type: "semantic",
+      text: "local",
+      tags: [],
+      status: "active",
+      createdAt: ahead,
+      updatedAt: ahead,
+    } as never)
+    await applyBackupPackage(pkg({ retrievalTombstones: [tombstone()] }), {
+      mergeStrategy: "overwrite",
+      includeSessions: false,
+      includeApiKey: false,
+    })
+    expect(await db.memories.get("mem_1")).toBeUndefined()
+    expect((await db.syncTombstones.get(["memories", "mem_1"]))?.deletedAt).toBe(ahead + 1)
+  })
+
   it("merges monotonically — acks union, pending drops acked, purge defers", async () => {
     const db = getDb()
     await db.retrievalTombstones.add({
@@ -2919,5 +2948,94 @@ describe("applyCollection — Account Sync field clocks", () => {
     expect(bulkGet).not.toHaveBeenCalled()
     expect(table.rows.has("kept")).toBe(true)
     expect(result.added).toEqual({ workflows: 1 })
+  })
+})
+
+describe("a target that changes during the restore", () => {
+  /** A scope that ends when `until` says so. */
+  function scopeUntil(until: () => boolean): DatabaseScopeSnapshot {
+    const { databaseName, databaseEpoch } = captureDatabaseScope()
+    return {
+      databaseName,
+      databaseEpoch,
+      isActive: () => !until(),
+      assertActive() {
+        if (until()) throw new Error("account switched during restore")
+      },
+    }
+  }
+  const session = { id: "s", kind: "direct" as const, title: "S", createdAt: 1, updatedAt: 1 }
+  const options = {
+    mergeStrategy: "overwrite" as const,
+    includeSessions: true,
+    includeApiKey: false,
+    retrievalDekPassphrase: "p",
+  }
+
+  // The checks before these: when the restore starts and when it gets the lock.
+  it.each([
+    ["wallpaper bytes", 2, { wallpapers: 0, keys: 0 }],
+    ["retrieval keys", 3, { wallpapers: 1, keys: 0 }],
+  ])("writes no %s for it", async (_what, passed, written) => {
+    jest.mocked(restoreWallpaperAssets).mockClear()
+    let checks = 0
+    const importPortableBatch = jest.fn(async () => undefined)
+    await expect(
+      applyBackupPackage(
+        pkg({
+          sessions: [session],
+          wallpaperAssets: [{ id: "w" } as never],
+          retrievalProfileDeks: [{ profileId: "x" } as never],
+        }),
+        options,
+        {
+          expectedScope: scopeUntil(() => ++checks > passed),
+          profileDekStore: { importPortableBatch } as never,
+        }
+      )
+    ).rejects.toThrow("account switched during restore")
+    expect(restoreWallpaperAssets).toHaveBeenCalledTimes(written.wallpapers)
+    expect(importPortableBatch).toHaveBeenCalledTimes(written.keys)
+    expect(await getDb().sessions.get("s")).toBeUndefined()
+  })
+
+  it("stops after the commit and reports what is already written", async () => {
+    const db = getDb()
+    let switched = false
+    const onCreate = () => {
+      switched = true
+    }
+    db.sessions.hook("creating", onCreate)
+    const setItem = jest.fn()
+    const projectMcp = jest.fn(async () => [])
+    let caught: unknown
+    try {
+      await applyBackupPackage(
+        pkg({
+          sessions: [session],
+          localStorageSnapshots: {
+            "cognia-external-agents": {
+              key: "cognia-external-agents",
+              raw: { state: { agents: {} }, version: 5 },
+            } as never,
+          },
+        }),
+        options,
+        {
+          expectedScope: scopeUntil(() => switched),
+          storage: { getItem: () => null, setItem, removeItem: jest.fn() },
+          projectMcp,
+        }
+      )
+    } catch (error) {
+      caught = error
+    } finally {
+      db.sessions.hook("creating").unsubscribe(onCreate)
+    }
+    expect(caught).toBeInstanceOf(PartialBackupRestoreError)
+    expect((caught as PartialBackupRestoreError).partialSummary.added).toEqual({ sessions: 1 })
+    expect(await db.sessions.get("s")).toMatchObject({ title: "S" })
+    expect(setItem).not.toHaveBeenCalled()
+    expect(projectMcp).not.toHaveBeenCalled()
   })
 })

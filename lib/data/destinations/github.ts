@@ -3,14 +3,14 @@
  * repository through the contents API (spec 2026-08-16, D).
  *
  * Layout under `<path>/` (mirrors the WebDAV destination):
- *   cognia-backup-<iso>.enc.cbk — immutable timestamped history
- *   latest.enc.cbk              — overwritten each run (O(1) restore pointer)
+ *   cognia-backup-<iso>-owner-<hash>.enc.cbk — immutable timestamped history
+ *   latest.enc.cbk — overwritten each run (O(1) restore pointer)
  *
  * Guardrails:
  *   - the repository MUST be private; visibility is checked before every
  *     upload (a repo flipped public later stops receiving snapshots);
- *   - retention prunes timestamped copies down to `retainCount`
- *     (`backupAutoSchedule.retainCount`, shared with local/WebDAV);
+ *   - retention prunes the copies this account wrote from this device down to
+ *     `retainCount` (`backupAutoSchedule.retainCount`, shared with local/WebDAV);
  *   - the token never leaves the keyring / auth-session store; every request
  *     goes through the host-neutral HTTP helper (desktop reqwest / Node fetch).
  *
@@ -28,13 +28,7 @@ import {
   type ResolvedGithubBackupConfig,
 } from "./config"
 import { backupHttpRequest, parseJsonBody, toBase64Utf8, type BackupHttpFn } from "./http"
-import {
-  LATEST_POINTER,
-  resolveRetainCount,
-  SNAPSHOT_RE,
-  webdavSnapshotName,
-  type SnapshotMeta,
-} from "./webdav"
+import { expiredSnapshots, LATEST_POINTER, resolveRetainCount, type SnapshotMeta } from "./webdav"
 
 const log = loggers.export
 const API_BASE = "https://api.github.com"
@@ -190,7 +184,8 @@ async function pruneSnapshots(
   config: ResolvedGithubBackupConfig,
   token: string,
   http: BackupHttpFn,
-  branch: string
+  branch: string,
+  uploaded: string
 ): Promise<void> {
   const retain = await resolveRetainCount()
   try {
@@ -202,11 +197,8 @@ async function pruneSnapshots(
     if (response.status !== 200) return
     const entries = parseJsonBody<ContentEntry[]>(response.body)
     if (!Array.isArray(entries)) return
-    const snapshots = entries
-      .filter((e) => e.type === "file" && e.name !== LATEST_POINTER && SNAPSHOT_RE.test(e.name))
-      // ISO stamps sort chronologically; newest first.
-      .sort((a, b) => (a.name < b.name ? 1 : -1))
-    for (const stale of snapshots.slice(retain)) {
+    const files = entries.filter((entry) => entry.type === "file")
+    for (const stale of expiredSnapshots(files, uploaded, retain)) {
       try {
         await http({
           url: `${API_BASE}/repos/${config.owner}/${config.repo}/contents/${encodePath(stale.path)}`,
@@ -262,7 +254,7 @@ export async function uploadSnapshotToGithub(
       }
     }
     const branch = config.branch ?? info.info.default_branch
-    const snapshotName = webdavSnapshotName(meta.exportedAt)
+    const snapshotName = meta.filename
     const snapshotPath = `${config.path}/${snapshotName}`
     const stamp = new Date(deps.now?.() ?? Date.now()).toISOString()
 
@@ -287,7 +279,7 @@ export async function uploadSnapshotToGithub(
     )
     if (!latest.ok) return { ok: false, code: "http", error: latest.error }
 
-    await pruneSnapshots(config, token, http, branch)
+    await pruneSnapshots(config, token, http, branch, snapshotName)
     await updateBackupDestinationsSettings(
       (current) => ({
         ...current,

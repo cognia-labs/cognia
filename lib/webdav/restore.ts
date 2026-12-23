@@ -5,9 +5,12 @@
 import { decryptBackupPackage } from "@/lib/data/crypto"
 import { migrateEnvelope, isEncryptedEnvelope } from "@/lib/data/migrate"
 import { applyBackupPackage } from "@/lib/data/apply-package"
+import { captureRestoreTarget } from "@/lib/data/restore-target"
+import { getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { saveSettings } from "@/lib/db/settings"
 import type { BackupManifestV3, ImportMergeStrategy, ImportSummary } from "@/lib/data/types"
 import { makeWebDavClient } from "./config"
+import { tagOfKnownContent } from "./content-tag"
 import { persistSyncPassphrase, setSyncPassphrase } from "./passphrase-cache"
 
 const LATEST_POINTER = "latest.enc.cbk"
@@ -49,6 +52,12 @@ export interface RestoreOptions {
   mergeStrategy: ImportMergeStrategy
   includeSessions?: boolean
   includeApiKey?: boolean
+  /**
+   * The database and runtime target the snapshot was chosen for. Nothing is
+   * written once they are no longer the active ones. Defaults to those active
+   * when the restore starts.
+   */
+  expectedScope?: DatabaseScopeSnapshot
 }
 
 export interface RestoreFromWebDavResult {
@@ -66,31 +75,33 @@ export interface RestoreFromWebDavResult {
  * (`IntegrityCheckFailedError`) — callers surface those to the user.
  */
 export async function restoreFromWebDav(opts: RestoreOptions): Promise<RestoreFromWebDavResult> {
+  const scope = opts.expectedScope ?? captureRestoreTarget()
+  scope.assertActive()
+  const db = getDb()
   const made = await makeWebDavClient()
+  scope.assertActive()
   if (!made) throw new Error("WebDAV sync is not configured.")
   const { client, config } = made
 
   const latestPath = `${config.remoteDir}/${LATEST_POINTER}`
   const path = opts.path ?? latestPath
-  const raw = await client.getFile(path)
+  const file = await client.readFile(path)
 
-  const result = await restoreBackupCiphertext(raw, opts)
+  const result = await restoreBackupCiphertext(file.body, { ...opts, expectedScope: scope })
 
-  // Record the current `latest.enc.cbk` ETag when restoring from the latest
-  // pointer so subsequent uploads from this device recognize it is caught up.
-  if (path === latestPath && typeof client.stat === "function") {
+  // This device has caught up with exactly the version it restored. One that
+  // another device wrote since then has to stop this device's next upload.
+  if (path === latestPath) {
     try {
-      const entry = await client.stat(latestPath)
-      if (entry?.etag) {
+      const etag = file.etag ?? (await tagOfKnownContent(client, latestPath, file.body))
+      if (etag) {
         await saveSettings(
-          (current) => ({
-            webdavSync: { ...current.webdavSync, lastRemoteEtag: entry.etag },
-          }),
-          { mirrorToHost: false }
+          (current) => ({ webdavSync: { ...current.webdavSync, lastRemoteEtag: etag } }),
+          { mirrorToHost: false, scope: { db, assertActive: () => scope.assertActive() } }
         )
       }
     } catch {
-      // Best-effort; restore already committed.
+      // Best-effort; the restore is committed. The next upload asks again.
     }
   }
 
@@ -109,8 +120,13 @@ function parseBackupJson(raw: string, message: string): unknown {
 export async function restoreBackupCiphertext(
   raw: string,
   opts: RestoreOptions,
-  assertActive: () => void = () => undefined
+  assertRunning: () => void = () => undefined
 ): Promise<RestoreFromWebDavResult> {
+  const scope = opts.expectedScope ?? captureRestoreTarget()
+  const assertActive = () => {
+    assertRunning()
+    scope.assertActive()
+  }
   assertActive()
   const parsed = parseBackupJson(raw, "Remote snapshot is not an encrypted backup.")
   if (!isEncryptedEnvelope(parsed)) {
@@ -125,17 +141,21 @@ export async function restoreBackupCiphertext(
 
   opts.onImportStart?.()
   assertActive()
-  const summary = await applyBackupPackage(pkg, {
-    mergeStrategy: opts.mergeStrategy,
-    includeSessions: opts.includeSessions ?? true,
-    includeApiKey: opts.includeApiKey ?? false,
-    retrievalDekPassphrase: opts.passphrase,
-  })
+  const summary = await applyBackupPackage(
+    pkg,
+    {
+      mergeStrategy: opts.mergeStrategy,
+      includeSessions: opts.includeSessions ?? true,
+      includeApiKey: opts.includeApiKey ?? false,
+      retrievalDekPassphrase: opts.passphrase,
+    },
+    { expectedScope: scope }
+  )
 
   // The passphrase just proved itself — cache it so auto-uploads can fire this
   // session without a second prompt; persist to the keyring when opted in.
-  setSyncPassphrase(opts.passphrase)
-  await persistSyncPassphrase(opts.passphrase)
+  setSyncPassphrase(opts.passphrase, scope)
+  await persistSyncPassphrase(opts.passphrase, scope)
   const envelopeDevice = (parsed as { manifest?: { device?: BackupManifestV3["device"] } }).manifest
     ?.device
   return { summary, sourceDevice: envelopeDevice ?? pkg.manifest.device }

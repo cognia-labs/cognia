@@ -86,6 +86,7 @@ const CLEAR_TARGETS: readonly (ClearableTable | "all")[] = [
 /** Message key naming each thing a reset removes outside the database. */
 const CLEANUP_STEP_LABELS: Record<ResetCleanupStep, string> = {
   providerSecrets: "clearAllProviderSecrets",
+  syncSecrets: "clearAllSyncSecrets",
   mcpSecrets: "clearAllMcpSecrets",
   browserPreview: "clearAllBrowserPreview",
   passwordVault: "clearAllPasswordVault",

@@ -3,9 +3,16 @@
 // the platform routing lives entirely in `transport.ts`.
 
 import { WebDavError, WebDavNotFoundError, WebDavAuthError, WebDavConflictError } from "./errors"
+import { parseEntityTag } from "./entity-tag"
 import { parseMultiStatus } from "./propfind"
 import { createWebDavTransport, type CreateTransportOptions } from "./transport"
-import type { WebDavCredentials, WebDavEntry, WebDavRequest, WebDavTransport } from "./types"
+import type {
+  WebDavCredentials,
+  WebDavEntry,
+  WebDavFile,
+  WebDavRequest,
+  WebDavTransport,
+} from "./types"
 
 // Request body for a PROPFIND that fetches the props we care about.
 const PROPFIND_BODY =
@@ -78,13 +85,14 @@ export class WebDavClient {
   /**
    * Upload a file, overwriting if present. `ifMatch` writes only over that
    * entity tag and `ifNoneMatch: "*"` only where nothing exists yet; a server
-   * that refuses either answers 412, raised as `WebDavConflictError`.
+   * that refuses either answers 412, raised as `WebDavConflictError`. Resolves
+   * with the entity tag of what was written, when the server names it.
    */
   async putFile(
     path: string,
     body: string,
     opts?: { ifMatch?: string; ifNoneMatch?: "*" }
-  ): Promise<void> {
+  ): Promise<{ etag?: string }> {
     const headers: Record<string, string> = { "Content-Type": "application/octet-stream" }
     if (opts?.ifMatch) headers["If-Match"] = opts.ifMatch
     if (opts?.ifNoneMatch) headers["If-None-Match"] = opts.ifNoneMatch
@@ -95,6 +103,7 @@ export class WebDavClient {
       body,
     })
     if (!isSuccess(resp.status)) this.raiseFor(resp.status, "PUT")
+    return { etag: parseEntityTag(resp.headers.etag) }
   }
 
   /** Copy a resource server-side (RFC 4918 COPY) to avoid uploading large bodies twice. */
@@ -116,9 +125,19 @@ export class WebDavClient {
 
   /** Download a file. Throws `WebDavNotFoundError` on 404. */
   async getFile(path: string): Promise<string> {
-    const resp = await this.send({ method: "GET", url: this.url(path) })
+    return (await this.readFile(path)).body
+  }
+
+  /** `getFile` with the entity tag of the same response. */
+  async readFile(path: string): Promise<WebDavFile> {
+    const resp = await this.send({
+      method: "GET",
+      url: this.url(path),
+      // A compressed representation carries a tag of its own.
+      headers: { "Accept-Encoding": "identity" },
+    })
     if (!isSuccess(resp.status)) this.raiseFor(resp.status, "GET")
-    return resp.body
+    return { body: resp.body, etag: parseEntityTag(resp.headers.etag) }
   }
 
   /** Create a collection. Idempotent — a 405/301 ("already exists") is fine. */

@@ -23,6 +23,7 @@ import { useImportFlow } from "@/hooks/data/use-import-flow"
 import { PassphraseInput } from "@/components/data/shared/passphrase-input"
 import { ImportPreview } from "./import-preview"
 import { ImportSummary } from "./import-summary"
+import { PartialRestoreNotice } from "./partial-restore-notice"
 import type { ImportMergeStrategy } from "@/lib/data/types"
 import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 
@@ -173,10 +174,7 @@ export function FullRestoreDialog() {
             {flow.state.message}
           </p>
           {flow.state.partialSummary && (
-            <Surface className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2 text-xs">
-              <p className="text-amber-700 dark:text-amber-300">{t("partialRestoreWarning")}</p>
-              <ImportSummary summary={flow.state.partialSummary} />
-            </Surface>
+            <PartialRestoreNotice summary={flow.state.partialSummary} />
           )}
         </div>
       )}

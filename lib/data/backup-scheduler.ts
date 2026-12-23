@@ -380,7 +380,10 @@ export async function maybeUploadToWebDav(
     const portablePackage = await attachPortableRetrievalKeys(pkg, syncPassphrase)
     const plaintext = serializePackage(portablePackage)
     const body = await encryptSnapshotBody(plaintext, portablePackage, syncPassphrase)
-    const filename = webdavSnapshotName(portablePackage.manifest.exportedAt)
+    const filename = webdavSnapshotName(
+      portablePackage.manifest.exportedAt,
+      portablePackage.manifest.device?.id
+    )
     assertActive()
     const result = await dispatchBackupDestination(
       "webdav",

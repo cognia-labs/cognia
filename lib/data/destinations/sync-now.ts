@@ -16,7 +16,7 @@ import {
   persistSyncPassphrase,
   setSyncPassphrase,
 } from "@/lib/webdav/passphrase-cache"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import type { BackupPackageV3 } from "@/lib/data/types"
 import type { BackupDestination } from "@/types/scheduler"
 import {
@@ -74,6 +74,9 @@ async function runRemoteBackupSyncNowLocked(
     opts.assertActive?.()
     if (getDb() !== db) throw new Error("backup_owner_changed")
   }
+  // Waiting for the lock may have outlived the account this backup is for.
+  if (getDb() !== db) return { ok: false, error: "backup_owner_changed" }
+  const scope = captureDatabaseScope()
   const pass = passphrase || getSyncPassphrase() || ""
   if (!pass) {
     const error = opts.missingPassphraseMessage ?? "A sync passphrase is required."
@@ -133,7 +136,7 @@ async function runRemoteBackupSyncNowLocked(
     onProgress("encrypting")
     const body = await encryptSnapshotBody(plaintext, pkg, pass)
     assertActive()
-    const filename = webdavSnapshotName(pkg.manifest.exportedAt)
+    const filename = webdavSnapshotName(pkg.manifest.exportedAt, pkg.manifest.device?.id)
 
     onProgress("uploading")
     const result = await dispatch(
@@ -171,8 +174,8 @@ async function runRemoteBackupSyncNowLocked(
 
     if (!result.ok) return { ok: false, error: result.error ?? "Upload failed." }
 
-    setSyncPassphrase(pass)
-    await persistSyncPassphrase(pass)
+    setSyncPassphrase(pass, scope)
+    await persistSyncPassphrase(pass, scope)
     onProgress("done")
     return { ok: true, target: result.target }
   } catch (error) {

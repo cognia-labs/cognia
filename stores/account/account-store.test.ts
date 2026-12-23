@@ -189,6 +189,12 @@ jest.mock("@/lib/runtime/runtime-target-context", () => ({
   LOCAL_HOST_TARGET_ID: "local-host",
 }))
 
+const mockClearSecret = jest.fn(async (_ref: { key: string }) => undefined)
+jest.mock("@/lib/keyring", () => ({
+  ...jest.requireActual<typeof import("@/lib/keyring")>("@/lib/keyring"),
+  clearSecret: (ref: { key: string }) => mockClearSecret(ref),
+}))
+
 const mockActivateAccountDatabase = jest.fn<void, [string]>()
 const mockClearAccountDatabaseSelection = jest.fn<void, []>()
 
@@ -3700,8 +3706,9 @@ it("forwards captured Host credential identity through confirmed profile deletio
   })
 })
 
-test("deleting an account's databases also deletes their provider credentials (ADR-0256)", async () => {
+test("deleting an account's databases also deletes their provider and sync credentials (ADR-0256)", async () => {
   const { dropDexieAccountDatabase } = await import("./account-store")
+  mockClearSecret.mockClear()
   const store = await import("@/lib/settings/provider-secret-store")
   const values = new Map<string, string>([
     ["cognia-account-acct_gone", "{}"],
@@ -3716,6 +3723,9 @@ test("deleting an account's databases also deletes their provider credentials (A
   try {
     await dropDexieAccountDatabase("acct_gone")
     expect([...values.keys()]).toEqual(["cognia-account-acct_kept-encrypted-v1"])
+    const cleared = mockClearSecret.mock.calls.map(([ref]) => ref.key)
+    for (const secret of ["server-password", "sync-passphrase", "subscription-passphrase"])
+      expect(cleared).toContain(`${secret}:cognia-account-acct_gone-encrypted-v1`)
   } finally {
     store.__resetProviderSecretStoreForTesting()
   }

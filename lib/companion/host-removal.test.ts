@@ -1,3 +1,5 @@
+// Removal lists the plugin databases of the Host first and refuses without the list.
+import "fake-indexeddb/auto"
 import type { CompanionCredentialBook, CompanionHostRecord } from "./credential-book"
 import { removeCompanionHost, type HostRemovalDependencies } from "./host-removal"
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"

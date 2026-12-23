@@ -11,6 +11,8 @@ const applyMock = jest.fn(async (..._a: unknown[]) => ({
   skipped: {},
 }))
 
+const projectMock = jest.fn((_domain: string, payload: Record<string, unknown>) => payload)
+
 jest.mock("@/lib/files/file-bridge", () => ({
   pickAndReadFiles: (...a: unknown[]) => pickMock(...a),
 }))
@@ -20,12 +22,37 @@ jest.mock("@/lib/data/domain", () => ({
   detectDomainFile: (...a: unknown[]) => detectMock(...a),
   getDomain: (...a: unknown[]) => getDomainMock(...a),
   applyDomainImport: (...a: unknown[]) => applyMock(...a),
+  projectDomainPayload: (...a: [string, Record<string, unknown>]) => projectMock(...a),
+}))
+const target = { assertActive: jest.fn(), isActive: () => true }
+const changed = new Error("database scope changed from a to b")
+jest.mock("@/lib/data/restore-target", () => ({
+  captureRestoreTarget: () => target,
+  isRestoreTargetChanged: (error: unknown) =>
+    error === changed || (error as { cause?: unknown }).cause === changed,
+  isRestoreIncomplete: (summary: { missingPetAssets?: unknown[] }) =>
+    Boolean(summary.missingPetAssets?.length),
+  PartialBackupRestoreError: class extends Error {
+    constructor(
+      message: string,
+      readonly partialSummary: unknown,
+      _failedSection?: string,
+      options?: { cause?: unknown }
+    ) {
+      super(message, options)
+    }
+  },
+}))
+jest.mock("./partial-restore-notice", () => ({
+  PartialRestoreNotice: ({ summary }: { summary: { added: Record<string, number> } }) => (
+    <div data-testid="partial">{JSON.stringify(summary.added)}</div>
+  ),
 }))
 jest.mock("./import-summary", () => ({
   ImportSummary: () => <div data-testid="summary">summary</div>,
 }))
 jest.mock("sonner", () => ({
-  toast: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), warning: jest.fn(), error: jest.fn() },
 }))
 // Silence the expected-failure log lines in test output.
 jest.mock("@cognia/logging", () => ({
@@ -33,6 +60,7 @@ jest.mock("@cognia/logging", () => ({
 }))
 
 import { DomainImportDialog } from "./domain-import-dialog"
+import { PartialBackupRestoreError } from "@/lib/data/restore-target"
 import { toast } from "sonner"
 
 const VALID_FILE = {
@@ -76,7 +104,9 @@ describe("DomainImportDialog", () => {
     expect(await screen.findByText(/Loaded skills \(exported /)).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Apply" }))
-    await waitFor(() => expect(applyMock).toHaveBeenCalledWith(VALID_FILE, "skip"))
+    await waitFor(() =>
+      expect(applyMock).toHaveBeenCalledWith(VALID_FILE, "skip", { expectedScope: target })
+    )
     expect(await screen.findByTestId("summary")).toBeInTheDocument()
     expect(toast.success).toHaveBeenCalledWith("Import applied.")
 
@@ -101,7 +131,9 @@ describe("DomainImportDialog", () => {
     await user.click(screen.getByRole("button", { name: "Choose file…" }))
     await screen.findByText(/Loaded skills/)
     await user.click(screen.getByRole("button", { name: "Apply" }))
-    await waitFor(() => expect(applyMock).toHaveBeenCalledWith(VALID_FILE, "overwrite"))
+    await waitFor(() =>
+      expect(applyMock).toHaveBeenCalledWith(VALID_FILE, "overwrite", { expectedScope: target })
+    )
   })
 
   it("rejects a file that is not a domain export", async () => {
@@ -149,7 +181,9 @@ describe("DomainImportDialog", () => {
     await user.click(screen.getByRole("button", { name: "Choose file…" }))
     await screen.findByText(/Loaded skills/)
     await user.click(screen.getByRole("button", { name: "Apply" }))
-    await waitFor(() => expect(applyMock).toHaveBeenCalledWith(VALID_FILE, "skip"))
+    await waitFor(() =>
+      expect(applyMock).toHaveBeenCalledWith(VALID_FILE, "skip", { expectedScope: target })
+    )
   })
 
   it("stringifies non-Error picker rejections", async () => {
@@ -237,6 +271,96 @@ describe("DomainImportDialog review step", () => {
     expect(within(preview).getByText("skills:")).toBeInTheDocument()
     expect(within(preview).getByText("2")).toBeInTheDocument()
     expect(within(preview).getByText("characters:")).toBeInTheDocument()
+  })
+
+  it("previews and applies only what the domain owns", async () => {
+    const user = userEvent.setup()
+    projectMock.mockReturnValueOnce({ skills: [{ id: "s1" }] })
+    pickMock.mockResolvedValue([
+      {
+        content: JSON.stringify({
+          ...VALID_FILE,
+          payload: { skills: [{ id: "s1" }], characters: [{ id: "c1" }, { id: "c2" }] },
+        }),
+      },
+    ])
+    setup()
+    await openDialog(user)
+    await user.click(screen.getByRole("button", { name: "Choose file…" }))
+    const preview = await screen.findByTestId("domain-import-preview")
+    expect(within(preview).getByText("characters:").parentElement).toHaveTextContent(
+      "characters: 0"
+    )
+    await user.click(screen.getByRole("button", { name: "Apply" }))
+    await waitFor(() =>
+      expect(applyMock).toHaveBeenCalledWith(
+        { ...VALID_FILE, payload: { skills: [{ id: "s1" }] } },
+        "skip",
+        { expectedScope: target }
+      )
+    )
+  })
+
+  it("says the account changed instead of showing database names", async () => {
+    const user = userEvent.setup()
+    applyMock.mockRejectedValueOnce(changed)
+    setup()
+    await openDialog(user)
+    await user.click(screen.getByRole("button", { name: "Choose file…" }))
+    await screen.findByText(/Loaded skills/)
+    await user.click(screen.getByRole("button", { name: "Apply" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(jest.mocked(toast.error).mock.calls[0]![0]).not.toContain("database scope")
+  })
+
+  it("shows what is already written when the import stops partway, and can go on", async () => {
+    applyMock.mockRejectedValueOnce(
+      new PartialBackupRestoreError("disk full", { added: { skills: 3 } } as never)
+    )
+    const user = userEvent.setup()
+    setup()
+    await openDialog(user)
+    await user.click(screen.getByRole("button", { name: "Choose file…" }))
+    await user.click(await screen.findByRole("button", { name: "Apply" }))
+    expect(await screen.findByTestId("partial")).toHaveTextContent('{"skills":3}')
+    expect(toast.success).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "Apply" }))
+    expect(await screen.findByTestId("summary")).toBeInTheDocument()
+    expect(screen.queryByTestId("partial")).not.toBeInTheDocument()
+  })
+
+  it("asks for the file again once the account it was chosen for is gone", async () => {
+    applyMock.mockRejectedValueOnce(
+      new PartialBackupRestoreError("switched", { added: { skills: 1 } } as never, "skills", {
+        cause: changed,
+      })
+    )
+    const user = userEvent.setup()
+    setup()
+    await openDialog(user)
+    await user.click(screen.getByRole("button", { name: "Choose file…" }))
+    await user.click(await screen.findByRole("button", { name: "Apply" }))
+    expect(await screen.findByTestId("partial")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Apply" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Choose file…" })).toBeInTheDocument()
+  })
+
+  it("does not call an import complete when some of it is not in place", async () => {
+    applyMock.mockResolvedValueOnce({
+      added: {},
+      overwritten: {},
+      skipped: {},
+      missingPetAssets: [{ kind: "live2d", id: "m", reason: "absent" }],
+    } as never)
+    const user = userEvent.setup()
+    setup()
+    await openDialog(user)
+    await user.click(screen.getByRole("button", { name: "Choose file…" }))
+    await user.click(await screen.findByRole("button", { name: "Apply" }))
+    expect(await screen.findByTestId("summary")).toBeInTheDocument()
+    expect(toast.warning).toHaveBeenCalledTimes(1)
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it("renders zero counts rather than hiding empty tables", async () => {

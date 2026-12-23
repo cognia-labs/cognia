@@ -29,6 +29,7 @@ jest.mock("@/lib/files/export-feedback", () => ({
 jest.mock("sonner", () => ({
   toast: {
     success: jest.fn(),
+    warning: jest.fn(),
     error: jest.fn(),
   },
 }))
@@ -179,6 +180,7 @@ jest.mock("next-intl", () => ({
       importing: "Restoring…",
       importSuccess: "Restore complete",
       importFailed: `Restore failed: ${(vars?.message as string) ?? ""}`,
+      importPartial: `Partly restored: ${(vars?.message as string) ?? ""}`,
       importPassphraseRequired: "Enter the backup passphrase before importing",
       importWrongPassphrase: "Wrong passphrase",
       autoBackup: "Auto backup",
@@ -206,6 +208,8 @@ jest.mock("@/hooks/use-sensitive-screen", () => ({
 }))
 
 import { toast } from "sonner"
+import { PartialBackupRestoreError } from "@/lib/data/restore-target"
+import type { ImportSummary } from "@/lib/data/types"
 import { MobileBackupSection } from "./mobile-backup-section"
 
 const mockToastSuccess = toast.success as jest.Mock
@@ -489,7 +493,7 @@ describe("<MobileBackupSection />", () => {
   describe("import flow", () => {
     it("shows success toast after importing a valid backup file", async () => {
       mockMigrateEnvelope.mockResolvedValue({})
-      mockApplyBackupPackage.mockResolvedValue(undefined)
+      mockApplyBackupPackage.mockResolvedValue({})
 
       render(<MobileBackupSection />)
 
@@ -541,7 +545,7 @@ describe("<MobileBackupSection />", () => {
       // them (this exact flow used to throw IsEncryptedError unconditionally).
       mockDecryptBackupPackage.mockResolvedValue(JSON.stringify({ decrypted: true }))
       mockMigrateEnvelope.mockResolvedValue({})
-      mockApplyBackupPackage.mockResolvedValue(undefined)
+      mockApplyBackupPackage.mockResolvedValue({})
 
       render(<MobileBackupSection />)
       await userEvent.type(screen.getByTestId("backup-passphrase"), "hunter2-passphrase")
@@ -557,8 +561,32 @@ describe("<MobileBackupSection />", () => {
       expect(mockMigrateEnvelope).toHaveBeenCalledWith({ decrypted: true })
       expect(mockApplyBackupPackage).toHaveBeenCalledWith(
         expect.any(Object),
-        expect.objectContaining({ retrievalDekPassphrase: "hunter2-passphrase" })
+        expect.objectContaining({ retrievalDekPassphrase: "hunter2-passphrase" }),
+        { expectedScope: expect.objectContaining({ databaseName: "cognia-acct-a" }) }
       )
+    })
+
+    it("does not report success when part of the backup could not be put back", async () => {
+      mockMigrateEnvelope.mockResolvedValue({})
+      mockApplyBackupPackage.mockResolvedValue({ missingPetAssets: ["pet-1"] })
+      render(<MobileBackupSection />)
+      uploadStub("{}")
+      await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("importIncomplete"))
+      expect(mockToastSuccess).not.toHaveBeenCalled()
+    })
+
+    it("says that part is in place when the restore stops halfway", async () => {
+      mockMigrateEnvelope.mockResolvedValue({})
+      mockApplyBackupPackage.mockRejectedValue(
+        new PartialBackupRestoreError("disk full", {
+          added: { sessions: 2 },
+          skipped: {},
+          overwritten: {},
+        } as unknown as ImportSummary)
+      )
+      render(<MobileBackupSection />)
+      uploadStub("{}")
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith("Partly restored: disk full"))
     })
 
     it("refuses to import an encrypted envelope without a valid passphrase", async () => {
@@ -608,7 +636,7 @@ describe("<MobileBackupSection />", () => {
       mockMigrateEnvelope.mockImplementation(
         () => new Promise((resolve) => setTimeout(resolve, 500))
       )
-      mockApplyBackupPackage.mockResolvedValue(undefined)
+      mockApplyBackupPackage.mockResolvedValue({})
 
       render(<MobileBackupSection />)
 

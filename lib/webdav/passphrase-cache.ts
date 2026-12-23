@@ -8,25 +8,42 @@
 // falling back to the device auto-key, which the other device could not
 // decrypt).
 //
-// NEW (opt-in): when `webdavSync.rememberPassphrase === true` the proven
-// passphrase is ALSO persisted to the OS keyring (`WEBDAV_PASSPHRASE_REF`)
+// Opt-in: when `webdavSync.rememberPassphrase === true` the proven
+// passphrase is ALSO persisted to the OS keyring (`webDavPassphraseRef`)
 // and re-hydrated into this cache on boot by `loadPersistedSyncPassphrase()`
 // — that's what makes fully unattended automation possible. Turning the
-// toggle off (or calling `forgetSyncPassphrase`) wipes the keyring copy.
+// toggle off wipes the keyring copy.
+//
+// Both copies belong to one account database. Every remote destination of that
+// account (WebDAV, GitHub, Google Drive, plugins) shares the one passphrase.
 //
 // Module-level singleton: tests must call `clearSyncPassphrase()` in afterEach.
 
+import {
+  captureDatabaseScope,
+  onActiveDatabaseChange,
+  type DatabaseScopeSnapshot,
+} from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 
-import {
-  clearStoredSyncPassphrase,
-  getStoredSyncPassphrase,
-  setStoredSyncPassphrase,
-} from "./config"
+import { getStoredSyncPassphrase, setStoredSyncPassphrase } from "./config"
 
 let cached: string | null = null
 
-export function setSyncPassphrase(passphrase: string | null): void {
+// Another account, or this one after a lock, starts without it.
+onActiveDatabaseChange(() => {
+  cached = null
+})
+
+/**
+ * `scope` is the database the passphrase was proven for. An operation that
+ * outlived it must not unlock the account that is active by now.
+ */
+export function setSyncPassphrase(
+  passphrase: string | null,
+  scope: DatabaseScopeSnapshot = captureDatabaseScope()
+): void {
+  if (!scope.isActive()) return
   cached = passphrase && passphrase.length > 0 ? passphrase : null
 }
 
@@ -48,12 +65,15 @@ export function clearSyncPassphrase(): void {
  * successful encrypt/decrypt proved the passphrase correct (sync-now,
  * restore). Best-effort: a keyring failure never fails the parent operation.
  */
-export async function persistSyncPassphrase(passphrase: string): Promise<void> {
-  if (!passphrase) return
+export async function persistSyncPassphrase(
+  passphrase: string,
+  scope: DatabaseScopeSnapshot = captureDatabaseScope()
+): Promise<void> {
+  if (!passphrase || !scope.isActive()) return
   try {
     const settings = await getSettings()
-    if (settings.webdavSync?.rememberPassphrase !== true) return
-    await setStoredSyncPassphrase(passphrase)
+    if (!scope.isActive() || settings.webdavSync?.rememberPassphrase !== true) return
+    await setStoredSyncPassphrase(passphrase, scope.databaseName)
   } catch {
     // Keyring unavailable — the session cache still works.
   }
@@ -68,24 +88,15 @@ export async function persistSyncPassphrase(passphrase: string): Promise<void> {
  */
 export async function loadPersistedSyncPassphrase(): Promise<boolean> {
   if (cached !== null) return true
+  const scope = captureDatabaseScope()
   try {
     const settings = await getSettings()
-    if (settings.webdavSync?.rememberPassphrase !== true) return false
-    const stored = await getStoredSyncPassphrase()
-    if (!stored) return false
+    if (!scope.isActive() || settings.webdavSync?.rememberPassphrase !== true) return false
+    const stored = await getStoredSyncPassphrase(scope.databaseName)
+    if (!stored || !scope.isActive()) return false
     cached = stored
     return true
   } catch {
     return false
-  }
-}
-
-/** Wipe BOTH the session cache and the keyring copy (toggle-off, sign-out). */
-export async function forgetSyncPassphrase(): Promise<void> {
-  cached = null
-  try {
-    await clearStoredSyncPassphrase()
-  } catch {
-    // Best-effort.
   }
 }

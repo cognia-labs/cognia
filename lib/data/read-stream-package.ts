@@ -28,12 +28,9 @@ import {
   type DeferredMessageRefPatch,
 } from "./apply-package"
 import { withBackupLock } from "./backup-write-lock"
-import {
-  captureDatabaseScope,
-  getDb,
-  type DatabaseScopeSnapshot,
-  type SessionStateRow,
-} from "@/lib/db/schema"
+import { CopyCandidates, newRestoreId, planRestoreCopies, remapToCopies } from "./restore-copies"
+import { asPartialRestore, captureRestoreTarget } from "./restore-target"
+import { getDb, type DatabaseScopeSnapshot, type SessionStateRow } from "@/lib/db/schema"
 import { putMessageMedia } from "@/lib/db/message-media"
 import type { PetAssetsBackupPort } from "@/types/modules/ports/pet-assets-backup"
 import {
@@ -55,7 +52,7 @@ import { invalidateBuiltInSeedState } from "@/lib/db/seed"
 import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
 import { projectMcpToAllAgents } from "./sync-projection"
 import type { SessionAsset } from "@/lib/db/session-assets"
-import type { TwinChunk, TwinSource } from "@cognia/plugin-contract/types/twin/index"
+import type { TwinSource } from "@cognia/plugin-contract/types/twin/index"
 import {
   emptySummary,
   type BackupManifestV3,
@@ -188,32 +185,14 @@ export interface InspectedBackupStream {
   streamIdentity: StreamIdentityDigest
 }
 
+export { PartialBackupRestoreError } from "./restore-target"
+
 /**
- * Thrown when a segmented streaming restore fails AFTER one or more earlier
- * transactions already committed rows, so the UI can report partial progress.
+ * Thresholds above which preview switches to zero-buffering streaming mode. The
+ * bytes are those of the file, so long text counts as much as images do.
  */
-export class PartialBackupRestoreError extends Error {
-  readonly code = "partial_backup_restore"
-  constructor(
-    message: string,
-    readonly partialSummary: ImportSummary,
-    readonly failedSection?: string,
-    options?: { cause?: unknown }
-  ) {
-    super(message, options)
-    this.name = "PartialBackupRestoreError"
-  }
-}
-
-function hasCommittedSummaryWrites(summary: ImportSummary): boolean {
-  for (const count of Object.values(summary.added)) if (count > 0) return true
-  for (const count of Object.values(summary.overwritten)) if (count > 0) return true
-  return false
-}
-
-/** Thresholds above which preview switches to zero-buffering streaming mode. */
 export const STREAM_PREVIEW_MAX_ROWS = 2_000
-export const STREAM_PREVIEW_MAX_BINARY_BYTES = 4 * 1024 * 1024
+export const STREAM_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 
 export type StreamPreviewResult =
   | ({ mode: "buffered" } & ReadStreamPackageResult & {
@@ -257,7 +236,8 @@ function makeStreamManifest(raw: {
  */
 export async function inspectBackupStream(
   source: AsyncIterable<Uint8Array>,
-  passphrase?: string
+  passphrase?: string,
+  onRows?: (section: string, rows: readonly unknown[]) => void
 ): Promise<InspectedBackupStream> {
   let manifest: BackupManifestV3 | undefined
   let rowCount = 0
@@ -287,6 +267,7 @@ export async function inspectBackupStream(
     if (!Object.hasOwn(SHAPES, section)) {
       throw new TypeError(`Unsupported backup section: ${section}`)
     }
+    onRows?.(section, rows)
     const shape = SHAPES[section as keyof BackupPayloadV3]
     if (shape === "singleton") {
       if (rows.length > 1 || (rows.length && seenSingletons.has(section))) {
@@ -354,15 +335,15 @@ export async function inspectBackupStream(
 /**
  * Preview a v4 backup stream: buffers small backups into a preview package, and
  * automatically sheds row/binary buffers into zero-buffering streaming mode as
- * soon as row count or binary size crosses the preview budget.
+ * soon as the row count or the bytes read cross the preview budget.
  */
 export async function readStreamForPreview(
   source: AsyncIterable<Uint8Array>,
   passphrase?: string,
-  limits: { maxRows?: number; maxBinaryBytes?: number } = {}
+  limits: { maxRows?: number; maxBytes?: number } = {}
 ): Promise<StreamPreviewResult> {
   const maxRows = limits.maxRows ?? STREAM_PREVIEW_MAX_ROWS
-  const maxBinaryBytes = limits.maxBinaryBytes ?? STREAM_PREVIEW_MAX_BINARY_BYTES
+  const maxBytes = limits.maxBytes ?? STREAM_PREVIEW_MAX_BYTES
   let payload: Record<string, unknown> | null = Object.create(null)
   let attachmentSources: BackupSourceCollector | null = new BackupSourceCollector()
   let previewSources: BackupSourceCollector | null = new BackupSourceCollector()
@@ -373,13 +354,20 @@ export async function readStreamForPreview(
   let sawProfiles = false
   let streamingOnly = false
   let rowCount = 0
-  let binaryBytes = 0
+  let bytesRead = 0
   const sectionCounts: Record<string, number> = {}
   const seenSingletons = new Set<string>()
   const seenSnapshots = new Set<string>()
   let headerHash = ""
   let footerChainHash = ""
   const chunkChainHashes: string[] = []
+
+  const counted = async function* () {
+    for await (const bytes of source) {
+      bytesRead += bytes.byteLength
+      yield bytes
+    }
+  }
 
   const dropBuffers = () => {
     if (streamingOnly) return
@@ -391,7 +379,7 @@ export async function readStreamForPreview(
     profiles = undefined
   }
 
-  for await (const event of readBackupStream(source, {
+  for await (const event of readBackupStream(counted(), {
     passphrase,
     onChainState: (state) => {
       if (state.kind === "header") headerHash = state.chainHash
@@ -410,15 +398,7 @@ export async function readStreamForPreview(
     }
     const shape = SHAPES[section as keyof BackupPayloadV3]
     rowCount += rows.length
-    if (shape === "binary") {
-      for (const row of rows) {
-        const chunk = row as SessionAssetSourceChunk
-        binaryBytes += typeof chunk?.data === "string" ? Math.ceil((chunk.data.length * 3) / 4) : 0
-      }
-    }
-    if (!streamingOnly && (rowCount > maxRows || binaryBytes > maxBinaryBytes)) {
-      dropBuffers()
-    }
+    if (rowCount > maxRows || bytesRead > maxBytes) dropBuffers()
 
     if (shape === "binary") {
       sectionCounts[section] = (sectionCounts[section] ?? 0) + rows.length
@@ -548,6 +528,7 @@ const SECTION_DEPENDENCIES: ReadonlyMap<string, string[]> = new Map([
   ["siteResources", ["siteProjects"]],
   ["evalCases", ["evalDatasets"]],
   ["evalDatasetVersions", ["evalDatasets", "evalCases"]],
+  ["traceAnnotations", ["evalDatasets", "evalCases"]],
 ])
 const BUNDLED_RELATIONAL_SECTIONS = new Set<string>([
   "promptOverrides",
@@ -600,7 +581,7 @@ export async function applyBackupStreamPackage(
   opts: ImportOptions,
   extras: ApplyBackupStreamExtras = {}
 ): Promise<ImportSummary> {
-  const dbScope = extras.expectedScope ?? captureDatabaseScope()
+  const dbScope = extras.expectedScope ?? captureRestoreTarget()
   dbScope.assertActive()
   const passphrase = opts.retrievalDekPassphrase
   let manifest: BackupManifestV3
@@ -609,8 +590,16 @@ export async function applyBackupStreamPackage(
   // Authenticate the full stream before any write unless pre-authenticated without
   // an identity check. When `expectedIdentity` is provided (preview -> confirm),
   // verify the reopened stream still matches the previewed file BEFORE writing.
-  if (!extras.preAuthenticated || extras.expectedIdentity) {
-    const inspected = await inspectBackupStream(sourceFactory(), passphrase)
+  // A "duplicate" restore needs this pass either way: a row can come before the
+  // one it names, so every id has to be known before the first row is written.
+  const candidates = new CopyCandidates()
+  const duplicating = opts.mergeStrategy === "duplicate"
+  if (!extras.preAuthenticated || extras.expectedIdentity || duplicating) {
+    const inspected = await inspectBackupStream(
+      sourceFactory(),
+      passphrase,
+      duplicating ? (section, rows) => candidates.add(section, rows) : undefined
+    )
     dbScope.assertActive()
     if (extras.expectedIdentity) {
       const a = extras.expectedIdentity
@@ -655,11 +644,12 @@ export async function applyBackupStreamPackage(
     const snapshots: Record<string, unknown> = Object.create(null)
     let hasSnapshots = false
 
-    const sessionMapping = new Map<string, string>()
+    const copies = await planRestoreCopies(db, candidates, opts)
+    const sessionMapping = new Map<string, string>(copies.ids("sessions"))
     const skippedSessionIds = new Set<string>()
     const restoredSessionIds = new Set<string>()
     const exportedSessionIds = new Set<string>()
-    const messageIdMap = new Map<string, string>()
+    const messageIdMap = copies.ids("messages")
     const deferredMessagePatches: DeferredMessageRefPatch[] = []
     const allowedMediaHashes = new Set<string>()
     const libraryMediaHashes = new Set<string>()
@@ -711,7 +701,7 @@ export async function applyBackupStreamPackage(
         shell(authoredBuf as BackupPayloadV3),
         opts,
         { ...extras, expectedScope: dbScope, storage: null, projectMcp: async () => [] },
-        { sessionMapping, skippedSessionIds }
+        { copies, sessionMapping, skippedSessionIds }
       )
       mergeImportSummary(summary, part.summary)
       // Later sections (sessions above all) point at the ids these rows got:
@@ -953,6 +943,8 @@ export async function applyBackupStreamPackage(
     }
 
     const relations = createRestoreRelations()
+    const canvasComments: unknown[] = []
+    let contextCommentsSeen = false
     const rowBufferBySection = new Map<string, unknown[]>()
     const flushStandaloneChunk = async (section: string, rows: unknown[]) => {
       if (rows.length === 0) return
@@ -964,7 +956,7 @@ export async function applyBackupStreamPackage(
         opts,
         { ...extras, expectedScope: dbScope, storage: null, projectMcp: async () => [] },
         // Forward both session and authored ID maps plus skipped tombstoned sessions.
-        { sessionMapping, authoredMaps, skippedSessionIds, relations }
+        { copies, sessionMapping, authoredMaps, skippedSessionIds, relations }
       )
       mergeImportSummary(summary, part.summary)
       extras.onSectionProgress?.({ section, processedRows: rows.length })
@@ -1038,7 +1030,11 @@ export async function applyBackupStreamPackage(
           importedAnySessionsOrMessages = true
           assertScope()
           activeSection = "sessions"
-          const sessions = remapAuthoredReferences(rows, authoredMaps) as ChatSession[]
+          const sessions = remapToCopies(
+            "sessions",
+            remapAuthoredReferences(rows, authoredMaps) as ChatSession[],
+            copies
+          )
           // `syncFieldClocks`: a "skip" restore preserves tombstones for
           // sessions deleted on this device, matching the package importer.
           const batchSummary = emptySummary()
@@ -1064,9 +1060,8 @@ export async function applyBackupStreamPackage(
                 }
                 exportedSessionIds.add(session.id)
                 const id =
-                  existing && opts.mergeStrategy === "duplicate"
-                    ? "s_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
-                    : session.id
+                  copies.copyOf("sessions", session.id) ??
+                  (existing && duplicating ? newRestoreId("s") : session.id)
                 sessionMapping.set(session.id, id)
                 restoredSessionIds.add(id)
                 const row: ChatSession = { ...session, id }
@@ -1100,7 +1095,7 @@ export async function applyBackupStreamPackage(
           importedAnySessionsOrMessages = true
           assertScope()
           activeSection = "messages"
-          const msgs = rows as StoredMessage[]
+          const msgs = remapToCopies("messages", rows as StoredMessage[], copies)
           for (const message of msgs) {
             if (skippedSessionIds.has(message.sessionId)) continue
             for (const hash of collectMessageMediaHashes(message.parts)) {
@@ -1210,25 +1205,15 @@ export async function applyBackupStreamPackage(
           continue
         }
 
-        if (section === "twinChunks") {
-          assertScope()
-          activeSection = "twinChunks"
-          const chunks = rows as TwinChunk[]
-          const batchSummary = emptySummary()
-          await db.transaction("rw", [db.twinChunks], () =>
-            applyCollection<TwinChunk>({
-              rows: chunks,
-              table: db.twinChunks,
-              kind: "twinChunks",
-              opts,
-              summary: batchSummary,
-              idPrefix: "tchk",
-              respectBuiltIn: false,
-            })
-          )
-          mergeImportSummary(summary, batchSummary)
-          extras.onSectionProgress?.({ section, processedRows: chunks.length })
+        // The same canvas comments under both names: `contextComments` holds
+        // them all, so the older section only counts in a file without it.
+        if (section === "canvasComments") {
+          if (!contextCommentsSeen) canvasComments.push(...rows)
           continue
+        }
+        if (section === "contextComments") {
+          contextCommentsSeen = true
+          canvasComments.length = 0
         }
 
         if (section === "providerProfileStore") {
@@ -1399,6 +1384,7 @@ export async function applyBackupStreamPackage(
       await flushReadyMediaRows(true)
       if (pendingPetAssets.length > 0) await flushPetAssets()
 
+      await flushStandaloneChunk("canvasComments", canvasComments)
       for (const [section, pending] of rowBufferBySection) {
         await flushStandaloneChunk(section, pending)
       }
@@ -1427,7 +1413,7 @@ export async function applyBackupStreamPackage(
             projectMcp: async () => [],
           },
           // Files items and relational bundles receive both session and authored maps.
-          { sessionMapping, authoredMaps, skippedSessionIds }
+          { copies, sessionMapping, authoredMaps, skippedSessionIds }
         )
         mergeImportSummary(summary, part.summary)
       }
@@ -1459,6 +1445,8 @@ export async function applyBackupStreamPackage(
         await collectReleasedTwinSourceOriginals(released)
       }
 
+      assertScope()
+      activeSection = "mcpServers"
       const project = extras.projectMcp ?? projectMcpToAllAgents
       try {
         const syncResults = await project()
@@ -1480,11 +1468,7 @@ export async function applyBackupStreamPackage(
       return summary
     } catch (err) {
       if (importedAnySessionsOrMessages) invalidateResidentCorpus()
-      if (hasCommittedSummaryWrites(summary) && !(err instanceof PartialBackupRestoreError)) {
-        const message = err instanceof Error ? err.message : String(err)
-        throw new PartialBackupRestoreError(message, summary, activeSection, { cause: err })
-      }
-      throw err
+      throw asPartialRestore(err, summary, activeSection)
     }
   })
 }

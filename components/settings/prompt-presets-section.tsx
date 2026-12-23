@@ -89,6 +89,7 @@ import {
   detectDomainFile,
   serializeDomainFile,
 } from "@/lib/data/domain"
+import { captureRestoreTarget, isRestoreTargetChanged } from "@/lib/data/restore-target"
 import { cn } from "@/lib/utils"
 
 import { PresetCard } from "./presets/preset-card"
@@ -129,6 +130,7 @@ export interface PromptPresetsSectionProps {
 export function PromptPresetsSection({ mobile = false }: PromptPresetsSectionProps) {
   const t = useTranslations("presets")
   const tCategory = useTranslations("presets.category")
+  const tData = useTranslations("settings.data")
   const safeT = (k: string, fallback: string, values?: Record<string, string | number>) => {
     const out = t(k as never, values as never)
     return out === `presets.${k}` || out === k ? fallback : out
@@ -364,6 +366,7 @@ export function PromptPresetsSection({ mobile = false }: PromptPresetsSectionPro
   }
 
   const handleImport = async (file: File) => {
+    const expectedScope = captureRestoreTarget()
     try {
       const text = await file.text()
       const parsed: unknown = JSON.parse(text)
@@ -372,7 +375,7 @@ export function PromptPresetsSection({ mobile = false }: PromptPresetsSectionPro
         toast.error(safeT("toast.importInvalid", "Not a recognised preset export."))
         return
       }
-      const summary = await applyDomainImport(parsed, "skip")
+      const summary = await applyDomainImport(parsed, "skip", { expectedScope })
       const added = summary.added.promptPresets ?? 0
       const skipped = summary.skipped.promptPresets ?? 0
       log.info("preset_imported", { added, skipped })
@@ -384,7 +387,8 @@ export function PromptPresetsSection({ mobile = false }: PromptPresetsSectionPro
       )
     } catch (err) {
       log.error("preset_import_failed", err)
-      toast.error(err instanceof Error ? err.message : String(err))
+      if (isRestoreTargetChanged(err)) toast.error(tData("restoreTargetChanged"))
+      else toast.error(err instanceof Error ? err.message : String(err))
     }
   }
 

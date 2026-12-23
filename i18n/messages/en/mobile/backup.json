@@ -19,6 +19,8 @@
   "historyHeader": "History",
   "importAccountChanged": "Restore cancelled: the account changed before it finished. Nothing was restored.",
   "importFailed": "Restore failed: {message}",
+  "importIncomplete": "Restore finished, but some of the backup could not be put in place.",
+  "importPartial": "Only part of the backup was restored. Import the file again with Keep local to add the rest. ({message})",
   "importPassphraseRequired": "Enter the backup passphrase (min 8 characters) before importing — mobile backups are always encrypted.",
   "importPick": "Import backup file",
   "importStrategy": "Merge strategy",

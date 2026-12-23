@@ -144,8 +144,8 @@ import {
 } from "@/lib/plugin/security/account-runtime-gate"
 import type { ProfileCloudIdentityCleanup } from "@/lib/identity/forget-profile-identity"
 import {
-  deleteDatabaseAndProviderSecrets,
-  forgetProviderSecretsForDatabases,
+  deleteDatabaseAndSecrets,
+  forgetSecretsOfDeletedDatabases,
 } from "@/lib/settings/provider-secret-store"
 
 export interface CreateLocalAccountInput {
@@ -431,8 +431,8 @@ export function createAccountStore(
     },
     removeRuntimeTargets: async (localAccountId) => {
       const removed = await removeAccountRuntimeTargets(localAccountId)
-      // ADR-0256: each deleted target database's provider credentials go too.
-      await forgetProviderSecretsForDatabases(removed.deletedDatabases)
+      // ADR-0256: what each deleted target database kept in the keyring goes too.
+      await forgetSecretsOfDeletedDatabases(removed.deletedDatabases)
       return removed
     },
     stopRuntimeSubscriptions: stopRuntimeTargetSubscriptions,
@@ -2378,8 +2378,8 @@ export async function dropDexieAccountDatabase(localAccountId: string): Promise<
     accountDatabaseName(localAccountId),
     ...withFusionDatabase(encryptedAccountDatabaseName(localAccountId)),
   ]) {
-    // ADR-0256: the database's provider credentials live beside it.
-    await deleteDatabaseAndProviderSecrets(databaseName)
+    // ADR-0256: the database's provider and sync credentials live beside it.
+    await deleteDatabaseAndSecrets(databaseName)
     if (await Dexie.exists(databaseName)) {
       throw new Error(`Account database deletion could not be verified: ${databaseName}`)
     }

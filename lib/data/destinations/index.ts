@@ -122,7 +122,15 @@ export async function dispatchBackupDestination(
         if (entry.pluginId && entry.list && entry.delete) {
           try {
             const { getSettings } = await import("@/lib/db/settings")
+            const { listBackupHistory } = await import("@/lib/db/backup-history")
             const settings = await getSettings()
+            // The provider may hold other devices' snapshots and files the user
+            // keeps. Only what this database recorded as its own upload may go.
+            const uploads = new Set(
+              (await listBackupHistory({ successOnly: true })).flatMap((row) =>
+                row.destination === destination && row.result?.remoteId ? [row.result.remoteId] : []
+              )
+            )
             active.throwIfAborted()
             assertActive()
             const configured = settings.backupAutoSchedule?.retainCount
@@ -131,7 +139,7 @@ export async function dispatchBackupDestination(
             const known = snapshots.filter(
               (snapshot) =>
                 snapshot &&
-                typeof snapshot.remoteId === "string" &&
+                uploads.has(snapshot.remoteId) &&
                 snapshot.remoteId !== result.remoteId &&
                 typeof snapshot.createdAt === "string" &&
                 Number.isFinite(Date.parse(snapshot.createdAt))

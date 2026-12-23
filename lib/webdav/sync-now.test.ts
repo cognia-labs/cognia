@@ -1,6 +1,9 @@
 jest.mock("@/lib/db/schema", () => {
   const db = { name: "backup-test" }
-  return { getDb: () => db }
+  return {
+    getDb: () => db,
+    captureDatabaseScope: () => ({ databaseName: db.name, isActive: () => true }),
+  }
 })
 const buildMock = jest.fn(async (..._a: unknown[]) => ({
   manifest: {
@@ -89,7 +92,10 @@ describe("runWebDavSyncNow", () => {
     expect(encryptBodyMock).toHaveBeenCalledWith("PLAIN", expect.anything(), "cached-pass")
     expect(attachPortableRetrievalKeysMock).toHaveBeenCalledWith(expect.anything(), "cached-pass")
     expect(uploadMock).toHaveBeenCalled()
-    expect(setSyncPassphraseMock).toHaveBeenCalledWith("cached-pass")
+    expect(setSyncPassphraseMock).toHaveBeenCalledWith(
+      "cached-pass",
+      expect.objectContaining({ databaseName: "backup-test" })
+    )
   })
 
   it("uploads, records a manual success row, caches the passphrase + stamps", async () => {
@@ -99,7 +105,10 @@ describe("runWebDavSyncNow", () => {
     expect(appendMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: "manual", success: true, encryption: "passphrase" })
     )
-    expect(setSyncPassphraseMock).toHaveBeenCalledWith("p")
+    expect(setSyncPassphraseMock).toHaveBeenCalledWith(
+      "p",
+      expect.objectContaining({ databaseName: "backup-test" })
+    )
     expect(saveSettingsMock).toHaveBeenCalled()
   })
 

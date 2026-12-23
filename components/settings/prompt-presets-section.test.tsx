@@ -3,12 +3,27 @@
  */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
+
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn(), info: jest.fn() },
+}))
+
+const mockCaptureTarget = jest.fn()
+jest.mock("@/lib/data/restore-target", () => {
+  const actual = jest.requireActual<typeof import("@/lib/data/restore-target")>(
+    "@/lib/data/restore-target"
+  )
+  return {
+    ...actual,
+    captureRestoreTarget: () => mockCaptureTarget() ?? actual.captureRestoreTarget(),
+  }
+})
 
 // Avoid pulling Tauri's plugin-dialog into jsdom — the editor only uses it
 // behind an `isTauri()` guard which is false in tests.
@@ -25,7 +40,9 @@ jest.mock("@/stores/agent/custom-mode-store", () => ({
 
 import { PromptPresetsSection } from "./prompt-presets-section"
 import { createPreset, listPresets } from "@/lib/db/prompt-presets"
-import { getDb } from "@/lib/db/schema"
+import { DatabaseScopeChangedError, getDb } from "@/lib/db/schema"
+import { buildDomainExport } from "@/lib/data/domain"
+import { toast } from "sonner"
 
 const restoreDb = setupDbTestFixture()
 beforeEach(restoreDb)
@@ -92,5 +109,34 @@ describe("PromptPresetsSection", () => {
   it("seeded built-ins are present in the live query", async () => {
     const all = await listPresets()
     expect(all.filter((p) => p.isBuiltIn)).toHaveLength(12)
+  })
+})
+
+describe("PromptPresetsSection import", () => {
+  it("adds nothing to the account that became active while the file was read", async () => {
+    await createPreset({ name: "Mine", content: "x" })
+    const { container } = render(<PromptPresetsSection />)
+    await screen.findByText("Mine")
+    const original = getDb().name
+    const target = { databaseName: original, databaseEpoch: 0 }
+    let active = true
+    mockCaptureTarget.mockReturnValueOnce({
+      ...target,
+      isActive: () => active,
+      assertActive: () => {
+        if (!active) throw new DatabaseScopeChangedError(original, "another account")
+      },
+    })
+    const file = {
+      text: async () => {
+        active = false
+        const exported = await buildDomainExport("promptPresets")
+        exported.payload.promptPresets![0].id = "from-the-file"
+        return JSON.stringify(exported)
+      },
+    }
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } })
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("restoreTargetChanged"))
+    expect(await getDb().promptPresets.get("from-the-file")).toBeUndefined()
   })
 })

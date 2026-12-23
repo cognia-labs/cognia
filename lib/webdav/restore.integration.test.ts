@@ -1,10 +1,16 @@
 /** @jest-environment jsdom */
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { createProfileDekStore } from "@/lib/rag/profile-dek-store"
 import { attachPortableRetrievalKeys } from "@/lib/data/retrieval-key-backup"
 import { decryptBackupPackage, encryptBackupPackage, sha256Hex } from "@/lib/data/crypto"
 import { migrateEnvelope, canonicalStringify } from "@/lib/data/migrate"
+import { getSyncPassphrase } from "@/lib/webdav/passphrase-cache"
 import { restoreFromWebDav } from "@/lib/webdav/restore"
 import type { BackupPackageV3, BackupPayloadV3 } from "@/lib/data/types"
 
@@ -31,10 +37,12 @@ jest.mock("@/lib/rag/profile-dek-store", () => {
 })
 
 let remoteBody = ""
-const getFile = jest.fn(async (..._args: unknown[]) => remoteBody)
+const readFile = jest.fn(async (..._args: unknown[]): Promise<{ body: string; etag?: string }> => ({
+  body: remoteBody,
+}))
 jest.mock("@/lib/webdav/config", () => ({
   makeWebDavClient: async () => ({
-    client: { getFile: (...args: unknown[]) => getFile(...args) },
+    client: { readFile: (...args: unknown[]) => readFile(...args), stat: async () => null },
     config: { remoteDir: "/audit-backups" },
   }),
 }))
@@ -101,7 +109,7 @@ test("WebDAV recovery restores a valid encrypted snapshot carrying portable retr
   await expect(
     createProfileDekStore().load("memory-shared", original.keyId)
   ).resolves.toMatchObject({ keyId: original.keyId })
-  expect(getFile).toHaveBeenCalledWith("/audit-backups/latest.enc.cbk")
+  expect(readFile).toHaveBeenCalledWith("/audit-backups/latest.enc.cbk")
   expect(await getDb().sessions.count()).toBe(before)
 })
 
@@ -196,4 +204,38 @@ test("plugin downloads restore through the real Host decrypt, checksum validatio
   } finally {
     dispose()
   }
+})
+
+test("an account switched to while the snapshot downloads receives nothing of it", async () => {
+  const pkg = makePackage({
+    sessions: [{ id: "private", kind: "direct", title: "Private", createdAt: 1, updatedAt: 1 }],
+  })
+  pkg.manifest.integrity.checksum = await sha256Hex(canonicalStringify(pkg.payload))
+  remoteBody = JSON.stringify(
+    await encryptBackupPackage(JSON.stringify(pkg), "passphrase", pkg.manifest)
+  )
+  const source = getDb().name
+  const cipher = await AccountContentCipher.createForTesting(
+    "account_other",
+    "cognia-account-account_other-encrypted-v1"
+  )
+  readFile.mockImplementationOnce(async () => {
+    activateAccountDatabase("account_other")
+    activateAccountContentCipher(cipher)
+    return { body: remoteBody, etag: '"v1"' }
+  })
+  try {
+    await expect(
+      restoreFromWebDav({ passphrase: "passphrase", mergeStrategy: "overwrite" })
+    ).rejects.toMatchObject({ code: "database_scope_changed", expectedDatabase: source })
+    expect(getDb().name).not.toBe(source)
+    expect(await getDb().sessions.get("private")).toBeUndefined()
+    expect((await getDb().settings.get("singleton"))?.webdavSync?.lastRemoteEtag).toBeUndefined()
+    expect(getSyncPassphrase()).toBeNull()
+    await getDb().delete()
+  } finally {
+    lockAccountContentCipher()
+    clearAccountDatabaseSelection()
+  }
+  expect(await getDb().sessions.get("private")).toBeUndefined()
 })

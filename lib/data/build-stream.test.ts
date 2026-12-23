@@ -64,7 +64,7 @@ it("excludes late skill and plugin children when their parents were never emitte
   expect(childIds).not.toContain("late-review")
 })
 
-it("excludes Eval children of parents added after the exported dataset page", async () => {
+it("keeps Eval parents and children as they were when the export began", async () => {
   const db = getDb()
   const dataset = {
     id: "ds",
@@ -120,7 +120,7 @@ it("excludes Eval children of parents added after the exported dataset page", as
     if (part.section === "evalCases" || part.section === "evalDatasetVersions")
       children.push(...part.rows)
   }
-  expect(children).toMatchObject([{ id: "case" }, { id: "v" }])
+  expect(children).toMatchObject([{ id: "case" }, { id: "gone-case" }, { id: "v" }])
 })
 
 async function collect(source: AsyncIterable<BackupStreamReadEvent>) {

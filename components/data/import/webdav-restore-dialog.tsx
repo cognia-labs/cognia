@@ -26,6 +26,13 @@ import {
 } from "@/components/ui/select"
 import { PassphraseInput } from "@/components/data/shared/passphrase-input"
 import { ImportSummary as ImportSummaryView } from "./import-summary"
+import { PartialRestoreNotice } from "./partial-restore-notice"
+import {
+  captureRestoreTarget,
+  isRestoreTargetChanged,
+  PartialBackupRestoreError,
+} from "@/lib/data/restore-target"
+import type { DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { listRemoteSnapshots, restoreFromWebDav, type RemoteSnapshot } from "@/lib/webdav/restore"
 import { webDavErrorMessage } from "@/lib/webdav/errors"
 import type { BackupManifestV3, ImportMergeStrategy, ImportSummary } from "@/lib/data/types"
@@ -38,7 +45,13 @@ type Phase =
   | { status: "ready"; snapshots: RemoteSnapshot[] }
   | { status: "restoring" }
   | { status: "done"; summary: ImportSummary; sourceDevice?: BackupManifestV3["device"] }
-  | { status: "error"; message: string }
+  | {
+      status: "error"
+      message: string
+      /** Still on offer, so the restore can be tried again. */
+      snapshots: RemoteSnapshot[]
+      partialSummary?: ImportSummary
+    }
 
 interface Props {
   /** Trigger element (uncontrolled mode). Omit when driving via `open`. */
@@ -58,7 +71,10 @@ export function WebDavRestoreDialog({
   const [openState, setOpenState] = useState(false)
   const controlled = openProp !== undefined
   const open = controlled ? openProp : openState
+  const tData = useTranslations("settings.data")
   const [phase, setPhase] = useState<Phase>({ status: "idle" })
+  /** The database the snapshots were listed for; the restore writes to no other. */
+  const [target, setTarget] = useState<DatabaseScopeSnapshot>()
   const [selected, setSelected] = useState<string>(LATEST_VALUE)
   const [strategy, setStrategy] = useState<ImportMergeStrategy>("skip")
   const [passphrase, setPassphrase] = useState("")
@@ -77,11 +93,13 @@ export function WebDavRestoreDialog({
   const loadSnapshots = async () => {
     setPhase({ status: "loading" })
     try {
+      setTarget(captureRestoreTarget())
       const snapshots = await listRemoteSnapshots()
       setPhase({ status: "ready", snapshots })
     } catch (err) {
       setPhase({
         status: "error",
+        snapshots: [],
         message: webDavErrorMessage(err, tWebDav("certificateOverrideUnavailable")),
       })
     }
@@ -92,18 +110,28 @@ export function WebDavRestoreDialog({
     setPhase({ status: "restoring" })
     try {
       const path = selected === LATEST_VALUE ? undefined : selected
-      const result = await restoreFromWebDav({ path, passphrase, mergeStrategy: strategy })
+      const result = await restoreFromWebDav({
+        path,
+        passphrase,
+        mergeStrategy: strategy,
+        expectedScope: target,
+      })
       setPhase({ status: "done", summary: result.summary, sourceDevice: result.sourceDevice })
     } catch (err) {
+      const targetChanged = isRestoreTargetChanged(err)
       setPhase({
         status: "error",
-        message: webDavErrorMessage(err, tWebDav("certificateOverrideUnavailable")),
+        snapshots: targetChanged ? [] : snapshots,
+        message: targetChanged
+          ? tData("restoreTargetChanged")
+          : webDavErrorMessage(err, tWebDav("certificateOverrideUnavailable")),
+        ...(err instanceof PartialBackupRestoreError ? { partialSummary: err.partialSummary } : {}),
       })
     }
   }
 
   const busy = phase.status === "loading" || phase.status === "restoring"
-  const snapshots = phase.status === "ready" ? phase.snapshots : []
+  const snapshots = phase.status === "ready" || phase.status === "error" ? phase.snapshots : []
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -122,7 +150,7 @@ export function WebDavRestoreDialog({
           <p className="text-xs text-muted-foreground">{t("noSnapshots")}</p>
         )}
 
-        {phase.status === "ready" && snapshots.length > 0 && (
+        {snapshots.length > 0 && (
           <div className="min-w-0 space-y-3">
             <div className="space-y-1">
               <Label className="text-xs">{t("snapshotLabel")}</Label>
@@ -186,6 +214,10 @@ export function WebDavRestoreDialog({
           <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
             {t("failed", { error: phase.message })}
           </p>
+        )}
+
+        {phase.status === "error" && phase.partialSummary && (
+          <PartialRestoreNotice summary={phase.partialSummary} />
         )}
 
         <DialogFooter>

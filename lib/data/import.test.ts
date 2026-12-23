@@ -4,6 +4,14 @@ jest.mock("./migrate", () => ({
 jest.mock("./apply-package", () => ({
   applyBackupPackage: jest.fn(),
 }))
+const events: string[] = []
+const target = { isActive: () => true }
+jest.mock("./restore-target", () => ({
+  captureRestoreTarget: () => {
+    events.push("target")
+    return target
+  },
+}))
 
 import { validateEnvelope, importEnvelope, applyBackupPackage, migrateEnvelope } from "./import"
 import * as migrate from "./migrate"
@@ -27,13 +35,17 @@ describe("validateEnvelope", () => {
 })
 
 describe("importEnvelope", () => {
-  it("migrates then applies", async () => {
-    mockMigrate.mockResolvedValue({ pkg: 1 })
+  it("pins the target, migrates, then applies", async () => {
+    mockMigrate.mockImplementation(async () => {
+      events.push("migrate")
+      return { pkg: 1 }
+    })
     mockApply.mockResolvedValue({ summary: 1 })
     const opts = { mergeStrategy: "skip" as const, includeSessions: false, includeApiKey: false }
     const summary = await importEnvelope({ envelope: true }, opts)
     expect(mockMigrate).toHaveBeenCalledWith({ envelope: true })
-    expect(mockApply).toHaveBeenCalledWith({ pkg: 1 }, opts)
+    expect(mockApply).toHaveBeenCalledWith({ pkg: 1 }, opts, { expectedScope: target })
+    expect(events).toEqual(["target", "migrate"])
     expect(summary).toEqual({ summary: 1 })
   })
 })

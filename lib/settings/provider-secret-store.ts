@@ -25,6 +25,7 @@ import {
   createLocalKeyringStore,
   type KeyringStore,
 } from "@/lib/credentials/keyring-store"
+import { forgetSyncSecretsForDatabases } from "@/lib/keyring/sync-secrets"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
 import { isCapacitor, isTauri } from "@/lib/tauri"
@@ -393,19 +394,28 @@ export async function forgetProviderSecretsForDatabases(
 }
 
 /**
- * Delete a Dexie database together with its provider secret blob. A blob that
- * cannot be removed now is reported, not thrown: the database is already gone,
- * and a database created later under the same name never reads a blob its row
+ * Remove everything deleted databases kept in the secret store: their provider
+ * credentials and the password and passphrases of their backup sync. What
+ * cannot be removed now is reported, not thrown: the databases are already
+ * gone, and one created later under the same name never reads a blob its row
  * does not point at.
  */
-export async function deleteDatabaseAndProviderSecrets(name: string): Promise<void> {
-  await Dexie.delete(name)
-  const { failed } = await forgetProviderSecretsForDatabases([name])
+export async function forgetSecretsOfDeletedDatabases(names: readonly string[]): Promise<void> {
+  const failed = [
+    ...(await forgetProviderSecretsForDatabases(names)).failed,
+    ...(await forgetSyncSecretsForDatabases(names)).failed,
+  ]
   if (failed.length > 0) {
-    console.warn("[provider-secrets] could not remove the secret blob of a deleted database", {
-      database: name,
+    console.warn("[provider-secrets] could not remove the secrets of deleted databases", {
+      databases: [...new Set(failed)],
     })
   }
+}
+
+/** Delete a Dexie database together with the secrets kept beside it. */
+export async function deleteDatabaseAndSecrets(name: string): Promise<void> {
+  await Dexie.delete(name)
+  await forgetSecretsOfDeletedDatabases([name])
 }
 
 /**
