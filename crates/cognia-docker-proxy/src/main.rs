@@ -1,6 +1,6 @@
 //! `cognia-docker-proxy`: the always-on host's only door to the Docker daemon
-//! (ADR-0224), for the sandbox pool and, in a second instance, for the
-//! host-updates agent (ADR-0265). Configuration is in
+//! (ADR-0224), for the sandbox pool and, in instances of their own, for the
+//! host-updates agent (ADR-0265) and member desktops (ADR-0276). Configuration is in
 //! [`cognia_docker_proxy::config`].
 
 use cognia_docker_proxy::config::{Listen, ProxyConfig};
@@ -35,6 +35,13 @@ async fn main() -> Result<(), String> {
             role = "compose-service",
             project = %policy.project,
             service = %policy.service,
+            upstream = %config.upstream.display(),
+            "cognia-docker-proxy starting"
+        ),
+        Role::Desktop(policy) => tracing::info!(
+            role = "desktop",
+            deployment = %policy.shape.deployment,
+            image = %policy.shape.image,
             upstream = %config.upstream.display(),
             "cognia-docker-proxy starting"
         ),

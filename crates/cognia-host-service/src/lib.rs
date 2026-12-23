@@ -22,6 +22,7 @@ pub mod install_home;
 pub mod line_message;
 #[cfg(unix)]
 pub mod local_socket;
+pub mod member_desktop;
 pub mod recovery_socket;
 pub mod sd_notify;
 pub mod server;

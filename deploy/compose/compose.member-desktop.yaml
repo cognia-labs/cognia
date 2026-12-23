@@ -1,5 +1,6 @@
-# The two services beside member desktops on an organization's own Host
-# (ADR-0276): their encrypted disks and their only way in and out.
+# The services beside member desktops on an organization's own Host (ADR-0276):
+# their encrypted disks, their only way in and out, and the door to Docker that
+# admits a desktop and nothing else.
 #
 #   docker compose \
 #     -f docker-compose.yml \
@@ -86,6 +87,46 @@ services:
     pids_limit: 64
     restart: unless-stopped
 
+  # A second instance of the Docker proxy, in the role that admits exactly one
+  # container and network shape. The sandbox pool's instance is unchanged and
+  # cannot reach a desktop.
+  desktop-docker-proxy:
+    profiles: [server]
+    image: ${COGNIA_DOCKER_PROXY_IMAGE:-ghcr.io/cognia-labs/cognia-docker-proxy:latest}
+    build:
+      context: ../../
+      dockerfile: deploy/docker/Dockerfile.docker-proxy
+    environment:
+      COGNIA_DOCKER_PROXY_ROLE: desktop
+      COGNIA_DOCKER_PROXY_LISTEN: unix:///run/cognia-desktop-docker/docker.sock
+      COGNIA_DOCKER_PROXY_UPSTREAM: unix:///var/run/docker.sock
+      COGNIA_DOCKER_PROXY_REQUIRE_UNIX: "true"
+      COGNIA_DOCKER_PROXY_ALLOWED_UIDS: ${COGNIA_DOCKER_PROXY_ALLOWED_UIDS:-10001}
+      COGNIA_DEPLOYMENT_ID: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}
+      # The only container that may join a desktop's network.
+      COGNIA_DOCKER_PROXY_COMPOSE_PROJECT: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}
+      COGNIA_DOCKER_PROXY_COMPOSE_SERVICE: desktop-gateway
+      # The shape of every desktop.
+      COGNIA_DESKTOP_IMAGE: ${COGNIA_DESKTOP_IMAGE:?set COGNIA_DESKTOP_IMAGE to the desktop image, pinned by digest}
+      COGNIA_DESKTOP_SUBNET: ${COGNIA_DESKTOP_SUBNET:-10.213.0.0/16}
+      COGNIA_DESKTOP_CPU_MILLIS: ${COGNIA_DESKTOP_CPU_MILLIS:-2000}
+      COGNIA_DESKTOP_MEMORY_MIB: ${COGNIA_DESKTOP_MEMORY_MIB:-2048}
+      COGNIA_DESKTOP_PIDS: ${COGNIA_DESKTOP_PIDS:-512}
+      COGNIA_MEMBER_VOLUMES_DIR: ${COGNIA_MEMBER_VOLUMES_DIR:-/var/lib/cognia-member-volumes}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - cognia_desktop_docker_socket:/run/cognia-desktop-docker
+    # Root only for the socket's owner permission, as for `docker-proxy`.
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    cpus: 0.5
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
 networks:
   desktop_egress: {}
 
@@ -98,6 +139,8 @@ secrets:
 volumes:
   cognia_member_volumes_socket:
     name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_member_volumes_socket
+  cognia_desktop_docker_socket:
+    name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_desktop_docker_socket
   cognia_desktop_gateway_state:
     name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_desktop_gateway_state
   cognia_desktop_gateway_socket:

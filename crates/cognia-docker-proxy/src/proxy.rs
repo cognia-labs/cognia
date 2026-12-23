@@ -2,10 +2,11 @@
 //!
 //! Each request is classified and checked by the proxy's role
 //! ([`crate::policy`] for the sandbox pool, [`crate::compose`] for the
-//! host-updates agent); a refusal answers 403 with Docker's own error shape
-//! (`{"message": …}`) and never reaches the daemon. A request that names a
-//! container, exec, volume or network is forwarded only after the daemon
-//! confirms the target belongs to the role. A compose-service create is
+//! host-updates agent, [`crate::desktop`] for member desktops); a refusal
+//! answers 403 with Docker's own error shape (`{"message": …}`) and never
+//! reaches the daemon. A request that names a container, exec, volume or
+//! network is forwarded only after the daemon confirms the target belongs to
+//! the role. A compose-service create is
 //! forwarded only once the daemon has shown the container it replaces and
 //! the new one is no wider. `attach` and `exec start` hijack the connection
 //! (`Upgrade: tcp` → 101): the proxy upgrades both sides and pipes them.
@@ -30,6 +31,7 @@ use tokio::sync::Semaphore;
 use crate::config::DEFAULT_MAX_CONCURRENT;
 
 use crate::compose::{self, ComposeOwnership, ComposeRoute, ComposeServicePolicy, ServiceOp};
+use crate::desktop::{self, DesktopPolicy, DesktopRoute};
 use crate::policy::{
     check_container_create, check_exec_create, check_snapshot_commit, check_snapshot_remove,
     check_volume_create, classify, force_label_filters, scoped_list_query, snapshot_image_id,
@@ -57,6 +59,7 @@ enum Owner {
 enum Routed {
     Pool(Route),
     Compose(ComposeRoute),
+    Desktop(DesktopRoute),
 }
 
 /// The query to forward with, or the answer that ends the request.
@@ -604,6 +607,142 @@ impl Proxy {
         }
     }
 
+    /// A desktop's network as the daemon has it, when it is this
+    /// deployment's. `Ok(None)` when there is none of that name.
+    async fn desktop_network(
+        &self,
+        policy: &DesktopPolicy,
+        name: &str,
+    ) -> Result<Option<Value>, (StatusCode, String)> {
+        let desktop = policy
+            .network_desktop(name)
+            .map_err(|reason| (StatusCode::FORBIDDEN, reason))?;
+        let network = self
+            .lookup(&format!("/networks/{name}"))
+            .await
+            .map_err(|reason| (StatusCode::BAD_GATEWAY, reason))?;
+        match network {
+            Some(network)
+                if policy
+                    .shape
+                    .owned(network.get("Labels").and_then(Value::as_object))
+                    != Some(desktop) =>
+            {
+                Err((
+                    StatusCode::FORBIDDEN,
+                    "the network is not a member desktop of this deployment".into(),
+                ))
+            }
+            network => Ok(network),
+        }
+    }
+
+    /// Member desktops' checks (ADR-0276).
+    async fn admit_desktop(
+        &self,
+        policy: &DesktopPolicy,
+        route: &DesktopRoute,
+        parts: &Parts,
+        bytes: &mut Bytes,
+    ) -> Admission {
+        match self.check_desktop(policy, route, parts, bytes).await {
+            Ok(()) if *route == DesktopRoute::List => {
+                force_label_filters(&policy.list_filter(), parts.uri.query())
+                    .map(Some)
+                    .map_err(|reason| Box::new(refusal(StatusCode::BAD_REQUEST, reason)))
+            }
+            Ok(()) => Ok(parts.uri.query().map(str::to_string)),
+            Err((StatusCode::FORBIDDEN, reason)) => Err(Box::new(forbidden(parts, reason))),
+            Err((status, reason)) => Err(Box::new(refusal(status, reason))),
+        }
+    }
+
+    async fn check_desktop(
+        &self,
+        policy: &DesktopPolicy,
+        route: &DesktopRoute,
+        parts: &Parts,
+        bytes: &mut Bytes,
+    ) -> Result<(), (StatusCode, String)> {
+        let refused = |reason: String| (StatusCode::FORBIDDEN, reason);
+        let unavailable = |reason: String| (StatusCode::BAD_GATEWAY, reason);
+        match route {
+            DesktopRoute::Daemon | DesktopRoute::List => Ok(()),
+            DesktopRoute::ImageInspect { image } => policy.check_image(image).map_err(refused),
+            DesktopRoute::ImagePull => policy.check_pull(parts.uri.query()).map_err(refused),
+            DesktopRoute::NetworkCreate => parse_body(bytes, Value::Null)
+                .and_then(|body| policy.check_network_create(&body))
+                .map_err(refused),
+            DesktopRoute::NetworkInspect { name } | DesktopRoute::NetworkRemove { name } => {
+                self.desktop_network(policy, name).await.map(|_| ())
+            }
+            DesktopRoute::ContainerCreate => {
+                let request = parse_body(bytes, Value::Null)
+                    .and_then(|body| policy.check_container_create(parts.uri.query(), &body))
+                    .map_err(refused)?;
+                // The address was only checked against the range. It has to lie
+                // in the network this proxy admitted for the same desktop.
+                let name = policy.shape.name(&request.desktop);
+                let network = self.desktop_network(policy, &name).await?;
+                if network.and_then(|network| policy.shape.subnet_in(&network))
+                    == Some(request.subnet)
+                {
+                    Ok(())
+                } else {
+                    Err(refused(
+                        "the desktop's network is missing or has another subnet".into(),
+                    ))
+                }
+            }
+            DesktopRoute::Container { id, .. } => {
+                let owns = |labels: Option<&serde_json::Map<String, Value>>| {
+                    policy.shape.owned(labels).is_some()
+                };
+                match self.container_labels(id, owns).await.map_err(unavailable)? {
+                    Owner::Ours | Owner::Missing => Ok(()),
+                    Owner::NotOurs => Err(refused(
+                        "the container is not a member desktop of this deployment".into(),
+                    )),
+                }
+            }
+            DesktopRoute::Connect { name } | DesktopRoute::Disconnect { name } => {
+                let body = parse_body(bytes, Value::Null).map_err(refused)?;
+                let Some(network) = self.desktop_network(policy, name).await? else {
+                    // The daemon's own 404.
+                    return Ok(());
+                };
+                let container = compose::network_attach_container(&body).map_err(refused)?;
+                let expected = match route {
+                    DesktopRoute::Connect { .. } => policy
+                        .shape
+                        .subnet_in(&network)
+                        .map(|subnet| policy.shape.gateway_connect_body(&container, subnet)),
+                    _ => Some(policy.shape.gateway_disconnect_body(&container)),
+                };
+                if expected != Some(body) {
+                    return Err(refused(
+                        "the gateway joins a desktop's network only at its own address".into(),
+                    ));
+                }
+                let gateway = |labels: Option<&serde_json::Map<String, Value>>| {
+                    policy.gateway.owns_container(labels)
+                };
+                if container.contains(['/', '?', '%', '#'])
+                    || self
+                        .container_labels(&container, gateway)
+                        .await
+                        .map_err(unavailable)?
+                        != Owner::Ours
+                {
+                    return Err(refused(
+                        "only the desktop gateway may join a desktop's network".into(),
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Answer one client request.
     pub async fn handle(&self, mut request: Request<Incoming>) -> Response<ProxyBody> {
         let Ok(_permit) = self.concurrency.try_acquire() else {
@@ -617,6 +756,7 @@ impl Proxy {
         let routed = match self.role.as_ref() {
             Role::Pool(_) => classify(verb, &path).map(Routed::Pool),
             Role::ComposeService(_) => compose::classify(verb, &path).map(Routed::Compose),
+            Role::Desktop(_) => desktop::classify(verb, &path).map(Routed::Desktop),
         };
         let routed = match routed {
             Ok(routed) => routed,
@@ -644,6 +784,9 @@ impl Proxy {
             }
             (Role::ComposeService(policy), Routed::Compose(route)) => {
                 self.admit_compose(policy, route, &parts, &mut bytes).await
+            }
+            (Role::Desktop(policy), Routed::Desktop(route)) => {
+                self.admit_desktop(policy, route, &parts, &mut bytes).await
             }
             _ => unreachable!("a request is classified by the proxy's own role"),
         };
@@ -803,6 +946,28 @@ mod tests {
             ("GET", "/exec/e-foreign/json") => {
                 json(serde_json::json!({ "ContainerID": "foreign" }))
             }
+            // The desktop role: desktop `d…` with its network, and one whose
+            // network somebody else made.
+            ("GET", "/containers/desk/json") => json(serde_json::json!({
+                "Config": { "Labels": desktop_policy().shape.labels(&"d".repeat(32)) }
+            })),
+            ("GET", "/containers/gateway/json") => json(serde_json::json!({
+                "Config": { "Labels": {
+                    "com.docker.compose.project": "dep1",
+                    "com.docker.compose.service": "desktop-gateway"
+                } }
+            })),
+            ("GET", p) if p == format!("/networks/{}", desktop_name('d')) => {
+                let shape = desktop_policy().shape;
+                json(shape.network_body(&"d".repeat(32), shape.subnet(1).unwrap()))
+            }
+            ("GET", p) if p == format!("/networks/{}", desktop_name('f')) => {
+                json(serde_json::json!({ "Labels": {} }))
+            }
+            ("GET", p) if p.starts_with("/networks/cognia-dep1-desktop-") => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(full(r#"{"message":"No such network"}"#))
+                .unwrap(),
             ("GET", "/volumes/vol-mine") => json(serde_json::json!({ "Labels": ours() })),
             // The compose-service role's project: `svc-old` is the running
             // server, `svc-run` a one-off, `caddy-1` another service.
@@ -883,6 +1048,29 @@ mod tests {
                 "CapDrop": ["ALL"]
             }
         })
+    }
+
+    fn desktop_policy() -> DesktopPolicy {
+        DesktopPolicy {
+            shape: cognia_host_service::member_desktop::DesktopShape {
+                deployment: "dep1".into(),
+                image: format!("ghcr.io/acme/desktop@{DIGEST}"),
+                volumes_dir: "/v".into(),
+                range: ("10.213.0.0".parse().unwrap(), 16),
+                cpu_millis: 2000,
+                memory_mib: 2048,
+                pids: 512,
+            },
+            gateway: ComposeServicePolicy::new("dep1", "desktop-gateway"),
+        }
+    }
+
+    fn desktop_name(digit: char) -> String {
+        desktop_policy().shape.name(&digit.to_string().repeat(32))
+    }
+
+    async fn desktop_harness() -> Harness {
+        harness_for(Role::Desktop(desktop_policy())).await
     }
 
     async fn compose_harness() -> Harness {
@@ -976,6 +1164,133 @@ mod tests {
             .unwrap()
             .iter()
             .any(|(m, p, _)| m == method && p.starts_with(path_prefix))
+    }
+
+    #[tokio::test]
+    async fn a_desktop_is_created_only_on_the_network_made_for_it() {
+        use cognia_host_service::member_desktop::DesktopRequest;
+        let h = desktop_harness().await;
+        let shape = desktop_policy().shape;
+        let create = async |digit: char, index: u32| {
+            let request = DesktopRequest {
+                desktop: digit.to_string().repeat(32),
+                subnet: shape.subnet(index).unwrap(),
+                token: "e".repeat(64),
+            };
+            let uri = format!("/containers/create?name={}", desktop_name(digit));
+            call(&h, "POST", &uri, Some(shape.container_body(&request)))
+                .await
+                .0
+        };
+        // Another subnet, a network somebody else made, no network at all.
+        for (digit, index) in [('d', 2), ('f', 1), ('a', 1)] {
+            assert_eq!(
+                create(digit, index).await,
+                StatusCode::FORBIDDEN,
+                "{digit} {index}"
+            );
+        }
+        assert!(!forwarded(&h, "POST", "/containers/create"));
+        assert_eq!(create('d', 1).await, StatusCode::OK);
+        assert!(forwarded(&h, "POST", "/containers/create"));
+
+        let mut network = shape.network_body(&"a".repeat(32), shape.subnet(4).unwrap());
+        assert_eq!(
+            call(&h, "POST", "/networks/create", Some(network.clone()))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        network["Options"] = serde_json::json!({});
+        assert_eq!(
+            call(&h, "POST", "/networks/create", Some(network)).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_gateway_joins_a_desktops_network_at_its_own_address() {
+        let h = desktop_harness().await;
+        let shape = desktop_policy().shape;
+        let own = shape.subnet(1).unwrap();
+        let connect = async |digit: char, body: Value| {
+            let uri = format!("/networks/{}/connect", desktop_name(digit));
+            call(&h, "POST", &uri, Some(body)).await.0
+        };
+        let mut aliased = shape.gateway_connect_body("gateway", own);
+        aliased["EndpointConfig"]["Aliases"] = serde_json::json!(["x"]);
+        for (digit, body) in [
+            ('d', shape.gateway_connect_body("caddy-1", own)),
+            ('d', shape.gateway_connect_body("desk", own)),
+            ('d', shape.gateway_connect_body("gateway/json?x=", own)),
+            (
+                'd',
+                shape.gateway_connect_body("gateway", shape.subnet(2).unwrap()),
+            ),
+            ('d', aliased),
+            ('f', shape.gateway_connect_body("gateway", own)),
+        ] {
+            assert_eq!(
+                connect(digit, body.clone()).await,
+                StatusCode::FORBIDDEN,
+                "{body}"
+            );
+        }
+        assert!(!forwarded(&h, "POST", "/networks/"));
+        let body = shape.gateway_connect_body("gateway", own);
+        assert_eq!(connect('d', body).await, StatusCode::OK);
+        let uri = format!("/networks/{}/disconnect", desktop_name('d'));
+        for (container, status) in [
+            ("caddy-1", StatusCode::FORBIDDEN),
+            ("gateway", StatusCode::OK),
+        ] {
+            let body = shape.gateway_disconnect_body(container);
+            assert_eq!(call(&h, "POST", &uri, Some(body)).await.0, status);
+        }
+        for uri in [
+            "/networks/bridge".to_string(),
+            format!("/networks/{}", desktop_name('f')),
+        ] {
+            assert_eq!(
+                call(&h, "DELETE", &uri, None).await.0,
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert!(!forwarded(&h, "DELETE", "/networks/"));
+    }
+
+    #[tokio::test]
+    async fn the_desktop_role_drives_desktops_and_nothing_else() {
+        let h = desktop_harness().await;
+        for op in ["start", "pause", "unpause", "stop"] {
+            let (status, _) = call(&h, "POST", &format!("/containers/desk/{op}"), None).await;
+            assert_eq!(status, StatusCode::OK, "{op}");
+        }
+        // The pool's containers, and everybody else's.
+        for id in ["mine", "foreign", "gateway"] {
+            let (status, _) = call(&h, "POST", &format!("/containers/{id}/pause"), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{id}");
+        }
+        let (status, _) = call(&h, "POST", "/containers/desk/exec", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        call(&h, "GET", "/containers/json?all=1", None).await;
+        let seen = h.seen.lock().unwrap().clone();
+        let list = seen
+            .iter()
+            .find(|(_, path, _)| path.starts_with("/containers/json"))
+            .unwrap();
+        assert!(list.1.contains("cognia-member-desktop") && list.1.contains("all=1"));
+    }
+
+    #[tokio::test]
+    async fn the_pool_role_cannot_touch_a_desktop() {
+        let h = harness().await;
+        for (method, uri) in [
+            ("POST", "/containers/desk/start"),
+            ("DELETE", "/containers/desk"),
+        ] {
+            assert_eq!(call(&h, method, uri, None).await.0, StatusCode::FORBIDDEN);
+        }
     }
 
     #[test]

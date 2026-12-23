@@ -1839,7 +1839,7 @@ single-user and non-partitioned receipt keys, storage schema and wire stay uncha
 
 ## Member desktops on an organization's Host
 
-`compose.member-desktop.yaml` adds the two services beside member desktops
+`compose.member-desktop.yaml` adds the three services beside member desktops
 (ADR-0276). No desktop is offered yet: the provider that uses them is not built,
 and `COGNIA_ORG_MEMBER_DESKTOP_ENABLED` stays off until a Host has qualified.
 
@@ -1853,6 +1853,11 @@ and `COGNIA_ORG_MEMBER_DESKTOP_ENABLED` stays off until a Host has qualified.
   passes HTTPS to the domains the organization allows (none at first), records
   each domain with the decision, and lets `cognia-server` reach a desktop's
   screen.
+- **`desktop-docker-proxy`** is a second instance of the Docker proxy, for
+  desktops only. It admits a container that is exactly the shape built from
+  `COGNIA_DESKTOP_IMAGE` (pinned by digest) and the limits below it in
+  `.env.example`, and it can start, pause, stop and remove one. It offers no
+  exec and no logs.
 
 After `cognia-server rotate-master-key`, seal the disk keys again before the
 service starts with the new key. Until then no disk opens; nothing is lost.
@@ -1872,5 +1877,6 @@ To check a machine with gVisor and Docker 28 or newer:
 
 ```bash
 node scripts/smoke/member-desktop-services.mjs \
-  --volumes-image <image> --gateway-image <image>
+  --volumes-image <image> --gateway-image <image> \
+  --docker-proxy-image <image> --desktop-image <repository@sha256:…>
 ```

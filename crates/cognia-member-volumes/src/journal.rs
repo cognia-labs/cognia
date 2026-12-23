@@ -140,7 +140,7 @@ impl Journal {
     /// Forget a volume that never became ready.
     pub fn discard(&self, id: &VolumeId) -> io::Result<()> {
         remove_if_present(fs::remove_dir_all(self.volume_dir(id)))?;
-        remove_if_present(fs::remove_dir(self.mount_dir(id)))?;
+        self.remove_mount_dir(id)?;
         sync_dir(&self.root.join("volumes"))
     }
 
@@ -172,9 +172,14 @@ impl Journal {
         sync_dir(&self.volume_dir(id))
     }
 
+    /// Take the empty mount point away. A desktop's container names it, and
+    /// must fail to start rather than write to the Host's disk in its place.
+    pub fn remove_mount_dir(&self, id: &VolumeId) -> io::Result<()> {
+        remove_if_present(fs::remove_dir(self.mount_dir(id)))
+    }
+
     pub fn delete_image(&self, id: &VolumeId) -> io::Result<()> {
         remove_if_present(fs::remove_file(self.image(id)))?;
-        remove_if_present(fs::remove_dir(self.mount_dir(id)))?;
         sync_dir(&self.volume_dir(id))
     }
 }

@@ -120,11 +120,12 @@ impl VolumeService {
                 Phase::Creating => self.discard(id),
                 Phase::Destroying => self.finish_destruction(id, record).map(|_| ()),
                 Phase::Ready => {
-                    let mounted = self.mounted(id)?;
-                    if !mounted && self.mapped(id)? {
-                        self.unmap(id)?;
+                    // A reboot leaves the mount point; a crash may leave more.
+                    if self.mounted(id)? {
+                        Ok(())
+                    } else {
+                        self.shut(id)
                     }
-                    Ok(())
                 }
                 Phase::Destroyed => Ok(()),
             },
@@ -161,6 +162,7 @@ impl VolumeService {
                 .unmount(&self.journal.mount_dir(id))
                 .map_err(|e| refuse("volume_busy", e))?;
         }
+        self.journal.remove_mount_dir(id).map_err(journal_error)?;
         if self.mapped(id)? {
             self.unmap(id)?;
         }
@@ -301,8 +303,8 @@ impl VolumeService {
             .and_then(|()| self.disk.check_filesystem(&name))
             .and_then(|()| self.disk.mount(&name, &dir));
         if let Err(error) = mounted {
-            if let Err(left) = self.unmap(id) {
-                tracing::error!(volume = %id, reason = %left.reason, "a failed open left the device decrypted");
+            if let Err(left) = self.shut(id) {
+                tracing::error!(volume = %id, reason = %left.reason, "a failed open left the volume open");
             }
             return Err(disk_error(error));
         }
@@ -567,6 +569,27 @@ pub(crate) mod tests {
         bench.service.open(&a).unwrap();
         // Creating it again never touches what it holds.
         assert_eq!(bench.service.create(&a).unwrap().state, VolumeState::Open);
+    }
+
+    #[test]
+    fn the_mount_point_exists_only_while_the_volume_is_open() {
+        let mut bench = Bench::new();
+        let a = id('a');
+        let at = bench.dir.path().join("data/mounts").join("a".repeat(32));
+        bench.service.create(&a).unwrap();
+        assert!(!at.exists());
+        bench.service.open(&a).unwrap();
+        assert!(at.exists());
+        bench.restart();
+        assert!(at.exists());
+        bench.service.close(&a).unwrap();
+        assert!(!at.exists());
+        bench.service.open(&a).unwrap();
+        bench.reboot();
+        assert!(!at.exists());
+        bench.disk.set(|state| state.fail = Some("mount"));
+        assert!(bench.service.open(&a).is_err());
+        assert!(!at.exists());
     }
 
     #[test]

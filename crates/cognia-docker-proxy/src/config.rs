@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use cognia_host_service::member_desktop::DesktopShape;
+
 use crate::compose::ComposeServicePolicy;
+use crate::desktop::DesktopPolicy;
 use crate::policy::PoolPolicy;
 use crate::Role;
 
@@ -18,11 +21,12 @@ pub const RUNTIMES_ENV: &str = "COGNIA_DOCKER_PROXY_RUNTIMES";
 pub const DEPLOYMENT_ENV: &str = "COGNIA_DEPLOYMENT_ID";
 /// Shared with `cognia-server`: the one volume a workspace mounts.
 pub const WORKSPACES_VOLUME_ENV: &str = "COGNIA_WORKSPACES_VOLUME";
-/// `pool` (the default) or `compose-service`.
+/// `pool` (the default), `compose-service` or `desktop`.
 pub const ROLE_ENV: &str = "COGNIA_DOCKER_PROXY_ROLE";
-/// The compose-service role's Compose project.
+/// The compose-service role's Compose project; the desktop role's, where its
+/// gateway runs.
 pub const COMPOSE_PROJECT_ENV: &str = "COGNIA_DOCKER_PROXY_COMPOSE_PROJECT";
-/// The compose-service role's one service.
+/// The compose-service role's one service; the desktop role's gateway.
 pub const COMPOSE_SERVICE_ENV: &str = "COGNIA_DOCKER_PROXY_COMPOSE_SERVICE";
 /// Maximum in-flight concurrent requests accepted by the proxy (ADR-0272 F03).
 pub const MAX_CONCURRENT_ENV: &str = "COGNIA_DOCKER_PROXY_MAX_CONCURRENT";
@@ -138,6 +142,19 @@ fn compose_policy(
     ))
 }
 
+/// The shape comes from the variables `cognia-server` reads too; the gateway is
+/// named like the compose-service role's service.
+fn desktop_policy(lookup: &impl Fn(&str) -> Option<String>) -> Result<DesktopPolicy, String> {
+    const WHY: &str = "the desktop role joins only its gateway to a desktop's network";
+    Ok(DesktopPolicy {
+        shape: DesktopShape::from_lookup(lookup)?,
+        gateway: ComposeServicePolicy::new(
+            required(lookup, COMPOSE_PROJECT_ENV, WHY)?,
+            required(lookup, COMPOSE_SERVICE_ENV, WHY)?,
+        ),
+    })
+}
+
 impl ProxyConfig {
     /// Read the configuration through `lookup` (the process environment in
     /// `main`). A role missing what it scopes to (the pool's deployment id and
@@ -168,9 +185,10 @@ impl ProxyConfig {
         {
             None | Some("pool") => Role::Pool(pool_policy(&lookup)?),
             Some("compose-service") => Role::ComposeService(compose_policy(&lookup)?),
+            Some("desktop") => Role::Desktop(desktop_policy(&lookup)?),
             Some(other) => {
                 return Err(format!(
-                    "{ROLE_ENV}={other:?} is neither pool nor compose-service"
+                    "{ROLE_ENV}={other:?} is not pool, compose-service or desktop"
                 ))
             }
         };
@@ -326,6 +344,30 @@ mod tests {
             policy.allowed_runtimes,
             ["runc".to_string()].into_iter().collect()
         );
+    }
+
+    #[test]
+    fn reads_the_desktop_role_and_requires_its_gateway() {
+        let image = format!("ghcr.io/acme/desktop@sha256:{}", "a".repeat(64));
+        let all = [
+            (ROLE_ENV, "desktop"),
+            (DEPLOYMENT_ENV, "dep1"),
+            ("COGNIA_DESKTOP_IMAGE", image.as_str()),
+            ("COGNIA_DESKTOP_SUBNET", "10.213.0.0/16"),
+            (COMPOSE_PROJECT_ENV, "dep1"),
+            (COMPOSE_SERVICE_ENV, "desktop-gateway"),
+        ];
+        let Role::Desktop(policy) = ProxyConfig::from_lookup(lookup(&all)).unwrap().role else {
+            panic!("the role is desktop");
+        };
+        assert_eq!(policy.shape.image, image);
+        assert_eq!(policy.gateway.service, "desktop-gateway");
+        for missing in 1..all.len() {
+            let mut some = all.to_vec();
+            let (key, _) = some.remove(missing);
+            let error = ProxyConfig::from_lookup(lookup(&some)).unwrap_err();
+            assert!(error.contains(key), "{error}");
+        }
     }
 
     #[test]

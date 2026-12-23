@@ -12,6 +12,8 @@
 //!   scoping) for the sandbox pool;
 //! - [`compose`] does the same for the host-updates agent, which may recreate
 //!   one Compose service and nothing else (ADR-0265 §1);
+//! - [`desktop`] does the same for member desktops on an organization's Host
+//!   (ADR-0276);
 //! - [`proxy`] forwards to the daemon's Unix socket once the daemon confirms
 //!   that a named container, exec, volume or network belongs to the role,
 //!   and pipes the hijacked `attach` / `exec start` streams;
@@ -19,6 +21,7 @@
 
 pub mod compose;
 pub mod config;
+pub mod desktop;
 pub mod policy;
 pub mod proxy;
 
@@ -30,6 +33,8 @@ pub enum Role {
     Pool(policy::PoolPolicy),
     /// The host-updates agent (ADR-0265 §1).
     ComposeService(compose::ComposeServicePolicy),
+    /// `cognia-server`'s member desktops (ADR-0276).
+    Desktop(desktop::DesktopPolicy),
 }
 
 #[cfg(test)]
