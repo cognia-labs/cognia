@@ -3383,6 +3383,7 @@ describe("TaskScheduler", () => {
       mockSchedulerDb.getTask.mockResolvedValue(task)
       mockSchedulerDb.claimTaskSlot.mockResolvedValue(task)
 
+      await jest.advanceTimersByTimeAsync(1_000)
       driver.fire(task.id, Date.now() - 250)
       await jest.advanceTimersByTimeAsync(10)
 

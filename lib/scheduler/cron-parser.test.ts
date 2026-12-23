@@ -13,7 +13,10 @@ import {
   getNextCronTime,
   getNextCronTimes,
   getNextWorkflowCronTime,
+  countWorkflowCronTimes,
   getPreviousCronTime,
+  isWorkflowCronSlot,
+  validateWorkflowCronTimezone,
   describeCronExpression,
   formatCronExpression,
   matchesCronExpression,
@@ -386,5 +389,36 @@ describe("workflow cron shared vectors", () => {
     expect(
       getNextWorkflowCronTime("0 9 13 * 5", new Date("2026-03-13T08:00:00Z"), "UTC")?.toISOString()
     ).toBe("2026-03-13T09:00:00.000Z")
+  })
+
+  it("counts the slots of a window up to a limit, and knows its own slots", () => {
+    const from = new Date("2026-06-01T08:00:00Z")
+    const count = (until: string, limit = 1_000, cron = "* * * * *") =>
+      countWorkflowCronTimes(cron, from, new Date(until), "UTC", limit)
+    expect(count("2026-06-01T08:00:59Z")).toBe(0)
+    expect(count("2026-06-01T08:03:00Z")).toBe(3)
+    expect(count("2026-06-02T08:00:00Z")).toBe(1_000)
+    expect(count("2026-06-02T08:00:00Z", 2_000)).toBe(1_440)
+    expect(count("2027-06-01T00:00:00Z", 10, "0 0 13 * 5")).toBe(1)
+
+    const isSlot = (at: string) => isWorkflowCronSlot("0 0 13 * 5", new Date(at), "UTC")
+    expect(isSlot("2026-11-13T00:00:00Z")).toBe(true)
+    expect(isSlot("2026-06-05T00:00:00Z")).toBe(false)
+    // A schedule armed inside the repeated hour fires on its second pass.
+    expect(
+      isWorkflowCronSlot("30 1 * * *", new Date("2026-11-01T06:30:00Z"), "America/New_York")
+    ).toBe(true)
+  })
+
+  it.each([
+    ["UTC", true],
+    ["Asia/Shanghai", true],
+    ["US/Pacific", true],
+    ["utc", false],
+    ["asia/shanghai", false],
+    ["+08:00", false],
+    ["Mars/Olympus", false],
+  ])("accepts the timezone %s as the daemon does: %s", (timezone, valid) => {
+    expect(validateWorkflowCronTimezone(timezone).valid).toBe(valid)
   })
 })

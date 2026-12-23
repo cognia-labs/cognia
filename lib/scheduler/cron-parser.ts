@@ -264,6 +264,23 @@ export function validateWorkflowCronExpression(expression: string): {
 }
 
 /**
+ * Validate a workflow trigger's timezone against what the Rust daemon parses:
+ * an IANA name in its exact spelling. `Intl` also takes UTC offsets and any
+ * letter case, which `chrono-tz` refuses at registration.
+ */
+export function validateWorkflowCronTimezone(timezone: string): { valid: boolean; error?: string } {
+  const error = `Unsupported workflow cron timezone '${timezone}': expected an IANA timezone`
+  if (/^[+-]/.test(timezone)) return { valid: false, error }
+  try {
+    const { timeZone } = new Intl.DateTimeFormat("en-US", { timeZone: timezone }).resolvedOptions()
+    const respelled = timeZone !== timezone && timeZone.toLowerCase() === timezone.toLowerCase()
+    return respelled ? { valid: false, error } : { valid: true }
+  } catch {
+    return { valid: false, error }
+  }
+}
+
+/**
  * Get the next occurrence of a cron expression after `fromDate`.
  * @param timezone Optional IANA timezone. When omitted, the host's local zone
  *                 is used so wall-clock fields are interpreted locally.
@@ -433,6 +450,26 @@ export function getNextWorkflowCronTime(
   timezone?: string
 ): Date | null {
   return getNextWorkflowCronTimes(expression, 1, fromDate, timezone)[0] ?? null
+}
+
+/** Whether `slot` is an instant this workflow schedule names. */
+export function isWorkflowCronSlot(expression: string, slot: Date, timezone?: string): boolean {
+  const next = getNextWorkflowCronTime(expression, new Date(slot.getTime() - 1), timezone)
+  return next?.getTime() === slot.getTime()
+}
+
+/** Occurrences in `(after, until]`, walked in one pass and stopped at `limit`. */
+export function countWorkflowCronTimes(
+  expression: string,
+  after: Date,
+  until: Date,
+  timezone: string | undefined,
+  limit: number
+): number {
+  const end = new Date(until.getTime() + 1)
+  return getNextWorkflowCronTimes(expression, limit, after, timezone, end).filter(
+    (slot) => slot.getTime() <= until.getTime()
+  ).length
 }
 
 /**

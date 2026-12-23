@@ -9,7 +9,13 @@ jest.mock("./tauri-bridge", () => {
 })
 
 import { dispatchTrigger, installTriggerBridge, isTriggerEvent } from "./trigger-bridge"
-import { dispatchPlacedWorkflowTrigger } from "./placed-trigger"
+import { resetWorkflowCronCatchupForTest, settleWorkflowCronReplaysForTest } from "./cron-catchup"
+import { WorkflowAdmissionError } from "./execution-authority"
+import {
+  dispatchPlacedWorkflowTrigger,
+  type DispatchPlacedWorkflowTriggerInput,
+} from "./placed-trigger"
+import { getWorkflowTriggerHealth } from "./trigger-registration-health"
 import { webhookAdmissionAck } from "./webhook-admission"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
@@ -23,7 +29,10 @@ jest.setTimeout(15_000)
 const dbFixture = createDbTestFixture()
 
 beforeAll(() => dbFixture.initialize())
-beforeEach(() => dbFixture.restore())
+beforeEach(() => {
+  resetWorkflowCronCatchupForTest()
+  return dbFixture.restore()
+})
 afterAll(() => dbFixture.dispose())
 
 describe("isTriggerEvent", () => {
@@ -650,78 +659,147 @@ describe("dispatchTrigger webhook admission receipts (WF-08)", () => {
   })
 })
 
-describe("dispatchTrigger live cron catchup durability (ADV-03)", () => {
-  it("keeps the durable cron watermark un-advanced when live dispatch fails transiently", async () => {
+describe("dispatchTrigger cron slots", () => {
+  const SLOT = Date.UTC(2027, 5, 1, 9)
+  const MINUTE = 60_000
+
+  async function publishCron(params: Record<string, unknown> = {}) {
     const wf = await createWorkflow({
-      name: "Live cron catchup",
+      name: "Live cron",
       nodes: [
         {
           id: "trg_cron",
           type: "trigger.cron",
           typeVersion: 1,
           position: { x: 0, y: 0 },
-          data: {
-            label: "Cron",
-            params: {
-              cron: "0 * * * *",
-              timezone: "UTC",
-              missedRunPolicy: "bounded-all",
-              maxMissedRuns: 5,
-            },
-          },
+          data: { label: "Cron", params: { cron: "* * * * *", timezone: "UTC", ...params } },
         },
       ],
       edges: [],
     })
     await publishWorkflow(wf.id, Date.now())
-
-    const slot08 = new Date("2027-06-01T08:00:00Z").getTime()
-    const slot09 = new Date("2027-06-01T09:00:00Z").getTime()
-    const slot10 = new Date("2027-06-01T10:00:00Z").getTime()
-    const slot11 = new Date("2027-06-01T11:00:00Z").getTime()
-    const wake1130 = new Date("2027-06-01T11:30:00Z").getTime()
+    const scheduleKey = `${params.cron ?? "* * * * *"}\0UTC`
     await getDb().workflows.update(wf.id, {
-      triggerCronState: {
-        trg_cron: {
-          watermarkAt: slot08,
-          scheduleKey: "0 * * * *\0UTC",
-        },
-      },
+      triggerCronState: { trg_cron: { watermarkAt: SLOT - MINUTE, scheduleKey } },
     })
-    const liveEvent: TriggerEvent = {
-      workflowId: wf.id,
-      kind: "trigger.cron",
-      triggerId: "trg_cron",
-      originAt: slot09,
-      payload: { triggerId: "trg_cron", scheduledFor: slot09, firedAt: wake1130 },
-    }
+    return wf.id
+  }
+  const fire = (workflowId: string, slot: number, firedAt = slot): TriggerEvent => ({
+    workflowId,
+    kind: "trigger.cron",
+    triggerId: "trg_cron",
+    originAt: slot,
+    payload: { triggerId: "trg_cron", scheduledFor: slot, firedAt },
+  })
+  const cronState = async (id: string) =>
+    (await getDb().workflows.get(id))?.triggerCronState?.trg_cron
 
-    const failFirst = jest
-      .fn()
-      .mockResolvedValueOnce({ kind: "local", runId: "r_09" })
-      .mockRejectedValueOnce(new Error("temporary admission refusal"))
+  it("settles a slot when it is admitted, while its run goes on (T06)", async () => {
+    const id = await publishCron()
+    let finish!: () => void
+    const running = new Promise<void>((resolve) => (finish = resolve))
+    let admitted!: () => void
+    const reserved = new Promise<void>((resolve) => (admitted = resolve))
+    const dispatchPlaced = jest.fn(async (input: DispatchPlacedWorkflowTriggerInput) => {
+      await input.onAdmitted?.({ kind: "run", runId: "r1" })
+      admitted()
+      await running
+      return { kind: "local" as const, runId: "r1" }
+    })
+    const first = dispatchTrigger(fire(id, SLOT), undefined, { dispatchPlaced })
+    await reserved
+    expect(await cronState(id)).toMatchObject({ watermarkAt: SLOT, lastTriggeredSlotAt: SLOT })
+    expect((await cronState(id))?.owedSlots).toBeUndefined()
 
+    const second = dispatchTrigger(fire(id, SLOT + MINUTE), undefined, { dispatchPlaced })
+    finish()
+    await Promise.all([first, second])
+    expect(dispatchPlaced.mock.calls.map(([input]) => input.event.originAt)).toEqual([
+      SLOT,
+      SLOT + MINUTE,
+    ])
+    expect((await cronState(id))?.lastMissed).toBeUndefined()
+  })
+
+  it("keeps a slot owed when its dispatch fails before admission (ADV-03)", async () => {
+    const id = await publishCron()
+    const dispatchPlaced = jest.fn().mockRejectedValue(new Error("storage down"))
     await expect(
-      dispatchTrigger(liveEvent, undefined, { dispatchPlaced: failFirst as never })
-    ).rejects.toThrow("temporary admission refusal")
+      dispatchTrigger(fire(id, SLOT), undefined, { dispatchPlaced: dispatchPlaced as never })
+    ).rejects.toThrow("storage down")
+    expect((await cronState(id))?.owedSlots).toEqual([SLOT])
+  })
 
-    // Only slot 09:00 succeeded -> watermark stopped at 09:00, never jumped to 11:30.
-    const mid = (await getDb().workflows.get(wf.id))!
-    expect(mid.triggerCronState?.trg_cron?.watermarkAt).toBe(slot09)
+  it("refuses a slot the workflow is too busy for, and keeps no debt of it", async () => {
+    const id = await publishCron()
+    const dispatchPlaced = jest
+      .fn()
+      .mockRejectedValue(new WorkflowAdmissionError("workflow-concurrency-limit", "busy"))
+    await expect(
+      dispatchTrigger(fire(id, SLOT), undefined, { dispatchPlaced: dispatchPlaced as never })
+    ).rejects.toThrow("busy")
+    expect((await cronState(id))?.owedSlots).toBeUndefined()
+  })
 
-    // Next wake replays only 10:00 and 11:00 and then seals watermark to 11:30.
-    const okDispatch = jest.fn().mockResolvedValue({ kind: "local", runId: "r_ok" })
+  it("replays missed slots after the live one, through the same dispatch", async () => {
+    const id = await publishCron({ missedRunPolicy: "bounded-all", maxMissedRuns: 5 })
+    const dispatchPlaced = jest.fn().mockResolvedValue({ kind: "local", runId: "r" })
+    await dispatchTrigger(fire(id, SLOT + 2 * MINUTE), undefined, {
+      dispatchPlaced: dispatchPlaced as never,
+    })
+    await settleWorkflowCronReplaysForTest()
+    expect(dispatchPlaced.mock.calls.map(([input]) => input.event.originAt)).toEqual([
+      SLOT + 2 * MINUTE,
+      SLOT,
+      SLOT + MINUTE,
+    ])
+  })
+
+  it("leaves the ledger alone for a run a person starts from the cron node", async () => {
+    const id = await publishCron()
+    const before = await cronState(id)
+    const dispatchPlaced = jest.fn().mockResolvedValue({ kind: "local", runId: "r" })
     await dispatchTrigger(
-      {
-        ...liveEvent,
-        originAt: slot10,
-        payload: { triggerId: "trg_cron", scheduledFor: slot10, firedAt: wake1130 },
-      },
-      undefined,
-      { dispatchPlaced: okDispatch as never }
+      fire(id, SLOT),
+      { triggeredBy: { source: "desktop" } },
+      { dispatchPlaced: dispatchPlaced as never }
     )
-    expect(okDispatch.mock.calls.map((c) => c[0].event.originAt)).toEqual([slot10, slot11])
-    const done = (await getDb().workflows.get(wf.id))!
-    expect(done.triggerCronState?.trg_cron?.watermarkAt).toBe(wake1130)
+    expect(dispatchPlaced).toHaveBeenCalledTimes(1)
+    expect(await cronState(id)).toEqual(before)
+  })
+
+  it("admits no automatic occurrence of a paused trigger, whatever started it (T04)", async () => {
+    const id = await publishCron()
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+    await getDb().workflows.update(id, { triggerPauses: { trg_cron: SLOT } })
+    // No slot named: straight to admission, which reads the pause itself.
+    const event = { ...fire(id, SLOT), payload: { catchUp: true, scheduledFor: SLOT } }
+    await dispatchTrigger(event)
+    expect(await listWorkflowRuns({ workflowId: id })).toHaveLength(0)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("is paused"))
+
+    await dispatchTrigger(event, { triggeredBy: { source: "desktop" } })
+    expect(await listWorkflowRuns({ workflowId: id })).toHaveLength(1)
+    warn.mockRestore()
+  })
+})
+
+describe("installTriggerBridge health (T08)", () => {
+  it("records a failed subscription and rejects, then a working one until it is disposed", async () => {
+    const listen = jest.fn().mockRejectedValueOnce(new Error("event plane refused"))
+    await expect(installTriggerBridge({ listen, dispatch: jest.fn() as never })).rejects.toThrow(
+      "event plane refused"
+    )
+    expect(getWorkflowTriggerHealth().listener).toMatchObject({
+      status: "failed",
+      error: "event plane refused",
+    })
+    const stop = jest.fn()
+    listen.mockResolvedValueOnce(stop)
+    const dispose = await installTriggerBridge({ listen, dispatch: jest.fn() as never })
+    expect(getWorkflowTriggerHealth().listener).toMatchObject({ status: "listening" })
+    dispose()
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(getWorkflowTriggerHealth().listener).toBeNull()
   })
 })

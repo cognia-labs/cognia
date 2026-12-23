@@ -11,7 +11,10 @@ jest.mock("@/lib/db/workflow-deployments", () => ({
 jest.mock("@/lib/remote-host/target-transport", () => ({
   openRemoteHostTarget: jest.fn(),
 }))
-jest.mock("./execution-authority", () => ({ executeDeployedWorkflow: jest.fn() }))
+jest.mock("./execution-authority", () => ({
+  assertTriggerNotPaused: jest.fn(),
+  executeDeployedWorkflow: jest.fn(),
+}))
 
 import { enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
 import { getDb } from "@/lib/db/schema"
@@ -78,6 +81,7 @@ function deps(
     getLocalActiveUnits: jest.fn().mockResolvedValue(2),
     listRemoteHosts: jest.fn().mockReturnValue([]),
     probeRemote: jest.fn(),
+    assertNotPaused: jest.fn().mockResolvedValue(undefined),
     enqueueHandoff: jest.fn(),
     accountId: () => "account-1",
     localHostRef: () => "local",
@@ -91,6 +95,23 @@ describe("dispatchPlacedWorkflowTrigger", () => {
     jest.clearAllMocks()
     delete process.env.COGNIA_HOST_ID
     useRemoteHostStore.setState({ activeHostId: null, hosts: [] })
+  })
+
+  it("hands nothing over for a trigger this Host's operator paused (T04)", async () => {
+    const d = deps(resolved({ mode: "pinned", ref: "other-host" }), {
+      assertNotPaused: jest.fn().mockRejectedValue(new Error("paused")),
+    })
+    const paused = {
+      event: { ...event, triggerId: "t" },
+      triggeredBy: { source: "trigger" as const },
+    }
+    await expect(dispatchPlacedWorkflowTrigger(paused, d)).rejects.toThrow("paused")
+    expect(d.assertNotPaused).toHaveBeenCalledWith({
+      workflowId: event.workflowId,
+      triggerId: "t",
+      triggeredBy: { source: "trigger" },
+    })
+    expect(d.enqueueHandoff).not.toHaveBeenCalled()
   })
 
   it("runs a draft or missing deployment locally with the full trigger context", async () => {

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * CronBuilder — preset dropdown + raw 5-field expression input + a live
+ * CronBuilder — preset dropdown + raw 5- or 6-field expression input + a live
  * "next runs" preview for `trigger.cron`. The raw expression stays the source
  * of truth (and is what `params-schemas.ts` validates on save); the preset
  * dropdown is an authoring aid that writes a known expression.

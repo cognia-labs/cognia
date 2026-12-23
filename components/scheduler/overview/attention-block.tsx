@@ -53,7 +53,10 @@ export function useAttentionSentence(): (signal: AttentionSignal) => string {
           ? t("deliveryFailedWith", { name, error: signal.detail })
           : t("deliveryFailed", { name })
       case "missed-runs":
-        return t("missedRuns", { name, count: signal.count ?? 0 })
+        return t("missedRuns", {
+          name,
+          count: signal.countIsLowerBound ? `${signal.count}+` : (signal.count ?? 0),
+        })
       case "needs-approval":
         if (signal.tools && signal.roots) {
           return t("needsApprovalToolsAndTrust", { name, tools: signal.tools, roots: signal.roots })

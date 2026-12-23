@@ -15,10 +15,12 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { WorkflowAdmissionError } from "./execution-authority"
-import { reconcileLiveWorkflowCronEvent } from "./cron-catchup"
+import { reconcileLiveWorkflowCronEvent, type WorkflowCronSlotTicket } from "./cron-catchup"
+import { WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
 import { dispatchPlacedWorkflowTrigger, type WorkflowAdmissionReceipt } from "./placed-trigger"
 import { deterministicTriggerIdempotencyKey } from "./trigger-idempotency"
 import { ackFileWatch, listenTriggerEvents } from "./tauri-bridge"
+import { recordTriggerListener } from "./trigger-registration-health"
 import { webhookAdmissionAck } from "./webhook-admission"
 
 export type TriggerBridgeDisposer = () => void
@@ -32,7 +34,7 @@ export interface TriggerBridgeDeps {
   dispatchPlaced: typeof dispatchPlacedWorkflowTrigger
   /** The webhook admission receipt channel; injected so tests avoid the native plane. */
   admissionAck?: typeof webhookAdmissionAck
-  /** Intercepts live `trigger.cron` events to apply missed-run policy on late wake. */
+  /** Accepts live `trigger.cron` slots and separates the missed ones. */
   reconcileLiveCron?: typeof reconcileLiveWorkflowCronEvent
 }
 
@@ -45,11 +47,14 @@ const defaultTriggerBridgeDeps: TriggerBridgeDeps = {
   dispatchPlaced: dispatchPlacedWorkflowTrigger,
 }
 
-/** Subscribe to `workflow:trigger` events. Returns a disposer. */
+/**
+ * Subscribe to `workflow:trigger` events. Returns a disposer. A failed
+ * subscription rejects and stays visible in the trigger health.
+ */
 export async function installTriggerBridge(
   deps: TriggerBridgeInstallDeps = { listen: listenTriggerEvents, dispatch: dispatchTrigger }
 ): Promise<TriggerBridgeDisposer> {
-  return deps.listen(async (raw) => {
+  const onEvent = async (raw: unknown) => {
     if (!isTriggerEvent(raw)) {
       console.warn("workflow trigger bridge: discarding malformed event", raw)
       return
@@ -74,7 +79,18 @@ export async function installTriggerBridge(
         await ackFileWatch(raw.workflowId, raw.triggerId)
       }
     }
-  })
+  }
+  try {
+    const stop = await deps.listen(onEvent)
+    recordTriggerListener("listening")
+    return () => {
+      recordTriggerListener(null)
+      stop()
+    }
+  } catch (error) {
+    recordTriggerListener({ error })
+    throw error
+  }
 }
 
 /**
@@ -95,8 +111,11 @@ export async function dispatchTrigger(
      * occurrence forwarded to another Host failed closed as `"api"`.
      */
     triggeredBy?: WorkflowTriggeredFrom
-    /** Invoked as soon as admission reserves a local run or remote handoff (R02-05). */
-    onAdmitted?: (receipt: WorkflowAdmissionReceipt) => void
+    /**
+     * Awaited as soon as admission reserves a local run or remote handoff
+     * (R02-05), before the run starts.
+     */
+    onAdmitted?: (receipt: WorkflowAdmissionReceipt) => unknown
   },
   deps: TriggerBridgeDeps = defaultTriggerBridgeDeps
 ): Promise<void> {
@@ -104,16 +123,21 @@ export async function dispatchTrigger(
   const normalizedEvent =
     triggerId && event.triggerId !== triggerId ? { ...event, triggerId } : event
 
-  if (normalizedEvent.kind === "trigger.cron" && normalizedEvent.triggerId) {
+  // The slot ledger is for the schedule's own fires, not for a run someone
+  // starts from a cron node.
+  if (normalizedEvent.kind === "trigger.cron" && !opts?.triggeredBy) {
     const decision = await (deps.reconcileLiveCron ?? reconcileLiveWorkflowCronEvent)(
-      normalizedEvent
+      normalizedEvent,
+      { dispatch: (event, slotOpts) => dispatchTrigger(event, slotOpts, deps) }
     )
-    if (decision.kind === "dispatch") {
-      for (const slotEvent of decision.events) {
-        await dispatchSingleTrigger(slotEvent, opts, deps)
-        await decision.onSlotDispatched?.(slotEvent)
+    if (decision.kind === "slots") {
+      const { live } = decision
+      try {
+        if (live) await dispatchAcceptedSlot(live, opts, deps)
+      } finally {
+        // After the live run: missed slots never take its concurrency slot.
+        decision.startReplay()
       }
-      await decision.onComplete?.()
       return
     }
   }
@@ -121,12 +145,35 @@ export async function dispatchTrigger(
   await dispatchSingleTrigger(normalizedEvent, opts, deps)
 }
 
+async function dispatchAcceptedSlot(
+  ticket: WorkflowCronSlotTicket,
+  opts: { onAdmitted?: (receipt: WorkflowAdmissionReceipt) => unknown } | undefined,
+  deps: TriggerBridgeDeps
+): Promise<void> {
+  try {
+    await dispatchSingleTrigger(
+      ticket.event,
+      {
+        onAdmitted: async (receipt) => {
+          await ticket.admitted()
+          await opts?.onAdmitted?.(receipt)
+        },
+      },
+      deps
+    )
+  } catch (error) {
+    await ticket.finished(error)
+    throw error
+  }
+  await ticket.finished()
+}
+
 async function dispatchSingleTrigger(
   normalizedEvent: TriggerEvent,
   opts:
     | {
         triggeredBy?: WorkflowTriggeredFrom
-        onAdmitted?: (receipt: WorkflowAdmissionReceipt) => void
+        onAdmitted?: (receipt: WorkflowAdmissionReceipt) => unknown
       }
     | undefined,
   deps: TriggerBridgeDeps
@@ -162,7 +209,7 @@ async function dispatchSingleTrigger(
         )
         if (!notifiedCaller) {
           notifiedCaller = true
-          opts?.onAdmitted?.(receipt)
+          await opts?.onAdmitted?.(receipt)
         }
         await ack?.admitted(receipt)
       },
@@ -175,7 +222,7 @@ async function dispatchSingleTrigger(
         : { kind: "handoff", dispatchId: placed.dispatchId, targetRef: placed.targetRef }
     if (!notifiedCaller) {
       notifiedCaller = true
-      opts?.onAdmitted?.(fallbackReceipt)
+      await opts?.onAdmitted?.(fallbackReceipt)
     }
     await ack?.admitted(fallbackReceipt)
   } catch (error) {
@@ -186,7 +233,10 @@ async function dispatchSingleTrigger(
       )
       return
     }
-    if (error instanceof WorkflowAdmissionError && error.code === "trigger-binding-invalid") {
+    if (
+      error instanceof WorkflowAdmissionError &&
+      (error.code === "trigger-binding-invalid" || error.code === WORKFLOW_TRIGGER_PAUSED_CODE)
+    ) {
       console.warn(`workflow trigger bridge: ${error.message}; ignoring`)
       return
     }

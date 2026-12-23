@@ -17,7 +17,7 @@
 import type { ScheduledTask, ScheduledTaskStatus, ScheduledTaskType } from "@/types/scheduler"
 import type { ScheduledItemKind, UnifiedScheduledItem } from "@/types/scheduler/unified"
 import { getNextCronTime, getNextCronTimes } from "./cron-parser"
-import { isExcludedDate } from "./runtime-policy"
+import { isExcludedDate, startOfNextDateInTimezone } from "./runtime-policy"
 
 /** A single projected future run of a task. */
 export interface Occurrence {
@@ -61,6 +61,7 @@ const DAY_MS = 24 * 60 * 60 * 1000
 interface ScheduleSpec {
   type: ScheduledTask["trigger"]["type"]
   cron?: string
+  cronDialect?: UnifiedScheduledItem["triggerSummary"]["cronDialect"]
   intervalMs?: number
   runAtMs?: number
   timezone?: string
@@ -107,15 +108,14 @@ function expandSchedule(
       if (typeof getNextCronTime === "function") {
         out = []
         let cursor = from
-        let scanned = 0
-        const maxScan = maxPerTask + 4000
-        while (out.length < maxPerTask && scanned < maxScan) {
+        while (out.length < maxPerTask) {
           const next = getNextCronTime(spec.cron, cursor, spec.timezone)
           if (!next || next >= windowEnd) break
-          scanned += 1
-          if (next >= from && !isExcludedDate(next, spec.excludedDates, spec.timezone)) {
-            out.push(next)
+          if (isExcludedDate(next, spec.excludedDates, spec.timezone)) {
+            cursor = new Date(startOfNextDateInTimezone(next, spec.timezone).getTime() - 1)
+            continue
           }
+          out.push(next)
           cursor = next
         }
       } else {
@@ -136,9 +136,14 @@ function expandSchedule(
       // Enumerate up to maxPerTask future fires inside the window. The end
       // bound matters: without it a sparse expression walks maxPerTask fires
       // however far ahead they lie before the filter discards them.
-      out = getNextCronTimes(spec.cron, maxPerTask, from, spec.timezone, windowEnd).filter(
-        (d) => d >= from && d < windowEnd
-      )
+      out = getNextCronTimes(
+        spec.cron,
+        maxPerTask,
+        from,
+        spec.timezone,
+        windowEnd,
+        spec.cronDialect
+      ).filter((d) => d >= from && d < windowEnd)
     }
     return applyNextRunOverrideToProjection(out, spec, from, windowEnd, maxPerTask)
   }
@@ -156,20 +161,16 @@ function expandSchedule(
       regularAnchorMs !== undefined && regularAnchorMs > from.getTime()
         ? regularAnchorMs
         : from.getTime() + spec.intervalMs
-    let scanned = 0
-    const maxScan = maxPerTask + 4000
-    for (
-      let t = anchorMs;
-      t < windowEnd.getTime() && out.length < maxPerTask && scanned < maxScan;
-      t += spec.intervalMs
-    ) {
-      scanned += 1
-      if (t >= from.getTime()) {
-        const slot = new Date(t)
-        if (!isExcludedDate(slot, spec.excludedDates, spec.timezone)) {
-          out.push(slot)
-        }
+    let t = anchorMs
+    while (t < windowEnd.getTime() && out.length < maxPerTask) {
+      const slot = new Date(t)
+      if (isExcludedDate(slot, spec.excludedDates, spec.timezone)) {
+        const resumeAt = startOfNextDateInTimezone(slot, spec.timezone).getTime()
+        t += Math.ceil((resumeAt - t) / spec.intervalMs) * spec.intervalMs
+        continue
       }
+      out.push(slot)
+      t += spec.intervalMs
     }
     return applyNextRunOverrideToProjection(out, spec, from, windowEnd, maxPerTask)
   }
@@ -214,6 +215,7 @@ export function computeUnifiedOccurrences(
       {
         type: summary.type,
         cron: summary.cron,
+        cronDialect: summary.cronDialect,
         intervalMs: summary.intervalMs,
         runAtMs: summary.runAtMs,
         timezone: summary.timezone,

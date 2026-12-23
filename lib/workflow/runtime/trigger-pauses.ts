@@ -11,7 +11,9 @@
  * row as `triggerPauses` (trigger node id → when it was paused), outside the
  * graph: versions never carry it, editor saves keep it, and every trigger
  * projection (`projectWorkflowTriggerRegistrations`) registers a paused
- * trigger disabled. The row is synced to paired phones, so their pause /
+ * trigger disabled. An occurrence already on its way when the pause landed is
+ * refused at admission (`WORKFLOW_TRIGGER_PAUSED_CODE`), unless a person
+ * started it. The row is synced to paired phones, so their pause /
  * resume button reads the same state.
  */
 
@@ -33,6 +35,9 @@ export function isWorkflowTriggerPaused(
 ): boolean {
   return Object.prototype.hasOwnProperty.call(workflow?.triggerPauses ?? {}, triggerId)
 }
+
+/** `WorkflowAdmissionError.code` for an automatic occurrence of a paused trigger. */
+export const WORKFLOW_TRIGGER_PAUSED_CODE = "trigger-paused"
 
 export class WorkflowTriggerPauseError extends Error {
   constructor(
@@ -63,17 +68,17 @@ export async function setWorkflowTriggerPaused(
     const pauses = { ...(row.triggerPauses ?? {}) }
     if (paused) pauses[triggerId] = pauses[triggerId] ?? at
     else delete pauses[triggerId]
-    // Resuming an intentionally paused trigger advances its cron watermark to
-    // `at` so slots that passed during the operator pause are never replayed
-    // as unplanned downtime.
+    // A pause ends the trigger's claim on every slot up to now: the ones still
+    // owed are dropped, and on resume the ones that passed meanwhile are not
+    // replayed as unplanned downtime.
     let nextCronState = row.triggerCronState
-    if (!paused && row.triggerCronState?.[triggerId]) {
+    const cronState = row.triggerCronState?.[triggerId]
+    if (cronState) {
+      const { owedSlots: _dropped, ...settled } = cronState
+      void _dropped
       nextCronState = {
         ...row.triggerCronState,
-        [triggerId]: {
-          ...row.triggerCronState[triggerId],
-          watermarkAt: Math.max(row.triggerCronState[triggerId].watermarkAt, at),
-        },
+        [triggerId]: { ...settled, watermarkAt: Math.max(settled.watermarkAt, at) },
       }
     }
     const next: VisualWorkflow = {

@@ -77,7 +77,9 @@ import {
   isDeferredFire,
   isPastEndAt,
   normalizeMissedRunConfig,
+  isSlotMissed,
   planMissedRunSlots,
+  slotWindowEndMs,
   resolveMissedRunPolicy,
   resolveOverlapPolicy,
   type MissedRunSlotPlan,
@@ -1656,17 +1658,30 @@ class TaskSchedulerImpl {
    * `firedAtMs` is the originally-armed slot so interval cadence stays stable.
    */
   private async handleTaskDue(taskId: string, firedAtMs: number, version: number): Promise<void> {
-    const taskVersion = this.getTaskLifecycleVersion(taskId)
-    const isCurrent = () =>
-      version === this.lifecycleVersion && taskVersion === this.getTaskLifecycleVersion(taskId)
-    if (!isCurrent()) return
+    if (version !== this.lifecycleVersion) return
     const armed = this.armedSlots.get(taskId)
     // A queued native event belongs to the arm that emitted it. Never let an
     // old delivery consume or relabel a replacement arm (including jitter).
     if (armed && armed.fireAtMs !== firedAtMs) return
     this.armedTaskIds.delete(taskId)
-    const canonicalMs = armed?.canonicalMs ?? firedAtMs
-    this.armedSlots.delete(taskId)
+    try {
+      await this.answerDueSlot(taskId, armed?.canonicalMs ?? firedAtMs, firedAtMs, version)
+    } finally {
+      // Kept until the slot is claimed or handed on, so a sweep in between does
+      // not take it for a missed one. A re-arm has replaced it already.
+      if (this.armedSlots.get(taskId) === armed) this.armedSlots.delete(taskId)
+    }
+  }
+
+  private async answerDueSlot(
+    taskId: string,
+    canonicalMs: number,
+    firedAtMs: number,
+    version: number
+  ): Promise<void> {
+    const taskVersion = this.getTaskLifecycleVersion(taskId)
+    const isCurrent = () =>
+      version === this.lifecycleVersion && taskVersion === this.getTaskLifecycleVersion(taskId)
     const task = await schedulerDb.getTask(taskId)
     if (!isCurrent()) return
     if (!task || task.status !== "active") return
@@ -1694,18 +1709,14 @@ class TaskSchedulerImpl {
     }
     const scheduledFor = new Date(canonicalMs)
     const nextRunAt = this.computeNextAfterSlot(task, scheduledFor)
-    // Backlog head: the slot *after* this one has already elapsed too, so the
-    // process was away (app closed, machine asleep, tab throttled) for more
-    // than one period. Claiming this slot would persist an already-past
-    // `nextRunAt`, which the driver re-arms with a zero delay — replaying the
-    // entire backlog in a tight loop, one execution record and one overlap
-    // warning per missed slot. Hand the whole window to the missed-run policy
-    // instead: it honors runMissedOnStartup / maxMissedRuns / catchupWindowMs
-    // and lands on the first *future* slot in a single step.
+    // Claiming a missed slot would run what the policy may drop and persist a
+    // possibly already-past `nextRunAt`, which the driver re-arms with a zero
+    // delay, replaying a backlog in a tight loop. Hand the whole window to the
+    // missed-run policy instead: it honors runMissedOnStartup / maxMissedRuns /
+    // catchupWindowMs and lands on the first *future* slot in a single step.
     if (
       (task.trigger.type === "interval" || task.trigger.type === "cron") &&
-      nextRunAt &&
-      nextRunAt <= now
+      this.isRecurringSlotMissed(task, scheduledFor, now)
     ) {
       await this.reconcileMissedRecurringTask(task, now, version)
       return
@@ -1878,16 +1889,38 @@ class TaskSchedulerImpl {
       if (!task.nextRunAt || task.promotion || !this.isTimingAuthorityFor(task)) continue
       // Its starts are recovered before it is touched; see `holdPendingStarts`.
       if (this.heldStartTasks.has(task.id)) continue
+      // `nextRunAt` is the slot, not the moment its timer fires: jitter fires it
+      // later, and a slot whose timer is just being answered is not missed.
+      const timerHolds = this.armedSlots.get(task.id)?.canonicalMs === task.nextRunAt.getTime()
       if (task.trigger.type === "once") {
-        await this.expireMissedOneTimeTask(task)
+        if (!timerHolds) await this.expireMissedOneTimeTask(task)
       } else if (task.trigger.type === "cron" || task.trigger.type === "interval") {
+        const windowOpen = slotWindowEndMs(task.nextRunAt, task.trigger.jitterMs) >= now.getTime()
+        if (windowOpen) continue
+        if (timerHolds && !this.isRecurringSlotMissed(task, task.nextRunAt, now)) continue
         await this.reconcileMissedRecurringTask(task, now, version)
       }
     }
   }
 
-  /** Select fresh eligible slots according to the task's missed-run policy. */
-  private collectMissedRunSlots(task: ScheduledTask, now: Date): MissedRunSlotPlan {
+  /** Whether `slot` goes to the missed-run policy instead of running (`isSlotMissed`). */
+  private isRecurringSlotMissed(task: ScheduledTask, slot: Date, now: Date): boolean {
+    return isSlotMissed({
+      slot,
+      nextSlot: this.computeNextAfterSlot(task, slot),
+      jitterMs: task.trigger.jitterMs,
+      now,
+      clockStartedAtMs: this.startedAtMs,
+    })
+  }
+
+  /**
+   * Select fresh eligible slots according to the task's missed-run policy. A
+   * slot still inside its jitter window can run normally, so it is the next
+   * slot rather than a missed one.
+   */
+  private collectMissedRunSlots(task: ScheduledTask, at: Date): MissedRunSlotPlan {
+    const now = new Date(at.getTime() - (slotWindowEndMs(at, task.trigger.jitterMs) - at.getTime()))
     const cursor = task.nextRunAt
     if (!cursor) {
       return {
@@ -1932,14 +1965,7 @@ class TaskSchedulerImpl {
           ? (from, cutoffMs) => {
               const steps = Math.ceil((cutoffMs - from.getTime()) / intervalMs)
               const candidate = new Date(from.getTime() + steps * intervalMs)
-              return hasExcludedDates
-                ? advancePastExcludedDates(
-                    candidate,
-                    (c) => this.getRawNextRunAfter(trigger, c),
-                    trigger.excludedDates,
-                    trigger.timezone
-                  )
-                : candidate
+              return this.skipExcludedDates(trigger, candidate)
             }
           : undefined,
       jumpPastNow:
@@ -1947,14 +1973,7 @@ class TaskSchedulerImpl {
           ? (from, at) => {
               const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs) + 1
               const candidate = new Date(from.getTime() + steps * intervalMs)
-              return hasExcludedDates
-                ? advancePastExcludedDates(
-                    candidate,
-                    (c) => this.getRawNextRunAfter(trigger, c),
-                    trigger.excludedDates,
-                    trigger.timezone
-                  )
-                : candidate
+              return this.skipExcludedDates(trigger, candidate)
             }
           : undefined,
     })
@@ -1966,6 +1985,9 @@ class TaskSchedulerImpl {
     version: number = this.lifecycleVersion
   ): Promise<void> {
     if (!task.nextRunAt || this.catchupVersions.get(task.id) === version) return
+    // The arm that led here may be older than the row: its slot was already
+    // answered and the row waits for a later one.
+    if (slotWindowEndMs(task.nextRunAt, task.trigger.jitterMs) > now.getTime()) return
     const missedRunPolicy = resolveMissedRunPolicy(task.config)
     // Replaying missed slots is a boot replay (ADR-0260 §4); skipping them is
     // not, so a task that would only skip goes on to its next slot now.
@@ -6167,12 +6189,7 @@ class TaskSchedulerImpl {
         if (trigger.cronExpression) {
           const candidate =
             getNextCronTime(trigger.cronExpression, now, trigger.timezone) || undefined
-          return advancePastExcludedDates(
-            candidate,
-            (cursor) => this.getRawNextRunAfter(trigger, cursor),
-            trigger.excludedDates,
-            trigger.timezone
-          )
+          return this.skipExcludedDates(trigger, candidate)
         }
         break
 
@@ -6189,12 +6206,7 @@ class TaskSchedulerImpl {
             const intervalsElapsed = Math.floor(elapsed / trigger.intervalMs) + 1
             candidate = new Date(baseTime.getTime() + intervalsElapsed * trigger.intervalMs)
           }
-          return advancePastExcludedDates(
-            candidate,
-            (cursor) => this.getRawNextRunAfter(trigger, cursor),
-            trigger.excludedDates,
-            trigger.timezone
-          )
+          return this.skipExcludedDates(trigger, candidate)
         }
         break
 
@@ -6233,15 +6245,26 @@ class TaskSchedulerImpl {
 
   private getNextRunAfter(trigger: TaskTrigger, reference: Date): Date | undefined {
     const candidate = this.getRawNextRunAfter(trigger, reference)
-    if (trigger.type === "cron" || trigger.type === "interval") {
-      return advancePastExcludedDates(
-        candidate,
-        (cursor) => this.getRawNextRunAfter(trigger, cursor),
-        trigger.excludedDates,
-        trigger.timezone
-      )
-    }
-    return candidate
+    return this.skipExcludedDates(trigger, candidate)
+  }
+
+  /** Move a recurring slot off its excluded dates, staying on the schedule's own grid. */
+  private skipExcludedDates(trigger: TaskTrigger, candidate: Date | undefined): Date | undefined {
+    if (trigger.type !== "cron" && trigger.type !== "interval") return candidate
+    return advancePastExcludedDates(
+      candidate,
+      (notBefore, excludedSlot) => {
+        if (trigger.type === "cron") {
+          return this.getRawNextRunAfter(trigger, new Date(notBefore.getTime() - 1))
+        }
+        const intervalMs = trigger.intervalMs
+        if (!intervalMs || intervalMs <= 0) return undefined
+        const steps = Math.ceil((notBefore.getTime() - excludedSlot.getTime()) / intervalMs)
+        return new Date(excludedSlot.getTime() + steps * intervalMs)
+      },
+      trigger.excludedDates,
+      trigger.timezone
+    )
   }
 
   /**

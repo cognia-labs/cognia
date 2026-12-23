@@ -46,6 +46,7 @@ import type {
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
 import { getRunStepOutputs } from "./run-from-step"
 import { isWorkflowDeploymentControlPlaneEnabled } from "./feature-flags"
+import { isWorkflowTriggerPaused, WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
 import { resolveTeamWorkflowKnowledgeBaseIds } from "../nodes/teams/team-runtime-port"
 import { deriveExternalSessionPermission } from "@/lib/ai/agent/external/policy/permission-cascade"
 import type { WorkflowCompletedPayload } from "./workflow-completion-fanout"
@@ -199,6 +200,26 @@ function assertTriggerBinding(
       `Trigger ${triggerId} is missing, disabled, or not ${triggerKind}`
     )
   }
+}
+
+/**
+ * Refuse an automatic occurrence of a trigger the operator paused. The pause
+ * also disarms the registration, but an occurrence already emitted, queued or
+ * waiting for its boot replay only meets it here. A run a person starts is not
+ * affected.
+ */
+export async function assertTriggerNotPaused(input: {
+  workflowId: string
+  triggerId?: string
+  triggeredBy?: WorkflowTriggeredFrom
+}): Promise<void> {
+  const { workflowId, triggerId } = input
+  if (!triggerId || input.triggeredBy?.source !== "trigger") return
+  if (!isWorkflowTriggerPaused(await getDb().workflows.get(workflowId), triggerId)) return
+  throw new WorkflowAdmissionError(
+    WORKFLOW_TRIGGER_PAUSED_CODE,
+    `Trigger ${triggerId} of workflow ${workflowId} is paused`
+  )
 }
 
 export async function createWorkflowDependencyLockForVersion(
@@ -521,6 +542,7 @@ export async function executeDeployedWorkflow(
         db.workflowRuns,
         db.sessionUsage,
         db.workflowDeployments,
+        db.workflows,
         async () => {
           if (input.signal?.aborted) {
             const error = new Error("Workflow admission aborted")
@@ -538,13 +560,12 @@ export async function executeDeployedWorkflow(
               throw error
             }
           }
-          if (input.admissionCheck) {
-            try {
-              await input.admissionCheck({ localAccountId, now })
-            } catch (error) {
-              admissionCheckError = error
-              throw error
-            }
+          try {
+            await assertTriggerNotPaused(input)
+            await input.admissionCheck?.({ localAccountId, now })
+          } catch (error) {
+            admissionCheckError = error
+            throw error
           }
           // The admission ledger and its externally visible pending run are one
           // durability unit. When overflow.mode === "queue", full slots park the
@@ -672,6 +693,7 @@ async function executeLegacyPublishedWorkflow(
   const version = persistedVersion
   const immutableWorkflow = version.definition
   assertTriggerBinding(immutableWorkflow, input.triggerId, input.triggerKind)
+  await assertTriggerNotPaused(input)
   const runId = input.requestedRunId ?? `run_${nanoid(12)}`
   const traceId = input.traceId ?? generateTraceId()
   const lineage: WorkflowRunLineage = input.lineage ?? {

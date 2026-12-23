@@ -2897,3 +2897,190 @@ describe("audit regressions: A1, A3, A11, and delivery-uncertain retry suppressi
     )
   })
 })
+
+it.each([
+  { type: "cron", cronExpression: "* * * * *", timezone: "UTC" } as const,
+  { type: "interval", intervalMs: 60_000, timezone: "UTC" } as const,
+])("T02: a minute schedule ($type) leaves a whole excluded day in one step", async (trigger) => {
+  const from = new Date("2030-10-01T23:59:00Z")
+  const task = draft({
+    trigger: { ...trigger, excludedDates: ["2030-10-02", "2030-10-03"] },
+    nextRunAt: from,
+    createdAt: from,
+  })
+  const next = (
+    scheduler as unknown as { computeNextAfterSlot(task: ScheduledTask, slot: Date): Date }
+  ).computeNextAfterSlot(task, from)
+  expect(next.toISOString()).toBe("2030-10-04T00:00:00.000Z")
+})
+
+/** Only the clock is faked: fake-indexeddb runs on the real timers. */
+const FAKE_DATE_ONLY: NonNullable<Parameters<typeof jest.useFakeTimers>[0]> = {
+  doNotFake: [
+    "hrtime",
+    "nextTick",
+    "performance",
+    "queueMicrotask",
+    "setImmediate",
+    "clearImmediate",
+    "setInterval",
+    "clearInterval",
+    "setTimeout",
+    "clearTimeout",
+  ],
+}
+
+describe("a slot is judged by when its timer may fire, not by its canonical instant", () => {
+  type Due = (taskId: string, firedAtMs: number) => void
+  let due!: Due
+  let armed!: Map<string, number>
+  const wired = (): SchedulerTimingDriver => ({
+    ...timing(),
+    onDue: (callback) => {
+      due = callback
+    },
+    arm: (taskId, fireAtMs) => {
+      armed.set(taskId, fireAtMs)
+    },
+    disarm: (taskId) => {
+      armed.delete(taskId)
+    },
+  })
+  const boot = async () => {
+    scheduler.stop()
+    armed = new Map()
+    scheduler = createTaskScheduler(wired())
+    await scheduler.initialize()
+  }
+  const HOURLY = { type: "interval", intervalMs: 3_600_000 } as const
+  const SKIP = { runMissedOnStartup: false, missedRunPolicy: "skip" } as const
+  const counted = () => {
+    const executor = jest.fn(async () => ({ success: true }))
+    registerTaskExecutor("test", executor)
+    return executor
+  }
+  /** Fire the task's current arm and let the run it starts settle. */
+  const fire = async (taskId: string) => {
+    due(taskId, armed.get(taskId)!)
+    await settle(60)
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({ ...FAKE_DATE_ONLY, now: Date.parse("2026-10-22T12:00:00Z") })
+    jest.spyOn(Math, "random").mockReturnValue(0.5)
+  })
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  const row = (nextRunAt: string, overrides: Partial<ScheduledTask> = {}) => {
+    const base = draft()
+    return draft({
+      trigger: HOURLY,
+      nextRunAt: new Date(nextRunAt),
+      ...overrides,
+      config: { ...base.config, ...SKIP, ...overrides.config },
+    })
+  }
+
+  it("T01: a sweep inside the jitter window leaves the armed run alone", async () => {
+    const executor = counted()
+    const task = row("2026-10-22T12:00:10Z", { trigger: { ...HOURLY, jitterMs: 10_000 } })
+    await schedulerDb.createTask(task)
+    await boot()
+
+    jest.setSystemTime(Date.parse("2026-10-22T12:00:11Z"))
+    await sweep()
+    expect((await schedulerDb.getTask(task.id))?.nextRunAt).toEqual(task.nextRunAt)
+
+    jest.setSystemTime(armed.get(task.id)!)
+    await fire(task.id)
+    expect(executor).toHaveBeenCalledTimes(1)
+    const [run] = await schedulerDb.getTaskExecutions(task.id)
+    expect(run.scheduledFor).toEqual(task.nextRunAt)
+  })
+
+  it("T01: a restart inside the jitter window still runs the slot", async () => {
+    const executor = counted()
+    const task = row("2026-10-22T11:59:55Z", { trigger: { ...HOURLY, jitterMs: 60_000 } })
+    await schedulerDb.createTask(task)
+    await boot()
+    await sweep()
+    await fire(task.id)
+    expect(executor).toHaveBeenCalledTimes(1)
+  })
+
+  it("T01: jitter wider than the period does not turn the next slot into a backlog", async () => {
+    const executor = counted()
+    const task = row("2026-10-22T12:00:00Z", {
+      trigger: { type: "interval", intervalMs: 60_000, jitterMs: 300_000 },
+    })
+    await schedulerDb.createTask(task)
+    await boot()
+    jest.setSystemTime(armed.get(task.id)!)
+    await fire(task.id)
+    expect(executor).toHaveBeenCalledTimes(1)
+  })
+
+  it("a sweep does not take a slot whose timer is being answered", async () => {
+    const executor = counted()
+    const task = row("2026-10-22T12:00:10Z")
+    await schedulerDb.createTask(task)
+    await boot()
+    jest.setSystemTime(Date.parse("2026-10-22T12:00:10.005Z"))
+    const read = holdCall("getTask", "answerDueSlot")
+    due(task.id, armed.get(task.id)!)
+    await read.entered
+    await sweep()
+    read.release()
+    await settle(60)
+    expect(executor).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ["one slot", 4 * 60_000],
+    ["many slots", 300 * 60_000],
+  ])("T03: %s that expired before boot follows the skip policy", async (_label, lateMs) => {
+    const executor = counted()
+    const task = row(new Date(Date.now() - lateMs).toISOString(), {
+      trigger: { type: "interval", intervalMs: 300_000 },
+      config: { ...draft().config, ...SKIP, catchupWindowMs: 10_000 },
+    })
+    await schedulerDb.createTask(task)
+    await boot()
+    await fire(task.id)
+    expect(executor).not.toHaveBeenCalled()
+    const next = (await schedulerDb.getTask(task.id))!.nextRunAt!
+    expect(next.getTime()).toBeGreaterThan(Date.now())
+    expect(armed.get(task.id)).toBe(next.getTime())
+  })
+
+  it("T03: one slot that expired before boot is replayed when the policy says so", async () => {
+    const executor = counted()
+    const task = row(new Date(Date.now() - 4 * 60_000).toISOString(), {
+      trigger: { type: "interval", intervalMs: 300_000 },
+      config: { ...draft().config, missedRunPolicy: "latest" },
+    })
+    await schedulerDb.createTask(task)
+    await boot()
+    await fire(task.id)
+    expect(executor).toHaveBeenCalledTimes(1)
+    const [run] = await schedulerDb.getTaskExecutions(task.id)
+    expect(run.triggerSource).toBe("catch-up")
+  })
+
+  it.each([
+    ["exactly on time", 0, 1],
+    ["a throttled timer's lateness", 59_000, 1],
+    ["a sleep through the slot", 50 * 60_000, 0],
+  ])("T03: %s after boot starts %i ms late", async (_label, lateMs, runs) => {
+    const executor = counted()
+    const slot = Date.parse("2026-10-22T12:00:10Z")
+    const task = row(new Date(slot).toISOString())
+    await schedulerDb.createTask(task)
+    await boot()
+    jest.setSystemTime(slot + lateMs)
+    await fire(task.id)
+    expect(executor).toHaveBeenCalledTimes(runs)
+  })
+})

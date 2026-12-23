@@ -65,6 +65,15 @@ describe("trigger pause overrides (WF-07)", () => {
     expect([...pausedTriggerIdsOf(row)]).toEqual(["cron"])
   })
 
+  it("drops the slots a paused trigger still owed (T04)", async () => {
+    const cron = { watermarkAt: 40, scheduleKey: "k", owedSlots: [30, 40], lastTriggeredSlotAt: 20 }
+    await getDb().workflows.put({ ...workflow(), triggerCronState: { cron } })
+    await setWorkflowTriggerPaused("wf_p", "cron", true, 50)
+    expect((await getDb().workflows.get("wf_p"))!.triggerCronState).toEqual({
+      cron: { watermarkAt: 50, scheduleKey: "k", lastTriggeredSlotAt: 20 },
+    })
+  })
+
   it("keeps the original pause time when paused twice and clears the field on resume", async () => {
     await getDb().workflows.put(workflow())
     await setWorkflowTriggerPaused("wf_p", "cron", true, 50)

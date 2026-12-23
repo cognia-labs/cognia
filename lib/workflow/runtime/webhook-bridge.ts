@@ -7,17 +7,25 @@
  * through `projectWorkflowTriggerRegistrations`, which resolves the active
  * deployment and passes the draft row's pause overrides. Registering a draft
  * would arm a schedule admission then refuses (or runs the older version).
- * In web mode the underlying `safeInvoke` calls all no-op gracefully.
+ * A shell without a native plane arms nothing and records who does.
  */
 
 import { recordTriggerRegistration } from "./trigger-registration-health"
 import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
-import { validateWorkflowCronExpression } from "@/lib/scheduler/cron-parser"
+import {
+  validateWorkflowCronExpression,
+  validateWorkflowCronTimezone,
+} from "@/lib/scheduler/cron-parser"
 import {
   syncPluginTriggerInstances,
   unsyncPluginTriggerInstances,
 } from "@/lib/workflow/triggers/lifecycle"
-import { registerTrigger, unregisterTrigger, getWebhookUrl } from "./tauri-bridge"
+import {
+  registerTrigger,
+  unregisterTrigger,
+  getWebhookUrl,
+  type TriggerRegistrar,
+} from "./tauri-bridge"
 import { isLocalWorkflowHostRef } from "./local-host-ref"
 
 interface FileWatchParams {
@@ -175,16 +183,19 @@ async function syncWorkflowTriggersNow(
   await settleTriggerOperations(
     triggers.map(async (node) => {
       try {
-        const registered = desired.has(node.id)
+        const status = desired.has(node.id)
           ? await syncOneTrigger(workflow.id, node, awaitResponse, !paused.has(node.id))
-          : false
-        if (registered) previous.set(node.id, node.type)
-        recordTriggerRegistration({
-          workflowId: workflow.id,
-          triggerId: node.id,
-          status: registered ? "registered" : "skipped",
-        })
+          : "skipped"
+        if (status === "registered") previous.set(node.id, node.type)
+        recordTriggerRegistration({ workflowId: workflow.id, triggerId: node.id, status })
       } catch (error) {
+        // The daemon keeps what an earlier version registered when it refuses
+        // the replacement, and would go on starting this version on that one's
+        // terms. An unarmed trigger that says it failed is the safer state.
+        await unregisterTrigger(workflow.id, node.id).then(
+          () => previous.delete(node.id),
+          () => undefined
+        )
         recordTriggerRegistration({
           workflowId: workflow.id,
           triggerId: node.id,
@@ -227,6 +238,14 @@ function validateTriggerForSync(node: WorkflowNode): void {
         (validation.error ?? "invalid expression")
     )
   }
+  const timezone = cronTimezone(node.data.params as CronParams)
+  const zone = timezone === undefined ? undefined : validateWorkflowCronTimezone(timezone)
+  if (zone && !zone.valid) throw new Error(`Cannot register workflow cron: ${zone.error}`)
+}
+
+/** The daemon parses the name as given: a blank one means the Host's zone. */
+function cronTimezone(params: CronParams): string | undefined {
+  return params.timezone?.trim() || undefined
 }
 
 /**
@@ -248,7 +267,7 @@ async function syncOneTrigger(
   node: WorkflowNode,
   awaitResponse: boolean,
   enabled: boolean
-): Promise<boolean> {
+): Promise<TriggerRegistrar | "skipped"> {
   const baseInput = {
     workflowId,
     triggerId: node.id,
@@ -260,16 +279,15 @@ async function syncOneTrigger(
     case "trigger.cron": {
       const cronParams = params as CronParams
       const expression = cronParams.cron ?? ""
-      await registerTrigger({
+      return registerTrigger({
         ...baseInput,
         cron: expression,
-        timezone: cronParams.timezone,
+        timezone: cronTimezone(cronParams),
       })
-      return true
     }
     case "trigger.webhook": {
       const webhookParams = params as WebhookParams
-      await registerTrigger({
+      return registerTrigger({
         ...baseInput,
         webhookPath: webhookParams.path,
         webhookMethod: webhookParams.method,
@@ -283,13 +301,12 @@ async function syncOneTrigger(
             : undefined,
         webhookDeliveryIdHeader: webhookParams.deliveryIdHeader?.trim() || undefined,
       })
-      return true
     }
     case "trigger.file.watch": {
       // Only reached for a watch this Host should arm (see `armed` above):
       // the Host a run is pinned to installs its own from its own boot sync.
       const watchParams = params as FileWatchParams
-      await registerTrigger({
+      return registerTrigger({
         ...baseInput,
         fileWatchRoot: watchParams.root,
         fileWatchGlobs: watchParams.globs,
@@ -302,7 +319,6 @@ async function syncOneTrigger(
         fileWatchCatchUpOnStart: watchParams.catchUpOnStart,
         fileWatchMaxFiresPerMinute: watchParams.maxFiresPerMinute,
       })
-      return true
     }
     case "trigger.connector.inbound":
     case "trigger.connector.system":
@@ -313,11 +329,12 @@ async function syncOneTrigger(
     case "trigger.desktop.event":
     case "trigger.team":
     case "trigger.manual":
-      // No Rust state for these — they ride existing TS hooks or synthesized runs.
+      // No Rust state for these — they ride existing TS hooks or synthesized
+      // runs, so every shell that runs this module serves them itself.
       await registerTrigger(baseInput)
-      return true
+      return "registered"
     default:
-      return false
+      return "skipped"
   }
 }
 

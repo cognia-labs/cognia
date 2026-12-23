@@ -87,6 +87,39 @@ export function applyJitter(
   return baseMs + Math.floor(rng() * (jitterMs + 1))
 }
 
+/**
+ * How late a timer may deliver a slot and still be running it, not catching it
+ * up: two minutes, because browsers check a hidden tab's timers once a minute.
+ */
+export const TIMER_LATENESS_GRACE_MS = 120_000
+
+/** Last instant a slot may be armed for: the slot itself plus its whole jitter. */
+export function slotWindowEndMs(slot: Date, jitterMs: number | undefined): number {
+  return slot.getTime() + (jitterMs && jitterMs > 0 ? jitterMs : 0)
+}
+
+/**
+ * Whether a recurring slot was missed, so the missed-run policy decides it,
+ * rather than merely delivered late by its timer. It was missed when it had
+ * run out before this process's clock started, when the clock was away for
+ * longer than a timer is ever late, or when the slot after it has run out too.
+ */
+export function isSlotMissed(input: {
+  slot: Date
+  /** The slot after `slot`, when there is one. */
+  nextSlot?: Date
+  jitterMs?: number
+  now: Date
+  clockStartedAtMs: number
+}): boolean {
+  const nowMs = input.now.getTime()
+  const windowEnd = slotWindowEndMs(input.slot, input.jitterMs)
+  if (windowEnd >= nowMs) return false
+  if (windowEnd < input.clockStartedAtMs) return true
+  if (nowMs - windowEnd > TIMER_LATENESS_GRACE_MS) return true
+  return !!input.nextSlot && slotWindowEndMs(input.nextSlot, input.jitterMs) <= nowMs
+}
+
 /** Whether the task's `endAt` bound has passed (inclusive). */
 export function isPastEndAt(task: ScheduledTask, now: Date): boolean {
   return task.endAt instanceof Date && now.getTime() >= task.endAt.getTime()
@@ -420,26 +453,35 @@ export function isExcludedDate(
   return excludedDates.includes(key)
 }
 
+/** First instant whose calendar date in `timezone` is later than `date`'s. */
+export function startOfNextDateInTimezone(date: Date, timezone?: string): Date {
+  const key = formatDateKeyInTimezone(date, timezone)
+  let sameDate = date.getTime()
+  // No civil day lasts 48 hours, so this instant is always on a later date.
+  let laterDate = sameDate + 48 * 60 * 60 * 1000
+  while (laterDate - sameDate > 1) {
+    const middle = Math.floor((sameDate + laterDate) / 2)
+    if (formatDateKeyInTimezone(new Date(middle), timezone) === key) sameDate = middle
+    else laterDate = middle
+  }
+  return new Date(laterDate)
+}
+
 /**
- * Advance `candidate` forward via `nextAfter` until it lands outside
- * `excludedDates`. Bounded by `maxSkips` so misconfigured schedules never loop.
+ * The first slot from `candidate` on that is outside `excludedDates`. An
+ * excluded date is left in one step, however many slots it holds:
+ * `firstSlotFrom` solves the schedule again from the start of the next date.
+ * Every step uses up an excluded date, so the walk always ends.
  */
 export function advancePastExcludedDates(
   candidate: Date | undefined,
-  nextAfter: (cursor: Date) => Date | undefined,
+  firstSlotFrom: (notBefore: Date, excludedSlot: Date) => Date | undefined,
   excludedDates?: readonly string[],
-  timezone?: string,
-  maxSkips: number = 400
+  timezone?: string
 ): Date | undefined {
-  if (!candidate || !excludedDates || excludedDates.length === 0) return candidate
-  let current: Date | undefined = candidate
-  let skips = 0
+  let current = candidate
   while (current && isExcludedDate(current, excludedDates, timezone)) {
-    if (skips >= maxSkips) return undefined
-    const next = nextAfter(current)
-    if (!next || next.getTime() <= current.getTime()) return undefined
-    current = next
-    skips += 1
+    current = firstSlotFrom(startOfNextDateInTimezone(current, timezone), current)
   }
   return current
 }

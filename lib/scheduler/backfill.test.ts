@@ -104,6 +104,26 @@ describe("enumerateBackfillSlots", () => {
     ])
   })
 
+  it.each([
+    { type: "cron", cronExpression: "* * * * *" } as const,
+    { type: "interval", intervalMs: 60_000 } as const,
+  ])("reaches the slots after a long excluded stretch of a minute schedule ($type)", (trigger) => {
+    const excludedDates = ["2026-06-02", "2026-06-03", "2026-06-04", "2026-06-05"]
+    const slots = enumerateBackfillSlots(
+      makeTask({
+        createdAt: new Date("2026-06-01T00:00:00Z"),
+        trigger: { ...trigger, timezone: "UTC", excludedDates },
+      }),
+      new Date("2026-06-02T00:00:00Z"),
+      new Date("2026-06-06T23:59:00Z"),
+      2
+    )
+    expect(slots.map((d) => d.toISOString())).toEqual([
+      "2026-06-06T00:00:00.000Z",
+      "2026-06-06T00:01:00.000Z",
+    ])
+  })
+
   it("enumerates interval slots phase-anchored on createdAt", () => {
     const task = makeTask({
       trigger: { type: "interval", intervalMs: 3_600_000 }, // hourly

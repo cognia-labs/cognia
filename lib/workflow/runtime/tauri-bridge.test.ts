@@ -35,7 +35,7 @@ describe("tauri-bridge (web mode, no Tauri globals)", () => {
     await expect(respondToWebhook("whr_2", { status: 204, body: "" })).resolves.toBe(false)
   })
 
-  it("registerTrigger resolves without throwing", async () => {
+  it("registerTrigger arms nothing and says nobody will (T09)", async () => {
     await expect(
       registerTrigger({
         workflowId: "wf",
@@ -45,7 +45,7 @@ describe("tauri-bridge (web mode, no Tauri globals)", () => {
         webhookPath: "x",
         webhookAwaitResponse: true,
       })
-    ).resolves.toBeUndefined()
+    ).resolves.toBe("unhosted")
   })
 
   it("reloadInFlightRuns returns an empty list in web mode", async () => {
@@ -134,7 +134,7 @@ describe("tauri-bridge listeners (non-Tauri host with an events plane)", () => {
     expect(subscribe).toHaveBeenLastCalledWith("workflow:resume", expect.any(Function))
   })
 
-  it("degrades to a no-op when the transport cannot subscribe", async () => {
+  it("rejects when the subscription fails (T08)", async () => {
     jest.doMock("@/lib/tauri", () => ({
       transport: {
         subscribe: () => {
@@ -143,13 +143,21 @@ describe("tauri-bridge listeners (non-Tauri host with an events plane)", () => {
       },
     }))
     const { listenTriggerEvents } = await import("./tauri-bridge")
-    const stop = await listenTriggerEvents(() => {})
-    expect(stop()).toBeUndefined()
-    jest.resetModules()
+    await expect(listenTriggerEvents(() => {})).rejects.toThrow("no events plane")
+  })
+
+  it("accepts a transport without events only on a shell that arms nothing (T08)", async () => {
     jest.doMock("@/lib/tauri", () => ({ transport: {} }))
-    const mod = await import("./tauri-bridge")
-    const stop2 = await mod.listenTriggerEvents(() => {})
-    expect(stop2()).toBeUndefined()
+    const web = await import("./tauri-bridge")
+    expect((await web.listenTriggerEvents(() => {}))()).toBeUndefined()
+    ;(globalThis as { __COGNIA_HEADLESS__?: unknown }).__COGNIA_HEADLESS__ = true
+    try {
+      jest.resetModules()
+      const brain = await import("./tauri-bridge")
+      await expect(brain.listenTriggerEvents(() => {})).rejects.toThrow("workflow:trigger")
+    } finally {
+      delete (globalThis as { __COGNIA_HEADLESS__?: unknown }).__COGNIA_HEADLESS__
+    }
   })
 })
 
@@ -202,6 +210,12 @@ describe("tauri-bridge listeners (Tauri mode)", () => {
     expect(listen).toHaveBeenCalledWith("workflow:resume", expect.any(Function))
     expect(() => stop()).not.toThrow()
     expect(throwing).toHaveBeenCalledTimes(1)
+  })
+
+  it("rejects when Tauri refuses the subscription (T08)", async () => {
+    const { bridge, listen } = await loadBridgeWithMockedListen(() => {})
+    listen.mockRejectedValueOnce(new Error("event.listen not allowed"))
+    await expect(bridge.listenTriggerEvents(() => {})).rejects.toThrow("not allowed")
   })
 
   it("still delivers event payloads to the handler", async () => {

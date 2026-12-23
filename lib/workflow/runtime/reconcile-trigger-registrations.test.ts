@@ -1,10 +1,16 @@
-import { reconcileWorkflowTriggerRegistrations } from "./reconcile-trigger-registrations"
+import {
+  projectWorkflowTriggerRegistrations,
+  reconcileWorkflowTriggerRegistrations,
+} from "./reconcile-trigger-registrations"
 import {
   getWorkflowTriggerHealth,
+  offerTriggerListenerRetry,
   resetWorkflowTriggerHealthForTest,
 } from "./trigger-registration-health"
 import { listWorkflows } from "@/lib/db/workflows"
 import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
+import { reconcileWorkflowCronTriggers } from "./cron-catchup"
+import { hasNativeWorkflowPlane } from "./tauri-bridge"
 import { syncWorkflowTriggers, unsyncWorkflowTriggers } from "./webhook-bridge"
 
 jest.mock("@/lib/db/workflows", () => ({ listWorkflows: jest.fn() }))
@@ -13,6 +19,8 @@ jest.mock("./webhook-bridge", () => ({
   syncWorkflowTriggers: jest.fn(),
   unsyncWorkflowTriggers: jest.fn(),
 }))
+jest.mock("./cron-catchup", () => ({ reconcileWorkflowCronTriggers: jest.fn() }))
+jest.mock("./tauri-bridge", () => ({ hasNativeWorkflowPlane: jest.fn(() => true) }))
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -77,4 +85,24 @@ it("registers the deployed version with the draft row's pause overrides (WF-07)"
     signal: undefined,
     pausedTriggerIds: new Set(["cron"]),
   })
+})
+
+it("answers for missed slots only on the Host whose daemon runs the schedule (T09)", async () => {
+  const workflow = { id: "cron", nodes: [] }
+  jest.mocked(listWorkflows).mockResolvedValue([workflow] as never)
+  jest.mocked(resolveWorkflowDeployment).mockResolvedValue({ workflow } as never)
+  jest.mocked(hasNativeWorkflowPlane).mockReturnValueOnce(false)
+  await reconcileWorkflowTriggerRegistrations()
+  expect(reconcileWorkflowCronTriggers).not.toHaveBeenCalled()
+  await reconcileWorkflowTriggerRegistrations()
+  expect(reconcileWorkflowCronTriggers).toHaveBeenCalledWith(workflow, { signal: undefined })
+})
+
+it("retries a failed event subscription when a trigger is registered again (T08)", async () => {
+  const install = jest.fn().mockResolvedValue(undefined)
+  offerTriggerListenerRetry(install)
+  jest.mocked(resolveWorkflowDeployment).mockResolvedValue(undefined)
+  await projectWorkflowTriggerRegistrations({ id: "wf", nodes: [] } as never)
+  await projectWorkflowTriggerRegistrations({ id: "wf", nodes: [] } as never)
+  expect(install).toHaveBeenCalledTimes(1)
 })

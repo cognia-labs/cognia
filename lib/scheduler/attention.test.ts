@@ -245,6 +245,21 @@ describe("itemAttention", () => {
     expect(clearedAfterNewRun).toBeNull()
   })
 
+  it("says a capped missed count is a lower bound (T12)", () => {
+    const missedSummary = {
+      at: 2_000,
+      policy: "skip" as const,
+      missedCount: 1_000,
+      missedCountIsLowerBound: true,
+      replayedCount: 0,
+      expiredCount: 0,
+      skippedCount: 1,
+    }
+    expect(
+      itemAttention(item("workflow", "w", { missedSummary }), { hostSupport: supported })
+    ).toMatchObject({ kind: "missed-runs", count: 1_000, countIsLowerBound: true })
+  })
+
   it("reports notification delivery failures separately even when the run itself succeeded", () => {
     const signal = itemAttention(item("app", "a"), {
       task: task("a"),

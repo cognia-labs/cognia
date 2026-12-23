@@ -26,6 +26,7 @@ import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual
 import { WorkflowAdmissionError } from "./execution-authority"
 import type { WorkflowAdmissionReceipt } from "./placed-trigger"
 import { respondToWebhook } from "./tauri-bridge"
+import { WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
 
 /** Receipt header naming the admitted run. Lower-case: HTTP header names fold. */
 export const WEBHOOK_RUN_ID_HEADER = "x-cognia-run-id"
@@ -84,6 +85,8 @@ function rejectionStatus(code: string): number {
     case "input-schema-violation":
       return 422
     case "workflow-concurrency-limit":
+    // What the router answers for a webhook it already registered as paused.
+    case WORKFLOW_TRIGGER_PAUSED_CODE:
       return 503
     default:
       // A stale trigger binding, a dependency that is not deployed or cycles,

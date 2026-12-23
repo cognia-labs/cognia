@@ -1,3 +1,4 @@
+import cronDialect from "@/test-fixtures/scheduler/cron-dialect.json"
 import {
   KNOWN_KINDS,
   PARAMS_SCHEMAS,
@@ -104,7 +105,7 @@ describe("WORKFLOW_NODE_KINDS ↔ PARAMS_SCHEMAS parity", () => {
 })
 
 describe("trigger schemas", () => {
-  it("trigger.cron requires a 5-field expression", () => {
+  it("trigger.cron requires a cron expression", () => {
     expect(PARAMS_SCHEMAS["trigger.cron"].safeParse({ cron: "" }).success).toBe(false)
     expect(PARAMS_SCHEMAS["trigger.cron"].safeParse({ cron: "every monday" }).success).toBe(false)
     expect(PARAMS_SCHEMAS["trigger.cron"].safeParse({ cron: "0 9 * * 1-5" }).success).toBe(true)
@@ -126,6 +127,22 @@ describe("trigger schemas", () => {
         missedRunPolicy: "invalid-policy",
       }).success
     ).toBe(false)
+  })
+
+  it.each(cronDialect.cases)(
+    "trigger.cron takes $expression as the daemon does (T10)",
+    (vector) => {
+      const { success } = PARAMS_SCHEMAS["trigger.cron"].safeParse({ cron: vector.expression })
+      expect(success).toBe(vector.accepted)
+    }
+  )
+
+  it("trigger.cron refuses a timezone the daemon cannot parse (T07)", () => {
+    const parse = (timezone: string) =>
+      PARAMS_SCHEMAS["trigger.cron"].safeParse({ cron: "0 9 * * *", timezone })
+    expect(parse("Asia/Shanghai").success).toBe(true)
+    expect(parse("").success).toBe(true)
+    expect(parse("+08:00").error?.issues[0].message).toBe("cronTimezone")
   })
 
   it("action.team.task.dispatch enforces non-empty string fields (regression: requiredString was uncalled)", () => {

@@ -120,12 +120,32 @@ describe("toUnifiedTrigger", () => {
     expect(u.triggerSummary).toEqual({
       type: "cron",
       cron: "0 9 * * *",
+      cronDialect: "workflow",
       eventType: "trigger.cron",
       timezone: "UTC",
     })
     expect(u.nextRunAt).toBe(Date.UTC(2026, 0, 1, 9, 0, 0))
     expect(u.capabilities).toEqual({ runNow: true, pause: true, edit: false, delete: false })
     expect(u.origin.deepLinkHref).toBe("/workflows/editor?id=wf-1")
+  })
+
+  it("shows the date the daemon fires, which needs both the day and the weekday (T11)", () => {
+    const u = toUnifiedTrigger(entry({ cron: "0 0 13 * 5" }), Date.UTC(2026, 5, 1))
+    expect(u.nextRunAt).toBe(Date.UTC(2026, 10, 13))
+  })
+
+  it.each([
+    ["unhosted", "unknown", false],
+    ["paired-host", "active", true],
+  ] as const)("shows a %s schedule for what it is (T09)", (status, shown, fires) => {
+    const u = toUnifiedTrigger(
+      entry({
+        registration: { workflowId: "wf-1", triggerId: "trigger-1", status, recordedAt: 1 },
+      })
+    )
+    expect(u.status).toBe(shown)
+    expect(u.nextRunAt !== undefined).toBe(fires)
+    expect(u.registration?.state).toBe(status)
   })
 
   it("maps a paused schedule to paused with no next fire", () => {
@@ -206,6 +226,23 @@ describe("createWorkflowSource", () => {
     const stubs = makeStubs()
     const items = await createWorkflowSource(stubs).list()
     expect(items.map((item) => item.unifiedId)).toEqual(["workflow:wf-1:trigger-1"])
+  })
+
+  it("shows an armed schedule as failed while nobody receives its events (T08)", async () => {
+    const armed = {
+      workflowId: "wf-1",
+      triggerId: "trigger-1",
+      status: "registered" as const,
+      recordedAt: 1,
+    }
+    const listener = { status: "failed" as const, error: "event plane refused", recordedAt: 2 }
+    const [item] = await createWorkflowSource({
+      ...makeStubs(),
+      getRegistrationHealth: () => ({ registrations: [armed], listener }),
+    }).list()
+    expect(item.status).toBe("unknown")
+    expect(item.nextRunAt).toBeUndefined()
+    expect(item.registration).toMatchObject({ state: "failed", error: "event plane refused" })
   })
 
   it("loads recent workflow runs through the source contract", async () => {

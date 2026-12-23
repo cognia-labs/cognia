@@ -104,6 +104,35 @@ describe("KindFactsSection", () => {
     expect(screen.getByText(/3 missed \(1 replayed, 2 skipped\)/)).toBeInTheDocument()
   })
 
+  it("says who runs the schedule and that a capped missed count is a minimum (T09, T12)", () => {
+    liveQueryResults["listWorkflowSchedules"] = {
+      workflowId: "w1",
+      triggerId: "t",
+      cron: "* * * * *",
+      missedRunPolicy: "skip",
+      published: true,
+      paused: false,
+      lastMissed: {
+        at: 1,
+        policy: "skip",
+        missedCount: 1000,
+        missedCountIsLowerBound: true,
+        replayedSlots: [],
+        expiredSlots: [],
+        skippedSlots: [1],
+      },
+    }
+    const shown = (state: "paired-host" | "unhosted") => ({
+      ...item("workflow", "w1:t"),
+      registration: { configuredStatus: "active" as const, state },
+    })
+    const { rerender } = render(<KindFactsSection item={shown("paired-host")} />)
+    expect(screen.getByText("The paired Host runs it")).toBeInTheDocument()
+    expect(screen.getByText(/1000\+ missed \(0 replayed, 1000\+ skipped\)/)).toBeInTheDocument()
+    rerender(<KindFactsSection item={shown("unhosted")} />)
+    expect(screen.getByText(/no Host here can run it/)).toBeInTheDocument()
+  })
+
   it("says a draft-only schedule waits for a publish", () => {
     liveQueryResults["listWorkflowSchedules"] = {
       workflowId: "w1",

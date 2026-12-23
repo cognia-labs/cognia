@@ -25,7 +25,7 @@ import type {
   RegisterTriggerInput,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { notifyCompanionsOfRunState } from "./companion-run-events"
-import { detectHostProfile } from "@/lib/platform/capabilities"
+import { detectHostProfile, hasHostRuntime } from "@/lib/platform/capabilities"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import type {
   WorkflowWaitEvent,
@@ -129,11 +129,20 @@ export async function persistRunState(input: PersistRunStateInput): Promise<void
   }
 }
 
-/** Register / update a trigger row. Causes the Rust daemon to reload its schedule. */
-export async function registerTrigger(input: RegisterTriggerInput): Promise<void> {
+/** Who fires a trigger registered from this shell. */
+export type TriggerRegistrar = "registered" | "paired-host" | "unhosted"
+
+/**
+ * Register / update a trigger row. Causes the Rust daemon to reload its
+ * schedule. A shell without a native plane registers nothing and says who
+ * does: the Host it is paired with, or nobody.
+ */
+export async function registerTrigger(input: RegisterTriggerInput): Promise<TriggerRegistrar> {
+  if (!hasNativeWorkflowPlane()) return hasHostRuntime() ? "paired-host" : "unhosted"
   // Same `{ input }` wrapping as `persistRunState`: the daemon never saw a
   // cron, webhook or file-watch registration while this sent the bare object.
   await requiredInvoke("workflow_register_trigger", { input })
+  return "registered"
 }
 
 export async function unregisterTrigger(workflowId: string, triggerId: string): Promise<void> {
@@ -244,8 +253,9 @@ export async function getWebhookUrl(workflowId: string, triggerId: string): Prom
  * headless Node backend's `CompanionTransport` (`/internal/events`) subscribes to the
  * `workflow:trigger` channel that cognia-server's Rust cron daemon and webhook
  * router publish (`HeadlessWorkflowEmitter`), and a companion device on
- * `/ws/events` likewise. Hosts whose transport has no event plane (the web
- * stub) return a no-op unsubscribe.
+ * `/ws/events` likewise. A shell with no event plane (the web stub) returns a
+ * no-op unsubscribe. A failed subscription rejects: a daemon that keeps firing
+ * at nobody must not look like a working one.
  *
  * The Tauri unsubscribe is wrapped in `safeUnlisten` — Tauri's injected
  * `unregisterListener` throws (as an unhandled rejection) when the
@@ -254,33 +264,28 @@ export async function getWebhookUrl(workflowId: string, triggerId: string): Prom
  */
 export async function listenTriggerEvents(handler: (event: unknown) => void): Promise<() => void> {
   if (!isTauri()) return subscribeViaTransport("workflow:trigger", handler)
-  try {
-    const mod = await import("@tauri-apps/api/event")
-    const stop = await mod.listen("workflow:trigger", (e) => handler(e.payload))
-    return () => safeUnlisten(stop)
-  } catch {
-    return () => undefined
-  }
+  const mod = await import("@tauri-apps/api/event")
+  const stop = await mod.listen("workflow:trigger", (e) => handler(e.payload))
+  return () => safeUnlisten(stop)
 }
 
 /**
  * Subscribe to a host event channel through the process-wide transport
  * (`lib/tauri` live binding, so a headless/CLI host that swapped the transport
- * is honoured). Returns a no-op unsubscribe when the transport cannot deliver
- * events (web stub) or the subscription throws.
+ * is honoured).
  */
 async function subscribeViaTransport(
   channel: string,
   handler: (event: unknown) => void
 ): Promise<() => void> {
-  try {
-    const { transport } = await import("@/lib/tauri")
-    if (typeof transport.subscribe !== "function") return () => undefined
-    const unsubscribe = transport.subscribe<unknown>(channel, (payload) => handler(payload))
-    return typeof unsubscribe === "function" ? unsubscribe : () => undefined
-  } catch {
+  const { transport } = await import("@/lib/tauri")
+  if (typeof transport.subscribe !== "function") {
+    if (hasNativeWorkflowPlane()) {
+      throw new Error(`This Host's transport cannot subscribe to ${channel}`)
+    }
     return () => undefined
   }
+  return transport.subscribe<unknown>(channel, (payload) => handler(payload))
 }
 
 /**
@@ -304,11 +309,7 @@ export async function respondToWebhook(
 
 export async function listenResumeEvents(handler: (event: unknown) => void): Promise<() => void> {
   if (!isTauri()) return subscribeViaTransport("workflow:resume", handler)
-  try {
-    const mod = await import("@tauri-apps/api/event")
-    const stop = await mod.listen("workflow:resume", (e) => handler(e.payload))
-    return () => safeUnlisten(stop)
-  } catch {
-    return () => undefined
-  }
+  const mod = await import("@tauri-apps/api/event")
+  const stop = await mod.listen("workflow:resume", (e) => handler(e.payload))
+  return () => safeUnlisten(stop)
 }

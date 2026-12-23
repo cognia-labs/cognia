@@ -11,7 +11,7 @@
 
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import { getNextCronTime } from "./cron-parser"
-import { isExcludedDate } from "./runtime-policy"
+import { isExcludedDate, startOfNextDateInTimezone } from "./runtime-policy"
 
 /** Hard cap on enumerated slots to prevent runaway ranges. */
 export const BACKFILL_MAX_SLOTS = 1000
@@ -98,15 +98,14 @@ export function enumerateBackfillSlots(
     // getNextCronTime returns the next occurrence strictly after the cursor,
     // so starting 1ms early makes `start` itself eligible.
     let cursor = new Date(start.getTime() - 1)
-    let scanned = 0
-    const maxScan = maxSlots + 4000
-    while (slots.length < maxSlots && scanned < maxScan) {
+    while (slots.length < maxSlots) {
       const next = getNextCronTime(trigger.cronExpression, cursor, trigger.timezone)
       if (!next || next.getTime() > end.getTime()) break
-      scanned += 1
-      if (!isExcludedDate(next, trigger.excludedDates, trigger.timezone)) {
-        slots.push(next)
+      if (isExcludedDate(next, trigger.excludedDates, trigger.timezone)) {
+        cursor = new Date(startOfNextDateInTimezone(next, trigger.timezone).getTime() - 1)
+        continue
       }
+      slots.push(next)
       cursor = next
     }
     return slots
@@ -118,20 +117,16 @@ export function enumerateBackfillSlots(
     // First slot is base + 1 interval; find the first k whose slot is >= start.
     const k0 = Math.max(1, Math.ceil((start.getTime() - baseMs) / intervalMs))
     const slots: Date[] = []
-    let scanned = 0
-    const maxScan = maxSlots + 4000
-    for (
-      let t = baseMs + k0 * intervalMs;
-      t <= end.getTime() && slots.length < maxSlots && scanned < maxScan;
-      t += intervalMs
-    ) {
-      scanned += 1
-      if (t >= start.getTime()) {
-        const slot = new Date(t)
-        if (!isExcludedDate(slot, trigger.excludedDates, trigger.timezone)) {
-          slots.push(slot)
-        }
+    let t = baseMs + k0 * intervalMs
+    while (t <= end.getTime() && slots.length < maxSlots) {
+      const slot = new Date(t)
+      if (isExcludedDate(slot, trigger.excludedDates, trigger.timezone)) {
+        const resumeAt = startOfNextDateInTimezone(slot, trigger.timezone).getTime()
+        t += Math.ceil((resumeAt - t) / intervalMs) * intervalMs
+        continue
       }
+      slots.push(slot)
+      t += intervalMs
     }
     return slots
   }

@@ -63,6 +63,8 @@ export interface AttentionSignal {
   processCount?: number
   /** Consecutive failures, or tasks owned by the source near its quota. */
   count?: number
+  /** For `missed-runs`: the count stopped at its cap. */
+  countIsLowerBound?: boolean
   /** The quota the count is measured against. */
   limit?: number
   /** Which source failed to load, or which source is near its quota. */
@@ -258,6 +260,7 @@ export function itemAttention(
       severity: "attention",
       ...base,
       count: droppedMissedCount,
+      ...(item.missedSummary.missedCountIsLowerBound ? { countIsLowerBound: true } : {}),
       detail: item.missedSummary.policy,
     }
   }

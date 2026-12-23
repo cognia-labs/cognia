@@ -1,5 +1,8 @@
 import {
   getWorkflowTriggerHealth,
+  offerTriggerListenerRetry,
+  recordTriggerListener,
+  retryTriggerListener,
   recordTriggerRegistration,
   recordMirrorPersistFailure,
   subscribeWorkflowTriggerHealth,
@@ -69,4 +72,27 @@ it("keeps a bounded set of reported runs, so a host whose mirror stays down does
   expect(recordMirrorPersistFailure(`run-${REPORTED_MIRROR_RUNS_CAP - 1}`, "wf", "down")).toBe(
     false
   )
+})
+
+it("subscribes again once per failed install, however many registrations ask (T08)", async () => {
+  await retryTriggerListener()
+  recordTriggerListener({ error: new Error("refused") })
+  const install = jest
+    .fn()
+    .mockRejectedValueOnce(new Error("still refused"))
+    .mockImplementation(async () => recordTriggerListener("listening"))
+  offerTriggerListenerRetry(install)
+  await retryTriggerListener()
+  expect(getWorkflowTriggerHealth().listener).toMatchObject({ status: "failed", error: "refused" })
+  await Promise.all([retryTriggerListener(), retryTriggerListener()])
+  await retryTriggerListener()
+  expect(install).toHaveBeenCalledTimes(2)
+  expect(getWorkflowTriggerHealth().listener).toMatchObject({ status: "listening" })
+})
+
+it("does not subscribe for an owner that withdrew", async () => {
+  const install = jest.fn()
+  offerTriggerListenerRetry(install)()
+  await retryTriggerListener()
+  expect(install).not.toHaveBeenCalled()
 })

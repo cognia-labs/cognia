@@ -28,6 +28,7 @@ import {
 } from "@/lib/workflow/runtime/issue-event-trigger"
 import { installApprovalNotificationActions } from "@/lib/workflow/runtime/approval-notify"
 import { isTauri } from "@/lib/tauri"
+import { offerTriggerListenerRetry } from "@/lib/workflow/runtime/trigger-registration-health"
 import { reconcileWorkflowTriggerRegistrations } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
 import {
   disposePluginTriggerLifecycle,
@@ -60,9 +61,8 @@ type Disposer = () => void | Promise<void>
  * M2 extends this provider with `initTriggerSubscriptions()` for TS-hook
  * trigger flows (chat, connector inbound, goal completion, terminal command).
  *
- * Web mode: all underlying Tauri calls are no-ops, so the provider mounts
- * cleanly but produces no Rust-side state. The sync loop still runs so
- * follow-up Tauri restarts pick up the existing workflow rows.
+ * Web mode: there is no native plane, so the sync loop arms nothing and only
+ * records who runs each schedule: the paired Host, or nobody.
  */
 export function WorkflowRuntimeProvider({ children }: { children?: React.ReactNode }) {
   const disposersRef = useRef<Disposer[]>([])
@@ -96,7 +96,7 @@ export function WorkflowRuntimeProvider({ children }: { children?: React.ReactNo
     }
 
     void (async () => {
-      try {
+      const installBridge = async () => {
         const triggerDisposer = await installTriggerBridge()
         if (cancelled) {
           triggerDisposer()
@@ -104,7 +104,13 @@ export function WorkflowRuntimeProvider({ children }: { children?: React.ReactNo
         }
         disposers.push(triggerDisposer)
         log.info?.("workflow runtime: trigger bridge installed")
+      }
+      let bridgeFailed = false
+      try {
+        await installBridge()
+        if (cancelled) return
       } catch (err) {
+        bridgeFailed = true
         log.warn?.("workflow runtime: installTriggerBridge failed", {
           error: err instanceof Error ? err.message : String(err),
         })
@@ -199,6 +205,8 @@ export function WorkflowRuntimeProvider({ children }: { children?: React.ReactNo
           error: err instanceof Error ? err.message : String(err),
         })
       }
+      // The Scheduler shows the failure; the next registration subscribes again.
+      if (bridgeFailed && !cancelled) disposers.push(offerTriggerListenerRetry(installBridge))
 
       // Replay any runs the Rust mirror still holds in-flight — e.g. after a
       // webview crash / reload. Runs AFTER trigger sync so a resumed run sees a

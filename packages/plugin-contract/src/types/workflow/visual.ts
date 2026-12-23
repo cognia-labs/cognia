@@ -773,8 +773,10 @@ export interface WorkflowCronMissedSummary {
   at: number
   /** Catch-up policy applied during reconciliation. */
   policy: "skip" | "latest" | "bounded-all"
-  /** Total missed slots detected since the previous watermark. */
+  /** Missed slots detected since the previous watermark. */
   missedCount: number
+  /** The count stopped at its cap: at least this many slots were missed. */
+  missedCountIsLowerBound?: boolean
   /** Scheduled slot timestamps dispatched for catch-up execution. */
   replayedSlots: number[]
   /** Sample of missed slot timestamps dropped because `catchupWindowMs` expired. */
@@ -787,12 +789,21 @@ export interface WorkflowCronMissedSummary {
 
 /** Durable per-account runtime state for one published `trigger.cron` node. */
 export interface WorkflowCronTriggerRuntimeState {
-  /** Last slot or reconciliation instant (epoch ms) already accounted for. */
+  /**
+   * Last slot or reconciliation instant (epoch ms) already accounted for: every
+   * slot up to it was decided, or is still listed in `owedSlots`.
+   */
   watermarkAt: number
   /** Canonical `${cron}\0${timezone}` key; changing the schedule resets the watermark. */
   scheduleKey: string
   /** Most recent scheduled slot (epoch ms) dispatched for this trigger. */
   lastTriggeredSlotAt?: number
+  /**
+   * Slots (epoch ms, oldest first) this Host accepted that no run or handoff
+   * has durably admitted yet. A slot leaves the list when it is admitted or
+   * refused for good, never when its run finishes.
+   */
+  owedSlots?: number[]
   /** Most recent missed-slot reconciliation outcome for workbench observability. */
   lastMissed?: WorkflowCronMissedSummary
 }

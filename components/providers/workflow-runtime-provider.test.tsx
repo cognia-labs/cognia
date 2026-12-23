@@ -4,6 +4,7 @@
 import {
   getWorkflowTriggerHealth,
   resetWorkflowTriggerHealthForTest,
+  retryTriggerListener,
 } from "@/lib/workflow/runtime/trigger-registration-health"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
@@ -245,6 +246,21 @@ describe("WorkflowRuntimeProvider", () => {
 
     await waitFor(() => expect(installTriggerBridgeMock).toHaveBeenCalled())
     expect(getByTestId("child")).toBeInTheDocument()
+  })
+
+  it("subscribes again on the next registration after a failed install (T08)", async () => {
+    const disposer = jest.fn()
+    installTriggerBridgeMock.mockRejectedValueOnce(new Error("refused")).mockResolvedValue(disposer)
+    listWorkflowsMock.mockResolvedValue([])
+    const { unmount } = render(<WorkflowRuntimeProvider />)
+    await waitFor(() => expect(resumeInFlightRunsMock).toHaveBeenCalled())
+    expect(installTriggerBridgeMock).toHaveBeenCalledTimes(1)
+
+    await Promise.all([retryTriggerListener(), retryTriggerListener()])
+    await retryTriggerListener()
+    expect(installTriggerBridgeMock).toHaveBeenCalledTimes(2)
+    unmount()
+    expect(disposer).toHaveBeenCalledTimes(1)
   })
 
   it("calls the disposer even when the component unmounts before bridge resolves", async () => {

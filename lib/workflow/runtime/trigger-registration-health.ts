@@ -11,10 +11,19 @@
 export interface TriggerRegistrationOutcome {
   workflowId: string
   triggerId: string
-  status: "registered" | "unregistered" | "skipped" | "failed"
+  /**
+   * `paired-host`: this client arms nothing, the Host it is paired with does.
+   * `unhosted`: nothing can arm it from here, so the schedule does not fire.
+   */
+  status: "registered" | "unregistered" | "skipped" | "failed" | "paired-host" | "unhosted"
   error?: string
   recordedAt: number
 }
+
+/** Whether this process receives the events its armed triggers fire. */
+export type TriggerListenerHealth =
+  | { status: "listening"; recordedAt: number }
+  | { status: "failed"; error: string; recordedAt: number }
 
 export interface MirrorPersistFailure {
   runId: string
@@ -29,11 +38,13 @@ const listeners = new Set<() => void>()
 const reportedMirrorRuns = new Set<string>()
 export const REPORTED_MIRROR_RUNS_CAP = 1024
 let lastMirrorPersistFailure: MirrorPersistFailure | null = null
+let listener: TriggerListenerHealth | null = null
+let installListenerAgain: (() => Promise<void>) | null = null
 
 function notify(): void {
-  for (const listener of listeners) {
+  for (const observer of listeners) {
     try {
-      listener()
+      observer()
     } catch {
       // A diagnostic observer cannot change the outcome it is observing.
     }
@@ -48,6 +59,46 @@ export function recordTriggerRegistration(
     recordedAt: Date.now(),
   })
   notify()
+}
+
+/** Record the trigger event subscription: up, failed with `error`, or taken down (`null`). */
+export function recordTriggerListener(outcome: "listening" | { error: unknown } | null): void {
+  const recordedAt = Date.now()
+  if (outcome === null) listener = null
+  else if (outcome === "listening") listener = { status: "listening", recordedAt }
+  else {
+    const { error } = outcome
+    listener = {
+      status: "failed",
+      error: error instanceof Error ? error.message : String(error),
+      recordedAt,
+    }
+  }
+  notify()
+}
+
+/**
+ * Offer a way to subscribe again after a failed install. The next registration
+ * (a save, publish, pause or resume) takes it once. Returns a withdrawal.
+ */
+export function offerTriggerListenerRetry(install: () => Promise<void>): () => void {
+  installListenerAgain = install
+  return () => {
+    if (installListenerAgain === install) installListenerAgain = null
+  }
+}
+
+/** Subscribe again if the last install failed; the failure stays on record otherwise. */
+export async function retryTriggerListener(): Promise<void> {
+  const install = installListenerAgain
+  if (!install) return
+  // Taken first: concurrent registrations must not subscribe twice.
+  installListenerAgain = null
+  try {
+    await install()
+  } catch {
+    installListenerAgain ??= install
+  }
 }
 
 export function recordMirrorPersistFailure(
@@ -77,14 +128,15 @@ export function recordMirrorPersistFailure(
 export function getWorkflowTriggerHealth() {
   return {
     registrations: [...registrations.values()],
+    listener,
     lastMirrorPersistFailure,
   }
 }
 
-export function subscribeWorkflowTriggerHealth(listener: () => void): () => void {
-  listeners.add(listener)
+export function subscribeWorkflowTriggerHealth(observer: () => void): () => void {
+  listeners.add(observer)
   return () => {
-    listeners.delete(listener)
+    listeners.delete(observer)
   }
 }
 
@@ -92,5 +144,7 @@ export function resetWorkflowTriggerHealthForTest(): void {
   reportedMirrorRuns.clear()
   registrations.clear()
   lastMirrorPersistFailure = null
+  listener = null
+  installListenerAgain = null
   listeners.clear()
 }

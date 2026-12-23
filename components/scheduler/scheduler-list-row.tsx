@@ -74,7 +74,9 @@ export function useAttentionLine(): (signal: AttentionSignal) => string {
           ? t("row.deliveryFailedWith", { error: signal.detail })
           : t("row.deliveryFailed")
       case "missed-runs":
-        return t("row.missedRuns", { count: signal.count ?? 0 })
+        return t("row.missedRuns", {
+          count: signal.countIsLowerBound ? `${signal.count}+` : (signal.count ?? 0),
+        })
       case "needs-approval":
         if (signal.tools && signal.roots) {
           return t("row.needsApprovalToolsAndTrust", { tools: signal.tools, roots: signal.roots })

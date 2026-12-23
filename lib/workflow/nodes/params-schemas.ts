@@ -30,6 +30,11 @@ import {
   VIDEO_GENERATION_PROVIDER_IDS,
   VIDEO_RESOLUTIONS,
 } from "@/lib/ai/media/video-generation-sdk"
+import {
+  validateCronExpression,
+  validateWorkflowCronExpression,
+  validateWorkflowCronTimezone,
+} from "@/lib/scheduler/cron-parser"
 import { VERIFIER_LENSES } from "@/types/agent/ultracode"
 import {
   ISSUE_PRIORITIES,
@@ -41,14 +46,6 @@ import {
   WORKFLOW_NODE_KINDS,
   type WorkflowNodeKind,
 } from "@cognia/plugin-contract/types/workflow/visual"
-
-/**
- * Cron field accepts the standard 5-field expression (minute hour dom mon dow).
- * We do NOT use a full cron parser here — that would balloon the bundle and
- * the orchestrator's cron-parser is the authoritative source. This is just
- * a sanity check so users don't ship "every monday" as a value.
- */
-const cronExprRegex = /^\s*(\S+\s+){4}\S+\s*$/
 
 function requiredString(messageKey = "required") {
   return z.string().min(1, messageKey)
@@ -93,8 +90,15 @@ const ManualTriggerParams = z.object({
 const CronMissedRunPolicy = z.enum(["skip", "latest", "bounded-all"])
 
 const CronParams = z.object({
-  cron: requiredString("required").regex(cronExprRegex, "cronExpr"),
-  timezone: optionalString,
+  // The daemon's own dialect: whatever it can arm is valid here, and nothing else.
+  cron: requiredString("required").refine(
+    (value) => validateWorkflowCronExpression(value).valid,
+    "cronExpr"
+  ),
+  timezone: optionalString.refine(
+    (value) => !value?.trim() || validateWorkflowCronTimezone(value.trim()).valid,
+    "cronTimezone"
+  ),
   missedRunPolicy: CronMissedRunPolicy.optional(),
   catchupWindowMs: z.number().int().positive().optional(),
   maxMissedRuns: z.number().int().min(0).max(100).optional(),
@@ -761,7 +765,7 @@ const SchedulerTaskCreateParams = z
   .refine(
     (v) =>
       v.triggerType !== "cron" ||
-      (typeof v.cronExpression === "string" && cronExprRegex.test(v.cronExpression)),
+      (typeof v.cronExpression === "string" && validateCronExpression(v.cronExpression).valid),
     { message: "cronExpr", path: ["cronExpression"] }
   )
   .refine((v) => v.triggerType !== "interval" || typeof v.intervalMs === "number", {

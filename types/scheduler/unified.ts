@@ -35,7 +35,9 @@ export type ScheduledItemKind = (typeof SCHEDULED_ITEM_KINDS)[number]
 
 export type UnifiedItemStatus = "active" | "paused" | "disabled" | "expired" | "unknown"
 
-export type UnifiedItemRegistrationState = "registered" | "unregistered" | "skipped" | "failed"
+/** `paired-host`: the paired Host runs it. `unhosted`: nothing here can run it. */
+export type UnifiedItemRegistrationState =
+  "registered" | "unregistered" | "skipped" | "failed" | "paired-host" | "unhosted"
 
 /**
  * Runtime registration health for sources whose persisted configuration is
@@ -58,6 +60,8 @@ export interface UnifiedItemMissedSummary {
   at: number
   policy: TaskMissedRunPolicy
   missedCount: number
+  /** The count stopped at its cap: at least this many slots were missed. */
+  missedCountIsLowerBound?: boolean
   replayedCount: number
   expiredCount: number
   skippedCount: number
@@ -71,6 +75,8 @@ export interface UnifiedItemMissedSummary {
 export interface UnifiedTriggerSummary {
   type: TaskTriggerType
   cron?: string
+  /** Grammar and day matching `cron` runs under; the app's own when absent. */
+  cronDialect?: "workflow"
   intervalMs?: number
   runAtMs?: number
   eventType?: string

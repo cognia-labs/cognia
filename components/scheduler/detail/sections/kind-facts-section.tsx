@@ -104,13 +104,16 @@ function WorkflowFacts({ item }: { item: UnifiedScheduledItem }) {
     "bounded-all": "boundedAll",
   }
   const missed = entry.lastMissed
+  const atLeast = (count: number) => (missed?.missedCountIsLowerBound ? `${count}+` : count)
   const missedLabel = missed
     ? t("workflowTriggerMissedSummary", {
-        missed: missed.missedCount,
+        missed: atLeast(missed.missedCount),
         replayed: missed.replayedSlots.length,
-        skipped: Math.max(
-          missed.missedCount - missed.replayedSlots.length,
-          missed.skippedSlots.length + missed.expiredSlots.length
+        skipped: atLeast(
+          Math.max(
+            missed.missedCount - missed.replayedSlots.length,
+            missed.skippedSlots.length + missed.expiredSlots.length
+          )
         ),
         when: new Date(missed.at).toLocaleString(),
       })

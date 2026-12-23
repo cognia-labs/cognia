@@ -8,7 +8,8 @@ import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visu
 import { listWorkflows } from "@/lib/db/workflows"
 import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { syncWorkflowTriggers, unsyncWorkflowTriggers } from "./webhook-bridge"
-import { recordTriggerRegistration } from "./trigger-registration-health"
+import { recordTriggerRegistration, retryTriggerListener } from "./trigger-registration-health"
+import { hasNativeWorkflowPlane } from "./tauri-bridge"
 import { pausedTriggerIdsOf } from "./trigger-pauses"
 import { reconcileWorkflowCronTriggers } from "./cron-catchup"
 
@@ -29,25 +30,25 @@ export async function projectWorkflowTriggerRegistrations(
 ): Promise<WorkflowTriggerProjectionResult | undefined> {
   if (options.signal?.aborted) return
   let deploymentResolved = false
+  await retryTriggerListener()
   try {
     const deployed = await resolveWorkflowDeployment(workflow.id)
     if (options.signal?.aborted) return
     deploymentResolved = true
     if (deployed) {
-      const pausedTriggerIds = pausedTriggerIdsOf(workflow)
       await syncWorkflowTriggers(deployed.workflow, {
         signal: options.signal,
-        pausedTriggerIds,
+        pausedTriggerIds: pausedTriggerIdsOf(workflow),
       })
       if (options.signal?.aborted) return
-      // Reconcile missed cron slots after daemon sync succeeds; catch-up
-      // execution errors are logged rather than misreporting daemon registration
-      // health as failed.
+      // Only the Host whose daemon runs the schedule answers for the slots it
+      // missed; a browser or phone opening the workflow has missed nothing.
+      // A catch-up failure is logged rather than misreported as a failed
+      // registration.
       try {
-        await reconcileWorkflowCronTriggers(workflow, deployed.workflow, {
-          pausedTriggerIds,
-          signal: options.signal,
-        })
+        if (hasNativeWorkflowPlane()) {
+          await reconcileWorkflowCronTriggers(deployed.workflow, { signal: options.signal })
+        }
       } catch (catchupError) {
         const catchupMsg =
           catchupError instanceof Error ? catchupError.message : String(catchupError)

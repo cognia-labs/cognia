@@ -65,6 +65,15 @@ describe("publish gate", () => {
     expect(blocked.message).toContain("nodeParam at node p field userPrompt")
   })
 
+  it("refuses a schedule the daemon could not arm, before it replaces the live one (T07, T10)", () => {
+    const problems = (params: Record<string, unknown>) =>
+      collectWorkflowPublishProblems(workflow([node("t", "trigger.cron", params)]))
+    expect(problems({ cron: "0 0 9 * * *", timezone: "UTC" })).toEqual([])
+    expect(problems({ cron: "0 19 * * *", timezone: "Mars/Olympus" })).toEqual([
+      expect.objectContaining({ nodeId: "t" }),
+    ])
+  })
+
   it("refuses an undeclared credential reference", () => {
     const prompt = node("p", "ai.prompt", { userPrompt: "hi" })
     prompt.data.credentialRefs = { apiKey: "cred_missing" }

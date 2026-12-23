@@ -152,6 +152,22 @@ describe("computeUnifiedOccurrences", () => {
     expect(new Set(occ.map((o) => o.kind))).toEqual(new Set(["app", "workflow", "backup"]))
   })
 
+  it("projects a workflow cron on the dates its daemon fires (T11)", () => {
+    const project = (cronDialect?: "workflow") =>
+      computeUnifiedOccurrences(
+        [
+          unified({
+            sourceId: "wf",
+            kind: "workflow",
+            triggerSummary: { type: "cron", cron: "0 9 13 * 5", timezone: "UTC", cronDialect },
+          }),
+        ],
+        { from, days: 14 }
+      ).map((o) => o.date.toISOString())
+    expect(project("workflow")).toEqual(["2026-03-13T09:00:00.000Z"])
+    expect(project()).toHaveLength(2)
+  })
+
   it("tags each occurrence with its source kind and routes by unifiedId", () => {
     const occ = computeUnifiedOccurrences(
       [unified({ sourceId: "x", kind: "connector", name: "Outbound queue" })],
@@ -266,6 +282,22 @@ describe("computeUnifiedOccurrences", () => {
 
 describe("projectTriggerFireTimes", () => {
   const from = new Date("2026-09-25T00:00:00Z")
+
+  it.each([
+    { type: "cron", cronExpression: "* * * * *" } as const,
+    { type: "interval", intervalMs: 60_000 } as const,
+  ])("reaches past a long excluded stretch of a minute schedule ($type)", (trigger) => {
+    const dates = projectTriggerFireTimes(
+      {
+        ...trigger,
+        timezone: "UTC",
+        excludedDates: ["2026-09-25", "2026-09-26", "2026-09-27", "2026-09-28"],
+      },
+      1,
+      { from }
+    )
+    expect(dates.map((date) => date.toISOString())).toEqual(["2026-09-29T00:00:00.000Z"])
+  })
 
   it("lists the next cron fires in the trigger's own zone", () => {
     const dates = projectTriggerFireTimes(

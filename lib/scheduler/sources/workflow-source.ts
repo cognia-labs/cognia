@@ -37,6 +37,7 @@ import {
 import {
   getWorkflowTriggerHealth,
   subscribeWorkflowTriggerHealth,
+  type TriggerListenerHealth,
   type TriggerRegistrationOutcome,
 } from "@/lib/workflow/runtime/trigger-registration-health"
 import type {
@@ -57,7 +58,7 @@ import type {
   ScheduledItemSourceObserver,
   ScheduledItemSubscription,
 } from "./types"
-import { getNextCronTime } from "@/lib/scheduler/cron-parser"
+import { getNextWorkflowCronTime } from "@/lib/scheduler/cron-parser"
 import { resolveWorkflowScheduleOwnership, toUnifiedFromWorkflowRun } from "./run-mappers"
 import { parseWorkflowScheduleSourceId, workflowScheduleSourceId } from "./workflow-schedule-id"
 
@@ -90,12 +91,24 @@ export interface WorkflowScheduleEntry {
   lastMissed?: WorkflowCronMissedSummary
 }
 
-function indexRegistrationHealth(
+interface RegistrationHealth {
   registrations: readonly TriggerRegistrationOutcome[]
-): Map<string, TriggerRegistrationOutcome> {
+  listener?: TriggerListenerHealth | null
+}
+
+/** An armed trigger whose events nobody receives is a failed one. */
+function indexRegistrationHealth({
+  registrations,
+  listener,
+}: RegistrationHealth): Map<string, TriggerRegistrationOutcome> {
   const byKey = new Map<string, TriggerRegistrationOutcome>()
   for (const outcome of registrations) {
-    byKey.set(workflowScheduleSourceId(outcome.workflowId, outcome.triggerId), outcome)
+    byKey.set(
+      workflowScheduleSourceId(outcome.workflowId, outcome.triggerId),
+      listener?.status === "failed" && outcome.status === "registered"
+        ? { ...outcome, ...listener }
+        : outcome
+    )
   }
   return byKey
 }
@@ -258,7 +271,7 @@ export interface WorkflowSourceDeps {
   run?: (input: WorkflowRunInput) => Promise<unknown>
   observe?: (querier: () => Promise<WorkflowScheduleEntry[]>) => WorkflowRawObservable
   listRuns?: (limit: number, options?: ListRunsOptions) => Promise<WorkflowRunRow[]>
-  getRegistrationHealth?: () => { registrations: TriggerRegistrationOutcome[] }
+  getRegistrationHealth?: () => RegistrationHealth
   subscribeRegistrationHealth?: (listener: () => void) => () => void
   now?: () => number
 }
@@ -310,7 +323,7 @@ export function createWorkflowSource(
     deps.subscribeRegistrationHealth ?? subscribeWorkflowTriggerHealth
   const now = deps.now ?? Date.now
   const mapRows = (rows: WorkflowScheduleEntry[]) => {
-    const byKey = indexRegistrationHealth(getRegistrationHealth().registrations)
+    const byKey = indexRegistrationHealth(getRegistrationHealth())
     const timestamp = now()
     return rows.map((entry) => toUnifiedTrigger(attachRegistrationHealth(entry, byKey), timestamp))
   }
@@ -322,7 +335,7 @@ export function createWorkflowSource(
       (entry) => entry.workflowId === key.workflowId && entry.triggerId === key.triggerId
     )
     if (!found) return undefined
-    const byKey = indexRegistrationHealth(getRegistrationHealth().registrations)
+    const byKey = indexRegistrationHealth(getRegistrationHealth())
     return attachRegistrationHealth(found, byKey)
   }
 
@@ -421,10 +434,9 @@ export function toUnifiedTrigger(
   now: number = Date.now()
 ): UnifiedScheduledItem {
   const configuredStatus = configuredWorkflowStatus(entry)
-  const registrationFailed = entry.published && entry.registration?.status === "failed"
   const next =
-    entry.published && !entry.paused && !registrationFailed && entry.cron
-      ? getNextCronTime(entry.cron, new Date(now), entry.timezone)
+    entry.published && !entry.paused && !cannotFire(entry) && entry.cron
+      ? getNextWorkflowCronTime(entry.cron, new Date(now), entry.timezone)
       : null
   return {
     unifiedId: makeUnifiedId(
@@ -441,6 +453,7 @@ export function toUnifiedTrigger(
     triggerSummary: {
       type: "cron",
       cron: entry.cron,
+      cronDialect: "workflow",
       eventType: "trigger.cron",
       ...(entry.timezone ? { timezone: entry.timezone } : {}),
     },
@@ -470,6 +483,7 @@ export function toUnifiedTrigger(
             at: entry.lastMissed.at,
             policy: entry.lastMissed.policy,
             missedCount: entry.lastMissed.missedCount,
+            ...(entry.lastMissed.missedCountIsLowerBound ? { missedCountIsLowerBound: true } : {}),
             replayedCount: entry.lastMissed.replayedSlots.length,
             expiredCount: entry.lastMissed.expiredSlots.length,
             skippedCount: entry.lastMissed.skippedSlots.length,
@@ -480,6 +494,11 @@ export function toUnifiedTrigger(
   }
 }
 
+/** The registration says this schedule fires nowhere, whatever is configured. */
+function cannotFire(entry: WorkflowScheduleEntry): boolean {
+  return entry.registration?.status === "failed" || entry.registration?.status === "unhosted"
+}
+
 function configuredWorkflowStatus(entry: WorkflowScheduleEntry): "active" | "paused" | "disabled" {
   if (!entry.published) return "disabled"
   return entry.paused ? "paused" : "active"
@@ -487,6 +506,6 @@ function configuredWorkflowStatus(entry: WorkflowScheduleEntry): "active" | "pau
 
 function mapWorkflowStatus(entry: WorkflowScheduleEntry): UnifiedItemStatus {
   if (!entry.published) return "disabled"
-  if (entry.registration?.status === "failed") return "unknown"
+  if (cannotFire(entry)) return "unknown"
   return entry.paused ? "paused" : "active"
 }

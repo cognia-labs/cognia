@@ -5,6 +5,7 @@
 
 import type { ScheduledTask, TaskExecutionConfig } from "@/types/scheduler"
 
+import { getNextCronTime } from "./cron-parser"
 import {
   advancePastExcludedDates,
   applyJitter,
@@ -13,12 +14,15 @@ import {
   formatDateKeyInTimezone,
   isAtMaxRuns,
   isExcludedDate,
+  isSlotMissed,
   isPastEndAt,
   isSlotOutsideCatchupWindow,
   matchesStopConditionPattern,
   normalizeExcludedDates,
   normalizeMissedRunConfig,
   planMissedRunSlots,
+  startOfNextDateInTimezone,
+  TIMER_LATENESS_GRACE_MS,
   resolveMissedRunPolicy,
   resolveOverlapPolicy,
   validateExcludedDates,
@@ -297,15 +301,58 @@ describe("excludedDates helpers", () => {
   })
 
   it("advances past consecutive excluded dates", () => {
-    const dayMs = 24 * 60 * 60_000
     const start = new Date("2026-10-01T09:00:00Z")
     const landed = advancePastExcludedDates(
       start,
-      (d) => new Date(d.getTime() + dayMs),
+      (notBefore) => getNextCronTime("0 9 * * *", notBefore, "UTC") ?? undefined,
       ["2026-10-01", "2026-10-02", "2026-10-03"],
       "UTC"
     )
     expect(landed?.toISOString()).toBe("2026-10-04T09:00:00.000Z")
+  })
+
+  it.each([
+    ["UTC", "2026-06-02T10:00:00Z", "2026-06-03T00:00:00.000Z"],
+    // Spring forward: the date is 23 hours long.
+    ["America/New_York", "2026-03-08T05:00:00Z", "2026-03-09T04:00:00.000Z"],
+    // Fall back: 25 hours long, and midnight is not 24 hours after midnight.
+    ["America/New_York", "2026-11-01T04:00:00Z", "2026-11-02T05:00:00.000Z"],
+    // Clocks jump over midnight, so the date starts at 01:00.
+    ["Africa/Cairo", "2026-04-23T12:00:00Z", "2026-04-23T22:00:00.000Z"],
+  ])("finds the start of the next date in %s from %s", (timezone, from, expected) => {
+    expect(startOfNextDateInTimezone(new Date(from), timezone).toISOString()).toBe(expected)
+  })
+})
+
+describe("isSlotMissed", () => {
+  const slot = new Date("2026-10-22T12:00:00Z")
+  const missed = (nowOffsetMs: number, over: Partial<Parameters<typeof isSlotMissed>[0]> = {}) =>
+    isSlotMissed({
+      slot,
+      now: new Date(slot.getTime() + nowOffsetMs),
+      clockStartedAtMs: slot.getTime() - 60_000,
+      ...over,
+    })
+
+  it("separates timer lateness from an absent clock", () => {
+    expect(missed(0)).toBe(false)
+    expect(missed(TIMER_LATENESS_GRACE_MS)).toBe(false)
+    expect(missed(TIMER_LATENESS_GRACE_MS + 1)).toBe(true)
+    expect(missed(5_000, { clockStartedAtMs: slot.getTime() + 1 })).toBe(true)
+    expect(missed(5_000, { clockStartedAtMs: slot.getTime() })).toBe(false)
+  })
+
+  it("counts lateness from the end of the jitter window", () => {
+    const jittered = { jitterMs: 300_000, clockStartedAtMs: slot.getTime() + 60_000 }
+    expect(missed(300_000, jittered)).toBe(false)
+    expect(missed(300_000 + TIMER_LATENESS_GRACE_MS + 1, jittered)).toBe(true)
+  })
+
+  it("treats a slot whose successor has run out too as a backlog", () => {
+    const nextSlot = new Date(slot.getTime() + 10_000)
+    expect(missed(9_999, { nextSlot })).toBe(false)
+    expect(missed(10_000, { nextSlot })).toBe(true)
+    expect(missed(10_000, { nextSlot, jitterMs: 5_000 })).toBe(false)
   })
 })
 

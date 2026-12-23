@@ -13,7 +13,11 @@ import type {
   TriggerEvent,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { executeDeployedWorkflow, type ExecuteDeployedWorkflowInput } from "./execution-authority"
+import {
+  assertTriggerNotPaused,
+  executeDeployedWorkflow,
+  type ExecuteDeployedWorkflowInput,
+} from "./execution-authority"
 import { isLocalWorkflowHostRef, localWorkflowHostRef } from "./local-host-ref"
 import { webhookHoldsResponse } from "./webhook-admission"
 import { selectWorkflowHost, type WorkflowHostCandidate } from "./workflow-placement"
@@ -39,6 +43,7 @@ export interface PlacedTriggerDeps {
     hostRef: string,
     input: { deploymentId: string; expectedVersionDigest: string }
   ) => Promise<WorkflowPlacementProbeReply>
+  assertNotPaused: typeof assertTriggerNotPaused
   enqueueHandoff: (input: EnqueueHostDispatchInput) => Promise<HostDispatchJobRow>
   accountId: () => string
   localHostRef: () => string
@@ -135,6 +140,7 @@ const defaultDeps: PlacedTriggerDeps = {
       .count(),
   listRemoteHosts: defaultListRemoteHosts,
   probeRemote: probeWorkflowExecutionHost,
+  assertNotPaused: assertTriggerNotPaused,
   enqueueHandoff: enqueueHostDispatch,
   accountId: getActiveAccountId,
   localHostRef: localWorkflowHostRef,
@@ -184,6 +190,12 @@ export async function dispatchPlacedWorkflowTrigger(
   }
 
   const enqueueRemoteHandoff = async (targetRef: string): Promise<PlacedWorkflowTriggerResult> => {
+    // The target reads its own row, not the pause set on this Host.
+    await deps.assertNotPaused({
+      workflowId: input.event.workflowId,
+      triggerId: input.event.triggerId,
+      triggeredBy: input.triggeredBy,
+    })
     const row = await deps.enqueueHandoff({
       accountId: deps.accountId(),
       domain: "schedule-handoff",

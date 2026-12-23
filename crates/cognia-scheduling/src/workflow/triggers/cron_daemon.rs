@@ -211,40 +211,16 @@ struct CronDueAdapter {
     inner: Arc<dyn TriggerEmitter>,
 }
 
-const MAX_MISSED_SLOT_COUNT: usize = 1000;
-
-fn count_intermediate_slots(
-    schedule: &Schedule,
-    timezone: Option<Tz>,
-    after_slot: DateTime<Utc>,
-    up_to: DateTime<Utc>,
-) -> usize {
-    if up_to <= after_slot {
-        return 0;
-    }
-    let mut count = 0;
-    let mut cursor = after_slot;
-    while count < MAX_MISSED_SLOT_COUNT {
-        match next_fire_after(schedule, timezone, cursor) {
-            Some(next) if next <= up_to => {
-                count += 1;
-                cursor = next;
-            }
-            _ => break,
-        }
-    }
-    count
-}
-
 impl DueEmitter<CronEntry> for CronDueAdapter {
     fn emit(&self, _id: &str, mut entry: CronEntry, fired_at: DateTime<Utc>) -> Option<CronEntry> {
         // The occurrence is the slot the schedule named, not the moment this
         // loop got to it. A host that slept through the slot and fires it on
         // wake must report the same instant as one that fired on time, or the
-        // two runs get two keys (ADR-0224).
+        // two runs get two keys (ADR-0224). The slots after it that passed
+        // meanwhile are counted where the missed-run policy is applied, in
+        // `lib/workflow/runtime/cron-catchup.ts`: every other due trigger
+        // waits for this call.
         let slot = entry.next_fire_at.unwrap_or(fired_at);
-        let missed_slots_count =
-            count_intermediate_slots(&entry.schedule, entry.timezone, slot, fired_at);
         entry.recompute(fired_at);
         let next_scheduled_for = entry.next_fire_at.map(|ts| ts.timestamp_millis());
         let event = TriggerEvent {
@@ -255,7 +231,6 @@ impl DueEmitter<CronEntry> for CronDueAdapter {
                 "triggerId": entry.trigger_id,
                 "firedAt": fired_at.timestamp_millis(),
                 "scheduledFor": slot.timestamp_millis(),
-                "missedSlotsCount": missed_slots_count,
                 "nextScheduledFor": next_scheduled_for,
             }),
             origin_at: slot.timestamp_millis(),
@@ -681,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn late_wake_emit_preserves_scheduled_slot_and_reports_intermediate_missed_slots() {
+    fn late_wake_emit_keeps_its_slot_and_rearms_past_the_missed_ones() {
         let recorder = Arc::new(RecordingEmitter::default());
         let adapter = CronDueAdapter {
             inner: recorder.clone(),
@@ -714,40 +689,9 @@ mod tests {
         assert_eq!(fired[0].origin_at, slot.timestamp_millis());
         assert_eq!(fired[0].payload["scheduledFor"], slot.timestamp_millis());
         assert_eq!(fired[0].payload["firedAt"], fired_at.timestamp_millis());
-        // 10:00 and 11:00 fell strictly between 09:00 and 11:30.
-        assert_eq!(fired[0].payload["missedSlotsCount"], 2);
         assert_eq!(
             fired[0].payload["nextScheduledFor"],
             expected_next.timestamp_millis()
         );
-    }
-
-    #[test]
-    fn on_time_emit_reports_zero_intermediate_missed_slots() {
-        let recorder = Arc::new(RecordingEmitter::default());
-        let adapter = CronDueAdapter {
-            inner: recorder.clone(),
-        };
-        let schedule = parse_workflow_schedule("0 * * * *").unwrap();
-        let slot = DateTime::parse_from_rfc3339("2026-06-01T09:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let fired_at = DateTime::parse_from_rfc3339("2026-06-01T09:00:02Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let entry = CronEntry {
-            trigger_id: "trg_ok".into(),
-            workflow_id: "wf_ok".into(),
-            schedule,
-            timezone: Some(chrono_tz::UTC),
-            enabled: true,
-            binding: None,
-            next_fire_at: Some(slot),
-        };
-
-        let _ = adapter.emit("wf_ok\0trg_ok", entry, fired_at).unwrap();
-        let fired = recorder.fired.lock();
-        assert_eq!(fired.len(), 1);
-        assert_eq!(fired[0].payload["missedSlotsCount"], 0);
     }
 }

@@ -9,7 +9,7 @@ import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types
 
 // Mock the tauri-bridge module at hoist time so the bridge under test
 // dispatches into our spies instead of the real `safeInvoke` path.
-const mockRegister = jest.fn().mockResolvedValue(undefined)
+const mockRegister = jest.fn().mockResolvedValue("registered")
 const mockUnregister = jest.fn().mockResolvedValue(undefined)
 const mockGetUrl = jest.fn().mockResolvedValue("http://127.0.0.1:9999/webhook/x")
 const mockPluginSync = jest.fn().mockResolvedValue(undefined)
@@ -479,6 +479,7 @@ describe("getWebhookUrl re-export", () => {
 it("records all trigger outcomes even when one native registration fails", async () => {
   mockRegister.mockImplementation(async (input) => {
     if (input.triggerId === "bad") throw new Error("host rejected")
+    return "registered"
   })
   try {
     await expect(
@@ -496,7 +497,7 @@ it("records all trigger outcomes even when one native registration fails", async
       ])
     )
   } finally {
-    mockRegister.mockReset().mockResolvedValue(undefined)
+    mockRegister.mockReset().mockResolvedValue("registered")
   }
 })
 
@@ -513,6 +514,7 @@ it("records validation rejection and unregisters the invalid persisted schedule"
 it("removes a successfully registered sibling after a partial sync failure", async () => {
   mockRegister.mockImplementation(async (input) => {
     if (input.triggerId === "bad") throw new Error("rejected")
+    return "registered"
   })
   try {
     await expect(
@@ -520,11 +522,11 @@ it("removes a successfully registered sibling after a partial sync failure", asy
         workflow([node("good", "trigger.manual"), node("bad", "trigger.manual")])
       )
     ).rejects.toThrow("rejected")
-    mockRegister.mockResolvedValue(undefined)
+    mockRegister.mockResolvedValue("registered")
     await syncWorkflowTriggers(workflow([node("bad", "trigger.manual")]))
     expect(mockUnregister).toHaveBeenCalledWith("wf_a", "good")
   } finally {
-    mockRegister.mockReset().mockResolvedValue(undefined)
+    mockRegister.mockReset().mockResolvedValue("registered")
   }
 })
 
@@ -565,3 +567,59 @@ describe("pause overrides (WF-07)", () => {
     expect(mockUnregister).toHaveBeenCalledWith(wf.id, "w")
   })
 })
+
+it("disarms the earlier registration when the daemon refuses its replacement (T07)", async () => {
+  await syncWorkflowTriggers(workflow([node("trg", "trigger.webhook", { path: "old" })]))
+  mockUnregister.mockClear()
+  mockRegister.mockRejectedValueOnce(new Error("path taken"))
+  await expect(
+    syncWorkflowTriggers(workflow([node("trg", "trigger.webhook", { path: "new" })]))
+  ).rejects.toThrow("path taken")
+  expect(mockUnregister).toHaveBeenCalledWith("wf_a", "trg")
+  expect(getWorkflowTriggerHealth().registrations).toContainEqual(
+    expect.objectContaining({ triggerId: "trg", status: "failed", error: "path taken" })
+  )
+  // The next publish arms it again.
+  await syncWorkflowTriggers(workflow([node("trg", "trigger.webhook", { path: "new" })]))
+  expect(getWorkflowTriggerHealth().registrations).toContainEqual(
+    expect.objectContaining({ triggerId: "trg", status: "registered" })
+  )
+})
+
+it.each(["+08:00", "Mars/Olympus"])(
+  "refuses the timezone %s before arming it (T07)",
+  async (zone) => {
+    await expect(
+      syncWorkflowTriggers(
+        workflow([node("trg", "trigger.cron", { cron: "0 9 * * *", timezone: zone })])
+      )
+    ).rejects.toThrow(/timezone/)
+    expect(mockRegister).not.toHaveBeenCalled()
+  }
+)
+
+it("registers a blank timezone as the Host's own", async () => {
+  await syncWorkflowTriggers(
+    workflow([node("trg", "trigger.cron", { cron: "0 9 * * *", timezone: " " })])
+  )
+  expect(mockRegister.mock.calls[0][0].timezone).toBeUndefined()
+})
+
+it.each(["paired-host", "unhosted"])(
+  "records a %s schedule as such, not as armed (T09)",
+  async (who) => {
+    mockRegister.mockResolvedValueOnce(who).mockResolvedValueOnce(who)
+    await syncWorkflowTriggers(
+      workflow([
+        node("cron", "trigger.cron", { cron: "@daily" }),
+        node("chat", "trigger.chat.message"),
+      ])
+    )
+    expect(getWorkflowTriggerHealth().registrations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ triggerId: "cron", status: who }),
+        expect.objectContaining({ triggerId: "chat", status: "registered" }),
+      ])
+    )
+  }
+)
