@@ -52,7 +52,7 @@ it("reads the issue a committed transaction created", async () => {
   const db = getDb()
   await db.transaction(
     "rw",
-    [db.issues, db.issueEvents, db.issueCounters, db.issueProjects],
+    [db.issues, db.issueEvents, db.issueCounters, db.issueProjects, db.issueCycles],
     async () => {
       const container = await createIssueProject({ projectId: "w1", name: "Mercury", key: "MERC" })
       await createIssue({
@@ -78,7 +78,7 @@ it("never fires for an issue whose transaction aborted", async () => {
   await expect(
     db.transaction(
       "rw",
-      [db.issues, db.issueEvents, db.issueCounters, db.issueProjects],
+      [db.issues, db.issueEvents, db.issueCounters, db.issueProjects, db.issueCycles],
       async () => {
         const container = await createIssueProject({
           projectId: "w1",

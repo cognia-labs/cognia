@@ -13355,7 +13355,8 @@ mod tests {
                 let selected = if selected_hunk == 0 { index == 1 || index == 2 } else { index == 21 };
                 assert_eq!(source.run_id.as_deref(), selected.then_some("run-hunks"), "hunk {selected_hunk}, line {}", index + 1);
             }
-            assert_eq!(provenance_adoption_states(&service, "run-hunks"), vec!["applied", "discarded", "partial", "pending"]);
+            // The hunk left out stays pending: nobody discarded it.
+            assert_eq!(provenance_adoption_states(&service, "run-hunks"), vec!["applied", "partial", "pending"]);
         }
     }
 

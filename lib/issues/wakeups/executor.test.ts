@@ -836,7 +836,7 @@ describe("a timer that comes due while the issue cannot take it", () => {
     await expect(release()).resolves.toEqual(["wk1"])
     await expect(release()).resolves.toEqual([])
     expect(starts).toHaveLength(1)
-    expect(starts[0].brief).toContain(`came due at ${DUE.toISOString()}`)
+    expect(starts[0]!.brief).toContain(`came due at ${DUE.toISOString()}`)
     expect(rule.calls.consumed).toEqual(["wk1"])
     expect(rule.row().payload.heldDueAt).toBeUndefined()
   })

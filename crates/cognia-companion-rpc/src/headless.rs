@@ -374,6 +374,7 @@ impl HeadlessServices {
     #[cfg(any(test, feature = "test-support"))]
     pub fn stub_for_tests() -> Arc<Self> {
         use crate::sidecar_runtime::HeadlessSidecarHost;
+        static STUBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let event_bus = EventBus::new();
         let api_keys = ApiKeyState::new();
         let sidecar_host = Arc::new(HeadlessSidecarHost::new(
@@ -388,11 +389,18 @@ impl HeadlessServices {
             api_keys,
             event_bus,
             cognia_external_agent::presets::SpawnPolicy::new(workspaces, false),
-            // Nested under a per-process dir so the sibling
+            // One directory per stub. Opening the plugin runtime recovers
+            // interrupted work in it, so a shared one lets a test that is just
+            // starting clear another's backup staging. Nested so the sibling
             // provider-profiles.sqlite (derived from the plugin dir's PARENT)
-            // stays test-isolated instead of landing in the shared temp root.
+            // is the stub's own too.
             std::env::temp_dir()
                 .join(format!("cognia-headless-test-{}", std::process::id()))
+                .join(
+                    STUBS
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        .to_string(),
+                )
                 .join("plugins"),
         )
         // Absorbed here so the ~20 test call sites stay a plain `Arc<Self>`:

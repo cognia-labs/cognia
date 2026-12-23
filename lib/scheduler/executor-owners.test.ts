@@ -150,7 +150,13 @@ jest.mock("@/lib/platform/detect", () => ({
 }))
 
 jest.mock("@cognia/logging", () => {
-  const stub = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }
+  const stub: Record<string, unknown> = {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+    child: () => stub,
+  }
   return {
     loggers: new Proxy({}, { get: () => stub }),
     createLogger: () => stub,

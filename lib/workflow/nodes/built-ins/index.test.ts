@@ -48,7 +48,8 @@ jest.mock("@/lib/ai/renderer-llm-client", () => ({
 // adapters through it. Inline jest.fn()s (TDZ-safe) with per-test overrides.
 jest.mock("@/lib/connectors/bus", () => ({
   getBus: () => ({
-    getAdapter: () => ({ meta: { type: "lark" } }),
+    // The platform places every message these tests point at in its target.
+    getAdapter: () => ({ meta: { type: "lark" }, messageRoute: async () => "within" }),
     addReactionOutbound: (...args: unknown[]) => mockAddReaction(...args),
     removeReactionOutbound: (...args: unknown[]) => mockRemoveReaction(...args),
     forwardOutbound: (...args: unknown[]) => mockForward(...args),
@@ -1826,7 +1827,7 @@ describe("action.connector.send", () => {
     const ctx = {
       ...makeCtx("action.connector.send", {
         adapterId: "telegram_main",
-        conversationKey: "tg:chat:42",
+        conversationKey: "tg:telegram_main:42",
         content: "email alice@example.com",
       }),
       securityContext: {
@@ -1846,7 +1847,7 @@ describe("action.connector.send", () => {
       "action.connector.send",
       makeCtx("action.connector.send", {
         adapterId: "telegram_main",
-        conversationKey: "tg:chat:42",
+        conversationKey: "tg:telegram_main:42",
         content: "Hello!",
       })
     )
@@ -1862,7 +1863,7 @@ describe("action.connector.send", () => {
 
     const queued = await getDb().outboundQueue.get(out.jobId)
     expect(queued?.status).toBe("pending")
-    expect(queued?.conversationKey).toBe("tg:chat:42")
+    expect(queued?.conversationKey).toBe("tg:telegram_main:42")
     // The ref is derived from the composite key so adapters can resolve
     // the platform recipient (they read channelId, not the key).
     const ref = queued?.request.conversationRef as unknown as {
@@ -2379,7 +2380,7 @@ describe("action.connector.draft", () => {
     const r = await exec(
       "action.connector.draft",
       makeCtx("action.connector.draft", {
-        conversationKey: "k",
+        conversationKey: "tg:chat:7",
         sessionId: "s",
         content: "x",
         ttlMs: 5000,

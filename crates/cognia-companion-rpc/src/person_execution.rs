@@ -1010,6 +1010,9 @@ mod tests {
             person_partition::{person_test_support::Installed, scope, PersonPartition},
         };
         let _slot = cognia_companion::ws_bridge::test_support::lock_slot().await;
+        // The deployment mode below also decides whether a bound account counts,
+        // which tests holding only the store lock rely on.
+        let _security = cognia_companion::security_store::test_guard();
         struct RestoreMode(Option<std::ffi::OsString>);
         impl Drop for RestoreMode {
             fn drop(&mut self) {

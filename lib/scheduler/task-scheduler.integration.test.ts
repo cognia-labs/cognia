@@ -2186,14 +2186,12 @@ describe("backfill account, epoch and lifecycle isolation (F01)", () => {
     const executor = jest.fn(async () => ({ success: true }))
     registerTaskExecutor("test", executor)
 
-    // Switch account inside the first slot's completion hook, after slot 1 settled.
+    // Switch account on the first read after slot 1 ran, whichever read that is.
     const realGetTask = SchedulerDatabase.prototype.getTask
-    let getCount = 0
     const spy = jest
       .spyOn(SchedulerDatabase.prototype, "getTask")
       .mockImplementation(async function (this: SchedulerDatabase, id: string) {
-        getCount += 1
-        if (id === task.id && getCount === 2) {
+        if (id === task.id && !dbB && executor.mock.calls.length === 1) {
           dbB = await unlockAccount("backfill-after-slot1-b")
         }
         return realGetTask.call(this, id)

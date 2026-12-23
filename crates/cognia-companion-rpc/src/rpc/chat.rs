@@ -905,7 +905,7 @@ mod tests {
             "host_provider_credential_set",
             "sync_pull",
             "agent_start",
-            "agent_send",
+            "agent_approve",
         ] {
             let (status, body) = super::super::dispatch(
                 command,

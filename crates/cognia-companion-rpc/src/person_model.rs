@@ -419,7 +419,9 @@ mod tests {
     use cognia_companion::org_credentials::OrgCredentials;
     use cognia_gateway::route_ticket::{TicketOperation, TicketReject};
     use cognia_sidecar::commands::SendOptions;
-    static PERSON_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    // The person fleet and standing are process-wide, and tests elsewhere install
+    // their own under this lock.
+    use cognia_companion::ws_bridge::test_support::GLOBAL_SLOT_LOCK as PERSON_TEST_LOCK;
     fn person(user: &str) -> PersonPartition {
         PersonPartition::new("org_p6c_model".into(), user.into())
     }
@@ -986,10 +988,17 @@ readline.createInterface({input:process.stdin}).on('line', line => {
         )
         .await;
         assert!(sent.is_ok(), "{:?}", sent.err().map(|(_, body)| body.0));
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        // The supervisor tells a new sidecar its telemetry settings first.
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let frame = received.recv().await.unwrap();
+                if frame["type"] != "telemetry" {
+                    break frame;
+                }
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(frame["type"], "send");
         assert_eq!(frame["sessionId"], "p6c-frame-session");
         assert_eq!(frame["prompt"], "hello");
@@ -999,7 +1008,6 @@ readline.createInterface({input:process.stdin}).on('line', line => {
             ("toolSurface", json!("none")),
             ("allowedTools", json!([])),
             ("mcpServers", json!({})),
-            ("hooks", json!({})),
             ("plugins", json!([])),
             ("skills", json!([])),
             ("env", json!({})),
@@ -1017,6 +1025,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
             "resumeSessionId",
             "forkFromSessionId",
             "trustedWorkspaceRoots",
+            // The Host drops the caller's and adds none of its own.
+            "hooks",
         ] {
             assert!(opts.get(key).is_none(), "{key}");
         }
