@@ -37,6 +37,9 @@ struct World {
     ignored: Option<&'static str>,
     unhealthy: bool,
     exits: bool,
+    /// Unpaused to go on, and not to be removed.
+    resuming: bool,
+    domains: AllowedDomains,
 }
 
 #[derive(Clone, Default)]
@@ -172,7 +175,10 @@ impl World {
                         }
                     }
                     ("POST", ["unpause"]) => {
-                        assert!(!gateway, "a desktop to be removed ran beside the gateway");
+                        assert!(
+                            !gateway || self.resuming,
+                            "a desktop to be removed ran beside the gateway"
+                        );
                         container["State"]["Status"] = json!("running");
                     }
                     ("POST", ["pause"]) => container["State"]["Status"] = json!("paused"),
@@ -260,6 +266,22 @@ impl HostPort for Fake {
             };
         }
         heard.then_some(answer).ok_or_else(|| "died".into())
+    }
+
+    async fn gateway(&self, request: Value) -> Result<Value, String> {
+        let mut world = self.0.lock();
+        if request["op"] == "set_domains" {
+            let revision = request["revision"].as_u64().unwrap();
+            if request["domains"][0] == "localhost" {
+                return Ok(json!({ "ok": false, "error": "domains_invalid" }));
+            }
+            if revision <= world.domains.revision {
+                return Ok(json!({ "ok": false, "error": "domains_revision_stale" }));
+            }
+            world.domains = serde_json::from_value(request).unwrap();
+        }
+        let AllowedDomains { revision, domains } = &world.domains;
+        Ok(json!({ "ok": true, "revision": revision, "domains": domains }))
     }
 
     async fn connect(&self, _: Ipv4Addr, _: u16) -> Result<Box<dyn GuestStream>, String> {
@@ -583,4 +605,59 @@ async fn a_lost_disk_is_not_replaced_by_an_empty_one() {
     let lost = b.engine.provision(&request("y", true)).await.unwrap_err();
     assert_eq!(lost.code, "desktop_disk_missing");
     assert!(b.fake.0.lock().volumes.is_empty());
+}
+
+#[tokio::test]
+async fn a_frozen_desktop_goes_on_and_its_pause_is_accounted_for() {
+    let b = bench();
+    b.engine.provision(&request("x", true)).await.unwrap();
+    b.engine.freeze("x").await.unwrap();
+    b.fake.0.lock().resuming = true;
+    let paused = b.engine.progress("x").unwrap().unwrap();
+    assert!(paused.started_at_ms.is_some() && paused.paused_at_ms.is_some());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    b.fake.0.lock().ignored = Some("/unpause");
+    let refused = b.engine.resume("x").await.unwrap_err();
+    assert_eq!(refused.code, "desktop_not_resumed");
+    b.fake.0.lock().ignored = None;
+    assert_eq!(b.engine.resume("x").await, Ok(Condition::Running));
+    assert_eq!(b.engine.resume("x").await, Ok(Condition::Running));
+    assert!(b.engine.connect("x", 8000).await.is_ok());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    b.fake.0.lock().resuming = false;
+    let released = b.engine.release(&request("x", true)).await.unwrap();
+    assert!(released.paused_ms >= 5, "{released:?}");
+    let ran = released.ended_at_ms - released.started_at_ms - released.paused_ms;
+    assert!(ran >= 20, "{released:?}");
+    assert_eq!(b.engine.resume("x").await, Ok(Condition::Missing));
+    assert_eq!(b.engine.progress("x"), Ok(None));
+}
+
+#[tokio::test]
+async fn allowed_domains_change_only_from_what_was_seen() {
+    let b = bench();
+    let seen = b.engine.allowed_domains().await.unwrap();
+    assert_eq!(seen, AllowedDomains::default());
+    let next = ["example.com".to_string()];
+    let changed = b.engine.allow_domains(seen.revision, &next).await.unwrap();
+    assert_eq!((changed.revision, &*changed.domains), (1, &next[..]));
+    for (revision, domain, code) in [
+        (0, "other.com", "desktop_domains_changed"),
+        (1, "localhost", "desktop_domains_invalid"),
+    ] {
+        let refused = b.engine.allow_domains(revision, &[domain.into()]).await;
+        assert_eq!(refused.unwrap_err().code, code);
+    }
+    assert_eq!(b.engine.allowed_domains().await, Ok(changed));
+}
+
+#[tokio::test]
+async fn a_desktop_that_lost_its_programs_while_frozen_is_not_called_running() {
+    let b = bench();
+    b.engine.provision(&request("x", true)).await.unwrap();
+    b.engine.freeze("x").await.unwrap();
+    container(&mut b.fake.0.lock())["State"]["Status"] = json!("exited");
+    assert_eq!(b.engine.resume("x").await, Ok(Condition::Stopped));
+    b.engine.release(&request("x", true)).await.unwrap();
+    b.nothing_is_left("released");
 }

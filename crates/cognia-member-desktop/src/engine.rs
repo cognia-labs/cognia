@@ -78,6 +78,24 @@ pub struct Provisioned {
     pub started_at_ms: i64,
 }
 
+/// What a desktop used so far.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Progress {
+    pub started_at_ms: Option<i64>,
+    /// Since when it is frozen, if it is.
+    pub paused_at_ms: Option<i64>,
+    /// The pauses that are over.
+    pub paused_ms: i64,
+}
+
+/// The domains desktops may reach, as the gateway applies them.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AllowedDomains {
+    /// Rises with every change.
+    pub revision: u64,
+    pub domains: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     pub ready: Duration,
@@ -533,6 +551,45 @@ impl Engine {
             .ok_or_else(|| fail("desktop_not_found", allocation))
     }
 
+    /// `None` for a desktop that never began, or that was released.
+    pub fn progress(&self, allocation: &str) -> Outcome<Option<Progress>> {
+        let run = self.journal.run(allocation).map_err(journal_error)?;
+        Ok(run.filter(|run| run.released.is_none()).map(|run| Progress {
+            started_at_ms: run.started_at_ms,
+            paused_at_ms: run.paused_at_ms,
+            paused_ms: run.paused_ms,
+        }))
+    }
+
+    pub async fn allowed_domains(&self) -> Outcome<AllowedDomains> {
+        self.domains(json!({ "op": "domains" })).await
+    }
+
+    /// Replace the allowed domains. `revision` is the one the caller saw: a
+    /// change made since then is not overwritten.
+    pub async fn allow_domains(
+        &self,
+        revision: u64,
+        domains: &[String],
+    ) -> Outcome<AllowedDomains> {
+        let next = revision.saturating_add(1);
+        let set = json!({ "op": "set_domains", "revision": next, "domains": domains });
+        self.domains(set).await
+    }
+
+    async fn domains(&self, request: Value) -> Outcome<AllowedDomains> {
+        let unavailable = |e: String| fail("desktop_domains_unavailable", e);
+        let answer = self.port.gateway(request).await.map_err(unavailable)?;
+        if answer["ok"] == true {
+            return serde_json::from_value(answer).map_err(|e| unavailable(e.to_string()));
+        }
+        Err(match text(&answer, "/error") {
+            "domains_invalid" => fail("desktop_domains_invalid", "not a list of domains"),
+            "domains_revision_stale" => fail("desktop_domains_changed", "changed meanwhile"),
+            other => unavailable(other.to_string()),
+        })
+    }
+
     pub async fn observe(&self, allocation: &str) -> Outcome<Condition> {
         let run = self.existing(allocation)?;
         if run.released.is_some() {
@@ -562,6 +619,39 @@ impl Engine {
         if seen == Condition::Frozen && run.paused_at_ms.is_none() {
             run.paused_at_ms = Some(now_ms());
             self.write(&run)?;
+        }
+        Ok(seen)
+    }
+
+    /// Let a frozen desktop go on. Like [`Self::freeze`], it returns what was
+    /// seen afterwards. [`Condition::Stopped`] and [`Condition::Missing`] mean
+    /// its programs are gone, as after a restart of the Host: only a release
+    /// is left for it then.
+    pub async fn resume(&self, allocation: &str) -> Outcome<Condition> {
+        let _turn = self.turn(allocation).await;
+        let mut run = self.existing(allocation)?;
+        if run.released.is_some() || run.ended_at_ms.is_some() {
+            return Ok(Condition::Missing);
+        }
+        let mut seen = condition(self.container(&run.volume).await?.as_ref());
+        if seen == Condition::Stopped || seen == Condition::Missing {
+            return Ok(seen);
+        }
+        let frozen = run.clone();
+        if let Some(at) = run.paused_at_ms.take() {
+            // Written before it runs again. After a crash the member may be
+            // shown as having used a little more, never less.
+            run.paused_ms += (now_ms() - at).max(0);
+            self.write(&run)?;
+        }
+        if seen == Condition::Frozen {
+            let path = format!("/containers/{}/unpause", self.shape.name(&run.volume));
+            let (status, answer) = self.docker("POST", &path, None).await?;
+            seen = condition(self.container(&run.volume).await?.as_ref());
+            if seen == Condition::Frozen {
+                self.write(&frozen)?;
+                return Err(refused("desktop_not_resumed", allocation, status, &answer));
+            }
         }
         Ok(seen)
     }

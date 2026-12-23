@@ -42,6 +42,8 @@ pub trait HostPort: Send + Sync {
     ) -> Result<(u16, Value), String>;
     /// One request to the volume service.
     async fn volumes(&self, request: Value) -> Result<Value, String>;
+    /// One request to the desktop gateway that is answered with one line.
+    async fn gateway(&self, request: Value) -> Result<Value, String>;
     /// A connection to a port of the desktop at `address`.
     async fn connect(&self, address: Ipv4Addr, port: u16) -> Result<Box<dyn GuestStream>, String>;
     /// Whether the server in the desktop answers to `token`.
@@ -160,6 +162,13 @@ impl HostPort for Sockets {
     async fn volumes(&self, request: Value) -> Result<Value, String> {
         within(VOLUME_TIMEOUT, "the volume service", async {
             Ok(ask(&self.volumes, &request).await?.0)
+        })
+        .await
+    }
+
+    async fn gateway(&self, request: Value) -> Result<Value, String> {
+        within(GATEWAY_TIMEOUT, "the desktop gateway", async {
+            Ok(ask(&self.gateway, &request).await?.0)
         })
         .await
     }

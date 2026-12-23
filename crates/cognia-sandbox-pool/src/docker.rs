@@ -1397,6 +1397,13 @@ impl SandboxDriverStatus for DockerSandboxBackend {
             None => self.local_ledger().await.ok().map(CapacityLedger::view),
         }
     }
+
+    async fn host_ledger(&self) -> Result<Option<CapacityLedger>, SandboxSpawnError> {
+        match self.remote.as_ref() {
+            Some(_) => Ok(None),
+            None => self.local_ledger().await.cloned().map(Some),
+        }
+    }
 }
 
 /// What preparing a local sandbox start yields, before the command is known:
@@ -4215,6 +4222,15 @@ pub(crate) mod tests {
         let status: &dyn SandboxDriverStatus = harness.backend.as_ref();
         let view = status.capacity().await.expect("the local driver keeps a ledger");
         assert_eq!(view, harness.backend.local_ledger().await.unwrap().view());
+        // What runs beside the tasks is charged to the same ledger.
+        let shared = status.host_ledger().await.unwrap().unwrap();
+        let size = crate::capacity::Resources {
+            cpu_millis: 100,
+            ..Default::default()
+        };
+        let _desktop = shared.charge_existing("desktop", size, "someone");
+        let held = harness.backend.local_ledger().await.unwrap().view().held;
+        assert_eq!(held.cpu_millis, view.held.cpu_millis + 100);
         assert_eq!(
             (view.held.cpu_millis, view.waiting_derived, view.waiting_person),
             (1500, 1, 0)

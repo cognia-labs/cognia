@@ -28,6 +28,7 @@ pub mod hardening;
 pub mod lifecycle;
 pub mod lume;
 pub mod managed;
+pub mod member_screen;
 pub mod protocol;
 pub mod registry;
 pub mod remote_client;

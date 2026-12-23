@@ -629,6 +629,11 @@ async function checkEngine() {
     steps
   )
   check(
+    "it lets it go on, and its server still answers",
+    every("resumed", (s) => s.seen === "Running" && s.answered),
+    steps
+  )
+  check(
     "it accounts for what was used",
     receipts.every(
       (r) => r.endedAtMs > r.startedAtMs && r.pausedMs > 0 && r.diskMib === 64 && r.cpuMillis > 0

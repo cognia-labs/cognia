@@ -63,6 +63,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "{}",
             json!({ "step": "frozen", "seen": format!("{frozen:?}") })
         );
+        let resumed = engine()?.resume(allocation).await?;
+        let (mut stream, _) = engine()?.connect(allocation, SERVER_PORT).await?;
+        stream
+            .write_all(b"GET /cognia/health HTTP/1.0\r\nHost: desktop\r\n\r\n")
+            .await?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await?;
+        println!(
+            "{}",
+            json!({ "step": "resumed", "seen": format!("{resumed:?}"), "answered": !answer.is_empty() })
+        );
+        drop(stream);
+        engine()?.freeze(allocation).await?;
         let released = engine()?.release(&request(allocation)).await?;
         println!("{}", json!({ "step": "released", "receipt": released }));
     }

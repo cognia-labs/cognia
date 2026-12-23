@@ -469,6 +469,15 @@ impl SandboxDriverStatus for ProviderSet {
     async fn available_tiers(&self) -> Result<Vec<IsolationTier>, SandboxSpawnError> {
         self.primary().status.available_tiers().await
     }
+
+    async fn host_ledger(
+        &self,
+    ) -> Result<Option<crate::capacity::CapacityLedger>, SandboxSpawnError> {
+        match self.members.get(LOCAL_PROVIDER_ID) {
+            Some(local) => local.status.host_ledger().await,
+            None => Ok(None),
+        }
+    }
 }
 
 fn unsupported() -> SandboxSpawnError {
@@ -1013,6 +1022,14 @@ mod tests {
         async fn capacity(&self) -> Option<crate::capacity::LedgerView> {
             self.capacity.clone()
         }
+        async fn host_ledger(
+            &self,
+        ) -> Result<Option<crate::capacity::CapacityLedger>, SandboxSpawnError> {
+            Ok(Some(crate::capacity::CapacityLedger::new(
+                Default::default(),
+                Default::default(),
+            )))
+        }
     }
 
     #[async_trait]
@@ -1155,6 +1172,16 @@ mod tests {
             port: 4000,
             authorization: Some(Arc::new(|| true)),
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_local_driver_has_the_ledger_of_this_machine() {
+        let (local, _) = member(LOCAL_PROVIDER_ID, "docker", false);
+        let (remote, _) = member("r", "e2b", true);
+        let alone = ProviderSet::new(vec![remote.clone()], Some("r".into())).unwrap();
+        assert!(alone.host_ledger().await.unwrap().is_none());
+        let both = ProviderSet::new(vec![local, remote], Some("r".into())).unwrap();
+        assert!(both.host_ledger().await.unwrap().is_some());
     }
 
     #[tokio::test]

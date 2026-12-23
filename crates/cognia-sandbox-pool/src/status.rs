@@ -45,6 +45,17 @@ pub trait SandboxDriverStatus: Send + Sync {
     async fn capacity(&self) -> Option<crate::capacity::LedgerView> {
         None
     }
+
+    /// The ledger of this machine's own CPU and memory, for what runs beside
+    /// the driver's starts and takes the same: a member desktop (ADR-0276 §8).
+    /// A lease on it makes starts wait and starts nothing. `None` when no
+    /// driver runs anything here; a fault when the budget cannot be read,
+    /// which is not the same as having room.
+    async fn host_ledger(
+        &self,
+    ) -> Result<Option<crate::capacity::CapacityLedger>, SandboxSpawnError> {
+        Ok(None)
+    }
 }
 
 /// What a remote provider is running for this Host right now.

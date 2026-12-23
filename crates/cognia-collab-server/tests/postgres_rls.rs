@@ -1777,6 +1777,18 @@ async fn the_member_desktop_ledger_holds_its_host_to_the_rules() {
         ask(reserve("q4", &members[2], &consent, &allocation("c1", "q4", &members[2]))).await,
         "host_undestroyed_desktop_cap_reached",
     );
+    // A Host that is set up for more says so; one that wants none has none.
+    for (limit, status) in [(0, 409), (3, 200)] {
+        let mut request = reserve("q4", &members[2], &consent, &allocation("c0", "q4", &members[2]));
+        request["hostLimit"] = json!(limit);
+        assert_eq!(ask(request).await.0, status, "{limit}");
+    }
+    let mut extra = allocation("c0", "q4", &members[2]);
+    extra["state"] = json!("settled");
+    extra["destroyReceipt"] = json!("r0");
+    extra["usage"] = json!({ "receiptId": "r0" });
+    let gone = json!({ "operation": "persist", "prior": "reserved", "allocation": extra });
+    assert_eq!(ask(gone).await.0, 200);
 
     let persist = |prior: &str, row: &Value| {
         json!({ "operation": "persist", "prior": prior, "allocation": row })

@@ -2,6 +2,7 @@
 //!
 //! - [`engine`] provisions, freezes, connects to and releases a desktop;
 //! - [`journal`] remembers which disk is whose and what each desktop used;
+//! - [`idle`] decides when an unused desktop is paused and shut down;
 //! - [`port`] reaches the desktop Docker proxy, the volume service and the
 //!   desktop gateway.
 //!
@@ -13,6 +14,7 @@
 
 #[cfg(unix)]
 pub mod engine;
+pub mod idle;
 #[cfg(unix)]
 pub mod journal;
 #[cfg(unix)]

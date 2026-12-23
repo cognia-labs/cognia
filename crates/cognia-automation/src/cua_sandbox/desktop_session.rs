@@ -763,7 +763,7 @@ pub(crate) fn input_audit_fields(action: &UiAction) -> (&'static str, usize) {
         _ => ("key", 0),
     }
 }
-fn validate_control_action(point: Option<Point>, action: &UiAction) -> Result<()> {
+pub(super) fn validate_control_action(point: Option<Point>, action: &UiAction) -> Result<()> {
     if matches!(action, UiAction::Drag { opts, .. } if opts.duration_ms.unwrap_or(150) > 2_000 || opts.steps.unwrap_or(12) > 60)
         || matches!(action, UiAction::PressKey { chord } if chord.0.len() > 256)
         || matches!(action, UiAction::TypeText { text } if text.len() > 4096)

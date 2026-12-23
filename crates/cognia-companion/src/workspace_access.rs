@@ -128,7 +128,7 @@ async fn resolve_oidc_device_person_with(
     })
 }
 
-fn collab_client(endpoint: &str) -> Result<reqwest::Client, WorkspaceAccessError> {
+pub(crate) fn collab_client(endpoint: &str) -> Result<reqwest::Client, WorkspaceAccessError> {
     cognia_net::proxy_config::managed_client(
         reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
@@ -188,7 +188,7 @@ async fn identity_request<T: serde::de::DeserializeOwned>(
 #[derive(Clone)]
 pub struct CollabServiceConfig {
     pub base_url: String,
-    credential: String,
+    pub(crate) credential: String,
 }
 
 impl std::fmt::Debug for CollabServiceConfig {

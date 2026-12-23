@@ -12,9 +12,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{
-    client::IntoClientRequest, http::HeaderValue, Error as WsError, Message,
+    client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig, Error as WsError,
+    Message,
 };
 
 pub const AUTH_HEADER: &str = "x-cognia-sandbox-token";
@@ -52,6 +54,13 @@ fn auth_denied(reason: impl Into<String>) -> AutomationError {
     AutomationError::PermissionDenied {
         reason: reason.into(),
     }
+}
+
+fn socket_config() -> WebSocketConfig {
+    let mut config = WebSocketConfig::default();
+    config.max_message_size = Some(12 * 1024 * 1024);
+    config.max_frame_size = Some(12 * 1024 * 1024);
+    config
 }
 
 impl CuaRemoteClient {
@@ -180,12 +189,9 @@ impl CuaRemoteClient {
                 .headers_mut()
                 .insert("e2b-traffic-access-token", traffic);
         }
-        let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
-        config.max_message_size = Some(12 * 1024 * 1024);
-        config.max_frame_size = Some(12 * 1024 * 1024);
         let (stream, _) = tokio::time::timeout_at(
             deadline,
-            tokio_tungstenite::connect_async_with_config(request, Some(config), false),
+            tokio_tungstenite::connect_async_with_config(request, Some(socket_config()), false),
         )
         .await
         .map_err(|_| backend_err("cua authenticated connect timed out"))?
@@ -198,6 +204,59 @@ impl CuaRemoteClient {
             }
             _ => backend_err("cua authenticated WebSocket connection failed"),
         })?;
+        Ok(Self::pump(stream))
+    }
+
+    /// A desktop that is reached over streams its owner opens, such as one on
+    /// an isolated network. `open` gives a new stream each time: the first is
+    /// used to see that the server refuses a caller without the secret.
+    pub(crate) async fn connect_over<S, F>(open: impl Fn() -> F, token: &str) -> Result<Arc<Self>>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        F: std::future::Future<Output = Result<S>>,
+    {
+        let missing = || auth_denied("desktop authentication token is missing or invalid");
+        if token.len() < 32 || token.len() > 256 {
+            return Err(missing());
+        }
+        let mut secret = HeaderValue::from_str(token).map_err(|_| missing())?;
+        secret.set_sensitive(true);
+        // The name is not resolved; the stream already leads to the desktop.
+        let request = || {
+            "ws://desktop/ws"
+                .into_client_request()
+                .map_err(|_| backend_err("invalid desktop WebSocket endpoint"))
+        };
+        tokio::time::timeout(Duration::from_secs(30), async {
+            match tokio_tungstenite::client_async(request()?, open().await?).await {
+                Err(WsError::Http(response))
+                    if matches!(response.status().as_u16(), 401 | 403) => {}
+                Ok(_) => return Err(auth_denied("the desktop allows unauthenticated access")),
+                Err(_) => {
+                    return Err(backend_err(
+                        "the desktop did not provide the required authentication challenge",
+                    ))
+                }
+            }
+            let mut request = request()?;
+            request.headers_mut().insert(AUTH_HEADER, secret);
+            let (stream, _) = tokio_tungstenite::client_async_with_config(
+                request,
+                open().await?,
+                Some(socket_config()),
+            )
+            .await
+            .map_err(|_| backend_err("the desktop refused an authenticated connection"))?;
+            Ok(Self::pump(stream))
+        })
+        .await
+        .map_err(|_| backend_err("the desktop did not answer in time"))?
+    }
+
+    fn pump<S>(stream: tokio_tungstenite::WebSocketStream<S>) -> Arc<Self>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let (mut sink, mut source) = stream.split();
         let (tx, mut rx) = mpsc::channel::<Job>(32);
 
@@ -264,11 +323,11 @@ impl CuaRemoteClient {
             }
         });
 
-        Ok(Arc::new(Self {
+        Arc::new(Self {
             tx,
             preflight: None,
             admission: None,
-        }))
+        })
     }
 
     /// Each queued command checks its authority immediately before send. This

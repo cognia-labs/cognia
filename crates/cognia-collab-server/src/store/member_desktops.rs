@@ -12,8 +12,9 @@ use tokio_postgres::error::SqlState;
 use super::execution::{claim_partition, member_under_fence};
 use super::{PgStore, StoreError};
 
-/// Desktops a Host may hold at once, whatever their state (ADR-0276 §8).
-const MAX_PER_HOST: i64 = 2;
+/// Desktops a Host may hold at once, whatever their state, unless it was set up
+/// for another number (ADR-0276 §8).
+const DEFAULT_PER_HOST: u32 = 2;
 /// An offer is good for five minutes. The Host's clock may be a little ahead.
 const MAX_OFFER_MS: i64 = 6 * 60 * 1000;
 
@@ -42,6 +43,8 @@ pub enum Request {
     Reserve {
         offer: Offer,
         authorization_id: String,
+        /// How many the Host is set up for. Its machine is its own to fill.
+        host_limit: Option<u32>,
         allocation: Value,
     },
     /// Write `allocation` if it is still in state `prior`.
@@ -244,6 +247,7 @@ pub(super) async fn apply(
         Request::Reserve {
             offer,
             authorization_id,
+            host_limit,
             allocation,
         } => {
             let row = parse(org, host, &allocation)?;
@@ -283,7 +287,7 @@ pub(super) async fn apply(
                 .await
                 .map_err(db)?
                 .get(0);
-            if held >= MAX_PER_HOST {
+            if held >= host_limit.unwrap_or(DEFAULT_PER_HOST).into() {
                 return Err(conflict("host_undestroyed_desktop_cap_reached"));
             }
             tx.execute(

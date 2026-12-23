@@ -94,6 +94,7 @@ pub use cognia_companion_security::jwt;
 pub mod lark_entry;
 pub mod locked_use_allow_list;
 pub mod maintenance;
+pub mod member_desktop_ledger;
 pub use cognia_companion_connectivity::mdns;
 pub use cognia_companion_connectivity::mesh;
 pub mod metrics;
