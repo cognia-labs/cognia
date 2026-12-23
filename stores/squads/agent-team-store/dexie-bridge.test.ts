@@ -10,6 +10,7 @@ import {
 import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   __resetAgentTeamDexieBridgeForTesting,
+  flushAgentTeamDexieBridge,
   setAgentTeamBindingCandidateResolver,
   startAgentTeamDexieBridge,
   whenAgentTeamDexieBridgeHydrated,
@@ -20,11 +21,20 @@ import { useAgentTeamStore } from "./store"
 import { applyBackupPackage } from "@/lib/data/apply-package"
 import { agentTeamToRow } from "@/lib/db/agent-team-definitions"
 import type { BackupPackageV3 } from "@/lib/data/types"
-const mockDefinitionFault = { failLoad: false }
+const mockDefinitionFault = {
+  failLoad: false,
+  failWrite: false,
+  onWrite: undefined as (() => void) | undefined,
+}
 jest.mock("@/lib/db/agent-team-definitions", () => {
   const actual = jest.requireActual("@/lib/db/agent-team-definitions")
   return {
     ...actual,
+    writeAgentTeamDefinitions: async (changes: Parameters<typeof writeAgentTeamDefinitions>[0]) => {
+      if (mockDefinitionFault.failWrite) throw new Error("write unavailable")
+      mockDefinitionFault.onWrite?.()
+      return actual.writeAgentTeamDefinitions(changes)
+    },
     loadAgentTeamDefinitions: async () => {
       if (mockDefinitionFault.failLoad) throw new Error("reload unavailable")
       return actual.loadAgentTeamDefinitions()
@@ -79,8 +89,81 @@ describe("agent-team dexie bridge", () => {
   })
 
   afterEach(() => {
+    mockDefinitionFault.failWrite = false
+    mockDefinitionFault.onWrite = undefined
     stop()
     __resetAgentTeamDexieBridgeForTesting()
+  })
+
+  it("commits both final task results when the Host closes inside the debounce window", async () => {
+    useAgentTeamStore.setState({ teams: { a: team("a") } })
+    stop = startAgentTeamDexieBridge()
+    await whenAgentTeamDexieBridgeHydrated()
+    const store = useAgentTeamStore.getState()
+    const tasks = ["Reader", "Verifier"].map((title) =>
+      store.createTask({ teamId: "a", title, description: "Read", priority: "normal" })
+    )
+    store.setTaskStatus(tasks[0].id, "completed", "first")
+    store.setTaskStatus(tasks[1].id, "in_progress")
+    await flushAgentTeamDexieBridge()
+    store.setTaskStatus(tasks[1].id, "completed", "last")
+    await flushAgentTeamDexieBridge()
+    stop()
+    const saved = await loadAgentTeamDefinitions()
+    expect(saved.tasks).toHaveLength(2)
+    expect(saved.tasks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ title: "Reader", status: "completed", result: "first" }),
+        expect.objectContaining({ title: "Verifier", status: "completed", result: "last" }),
+      ])
+    )
+  })
+
+  it("drains a completion arriving during the shutdown write", async () => {
+    useAgentTeamStore.setState({ teams: { a: team("a") } })
+    stop = startAgentTeamDexieBridge()
+    await whenAgentTeamDexieBridgeHydrated()
+    const store = useAgentTeamStore.getState()
+    const task = store.createTask({
+      teamId: "a",
+      title: "Verifier",
+      description: "Read",
+      priority: "normal",
+    })
+    store.setTaskStatus(task.id, "in_progress")
+    mockDefinitionFault.onWrite = () => {
+      mockDefinitionFault.onWrite = undefined
+      store.setTaskStatus(task.id, "completed", "late")
+    }
+    await flushAgentTeamDexieBridge()
+    stop()
+    expect((await loadAgentTeamDefinitions()).tasks).toEqual([
+      expect.objectContaining({ id: task.id, status: "completed", result: "late" }),
+    ])
+  })
+
+  it("reports a rejected final write and can retry the unsaved snapshot", async () => {
+    useAgentTeamStore.setState({ teams: { a: team("a") } })
+    stop = startAgentTeamDexieBridge()
+    await whenAgentTeamDexieBridgeHydrated()
+    await flushAgentTeamDexieBridge()
+    useAgentTeamStore.setState({ teams: { a: team("a", { name: "Final" }) } })
+    mockDefinitionFault.failWrite = true
+    await expect(flushAgentTeamDexieBridge()).rejects.toThrow("write unavailable")
+    expect((await loadAgentTeamDefinitions()).teams[0].name).toBe("a")
+    mockDefinitionFault.failWrite = false
+    await flushAgentTeamDexieBridge()
+    expect((await loadAgentTeamDefinitions()).teams[0].name).toBe("Final")
+  })
+
+  it("refuses to flush a superseded bridge into a new lifecycle", async () => {
+    stop = startAgentTeamDexieBridge()
+    await whenAgentTeamDexieBridgeHydrated()
+    const closing = flushAgentTeamDexieBridge()
+    stop()
+    stop = startAgentTeamDexieBridge()
+    await expect(closing).rejects.toThrow("Squad persistence is unavailable")
+    await whenAgentTeamDexieBridgeHydrated()
   })
 
   it("preserves concurrent edits to unrelated squads during a deferred restore", async () => {

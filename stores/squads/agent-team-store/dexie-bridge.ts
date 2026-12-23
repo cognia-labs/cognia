@@ -162,6 +162,29 @@ export function whenAgentTeamDexieBridgeHydrated(): Promise<void> {
   return hydration
 }
 
+/** Drain the final Host snapshot before disposal. Unlike a background sync,
+ * shutdown must surface a failed write to the caller. */
+export async function flushAgentTeamDexieBridge(): Promise<void> {
+  const generation = bridgeGeneration
+  await hydration
+  if (!started || !hydrated || generation !== bridgeGeneration || restorePauseCount > 0)
+    throw new Error("Squad persistence is unavailable")
+  const db = getDb()
+  if (mirroredDbName !== db.name) throw new Error("Squad database changed")
+  // A child may finish during the transaction. Drain the changed projection
+  // before the disposer cancels its debounce timer.
+  for (;;) {
+    cancelQueuedProjection()
+    const { teams, teammates, tasks } = useAgentTeamStore.getState()
+    await sync({ teams, teammates, tasks })
+    if (generation !== bridgeGeneration || getDb() !== db || !hydrated || restorePauseCount > 0)
+      throw new Error("Squad database changed during shutdown")
+    const current = useAgentTeamStore.getState()
+    if (teams === current.teams && teammates === current.teammates && tasks === current.tasks)
+      return
+  }
+}
+
 /** Diagnostics for the dev bridge and boot logs: which database the mirror is bound to. */
 export function getAgentTeamDexieBridgeDiagnostics(): {
   started: boolean
@@ -250,7 +273,12 @@ async function syncNow(next: Mirror): Promise<void> {
 
 /** Serialize Dexie writes so concurrent flushes cannot complete out of order and corrupt `mirror`. */
 function sync(next: Mirror): Promise<void> {
-  const run = syncQueue.catch(() => undefined).then(() => syncNow(next))
+  const generation = bridgeGeneration
+  const run = syncQueue
+    .catch(() => undefined)
+    .then(() => {
+      if (generation === bridgeGeneration) return syncNow(next)
+    })
   syncQueue = run.catch(() => undefined)
   return run
 }

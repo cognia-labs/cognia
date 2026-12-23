@@ -60,7 +60,7 @@ export interface PluginInfo {
   rawManifest?: Record<string, unknown>
 }
 
-function parseManifest(text: string, dir: string): PluginInfo | null {
+export function parseManifest(text: string, dir: string): PluginInfo | null {
   let m: Record<string, unknown>
   try {
     m = JSON.parse(text)
