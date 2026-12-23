@@ -58,6 +58,28 @@ export function nativeHostFiles(root, options = {}) {
   })
 }
 
+/** Where the npm package keeps the helpers of one platform. */
+export function nativeHostDirectory(platform = process.platform, arch = process.arch) {
+  return path.join("native", `${platform}-${arch}`)
+}
+
+/** Platforms whose helpers the published npm package carries. */
+export const PUBLISHED_HOST_TARGETS = ["darwin-arm64", "linux-x64", "win32-x64"]
+
+/**
+ * Helpers a published package lacks, as paths relative to its `dist/`. An npm
+ * package is built on one runner and installed on every platform, so it must be
+ * handed what the other runners built.
+ */
+export function missingPublishedHosts(outDir, exists) {
+  return PUBLISHED_HOST_TARGETS.flatMap((target) => {
+    const [platform, arch] = target.split("-")
+    return nativeHostFileNames(platform === "win32" ? ".exe" : "").map((name) =>
+      path.join(nativeHostDirectory(platform, arch), name)
+    )
+  }).filter((file) => !exists(path.join(outDir, file)))
+}
+
 /** Just the filenames, for archive-mode and manifest checks. */
 export function nativeHostFileNames(suffix = "") {
   return NATIVE_HOSTS.map((host) => `${host.bin}${suffix}`)

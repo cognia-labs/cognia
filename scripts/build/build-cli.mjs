@@ -18,7 +18,7 @@ import {
   loadEsbuild,
   undeclaredCliRuntimeDependencies,
 } from "./esbuild-shared.mjs"
-import { missingNativeHosts, nativeHostFiles } from "./native-host-files.mjs"
+import { missingNativeHosts, nativeHostDirectory, nativeHostFiles } from "./native-host-files.mjs"
 import { ensureModuleRegistries } from "./gen-module-registry.mjs"
 import { stagePiExtension } from "./lib/stage-pi-extension.mjs"
 import { stageNativeAgentBridges } from "./lib/stage-native-agent-bridges.mjs"
@@ -133,8 +133,12 @@ for (const helper of missingNativeHosts(nativeHosts, (source) => fs.existsSync(s
     `build-cli: missing ${path.relative(root, helper.source)}, run ${helper.hint}`
   )
 }
+const nativeDir = path.join(outdir, nativeHostDirectory())
+fs.mkdirSync(nativeDir, { recursive: true })
 for (const helper of nativeHosts) {
-  const destination = path.join(outdir, helper.name)
+  // Earlier builds left it beside the bundle, where any platform would run it.
+  fs.rmSync(path.join(outdir, helper.name), { force: true })
+  const destination = path.join(nativeDir, helper.name)
   fs.copyFileSync(helper.source, destination)
   if (process.platform !== "win32") fs.chmodSync(destination, 0o755)
 }

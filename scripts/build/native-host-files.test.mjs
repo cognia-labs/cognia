@@ -7,6 +7,7 @@ import {
   HOST_BUILD_HINTS,
   HOST_PATH_OVERRIDES,
   missingNativeHosts,
+  missingPublishedHosts,
   nativeHostFileNames,
   nativeHostFiles,
 } from "./native-host-files.mjs"
@@ -69,4 +70,12 @@ test("missingNativeHosts names what is absent and how to build it", () => {
 test("missingNativeHosts is empty when every source exists", () => {
   const files = nativeHostFiles("/repo", { env: {} })
   assert.deepEqual(missingNativeHosts(files, () => true), [])
+})
+
+test("a package built on one platform alone is not publishable", () => {
+  const linuxOnly = (file) => file.includes(path.join("native", "linux-x64"))
+  const missing = missingPublishedHosts("/dist", linuxOnly)
+  assert.equal(missing.length, NATIVE_HOSTS.length * 2)
+  assert.ok(missing.includes(path.join("native", "win32-x64", "cognia-task-workspace-worker.exe")))
+  assert.deepEqual(missingPublishedHosts("/dist", () => true), [])
 })

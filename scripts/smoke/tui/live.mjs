@@ -319,8 +319,18 @@ async function launch(extra = []) {
     COGNIA_EXTERNAL_SKILLS: "0",
     COGNIA_PROVIDER: provider,
     COGNIA_API_KEY: key,
-    COGNIA_SANDBOX_EXEC: path.join(repo, "cli/dist/cognia-sandbox-exec"),
-    COGNIA_EXTERNAL_AGENT_LAUNCHER: path.join(repo, "cli/dist/cognia-external-agent-launcher"),
+    COGNIA_SANDBOX_EXEC: path.join(
+      repo,
+      "cli/dist/native",
+      `${process.platform}-${process.arch}`,
+      "cognia-sandbox-exec"
+    ),
+    COGNIA_EXTERNAL_AGENT_LAUNCHER: path.join(
+      repo,
+      "cli/dist/native",
+      `${process.platform}-${process.arch}`,
+      "cognia-external-agent-launcher"
+    ),
     ...(process.env.COGNIA_TUI_LIVE_PRELOAD
       ? { NODE_OPTIONS: `--require=${path.resolve(process.env.COGNIA_TUI_LIVE_PRELOAD)}` }
       : {}),

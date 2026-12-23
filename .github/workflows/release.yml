@@ -393,6 +393,25 @@ jobs:
           "cli/dist/bin/${{ matrix.artifact }}-slim.${{ matrix.archive }}"
           "cli/dist/bin/${{ matrix.artifact }}-size-report.json"
           --clobber
+      # The npm CLI is built once, on Linux, and carries every platform's helpers.
+      - name: Collect native helpers for the npm CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ".cache/npm-native/${{ matrix.target }}"
+          suffix=""
+          if [[ "${{ matrix.target }}" == win32-* ]]; then suffix=".exe"; fi
+          for bin in cognia-external-agent-launcher cognia-sandbox-exec cognia-task-workspace-worker; do
+            cp "cli/dist/bin/${{ matrix.artifact }}/$bin$suffix" ".cache/npm-native/${{ matrix.target }}/"
+          done
+      - name: Hand native helpers to the npm CLI
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-native-${{ matrix.target }}-${{ github.sha }}
+          path: .cache/npm-native/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       # Reruns still produce and certify the local payload, even when this npm
       # version already exists. The SDK consumer needs these exact release bytes.
       - run: pnpm agent:host:package -- ${{ matrix.target }}
@@ -788,7 +807,7 @@ jobs:
   # observes tagged releases from npm without drifting from GitHub Releases.
   publish-agent-cli:
     name: Publish Agent CLI (npm)
-    needs: [quality, test, build-tauri]
+    needs: [quality, test, build-tauri, publish-agent-hosts]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -824,6 +843,20 @@ jobs:
         run: pnpm install --frozen-lockfile --prefer-offline
       - if: steps.release.outputs.publish == 'true'
         run: pnpm cli:build
+      - if: steps.release.outputs.publish == 'true'
+        name: Add every platform's native helpers
+        uses: actions/download-artifact@v8
+        with:
+          pattern: npm-native-*-${{ github.sha }}
+          path: cli/dist/native
+          merge-multiple: true
+      - if: steps.release.outputs.publish == 'true'
+        name: Refuse a package that lacks a platform
+        shell: bash
+        run: |
+          # Artifacts do not keep the executable bit.
+          chmod -R a+x cli/dist/native
+          node scripts/build/check-published-native-hosts.mjs
       - if: steps.release.outputs.publish == 'true'
         shell: bash
         env:
