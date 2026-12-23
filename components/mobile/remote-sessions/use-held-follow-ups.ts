@@ -82,6 +82,8 @@ export function useHeldFollowUps<F>({
   // still listed (not yet `sent`), but Stop, remove and leaving must not give
   // it back: the Host may already hold it. The send's own failure returns it.
   const inFlightIdRef = useRef<string | null>(null)
+  // The same entry for the list to draw: it cannot be dropped while it goes out.
+  const [inFlightId, setInFlightId] = useState<string | null>(null)
   const deviceHolds = useCallback(
     (entry: HeldFollowUp<F>) => !entry.sent && entry.id !== inFlightIdRef.current,
     []
@@ -140,7 +142,10 @@ export function useHeldFollowUps<F>({
   const dispatchHead = useCallback(
     (head: HeldFollowUp<F>, keepAsSent: boolean) => {
       if (!keepAsSent) awaitingTurnRef.current = true
-      else inFlightIdRef.current = head.id
+      else {
+        inFlightIdRef.current = head.id
+        setInFlightId(head.id)
+      }
       setSending(true)
       if (!keepAsSent) setEntries((current) => current.filter((entry) => entry.id !== head.id))
       void sendStable(head)
@@ -179,6 +184,7 @@ export function useHeldFollowUps<F>({
         })
         .finally(() => {
           if (inFlightIdRef.current === head.id) inFlightIdRef.current = null
+          setInFlightId((current) => (current === head.id ? null : current))
           sendingRef.current = false
           setSending(false)
         })
@@ -218,5 +224,5 @@ export function useHeldFollowUps<F>({
   // A sent message whose row has arrived is no longer waiting. Derived here;
   // the list itself sheds it on its next change.
   const held = entries.filter((entry) => !entry.sent || isShown?.(entry.messageId) !== true)
-  return { held, hold, remove, returnAll, sending }
+  return { held, hold, remove, returnAll, sending, inFlightId }
 }

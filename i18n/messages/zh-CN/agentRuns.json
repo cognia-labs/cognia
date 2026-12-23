@@ -68,6 +68,12 @@
   "description": "把对话轮次、工作流、目标、小队、委派与后台任务的全部运行集中在一处。",
   "detail": {
     "activityOmitted": "{count, plural, other {另有 # 条较早的记录未显示}}",
+    "changeTimes": "{kind} {count} 次",
+    "changesUnnamed": "这次运行改动了文件，这里不显示文件名。",
+    "changesInConversation": "在会话里查看改动",
+    "changesUncertain": "已捕获的记录里没有改动，无法确认是否还有遗漏。",
+    "changesPending": "运行还没结束，文件变更会在结束后记录。",
+    "changesUntracked": "这次运行没有记录文件变更，无法判断是否改过文件。",
     "changesIncomplete": "这份文件变更列表并不完整——部分文件事件未被捕获。",
     "error": "错误",
     "finished": "结束于",

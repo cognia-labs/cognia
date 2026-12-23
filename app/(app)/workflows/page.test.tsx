@@ -11,8 +11,8 @@ jest.mock("@/components/workflow/library/workflow-library", () => ({
   WorkflowLibrary: () => <div data-testid="workflow-library-stub" />,
 }))
 
-jest.mock("@/components/mobile/workflow/workflow-list", () => ({
-  WorkflowList: () => <div data-testid="workflow-list-mobile-stub" />,
+jest.mock("@/components/mobile/workflow/workflow-list-route", () => ({
+  WorkflowListRoute: () => <div data-testid="workflow-list-mobile-stub" />,
 }))
 
 let mockIsMobile = false

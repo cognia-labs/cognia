@@ -304,6 +304,19 @@ describe("reportPushTokenToDesktop", () => {
     })
   })
 
+  it("tells the Host which language to write the push in", async () => {
+    const transport = {
+      call: jest.fn().mockResolvedValue({}),
+      subscribe: jest.fn(() => () => {}),
+    }
+    await reportPushTokenToDesktop("tok", "ios", transport, undefined, "zh-CN")
+    expect(transport.call).toHaveBeenCalledWith("register_push_token", {
+      token: "tok",
+      provider: "apns",
+      device_locale: "zh-CN",
+    })
+  })
+
   it("maps Android registration to the FCM provider", async () => {
     const transport = {
       call: jest.fn().mockResolvedValue({}),

@@ -7,6 +7,8 @@
 //! sanitizers below are what keep a window title, a message body or a tool
 //! input off a lock screen.
 
+use crate::push::PushLanguage;
+
 /// Channel announcing an inbound IM message (ADR-0131). Named because the
 /// event-bus registration, the push trigger, and the body builder all
 /// reference it.
@@ -23,50 +25,79 @@ pub const RUN_APPROVAL_PENDING_CHANNEL: &str = "run://approval-pending";
 /// payload needs channel-specific sanitizing before it can transit a push.
 pub const AUTOMATION_CONSENT_CHANNEL: &str = "automation:consent-request";
 
-/// Human-ish push body for a channel: strip any `scheme://` prefix so e.g.
-/// `workflow://run-terminal` renders as `run-terminal`. The phone resolves
-/// real display text from its synced mirror via `data`.
+/// The sentence a push shows. The system draws it before any of our code runs,
+/// so the phone cannot look anything up first: what is written here is what the
+/// lock screen says, and every [`PUSH_TRIGGER_CHANNELS`] entry needs its own.
 ///
-/// The consent channel gets a real sentence instead, because there is nothing
-/// for the phone to resolve it against until the user opens the app — and the
-/// whole point is to let them triage from the lock screen. It names the action
-/// and the process but **never** the window title: notification text is
-/// readable by anyone holding the phone, and the title is the field most
-/// likely to carry something private ("Re: severance package.xlsx").
+/// Say what happened or what is being asked, never the content. Anyone holding
+/// the phone can read it, so a workflow's name, a message's text and a form's
+/// title stay out. The consent channel names the action and the process but
+/// **never** the window title, the field most likely to carry something private
+/// ("Re: severance package.xlsx").
 pub fn push_body_for_channel(
+    language: PushLanguage,
     channel: &str,
     data: &serde_json::Map<String, serde_json::Value>,
 ) -> String {
+    let say = |english: &str, chinese: &str| language.pick(english, chinese).to_string();
     if channel == AUTOMATION_CONSENT_CHANNEL {
         let command = data
             .get("command")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .unwrap_or("a desktop action");
-        return match data
+        let process = data
             .get("processName")
             .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        {
-            Some(process) => format!("Confirm {command} in {process}"),
-            None => format!("Confirm {command}"),
+            .filter(|s| !s.is_empty());
+        return match (language, process) {
+            (PushLanguage::English, Some(process)) => format!("Confirm {command} in {process}"),
+            (PushLanguage::English, None) => format!("Confirm {command}"),
+            (PushLanguage::Chinese, Some(process)) => {
+                format!("请确认：{}（{process}）", chinese_desktop_action(command))
+            }
+            (PushLanguage::Chinese, None) => {
+                format!("请确认：{}", chinese_desktop_action(command))
+            }
         };
+    }
+    if channel == NEEDS_INPUT_CHANNEL {
+        // An approval, a question or a form: the payload carries ids only, so
+        // the sentence covers all three and names none.
+        return say(
+            "A conversation is waiting for your decision",
+            "有个对话在等你决定",
+        );
     }
     if channel == RUN_APPROVAL_PENDING_CHANNEL {
         // Name the kind of decision, never the run's or the tool's text: a
         // Bot's title is author-written and a tool input can carry anything.
         // The phone reads both with `execution_run_approval_list` once it is unlocked.
         if data.get("type").and_then(|v| v.as_str()) == Some("bot_approval") {
-            return "A Bot is waiting for your approval".to_string();
+            return say("A Bot is waiting for your approval", "有个 Bot 在等你批准");
         }
         return match data.get("permissionClass").and_then(|v| v.as_str()) {
-            Some("outbound") => "Approve an outbound message from an unattended run",
-            Some("secrets") => "Approve secret use by an unattended run",
-            Some("hostConfig") => "Approve a host change by an unattended run",
-            Some("workspace") => "Approve a workspace change by an unattended run",
-            _ => "An unattended run is waiting for your approval",
-        }
-        .to_string();
+            Some("outbound") => say(
+                "Approve an outbound message from an unattended run",
+                "无人值守的运行要对外发消息，等你批准",
+            ),
+            Some("secrets") => say(
+                "Approve secret use by an unattended run",
+                "无人值守的运行要使用密钥，等你批准",
+            ),
+            Some("hostConfig") => say(
+                "Approve a host change by an unattended run",
+                "无人值守的运行要更改电脑设置，等你批准",
+            ),
+            Some("workspace") => say(
+                "Approve a workspace change by an unattended run",
+                "无人值守的运行要改动工作区，等你批准",
+            ),
+            _ => say(
+                "An unattended run is waiting for your approval",
+                "有个无人值守的运行在等你批准",
+            ),
+        };
     }
     if channel == CONNECTOR_MESSAGE_ADDED_CHANNEL {
         // Name the conversation, never the message. `senderName` is already
@@ -81,16 +112,67 @@ pub fn push_body_for_channel(
             .get("platform")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty());
-        return match (who, platform) {
-            (Some(who), Some(platform)) => format!("New message from {who} on {platform}"),
-            (Some(who), None) => format!("New message from {who}"),
-            (None, Some(platform)) => format!("New message on {platform}"),
-            (None, None) => "New message".to_string(),
+        return match (language, who, platform) {
+            (PushLanguage::English, Some(who), Some(platform)) => {
+                format!("New message from {who} on {platform}")
+            }
+            (PushLanguage::English, Some(who), None) => format!("New message from {who}"),
+            (PushLanguage::English, None, Some(platform)) => format!("New message on {platform}"),
+            (PushLanguage::Chinese, Some(who), Some(platform)) => {
+                format!("新消息：{who}（{platform}）")
+            }
+            (PushLanguage::Chinese, Some(who), None) => format!("新消息：{who}"),
+            (PushLanguage::Chinese, None, Some(platform)) => format!("新消息（{platform}）"),
+            (_, None, None) => say("New message", "有新消息"),
         };
     }
-    match channel.split_once("://") {
-        Some((_, rest)) => rest.to_string(),
-        None => channel.to_string(),
+    match channel {
+        "claude://message-added" => say("New message in a conversation", "对话里有新消息"),
+        "workflow://run-terminal" => match data.get("status").and_then(|v| v.as_str()) {
+            Some("succeeded") => say("A workflow run finished", "有个工作流运行完成了"),
+            Some("failed") => say("A workflow run failed", "有个工作流运行失败了"),
+            Some("cancelled") => say("A workflow run was cancelled", "有个工作流运行已取消"),
+            _ => say("A workflow run ended", "有个工作流运行结束了"),
+        },
+        "workflow://approval-pending" => say(
+            "A workflow is waiting for your approval",
+            "有个工作流在等你批准",
+        ),
+        "workflow://human-input-pending" => say(
+            "A workflow is waiting for your input",
+            "有个工作流在等你填写",
+        ),
+        // Every paired phone gets this one, not only the phone the step is for.
+        "workflow://step-pending" => say(
+            "A workflow step is waiting for one of your devices",
+            "有个工作流步骤在等你的一台设备执行",
+        ),
+        // Not a channel this table pushes: never show its code.
+        _ => say("Something new in Cognia", "Cognia 有新动态"),
+    }
+}
+
+/// A computer-use action in the words of the phone's own consent sheet
+/// (`automation.consent.commands` in the zh-CN messages), so the notification
+/// and the sheet it opens name the same thing.
+fn chinese_desktop_action(command: &str) -> &'static str {
+    match command {
+        "capture_frontmost_window" => "截取最前方的聊天窗口",
+        "click" => "点击屏幕",
+        "drag" => "拖拽",
+        "find" => "查找元素",
+        "holdKey" => "长按按键",
+        "invokePattern" => "调用自动化模式",
+        "keys" => "发送按键",
+        "mouseMove" => "移动鼠标",
+        "pickAtPoint" => "拾取指定坐标元素",
+        "readTree" => "读取无障碍树",
+        "screenshot" => "截屏",
+        "scroll" => "滚动",
+        "settingsSet" => "写入自动化设置",
+        "type" => "输入文本",
+        "windowOp" => "窗口操作",
+        _ => "操作电脑",
     }
 }
 
@@ -244,20 +326,40 @@ pub async fn fan_out_push(
         .ok()
         .and_then(|v: serde_json::Value| v.as_object().cloned())
         .unwrap_or_default();
-    // Body is derived from the *raw* payload (it needs the action and
-    // process name); `data` is the sanitized projection that actually
-    // transits the push provider.
-    let payload = crate::push::PushPayload {
-        title: Some("cognia".into()),
-        body: Some(push_body_for_channel(channel, &raw_data)),
-        data: push_data_for_channel(channel, &raw_data),
-    };
-
     // A channel may name the devices the event is for. `Some(vec![])`
     // and `None` are different answers: the first means "the Host
     // computed the audience and it is empty", the second means "this
     // event is account-wide". Only the second broadcasts.
     let targets = push_targets_for(channel, &raw_data);
+    fan_out_push_to(
+        &registry,
+        &dispatchers,
+        eligibility,
+        channel,
+        &raw_data,
+        targets.as_deref(),
+    )
+    .await;
+}
+
+/// [`fan_out_push`] for a caller that has already worked out the audience:
+/// `Some` names the devices, `None` is every device in `registry`.
+pub async fn fan_out_push_to(
+    registry: &crate::push::PushTokenRegistry,
+    dispatchers: &crate::push::DispatcherSet,
+    eligibility: &dyn crate::push::PushEligibility,
+    channel: &str,
+    raw_data: &serde_json::Map<String, serde_json::Value>,
+    targets: Option<&[String]>,
+) {
+    // Body is derived from the *raw* payload (it needs the action and
+    // process name); `data` is the sanitized projection that actually
+    // transits the push provider.
+    let compose = |language: PushLanguage| crate::push::PushPayload {
+        title: Some("cognia".into()),
+        body: Some(push_body_for_channel(language, channel, raw_data)),
+        data: push_data_for_channel(channel, raw_data),
+    };
 
     for provider in [
         crate::push::PushProvider::Fcm,
@@ -266,13 +368,7 @@ pub async fn fan_out_push(
     ] {
         if let Some(d) = dispatchers.for_provider(provider) {
             let _ = registry
-                .broadcast_to_offline_targets(
-                    provider,
-                    &payload,
-                    d.as_ref(),
-                    targets.as_deref(),
-                    eligibility,
-                )
+                .broadcast_localized(provider, &compose, d.as_ref(), targets, eligibility)
                 .await;
         }
     }
@@ -401,6 +497,18 @@ mod tests {
         assert_eq!(recorder.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    fn body_in_english(channel: &str, data: &serde_json::Map<String, serde_json::Value>) -> String {
+        push_body_for_channel(PushLanguage::English, channel, data)
+    }
+
+    fn body_in_chinese(channel: &str, data: &serde_json::Map<String, serde_json::Value>) -> String {
+        push_body_for_channel(PushLanguage::Chinese, channel, data)
+    }
+
+    fn has_chinese(text: &str) -> bool {
+        text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+    }
+
     fn empty_data() -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()
     }
@@ -429,23 +537,174 @@ mod tests {
         m
     }
 
+    /// A channel added to the table without a sentence of its own would show
+    /// the stand-in, which says nothing about why the phone woke up.
     #[test]
-    fn push_body_strips_any_scheme_prefix() {
+    fn every_push_channel_has_a_sentence_of_its_own_in_each_language() {
+        for language in PushLanguage::ALL {
+            let body = |channel: &str| push_body_for_channel(language, channel, &empty_data());
+            let stand_in = body("no-such://channel-name");
+            assert_eq!(
+                stand_in,
+                language.pick("Something new in Cognia", "Cognia 有新动态")
+            );
+            for channel in PUSH_TRIGGER_CHANNELS {
+                let text = body(channel);
+                assert_ne!(text, stand_in, "{channel} has no {language:?} sentence");
+                let code = channel.rsplit([':', '/']).next().unwrap_or(channel);
+                assert!(
+                    !text.contains(code),
+                    "{channel} shows its code on the lock screen: {text:?}"
+                );
+                assert_eq!(
+                    has_chinese(&text),
+                    language == PushLanguage::Chinese,
+                    "{channel} is not in {language:?}: {text:?}"
+                );
+            }
+        }
+    }
+
+    /// Same rules as the English text: who and where, never what.
+    #[test]
+    fn chinese_push_bodies_name_no_more_than_the_english_ones() {
         assert_eq!(
-            push_body_for_channel("claude://message-added", &empty_data()),
-            "message-added"
+            body_in_chinese(AUTOMATION_CONSENT_CHANNEL, &consent_payload()),
+            "请确认：点击屏幕（Xcode）"
         );
+        let mut unknown = consent_payload();
+        unknown.insert("command".into(), serde_json::json!("some_new_action"));
+        unknown.remove("processName");
         assert_eq!(
-            push_body_for_channel("companion://needs-input", &empty_data()),
-            "needs-input"
+            body_in_chinese(AUTOMATION_CONSENT_CHANNEL, &unknown),
+            "请确认：操作电脑"
         );
+
+        let mut message = serde_json::Map::new();
+        message.insert("text".into(), serde_json::json!("the secret is 42"));
         assert_eq!(
-            push_body_for_channel("workflow://run-terminal", &empty_data()),
-            "run-terminal"
+            body_in_chinese(CONNECTOR_MESSAGE_ADDED_CHANNEL, &message),
+            "有新消息"
         );
+        message.insert("platform".into(), serde_json::json!("Telegram"));
         assert_eq!(
-            push_body_for_channel("no-scheme", &empty_data()),
-            "no-scheme"
+            body_in_chinese(CONNECTOR_MESSAGE_ADDED_CHANNEL, &message),
+            "新消息（Telegram）"
+        );
+        message.insert("senderName".into(), serde_json::json!("Ada"));
+        assert_eq!(
+            body_in_chinese(CONNECTOR_MESSAGE_ADDED_CHANNEL, &message),
+            "新消息：Ada（Telegram）"
+        );
+
+        for (kind, class) in [
+            ("bot_approval", None),
+            ("tool_approval", Some("outbound")),
+            ("tool_approval", Some("secrets")),
+            ("tool_approval", Some("hostConfig")),
+            ("tool_approval", Some("workspace")),
+            ("tool_approval", None),
+        ] {
+            let body = body_in_chinese(
+                RUN_APPROVAL_PENDING_CHANNEL,
+                &run_approval_payload(kind, class),
+            );
+            assert!(has_chinese(&body), "{body:?}");
+            assert!(!body.contains("secret plan"), "{body:?}");
+        }
+
+        let mut run = serde_json::Map::new();
+        run.insert("status".into(), serde_json::json!("failed"));
+        assert_eq!(
+            body_in_chinese("workflow://run-terminal", &run),
+            "有个工作流运行失败了"
+        );
+    }
+
+    /// One event, two phones: each lock screen in its own language, both with
+    /// the same sanitized data.
+    #[tokio::test]
+    async fn fan_out_writes_to_each_phone_in_its_language() {
+        #[derive(Default)]
+        struct Texts(std::sync::Mutex<Vec<(String, String)>>);
+        #[async_trait::async_trait]
+        impl crate::push::PushDispatcher for Texts {
+            async fn deliver(
+                &self,
+                record: &crate::push::PushTokenRecord,
+                payload: &crate::push::PushPayload,
+            ) -> crate::push::DeliveryOutcome {
+                assert!(!payload.data.contains_key("toolName"));
+                self.0.lock().unwrap().push((
+                    record.device_id.clone(),
+                    payload.body.clone().unwrap_or_default(),
+                ));
+                crate::push::DeliveryOutcome::Sent
+            }
+        }
+        let registry = crate::push::PushTokenRegistry::new();
+        for (id, locale) in [("fanout-zh", "zh-CN"), ("fanout-en", "en")] {
+            registry.register(crate::push::PushTokenRecord {
+                device_id: id.into(),
+                provider: crate::push::PushProvider::Fcm,
+                token: "token".into(),
+                app_version: None,
+                device_locale: Some(locale.into()),
+                registered_at: 0,
+            });
+        }
+        let dispatchers = crate::push::DispatcherSet::new();
+        let texts = std::sync::Arc::new(Texts::default());
+        dispatchers.set_fcm(texts.clone());
+        fan_out_push(
+            registry,
+            dispatchers,
+            &Everyone,
+            NEEDS_INPUT_CHANNEL,
+            r#"{"sessionId":"s-1","toolName":"Bash"}"#,
+        )
+        .await;
+        let mut delivered = texts.0.lock().unwrap().clone();
+        delivered.sort();
+        assert_eq!(
+            delivered,
+            [
+                (
+                    "fanout-en".to_string(),
+                    "A conversation is waiting for your decision".to_string()
+                ),
+                ("fanout-zh".to_string(), "有个对话在等你决定".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn workflow_push_bodies_say_how_the_run_ended_and_name_nothing() {
+        let ended = |status: Option<&str>| {
+            let mut raw = serde_json::Map::new();
+            raw.insert("runId".into(), serde_json::json!("run-1"));
+            raw.insert("workflowId".into(), serde_json::json!("wf-payroll"));
+            if let Some(status) = status {
+                raw.insert("status".into(), serde_json::json!(status));
+            }
+            body_in_english("workflow://run-terminal", &raw)
+        };
+        assert_eq!(ended(Some("succeeded")), "A workflow run finished");
+        assert_eq!(ended(Some("failed")), "A workflow run failed");
+        assert_eq!(ended(Some("cancelled")), "A workflow run was cancelled");
+        // An older or newer host may send none, or one this build never saw.
+        assert_eq!(ended(None), "A workflow run ended");
+        assert_eq!(ended(Some("expired")), "A workflow run ended");
+    }
+
+    #[test]
+    fn needs_input_push_body_is_a_sentence_and_names_nothing() {
+        let mut raw = serde_json::Map::new();
+        raw.insert("sessionId".into(), serde_json::json!("s-1"));
+        raw.insert("toolName".into(), serde_json::json!("Bash"));
+        assert_eq!(
+            body_in_english(NEEDS_INPUT_CHANNEL, &raw),
+            "A conversation is waiting for your decision"
         );
     }
 
@@ -509,7 +768,7 @@ mod tests {
         data.insert("senderName".into(), serde_json::json!("Ada"));
         data.insert("platform".into(), serde_json::json!("Telegram"));
         data.insert("text".into(), serde_json::json!("the secret is 42"));
-        let body = push_body_for_channel(CONNECTOR_MESSAGE_ADDED_CHANNEL, &data);
+        let body = body_in_english(CONNECTOR_MESSAGE_ADDED_CHANNEL, &data);
         assert_eq!(body, "New message from Ada on Telegram");
         assert!(
             !body.contains("42"),
@@ -518,13 +777,13 @@ mod tests {
 
         // Missing display name / platform degrade, never panic.
         assert_eq!(
-            push_body_for_channel(CONNECTOR_MESSAGE_ADDED_CHANNEL, &empty_data()),
+            body_in_english(CONNECTOR_MESSAGE_ADDED_CHANNEL, &empty_data()),
             "New message"
         );
         let mut only_platform = serde_json::Map::new();
         only_platform.insert("platform".into(), serde_json::json!("Slack"));
         assert_eq!(
-            push_body_for_channel(CONNECTOR_MESSAGE_ADDED_CHANNEL, &only_platform),
+            body_in_english(CONNECTOR_MESSAGE_ADDED_CHANNEL, &only_platform),
             "New message on Slack"
         );
     }
@@ -532,14 +791,14 @@ mod tests {
     #[test]
     fn consent_push_body_names_action_and_process() {
         assert_eq!(
-            push_body_for_channel(AUTOMATION_CONSENT_CHANNEL, &consent_payload()),
+            body_in_english(AUTOMATION_CONSENT_CHANNEL, &consent_payload()),
             "Confirm click in Xcode"
         );
     }
 
     #[test]
     fn consent_push_body_never_leaks_the_window_title() {
-        let body = push_body_for_channel(AUTOMATION_CONSENT_CHANNEL, &consent_payload());
+        let body = body_in_english(AUTOMATION_CONSENT_CHANNEL, &consent_payload());
         assert!(
             !body.contains("severance"),
             "lock-screen text must not carry the window title, got {body:?}"
@@ -555,7 +814,7 @@ mod tests {
         let mut payload = consent_payload();
         payload.remove("processName");
         assert_eq!(
-            push_body_for_channel(AUTOMATION_CONSENT_CHANNEL, &payload),
+            body_in_english(AUTOMATION_CONSENT_CHANNEL, &payload),
             "Confirm click"
         );
     }
@@ -626,8 +885,8 @@ mod tests {
         let data = push_data_for_channel("workflow://human-input-pending", &raw);
         assert_eq!(data.get("requestId").and_then(|v| v.as_str()), Some("hir_1"));
         assert_eq!(
-            push_body_for_channel("workflow://human-input-pending", &data),
-            "human-input-pending"
+            body_in_english("workflow://human-input-pending", &data),
+            "A workflow is waiting for your input"
         );
     }
 
@@ -667,7 +926,7 @@ mod tests {
             ),
             ("bot_approval", None, "A Bot is waiting for your approval"),
         ] {
-            let body = push_body_for_channel(
+            let body = body_in_english(
                 RUN_APPROVAL_PENDING_CHANNEL,
                 &run_approval_payload(kind, class),
             );

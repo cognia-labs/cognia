@@ -10,7 +10,7 @@
  */
 
 import { WorkflowLibrary } from "@/components/workflow/library/workflow-library"
-import { WorkflowList } from "@/components/mobile/workflow/workflow-list"
+import { WorkflowListRoute } from "@/components/mobile/workflow/workflow-list-route"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
 
 export default function WorkflowsLibraryPage() {
@@ -18,7 +18,7 @@ export default function WorkflowsLibraryPage() {
   // browser gets the compact list instead of the desktop library grid.
   const isMobile = useIsMobile()
   if (isMobile) {
-    return <WorkflowList />
+    return <WorkflowListRoute />
   }
   return (
     <div className="h-full w-full" data-bg-target="canvas">

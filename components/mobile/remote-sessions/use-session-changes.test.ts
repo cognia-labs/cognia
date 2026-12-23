@@ -131,6 +131,24 @@ describe("useSessionChanges", () => {
     expect(result.current.selectedRunId).toBe("run:new")
   })
 
+  it("opens the newest turn of the execution run a link named", async () => {
+    listTaskRuns.mockResolvedValue([
+      { ...taskRun("run:first-try", 10), executionRunId: "exec-1" },
+      { ...taskRun("run:retry", 20), executionRunId: "exec-1" },
+      { ...taskRun("run:later", 30), executionRunId: "exec-2" },
+    ])
+    const { result, rerender } = renderHook(
+      ({ run }: { run: string }) => useSessionChanges("s1", run),
+      { initialProps: { run: "exec-1" } }
+    )
+    await waitFor(() => expect(result.current.selectedRunId).toBe("run:retry"))
+    expect(result.current.linkedRunMissing).toBe(false)
+
+    rerender({ run: "exec-gone" })
+    await waitFor(() => expect(result.current.selectedRunId).toBe("run:later"))
+    expect(result.current.linkedRunMissing).toBe(true)
+  })
+
   it("projects the selected run's patch set", async () => {
     const { result } = renderHook(() => useSessionChanges("s1"))
     await waitFor(() => expect(result.current.changes).toBeDefined())

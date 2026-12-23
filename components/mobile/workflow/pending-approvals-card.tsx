@@ -10,7 +10,9 @@
  *
  * Live updates ride the `workflow://approval-request` / `-resolved` WS
  * frames; a push tap lands here via the workflows deep-link and the mount
- * fetch picks the pending list up.
+ * fetch picks the pending list up. The tapped approval (`linkedId`) comes first
+ * and is marked; when it is not in the list, or the list could not be read, the
+ * card says so instead of leaving the tap without an answer.
  *
  * A row leaves the card at its `timeoutAt` even when no frame says so: the
  * Host refuses an answer after the deadline, and a page left open across it
@@ -19,12 +21,15 @@
  * the same thing.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { CheckIcon, UserCheckIcon, XIcon } from "lucide-react"
+import { LinkedRow, linkedFirst } from "@/components/mobile/linked-row"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { useConnectionState } from "@/hooks/companion/use-connection-state"
 import { transport } from "@/lib/tauri/transport-instance"
 import { cn } from "@/lib/utils"
 
@@ -44,24 +49,41 @@ export const APPROVAL_EVENT_CHANNELS = [
   "workflow://approval-resolved",
 ] as const
 
-export function PendingApprovalsCard({ className }: { className?: string }) {
+export function PendingApprovalsCard({
+  className,
+  linkedId,
+}: {
+  className?: string
+  /** The approval a tapped notification was about. */
+  linkedId?: string
+}) {
   const t = useTranslations("mobile.workflow.approvals")
   const [approvals, setApprovals] = useState<PendingApprovalRow[]>([])
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [load, setLoad] = useState<"pending" | "ready" | "failed">("pending")
+  // Answered on this card, so its absence from the list needs no explaining.
+  const [answeredId, setAnsweredId] = useState<string | null>(null)
   // The clock the deadlines are compared against; moved forward by the timer
   // below at the next deadline, and by every reload.
   const [now, setNow] = useState(() => Date.now())
+  const connected = useConnectionState() === "connected"
+  const currentLoad = useRef<symbol | null>(null)
 
   const reload = useCallback(async () => {
+    const turn = Symbol()
+    currentLoad.current = turn
     try {
       const result = (await transport.call("workflow_approval_list", {})) as {
         approvals?: PendingApprovalRow[]
       } | null
+      if (turn !== currentLoad.current) return
       setNow(Date.now())
       setApprovals(Array.isArray(result?.approvals) ? result.approvals : [])
+      setLoad("ready")
     } catch {
       // Desktop unreachable — keep whatever we last saw; sync banners cover
       // the connectivity story.
+      if (turn === currentLoad.current) setLoad("failed")
     }
   }, [])
 
@@ -73,11 +95,22 @@ export function PendingApprovalsCard({ className }: { className?: string }) {
     const unsubs = APPROVAL_EVENT_CHANNELS.map((channel) =>
       transport.subscribe(channel, () => void reload())
     )
+    window.addEventListener("online", reload)
     return () => {
+      currentLoad.current = null
       clearTimeout(kickoff)
+      window.removeEventListener("online", reload)
       for (const off of unsubs) off()
     }
   }, [reload])
+
+  // Opening the app from a notification can get here before the Host link is up,
+  // and `online` does not fire then: the network was there all along.
+  useEffect(() => {
+    if (!connected) return
+    const catchUp = setTimeout(() => void reload(), 0)
+    return () => clearTimeout(catchUp)
+  }, [connected, reload])
 
   const answerable = approvals.filter((a) => a.timeoutAt === undefined || a.timeoutAt > now)
 
@@ -103,6 +136,7 @@ export function PendingApprovalsCard({ className }: { className?: string }) {
           decision,
         })) as { ok?: boolean } | null
         if (result?.ok) {
+          setAnsweredId(approvalId)
           setApprovals((prev) => prev.filter((a) => a.approvalId !== approvalId))
           toast.success(decision === "approved" ? t("approvedToast") : t("rejectedToast"))
         } else {
@@ -118,17 +152,42 @@ export function PendingApprovalsCard({ className }: { className?: string }) {
     [reload, t]
   )
 
-  if (answerable.length === 0) return null
+  const isLinked = (a: PendingApprovalRow) => a.approvalId === linkedId
+  const linkedMissing =
+    linkedId !== undefined &&
+    linkedId !== answeredId &&
+    load !== "pending" &&
+    !answerable.some(isLinked)
+
+  if (answerable.length === 0 && !linkedMissing) return null
 
   return (
     <Card className={cn("p-3 space-y-3", className)} data-testid="pending-approvals-card">
-      <div className="flex items-center gap-2 text-sm font-semibold">
-        <UserCheckIcon className="size-4 text-amber-500" aria-hidden="true" />
-        {t("heading", { count: answerable.length })}
-      </div>
+      {linkedMissing ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+          data-testid={`linked-approval-${load === "failed" ? "unread" : "settled"}`}
+        >
+          {load === "failed" ? t("linkedUnread") : t("linkedSettled")}
+          {load === "failed" ? (
+            <Button variant="outline" size="sm" onClick={() => void reload()}>
+              {t("retry")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {answerable.length > 0 ? (
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <UserCheckIcon className="size-4 text-amber-500" aria-hidden="true" />
+          {t("heading", { count: answerable.length })}
+        </div>
+      ) : null}
       <ul className="space-y-3">
-        {answerable.map((a) => (
-          <li key={a.approvalId} className="space-y-1.5" data-testid={`approval-${a.approvalId}`}>
+        {linkedFirst(answerable, isLinked).map((a) => (
+          <li key={a.approvalId} data-testid={`approval-${a.approvalId}`}>
+            <LinkedRow linked={isLinked(a)} className={cn("space-y-1.5", isLinked(a) && "p-2")}>
+            {isLinked(a) ? <Badge variant="secondary">{t("linked")}</Badge> : null}
             <p className="text-sm font-medium leading-tight">{a.title}</p>
             {a.message ? (
               <p className="text-xs text-muted-foreground line-clamp-3">{a.message}</p>
@@ -156,6 +215,7 @@ export function PendingApprovalsCard({ className }: { className?: string }) {
                 {t("reject")}
               </Button>
             </div>
+            </LinkedRow>
           </li>
         ))}
       </ul>

@@ -5,9 +5,12 @@ import { useTranslations } from "next-intl"
 import { ClipboardPenLineIcon, UploadIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { LinkedRow, linkedFirst } from "@/components/mobile/linked-row"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
+import { useConnectionState } from "@/hooks/companion/use-connection-state"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -100,11 +103,25 @@ async function readFileBytes(file: File): Promise<Uint8Array> {
   })
 }
 
-export function PendingHumanInputCard({ className }: { className?: string }) {
+/**
+ * The forms running workflows are waiting on, answered here. The one a tapped
+ * notification was about (`linkedId`) comes first and is marked; when it is no
+ * longer waiting, the card says so.
+ */
+export function PendingHumanInputCard({
+  className,
+  linkedId,
+}: {
+  className?: string
+  linkedId?: string
+}) {
   const t = useTranslations("mobile.workflow.humanInput")
   const [requests, setRequests] = useState<PendingHumanInputRow[]>([])
   const [stale, setStale] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<Date>()
+  // Answered on this card, so its absence from the list needs no explaining.
+  const [answeredId, setAnsweredId] = useState<string | null>(null)
+  const connected = useConnectionState() === "connected"
   const currentLoad = useRef<symbol | null>(null)
 
   const reload = useCallback(async () => {
@@ -143,14 +160,42 @@ export function PendingHumanInputCard({ className }: { className?: string }) {
     }
   }, [reload])
 
-  if (!requests.length && !stale) return null
+  // Opening the app from a notification can get here before the Host link is up,
+  // and `online` does not fire then: the network was there all along.
+  useEffect(() => {
+    if (!connected) return
+    const catchUp = setTimeout(() => void reload(), 0)
+    return () => clearTimeout(catchUp)
+  }, [connected, reload])
+
+  const isLinked = (request: PendingHumanInputRow) => request.id === linkedId
+  // A list that could not be read has its own message below.
+  const linkedSettled =
+    linkedId !== undefined &&
+    linkedId !== answeredId &&
+    updatedAt !== undefined &&
+    !stale &&
+    !requests.some(isLinked)
+
+  if (!requests.length && !stale && !linkedSettled) return null
 
   return (
     <Card className={cn("space-y-4 p-3", className)} data-testid="pending-human-input-card">
-      <div className="flex items-center gap-2 text-sm font-semibold">
-        <ClipboardPenLineIcon className="size-4 text-blue-500" aria-hidden="true" />
-        {t("heading", { count: requests.length })}
-      </div>
+      {linkedSettled ? (
+        <p
+          role="status"
+          className="text-xs text-muted-foreground"
+          data-testid="linked-human-input-settled"
+        >
+          {t("linkedSettled")}
+        </p>
+      ) : null}
+      {requests.length > 0 || stale ? (
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <ClipboardPenLineIcon className="size-4 text-blue-500" aria-hidden="true" />
+          {t("heading", { count: requests.length })}
+        </div>
+      ) : null}
       {stale && (
         <div role="alert" className="flex items-center justify-between gap-2 text-xs">
           {updatedAt
@@ -162,12 +207,17 @@ export function PendingHumanInputCard({ className }: { className?: string }) {
         </div>
       )}
       <ul className="space-y-4">
-        {requests.map((request) => (
+        {linkedFirst(requests, isLinked).map((request) => (
           <li
             key={request.id}
-            className="space-y-3 border-t pt-3 first:border-t-0 first:pt-0"
+            className="border-t pt-3 first:border-t-0 first:pt-0"
             data-testid={`human-input-${request.id}`}
           >
+            <LinkedRow
+              linked={isLinked(request)}
+              className={cn("space-y-3", isLinked(request) && "p-2")}
+            >
+            {isLinked(request) ? <Badge variant="secondary">{t("linked")}</Badge> : null}
             <div className="space-y-1">
               <p className="text-sm font-medium leading-tight">{request.title}</p>
               {request.message && (
@@ -185,6 +235,7 @@ export function PendingHumanInputCard({ className }: { className?: string }) {
                 onResponse={(completed) => {
                   // A pending snapshot taken before the mutation cannot undo its receipt.
                   if (currentLoad.current) void reload()
+                  setAnsweredId(request.id)
                   setRequests((current) =>
                     completed
                       ? current.filter((item) => item.id !== request.id)
@@ -196,6 +247,7 @@ export function PendingHumanInputCard({ className }: { className?: string }) {
                 reload={reload}
               />
             )}
+            </LinkedRow>
           </li>
         ))}
       </ul>

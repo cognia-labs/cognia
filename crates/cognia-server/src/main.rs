@@ -677,7 +677,7 @@ enum ProfilesCommand {
 /// are skipped, never the receiver — a push is best-effort by contract.
 fn spawn_headless_push_triggers(shared: cognia_companion::SharedState) {
     use cognia_companion::event_bus::SubscribeResult;
-    use cognia_companion::push_triggers::{fan_out_push, PUSH_TRIGGER_CHANNELS};
+    use cognia_companion::push_triggers::{fan_out_push, fan_out_push_to, PUSH_TRIGGER_CHANNELS};
 
     let now = chrono::Utc::now().timestamp_millis();
     let SubscribeResult::Ok {
@@ -726,32 +726,15 @@ fn spawn_headless_push_triggers(shared: cognia_companion::SharedState) {
                     continue;
                 }
                 let data = frame.payload.as_object().cloned().unwrap_or_default();
-                let payload = cognia_companion::push::PushPayload {
-                    title: Some("cognia".into()),
-                    body: Some(cognia_companion::push_triggers::push_body_for_channel(
-                        channel, &data,
-                    )),
-                    data: cognia_companion::push_triggers::push_data_for_channel(channel, &data),
-                };
-                for provider in [
-                    cognia_companion::push::PushProvider::Fcm,
-                    cognia_companion::push::PushProvider::Apns,
-                    cognia_companion::push::PushProvider::Hms,
-                ] {
-                    if let Some(dispatcher) =
-                        cognia_companion::push_dispatchers().for_provider(provider)
-                    {
-                        registry
-                            .broadcast_to_offline_targets(
-                                provider,
-                                &payload,
-                                dispatcher.as_ref(),
-                                Some(&devices),
-                                &cognia_companion::device_lifecycle::LifecyclePushEligibility,
-                            )
-                            .await;
-                    }
-                }
+                fan_out_push_to(
+                    &registry,
+                    &cognia_companion::push_dispatchers(),
+                    &cognia_companion::device_lifecycle::LifecyclePushEligibility,
+                    channel,
+                    &data,
+                    Some(&devices),
+                )
+                .await;
                 continue;
             }
             let raw = frame.payload.to_string();

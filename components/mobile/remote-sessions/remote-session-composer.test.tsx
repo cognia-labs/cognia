@@ -56,6 +56,47 @@ jest.mock("@/lib/chat/attachments/prepare", () => ({
   prepareComposerAttachments: (...args: unknown[]) => prepareMock(...args),
 }))
 
+// The microphone itself is `VoiceControls`' own suite; here it is a button that
+// opens, a phrase it heard, and a button that closes.
+type MockVoiceControlsProps = {
+  compact?: boolean
+  dictationOnly?: boolean
+  disabled?: boolean
+  onTranscription: (text: string) => void
+  onDictationStart?: () => void
+  onDictationEnd?: () => void
+  onListeningChange?: (active: boolean) => void
+}
+const voiceControlsProps = jest.fn()
+jest.mock("@/components/chat/composer/voice-controls", () => ({
+  VoiceControls: (props: MockVoiceControlsProps) => {
+    voiceControlsProps(props)
+    return (
+      <>
+        <button
+          data-testid="mock-dictation-start"
+          disabled={props.disabled}
+          onClick={() => {
+            props.onListeningChange?.(true)
+            props.onDictationStart?.()
+          }}
+        />
+        <button
+          data-testid="mock-dictation-hear"
+          onClick={() => props.onTranscription("run the tests")}
+        />
+        <button
+          data-testid="mock-dictation-stop"
+          onClick={() => {
+            props.onDictationEnd?.()
+            props.onListeningChange?.(false)
+          }}
+        />
+      </>
+    )
+  },
+}))
+
 const abortUploadMock = jest.fn(async (_uploadId: string) => {})
 jest.mock("@/lib/companion/attachment-upload-client", () => ({
   abortSessionAttachmentUpload: (uploadId: string) => abortUploadMock(uploadId),
@@ -168,6 +209,66 @@ describe("RemoteSessionComposer", () => {
 
     expect(onSend).toHaveBeenCalledWith("look at this", [], expect.any(Object))
     await waitFor(() => expect(input()).toHaveValue(""))
+  })
+
+  describe("dictation", () => {
+    it("puts what it heard in the draft and leaves sending to a tap", async () => {
+      const user = userEvent.setup()
+      const { onSend, sessionId } = setup()
+      expect(voiceControlsProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({ compact: true, dictationOnly: true, disabled: false })
+      )
+
+      await user.type(input(), "after that")
+      await user.click(screen.getByTestId("mock-dictation-start"))
+      await user.click(screen.getByTestId("mock-dictation-hear"))
+      await user.click(screen.getByTestId("mock-dictation-stop"))
+
+      expect(input()).toHaveValue("after that run the tests")
+      expect(onSend).not.toHaveBeenCalled()
+      // A draft like any typed one: it survives leaving the page.
+      await waitFor(async () =>
+        expect((await getDraft(sessionId))?.text).toBe("after that run the tests")
+      )
+
+      await user.click(screen.getByTestId("remote-send"))
+      expect(onSend).toHaveBeenCalledWith("after that run the tests", [], expect.any(Object))
+    })
+
+    it("does not send while it is still listening", async () => {
+      const user = userEvent.setup()
+      const { onSend } = setup()
+      await user.type(input(), "half a thought")
+      await user.click(screen.getByTestId("mock-dictation-start"))
+
+      expect(screen.getByTestId("remote-send")).toBeDisabled()
+      fireEvent.keyDown(input(), { key: "Enter" })
+      expect(onSend).not.toHaveBeenCalled()
+
+      await user.click(screen.getByTestId("mock-dictation-stop"))
+      expect(screen.getByTestId("remote-send")).toBeEnabled()
+    })
+
+    it("keeps the microphone closed while a message goes out", async () => {
+      const user = userEvent.setup()
+      const { onSend, gate } = heldSend()
+      setup({ onSend })
+      await user.type(input(), "on its way")
+      await user.click(screen.getByTestId("remote-send"))
+      await waitFor(() => expect(screen.getByTestId("mock-dictation-start")).toBeDisabled())
+      await act(async () => gate.accept())
+      await waitFor(() => expect(screen.getByTestId("mock-dictation-start")).toBeEnabled())
+    })
+
+    it("can dictate offline, where only sending has to wait", async () => {
+      const user = userEvent.setup()
+      setup({ offline: true })
+      await user.click(screen.getByTestId("mock-dictation-start"))
+      await user.click(screen.getByTestId("mock-dictation-hear"))
+      await user.click(screen.getByTestId("mock-dictation-stop"))
+      expect(input()).toHaveValue("run the tests")
+      expect(screen.getByTestId("remote-send")).toBeDisabled()
+    })
   })
 
   it("keeps the text and the files when the send fails", async () => {
@@ -493,6 +594,50 @@ describe("RemoteSessionComposer", () => {
         <RemoteSessionComposer {...props} streaming isShown={(id) => shown.has(id)} />
       )
       expect(screen.queryByTestId("remote-held-follow-up")).toBeNull()
+    })
+
+    it("shows a queued message going out instead of a × that could not stop it", async () => {
+      runtimeSnapshotMock.mockReturnValue({
+        target: null,
+        vaultState: "unlocked",
+        connectionState: "online",
+        host: {
+          compatible: true,
+          operations: ["host_state_submit", "host_state_enqueue_after_turn"],
+          grants: [],
+        },
+      })
+      const user = userEvent.setup()
+      const { onSend, gate } = heldSend()
+      setup({ streaming: true, onSteer: jest.fn(async () => true), onSend })
+
+      await user.type(input(), "then write the changelog")
+      await user.keyboard("{Alt>}{Enter}{/Alt}")
+      await waitFor(() => expect(onSend).toHaveBeenCalled())
+
+      const row = await screen.findByTestId("remote-held-follow-up")
+      expect(row).toContainElement(screen.getByTestId("remote-held-follow-up-sending"))
+      expect(screen.getByRole("status", { name: "Sending to the computer" })).toBeInTheDocument()
+      expect(screen.queryByTestId("remote-held-follow-up-remove")).toBeNull()
+
+      // On the Host now: it waits there, and neither control applies.
+      await act(async () => gate.accept())
+      await waitFor(() =>
+        expect(screen.queryByTestId("remote-held-follow-up-sending")).toBeNull()
+      )
+      expect(screen.getByTestId("remote-held-follow-up")).toBeInTheDocument()
+      expect(screen.queryByTestId("remote-held-follow-up-remove")).toBeNull()
+    })
+
+    it("still drops a queued message this device holds", async () => {
+      const user = userEvent.setup()
+      const { onSend } = setup({ streaming: true, onSteer: jest.fn(async () => true) })
+      await user.type(input(), "never mind")
+      await user.keyboard("{Alt>}{Enter}{/Alt}")
+      expect(screen.queryByTestId("remote-held-follow-up-sending")).toBeNull()
+      await user.click(screen.getByTestId("remote-held-follow-up-remove"))
+      expect(screen.queryByTestId("remote-held-follow-up")).toBeNull()
+      expect(onSend).not.toHaveBeenCalled()
     })
 
     it("queues the message on ⌥/Alt+Enter when the default is to steer", async () => {

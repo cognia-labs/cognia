@@ -27,7 +27,6 @@ import { toast } from "sonner"
 
 import type { GlanceContextValue } from "@/components/glance/glance-context"
 import { useDocumentHidden } from "@/hooks/use-document-hidden"
-import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import {
   hideEntry,
   pinEntryHome,
@@ -36,9 +35,8 @@ import {
 } from "@/lib/glance/layout-edit"
 import { runGlancePluginAction } from "@/lib/glance/plugin-actions"
 import { normalizeGlanceMobileSettings } from "@/lib/glance/mobile-layout"
-import { glanceMobileOwnerHref } from "@/lib/glance/owner-routes"
+import { glanceMobileOwnerHref, mobileFleetHref, mobileTaskPage } from "@/lib/glance/owner-routes"
 import { glanceModulesFor } from "@/lib/glance/registry"
-import { GLANCE_REMOTE_COMMANDS } from "@/lib/glance/remote/commands"
 import { glanceDemandOf } from "@/lib/glance/remote/demand"
 import { glancePhoneStore, type GlancePhoneState } from "@/lib/glance/remote/phone-store"
 import {
@@ -63,6 +61,7 @@ import type {
   GlanceMobileSettings,
 } from "@cognia/plugin-contract/types/glance/layout"
 
+import { useGlanceHost } from "./use-glance-host"
 import { useGlanceSources } from "./use-glance-sources"
 
 export interface UseMobileGlanceOptions {
@@ -120,15 +119,7 @@ export function useMobileGlance({
     [onScreen, settings.entries, drawerOpen]
   )
 
-  // Paired, and whether the desktop serves glance.
-  const runtime = useRuntimeSnapshot()
-  const paired = runtime.target?.kind === "companion"
-  const supported = !paired
-    ? false
-    : runtime.host
-      ? runtime.host.compatible &&
-        runtime.host.operations.includes(GLANCE_REMOTE_COMMANDS.subscribe)
-      : null
+  const { paired, supported } = useGlanceHost()
 
   // The phone's own build.
   const workspaceId = useProjectStore((s) => s.activeProjectId)
@@ -222,8 +213,13 @@ export function useMobileGlance({
             if (errorKey) toast.error(tGlanceRef.current(errorKey))
           })
           return
+        // A row opens on the page that can answer it; the ones no other page
+        // has, and the counts, open Agent Fleet on that row or state.
         case "open-fleet":
-          navigate(glanceMobileOwnerHref("fleet") as string)
+          navigate(
+            (body.rowId && mobileTaskPage(body.rowId)?.href) ||
+              mobileFleetHref({ rowId: body.rowId, filter: body.filter })
+          )
           break
         case "open-owner": {
           const href = glanceMobileOwnerHref(body.owner, body.itemId)

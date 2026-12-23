@@ -82,6 +82,7 @@
       "openFiltered": "Open Agent Fleet at a task that is {state}",
       "openFleet": "Open Agent Fleet",
       "openRow": "Open “{title}” in Agent Fleet",
+      "openTask": "Open {title}",
       "readOnly": "Read-only · act in Fleet",
       "stat": {
         "awaiting": "Awaiting",

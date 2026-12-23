@@ -1,7 +1,7 @@
 "use client"
 
-import { WorkflowList } from "@/components/mobile/workflow/workflow-list"
+import { WorkflowListRoute } from "@/components/mobile/workflow/workflow-list-route"
 
 export default function RouteBody() {
-  return <WorkflowList />
+  return <WorkflowListRoute />
 }

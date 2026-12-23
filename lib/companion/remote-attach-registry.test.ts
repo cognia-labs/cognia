@@ -2,6 +2,7 @@ import {
   __resetRemoteAttachForTests,
   approvalPushTargets,
   armApprovalBackstop,
+  waitingApprovals,
   attachSession,
   attachedDeviceIds,
   clearApprovalBackstop,
@@ -322,5 +323,74 @@ describe("approval backstop", () => {
     jest.advanceTimersByTime(1000)
     expect(b).toHaveBeenCalledTimes(1)
     expect(hasArmedBackstop("s1")).toBe(false)
+  })
+})
+
+describe("waitingApprovals", () => {
+  const ask = (requestId: string, sessionId = "s1", requestedAt = 1) => ({
+    sessionId,
+    requestId,
+    toolUseID: `tu-${requestId}`,
+    toolName: "Bash",
+    displayName: "Run command",
+    title: "Run rm -rf build",
+    description: "cleans the build output",
+    input: { command: "rm -rf build" },
+    requestedAt,
+  })
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+    __resetRemoteAttachForTests()
+  })
+  afterEach(() => {
+    __resetRemoteAttachForTests()
+    jest.useRealTimers()
+  })
+
+  it("lists what still waits, oldest first, and only for its own session", () => {
+    armApprovalBackstop("s1", "late", jest.fn(), { ask: ask("late", "s1", 20) })
+    armApprovalBackstop("s1", "early", jest.fn(), { ask: ask("early", "s1", 10) })
+    armApprovalBackstop("s2", "other", jest.fn(), { ask: ask("other", "s2") })
+    // An ask bound to one caller's execution context is armed without its body.
+    armApprovalBackstop("s1", "caller-bound", jest.fn())
+    expect(waitingApprovals("s1", "control").map((a) => a.requestId)).toEqual(["early", "late"])
+  })
+
+  it("drops an ask once it is answered, settled or timed out", () => {
+    for (const id of ["answered", "settled", "expired"]) {
+      armApprovalBackstop("s1", id, jest.fn(), {
+        ask: ask(id),
+        toolUseId: `tu-${id}`,
+        timeoutMs: 1000,
+      })
+    }
+    clearApprovalBackstop("s1", "answered")
+    releaseApprovalBackstops("s1", new Set(["tu-settled"]))
+    expect(waitingApprovals("s1", "control").map((a) => a.requestId)).toEqual(["expired"])
+    jest.advanceTimersByTime(1000)
+    expect(waitingApprovals("s1", "control")).toEqual([])
+  })
+
+  it("gives a room the asks its members raised on their sub-sessions", () => {
+    const member = "room-1::char::ada::t1"
+    armApprovalBackstop(member, "m-1", jest.fn(), { ask: ask("m-1", member) })
+    expect(waitingApprovals("room-1", "control")).toEqual([ask("m-1", member)])
+    expect(waitingApprovals("room-10", "control")).toEqual([])
+  })
+
+  it("tells an observer which tool waits, never the call's content", () => {
+    armApprovalBackstop("s1", "r1", jest.fn(), { ask: ask("r1") })
+    expect(waitingApprovals("s1", "observe")).toEqual([
+      {
+        sessionId: "s1",
+        requestId: "r1",
+        toolUseID: "tu-r1",
+        toolName: "Bash",
+        displayName: "Run command",
+        requestedAt: 1,
+        input: {},
+      },
+    ])
   })
 })

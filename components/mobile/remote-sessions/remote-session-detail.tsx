@@ -14,9 +14,13 @@
  * Tests reads verification counts off the synced run snapshot. Both are
  * read-only, and the approval card and composer stay mounted across all three
  * — an approval blocks the session, not the tab.
+ *
+ * A link can name the ask to answer first, or the tab and the run to open. An
+ * ask it named that no longer waits is said to be over: the next one in line
+ * must not pass for the one the person tapped.
  */
 
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -83,11 +87,25 @@ const REMOTE_BRANCH_COMMANDS: ReadonlySet<MessageActionCommandId> = new Set<Mess
   [...REMOTE_MESSAGE_COMMANDS, "edit", "resend", "regenerate"]
 )
 
+export const REMOTE_SESSION_TABS = ["transcript", "changes", "tests"] as const
+export type RemoteSessionTab = (typeof REMOTE_SESSION_TABS)[number]
+
 export interface RemoteSessionDetailProps {
   sessionId: string
+  /** The ask a tapped notification named. */
+  decisionId?: string
+  /** The tab a link opens. */
+  linkedTab?: RemoteSessionTab
+  /** The execution run whose changes a link asked for. */
+  executionRunId?: string
 }
 
-export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
+export function RemoteSessionDetail({
+  sessionId,
+  decisionId,
+  linkedTab = "transcript",
+  executionRunId,
+}: RemoteSessionDetailProps) {
   const t = useTranslations("mobile.remoteSessions.detail")
   const tc = useTranslations("mobile.connectionState")
   const tFusion = useTranslations("routerFusionCompanion")
@@ -114,6 +132,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
     status,
     pendingApproval,
     approvalsWaiting,
+    linkedDecision,
     dismissApproval,
     sourceHostAgent,
     canControl,
@@ -127,7 +146,11 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
     interrupt,
     respond,
     reconcileTranscript,
-  } = useRemoteSessionStream(sessionId)
+  } = useRemoteSessionStream(sessionId, { decisionId })
+  // A link opens its tab once; from then on the tab is the person's.
+  const linkedView = `${linkedTab} ${executionRunId ?? ""}`
+  const [opened, setOpened] = useState({ linkedView, tab: linkedTab })
+  if (opened.linkedView !== linkedView) setOpened({ linkedView, tab: linkedTab })
   // A member agent's reply arrives live from the person brain, never
   // through this device's stream: draw it in place of the timeline's older
   // copy. The stream's own unfinished turn wins over the timeline's copy of
@@ -273,7 +296,11 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
             {t("notFound")}
           </p>
         ) : (
-          <Tabs defaultValue="transcript" className="flex min-h-0 flex-1 flex-col gap-0">
+          <Tabs
+            value={opened.tab}
+            onValueChange={(tab) => setOpened({ linkedView, tab: tab as RemoteSessionTab })}
+            className="flex min-h-0 flex-1 flex-col gap-0"
+          >
             <TabsList className="mx-3 mt-2 shrink-0" data-testid="remote-session-tabs">
               <TabsTrigger value="transcript">{t("tabs.transcript")}</TabsTrigger>
               <TabsTrigger value="changes">{t("tabs.changes")}</TabsTrigger>
@@ -326,7 +353,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
             </TabsContent>
 
             <TabsContent value="changes" className="min-h-0 flex-1">
-              <SessionChangesPanel sessionId={sessionId} />
+              <SessionChangesPanel sessionId={sessionId} executionRunId={executionRunId} />
             </TabsContent>
 
             <TabsContent value="tests" className="min-h-0 flex-1">
@@ -334,6 +361,19 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
             </TabsContent>
           </Tabs>
         )}
+
+        {(linkedDecision === "settled" || linkedDecision === "unconfirmed") &&
+        !sessionEnded &&
+        !notFound ? (
+          <p
+            role="status"
+            className="mx-4 mb-3 shrink-0 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground"
+            data-testid="remote-linked-decision"
+            data-state={linkedDecision}
+          >
+            {t(`linkedDecision.${linkedDecision}`)}
+          </p>
+        ) : null}
 
         {/* An observer still sees that the run is waiting on a decision, in
             the card's observe mode: arguments redacted, no buttons. Hiding it
@@ -346,6 +386,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
               onRespond={respond}
               mode={composable ? "control" : "observe"}
               waitingBehind={approvalsWaiting}
+              linked={pendingApproval.requestId === decisionId}
               onDismiss={() => dismissApproval(pendingApproval.requestId)}
             />
           </div>

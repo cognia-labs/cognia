@@ -134,10 +134,14 @@ jest.mock("./recent-runs-feed", () => ({
   RecentRunsFeed: () => <div data-testid="recent-runs-stub" />,
 }))
 jest.mock("./pending-human-input-card", () => ({
-  PendingHumanInputCard: () => <div data-testid="pending-human-input-stub" />,
+  PendingHumanInputCard: ({ linkedId }: { linkedId?: string }) => (
+    <div data-testid="pending-human-input-stub">{linkedId}</div>
+  ),
 }))
 jest.mock("./pending-approvals-card", () => ({
-  PendingApprovalsCard: () => <div data-testid="pending-approvals-stub" />,
+  PendingApprovalsCard: ({ linkedId }: { linkedId?: string }) => (
+    <div data-testid="pending-approvals-stub">{linkedId}</div>
+  ),
 }))
 jest.mock("@/components/interactions/long-press", () => ({
   LongPress: ({ children, onLongPress }: { children: React.ReactNode; onLongPress: () => void }) => (
@@ -341,6 +345,20 @@ describe("<WorkflowList />", () => {
     expect(screen.queryByTestId("pinned-section-stub")).not.toBeInTheDocument()
     expect(screen.queryByTestId("recent-runs-stub")).not.toBeInTheDocument()
     expect(screen.queryByTestId("pending-human-input-stub")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("pending-approvals-stub")).not.toBeInTheDocument()
+  })
+
+  it("shows the request a tapped notification named whatever folder was left open", () => {
+    useWorkflowLibraryStore.setState({ currentFolderId: "f1" })
+    const folder = { path: [{ id: "f1", name: "Reports" }], workflows: [wf("a", "Alpha")] }
+    pushQueries(folder)
+    const view = render(<WorkflowList linkedApprovalId="apr-1" />)
+    expect(screen.getByTestId("pending-approvals-stub")).toHaveTextContent("apr-1")
+    expect(screen.queryByTestId("pending-human-input-stub")).not.toBeInTheDocument()
+    view.unmount()
+    pushQueries(folder)
+    render(<WorkflowList linkedFormId="hir-1" />)
+    expect(screen.getByTestId("pending-human-input-stub")).toHaveTextContent("hir-1")
     expect(screen.queryByTestId("pending-approvals-stub")).not.toBeInTheDocument()
   })
 

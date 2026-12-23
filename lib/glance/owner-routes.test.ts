@@ -1,8 +1,12 @@
+import { taskIdentity } from "@/lib/island/owner"
+
 import type { GlanceOwnerSurface } from "./registry"
 import { GLANCE_MODULES } from "./registry"
 import {
   glanceMobileOwnerHref,
   glanceOwnerHref,
+  mobileFleetHref,
+  mobileTaskPage,
   schedulerHref,
   workflowRunsHref,
 } from "./owner-routes"
@@ -122,5 +126,49 @@ describe("glanceMobileOwnerHref", () => {
     expect(glanceMobileOwnerHref("scheduler", "task:1")).toBe(schedulerHref("task:1"))
     expect(glanceMobileOwnerHref("workflows", "wf")).toBe(workflowRunsHref("wf"))
     expect(glanceMobileOwnerHref("conversations")).toBe("/conversations")
+  })
+})
+
+describe("mobileFleetHref", () => {
+  it("carries the tapped state or row", () => {
+    expect(mobileFleetHref()).toBe("/fleet")
+    expect(mobileFleetHref({ filter: "failed" })).toBe("/fleet?state=failed")
+    expect(mobileFleetHref({ rowId: "external:codex:a b" })).toBe(
+      "/fleet?row=external%3Acodex%3Aa+b"
+    )
+  })
+})
+
+describe("mobileTaskPage", () => {
+  // Built with the island's own id function, so a change of its format shows here.
+  const idOf = (owner: Parameters<typeof taskIdentity>[0]) => taskIdentity(owner) as string
+
+  it("opens a task on the phone page that can answer it", () => {
+    expect(mobileTaskPage(idOf({ kind: "chat", sessionId: "room::char::a" }))).toEqual({
+      page: "conversation",
+      href: "/remote-sessions?session=room%3A%3Achar%3A%3Aa",
+    })
+    expect(mobileTaskPage(idOf({ kind: "run", runId: "execution:goal:1" }))).toEqual({
+      page: "run",
+      href: "/agent-runs?run=execution%3Agoal%3A1",
+    })
+    expect(
+      mobileTaskPage(idOf({ kind: "team", teamId: "t1", runId: "execution:squad:9" }))
+    ).toEqual({ page: "squad", href: "/squads?id=t1" })
+    expect(mobileTaskPage(idOf({ kind: "team", runId: "execution:squad:9" }))).toEqual({
+      page: "squad",
+      href: "/squads",
+    })
+    expect(mobileTaskPage("scheduled:run-1")).toEqual({ page: "scheduler", href: "/scheduler" })
+  })
+
+  it("has none for an external agent, a gate, or an id it cannot read", () => {
+    expect(
+      mobileTaskPage(idOf({ kind: "external", agent: "claude-code", sessionId: "s" }))
+    ).toBeNull()
+    expect(
+      mobileTaskPage(idOf({ kind: "gate", gateKey: { scope: "plan", id: "1" } } as never))
+    ).toBeNull()
+    for (const id of ["", "chat", "chat:", "unknown:x"]) expect(mobileTaskPage(id)).toBeNull()
   })
 })

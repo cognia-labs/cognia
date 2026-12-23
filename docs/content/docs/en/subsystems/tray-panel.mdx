@@ -186,6 +186,10 @@ The phone renders the same module kit (`components/glance/`) at touch size, from
   appears there only while something is running, waiting or failed, and an empty shortcut list
   shows nothing, so the home stays as quiet as before. The rule is `speaksOnHome`
   (`lib/glance/home-view.ts`), shared with the desktop welcome.
+- **Fleet module.** A row opens the page that can handle that task (its conversation, the scheduled
+  tasks, the run's page; `lib/glance/owner-routes.ts`). A count opens `/fleet` filtered to that
+  state. The filters there show the same numbers as Glance, and tasks the page cannot handle are
+  listed under "Handled on other pages" (`components/mobile/fleet/`).
 - **Quick module.** On a phone it is the layout's own shortcut grid (`shortcuts`), not the desktop's
   tray actions.
 - **One editor** (`mobile-glance-editor.tsx`) in the drawer's edit mode and in the "Home & Glance"

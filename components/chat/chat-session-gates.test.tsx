@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useChatStore } from "@/stores/chat"
 import { useExternalElicitationStore } from "@/stores/agent/external-elicitation-store"
+import { useLinkedDecisionStore } from "@/stores/chat/linked-decision-store"
+import { toast } from "sonner"
 import { ChatSessionGates } from "./chat-session-gates"
 
+jest.mock("sonner", () => ({ toast: { info: jest.fn(), error: jest.fn() } }))
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({
   ...jest.requireActual("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
   recoverRemoteExternalRun: jest.fn().mockResolvedValue({ status: "none", restoredDecisions: 0 }),
@@ -262,4 +265,88 @@ it("keeps the active run when opening a delayed link and preserves its live subs
     recover.mockReset()
     client.clearPendingRemoteRun("latest")
   }
+})
+
+describe("a decision a notification named", () => {
+  const stamp = { configId: "a", revision: "r", lifecycleGeneration: 1 }
+  const inspect = (over: Record<string, unknown>) => ({
+    status: "running" as const,
+    restoredDecisions: 0,
+    inspection: { activeRuns: [], pendingDecisions: [], ...over } as never,
+  })
+
+  async function open(sessionId: string, answer: ReturnType<typeof inspect>) {
+    const client = await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+    client.recordPendingRemoteRun({
+      chatSessionId: sessionId,
+      runId: "run-1",
+      agentId: "a",
+      origin: { kind: "local" },
+      stamp,
+      startedAt: 1,
+    })
+    const recover = jest.mocked(client.recoverRemoteExternalRun).mockResolvedValue(answer)
+    client.stashPendingExternalDecisionLink(sessionId, {
+      decisionId: "run-1:req-1",
+      runId: "run-1",
+    })
+    const view = render(
+      <ChatSessionGates sessionId={sessionId} respondToApproval={jest.fn()} presentation="dock" />
+    )
+    await waitFor(() => expect(recover).toHaveBeenCalled())
+    await act(async () => {})
+    return {
+      reopen: async () => {
+        fireEvent(document, new Event("visibilitychange"))
+        await waitFor(() => expect(recover).toHaveBeenCalledTimes(2))
+        await act(async () => {})
+      },
+      done: () => {
+        view.unmount()
+        recover.mockReset().mockResolvedValue({ status: "none", restoredDecisions: 0 })
+        client.clearPendingRemoteRun(sessionId)
+      },
+    }
+  }
+
+  beforeEach(() => {
+    jest.mocked(toast.info).mockClear()
+    useLinkedDecisionStore.setState({ bySession: {} })
+  })
+
+  it("is recorded for the conversation and left alone while it waits", async () => {
+    const opened = await open(
+      "tap-waiting",
+      inspect({
+        run: { runId: "run-1", state: "running" },
+        pendingDecisions: [{ decisionId: "run-1:req-1" }],
+      })
+    )
+    expect(useLinkedDecisionStore.getState().bySession["tap-waiting"]).toEqual({
+      decisionId: "run-1:req-1",
+    })
+    expect(toast.info).not.toHaveBeenCalled()
+    opened.done()
+  })
+
+  it("is said to be over, once, when the Host no longer waits for it", async () => {
+    const opened = await open("tap-over", inspect({ run: { runId: "run-1", state: "running" } }))
+    await opened.reopen()
+    expect(toast.info).toHaveBeenCalledTimes(1)
+    expect(toast.info).toHaveBeenCalledWith(
+      "The request in this notification was already handled or timed out."
+    )
+    opened.done()
+  })
+
+  it.each([undefined, { runId: "run-1", state: "unknown" }])(
+    "is not claimed to be over when the Host knows nothing of its run (%j)",
+    async (run) => {
+      const opened = await open("tap-unknown", inspect({ run }))
+      expect(toast.info).toHaveBeenCalledWith(
+        expect.stringContaining("isn't here. It may have been handled")
+      )
+      opened.done()
+    }
+  )
 })

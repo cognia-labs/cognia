@@ -1,4 +1,4 @@
-import type { PendingApproval } from "@cognia/agent-config-types"
+import type { PendingApproval, PermissionRequestEvent } from "@cognia/agent-config-types"
 
 const hostRespond = jest.fn(async () => undefined)
 const companionRespond = jest.fn(async () => undefined)
@@ -11,6 +11,8 @@ jest.mock("@/lib/chat/room/shell", () => ({ isCompanionShell: () => shell.compan
 
 import { subSessionId } from "@/lib/ai/agent/team/session-id"
 import {
+  approvalFromRequest,
+  isCallerBoundRequest,
   denialMessageForModel,
   denialReasonOf,
   routeChatApprovalDecision,
@@ -22,6 +24,36 @@ function approval(sessionId: string): PendingApproval {
 
 beforeEach(() => {
   shell.companion = false
+})
+
+describe("approvalFromRequest", () => {
+  const request: PermissionRequestEvent = {
+    type: "permission_request",
+    sessionId: "chat-1",
+    requestId: "r",
+    toolUseID: "t",
+    toolName: "Bash",
+    input: { command: "ls" },
+  }
+
+  it("carries the call and hides the standing grant of a per-call ask", () => {
+    expect(approvalFromRequest(request)).toMatchObject({
+      ...approval("chat-1"),
+      input: { command: "ls" },
+    })
+    expect(approvalFromRequest(request)).not.toHaveProperty("suppressAlwaysAllowRule")
+    expect(approvalFromRequest({ ...request, requiresPerCallApproval: true })).toMatchObject({
+      requiresPerCallApproval: true,
+      suppressAlwaysAllowRule: true,
+    })
+  })
+
+  it("knows an ask only its own caller may answer", () => {
+    expect(isCallerBoundRequest(request)).toBe(false)
+    expect(
+      isCallerBoundRequest({ ...request, remoteExecutionContext: { deviceId: "d" } } as never)
+    ).toBe(true)
+  })
 })
 
 describe("routeChatApprovalDecision", () => {

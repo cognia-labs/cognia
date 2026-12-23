@@ -179,7 +179,7 @@ it("hands the decision to the attached device, arms a backstop deny and wakes it
     "room-1::char::a::t1",
     "req-1",
     expect.any(Function),
-    {}
+    { ask: expect.objectContaining({ requestId: "req-1", requestedAt: expect.any(Number) }) }
   )
   expect(notifyRemoteNeedsInput).toHaveBeenCalledWith({ sessionId: "room-1", requestId: "req-1" })
   expect(deny).not.toHaveBeenCalled()

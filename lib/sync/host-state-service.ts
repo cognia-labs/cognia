@@ -959,6 +959,8 @@ export function createAgentRpcHostStateDispatcher(
               commandId: action.actionId,
               ...(remoteExecutionContext ? { remoteExecutionContext } : {}),
             })
+            const { clearApprovalBackstop } = await import("@/lib/companion/remote-attach-registry")
+            clearApprovalBackstop(sessionId, action.action.requestId)
           } finally {
             forgetRemoteApprovalContext(sessionId, action.action.requestId)
           }

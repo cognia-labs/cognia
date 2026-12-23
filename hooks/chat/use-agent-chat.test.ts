@@ -8301,9 +8301,58 @@ describe("useAgentChat — actions", () => {
     // Routed to the remote device — no auto-deny, and a backstop is armed.
     expect(approveToolMock).not.toHaveBeenCalled()
     expect(registry.hasArmedBackstop("sess-1")).toBe(true)
+    // Kept for the device that comes back after the frame went by.
+    expect(registry.waitingApprovals("sess-1", "control")).toEqual([
+      expect.objectContaining({ requestId: "req-remote", toolUseID: "tu-r", toolName: "write" }),
+    ])
+
+    // An ask bound to the device whose turn raised it is nobody else's to answer.
+    await act(async () => {
+      _messageCallback?.({
+        type: "permission_request",
+        sessionId: "sess-1",
+        requestId: "req-bound",
+        toolUseID: "tu-b",
+        toolName: "write",
+        input: {},
+        remoteExecutionContext: { deviceId: "dev-other" },
+      })
+    })
+    expect(registry.waitingApprovals("sess-1", "control").map((a) => a.requestId)).toEqual([
+      "req-remote",
+    ])
 
     registry.__resetRemoteAttachForTests()
     chatState.activeSessionId = "sess-1"
+  })
+
+  it("lets a device attached to an open conversation answer its waiting ask too", async () => {
+    const registry = await import("@/lib/companion/remote-attach-registry")
+    registry.__resetRemoteAttachForTests()
+    renderHook(() => useAgentChat())
+    await flush()
+    try {
+      await act(async () => {
+        _messageCallback?.({
+          type: "permission_request",
+          sessionId: "sess-1",
+          requestId: "req-open",
+          toolUseID: "tu-o",
+          toolName: "edit",
+          input: { file: "a.ts" },
+        })
+      })
+      expect(chatState.pushApproval).toHaveBeenCalled()
+      expect(registry.waitingApprovals("sess-1", "control")).toEqual([
+        expect.objectContaining({
+          requestId: "req-open",
+          input: { file: "a.ts" },
+          requestedAt: expect.any(Number),
+        }),
+      ])
+    } finally {
+      registry.__resetRemoteAttachForTests()
+    }
   })
 
   it("a remote ask's backstop outlasts other progress and stands down on its own call's result", async () => {

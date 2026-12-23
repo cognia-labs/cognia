@@ -6,9 +6,13 @@
     "approvedToast": "已批准。",
     "goneToast": "该审批已不在等待中。",
     "heading": "{count, plural, one {# 项审批等待处理} other {# 项审批等待处理}}",
+    "linked": "你点的通知",
+    "linkedSettled": "通知里的审批已处理或已过期。",
+    "linkedUnread": "没有读到通知里的审批。",
     "reject": "拒绝",
     "rejectedToast": "已拒绝。",
-    "respondFailedToast": "无法连接桌面端——请重试。"
+    "respondFailedToast": "无法连接桌面端——请重试。",
+    "retry": "重试"
   },
   "cancelRun": "取消运行",
   "cancelRunConfirm": "取消运行",
@@ -108,7 +112,9 @@
     "submittedToast": "答复已提交。",
     "uploadFailedToast": "文件校验或上传失败。",
     "uploading": "正在扫描并上传…",
-    "waitingForOthersToast": "答复已记录，正在等待其他人。"
+    "waitingForOthersToast": "答复已记录，正在等待其他人。",
+    "linked": "你点的通知",
+    "linkedSettled": "通知里的表单已处理或已过期。"
   },
   "landscapeHint": "横屏阅读大图",
   "libraryRun": {

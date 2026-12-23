@@ -4,9 +4,9 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import { useRemoteSessionStream } from "./use-remote-session-stream"
+import { __resetAnsweredAsksForTests, useRemoteSessionStream } from "./use-remote-session-stream"
 import { toast } from "sonner"
-import type { ClaudeEvent } from "@cognia/agent-config-types"
+import type { ClaudeEvent, PendingApproval } from "@cognia/agent-config-types"
 import { ATTACH_LEASE_RENEW_INTERVAL_MS } from "@/lib/companion/device-presence-registry"
 
 jest.mock("next-intl", () => ({
@@ -29,8 +29,23 @@ const toastWarning = toast.warning as jest.Mock
 let streamHandler: ((evt: ClaudeEvent) => void) | null = null
 const callMock = jest.fn().mockResolvedValue(undefined)
 const unsubMock = jest.fn()
+// The event plane, as `CompanionTransport` reports it. Off by default: a
+// desktop's own transport has none.
+let mockPlanes: { events: string } | null = null
+const planeHandlers = new Set<(health: { events: string }) => void>()
 jest.mock("@/lib/tauri", () => ({
   transport: {
+    get getPlaneHealth() {
+      return mockPlanes ? () => mockPlanes : undefined
+    },
+    get onPlaneHealthChange() {
+      if (!mockPlanes) return undefined
+      return (handler: (health: { events: string }) => void) => {
+        planeHandlers.add(handler)
+        handler(mockPlanes!)
+        return () => planeHandlers.delete(handler)
+      }
+    },
     call: (name: string, args?: unknown) => callMock(name, args),
     subscribe: (event: string, handler: (evt: ClaudeEvent) => void) => {
       if (event === "claude://message") streamHandler = handler
@@ -54,6 +69,12 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   approveTool: (...a: unknown[]) => approveToolMock(...a),
 }))
 import { rememberRemoteApprovalContext } from "@/lib/ai/agent/execution/sidecar-client"
+const roomAnswerMock = jest.fn().mockResolvedValue(undefined)
+jest.mock("@/lib/chat/room/shell", () => ({ isCompanionShell: () => true }))
+jest.mock("@/lib/chat/room/runner-host", () => ({
+  getHostRoomRunner: () => ({ respondToApproval: roomAnswerMock }),
+  getCompanionRoomProjector: () => ({ runner: { respondToApproval: roomAnswerMock } }),
+}))
 const withdrawUnsentMock = jest.fn().mockResolvedValue([])
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({
   enqueueHostStateIntentIfAvailable: (...args: unknown[]) => enqueueHostStateIntentMock(...args),
@@ -93,6 +114,10 @@ jest.mock("@/lib/chat/sdk-message-adapter", () => ({
 
 beforeEach(() => {
   streamHandler = null
+  __resetAnsweredAsksForTests()
+  mockPlanes = null
+  planeHandlers.clear()
+  roomAnswerMock.mockClear().mockResolvedValue(undefined)
   callMock.mockClear().mockResolvedValue(undefined)
   unsubMock.mockClear()
   sendPromptMock.mockClear().mockResolvedValue(undefined)
@@ -936,6 +961,282 @@ describe("useRemoteSessionStream", () => {
     })
     expect(toastError).toHaveBeenCalled()
     expect(result.current.pendingApproval).not.toBeNull()
+  })
+
+  describe("asks that were already waiting", () => {
+    const ask = (requestId: string, over: Partial<PendingApproval> = {}): PendingApproval => ({
+      sessionId: "sess-1",
+      requestId,
+      toolUseID: `tu-${requestId}`,
+      toolName: "Bash",
+      input: { command: requestId },
+      ...over,
+    })
+    const attachWith = (...answers: unknown[]) => {
+      callMock.mockImplementation((name: string) => {
+        if (name !== "session_attach") return Promise.resolve(undefined)
+        return Promise.resolve(answers.length > 1 ? answers.shift() : answers[0])
+      })
+    }
+    const control = (...pendingApprovals: PendingApproval[]) => ({
+      mode: "control",
+      renewIntervalMs: 30_000,
+      pendingApprovals,
+    })
+    const live = (evt: Record<string, unknown>) =>
+      act(() => {
+        streamHandler?.(evt as unknown as ClaudeEvent)
+      })
+    const renewals = () => callMock.mock.calls.filter(([name]) => name === "session_attach").length
+
+    it("shows an ask whose frame went by before this device attached", async () => {
+      attachWith(control(ask("r-1"), ask("r-2")))
+      const { result } = renderHook(() => useRemoteSessionStream("sess-1"))
+
+      await waitFor(() => expect(result.current.pendingApproval?.requestId).toBe("r-1"))
+      expect(result.current.approvalsWaiting).toBe(1)
+      expect(result.current.linkedDecision).toBeNull()
+
+      await act(() => result.current.respond("allow"))
+      expect(approveToolMock).toHaveBeenCalledWith("sess-1", "r-1", "allow")
+      expect(result.current.pendingApproval?.requestId).toBe("r-2")
+    })
+
+    it("puts the ask a notification named first", async () => {
+      attachWith(control(ask("r-1"), ask("r-2")))
+      const { result } = renderHook(() => useRemoteSessionStream("sess-1", { decisionId: "r-2" }))
+      expect(result.current.linkedDecision).toBe("checking")
+
+      await waitFor(() => expect(result.current.pendingApproval?.requestId).toBe("r-2"))
+      expect(result.current.linkedDecision).toBe("waiting")
+      expect(result.current.approvalsWaiting).toBe(1)
+
+      await act(() => result.current.respond("deny"))
+      expect(result.current.linkedDecision).toBe("answered")
+      expect(result.current.pendingApproval?.requestId).toBe("r-1")
+    })
+
+    it("says the named ask is over when the Host no longer lists it", async () => {
+      attachWith(control(ask("r-1")))
+      const { result } = renderHook(() =>
+        useRemoteSessionStream("sess-1", { decisionId: "r-gone" })
+      )
+
+      await waitFor(() => expect(result.current.linkedDecision).toBe("settled"))
+      expect(result.current.pendingApproval?.requestId).toBe("r-1")
+    })
+
+    it("does not claim to know with a Host that reports no list", async () => {
+      attachWith({ mode: "control" })
+      const { result } = renderHook(() => useRemoteSessionStream("sess-1", { decisionId: "r-1" }))
+      await waitFor(() => expect(result.current.linkedDecision).toBe("unconfirmed"))
+
+      live({ type: "permission_request", ...ask("r-1") })
+      expect(result.current.linkedDecision).toBe("waiting")
+    })
+
+    it("drops an ask the Host stopped listing and keeps one that only arrived live", async () => {
+      jest.useFakeTimers()
+      try {
+        attachWith(control(ask("r-1")), control())
+        const { result } = renderHook(() => useRemoteSessionStream("sess-1"))
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(0)
+        })
+        live({ type: "permission_request", ...ask("r-live") })
+        expect(result.current.pendingApproval?.requestId).toBe("r-1")
+
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(30_000)
+        })
+        expect(renewals()).toBe(2)
+        expect(result.current.pendingApproval?.requestId).toBe("r-live")
+        expect(result.current.approvalsWaiting).toBe(0)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("does not ask again for what this device answered, even after coming back", async () => {
+      attachWith(control(ask("r-1")))
+      const first = renderHook(() => useRemoteSessionStream("sess-1"))
+      await waitFor(() => expect(first.result.current.pendingApproval?.requestId).toBe("r-1"))
+      await act(() => first.result.current.respond("allow"))
+      first.unmount()
+
+      const again = renderHook(() => useRemoteSessionStream("sess-1", { decisionId: "r-1" }))
+      await waitFor(() => expect(renewals()).toBe(2))
+      await act(async () => {})
+      expect(again.result.current.pendingApproval).toBeNull()
+      expect(again.result.current.linkedDecision).toBe("answered")
+    })
+
+    it("asks again when a queued answer never reached the Host", async () => {
+      jest.useFakeTimers()
+      try {
+        attachWith(control(ask("r-1")))
+        enqueueHostStateIntentMock.mockResolvedValue({ id: "queued" })
+        const { result } = renderHook(() => useRemoteSessionStream("sess-1"))
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(0)
+        })
+        await act(() => result.current.respond("allow"))
+        expect(result.current.pendingApproval).toBeNull()
+
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(60_000)
+        })
+        expect(result.current.pendingApproval).toBeNull()
+
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(90_000)
+        })
+        expect(result.current.pendingApproval?.requestId).toBe("r-1")
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("asks for control again as soon as the event plane is ready, with the arguments", async () => {
+      mockPlanes = { events: "replaying" }
+      attachWith(
+        {
+          mode: "observe",
+          downgradeReason: "event-plane-not-ready",
+          pendingApprovals: [ask("r-1", { input: {} })],
+        },
+        control(ask("r-1"))
+      )
+      const { result, unmount } = renderHook(() => useRemoteSessionStream("sess-1"))
+      await waitFor(() => expect(result.current.canControl).toBe(false))
+      expect(result.current.pendingApproval?.input).toEqual({})
+      expect(renewals()).toBe(1)
+
+      await act(async () => {
+        mockPlanes = { events: "ready" }
+        for (const handler of planeHandlers) handler(mockPlanes)
+      })
+      await waitFor(() => expect(result.current.canControl).toBe(true))
+      expect(renewals()).toBe(2)
+      expect(result.current.pendingApproval?.input).toEqual({ command: "r-1" })
+
+      unmount()
+      expect(planeHandlers.size).toBe(0)
+    })
+
+    it("retries a few times when only the Host still sees the stream as behind", async () => {
+      jest.useFakeTimers()
+      try {
+        mockPlanes = { events: "ready" }
+        attachWith({ mode: "observe", downgradeReason: "event-plane-not-ready" })
+        renderHook(() => useRemoteSessionStream("sess-1"))
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(20_000)
+        })
+        expect(renewals()).toBe(4)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("ignores an older attach answer that arrives after a newer one", async () => {
+      mockPlanes = { events: "replaying" }
+      let releaseLate: (value: unknown) => void = () => {}
+      const answers: Array<Promise<unknown>> = [
+        Promise.resolve({ mode: "observe", downgradeReason: "event-plane-not-ready" }),
+        new Promise((resolve) => (releaseLate = resolve)),
+        Promise.resolve(control(ask("r-1"))),
+      ]
+      callMock.mockImplementation((name: string) =>
+        name === "session_attach" ? (answers.shift() ?? Promise.resolve(null)) : Promise.resolve()
+      )
+      jest.useFakeTimers()
+      try {
+        const { result } = renderHook(() => useRemoteSessionStream("sess-1"))
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(0)
+          mockPlanes = { events: "ready" }
+          for (const handler of planeHandlers) handler(mockPlanes)
+          await jest.advanceTimersByTimeAsync(ATTACH_LEASE_RENEW_INTERVAL_MS)
+        })
+        expect(renewals()).toBe(3)
+        expect(result.current.pendingApproval?.requestId).toBe("r-1")
+
+        await act(async () => {
+          releaseLate(control())
+          await jest.advanceTimersByTimeAsync(0)
+        })
+        expect(result.current.pendingApproval?.requestId).toBe("r-1")
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+  })
+
+  describe("a room member's asks", () => {
+    const member = "room-1::char::ava::turn-1"
+    const frame = (over: Record<string, unknown>) =>
+      act(() => {
+        streamHandler?.({ sessionId: member, ...over } as unknown as ClaudeEvent)
+      })
+    const request = (requestId: string, sessionId = member) =>
+      frame({
+        type: "permission_request",
+        sessionId,
+        requestId,
+        toolUseID: `tu-${requestId}`,
+        toolName: "Bash",
+        input: {},
+      })
+
+    it("shows them in the room and answers through the room's runner", async () => {
+      const { result } = renderHook(() => useRemoteSessionStream("room-1"))
+      await waitFor(() => expect(streamHandler).toBeTruthy())
+
+      request("r-other", "room-2::char::ava::turn-1")
+      expect(result.current.pendingApproval).toBeNull()
+      request("r-1")
+      expect(result.current.pendingApproval?.sessionId).toBe(member)
+
+      await act(() => result.current.respond("deny", { message: "not now" }))
+      expect(roomAnswerMock).toHaveBeenCalledWith(
+        expect.objectContaining({ requestId: "r-1", sessionId: member }),
+        "deny",
+        { message: "not now" }
+      )
+      expect(enqueueHostStateIntentMock).not.toHaveBeenCalled()
+      expect(approveToolMock).not.toHaveBeenCalled()
+      expect(result.current.pendingApproval).toBeNull()
+    })
+
+    it("ends them with the member's call, turn or session, and nobody else's", async () => {
+      const { result } = renderHook(() => useRemoteSessionStream("room-1"))
+      await waitFor(() => expect(streamHandler).toBeTruthy())
+      const bee = "room-1::char::bee::turn-1"
+
+      request("r-1")
+      request("r-2")
+      request("r-bee", bee)
+      frame({
+        type: "event",
+        event: {
+          type: "user",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu-r-1", content: "ok" }] },
+        },
+      })
+      expect(result.current.pendingApproval?.requestId).toBe("r-2")
+
+      frame({ type: "event", event: { type: "result", __cogniaIntermediateSteerResult: true } })
+      expect(result.current.pendingApproval?.requestId).toBe("r-2")
+      frame({ type: "event", event: { type: "result" } })
+      expect(result.current.pendingApproval?.requestId).toBe("r-bee")
+
+      frame({ type: "session_ended", sessionId: bee })
+      expect(result.current.pendingApproval).toBeNull()
+      expect(result.current.sessionEnded).toBe(false)
+      // A member's stream is not drawn here; the room's timeline has it.
+      expect(result.current.messages).toEqual([])
+    })
   })
 
   it("detaches on unmount", async () => {

@@ -295,12 +295,17 @@ export async function registerPushNotifications(
 /**
  * Send the captured token and selected provider to the companion host.
  * The boot provider also calls this after token rotation and reconnection.
+ *
+ * `locale` is the app's language. The system draws a push before any of our
+ * code runs, so the Host has to write the sentence in it; without one the
+ * phone gets English.
  */
 export async function reportPushTokenToDesktop(
   token: string,
   platform: PushPlatform,
   transport: Transport = defaultTransport,
-  selectedProvider?: PushProvider
+  selectedProvider?: PushProvider,
+  locale?: string
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const provider = selectedProvider ?? providerForPlatform(platform)
   if (
@@ -312,7 +317,11 @@ export async function reportPushTokenToDesktop(
   }
   if (!token.trim()) return { ok: false, reason: "empty push token" }
   try {
-    await transport.call("register_push_token", { token, provider })
+    await transport.call("register_push_token", {
+      token,
+      provider,
+      ...(locale ? { device_locale: locale } : {}),
+    })
     return { ok: true }
   } catch (err: unknown) {
     return {

@@ -82,6 +82,7 @@
       "openFiltered": "在 Agent Fleet 中打开一个「{state}」的任务",
       "openFleet": "打开 Agent Fleet",
       "openRow": "在 Agent Fleet 中打开「{title}」",
+      "openTask": "打开「{title}」",
       "readOnly": "只读 · 在 Fleet 中处理",
       "stat": {
         "awaiting": "待审批",

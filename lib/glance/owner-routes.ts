@@ -8,9 +8,11 @@
  * lands somewhere real.
  */
 
+import { remoteSessionHref } from "@/lib/companion/remote-session-link"
 import { settingsHref } from "@/lib/settings/deep-link"
 
 import type { GlanceOwnerSurface } from "./registry"
+import type { GlanceFleetFilter } from "./requests"
 
 /** The scheduler page selects an item by its unified id. */
 export function schedulerHref(itemId?: string): string {
@@ -61,7 +63,7 @@ export function glanceOwnerHref(owner: GlanceOwnerSurface, itemId?: string): str
 export function glanceMobileOwnerHref(owner: GlanceOwnerSurface, itemId?: string): string | null {
   switch (owner) {
     case "fleet":
-      return "/fleet"
+      return mobileFleetHref()
     case "workflows":
       return workflowRunsHref(itemId)
     case "usage":
@@ -77,6 +79,50 @@ export function glanceMobileOwnerHref(owner: GlanceOwnerSurface, itemId?: string
     case "conversations":
       return "/conversations"
     case "tray-actions":
+      return null
+  }
+}
+
+/** Agent Fleet on a phone, filtered to one state or opened on one row. */
+export function mobileFleetHref(at: { filter?: GlanceFleetFilter; rowId?: string } = {}): string {
+  const params = new URLSearchParams()
+  if (at.filter) params.set("state", at.filter)
+  if (at.rowId) params.set("row", at.rowId)
+  const query = params.toString()
+  return query ? `/fleet?${query}` : "/fleet"
+}
+
+/** The phone page that shows, and can answer, one kind of task. */
+export type MobileTaskPage = "conversation" | "run" | "squad" | "scheduler"
+
+/**
+ * Where a phone opens a Fleet row, from the row's id alone: that is all a
+ * Glance snapshot carries. The ids are `taskIdentity`'s (`lib/island/owner.ts`).
+ *
+ * Null for the two kinds no other phone page has: an external agent lives on
+ * the Fleet page itself, and a plan or budget gate is answered only by the
+ * computer's own window.
+ */
+export function mobileTaskPage(rowId: string): { page: MobileTaskPage; href: string } | null {
+  const split = rowId.indexOf(":")
+  const kind = rowId.slice(0, split)
+  const rest = rowId.slice(split + 1)
+  if (split < 0 || !rest) return null
+  switch (kind) {
+    case "chat":
+      return { page: "conversation", href: remoteSessionHref(rest) }
+    case "run":
+      return { page: "run", href: `/agent-runs?run=${encodeURIComponent(rest)}` }
+    case "team": {
+      const teamId = rest.slice(0, rest.indexOf(":"))
+      return {
+        page: "squad",
+        href: teamId ? `/squads?id=${encodeURIComponent(teamId)}` : "/squads",
+      }
+    }
+    case "scheduled":
+      return { page: "scheduler", href: "/scheduler" }
+    default:
       return null
   }
 }

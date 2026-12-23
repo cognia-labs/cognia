@@ -52,6 +52,10 @@ import { useMobileWorkflowView } from "./use-mobile-workflow-view"
 
 export interface WorkflowListProps {
   className?: string
+  /** The approval a tapped notification was about. */
+  linkedApprovalId?: string
+  /** The form a tapped notification was about. */
+  linkedFormId?: string
 }
 
 const RECENTLY_FAILED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
@@ -68,7 +72,7 @@ const EMPTY_RUN_COUNTS: ReadonlyMap<string, number> = new Map<string, number>()
  * Layout: toolbar → breadcrumb (in a sub-folder) → pinned grid (root only) →
  * child folders + workflow rows → recent runs feed.
  */
-export function WorkflowList({ className }: WorkflowListProps) {
+export function WorkflowList({ className, linkedApprovalId, linkedFormId }: WorkflowListProps) {
   const t = useTranslations("mobile.workflow")
   const tLib = useTranslations("workflows.library")
   const tEmpty = useTranslations("workflows.library.empty")
@@ -198,9 +202,14 @@ export function WorkflowList({ className }: WorkflowListProps) {
       ) : null}
 
       {/* HITL gates blocked on a human decision (ADR 0061 P2) — surfaced
-          above everything else because a run is actively waiting. */}
-      {atRoot ? <PendingHumanInputCard className="mx-4" /> : null}
-      {atRoot ? <PendingApprovalsCard className="mx-4" /> : null}
+          above everything else because a run is actively waiting. A tapped
+          notification finds its request here whatever folder was left open. */}
+      {atRoot || linkedFormId ? (
+        <PendingHumanInputCard className="mx-4" linkedId={linkedFormId} />
+      ) : null}
+      {atRoot || linkedApprovalId ? (
+        <PendingApprovalsCard className="mx-4" linkedId={linkedApprovalId} />
+      ) : null}
 
       {atRoot ? <PinnedSection workflows={rows} pinnedIds={pinnedIds} /> : null}
 

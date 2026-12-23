@@ -89,7 +89,7 @@ jest.mock("@/lib/chat/transcript/source", () => ({
 
 const streamMock = jest.fn()
 jest.mock("@/hooks/data/use-remote-session-stream", () => ({
-  useRemoteSessionStream: () => streamMock(),
+  useRemoteSessionStream: (...args: unknown[]) => streamMock(...args),
 }))
 
 jest.mock("@/hooks/companion/use-connection-state", () => ({
@@ -146,6 +146,7 @@ function baseStream(overrides: Partial<RemoteSessionStream> = {}): RemoteSession
     status: "idle",
     pendingApproval: null,
     approvalsWaiting: 0,
+    linkedDecision: null,
     dismissApproval: jest.fn(),
     canControl: true,
     attachDowngrade: null,
@@ -643,6 +644,51 @@ describe("<RemoteSessionDetail />", () => {
     expect(screen.getByTestId("remote-offline-hint")).toBeInTheDocument()
   })
 
+  describe("a decision a notification named", () => {
+    const pending = {
+      sessionId: "s1",
+      requestId: "r1",
+      toolUseID: "tu1",
+      toolName: "bash",
+      input: {},
+    }
+
+    it("marks the ask it named and asks the stream for it", () => {
+      streamMock.mockReturnValue(
+        baseStream({ pendingApproval: pending, linkedDecision: "waiting" })
+      )
+      render(<RemoteSessionDetail sessionId="s1" decisionId="r1" />)
+      expect(streamMock).toHaveBeenLastCalledWith("s1", { decisionId: "r1" })
+      expect(screen.getByTestId("remote-approval-linked")).toBeInTheDocument()
+      expect(screen.queryByTestId("remote-linked-decision")).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ["settled", "The request in this notification was already handled or timed out."],
+      [
+        "unconfirmed",
+        "The request in this notification isn't here. It may have been handled or timed out, or this device may not have received it.",
+      ],
+    ] as const)("says when it is %s, and never marks the next ask as it", (state, text) => {
+      streamMock.mockReturnValue(baseStream({ pendingApproval: pending, linkedDecision: state }))
+      render(<RemoteSessionDetail sessionId="s1" decisionId="r-gone" />)
+      expect(screen.getByTestId("remote-linked-decision")).toHaveTextContent(text)
+      expect(screen.getByTestId("remote-approval-card")).toBeInTheDocument()
+      expect(screen.queryByTestId("remote-approval-linked")).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ["checking", {}],
+      ["answered", {}],
+      ["settled", { sessionEnded: true }],
+      ["settled", { notFound: true }],
+    ] as const)("adds nothing while %s with %j", (state, over) => {
+      streamMock.mockReturnValue(baseStream({ linkedDecision: state, ...over }))
+      render(<RemoteSessionDetail sessionId="s1" decisionId="r1" />)
+      expect(screen.queryByTestId("remote-linked-decision")).not.toBeInTheDocument()
+    })
+  })
+
   describe("tabs", () => {
     beforeEach(() => {
       changesPanelMock.mockClear()
@@ -708,6 +754,32 @@ describe("<RemoteSessionDetail />", () => {
       // a tab would strand the run waiting on a prompt nobody can see.
       expect(screen.getByTestId("remote-approval-card")).toBeInTheDocument()
       expect(screen.getByTestId("remote-composer-input")).toBeInTheDocument()
+    })
+
+    it("opens the linked tab on the linked run, then leaves the tab to the person", async () => {
+      const user = userEvent.setup()
+      streamMock.mockReturnValue(baseStream())
+      const view = render(
+        <RemoteSessionDetail sessionId="s1" linkedTab="changes" executionRunId="exec-1" />
+      )
+      expect(changesPanelMock).toHaveBeenLastCalledWith({
+        sessionId: "s1",
+        executionRunId: "exec-1",
+      })
+
+      await user.click(screen.getByRole("tab", { name: "Tests" }))
+      view.rerender(
+        <RemoteSessionDetail sessionId="s1" linkedTab="changes" executionRunId="exec-1" />
+      )
+      expect(screen.getByTestId("session-tests-panel")).toBeInTheDocument()
+
+      view.rerender(
+        <RemoteSessionDetail sessionId="s1" linkedTab="changes" executionRunId="exec-2" />
+      )
+      expect(changesPanelMock).toHaveBeenLastCalledWith({
+        sessionId: "s1",
+        executionRunId: "exec-2",
+      })
     })
 
     it("offers no tabs at all when the session no longer exists", () => {

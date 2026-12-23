@@ -21,6 +21,7 @@ import { useTranslations } from "next-intl"
 import {
   AudioLinesIcon,
   LanguagesIcon,
+  MicOffIcon,
   Settings2Icon,
   Undo2Icon,
   XIcon,
@@ -68,6 +69,12 @@ interface VoiceControlsProps {
   formatting?: boolean
   onCancelFormat?: () => void
   dictationOnly?: boolean
+  /**
+   * One button, for a composer row with no room for more: the settings stay
+   * where the app keeps them, and what the recognizer is doing shows in the
+   * floating preview instead of beside the button.
+   */
+  compact?: boolean
   toggleSignal?: number
   disabled?: boolean
   /**
@@ -102,6 +109,7 @@ export function VoiceControls({
   formatting = false,
   onCancelFormat,
   dictationOnly,
+  compact = false,
   toggleSignal,
   disabled,
   onListeningChange: reportListening,
@@ -371,6 +379,12 @@ export function VoiceControls({
       ? "bg-destructive! text-destructive-foreground! hover:bg-destructive/80! hover:text-destructive-foreground!"
       : "bg-transparent! text-muted-foreground! hover:bg-muted/60! hover:text-foreground!"
   )
+  const phaseLabel =
+    capturePhase === "loading"
+      ? t("preparing")
+      : capturePhase === "processing"
+        ? t("transcribing")
+        : t("listening")
   const speechInput = (
     <span ref={triggerRef} className="inline-flex" onClickCapture={onTriggerClickCapture}>
       {source === "browser" ? (
@@ -424,7 +438,7 @@ export function VoiceControls({
           aria-label={t("cancelFormat")}
         >
           <XIcon className="size-3.5" />
-          {t("formatting")}
+          {compact ? null : t("formatting")}
         </Button>
       )}
       {onUndo && !formatting && !listening && (
@@ -444,21 +458,21 @@ export function VoiceControls({
         <span
           aria-live="polite"
           role="status"
-          className="flex items-center gap-1.5 rounded-pill bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive"
+          className={
+            compact
+              ? "sr-only"
+              : "flex items-center gap-1.5 rounded-pill bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive"
+          }
         >
           <span className="relative flex size-2">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-destructive opacity-60" />
             <span className="relative inline-flex size-2 rounded-full bg-destructive" />
           </span>
-          {capturePhase === "loading"
-            ? t("preparing")
-            : capturePhase === "processing"
-              ? t("transcribing")
-              : t("listening")}
+          {phaseLabel}
         </span>
       )}
 
-      <Popover open={listening && Boolean(interim)}>
+      <Popover open={listening && (compact || Boolean(interim))}>
         <PopoverAnchor asChild>
           <span className="inline-flex">
             <Tooltip>
@@ -466,7 +480,25 @@ export function VoiceControls({
                 {/* A disabled button swallows pointer events, which is exactly when
               the tooltip matters — it carries the "why" on browsers without
               Speech Recognition. */}
-                {speechUsable ? speechInput : <span className="inline-flex">{speechInput}</span>}
+                {speechUsable ? (
+                  speechInput
+                ) : compact ? (
+                  // No settings beside it and no tooltip on a phone, so a tap
+                  // has to say why there is no dictation.
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={speechLabel}
+                    className="touch-hit size-8 text-muted-foreground/60"
+                    disabled={disabled}
+                    onClick={() => toast.info(speechLabel)}
+                  >
+                    <MicOffIcon className="size-4" />
+                  </Button>
+                ) : (
+                  <span className="inline-flex">{speechInput}</span>
+                )}
               </TooltipTrigger>
               <TooltipContent>{speechLabel}</TooltipContent>
             </Tooltip>
@@ -480,7 +512,9 @@ export function VoiceControls({
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
         >
-          <p className="text-xs font-medium text-muted-foreground">{t("interim")}</p>
+          <p className="text-xs font-medium text-muted-foreground">
+            {compact ? phaseLabel : t("interim")}
+          </p>
           <p
             dir="auto"
             aria-live="off"
@@ -502,79 +536,81 @@ export function VoiceControls({
         />
       )}
 
-      <Popover>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <PopoverTrigger asChild>
+      {compact ? null : (
+        <Popover>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <PopoverTrigger asChild>
+                <Button
+                  aria-label={t("voiceSettings")}
+                  className="touch-hit size-8 shrink-0 text-muted-foreground hover:bg-muted/60 hover:text-foreground dark:hover:bg-muted/60"
+                  disabled={disabled || listening}
+                  size="icon"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Settings2Icon className="size-4" />
+                </Button>
+              </PopoverTrigger>
+            </TooltipTrigger>
+            <TooltipContent>{t("voiceSettings")}</TooltipContent>
+          </Tooltip>
+
+          <PopoverContent
+            align="end"
+            side="top"
+            className="max-h-[min(75dvh,var(--radix-popover-content-available-height))] w-80 max-w-[92vw] space-y-4 overflow-y-auto p-4"
+          >
+            {onFormat && (
               <Button
-                aria-label={t("voiceSettings")}
-                className="touch-hit size-8 shrink-0 text-muted-foreground hover:bg-muted/60 hover:text-foreground dark:hover:bg-muted/60"
-                disabled={disabled || listening}
-                size="icon"
                 type="button"
-                variant="ghost"
+                className="w-full"
+                size="sm"
+                variant="outline"
+                disabled={formatting || disabled}
+                onClick={onFormat}
               >
-                <Settings2Icon className="size-4" />
+                <WandSparklesIcon className="size-4" />
+                {t("formatDraft")}
               </Button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent>{t("voiceSettings")}</TooltipContent>
-        </Tooltip>
-
-        <PopoverContent
-          align="end"
-          side="top"
-          className="max-h-[min(75dvh,var(--radix-popover-content-available-height))] w-80 max-w-[92vw] space-y-4 overflow-y-auto p-4"
-        >
-          {onFormat && (
-            <Button
-              type="button"
-              className="w-full"
-              size="sm"
-              variant="outline"
-              disabled={formatting || disabled}
-              onClick={onFormat}
-            >
-              <WandSparklesIcon className="size-4" />
-              {t("formatDraft")}
-            </Button>
-          )}
-          <DictationSettingsFields />
-          {liveVoiceEnabled || source !== "browser" ? (
-            <div className="space-y-2" data-testid="voice-settings-microphone">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                <AudioLinesIcon className="size-3.5" />
-                {t("microphoneLabel")}
+            )}
+            <DictationSettingsFields />
+            {liveVoiceEnabled || source !== "browser" ? (
+              <div className="space-y-2" data-testid="voice-settings-microphone">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <AudioLinesIcon className="size-3.5" />
+                  {t("microphoneLabel")}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {source === "browser" ? t("microphoneLiveOnly") : t("microphoneDictation")}
+                </p>
+                <MicrophoneSelector onValueChange={onMicChange} value={mic} />
               </div>
-              <p className="text-[11px] text-muted-foreground">
-                {source === "browser" ? t("microphoneLiveOnly") : t("microphoneDictation")}
-              </p>
-              <MicrophoneSelector onValueChange={onMicChange} value={mic} />
-            </div>
-          ) : null}
+            ) : null}
 
-          <div className="space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              <LanguagesIcon className="size-3.5" />
-              {t("languageLabel")}
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <LanguagesIcon className="size-3.5" />
+                {t("languageLabel")}
+              </div>
+              <Select onValueChange={onLangChange} value={lang}>
+                <SelectTrigger aria-label={t("languageLabel")} className="h-9 w-full text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {SPEECH_LANGUAGES.map((item) => (
+                    <SelectItem key={item.code} value={item.code}>
+                      <span className="mr-2">{item.flag}</span>
+                      {item.name}
+                      <span className="ml-2 text-muted-foreground">{item.code}</span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-            <Select onValueChange={onLangChange} value={lang}>
-              <SelectTrigger aria-label={t("languageLabel")} className="h-9 w-full text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {SPEECH_LANGUAGES.map((item) => (
-                  <SelectItem key={item.code} value={item.code}>
-                    <span className="mr-2">{item.flag}</span>
-                    {item.name}
-                    <span className="ml-2 text-muted-foreground">{item.code}</span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </PopoverContent>
-      </Popover>
+          </PopoverContent>
+        </Popover>
+      )}
     </div>
   )
 }

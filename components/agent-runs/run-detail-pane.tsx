@@ -23,6 +23,7 @@ import { useFormatter, useNow, useTranslations } from "next-intl"
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
+  ChevronRightIcon,
   CircleHelpIcon,
   FileIcon,
   XCircleIcon,
@@ -47,12 +48,18 @@ import { RunOperationsTab } from "./run-operations-tab"
 import { RunNotificationsTab } from "./run-notifications-tab"
 import { useExecutionRunDetail } from "@/hooks/agent-runs/use-execution-run-detail"
 import { useHostProfile } from "@/hooks/use-host-profile"
-import { changeKindLabelKey, changesAreComplete } from "@/lib/execution/run-detail-model"
+import {
+  changeKindLabelKey,
+  changesAreComplete,
+  countedChanges,
+  unlistedChangesState,
+} from "@/lib/execution/run-detail-model"
+import { remoteSessionChangesHref } from "@/lib/companion/remote-session-link"
 import { runKindLabelKey } from "@/lib/execution/cockpit-model"
 import { safeStableActivityId } from "@/lib/execution/run-activity"
 import { dispatchInterruptApproval } from "@/lib/execution/run-control-dispatch"
 import type { RunControlActions, RunControlOutcome } from "@/hooks/agent-runs/use-agent-run-actions"
-import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
+import { mapExecutionStatus, type UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 import {
   fusionApprovalRunIdOf,
   type DeliveryDecisionAnswer,
@@ -284,6 +291,16 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   const hasRawBotDiff = typeof botSnapshot?.diff === "string" && Boolean(botSnapshot.diff.trim())
   const snapshotError =
     typeof botEvidence?.snapshotError === "string" ? botEvidence.snapshotError : undefined
+  const status = run ? mapExecutionStatus(run.status) : row.status
+  const runSettled = status === "done" || status === "error" || status === "cancelled"
+  // A Bot's own snapshot is a complete answer: it lists every file, or none.
+  const unlistedChanges = botSnapshot
+    ? "none"
+    : unlistedChangesState(detail.changeSummary, runSettled)
+  // The conversation's Changes tab reads the Host's patch set, which a paired
+  // device may ask for file by file; on the Host itself the names are above.
+  const paired = hostProfile === "mobile-companion" || hostProfile === "cloud-companion"
+  const changesSessionId = paired ? (run?.sessionId ?? row.sessionId) : undefined
 
   return (
     <div className="flex flex-col gap-3">
@@ -491,7 +508,8 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
       )}
 
       <Tabs defaultValue="overview" className="min-h-0">
-        <TabsList>
+        {/* Seven or more tabs: on a phone the strip scrolls, not the page. */}
+        <TabsList className="max-w-full justify-start overflow-x-auto overflow-y-hidden">
           <TabsTrigger value="overview">{t("tabs.overview")}</TabsTrigger>
           <TabsTrigger value="activity">
             {t("tabs.activity")}
@@ -615,7 +633,10 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
         </TabsContent>
 
         <TabsContent value="activity" className="pt-2">
-          <Unavailable when={!journalAvailable} label={t("detail.journalUnavailable")}>
+          <Unavailable
+            when={!journalAvailable && !isLoading}
+            label={t("detail.journalUnavailable")}
+          >
             <EmptyOr
               empty={detail.activities.length === 0}
               label={isLoading ? t("detail.loading") : t("detail.noActivity")}
@@ -647,7 +668,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
 
         <TabsContent value="changes" className="pt-2">
           <Unavailable
-            when={!journalAvailable && !botSnapshot && !snapshotError}
+            when={!journalAvailable && !isLoading && !botSnapshot && !snapshotError}
             label={t("detail.journalUnavailable")}
           >
             {!changesAreComplete(detail.changeSummary) && (
@@ -661,10 +682,39 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
                 {t("detail.changesIncomplete")} {snapshotError}
               </p>
             )}
-            <EmptyOr
-              empty={changeCount === 0 && !hasRawBotDiff && !snapshotError}
-              label={t("detail.noChanges")}
-            >
+            {changeCount === 0 && !hasRawBotDiff && !snapshotError ? (
+              isLoading ? (
+                <p className="py-4 text-center text-xs text-muted-foreground">
+                  {t("detail.loading")}
+                </p>
+              ) : unlistedChanges === "counted" ? (
+                <div className="space-y-2 py-2 text-xs" data-testid="run-changes-counted">
+                  <div className="flex flex-wrap gap-1.5">
+                    {countedChanges(detail.changeSummary).map(({ kind, times }) => (
+                      <Badge key={kind} variant="outline">
+                        {t("detail.changeTimes", { kind: t(`changeKind.${kind}`), count: times })}
+                      </Badge>
+                    ))}
+                  </div>
+                  <p>{t("detail.changesUnnamed")}</p>
+                  {changesSessionId && (
+                    <Button asChild size="sm" variant="outline">
+                      <Link href={remoteSessionChangesHref(changesSessionId, run?.id ?? row.runId)}>
+                        {t("detail.changesInConversation")}
+                        <ChevronRightIcon className="size-3.5" aria-hidden="true" />
+                      </Link>
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <p
+                  className="py-4 text-center text-xs text-muted-foreground"
+                  data-testid={`run-changes-${unlistedChanges}`}
+                >
+                  {t(UNLISTED_CHANGES_LABEL[unlistedChanges])}
+                </p>
+              )
+            ) : (
               <>
                 <ul className="space-y-1">
                   {journalChanges.map((change) => (
@@ -689,7 +739,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
                 </ul>
                 {botSnapshot && <BotSnapshotDetail snapshot={botSnapshot} />}
               </>
-            </EmptyOr>
+            )}
           </Unavailable>
         </TabsContent>
 
@@ -984,6 +1034,13 @@ function waitingReasonLabel(
   const key = `waitingReasons.${code}` as const
   return typeof t.has === "function" && t.has(key as never) ? t(key as never) : code
 }
+
+const UNLISTED_CHANGES_LABEL = {
+  none: "detail.noChanges",
+  uncertain: "detail.changesUncertain",
+  pending: "detail.changesPending",
+  untracked: "detail.changesUntracked",
+} as const
 
 function SectionCount({ value }: { value: number }) {
   if (value === 0) return null

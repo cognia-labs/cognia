@@ -6,6 +6,7 @@
     "deny": "Deny",
     "description": "The host agent wants to run a tool. Allowing lets it execute on the connected desktop.",
     "heading": "Allow {tool}?",
+    "linked": "From the notification you tapped",
     "reason": "Confirm allowing the {tool} tool on the desktop",
     "title": "Approve tool use",
     "waitingBehind": "{count, plural, one {# more request is waiting} other {# more requests are waiting}}"
@@ -38,6 +39,7 @@
         "modified": "Modified",
         "renamed": "Renamed"
       },
+      "linkedRunMissing": "No turn here belongs to that run. These are the changes of the latest turn.",
       "loading": "Loading changes…",
       "loadingDiff": "Loading diff…",
       "pending": "This turn is still running — its changes aren't recorded yet.",
@@ -64,6 +66,10 @@
     "endedBadge": "Ended",
     "expandTurn": "Expand turn details",
     "interruptAria": "Interrupt the current turn",
+    "linkedDecision": {
+      "settled": "The request in this notification was already handled or timed out.",
+      "unconfirmed": "The request in this notification isn't here. It may have been handled or timed out, or this device may not have received it."
+    },
     "loadingTranscript": "Loading transcript…",
     "loadingOlder": "Loading earlier turns…",
     "notFound": "Session not found or no longer available.",
@@ -72,6 +78,7 @@
     "observeOnlyReconnecting": "Observe only — reconnecting to the session",
     "offlineHint": "Desktop is offline — reconnect to resume following this session.",
     "pastedBlocksMissing": "{count, plural, =1 {This draft has 1 pasted block whose text stayed on the desktop. Send it from the desktop app, or replace the placeholder with the text.} other {This draft has # pasted blocks whose text stayed on the desktop. Send it from the desktop app, or replace the placeholders with the text.}}",
+    "queuedSending": "Sending to the computer",
     "retryTranscript": "Retry transcript",
     "sendAria": "Send",
     "streaming": "Streaming",

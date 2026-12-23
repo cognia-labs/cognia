@@ -273,7 +273,10 @@ describe("on a Host that holds a message until the running turn ends", () => {
       await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
       act(() => result.current.remove(result.current.held[0]!.id))
       expect(result.current.held.map((entry) => entry.text)).toEqual(["queued"])
+      // The list is told which one that is, for as long as it holds.
+      expect(result.current.inFlightId).toBe(result.current.held[0]!.id)
       await act(async () => pending[0]!.resolve())
+      expect(result.current.inFlightId).toBeNull()
     })
 
     it("leaves it to the Host on leaving the conversation, returning only a failed send", async () => {

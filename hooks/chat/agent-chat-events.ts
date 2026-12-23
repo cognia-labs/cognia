@@ -95,6 +95,7 @@ import {
   isSessionAttached,
 } from "@/lib/companion/remote-attach-registry"
 import { notifyRemoteNeedsInput } from "@/lib/companion/needs-input-notifier"
+import { approvalFromRequest, isCallerBoundRequest } from "@/lib/chat/approval-routing"
 import { toolResultCallIds } from "@/lib/chat/canonical-projection"
 import { listMessages, persistMessages, type MessagePersistOptions } from "@/lib/db/messages"
 import { driveInSessionPlanAfterTurn, takePlanStepTurn } from "./plan-turn-settle"
@@ -427,7 +428,11 @@ export async function tryAutoModeDecision(
 export const HELD_SESSION_APPROVAL_BACKSTOP_MS = 24 * 60 * 60 * 1000
 
 /** An awaiting tool remains bounded even if its only pane is later hidden/closed. */
-function pushInteractiveApproval(approval: PendingApproval, ownerSessionId = approval.sessionId) {
+function pushInteractiveApproval(
+  approval: PendingApproval,
+  callerBound: boolean,
+  ownerSessionId = approval.sessionId
+) {
   useChatStore.getState().pushApproval(approval)
   armApprovalBackstop(
     approval.sessionId,
@@ -438,6 +443,8 @@ function pushInteractiveApproval(approval: PendingApproval, ownerSessionId = app
         ? { timeoutMs: HELD_SESSION_APPROVAL_BACKSTOP_MS }
         : {}),
       ...(approval.toolUseID ? { toolUseId: approval.toolUseID } : {}),
+      // A device attached to this conversation may answer it too.
+      ...(callerBound ? {} : { ask: { requestedAt: Date.now(), ...approval } }),
     }
   )
 }
@@ -1281,6 +1288,7 @@ export async function handleEvent(
             subagentId: subagentRoute.subagentId,
             subagentRunId: subagentRoute.runId,
           },
+          isCallerBoundRequest(evt),
           // The session the user looks at; a nested subagent's parent is ephemeral.
           resolveRootSessionId(evt.sessionId)
         )
@@ -1315,7 +1323,18 @@ export async function handleEvent(
                 { authority: "timeout" }
               ).catch((err) => chatLog.error("remote backstop deny failed", err))
             },
-            evt.toolUseID ? { toolUseId: evt.toolUseID } : {}
+            {
+              ...(evt.toolUseID ? { toolUseId: evt.toolUseID } : {}),
+              ...(isCallerBoundRequest(evt)
+                ? {}
+                : {
+                    ask: {
+                      ...approvalFromRequest(evt),
+                      ...outboundFields,
+                      requestedAt: Date.now(),
+                    },
+                  }),
+            }
           )
           // Notify a backgrounded (WS-closed) watcher via push so it can come
           // back and decide before the backstop denies.
@@ -1365,7 +1384,7 @@ export async function handleEvent(
         ...(evt.toolAnnotations ? { toolAnnotations: evt.toolAnnotations } : {}),
         ...outboundFields,
       }
-      pushInteractiveApproval(approval)
+      pushInteractiveApproval(approval, isCallerBoundRequest(evt))
       return
     }
     case "tool_result_review": {

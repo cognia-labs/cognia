@@ -4,8 +4,9 @@ jest.mock("@/lib/execution/run-control-dispatch", () => ({
   dispatchInterruptApproval: (...args: unknown[]) =>
     (dispatchInterruptApproval as (...a: unknown[]) => unknown)(...args),
 }))
+let mockHostProfile = "desktop"
 jest.mock("@/hooks/use-host-profile", () => ({
-  useHostProfile: () => "desktop",
+  useHostProfile: () => mockHostProfile,
 }))
 jest.mock("./managed-desktop-results", () => ({
   ManagedDesktopResults: ({ runId, taskId }: { runId?: string; taskId?: string }) => (
@@ -247,6 +248,11 @@ describe("RunDetailPane", () => {
     expect(screen.getByText("detail.noTests")).toBeVisible()
     expect(screen.queryByText("tests.passed")).not.toBeInTheDocument()
   })
+  it("scrolls the tab strip on a narrow screen instead of widening the page", () => {
+    render(<RunDetailPane row={row()} actions={makeActions()} />)
+    expect(screen.getByRole("tablist")).toHaveClass("max-w-full", "overflow-x-auto")
+  })
+
   it("shows a concrete Bot command request separately from publication approval", () => {
     detailState.interrupts = [
       {
@@ -655,10 +661,92 @@ describe("RunDetailPane", () => {
     expect(screen.queryByText("detail.noChanges")).not.toBeInTheDocument()
   })
 
-  it("distinguishes an unavailable journal from a run that changed nothing", async () => {
-    render(<RunDetailPane row={row()} actions={makeActions()} />)
-    await userEvent.setup().click(screen.getByRole("tab", { name: /tabs\.changes/ }))
-    expect(screen.getByText("detail.noChanges")).toBeInTheDocument()
+  describe("a run with no changed path to list", () => {
+    const summary = (counts: Record<string, number>, over: object = {}) => ({
+      changeSummary: {
+        counts,
+        eventCount: 5,
+        overflowCount: 0,
+        completeness: "complete",
+        ...over,
+      },
+    })
+    const open = async (over: Partial<UnifiedExecutionRow> = {}) => {
+      render(<RunDetailPane row={row({ status: "done", ...over })} actions={makeActions()} />)
+      await userEvent.setup().click(screen.getByRole("tab", { name: /tabs\.changes/ }))
+    }
+    const link = () => screen.queryByRole("link", { name: "detail.changesInConversation" })
+    afterEach(() => {
+      mockHostProfile = "desktop"
+    })
+
+    it("says nothing changed only when the capture was complete", async () => {
+      detailState = { ...detailState, detail: emptyDetail(summary({})) }
+      await open()
+      expect(screen.getByText("detail.noChanges")).toBeInTheDocument()
+      expect(screen.queryByText("detail.changesIncomplete")).not.toBeInTheDocument()
+    })
+
+    it("does not follow the gap warning with a claim that nothing changed", async () => {
+      detailState = { ...detailState, detail: emptyDetail(summary({}, { overflowCount: 1 })) }
+      await open()
+      expect(screen.getByText("detail.changesIncomplete")).toBeInTheDocument()
+      expect(screen.getByText("detail.changesUncertain")).toBeInTheDocument()
+      expect(screen.queryByText("detail.noChanges")).not.toBeInTheDocument()
+    })
+
+    it("says a run nobody tracked, and one still going, cannot be judged", async () => {
+      await open()
+      expect(screen.getByText("detail.changesUntracked")).toBeInTheDocument()
+    })
+
+    it("waits for a run that is still going, by its live status", async () => {
+      detailState = { ...detailState, run: { id: "run-1", status: "running" } }
+      await open()
+      expect(screen.getByText("detail.changesPending")).toBeInTheDocument()
+    })
+
+    it("counts the changes on a phone and leads to the files in the conversation", async () => {
+      mockHostProfile = "mobile-companion"
+      detailState = {
+        ...detailState,
+        run: { id: "exec-1", status: "completed", sessionId: "s-1" },
+        detail: emptyDetail(summary({ created: 1, modified: 4 })),
+      }
+      await open()
+      const counted = screen.getByTestId("run-changes-counted")
+      expect(counted).toHaveTextContent(
+        'detail.changeTimes:{"kind":"changeKind.created","count":1}'
+      )
+      expect(counted).toHaveTextContent(
+        'detail.changeTimes:{"kind":"changeKind.modified","count":4}'
+      )
+      expect(within(counted).getByText("detail.changesUnnamed")).toBeInTheDocument()
+      expect(link()).toHaveAttribute("href", "/remote-sessions?session=s-1&tab=changes&run=exec-1")
+      expect(screen.queryByText("detail.noChanges")).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ["the run belongs to no conversation", "mobile-companion", undefined],
+      ["this is the Host itself", "desktop", "s-1"],
+    ])("offers no way there when %s", async (_case, profile, sessionId) => {
+      mockHostProfile = profile
+      detailState = {
+        ...detailState,
+        run: { id: "exec-1", status: "completed", sessionId },
+        detail: emptyDetail(summary({ modified: 1 })),
+      }
+      await open({ sessionId: undefined })
+      expect(screen.getByTestId("run-changes-counted")).toBeInTheDocument()
+      expect(link()).not.toBeInTheDocument()
+    })
+
+    it("says it is loading, not that the journal is missing, while the Host answers", async () => {
+      detailState = { ...detailState, journalAvailable: false, isLoading: true }
+      await open()
+      expect(screen.getByText("detail.loading")).toBeInTheDocument()
+      expect(screen.queryByText("detail.journalUnavailable")).not.toBeInTheDocument()
+    })
   })
 
   it("lists approvals with their outcome", async () => {

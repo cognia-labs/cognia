@@ -68,6 +68,12 @@
   "description": "Every run — conversation turns, workflows, goals, Squads, delegations and background jobs — in one place.",
   "detail": {
     "activityOmitted": "{count, plural, one {# earlier step is not shown} other {# earlier steps are not shown}}",
+    "changeTimes": "{kind} {count, plural, one {once} other {# times}}",
+    "changesUnnamed": "This run changed files. Their names are not shown here.",
+    "changesInConversation": "See the changes in the conversation",
+    "changesUncertain": "Nothing captured shows a change, but some events may be missing.",
+    "changesPending": "This run has not finished. File changes are recorded when it ends.",
+    "changesUntracked": "This run recorded no file tracking, so there is no telling whether it changed files.",
     "changesIncomplete": "This change list is incomplete — some file events were not captured.",
     "error": "Error",
     "finished": "Finished",

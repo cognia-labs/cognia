@@ -27,6 +27,8 @@ interface VoiceBridgeProps {
   onListeningChange?: (active: boolean) => void
   toggleSignal?: number
   dictationOnly?: boolean
+  /** One button; see `VoiceControls`. */
+  compact?: boolean
 }
 
 interface Recording {

@@ -507,10 +507,24 @@ describe("useMobileGlance", () => {
 
     describe("routes", () => {
       it("open-fleet navigates to the phone's Fleet page", async () => {
-        const { out } = await send({ kind: "open-fleet", rowId: "r1" })
+        const { out } = await send({ kind: "open-fleet" })
         expect(out).toBeNull()
         expect(navigate).toHaveBeenCalledWith("/fleet")
         expect(onRouted).toHaveBeenCalledTimes(1)
+      })
+
+      it("open-fleet keeps the tapped count and the tapped agent", async () => {
+        await send({ kind: "open-fleet", filter: "awaiting" })
+        expect(navigate).toHaveBeenLastCalledWith("/fleet?state=awaiting")
+        await send({ kind: "open-fleet", rowId: "external:codex:s1" })
+        expect(navigate).toHaveBeenLastCalledWith("/fleet?row=external%3Acodex%3As1")
+      })
+
+      it("open-fleet takes a row to the page that can answer it", async () => {
+        await send({ kind: "open-fleet", rowId: "chat:s1" })
+        expect(navigate).toHaveBeenLastCalledWith("/remote-sessions?session=s1")
+        await send({ kind: "open-fleet", rowId: "run:r1" })
+        expect(navigate).toHaveBeenLastCalledWith("/agent-runs?run=r1")
       })
 
       it("open-owner navigates to the owner's phone route", async () => {

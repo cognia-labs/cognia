@@ -66,12 +66,16 @@ function makeFleet(overrides: Partial<GlanceFleetSlice> = {}): GlanceFleetSlice 
   }
 }
 
-function setup(fleet: GlanceFleetSlice | null, size: "compact" | "standard" | "expanded") {
+function setup(
+  fleet: GlanceFleetSlice | null,
+  size: "compact" | "standard" | "expanded",
+  platform: GlanceContextValue["platform"] = "desktop"
+) {
   const route = jest.fn<void, [GlanceRequestBody]>()
   const send = jest.fn<Promise<string | null>, [GlanceRequestBody]>(async () => null)
   const value: GlanceContextValue = {
     snapshot: makeSnapshot(fleet),
-    platform: "desktop",
+    platform,
     width: "standard",
     now: NOW,
     send,
@@ -148,6 +152,11 @@ describe("GlanceFleetModule", () => {
       )
       await user.click(screen.getByRole("button", { name: "Open “Write docs” in Agent Fleet" }))
       expect(route).toHaveBeenCalledWith({ kind: "open-fleet", rowId: "two" })
+    })
+
+    it("does not promise Agent Fleet on a phone, where a row may open elsewhere", () => {
+      setup(makeFleet({ rows: [makeRow("a")] }), "standard", "mobile")
+      expect(screen.getByRole("button", { name: "Open Task a" })).toBeInTheDocument()
     })
 
     it("routes from the header Fleet link", async () => {

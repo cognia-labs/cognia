@@ -37,6 +37,7 @@
  */
 
 import { publishHostEvent } from "@/lib/companion/host-event-publisher"
+import { externalNeedsInputHref, needsInputHref } from "@/lib/companion/needs-input-link"
 import { approvalPushTargets } from "@/lib/companion/remote-attach-registry"
 
 export const NEEDS_INPUT_CHANNEL = "companion://needs-input"
@@ -50,12 +51,6 @@ interface NeedsInputEmit extends NeedsInputPayload {
   targetDeviceIds: string[]
   href: string
   dedupeKey: string
-}
-
-/** Deep link that opens the session and the specific pending decision. */
-export function needsInputHref(sessionId: string, requestId: string): string {
-  const params = new URLSearchParams({ session: sessionId, decision: requestId })
-  return `/remote-sessions?${params.toString()}`
 }
 
 export function buildNeedsInputEmit(
@@ -85,17 +80,6 @@ export interface ExternalDecisionNeedsInputPayload {
   decisionId: string
   deviceId?: string
   runId?: string
-}
-
-/** Deep link that opens the chat session for a pending external-agent decision. */
-export function externalNeedsInputHref(
-  sessionId: string,
-  decisionId: string,
-  runId?: string
-): string {
-  const params = new URLSearchParams({ session: sessionId, decision: decisionId })
-  if (runId) params.set("run", runId)
-  return `/?${params.toString()}`
 }
 
 export function buildExternalNeedsInputEmit(

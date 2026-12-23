@@ -35,6 +35,8 @@ export interface SessionRunOption {
    * changed nothing".
    */
   state: TaskRunState
+  /** The execution run this turn belongs to, when the host recorded one. */
+  executionRunId?: string
 }
 
 /** Absence from the map IS the un-requested state; there is no `idle` member. */
@@ -50,6 +52,8 @@ export interface SessionChangesState {
   error?: string
   /** The host has no tracked workspace for this session — not an error. */
   untracked: boolean
+  /** The run a link asked for has no turn here; the newest one is shown. */
+  linkedRunMissing: boolean
   runs: SessionRunOption[]
   selectedRunId?: string
   selectRun: (runId: string) => void
@@ -74,11 +78,33 @@ async function loadRunOptions(taskIds: readonly string[]): Promise<SessionRunOpt
   const batches = await Promise.all(taskIds.map((taskId) => listTaskRuns(taskId)))
   return batches
     .flat()
-    .map((run) => ({ runId: run.runId, createdAt: run.createdAt, state: run.state }))
+    .map((run) => ({
+      runId: run.runId,
+      createdAt: run.createdAt,
+      state: run.state,
+      ...(run.executionRunId ? { executionRunId: run.executionRunId } : {}),
+    }))
     .sort((left, right) => right.createdAt - left.createdAt)
 }
 
-export function useSessionChanges(sessionId: string): SessionChangesState {
+/**
+ * The turn to open first: the newest one of the execution run a link named (a
+ * retried run has several), else the newest of the session.
+ */
+function initialRunId(
+  options: readonly SessionRunOption[],
+  executionRunId: string | undefined
+): string | undefined {
+  const linked = executionRunId
+    ? options.find((run) => run.executionRunId === executionRunId)
+    : undefined
+  return (linked ?? options[0])?.runId
+}
+
+export function useSessionChanges(
+  sessionId: string,
+  executionRunId?: string
+): SessionChangesState {
   const [runs, setRuns] = useState<SessionRunOption[]>([])
   const [taskIds, setTaskIds] = useState<string[]>([])
   const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined)
@@ -131,7 +157,7 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
         setTaskIds(workspaceTaskIds)
         setRuns(options)
         setUntracked(options.length === 0)
-        setSelectedRunId(options[0]?.runId)
+        setSelectedRunId(initialRunId(options, executionRunId))
       } catch (cause) {
         if (!cancelled) setRunsError(message(cause))
       } finally {
@@ -141,7 +167,7 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
     return () => {
       cancelled = true
     }
-  }, [sessionId])
+  }, [sessionId, executionRunId])
 
   const hasUnsettledRuns = runs.some((run) => isUnsettled(run.state))
   const runsSigRef = useRef("")
@@ -177,7 +203,9 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
           setRuns(options)
           setUntracked(options.length === 0)
           setSelectedRunId((current) =>
-            current && options.some((run) => run.runId === current) ? current : options[0]?.runId
+            current && options.some((run) => run.runId === current)
+              ? current
+              : initialRunId(options, executionRunId)
           )
         }
         setRunsError(undefined)
@@ -197,7 +225,7 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [sessionId, loadingRuns, hasUnsettledRuns])
+  }, [sessionId, executionRunId, loadingRuns, hasUnsettledRuns])
 
   const selectedRunState = runs.find((run) => run.runId === selectedRunId)?.state
 
@@ -275,11 +303,17 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
 
   const selectRun = useCallback((runId: string) => setSelectedRunId(runId), [])
 
+  const linkedRunMissing =
+    Boolean(executionRunId) &&
+    runs.length > 0 &&
+    !runs.some((run) => run.executionRunId === executionRunId)
+
   return useMemo(
     () => ({
       loading: loadingRuns || loadingPatch,
       ...(error ? { error } : {}),
       untracked,
+      linkedRunMissing,
       runs,
       ...(selectedRunId ? { selectedRunId } : {}),
       selectRun,
@@ -292,6 +326,7 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
       loadingPatch,
       error,
       untracked,
+      linkedRunMissing,
       runs,
       selectedRunId,
       selectRun,

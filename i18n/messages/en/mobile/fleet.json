@@ -1,6 +1,23 @@
 {
   "connectFirst": "Connect to your desktop to watch its agent fleet.",
+  "elsewhere": {
+    "title": "Handled on other pages",
+    "open": "Open {title}",
+    "page": {
+      "conversation": "In its conversation",
+      "run": "In the run center",
+      "scheduler": "In scheduled tasks",
+      "squad": "In its squad"
+    },
+    "onComputer": "Only on the computer",
+    "stale": "The computer stopped answering. These are the last tasks it reported."
+  },
   "empty": "No active agents.",
+  "filter": {
+    "all": "All",
+    "aria": "Filter tasks by state",
+    "empty": "No task is in this state."
+  },
   "hostCapacity": "{used}/{total} slots",
   "hostEmpty": "No active sessions on this host.",
   "hostOffline": "Offline",
@@ -53,9 +70,10 @@
     },
     "you": "You:"
   },
+  "rowGone": "The task you tapped is no longer listed. It may already be finished.",
   "summary": "{total, plural, one {# agent} other {# agents}}",
   "title": "Agent Fleet",
-  "waiting": "{count} waiting",
+  "unlisted": "{count, plural, one {# more task is not listed here. See it on the computer.} other {# more tasks are not listed here. See them on the computer.}}",
   "workspaceMissing": "Repository binding missing",
   "workspaceReady": "Workspace ready"
 }

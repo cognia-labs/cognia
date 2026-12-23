@@ -25,6 +25,7 @@ import { useCallback } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { PendingDecisionSurface } from "@/components/chat/decisions/pending-decision-surface"
 import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
@@ -46,6 +47,8 @@ export interface ApprovalCardProps {
   mode?: "control" | "observe"
   /** Other asks queued behind this one, answered after it. */
   waitingBehind?: number
+  /** The person opened this ask from its notification. */
+  linked?: boolean
   /** Takes an interrupted ask's card down; an interrupted ask has no answer. */
   onDismiss?: () => void
 }
@@ -55,6 +58,7 @@ export function ApprovalCard({
   onRespond,
   mode = "control",
   waitingBehind = 0,
+  linked = false,
   onDismiss,
 }: ApprovalCardProps) {
   const t = useTranslations("mobile.remoteSessions.approval")
@@ -82,6 +86,11 @@ export function ApprovalCard({
   return (
     <Card data-testid="remote-approval-card" className="border-amber-500/40">
       <CardHeader className="pb-2">
+        {linked ? (
+          <Badge variant="secondary" className="w-fit" data-testid="remote-approval-linked">
+            {t("linked")}
+          </Badge>
+        ) : null}
         <CardTitle className="text-sm font-medium">
           {t("heading", { tool: approval.displayName ?? approval.toolName })}
         </CardTitle>

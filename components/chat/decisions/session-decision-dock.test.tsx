@@ -8,6 +8,7 @@ import { SessionDecisionDock, useSessionHasPendingDecision } from "./session-dec
 import { useChatStore } from "@/stores/chat"
 import { useExternalElicitationStore } from "@/stores/agent/external-elicitation-store"
 import { useAskUserStore } from "@/stores/agent/ask-user-store"
+import { useLinkedDecisionStore } from "@/stores/chat/linked-decision-store"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
@@ -19,13 +20,17 @@ jest.mock("@/components/ai-elements/code-block", () => ({
 }))
 
 const mockDeliver = jest.fn<Promise<void>, unknown[]>(async () => undefined)
+const mockTargets: Record<string, { remoteDecisionId?: string }> = {}
 jest.mock("@/lib/ai/agent/external/session/chat-decision-bridge", () => ({
+  getExternalApprovalTarget: (requestId: string) => mockTargets[requestId],
   deliverExternalElicitation: (...args: unknown[]) => mockDeliver(...args),
 }))
 
 beforeEach(() => {
   useChatStore.getState().clear()
   useExternalElicitationStore.setState({ bySession: {} })
+  useLinkedDecisionStore.setState({ bySession: {} })
+  for (const id of Object.keys(mockTargets)) delete mockTargets[id]
   useAskUserStore.setState({ active: null, queue: [], dockedSessions: {} })
   jest.clearAllMocks()
 })
@@ -42,6 +47,75 @@ describe("<SessionDecisionDock />", () => {
     expect(useAskUserStore.getState().dockedSessions.s1).toBe(1)
     view.unmount()
     expect(useAskUserStore.getState().dockedSessions.s1).toBeUndefined()
+  })
+
+  describe("a decision a notification named", () => {
+    const push = (requestId: string, toolName: string) => {
+      mockTargets[requestId] = { remoteDecisionId: `run-1:${requestId}` }
+      useChatStore.getState().pushApproval({
+        sessionId: "s1",
+        requestId,
+        toolUseID: `tu-${requestId}`,
+        toolName,
+        input: {},
+      })
+    }
+    const tap = (id: string) =>
+      act(() => useLinkedDecisionStore.getState().link("s1", `run-1:${id}`))
+
+    it("shows the tapped approval first, marks it, and falls back to the queue after it", () => {
+      push("one", "First")
+      push("two", "Second")
+      render(<SessionDecisionDock sessionId="s1" respondToApproval={jest.fn()} />)
+      expect(screen.getByRole("heading")).toHaveTextContent("First")
+      expect(screen.queryByTestId("dock-linked-badge")).toBeNull()
+
+      tap("two")
+      expect(screen.getByRole("heading")).toHaveTextContent("Second")
+      expect(screen.getByTestId("dock-linked-badge")).toHaveTextContent("fromNotification")
+
+      act(() => useChatStore.getState().clearApproval("two", "s1"))
+      expect(screen.getByRole("heading")).toHaveTextContent("First")
+      expect(screen.queryByTestId("dock-linked-badge")).toBeNull()
+    })
+
+    it("unfolds for a tap, and again for the next one", async () => {
+      const user = userEvent.setup()
+      push("one", "First")
+      render(<SessionDecisionDock sessionId="s1" respondToApproval={jest.fn()} />)
+      for (const _ of [1, 2]) {
+        await user.click(screen.getByTestId("dock-collapse"))
+        expect(screen.getByTestId("session-decision-dock")).toHaveAttribute("data-collapsed")
+        tap("one")
+        expect(screen.getByTestId("session-decision-dock")).not.toHaveAttribute("data-collapsed")
+      }
+    })
+
+    it("puts a tapped question ahead of an older approval", () => {
+      push("one", "First")
+      useExternalElicitationStore.getState().push({
+        chatSessionId: "s1",
+        agentId: "a",
+        remoteDecisionId: "run-1:form",
+        request: {
+          id: "form",
+          sessionId: "ext",
+          message: "Which branch?",
+          requestedSchema: { type: "object", properties: {} },
+        } as never,
+      })
+      render(<SessionDecisionDock sessionId="s1" respondToApproval={jest.fn()} />)
+      expect(screen.getByTestId("session-decision-dock")).toHaveAttribute(
+        "data-kind",
+        "tool-approval"
+      )
+      tap("form")
+      expect(screen.getByTestId("session-decision-dock")).toHaveAttribute(
+        "data-kind",
+        "elicitation"
+      )
+      expect(screen.getByTestId("dock-linked-badge")).toBeInTheDocument()
+    })
   })
 
   it("renders a humanized MCP tool approval in the dock, supports collapse/expand, and answers it", async () => {

@@ -56,7 +56,8 @@ export function summarizeRunningWorkflows(
   }
 }
 
-const STATE_OF: Record<IslandRowStatus, GlanceFleetState> = {
+/** Glance's word for each island status. */
+export const GLANCE_STATE_OF: Record<IslandRowStatus, GlanceFleetState> = {
   blocked: "awaiting",
   failed: "failed",
   working: "working",
@@ -71,7 +72,7 @@ function rowOf(row: IslandRowProjection): GlanceFleetRow {
     title: row.title,
     agent: row.agent ?? null,
     agentLabel: row.agentLabel ?? null,
-    state: row.stale ? "stale" : STATE_OF[row.status],
+    state: row.stale ? "stale" : GLANCE_STATE_OF[row.status],
     statusKey: row.statusKey ?? null,
     startedAt: row.startedAt,
     updatedAt: row.updatedAt,

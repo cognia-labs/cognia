@@ -3220,7 +3220,13 @@
     "description": "Every run — conversation turns, workflows, goals, Squads, delegations and background jobs — in one place.",
     "detail": {
       "activityOmitted": "{count, plural, one {# earlier step is not shown} other {# earlier steps are not shown}}",
+      "changeTimes": "{kind} {count, plural, one {once} other {# times}}",
+      "changesInConversation": "See the changes in the conversation",
       "changesIncomplete": "This change list is incomplete — some file events were not captured.",
+      "changesPending": "This run has not finished. File changes are recorded when it ends.",
+      "changesUncertain": "Nothing captured shows a change, but some events may be missing.",
+      "changesUnnamed": "This run changed files. Their names are not shown here.",
+      "changesUntracked": "This run recorded no file tracking, so there is no telling whether it changed files.",
       "emptyPrompt": "Nothing to inspect yet. Conversation turns, workflows, goals, Squads and background jobs show up here the moment they start.",
       "error": "Error",
       "filteredPrompt": "No run matches these filters. Switch back to All to see every run.",
@@ -12209,8 +12215,11 @@
       "dismiss": "Dismiss",
       "dockRegionLabel": "Pending session decision",
       "expandDock": "Expand",
+      "fromNotification": "From the notification you tapped",
       "inputLabel": "Input",
       "interruptedNotice": "This request was interrupted — the tool was already denied. Resend the message to retry.",
+      "linkedSettled": "The request in this notification was already handled or timed out.",
+      "linkedUnconfirmed": "The request in this notification isn't here. It may have been handled or timed out, or this device may not have received it.",
       "noInputDetails": "The agent sent no arguments for this call — only its name.",
       "observeRedacted": "This device is watching only — the arguments are withheld and it cannot answer.",
       "parametersLabel": "Parameters",
@@ -25118,6 +25127,7 @@
         "openFiltered": "Open Agent Fleet at a task that is {state}",
         "openFleet": "Open Agent Fleet",
         "openRow": "Open “{title}” in Agent Fleet",
+        "openTask": "Open {title}",
         "openWorkflows": "Open the runs of {name}",
         "readOnly": "Read-only · act in Fleet",
         "stat": {
@@ -33707,7 +33717,24 @@
     },
     "fleet": {
       "connectFirst": "Connect to your desktop to watch its agent fleet.",
+      "elsewhere": {
+        "onComputer": "Only on the computer",
+        "open": "Open {title}",
+        "page": {
+          "conversation": "In its conversation",
+          "run": "In the run center",
+          "scheduler": "In scheduled tasks",
+          "squad": "In its squad"
+        },
+        "stale": "The computer stopped answering. These are the last tasks it reported.",
+        "title": "Handled on other pages"
+      },
       "empty": "No active agents.",
+      "filter": {
+        "all": "All",
+        "aria": "Filter tasks by state",
+        "empty": "No task is in this state."
+      },
       "hostCapacity": "{used}/{total} slots",
       "hostEmpty": "No active sessions on this host.",
       "hostOffline": "Offline",
@@ -33760,9 +33787,10 @@
         },
         "you": "You:"
       },
+      "rowGone": "The task you tapped is no longer listed. It may already be finished.",
       "summary": "{total, plural, one {# agent} other {# agents}}",
       "title": "Agent Fleet",
-      "waiting": "{count} waiting",
+      "unlisted": "{count, plural, one {# more task is not listed here. See it on the computer.} other {# more tasks are not listed here. See them on the computer.}}",
       "workspaceMissing": "Repository binding missing",
       "workspaceReady": "Workspace ready"
     },
@@ -34931,6 +34959,7 @@
         "deny": "Deny",
         "description": "The host agent wants to run a tool. Allowing lets it execute on the connected desktop.",
         "heading": "Allow {tool}?",
+        "linked": "From the notification you tapped",
         "reason": "Confirm allowing the {tool} tool on the desktop",
         "title": "Approve tool use",
         "waitingBehind": "{count, plural, one {# more request is waiting} other {# more requests are waiting}}"
@@ -34963,6 +34992,7 @@
             "modified": "Modified",
             "renamed": "Renamed"
           },
+          "linkedRunMissing": "No turn here belongs to that run. These are the changes of the latest turn.",
           "loading": "Loading changes…",
           "loadingDiff": "Loading diff…",
           "pending": "This turn is still running — its changes aren't recorded yet.",
@@ -34989,6 +35019,10 @@
         "endedBadge": "Ended",
         "expandTurn": "Expand turn details",
         "interruptAria": "Interrupt the current turn",
+        "linkedDecision": {
+          "settled": "The request in this notification was already handled or timed out.",
+          "unconfirmed": "The request in this notification isn't here. It may have been handled or timed out, or this device may not have received it."
+        },
         "loadingOlder": "Loading earlier turns…",
         "loadingTranscript": "Loading transcript…",
         "notFound": "Session not found or no longer available.",
@@ -34997,6 +35031,7 @@
         "observeOnlyReconnecting": "Observe only — reconnecting to the session",
         "offlineHint": "Desktop is offline — reconnect to resume following this session.",
         "pastedBlocksMissing": "{count, plural, =1 {This draft has 1 pasted block whose text stayed on the desktop. Send it from the desktop app, or replace the placeholder with the text.} other {This draft has # pasted blocks whose text stayed on the desktop. Send it from the desktop app, or replace the placeholders with the text.}}",
+        "queuedSending": "Sending to the computer",
         "retryTranscript": "Retry transcript",
         "sendAria": "Send",
         "streaming": "Streaming",
@@ -35562,9 +35597,13 @@
         "approvedToast": "Approved.",
         "goneToast": "This approval is no longer pending.",
         "heading": "{count, plural, one {# approval waiting} other {# approvals waiting}}",
+        "linked": "From the notification you tapped",
+        "linkedSettled": "The approval from the notification was already answered or has expired.",
+        "linkedUnread": "Could not read the approval from the notification.",
         "reject": "Reject",
         "rejectedToast": "Rejected.",
-        "respondFailedToast": "Couldn't reach the desktop — try again."
+        "respondFailedToast": "Couldn't reach the desktop — try again.",
+        "retry": "Retry"
       },
       "cancelRun": "Cancel run",
       "cancelRunConfirm": "Cancel run",
@@ -35649,6 +35688,8 @@
       "humanInput": {
         "goneToast": "This form is no longer waiting for a response.",
         "heading": "{count, plural, one {# form waiting} other {# forms waiting}}",
+        "linked": "From the notification you tapped",
+        "linkedSettled": "The form from the notification was already answered or has expired.",
         "listUnavailable": "Could not load the forms.",
         "numberMaxError": "{field} must be at most {max}.",
         "numberMinError": "{field} must be at least {min}.",

@@ -43,6 +43,7 @@ import type { FileUIPart } from "ai"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { Progress } from "@/components/ui/progress"
+import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import {
   Attachment,
@@ -89,6 +90,8 @@ import { listParamTokens } from "@/lib/chat/template/param-segments"
 import { findPastePlaceholders } from "@/lib/paste-collapse"
 import { isImeComposing } from "@/lib/ui/ime"
 import { FollowUpSendButton } from "@/components/chat/composer/follow-up-send-button"
+import { useLatestTextInput } from "@/components/chat/composer/hooks/use-latest-text-input"
+import { VoiceTranscriptionBridge } from "@/components/chat/composer/voice-transcription-bridge"
 import {
   effectiveFollowUpIntent,
   followUpChoiceOf,
@@ -206,6 +209,8 @@ export function RemoteSessionComposer({
   const [missing, setMissing] = useState<MissingAttachment[]>([])
   const [sending, setSending] = useState(false)
   const [composing, setComposing] = useState(false)
+  // The microphone is open, or the words it heard are being tidied up.
+  const [dictating, setDictating] = useState(false)
   const [restoredFor, setRestoredFor] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -215,6 +220,18 @@ export function RemoteSessionComposer({
   // Shell-style ↑/↓ recall of previously sent follow-ups, persisted per remote
   // session so the steer history survives a reload of the mobile shell.
   const history = useCommandHistory({ persistKey: `cmdhist:remote-session:${sessionId}` })
+
+  // Dictated words land in the draft like typed ones; sending stays a tap.
+  const { noteEdit } = history
+  const writeDraft = useCallback(
+    (next: string) => {
+      setDraft(next)
+      noteEdit()
+    },
+    [noteEdit]
+  )
+  const clearDraft = useCallback(() => setDraft(""), [])
+  const textInput = useLatestTextInput({ value: draft, setInput: writeDraft, clear: clearDraft })
 
   // The next-intl translator is not a stable reference, and the restore below
   // must run once per session, not once per render.
@@ -568,7 +585,8 @@ export function RemoteSessionComposer({
 
   const submit = useCallback(
     async (request?: { intent?: FollowUpIntent; alternate?: boolean; stopAndSend?: boolean }) => {
-    if (sending) return
+    // What is still being heard is not in the draft yet.
+    if (sending || dictating) return
     // The exact string the stored draft holds — the settle below compares
     // against it, and the persist effect saves the box untrimmed.
     const sentDraft = draft
@@ -718,6 +736,7 @@ export function RemoteSessionComposer({
     }
     },
     [
+      dictating,
       draft,
       followUpChoice,
       heldFollowUps,
@@ -739,14 +758,16 @@ export function RemoteSessionComposer({
   )
 
   const blocked = offline || sending
+  const cannotSend = blocked || dictating
   const hasContent = draft.trim().length > 0 || staged.length > 0
 
   return (
     <div className="border-t p-2">
       {heldFollowUps.held.length > 0 ? (
         // Messages queued for the turns after this one, oldest first, each its
-        // own turn. × drops one this device still holds; one already on the
-        // Host waits there and leaves this list when its row arrives.
+        // own turn. × drops one this device still holds; one on its way to the
+        // Host can no longer be dropped, so it shows that it is going out; one
+        // already there waits and leaves this list when its row arrives.
         <ul className="flex flex-col gap-0.5 px-1 pb-2" data-testid="remote-held-follow-ups">
           {heldFollowUps.held.map((entry, index) => (
             <li
@@ -771,7 +792,13 @@ export function RemoteSessionComposer({
                 {entry.text ||
                   tRunPanel("queueAttachmentsOnly", { count: entry.files.length })}
               </span>
-              {entry.sent ? null : (
+              {entry.sent ? null : entry.id === heldFollowUps.inFlightId ? (
+                <Spinner
+                  className="size-3 shrink-0"
+                  label={t("queuedSending")}
+                  data-testid="remote-held-follow-up-sending"
+                />
+              ) : (
                 <button
                   type="button"
                   className="touch-hit shrink-0 rounded hover:text-foreground"
@@ -908,11 +935,20 @@ export function RemoteSessionComposer({
             if (e.key !== "Enter" || e.shiftKey || isImeComposing(e)) return
             e.preventDefault()
             // ⌥/Alt+Enter: the other follow-up intent while the turn runs.
-            if (!blocked) void submit(e.altKey ? { alternate: true } : undefined)
+            if (!cannotSend) void submit(e.altKey ? { alternate: true } : undefined)
           }}
           placeholder={t("composerPlaceholder")}
           aria-label={t("composerAria")}
           data-testid="remote-composer-input"
+        />
+        <VoiceTranscriptionBridge
+          compact
+          dictationOnly
+          disabled={sending}
+          destinationKey={sessionId}
+          textInput={textInput}
+          textareaRef={textareaRef}
+          onListeningChange={setDictating}
         />
         {/* While the turn runs, both: a follow-up still has to be sendable by
             tap — Enter is not something every phone keyboard offers — and Stop
@@ -922,7 +958,7 @@ export function RemoteSessionComposer({
             plain send: it starts its own run. */}
         {streaming && runMode === "direct" ? (
           <FollowUpSendButton
-            state={{ disabled: blocked || !hasContent, busy: sending }}
+            state={{ disabled: cannotSend || !hasContent, busy: sending }}
             choice={followUpChoice}
             onSend={(intent) => void submit({ intent })}
             onStopAndSend={() => void submit({ stopAndSend: true })}
@@ -934,7 +970,7 @@ export function RemoteSessionComposer({
         ) : (
           <Button
             size="icon"
-            disabled={blocked || !hasContent}
+            disabled={cannotSend || !hasContent}
             onClick={() => void submit()}
             aria-label={t("sendAria")}
             data-testid="remote-send"

@@ -130,6 +130,8 @@ Mobile push registration shell (M4.6). `lib/push/push-notifications.ts` wraps `@
 
 In web mode the plugin does not exist; the entire API returns `unsupported`, and callers degrade accordingly. The token is reported back to the desktop via `_rpc/register_push_token` (companion server); server-side delivery logic lives in the Rust HITL workload, while this module only handles "get token + route inbound messages".
 
+The report carries the app's language (`device_locale`) and is sent again when that changes. The system draws a notification before the app can translate anything, so the Host writes the lock-screen text in each phone's language (`push_body_for_channel` in `push_triggers.rs`, English and Chinese). An older app that reports no language gets English.
+
 `PushDelivery` is the unified inbound event:
 
 ```ts
@@ -142,6 +144,8 @@ export interface PushDelivery {
 ```
 
 The `route` / `sessionId` inside `data` lets the frontend reactively open the corresponding chat; the backend buckets by message type (new message / approval / reminder) on delivery, and the phone unifies them into the Inbox list.
+
+A workflow push carries ids and no link. `workflowPushTapHref` (`lib/workflow/runs/workflow-push-tap.ts`) picks the page from them: `/workflows?approval=` or `?form=` for a request that waits for an answer, which the page puts first and marks, and the run detail for a run that ended or a step a device runs.
 
 Key file: `lib/push/push-notifications.ts`.
 

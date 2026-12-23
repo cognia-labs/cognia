@@ -45,6 +45,7 @@ function setState(over: Partial<SessionChangesState> = {}) {
   state.mockReturnValue({
     loading: false,
     untracked: false,
+    linkedRunMissing: false,
     runs: [{ runId: "run:1", createdAt: 10, state: "ready" as const }],
     selectedRunId: "run:1",
     selectRun,
@@ -79,6 +80,19 @@ describe("SessionChangesPanel", () => {
     render(<SessionChangesPanel sessionId="s1" />)
     expect(screen.getByTestId("session-changes-untracked")).toBeInTheDocument()
     expect(screen.queryByTestId("session-changes-empty")).not.toBeInTheDocument()
+  })
+
+  it("opens the run a link named, and says when another turn stands in for it", () => {
+    const view = render(<SessionChangesPanel sessionId="s1" executionRunId="exec-1" />)
+    expect(state).toHaveBeenLastCalledWith("s1", "exec-1")
+    expect(screen.queryByTestId("session-changes-linked-missing")).not.toBeInTheDocument()
+
+    setState({ linkedRunMissing: true })
+    view.rerender(<SessionChangesPanel sessionId="s1" executionRunId="exec-1" />)
+    expect(screen.getByTestId("session-changes-linked-missing")).toHaveTextContent(
+      "These are the changes of the latest turn."
+    )
+    expect(screen.getByTestId("session-changes-list")).toBeInTheDocument()
   })
 
   it("says a running turn has not recorded its changes yet", () => {

@@ -70,7 +70,11 @@ import {
 import { currentRouterFusionGateSettings } from "@/lib/router-fusion/gate/current-settings"
 import { createCharacter, deleteCharacter, updateCharacter } from "@/lib/db/characters"
 import type { CharacterDraft } from "@/lib/db/characters"
-import { attachSession, detachSession } from "@/lib/companion/remote-attach-registry"
+import {
+  attachSession,
+  detachSession,
+  waitingApprovals,
+} from "@/lib/companion/remote-attach-registry"
 import { moduleHostWriteHandler } from "./module-write-commands"
 import {
   abortAttachmentUpload,
@@ -107,7 +111,7 @@ import { isGlanceRemoteCommand } from "@/lib/glance/remote/commands"
 import { getDb } from "@/lib/db/schema"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getSettings, saveSettings } from "@/lib/db/settings"
-import type { AppSettings, StoredMessage } from "@cognia/agent-config-types"
+import type { AppSettings, PendingApproval, StoredMessage } from "@cognia/agent-config-types"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { enqueueIngestJob } from "@/lib/twin/ingest/enqueue"
 import { registerTwinSource } from "@/lib/twin/ingest/source-registration"
@@ -1253,6 +1257,7 @@ async function sessionAttach(
   renewIntervalMs: number
   supportedActions: string[]
   sourceHostAgent?: boolean
+  pendingApprovals: PendingApproval[]
 }> {
   const sessionId = payload.sessionId as string | undefined
   if (!sessionId) throw new Error("session_attach.sessionId is required")
@@ -1305,6 +1310,10 @@ async function sessionAttach(
           (kind) => kind !== "message.enqueue" && kind !== "turn.steer" && kind !== "turn.followup"
         )
       : supportedActions,
+    // The event stream only carries what happens after this device connected.
+    // An ask that was already waiting is handed over here, so a phone opened
+    // by its push shows the card instead of an idle conversation.
+    pendingApprovals: waitingApprovals(sessionId, result.mode),
   }
 }
 

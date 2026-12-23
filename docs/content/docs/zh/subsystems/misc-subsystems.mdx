@@ -110,6 +110,8 @@ interface TTSProviderInfo {
 
 Web 模式下插件不存在，全套 API 返回 `unsupported`，调用方据此降级。Token 通过 `_rpc/register_push_token` 报回桌面端（companion server）；服务侧投递逻辑在 Rust 那侧的 HITL 工作量里，本模块只管"拿到 token + 路由入站消息"。
 
+上报时带上 App 当前语言（`device_locale`），切换语言后会重新上报。通知由系统直接显示，App 来不及翻译，所以锁屏文案由电脑按每台手机的语言写好（`push_triggers.rs` 的 `push_body_for_channel`，中英两种）；没上报语言的旧版 App 收到英文。
+
 `PushDelivery` 是统一入站事件：
 
 ```ts
@@ -122,6 +124,8 @@ export interface PushDelivery {
 ```
 
 `data` 里的 `route` / `sessionId` 让前端可以反应式打开对应聊天；后端在投递时按消息类型分桶（新消息 / 审批 / 提醒），手机统一进 Inbox 列表。
+
+工作流推送只带 id，不带链接。`workflowPushTapHref`（`lib/workflow/runs/workflow-push-tap.ts`）据此选择页面：等待处理的审批或表单打开 `/workflows?approval=` 或 `?form=`，该条目排在最前并带标记；运行结束或需要设备执行的步骤打开那次运行的详情。
 
 关键文件：`lib/push/push-notifications.ts`。
 

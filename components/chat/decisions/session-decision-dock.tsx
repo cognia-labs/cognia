@@ -44,6 +44,7 @@ import {
 import { readAskUserAnswer, toAskUserElicitationRequest } from "@/components/chat/ask-user-dialog"
 import { routeChatApprovalDecision } from "@/lib/chat/approval-routing"
 import { approvalElicitationRequest } from "@/lib/mcp/elicitation"
+import { useSessionDecisionInLine } from "@/hooks/chat/use-session-decision-in-line"
 import { useChatStore, useSessionPendingApprovals } from "@/stores/chat"
 import {
   useExternalElicitationStore,
@@ -146,7 +147,7 @@ export function useClaimSessionAskDock(
 export function SessionDecisionDock({ sessionId, respondToApproval }: SessionDecisionDockProps) {
   const t = useTranslations("chat.toolApproval")
   const approvals = useSessionPendingApprovals(sessionId)
-  const elicitation = useSessionPendingElicitation(sessionId)
+  const { approval, elicitation, tap, linked } = useSessionDecisionInLine(sessionId)
   const elicitationCount = useExternalElicitationStore((s) => s.bySession[sessionId]?.length ?? 0)
   const ask = useSessionPendingAsk(sessionId)
   const askCount = useSessionAskCount(sessionId)
@@ -155,7 +156,6 @@ export function SessionDecisionDock({ sessionId, respondToApproval }: SessionDec
   // fallback `<AskUserDialog>` stays quiet while this chat pane is mounted.
   useEffect(() => useAskUserStore.getState().claimDock(sessionId), [sessionId])
 
-  const approval = approvals.find((a) => a.status !== "interrupted") ?? approvals[0] ?? null
   const totalPending = approvals.length + elicitationCount + askCount
 
   const currentKey = approval
@@ -169,6 +169,12 @@ export function SessionDecisionDock({ sessionId, respondToApproval }: SessionDec
   // Keyed to the active decision id so every newly arriving request opens
   // expanded automatically without an effect-driven state reset.
   const [collapsedForKey, setCollapsedForKey] = useState<string | null>(null)
+  // Tapping a notification is asking to see its decision, folded or not.
+  const [seenTap, setSeenTap] = useState(tap)
+  if (seenTap !== tap) {
+    setSeenTap(tap)
+    setCollapsedForKey(null)
+  }
   const collapsed = currentKey !== null && collapsedForKey === currentKey
   const toggle = useDockToggleFocus(currentKey, collapsed)
 
@@ -312,6 +318,11 @@ export function SessionDecisionDock({ sessionId, respondToApproval }: SessionDec
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {linked && (
+                  <DecisionPill tone="info" data-testid="dock-linked-badge">
+                    {t("fromNotification")}
+                  </DecisionPill>
+                )}
                 {meta.sourceKind === "plugin-tools" && (
                   <DecisionPill>{t("sourcePluginTools")}</DecisionPill>
                 )}
@@ -348,6 +359,7 @@ export function SessionDecisionDock({ sessionId, respondToApproval }: SessionDec
         sessionId={sessionId}
         pending={elicitation}
         totalPending={totalPending}
+        linked={linked}
         collapsed={collapsed}
         onToggleCollapse={() => setCollapsedForKey(collapsed ? null : currentKey)}
       />
@@ -372,12 +384,14 @@ function DockedExternalElicitation({
   sessionId,
   pending,
   totalPending,
+  linked,
   collapsed,
   onToggleCollapse,
 }: {
   sessionId: string
   pending: PendingExternalElicitation
   totalPending: number
+  linked: boolean
   collapsed: boolean
   onToggleCollapse: () => void
 }) {
@@ -465,6 +479,11 @@ function DockedExternalElicitation({
                 </Button>
               </div>
             </div>
+            {linked && (
+              <DecisionPill tone="info" data-testid="dock-linked-badge">
+                {tApproval("fromNotification")}
+              </DecisionPill>
+            )}
             {hostUnsupported && (
               <p
                 role="alert"

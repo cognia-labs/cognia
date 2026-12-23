@@ -7,6 +7,7 @@ jest.mock("@/lib/i18n/runtime-translator", () => ({
     const messages: Record<string, string> = {
       "notificationCenter.sources.scheduler": "Scheduler",
       "notificationCenter.sources.connector": "Messages",
+      "notificationCenter.sources.workflow": "Workflows",
     }
     return (key: string, values?: Record<string, unknown>) =>
       key === "push.untitledTitle"
@@ -191,6 +192,48 @@ describe("installPushNotificationBridge", () => {
         operationKey: "push:notification-7",
       }),
       expect.objectContaining({ personalContext: expect.any(Object) })
+    )
+  })
+
+  it("files a push that carries ids only under the topic its owner names", async () => {
+    const observer = jest.fn()
+    const topicOf = jest.fn((data: PushDelivery["data"]) =>
+      data?.runId ? { source: "workflow" as const, href: "/workflows?form=hir-1" } : null
+    )
+    await installPushNotificationBridge(observer, topicOf)
+    const handler = mockSubscribe.mock.calls[0][0] as (d: PushDelivery) => void
+    const tap: PushDelivery = {
+      data: { runId: "run-1", requestId: "hir-1" },
+      foreground: false,
+      id: "0:fcm-8",
+      actionId: "tap",
+    }
+
+    // An Android tap has no text of its own.
+    handler(tap)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockNotify).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: "New activity · Workflows",
+        source: "workflow",
+        href: "/workflows?form=hir-1",
+      }),
+      expect.anything()
+    )
+    expect(observer).toHaveBeenLastCalledWith(tap)
+
+    // What the Host did name stands.
+    handler(delivery({ id: "2", data: { runId: "run-1", source: "scheduler", href: "/inbox" } }))
+    expect(mockNotify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: "scheduler", href: "/inbox" }),
+      expect.anything()
+    )
+
+    // A push nobody claims keeps the default.
+    handler(delivery({ id: "3", data: {} }))
+    expect(mockNotify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: "connector", href: undefined }),
+      expect.anything()
     )
   })
 

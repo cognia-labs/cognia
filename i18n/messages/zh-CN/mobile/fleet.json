@@ -1,6 +1,23 @@
 {
   "connectFirst": "连接到你的桌面以查看其 Agent 队列。",
+  "elsewhere": {
+    "title": "在其他页面处理",
+    "open": "打开「{title}」",
+    "page": {
+      "conversation": "去对话",
+      "run": "去运行中心",
+      "scheduler": "去定时任务",
+      "squad": "去小队"
+    },
+    "onComputer": "只能在电脑上处理",
+    "stale": "电脑没有响应，以下是上次读到的任务。"
+  },
   "empty": "暂无活动 Agent。",
+  "filter": {
+    "all": "全部",
+    "aria": "按状态筛选任务",
+    "empty": "没有这个状态的任务。"
+  },
   "hostCapacity": "{used}/{total} 个槽位",
   "hostEmpty": "此主机暂无活动会话。",
   "hostOffline": "离线",
@@ -53,9 +70,10 @@
     },
     "you": "你："
   },
+  "rowGone": "你点的任务已经不在列表里，可能已经处理完了。",
   "summary": "{total} 个 Agent",
   "title": "Agent 队列",
-  "waiting": "{count} 个待处理",
+  "unlisted": "还有 {count} 个任务没有列出，请在电脑上查看。",
   "workspaceMissing": "缺少仓库绑定",
   "workspaceReady": "工作区就绪"
 }

@@ -3220,7 +3220,13 @@
     "description": "把对话轮次、工作流、目标、小队、委派与后台任务的全部运行集中在一处。",
     "detail": {
       "activityOmitted": "{count, plural, other {另有 # 条较早的记录未显示}}",
+      "changeTimes": "{kind} {count} 次",
+      "changesInConversation": "在会话里查看改动",
       "changesIncomplete": "这份文件变更列表并不完整——部分文件事件未被捕获。",
+      "changesPending": "运行还没结束，文件变更会在结束后记录。",
+      "changesUncertain": "已捕获的记录里没有改动，无法确认是否还有遗漏。",
+      "changesUnnamed": "这次运行改动了文件，这里不显示文件名。",
+      "changesUntracked": "这次运行没有记录文件变更，无法判断是否改过文件。",
       "emptyPrompt": "暂无可查看的运行。对话轮次、工作流、目标、小队和后台任务一旦开始，就会出现在这里。",
       "error": "错误",
       "filteredPrompt": "没有符合当前筛选条件的运行。切回「全部」即可查看所有运行。",
@@ -12209,8 +12215,11 @@
       "dismiss": "关闭",
       "dockRegionLabel": "待处理会话决策",
       "expandDock": "展开",
+      "fromNotification": "你点的通知",
       "inputLabel": "输入",
       "interruptedNotice": "该请求已被中断——工具调用已被拒绝。重新发送消息可重试。",
+      "linkedSettled": "通知里的请求已处理或已超时。",
+      "linkedUnconfirmed": "没有读到通知里的请求。它可能已处理或已超时，也可能只是这台设备没收到。",
       "noInputDetails": "Agent 未提供此次调用的参数，仅给出了名称。",
       "observeRedacted": "此设备仅在观察——参数已隐藏，且无法作答。",
       "parametersLabel": "调用参数",
@@ -25118,6 +25127,7 @@
         "openFiltered": "在 Agent Fleet 中打开一个「{state}」的任务",
         "openFleet": "打开 Agent Fleet",
         "openRow": "在 Agent Fleet 中打开「{title}」",
+        "openTask": "打开「{title}」",
         "openWorkflows": "打开「{name}」的运行记录",
         "readOnly": "只读 · 在 Fleet 中处理",
         "stat": {
@@ -33707,7 +33717,24 @@
     },
     "fleet": {
       "connectFirst": "连接到你的桌面以查看其 Agent 队列。",
+      "elsewhere": {
+        "onComputer": "只能在电脑上处理",
+        "open": "打开「{title}」",
+        "page": {
+          "conversation": "去对话",
+          "run": "去运行中心",
+          "scheduler": "去定时任务",
+          "squad": "去小队"
+        },
+        "stale": "电脑没有响应，以下是上次读到的任务。",
+        "title": "在其他页面处理"
+      },
       "empty": "暂无活动 Agent。",
+      "filter": {
+        "all": "全部",
+        "aria": "按状态筛选任务",
+        "empty": "没有这个状态的任务。"
+      },
       "hostCapacity": "{used}/{total} 个槽位",
       "hostEmpty": "此主机暂无活动会话。",
       "hostOffline": "离线",
@@ -33760,9 +33787,10 @@
         },
         "you": "你："
       },
+      "rowGone": "你点的任务已经不在列表里，可能已经处理完了。",
       "summary": "{total} 个 Agent",
       "title": "Agent 队列",
-      "waiting": "{count} 个待处理",
+      "unlisted": "还有 {count} 个任务没有列出，请在电脑上查看。",
       "workspaceMissing": "缺少仓库绑定",
       "workspaceReady": "工作区就绪"
     },
@@ -34931,6 +34959,7 @@
         "deny": "拒绝",
         "description": "宿主 agent 想要运行一个工具。允许后它将在已连接的桌面上执行。",
         "heading": "允许使用 {tool}？",
+        "linked": "你点的通知",
         "reason": "确认允许在桌面上使用 {tool} 工具",
         "title": "批准工具调用",
         "waitingBehind": "还有 {count} 个请求在等待"
@@ -34963,6 +34992,7 @@
             "modified": "修改",
             "renamed": "重命名"
           },
+          "linkedRunMissing": "没有找到那次运行对应的回合，下面是最新一个回合的改动。",
           "loading": "正在加载改动…",
           "loadingDiff": "正在加载差异…",
           "pending": "该回合仍在运行——改动尚未记录。",
@@ -34989,6 +35019,10 @@
         "endedBadge": "已结束",
         "expandTurn": "展开回合详情",
         "interruptAria": "打断当前回合",
+        "linkedDecision": {
+          "settled": "通知里的请求已处理或已超时。",
+          "unconfirmed": "没有读到通知里的请求。它可能已处理或已超时，也可能只是这台设备没收到。"
+        },
         "loadingOlder": "正在加载更早回合…",
         "loadingTranscript": "正在加载会话记录…",
         "notFound": "会话不存在或已不可用。",
@@ -34997,6 +35031,7 @@
         "observeOnlyReconnecting": "仅观察——正在重新连接会话",
         "offlineHint": "桌面端已离线——重新连接后可继续跟随此会话。",
         "pastedBlocksMissing": "{count, plural, =1 {此草稿有 1 段粘贴内容的正文留在了桌面端。请在桌面端发送，或把占位符换成实际文本。} other {此草稿有 # 段粘贴内容的正文留在了桌面端。请在桌面端发送，或把占位符换成实际文本。}}",
+        "queuedSending": "正在发送到电脑",
         "retryTranscript": "重试加载会话记录",
         "sendAria": "发送",
         "streaming": "流式输出中",
@@ -35562,9 +35597,13 @@
         "approvedToast": "已批准。",
         "goneToast": "该审批已不在等待中。",
         "heading": "{count, plural, one {# 项审批等待处理} other {# 项审批等待处理}}",
+        "linked": "你点的通知",
+        "linkedSettled": "通知里的审批已处理或已过期。",
+        "linkedUnread": "没有读到通知里的审批。",
         "reject": "拒绝",
         "rejectedToast": "已拒绝。",
-        "respondFailedToast": "无法连接桌面端——请重试。"
+        "respondFailedToast": "无法连接桌面端——请重试。",
+        "retry": "重试"
       },
       "cancelRun": "取消运行",
       "cancelRunConfirm": "取消运行",
@@ -35649,6 +35688,8 @@
       "humanInput": {
         "goneToast": "该表单已不再等待答复。",
         "heading": "{count, plural, one {# 个表单等待处理} other {# 个表单等待处理}}",
+        "linked": "你点的通知",
+        "linkedSettled": "通知里的表单已处理或已过期。",
         "listUnavailable": "表单加载失败。",
         "numberMaxError": "{field}不能大于 {max}。",
         "numberMinError": "{field}不能小于 {min}。",

@@ -475,6 +475,49 @@ describe("VoiceControls", () => {
     expect(input.parentElement?.tagName).toBe("SPAN")
   })
 
+  describe("compact", () => {
+    it("is one button, and says what it is doing in the floating preview", async () => {
+      const user = userEvent.setup()
+      renderWithTooltipProvider(<VoiceControls compact onTranscription={() => {}} />)
+      expect(screen.getByTestId("speech-input")).toBeEnabled()
+      expect(screen.queryByLabelText("voiceSettings")).not.toBeInTheDocument()
+
+      await user.click(screen.getByTestId("speech-input"))
+
+      // Announced, but it takes no room beside the button.
+      expect(screen.getByRole("status")).toHaveClass("sr-only")
+      expect(screen.getByRole("dialog")).toHaveTextContent("listening")
+    })
+
+    it("answers a tap with the reason where the browser cannot listen", async () => {
+      const user = userEvent.setup()
+      ;(globalThis as Record<string, unknown>).__mockSpeechMode = "none"
+      renderWithTooltipProvider(<VoiceControls compact onTranscription={() => {}} />)
+      expect(screen.queryByTestId("speech-input")).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole("button", { name: "errors.unsupported" }))
+
+      expect(toastInfo).toHaveBeenCalledWith("errors.unsupported")
+    })
+
+    it("cancels formatting with an icon-only button", async () => {
+      const user = userEvent.setup()
+      const onCancelFormat = jest.fn()
+      renderWithTooltipProvider(
+        <VoiceControls
+          compact
+          formatting
+          onCancelFormat={onCancelFormat}
+          onTranscription={() => {}}
+        />
+      )
+      const cancel = screen.getByRole("button", { name: "cancelFormat" })
+      expect(cancel).toHaveTextContent("")
+      await user.click(cancel)
+      expect(onCancelFormat).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it("maps speech errors to localized toasts", async () => {
     const user = userEvent.setup()
     renderWithTooltipProvider(<VoiceControls onTranscription={() => {}} />)

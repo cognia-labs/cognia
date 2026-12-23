@@ -29,6 +29,8 @@ const NO_PATHS: ReadonlySet<string> = new Set()
 
 export interface SessionChangesPanelProps {
   sessionId: string
+  /** The execution run whose turn a link asked for. */
+  executionRunId?: string
 }
 
 function FileStats({ file }: { file: RunChangeFile }) {
@@ -43,11 +45,21 @@ function FileStats({ file }: { file: RunChangeFile }) {
   )
 }
 
-export function SessionChangesPanel({ sessionId }: SessionChangesPanelProps) {
+export function SessionChangesPanel({ sessionId, executionRunId }: SessionChangesPanelProps) {
   const t = useTranslations("mobile.remoteSessions.detail.changes")
   const format = useFormatter()
-  const { loading, error, untracked, runs, selectedRunId, selectRun, changes, diffs, loadDiff } =
-    useSessionChanges(sessionId)
+  const {
+    loading,
+    error,
+    untracked,
+    linkedRunMissing,
+    runs,
+    selectedRunId,
+    selectRun,
+    changes,
+    diffs,
+    loadDiff,
+  } = useSessionChanges(sessionId, executionRunId)
   // Expansion belongs to ONE turn, so it is stamped with the run it was made
   // in and ignored for any other. Two turns routinely touch the same path, and
   // a row left open across a switch would show the previous turn's body under
@@ -100,6 +112,16 @@ export function SessionChangesPanel({ sessionId }: SessionChangesPanelProps) {
             </option>
           ))}
         </NativeSelect>
+      ) : null}
+
+      {linkedRunMissing ? (
+        <p
+          role="status"
+          className="mb-3 rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground"
+          data-testid="session-changes-linked-missing"
+        >
+          {t("linkedRunMissing")}
+        </p>
       ) : null}
 
       {loading ? (

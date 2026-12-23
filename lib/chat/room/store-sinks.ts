@@ -32,6 +32,7 @@ import {
   isSessionAttached,
   releaseApprovalBackstops,
 } from "@/lib/companion/remote-attach-registry"
+import { approvalFromRequest, isCallerBoundRequest } from "@/lib/chat/approval-routing"
 import { toolResultCallIds } from "@/lib/chat/canonical-projection"
 import { notifyRemoteNeedsInput } from "@/lib/companion/needs-input-notifier"
 import type { RoomRunnerSinks } from "./runner-deps"
@@ -94,7 +95,12 @@ export function createStoreRoomSinks(): RoomRunnerSinks {
               console.error("remote backstop deny failed", err)
             )
           },
-          evt.toolUseID ? { toolUseId: evt.toolUseID } : {}
+          {
+            ...(evt.toolUseID ? { toolUseId: evt.toolUseID } : {}),
+            ...(isCallerBoundRequest(evt)
+              ? {}
+              : { ask: { ...approvalFromRequest(evt), requestedAt: Date.now() } }),
+          }
         )
         // Ids only. The notifier resolves which attached devices to wake and
         // never puts the tool name on a push. Targets are attached to the

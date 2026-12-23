@@ -110,6 +110,9 @@ jest.mock("@/lib/bot/control-writes/local", () => ({
 
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
   getActiveRuntimeTargetContext: () => mockActiveRuntimeTarget(),
+  getRuntimeTargetContextRevision: () => 0,
+  getRuntimeTargetScopeKey: () => "test",
+  subscribeRuntimeTargetContext: () => () => {},
 }))
 
 const mockHostStateService = {
@@ -1762,6 +1765,40 @@ describe("dispatchCommand: session_attach / session_detach", () => {
     expect(detachResult).toBe(null)
     expect(isSessionAttached("s-att")).toBe(false)
     __resetRemoteAttachForTests()
+  })
+
+  it("hands an attaching device the asks that were already waiting", async () => {
+    const { __resetRemoteAttachForTests, armApprovalBackstop } =
+      await import("./remote-attach-registry")
+    __resetRemoteAttachForTests()
+    const ask = {
+      sessionId: "s-waiting",
+      requestId: "req-1",
+      toolUseID: "tu-1",
+      toolName: "Bash",
+      input: { command: "pnpm test" },
+      requestedAt: 1,
+    }
+    try {
+      armApprovalBackstop("s-waiting", "req-1", jest.fn(), { ask })
+      const attach = (grants: string[]) =>
+        dispatchCommand("session_attach", {
+          sessionId: "s-waiting",
+          callerDeviceId: "dev-1",
+          callerEventStreams: READY_STREAM,
+          callerDeviceGrants: grants,
+        })
+      await expect(attach(CONTROL_GRANTS)).resolves.toMatchObject({
+        mode: "control",
+        pendingApprovals: [ask],
+      })
+      await expect(attach(DEFAULT_GRANTS)).resolves.toMatchObject({
+        mode: "observe",
+        pendingApprovals: [{ requestId: "req-1", toolName: "Bash", input: {} }],
+      })
+    } finally {
+      __resetRemoteAttachForTests()
+    }
   })
 
   it("does not offer builtin sends for a thread run by the desktop agent", async () => {

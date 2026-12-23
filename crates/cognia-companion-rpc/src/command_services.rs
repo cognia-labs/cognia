@@ -352,6 +352,8 @@ pub struct PushBroadcastResult {
 /// Build the deliberately metadata-only payload used by the unified
 /// Notification Center's `push` channel. Notification title/body may contain
 /// local or user-authored text, so they must never transit APNs/FCM here.
+/// The body is one fixed sentence, [`notification_center_push_body`], filled in
+/// per phone when the push is sent.
 fn notification_center_push_payload(
     notification_id: &str,
     source: &str,
@@ -407,9 +409,13 @@ fn notification_center_push_payload(
 
     Ok(cognia_companion::push::PushPayload {
         title: Some("Cognia".into()),
-        body: Some("Open Cognia to view new activity".into()),
+        body: None,
         data,
     })
+}
+
+fn notification_center_push_body(language: cognia_companion::push::PushLanguage) -> &'static str {
+    language.pick("Open Cognia to view new activity", "打开 Cognia 查看新动态")
 }
 
 /// Fan one notification-center item out to every offline device the lifecycle
@@ -423,6 +429,10 @@ pub async fn broadcast_notification_push(
     href: Option<&str>,
 ) -> Result<PushBroadcastResult, String> {
     let payload = notification_center_push_payload(notification_id, source, level, href)?;
+    let compose = |language| cognia_companion::push::PushPayload {
+        body: Some(notification_center_push_body(language).into()),
+        ..payload.clone()
+    };
     let dispatchers = cognia_companion::push_dispatchers();
     let mut sent = 0;
     for provider in [
@@ -432,10 +442,11 @@ pub async fn broadcast_notification_push(
     ] {
         if let Some(dispatcher) = dispatchers.for_provider(provider) {
             sent += push_tokens
-                .broadcast_to_offline(
+                .broadcast_localized(
                     provider,
-                    &payload,
+                    &compose,
                     dispatcher.as_ref(),
+                    None,
                     &cognia_companion::device_lifecycle::LifecyclePushEligibility,
                 )
                 .await;
@@ -566,6 +577,19 @@ mod tests {
         assert_ne!(answer.as_deref(), Some("attacker.example.com"));
         // Whatever it answers is detection, which may legitimately be `None`.
         assert_eq!(answer, detect_lan_ip().map(|h| host_for_authority(&h)));
+    }
+
+    #[test]
+    fn notification_center_push_body_is_one_fixed_sentence_per_language() {
+        use cognia_companion::push::PushLanguage;
+        assert_eq!(
+            notification_center_push_body(PushLanguage::English),
+            "Open Cognia to view new activity"
+        );
+        assert_eq!(
+            notification_center_push_body(PushLanguage::Chinese),
+            "打开 Cognia 查看新动态"
+        );
     }
 
     #[test]

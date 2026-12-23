@@ -3,8 +3,6 @@ import {
   NEEDS_INPUT_CHANNEL,
   buildExternalNeedsInputEmit,
   buildNeedsInputEmit,
-  externalNeedsInputHref,
-  needsInputHref,
   notifyExternalDecisionNeedsInput,
   notifyRemoteNeedsInput,
 } from "./needs-input-notifier"
@@ -77,12 +75,6 @@ describe("buildNeedsInputEmit", () => {
     const second = buildNeedsInputEmit({ sessionId: "s-1", requestId: "req-1" }, ["dev-a", "dev-b"])
     expect(second.dedupeKey).toBe(first.dedupeKey)
   })
-
-  it("percent-encodes ids so a crafted session id cannot forge a query parameter", () => {
-    expect(needsInputHref("s&decision=evil", "req-1")).toBe(
-      "/remote-sessions?session=s%26decision%3Devil&decision=req-1"
-    )
-  })
 })
 
 describe("notifyRemoteNeedsInput", () => {
@@ -139,9 +131,6 @@ describe("notifyRemoteNeedsInput", () => {
 
 describe("notifyExternalDecisionNeedsInput (F3)", () => {
   it("builds an id-only deep link to the chat session without leaking tool/prompt content", () => {
-    expect(externalNeedsInputHref("chat-1", "run-1:req-9", "run-1")).toBe(
-      "/?session=chat-1&decision=run-1%3Areq-9&run=run-1"
-    )
     expect(
       buildExternalNeedsInputEmit(
         { sessionId: "chat-1", decisionId: "run-1:req-9", runId: "run-1" },

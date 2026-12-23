@@ -13,6 +13,7 @@ import {
 import type { Page, PageRequest } from "@/lib/tauri/companion-paging"
 import type { UnlistenFn } from "@tauri-apps/api/event"
 import type { UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
+import { clearApprovalBackstop } from "@/lib/companion/remote-attach-registry"
 import { transport } from "@/lib/tauri"
 import type { Transport } from "@/lib/tauri/transport-types"
 import { detectHostProfile } from "@/lib/platform/capabilities"
@@ -1432,6 +1433,8 @@ export async function approveTool(
     // A rejected dispatch leaves the ask pending. Retain its caller binding
     // so a later operator retry cannot fall into a different identity path.
     remoteApprovalContexts.delete(key)
+    // Answered: it no longer waits for anyone, however long its tool then runs.
+    clearApprovalBackstop(sessionId, requestId)
     // Canonical event log (ADR-0090). Recorded here rather than at the call
     // sites because every resolution path — plugin firewall, allowlist,
     // auto-mode, the modal, a remote device, the backstop deny — funnels

@@ -4,10 +4,10 @@
  * Fleet module: a read-only summary of what the island holds (ADR-0225 §1).
  *
  * Counts and the most recent rows, nothing else. There is deliberately no
- * approve, answer or stop control here: every click opens Agent Fleet (the
- * island on the desktop, the Fleet page on a phone) on that task, which is the
- * one place those controls live. The test pins that this module renders no
- * such control.
+ * approve, answer or stop control here: every click opens the surface that has
+ * them on that task (the island on the desktop; on a phone the Fleet page, or
+ * the conversation, run or squad page the task belongs to). The test pins that
+ * this module renders no such control.
  *
  * Running visual workflows are running work too, so a line summarizes them
  * beside the tasks and opens the workflow's runs page.
@@ -42,11 +42,25 @@ const DOT: Record<GlanceFleetState, GlanceDotTone> = {
   stale: "idle",
 }
 
+/** One task's state as a dot. The phone's Fleet page draws the same one. */
+export function GlanceFleetStateDot({ state }: { state: GlanceFleetState }) {
+  return <GlanceDot tone={DOT[state]} pulse={state === "working"} />
+}
+
+/** The states worth a word beside the title; the others are the dot alone. */
+export function GlanceFleetStateTag({ state }: { state: GlanceFleetState }) {
+  const t = useTranslations("glance.modules.fleet")
+  if (state === "awaiting") return <GlanceTag tone="warn">{t("state.awaiting")}</GlanceTag>
+  if (state === "failed") return <GlanceTag tone="crit">{t("state.failed")}</GlanceTag>
+  if (state === "stale") return <GlanceTag>{t("state.stale")}</GlanceTag>
+  return null
+}
+
 export function GlanceFleetModule({ size }: { size: GlanceModuleSize }) {
   const t = useTranslations("glance.modules.fleet")
   const tAgents = useTranslations("fleet.agents")
   const format = useFormatter()
-  const { snapshot, route, now } = useGlance()
+  const { snapshot, route, now, platform } = useGlance()
   const fleet = snapshot.fleet
   const title = t("label")
 
@@ -158,17 +172,11 @@ export function GlanceFleetModule({ size }: { size: GlanceModuleSize }) {
           <GlanceRow
             key={row.id}
             testId={`glance-fleet-row-${row.id}`}
-            label={t("openRow", { title: row.title })}
-            leading={<GlanceDot tone={DOT[row.state]} pulse={row.state === "working"} />}
-            trailing={
-              row.state === "awaiting" ? (
-                <GlanceTag tone="warn">{t("state.awaiting")}</GlanceTag>
-              ) : row.state === "failed" ? (
-                <GlanceTag tone="crit">{t("state.failed")}</GlanceTag>
-              ) : row.state === "stale" ? (
-                <GlanceTag>{t("state.stale")}</GlanceTag>
-              ) : null
-            }
+            // A phone opens the row on the page that can answer it, which is
+            // Agent Fleet only for an external agent.
+            label={t(platform === "mobile" ? "openTask" : "openRow", { title: row.title })}
+            leading={<GlanceFleetStateDot state={row.state} />}
+            trailing={<GlanceFleetStateTag state={row.state} />}
             sub={agent ? `${agent} · ${age}` : age}
             onClick={() => route({ kind: "open-fleet", rowId: row.id })}
           >

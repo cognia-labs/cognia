@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation"
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
 
@@ -104,6 +104,8 @@ import {
   installCapabilityReporter,
   type CapabilityReporterTransport,
 } from "@/lib/companion/capability-reporter"
+import { needsInputTapHref } from "@/lib/companion/needs-input-link"
+import { workflowPushTapHref, workflowPushTopic } from "@/lib/workflow/runs/workflow-push-tap"
 import { installRemoteStepServer } from "@/lib/companion/remote-step-server"
 import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
 import type {
@@ -210,6 +212,16 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     () => getServerMobileBootSnapshot().overlayVisible
   )
   const reportPushForActiveHostRef = useRef<() => Promise<void>>(async () => undefined)
+  // The Host writes the lock-screen text, so it has to hear about a change of
+  // the app's language. Nothing to do until a token was reported: that report
+  // carries the language of its moment.
+  const locale = useLocale()
+  const localeRef = useRef(locale)
+  const reportPushLanguageRef = useRef<() => void>(() => undefined)
+  useEffect(() => {
+    localeRef.current = locale
+    reportPushLanguageRef.current()
+  }, [locale])
 
   const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
   const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
@@ -295,6 +307,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     const stopHostBindings = async () => {
       hostGeneration += 1
       reportPushForActiveHostRef.current = async () => undefined
+      reportPushLanguageRef.current = () => undefined
       const pending = hostCleanup.splice(0)
       await Promise.allSettled(
         pending.map(async (fn) => {
@@ -326,7 +339,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       let pushRegistered = false
       let pushRegistration: Promise<void> | null = null
       let pendingPush: PushRegistration | null = null
-      let reportedPushKey: string | null = null
+      let reportedPush: { push: PushRegistration; key: string; locale: string } | null = null
       const registerAndReportPush = async (changed?: PushRegistration) => {
         if (isStale()) return
         if (changed) {
@@ -353,12 +366,14 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
               push = registered
             }
             const key = `${push.provider ?? push.platform}:${push.token}`
-            if (key !== reportedPushKey) {
+            const pushLocale = localeRef.current
+            if (key !== reportedPush?.key || pushLocale !== reportedPush.locale) {
               const sent = await reportPushTokenToDesktop(
                 push.token,
                 push.platform,
                 transport,
-                push.provider
+                push.provider,
+                pushLocale
               )
               if (isStale()) return
               if (!sent.ok) {
@@ -367,10 +382,16 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
                 pendingPush ??= push
                 pushRegistered = false
                 log.warn("companion: failed to report push token", { reason: sent.reason })
-                toast.error(tRef.current("pushTokenFailed", { reason: sent.reason }))
+                // The Host still reaches this phone when only the language of
+                // the text could not be updated.
+                if (key !== reportedPush?.key) {
+                  toast.error(tRef.current("pushTokenFailed", { reason: sent.reason }))
+                }
                 return
               }
-              reportedPushKey = key
+              reportedPush = { push, key, locale: pushLocale }
+              // Switched while the report was on its way.
+              if (localeRef.current !== pushLocale) pendingPush ??= push
               log.info("companion: push token reported", {
                 platform: push.platform,
                 provider: push.provider,
@@ -387,6 +408,14 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         }
       }
       reportPushForActiveHostRef.current = registerAndReportPush
+      reportPushLanguageRef.current = () => {
+        if (!reportedPush || reportedPush.locale === localeRef.current) return
+        void registerAndReportPush(reportedPush.push).catch((error) => {
+          log.warn("companion: push language report failed", {
+            error: error instanceof Error ? error.message : String(error),
+          })
+        })
+      }
 
       // Boot timeline (`lib/boot/mobile-boot-stages`): the pairing read starts
       // here; every early return below records how it ended so the splash can
@@ -964,6 +993,12 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // names nothing to open.
       const tapTarget = (delivery: PushDelivery): (() => void) | null => {
         if (delivery.foreground) return null
+        // A needs-input push names the decision itself; the session alone would
+        // open the conversation and leave the person to find what is blocked.
+        const decisionHref = needsInputTapHref(delivery.data)
+        if (decisionHref) return () => routerRef.current.push(decisionHref)
+        const workflowHref = workflowPushTapHref(delivery.data)
+        if (workflowHref) return () => routerRef.current.push(workflowHref)
         const sessionId =
           typeof delivery.data?.sessionId === "string" ? delivery.data.sessionId : null
         if (sessionId) return () => navigators.pushSession(sessionId)
@@ -994,7 +1029,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         // A push names the device id its Host issued this phone; open it on
         // that Host, never on whichever Host happens to be selected.
         openOnPushHost(pushDeviceIdOf(delivery.data), open)
-      }).then(addNativeCleanup, (error: unknown) => {
+      }, workflowPushTopic).then(addNativeCleanup, (error: unknown) => {
         if (cancelled) return
         log.warn("companion: push listener unavailable", {
           error: error instanceof Error ? error.message : String(error),

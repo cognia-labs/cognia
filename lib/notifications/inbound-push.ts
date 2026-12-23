@@ -99,6 +99,19 @@ let dispose: (() => Promise<void>) | null = null
 
 export type PushDeliveryObserver = (delivery: PushDelivery) => void
 
+/**
+ * What a push is about when it carries ids only. The Host names a source and a
+ * page on some channels; for the others the shell asks whoever owns the ids.
+ */
+export type PushTopicResolver = (
+  data: PushDelivery["data"]
+) => { source: NotificationSource; href: string } | null
+
+function withTopic(delivery: PushDelivery, topicOf: PushTopicResolver | undefined): PushDelivery {
+  const topic = topicOf?.(delivery.data)
+  return topic ? { ...delivery, data: { ...topic, ...delivery.data } } : delivery
+}
+
 const log = loggers.native
 
 /**
@@ -154,20 +167,22 @@ async function recordUntitledTap(delivery: PushDelivery): Promise<void> {
 
 /** Subscribe inbound push → center (idempotent). Safe to call on any platform. */
 export async function installPushNotificationBridge(
-  onDelivery?: PushDeliveryObserver
+  onDelivery?: PushDeliveryObserver,
+  topicOf?: PushTopicResolver
 ): Promise<() => Promise<void>> {
   if (dispose) return async () => {}
 
   const subscription = await subscribeToPushNotifications((delivery) => {
     if (isRepeatDelivery(delivery)) return
-    const input = pushToInput(delivery)
+    const described = withTopic(delivery, topicOf)
+    const input = pushToInput(described)
     // A record refused because the account changed while it was written, or a
     // store that is unavailable, must not surface as an unhandled rejection;
     // the tap's navigation below does not depend on it.
     const recorded = input
       ? record(input)
-      : isUntitledTap(delivery)
-        ? recordUntitledTap(delivery)
+      : isUntitledTap(described)
+        ? recordUntitledTap(described)
         : null
     void recorded?.catch((error: unknown) => {
       log.warn("push: could not record the delivery in the Notification Center", {

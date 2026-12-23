@@ -201,3 +201,42 @@ export function changesAreComplete(summary: RunChangeSummary | undefined): boole
   if (summary.overflowCount > 0) return false
   return summary.completeness === undefined || summary.completeness === "complete"
 }
+
+/** The kinds a summary counts as changes, in the order they are shown. */
+export const COUNTED_CHANGE_KINDS = ["created", "modified", "deleted", "renamed"] as const
+export type CountedChangeKind = (typeof COUNTED_CHANGE_KINDS)[number]
+
+/**
+ * How often each kind of change was recorded, leaving out the kinds that were
+ * not. These are EVENTS, not files: one file saved five times counts five.
+ */
+export function countedChanges(
+  summary: RunChangeSummary | undefined
+): Array<{ kind: CountedChangeKind; times: number }> {
+  return COUNTED_CHANGE_KINDS.flatMap((kind) => {
+    const times = summary?.counts[kind] ?? 0
+    return times > 0 ? [{ kind, times }] : []
+  })
+}
+
+/**
+ * What can honestly be said when no changed path is there to list.
+ *
+ * - `counted`: files did change; only their names are missing. That is every
+ *   paired device, since `resource.changed` stays on the Host.
+ * - `none`: everything was captured and nothing changed.
+ * - `uncertain`: nothing was captured, and the capture had gaps.
+ * - `pending`: the run is still going; the tally is written when it ends.
+ * - `untracked`: it ended without a tally, so nobody watched its files.
+ */
+export type UnlistedChangesState = "counted" | "none" | "uncertain" | "pending" | "untracked"
+
+export function unlistedChangesState(
+  summary: RunChangeSummary | undefined,
+  settled: boolean
+): UnlistedChangesState {
+  if (countedChanges(summary).length > 0) return "counted"
+  if (!settled) return "pending"
+  if (!summary) return "untracked"
+  return changesAreComplete(summary) ? "none" : "uncertain"
+}

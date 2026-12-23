@@ -51,6 +51,37 @@ pub struct PushTokenRecord {
     pub registered_at: i64,
 }
 
+/// The languages a push is written in: the ones the phone app ships.
+///
+/// The system draws a push before any of our code runs on the phone, so the
+/// text has to leave the Host already in the reader's language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushLanguage {
+    English,
+    Chinese,
+}
+
+impl PushLanguage {
+    pub const ALL: [Self; 2] = [Self::English, Self::Chinese];
+
+    /// The language for a phone's reported `device_locale`. An app that
+    /// reported none (it predates the field) reads English, as it did before.
+    pub fn of(locale: Option<&str>) -> Self {
+        let language = locale.and_then(|tag| tag.split(['-', '_']).next());
+        match language {
+            Some(code) if code.eq_ignore_ascii_case("zh") => Self::Chinese,
+            _ => Self::English,
+        }
+    }
+
+    pub fn pick<'a>(self, english: &'a str, chinese: &'a str) -> &'a str {
+        match self {
+            Self::English => english,
+            Self::Chinese => chinese,
+        }
+    }
+}
+
 /// Payload delivered to one or many devices. The mobile boot provider
 /// (`components/providers/companion-boot-provider.tsx`) already routes on
 /// `data.sessionId` to deep-link a tap, so existing client logic handles
@@ -424,6 +455,52 @@ impl PushTokenRegistry {
             if matches!(outcome, DeliveryOutcome::Sent) {
                 sent += 1;
             }
+        }
+        sent
+    }
+
+    /// [`Self::broadcast_to_offline_targets`] with each phone reading its own
+    /// language: `compose` writes the payload once per language in use.
+    pub async fn broadcast_localized(
+        &self,
+        provider: PushProvider,
+        compose: &(dyn Fn(PushLanguage) -> PushPayload + Sync),
+        dispatcher: &dyn PushDispatcher,
+        targets: Option<&[String]>,
+        eligibility: &dyn PushEligibility,
+    ) -> usize {
+        // One read for every language: a phone that switches in between is
+        // still in exactly one group, so it is neither skipped nor told twice.
+        let readers = {
+            let inner = self.inner.read();
+            PushLanguage::ALL.map(|language| {
+                let ids: Vec<String> = inner
+                    .tokens
+                    .values()
+                    .filter(|record| {
+                        record.provider == provider
+                            && PushLanguage::of(record.device_locale.as_deref()) == language
+                            && targets.is_none_or(|allowed| allowed.contains(&record.device_id))
+                    })
+                    .map(|record| record.device_id.clone())
+                    .collect();
+                (language, ids)
+            })
+        };
+        let mut sent = 0;
+        for (language, ids) in readers {
+            if ids.is_empty() {
+                continue;
+            }
+            sent += self
+                .broadcast_to_offline_targets(
+                    provider,
+                    &compose(language),
+                    dispatcher,
+                    Some(&ids),
+                    eligibility,
+                )
+                .await;
         }
         sent
     }
@@ -1084,6 +1161,75 @@ mod tests {
             .await;
         // Only the offline device should have been delivered to.
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn push_language_follows_the_reported_locale() {
+        for tag in ["zh-CN", "zh", "zh_TW", "ZH-Hans-CN"] {
+            assert_eq!(PushLanguage::of(Some(tag)), PushLanguage::Chinese, "{tag}");
+        }
+        // `zha` (Zhuang) is not Chinese, and an unknown or absent tag is English.
+        for tag in [
+            Some("en"),
+            Some("en-US"),
+            Some("fr"),
+            Some("zha"),
+            Some(""),
+            None,
+        ] {
+            assert_eq!(PushLanguage::of(tag), PushLanguage::English, "{tag:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn each_phone_gets_the_text_in_its_own_language() {
+        let registry = PushTokenRegistry::new();
+        for (id, locale) in [
+            ("push-lang-zh", Some("zh-CN")),
+            ("push-lang-en", Some("en")),
+            ("push-lang-old-app", None),
+            ("push-lang-unaddressed", Some("zh-CN")),
+        ] {
+            let mut record = make_record(id);
+            record.device_locale = locale.map(str::to_string);
+            registry.register(record);
+        }
+        let dispatcher = RecordingDispatcher::default();
+        let targets = ["push-lang-zh", "push-lang-en", "push-lang-old-app"].map(String::from);
+        let sent = registry
+            .broadcast_localized(
+                PushProvider::Fcm,
+                &|language| PushPayload {
+                    title: None,
+                    body: Some(language.pick("hello", "你好").into()),
+                    data: Default::default(),
+                },
+                &dispatcher,
+                Some(&targets),
+                &Everyone,
+            )
+            .await;
+        assert_eq!(sent, 3);
+        let mut delivered: Vec<(String, String)> = dispatcher
+            .device_ids()
+            .into_iter()
+            .zip(
+                dispatcher
+                    .payloads
+                    .lock()
+                    .iter()
+                    .map(|p| p.body.clone().unwrap()),
+            )
+            .collect();
+        delivered.sort();
+        assert_eq!(
+            delivered,
+            [
+                ("push-lang-en".to_string(), "hello".to_string()),
+                ("push-lang-old-app".to_string(), "hello".to_string()),
+                ("push-lang-zh".to_string(), "你好".to_string()),
+            ]
+        );
     }
 
     fn empty_payload() -> PushPayload {

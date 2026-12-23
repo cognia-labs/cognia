@@ -95,7 +95,8 @@ export interface IslandProjectionInputs {
  * autonomous middle. An interrupted or ended session is `done` and lingers for
  * {@link ISLAND_DONE_LINGER_MS} before the sweep drops it.
  */
-function sessionStatus(session: FleetSession): IslandRowStatus {
+/** The island's reading of one monitored session. */
+export function sessionStatus(session: FleetSession): IslandRowStatus {
   switch (session.status) {
     case "waiting-permission":
     case "plan-pending":

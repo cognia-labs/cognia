@@ -6,6 +6,7 @@
     "deny": "拒绝",
     "description": "宿主 agent 想要运行一个工具。允许后它将在已连接的桌面上执行。",
     "heading": "允许使用 {tool}？",
+    "linked": "你点的通知",
     "reason": "确认允许在桌面上使用 {tool} 工具",
     "title": "批准工具调用",
     "waitingBehind": "还有 {count} 个请求在等待"
@@ -38,6 +39,7 @@
         "modified": "修改",
         "renamed": "重命名"
       },
+      "linkedRunMissing": "没有找到那次运行对应的回合，下面是最新一个回合的改动。",
       "loading": "正在加载改动…",
       "loadingDiff": "正在加载差异…",
       "pending": "该回合仍在运行——改动尚未记录。",
@@ -64,6 +66,10 @@
     "endedBadge": "已结束",
     "expandTurn": "展开回合详情",
     "interruptAria": "打断当前回合",
+    "linkedDecision": {
+      "settled": "通知里的请求已处理或已超时。",
+      "unconfirmed": "没有读到通知里的请求。它可能已处理或已超时，也可能只是这台设备没收到。"
+    },
     "loadingTranscript": "正在加载会话记录…",
     "loadingOlder": "正在加载更早回合…",
     "notFound": "会话不存在或已不可用。",
@@ -72,6 +78,7 @@
     "observeOnlyReconnecting": "仅观察——正在重新连接会话",
     "offlineHint": "桌面端已离线——重新连接后可继续跟随此会话。",
     "pastedBlocksMissing": "{count, plural, =1 {此草稿有 1 段粘贴内容的正文留在了桌面端。请在桌面端发送，或把占位符换成实际文本。} other {此草稿有 # 段粘贴内容的正文留在了桌面端。请在桌面端发送，或把占位符换成实际文本。}}",
+    "queuedSending": "正在发送到电脑",
     "retryTranscript": "重试加载会话记录",
     "sendAria": "发送",
     "streaming": "流式输出中",

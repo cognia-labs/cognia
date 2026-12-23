@@ -6055,6 +6055,8 @@ describe("HostState Agent RPC dispatcher", () => {
     const tauri = (await import("@/lib/tauri")) as unknown as {
       transport: Record<string, unknown>
     }
+    const { armApprovalBackstop, hasArmedBackstop, clearApprovalBackstops } =
+      await import("@/lib/companion/remote-attach-registry")
     const order: string[] = []
     const call = jest.fn(async (command: string) => {
       order.push(
@@ -6062,6 +6064,7 @@ describe("HostState Agent RPC dispatcher", () => {
       )
     })
     tauri.transport.call = call
+    armApprovalBackstop("session-1", "approval-1", jest.fn())
     try {
       rememberPlannedOutboundToolCall({
         sessionId: "session-1",
@@ -6078,6 +6081,8 @@ describe("HostState Agent RPC dispatcher", () => {
       )
       // Authorized before the answer left, so the call's delivery can name it.
       expect(order).toEqual(["agent_resolve_permission:human"])
+      // Answered, so no attaching device is shown it again while its tool runs.
+      expect(hasArmedBackstop("session-1")).toBe(false)
       expect(call).toHaveBeenCalledWith(
         "agent_resolve_permission",
         expect.objectContaining({
@@ -6089,6 +6094,7 @@ describe("HostState Agent RPC dispatcher", () => {
       )
     } finally {
       delete tauri.transport.call
+      clearApprovalBackstops("session-1")
       __resetAuthorizedToolCallsForTesting()
     }
   })

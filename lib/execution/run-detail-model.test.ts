@@ -1,4 +1,9 @@
-import { changesAreComplete, projectRunDetail } from "./run-detail-model"
+import {
+  changesAreComplete,
+  countedChanges,
+  projectRunDetail,
+  unlistedChangesState,
+} from "./run-detail-model"
 import type { RunEvent, RunProjectionSnapshot } from "@cognia/plugin-contract/types/execution/run"
 
 let seq = 0
@@ -178,5 +183,41 @@ describe("changesAreComplete", () => {
     expect(
       changesAreComplete({ counts: {}, eventCount: 2, overflowCount: 0, completeness: "complete" })
     ).toBe(true)
+  })
+})
+
+describe("unlistedChangesState", () => {
+  const summary = (counts: Record<string, number>, over: object = {}) => ({
+    counts,
+    eventCount: 5,
+    overflowCount: 0,
+    completeness: "complete",
+    ...over,
+  })
+
+  it("says files changed when they were counted, however the run stands", () => {
+    const counted = summary({ created: 1, modified: 4, deleted: 0, source: 5 })
+    expect(countedChanges(counted)).toEqual([
+      { kind: "created", times: 1 },
+      { kind: "modified", times: 4 },
+    ])
+    expect(unlistedChangesState(counted, true)).toBe("counted")
+    expect(unlistedChangesState(counted, false)).toBe("counted")
+    expect(unlistedChangesState({ ...counted, overflowCount: 2 }, true)).toBe("counted")
+  })
+
+  it("says nothing changed only for a finished run whose capture was complete", () => {
+    expect(unlistedChangesState(summary({}), true)).toBe("none")
+    expect(unlistedChangesState(summary({}), false)).toBe("pending")
+    expect(unlistedChangesState(summary({}, { overflowCount: 1 }), true)).toBe("uncertain")
+    expect(unlistedChangesState(summary({}, { completeness: "resyncRequired" }), true)).toBe(
+      "uncertain"
+    )
+  })
+
+  it("tells a run nobody tracked from one that has not reported yet", () => {
+    expect(countedChanges(undefined)).toEqual([])
+    expect(unlistedChangesState(undefined, false)).toBe("pending")
+    expect(unlistedChangesState(undefined, true)).toBe("untracked")
   })
 })

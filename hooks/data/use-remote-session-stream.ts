@@ -8,7 +8,9 @@
  *
  *  1. **Attaches** as a live watcher (`session_attach`) so the host routes
  *     non-foreground `permission_request`s to this device instead of
- *     auto-denying — and **detaches** on unmount.
+ *     auto-denying — and **detaches** on unmount. The Host answers with the
+ *     asks that are already waiting: a phone the OS killed starts without an
+ *     event cursor, so their frames are never replayed to it.
  *  2. **Streams** the session live by subscribing to `claude://message`
  *     (forwarded over `/ws/events` by the host EventBus) and replaying it
  *     through the same `applySdkEvent` adapter the desktop chat hook uses, so
@@ -50,7 +52,14 @@ import {
   withdrawUnsentHostStateMessages,
 } from "@/lib/db/mobile-outbound-queue"
 import { restoreWithdrawnToComposer } from "@/lib/chat/restore-withdrawn"
-import { denialMessageForModel, denialReasonOf } from "@/lib/chat/approval-routing"
+import {
+  approvalFromRequest,
+  denialMessageForModel,
+  denialReasonOf,
+  routeChatApprovalDecision,
+  type ChatApprovalResponder,
+} from "@/lib/chat/approval-routing"
+import { decodeSubSession } from "@/lib/ai/agent/team/session-id"
 import {
   uploadSessionAttachment,
   type AttachmentUploadProgress,
@@ -60,8 +69,23 @@ import {
 import { transport } from "@/lib/tauri"
 import { ATTACH_LEASE_RENEW_INTERVAL_MS } from "@/lib/companion/device-presence-registry"
 import type { AttachDowngradeReason } from "@/lib/companion/remote-attach-registry"
+import type { CompanionPlaneHealth } from "@/lib/tauri/transport-companion"
 
 const SIDECAR_EVENT = "claude://message"
+
+/**
+ * The Host may see this device's event stream as ready a moment after the
+ * device does. A refused attach is retried this soon, this many times, before
+ * it is left to the lease renewal.
+ */
+const EVENT_PLANE_RETRY_MS = 1_500
+const EVENT_PLANE_RETRIES = 3
+
+/** The event-plane half of a paired transport; absent on the others. */
+interface PlaneHealthTransport {
+  getPlaneHealth: () => CompanionPlaneHealth
+  onPlaneHealthChange: (handler: (health: CompanionPlaneHealth) => void) => () => void
+}
 
 /** What the Host answers to `session_attach`. Every field is optional: a Host
  *  from before lease-backed attach answers `null`. */
@@ -72,6 +96,9 @@ interface AttachResponse {
   leaseTtlMs?: number
   sourceHostAgent?: boolean
   renewIntervalMs?: number
+  /** The asks still waiting on this session. Absent from a Host that does not
+   *  report them, which is not the same as none. */
+  pendingApprovals?: PendingApproval[]
 }
 
 /**
@@ -84,6 +111,22 @@ function documentAttention(): "foreground" | "background" | "unknown" {
 }
 
 export type RemoteStreamStatus = "loading" | "idle" | "streaming"
+
+/**
+ * What is known about the ask a notification linked to:
+ *
+ * - `checking`: the Host has not answered yet.
+ * - `waiting`: it is here, and shown first.
+ * - `answered`: this device answered it.
+ * - `settled`: the Host says it no longer waits.
+ * - `unconfirmed`: the Host does not report its waiting asks, so nobody can say.
+ */
+export type LinkedDecisionState = "checking" | "waiting" | "answered" | "settled" | "unconfirmed"
+
+export interface RemoteSessionStreamOptions {
+  /** The ask a tapped notification named; shown ahead of the others. */
+  decisionId?: string
+}
 
 export interface RemoteSendOptions {
   /**
@@ -110,12 +153,15 @@ export interface RemoteSessionStream {
   messages: UIMessage[]
   status: RemoteStreamStatus
   /**
-   * The tool-use approval to show, if any: the oldest one still answerable,
-   * else the oldest interrupted one (shown so the user sees why it ended).
+   * The tool-use approval to show, if any: the one a notification linked to,
+   * else the oldest one still answerable, else the oldest interrupted one
+   * (shown so the user sees why it ended).
    */
   pendingApproval: PendingApproval | null
   /** How many other asks are queued behind `pendingApproval`. */
   approvalsWaiting: number
+  /** The linked ask's state; null when no notification named one. */
+  linkedDecision: LinkedDecisionState | null
   /** Take an interrupted approval's card down. */
   dismissApproval: (requestId: string) => void
   /** False when this device was attached as an observer rather than a
@@ -190,8 +236,23 @@ export interface RemoteSessionStream {
   reconcileTranscript: () => void
 }
 
-function isForSession(evt: ClaudeEvent, sessionId: string): boolean {
-  return (evt as { sessionId?: string }).sessionId === sessionId
+/**
+ * The session `evt` belongs to when it is this one or, in a room, one of its
+ * members' sub-sessions; null for any other.
+ */
+function ownerInConversation(evt: ClaudeEvent, sessionId: string): string | null {
+  const owner = (evt as { sessionId?: string }).sessionId
+  if (!owner) return null
+  if (owner === sessionId) return owner
+  return decodeSubSession(owner)?.teamSessionId === sessionId ? owner : null
+}
+
+/** A turn's own result, not the one a steer closes its first half with. */
+function isTurnResult(event: SDKEventEnvelope["event"]): boolean {
+  return (
+    event?.type === "result" &&
+    !(event as { __cogniaIntermediateSteerResult?: boolean }).__cogniaIntermediateSteerResult
+  )
 }
 
 function frameType(evt: unknown): string | undefined {
@@ -222,7 +283,38 @@ function isNotFound(err: unknown): boolean {
   return /\b404\b/.test(msg) || /not[_\s-]?found/i.test(msg)
 }
 
-export function useRemoteSessionStream(sessionId: string | null): RemoteSessionStream {
+/**
+ * Asks this device answered, until when. The Host's list can still name one for
+ * a moment (a queued answer is on its way, a room member's direct answer never
+ * passes the list's bookkeeping), and showing it again would ask twice. Module
+ * scope: leaving the page and coming back must not bring it back either.
+ */
+const answeredAsks = new Map<string, number>()
+const ANSWERED_ASKS_LIMIT = 200
+/** A queued answer that has not landed by then did not land: ask again. */
+const QUEUED_ANSWER_GRACE_MS = 120_000
+
+function noteAnswered(requestId: string, until = Number.POSITIVE_INFINITY): void {
+  answeredAsks.delete(requestId)
+  answeredAsks.set(requestId, until)
+  if (answeredAsks.size <= ANSWERED_ASKS_LIMIT) return
+  const oldest = answeredAsks.keys().next().value
+  if (oldest !== undefined) answeredAsks.delete(oldest)
+}
+
+function wasAnswered(requestId: string): boolean {
+  return (answeredAsks.get(requestId) ?? 0) > Date.now()
+}
+
+/** Test-only: forget what this device answered. */
+export function __resetAnsweredAsksForTests(): void {
+  answeredAsks.clear()
+}
+
+export function useRemoteSessionStream(
+  sessionId: string | null,
+  { decisionId }: RemoteSessionStreamOptions = {}
+): RemoteSessionStream {
   const t = useTranslations("mobile.remoteSessions")
   const [messages, setMessages] = useState<UIMessage[]>([])
   const [status, setStatus] = useState<RemoteStreamStatus>("loading")
@@ -230,6 +322,8 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
   // tool calls can ask more than once at a time; a single slot dropped the
   // earlier ask, and the answer to it then cleared the later one.
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
+  // Whether the Host reports its waiting asks; null until it has answered.
+  const [hostListsAsks, setHostListsAsks] = useState<boolean | null>(null)
   const [owner, setOwner] = useState<{ id: string; sourceHostAgent: boolean }>()
   const sourceHostAgent = owner?.id === sessionId ? owner.sourceHostAgent : undefined
   const [canControl, setCanControl] = useState(true)
@@ -256,6 +350,17 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
     // Downgraded to `observe` for the life of this effect once the Host has
     // refused control once; re-asking every renewal is a guaranteed 403.
     let requestedMode: "control" | "observe" = "control"
+    // What the last attach reported waiting, and whether it hid the arguments.
+    let listedAsks: ReadonlySet<string> = new Set()
+    let listedForObserver = false
+    // Attaches can overlap (a renewal, a retry): an older answer that arrives
+    // late must not undo a newer list.
+    let attachCalls = 0
+    let adoptedCall = 0
+    let waitingForEventPlane = false
+    let eventPlaneRetries = 0
+    let eventPlaneTimer: ReturnType<typeof setTimeout> | null = null
+    let unwatchPlanes: (() => void) | undefined
     let cancelled = false
     let messageCommitFrame: number | null = null
 
@@ -278,7 +383,37 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
         messagesRef.current = []
         liveTurnCompleteRef.current = false
         setMessages([])
+        setApprovals(NO_APPROVALS)
+        setHostListsAsks(null)
         setStatusBoth("idle")
+      }
+
+      /**
+       * Take over the Host's list of waiting asks. An ask it listed before and
+       * no longer lists was settled somewhere this device did not see. One it
+       * never listed stays: it may have arrived live while the list was on its
+       * way, or be bound to this device alone, which the list leaves out.
+       */
+      const adoptWaitingAsks = (listed: readonly PendingApproval[], observer: boolean): void => {
+        const before = listedAsks
+        // Control was just granted: the arguments the observer list left out
+        // are here now.
+        const complete = listedForObserver && !observer
+        const ids = new Set(listed.map((ask) => ask.requestId))
+        listedAsks = ids
+        listedForObserver = observer
+        const waiting = listed.filter((ask) => !wasAnswered(ask.requestId))
+        setApprovals((cur) => {
+          let next = withoutApprovals(
+            cur,
+            (a) => a.status !== "interrupted" && before.has(a.requestId) && !ids.has(a.requestId)
+          )
+          for (const ask of waiting) {
+            if (!next.some((a) => a.requestId === ask.requestId)) next = [...next, ask]
+            else if (complete) next = next.map((a) => (a.requestId === ask.requestId ? ask : a))
+          }
+          return next
+        })
       }
 
       // Attach as a live watcher. Branch on the failure: a permission denial
@@ -287,6 +422,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
       // transport reconnect (surfaced by the detail view's connection UI)
       // recovers it rather than falsely flagging observe-only.
       const attach = async (): Promise<void> => {
+        const call = ++attachCalls
         const result = (await transport.call("session_attach", {
           sessionId,
           // Ask for control first. The Host grants it only if this device holds
@@ -313,6 +449,15 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
         setAttachDowngrade(
           requestedMode === "observe" ? "missing-capability" : (result?.downgradeReason ?? null)
         )
+        const listed = result?.pendingApprovals
+        setHostListsAsks(Array.isArray(listed))
+        if (Array.isArray(listed) && call > adoptedCall) {
+          adoptedCall = call
+          adoptWaitingAsks(listed, result?.mode === "observe")
+        }
+        waitingForEventPlane = result?.downgradeReason === "event-plane-not-ready"
+        if (waitingForEventPlane) retryOnceEventPlaneIsReady()
+        else eventPlaneRetries = 0
         // The Host owns the lease cadence. Adopting the interval it reports
         // means a change there does not need a client release to take effect —
         // and a client renewing on a stale constant would silently lose its
@@ -349,16 +494,37 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
         }
       }
 
+      const renew = (): void => {
+        void attachWithObserveFallback().catch(() => {
+          // A failed renewal is not a downgrade: the lease still has ~60s
+          // left and the next tick may succeed. Only an explicit rejection
+          // clears `canControl`.
+        })
+      }
+
       const scheduleRenewal = (): void => {
         if (renewal !== null) clearInterval(renewal)
-        renewal = setInterval(() => {
-          void attachWithObserveFallback().catch(() => {
-            // A failed renewal is not a downgrade: the lease still has ~60s
-            // left and the next tick may succeed. Only an explicit rejection
-            // clears `canControl`.
-          })
-        }, renewalIntervalMs)
+        renewal = setInterval(renew, renewalIntervalMs)
       }
+
+      // Control needs an event stream the Host sees as caught up, and a phone
+      // opened from a notification asks before its stream is. Asking again when
+      // it is ready beats leaving the ask unanswerable until the next renewal.
+      const planes = transport as Partial<PlaneHealthTransport>
+      const retryOnceEventPlaneIsReady = (): void => {
+        if (planes.getPlaneHealth?.().events !== "ready") return
+        if (eventPlaneTimer !== null || eventPlaneRetries >= EVENT_PLANE_RETRIES) return
+        eventPlaneRetries += 1
+        eventPlaneTimer = setTimeout(() => {
+          eventPlaneTimer = null
+          renew()
+        }, EVENT_PLANE_RETRY_MS)
+      }
+      unwatchPlanes = planes.onPlaneHealthChange?.((health) => {
+        if (cancelled || !waitingForEventPlane || health.events !== "ready") return
+        waitingForEventPlane = false
+        renew()
+      })
 
       try {
         await attachWithObserveFallback()
@@ -393,10 +559,23 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
           setApprovals(NO_APPROVALS)
           return
         }
-        if (!isForSession(evt, sessionId)) return
+        const owner = ownerInConversation(evt, sessionId)
+        if (owner === null) return
+        const endAsksOfOwner = () =>
+          setApprovals((cur) => withoutApprovals(cur, (a) => a.sessionId === owner))
         switch (evt.type) {
           case "event": {
             const env = evt as SDKEventEnvelope
+            const settled = toolResultCallIds(env.event)
+            if (settled.size > 0) {
+              setApprovals((cur) => withoutApprovals(cur, (a) => settled.has(a.toolUseID)))
+            }
+            // A room member's turn is drawn from the timeline. Only its asks
+            // are this stream's business.
+            if (owner !== sessionId) {
+              if (isTurnResult(env.event)) endAsksOfOwner()
+              return
+            }
             const { messages: next, turnComplete } = applySdkEvent(messagesRef.current, env.event)
             if (next !== messagesRef.current) {
               messagesRef.current = next
@@ -408,14 +587,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
             // another device, or denied by the Host's backstop) or the end of
             // the turn. Any other progress is not an answer — parallel calls
             // and subagents keep streaming while one call waits.
-            if (turnComplete) {
-              setApprovals(NO_APPROVALS)
-            } else {
-              const settled = toolResultCallIds(env.event)
-              if (settled.size > 0) {
-                setApprovals((cur) => withoutApprovals(cur, (a) => settled.has(a.toolUseID)))
-              }
-            }
+            if (turnComplete) endAsksOfOwner()
             return
           }
           case "permission_interrupted": {
@@ -443,25 +615,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
                 evt.remoteExecutionContext
               )
             }
-            const asked: PendingApproval = {
-              sessionId: evt.sessionId,
-              requestId: evt.requestId,
-              toolUseID: evt.toolUseID,
-              toolName: evt.toolName,
-              input: evt.input,
-              title: evt.title,
-              displayName: evt.displayName,
-              description: evt.description,
-              blockedPath: evt.blockedPath,
-              decisionReason: evt.decisionReason,
-              // A per-call ask (ADR-0201, an enforced outbound call ADR-0239)
-              // offers no standing grant here either.
-              ...(evt.defaultToNo ? { defaultToNo: true } : {}),
-              ...(evt.suppressAlwaysAllowRule || evt.requiresPerCallApproval
-                ? { suppressAlwaysAllowRule: true }
-                : {}),
-              ...(evt.requiresPerCallApproval ? { requiresPerCallApproval: true } : {}),
-            }
+            const asked = approvalFromRequest(evt)
             // A repeated delivery of the same ask replaces it in place.
             setApprovals((cur) =>
               cur.some((a) => a.requestId === asked.requestId)
@@ -471,6 +625,10 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
             return
           }
           case "session_ended": {
+            if (owner !== sessionId) {
+              endAsksOfOwner()
+              return
+            }
             setSessionEnded(true)
             setStatusBoth("idle")
             setApprovals(NO_APPROVALS)
@@ -485,6 +643,8 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
     return () => {
       cancelled = true
       if (renewal !== null) clearInterval(renewal)
+      if (eventPlaneTimer !== null) clearTimeout(eventPlaneTimer)
+      unwatchPlanes?.()
       if (messageCommitFrame !== null) cancelAnimationFrame(messageCommitFrame)
       unsub?.()
       if (!sessionId) return
@@ -686,8 +846,22 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
     }
   }, [sessionId, setStatusBoth, t])
 
-  const pendingApproval = approvals.find((a) => a.status !== "interrupted") ?? approvals[0] ?? null
+  const linkedAsk = decisionId ? approvals.find((a) => a.requestId === decisionId) : undefined
+  const pendingApproval =
+    linkedAsk ?? approvals.find((a) => a.status !== "interrupted") ?? approvals[0] ?? null
   const approvalsWaiting = pendingApproval ? approvals.length - 1 : 0
+
+  const linkedDecision: LinkedDecisionState | null = !decisionId
+    ? null
+    : linkedAsk
+      ? "waiting"
+      : wasAnswered(decisionId)
+        ? "answered"
+        : hostListsAsks === null
+          ? "checking"
+          : hostListsAsks
+            ? "settled"
+            : "unconfirmed"
 
   const dismissApproval = useCallback((requestId: string) => {
     setApprovals((cur) => withoutApprovals(cur, (a) => a.requestId === requestId))
@@ -708,7 +882,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
         return
       }
       const reason = denialReasonOf(decision, options)
-      try {
+      const answerThisSession: ChatApprovalResponder = async () => {
         const queued = options?.updatedInput
           ? false
           : await enqueueHostStateIntentIfAvailable({
@@ -720,6 +894,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
               },
             })
         if (queued) {
+          noteAnswered(approval.requestId, Date.now() + QUEUED_ANSWER_GRACE_MS)
           clearAnswered()
           if (reason) {
             await enqueueHostStateIntentIfAvailable({
@@ -742,7 +917,19 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
         } else {
           await approveTool(...approvalArgs)
         }
+        noteAnswered(approval.requestId)
         clearAnswered()
+      }
+      try {
+        // A room member's ask belongs to the room's runner, as in the chat.
+        // HostState addresses conversations, so it cannot carry that answer.
+        if (decodeSubSession(approval.sessionId) && !options?.updatedInput) {
+          await routeChatApprovalDecision(approval, decision, answerThisSession, options)
+          noteAnswered(approval.requestId)
+          clearAnswered()
+        } else {
+          await answerThisSession(approval, decision, options)
+        }
       } catch (err) {
         if (isControlForbidden(err)) {
           setCanControl(false)
@@ -769,6 +956,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
     status,
     pendingApproval,
     approvalsWaiting,
+    linkedDecision,
     dismissApproval,
     sourceHostAgent,
     canControl,

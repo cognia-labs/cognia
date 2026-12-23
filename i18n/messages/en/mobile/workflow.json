@@ -6,9 +6,13 @@
     "approvedToast": "Approved.",
     "goneToast": "This approval is no longer pending.",
     "heading": "{count, plural, one {# approval waiting} other {# approvals waiting}}",
+    "linked": "From the notification you tapped",
+    "linkedSettled": "The approval from the notification was already answered or has expired.",
+    "linkedUnread": "Could not read the approval from the notification.",
     "reject": "Reject",
     "rejectedToast": "Rejected.",
-    "respondFailedToast": "Couldn't reach the desktop — try again."
+    "respondFailedToast": "Couldn't reach the desktop — try again.",
+    "retry": "Retry"
   },
   "cancelRun": "Cancel run",
   "cancelRunConfirm": "Cancel run",
@@ -108,7 +112,9 @@
     "submittedToast": "Response submitted.",
     "uploadFailedToast": "The file failed validation or upload.",
     "uploading": "Scanning and uploading…",
-    "waitingForOthersToast": "Response recorded; waiting for others."
+    "waitingForOthersToast": "Response recorded; waiting for others.",
+    "linked": "From the notification you tapped",
+    "linkedSettled": "The form from the notification was already answered or has expired."
   },
   "landscapeHint": "Rotate for full graph",
   "libraryRun": {

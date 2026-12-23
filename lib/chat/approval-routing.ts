@@ -12,6 +12,7 @@ import type {
   ApprovalDecision,
   ApprovalResponseOptions,
   PendingApproval,
+  PermissionRequestEvent,
 } from "@cognia/agent-config-types"
 
 import { decodeSubSession } from "@/lib/ai/agent/team/session-id"
@@ -23,6 +24,39 @@ export type ChatApprovalResponder = (
   decision: ApprovalDecision,
   options?: ApprovalResponseOptions
 ) => Promise<void>
+
+/** The approval a runtime's `permission_request` raises, as a card shows it. */
+export function approvalFromRequest(evt: PermissionRequestEvent): PendingApproval {
+  return {
+    sessionId: evt.sessionId,
+    requestId: evt.requestId,
+    toolUseID: evt.toolUseID,
+    toolName: evt.toolName,
+    input: evt.input,
+    title: evt.title,
+    displayName: evt.displayName,
+    description: evt.description,
+    blockedPath: evt.blockedPath,
+    decisionReason: evt.decisionReason,
+    ...(evt.defaultToNo ? { defaultToNo: true } : {}),
+    // A per-call ask (ADR-0201, an enforced outbound call ADR-0239) never
+    // offers a standing grant, whichever flag it arrived with.
+    ...(evt.suppressAlwaysAllowRule || evt.requiresPerCallApproval
+      ? { suppressAlwaysAllowRule: true }
+      : {}),
+    ...(evt.requiresPerCallApproval ? { requiresPerCallApproval: true } : {}),
+    ...(evt.toolAnnotations ? { toolAnnotations: evt.toolAnnotations } : {}),
+  }
+}
+
+/**
+ * Whether only the device whose turn raised this ask may answer it. The Host
+ * bound such an ask to that caller's `remoteExecutionContext` and refuses
+ * every other identity.
+ */
+export function isCallerBoundRequest(evt: PermissionRequestEvent): boolean {
+  return Boolean((evt as { remoteExecutionContext?: unknown }).remoteExecutionContext)
+}
 
 /** The reason a deny carries, trimmed; `undefined` for an allow or a bare deny. */
 export function denialReasonOf(

@@ -26,13 +26,21 @@
  * Because the sidecar's `canUseTool` has no timeout of its own (see
  * `sidecar/src/policy/permission/approval.ts`), an un-answered approval would
  * hang the turn forever. `armApprovalBackstop` schedules a renderer-side deny that
- * fires only if the remote never responds. It stands down when its own call
- * gets a result (`releaseApprovalBackstops`), when its ask is interrupted
- * (`clearApprovalBackstop`) or when the session ends (`clearApprovalBackstops`).
- * Other progress is not an answer: a turn with parallel calls, or a subagent,
- * keeps streaming while one call waits.
+ * fires only if the remote never responds. It stands down when its ask is
+ * answered or interrupted (`clearApprovalBackstop`), when its own call gets a
+ * result (`releaseApprovalBackstops`) or when the session ends
+ * (`clearApprovalBackstops`). Other progress is not an answer: a turn with
+ * parallel calls, or a subagent, keeps streaming while one call waits.
+ *
+ * An armed backstop is therefore also the record of an ask that still waits.
+ * `waitingApprovals` reads it back for a device that attaches after the
+ * `permission_request` frame went by: a phone the OS killed starts with no
+ * event cursor, so nothing is replayed to it and the ask would be denied
+ * unseen.
  */
 
+import { decodeSubSession } from "@/lib/ai/agent/team/session-id"
+import type { PendingApproval } from "@cognia/agent-config-types"
 import {
   __resetDevicePresenceForTests,
   attachSessionLease,
@@ -69,6 +77,8 @@ interface ArmedBackstop {
   timer: ReturnType<typeof setTimeout>
   /** The tool call the ask gates; absent for an ask that blocks the whole turn. */
   toolUseId?: string
+  /** The ask itself, for a device that attaches while it waits. */
+  ask?: PendingApproval
 }
 
 /** sessionId → (requestId → armed backstop). */
@@ -238,6 +248,13 @@ export interface ApprovalBackstopOptions {
    * any progress on the session means it was answered.
    */
   toolUseId?: string
+  /**
+   * The ask, kept so {@link waitingApprovals} can hand it to a device that
+   * attaches later. Leave it out for an ask bound to one caller's
+   * `remoteExecutionContext`: no other device may answer it, and its answer
+   * never passes through this process.
+   */
+  ask?: PendingApproval
 }
 
 /**
@@ -249,7 +266,7 @@ export function armApprovalBackstop(
   sessionId: string,
   requestId: string,
   onTimeout: () => void,
-  { timeoutMs = DEFAULT_APPROVAL_BACKSTOP_MS, toolUseId }: ApprovalBackstopOptions = {}
+  { timeoutMs = DEFAULT_APPROVAL_BACKSTOP_MS, toolUseId, ask }: ApprovalBackstopOptions = {}
 ): void {
   let perSession = backstops.get(sessionId)
   if (!perSession) {
@@ -262,7 +279,38 @@ export function armApprovalBackstop(
     forget(sessionId, requestId)
     onTimeout()
   }, timeoutMs)
-  perSession.set(requestId, toolUseId ? { timer, toolUseId } : { timer })
+  perSession.set(requestId, {
+    timer,
+    ...(toolUseId ? { toolUseId } : {}),
+    ...(ask ? { ask } : {}),
+  })
+}
+
+/**
+ * The asks still waiting on `sessionId`, oldest first, as a device attached in
+ * `mode` may see them. A room's list includes its members' asks, which are
+ * raised on their own sub-sessions.
+ *
+ * An observer learns that a decision is pending and for which tool, never the
+ * call's arguments: it cannot answer, so it has no use for them.
+ */
+export function waitingApprovals(sessionId: string, mode: AttachMode): PendingApproval[] {
+  const waiting: PendingApproval[] = []
+  for (const [owner, perSession] of backstops) {
+    if (owner !== sessionId && decodeSubSession(owner)?.teamSessionId !== sessionId) continue
+    for (const { ask } of perSession.values()) if (ask) waiting.push(ask)
+  }
+  waiting.sort((a, b) => (a.requestedAt ?? 0) - (b.requestedAt ?? 0))
+  if (mode === "control") return waiting
+  return waiting.map((ask) => ({
+    sessionId: ask.sessionId,
+    requestId: ask.requestId,
+    toolUseID: ask.toolUseID,
+    toolName: ask.toolName,
+    ...(ask.displayName ? { displayName: ask.displayName } : {}),
+    ...(ask.requestedAt !== undefined ? { requestedAt: ask.requestedAt } : {}),
+    input: {},
+  }))
 }
 
 function forget(sessionId: string, requestId: string): void {
@@ -272,7 +320,7 @@ function forget(sessionId: string, requestId: string): void {
   if (perSession.size === 0) backstops.delete(sessionId)
 }
 
-/** Cancel one ask's backstop: it was interrupted, so there is nothing to deny. */
+/** Cancel one ask's backstop: it was answered or interrupted, so nothing is left to deny. */
 export function clearApprovalBackstop(sessionId: string, requestId: string): void {
   const armed = backstops.get(sessionId)?.get(requestId)
   if (!armed) return

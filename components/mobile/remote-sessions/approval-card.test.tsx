@@ -162,4 +162,13 @@ describe("<ApprovalCard />", () => {
     await user.click(await screen.findByTestId("decision-deny"))
     expect(onRespond).toHaveBeenCalledWith("deny")
   })
+
+  it("marks the ask the person opened from its notification", () => {
+    const view = render(<ApprovalCard approval={approval} onRespond={jest.fn()} />)
+    expect(screen.queryByTestId("remote-approval-linked")).not.toBeInTheDocument()
+    view.rerender(<ApprovalCard approval={approval} onRespond={jest.fn()} linked />)
+    expect(screen.getByTestId("remote-approval-linked")).toHaveTextContent(
+      "From the notification you tapped"
+    )
+  })
 })

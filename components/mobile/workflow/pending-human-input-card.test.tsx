@@ -43,6 +43,11 @@ jest.mock("@/lib/companion/attachment-upload-client", () => ({
   uploadSessionAttachment: (...args: unknown[]) => uploadSessionAttachment(...args),
 }))
 
+let mockConnection: string | null = null
+jest.mock("@/hooks/companion/use-connection-state", () => ({
+  useConnectionState: () => mockConnection,
+}))
+
 import { PendingHumanInputCard } from "./pending-human-input-card"
 
 const request = {
@@ -89,6 +94,8 @@ const request = {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockConnection = null
+  Element.prototype.scrollIntoView = jest.fn()
   subscriptions.clear()
   mockCall.mockImplementation(async (name: string) =>
     name === "workflow_human_input_list"
@@ -308,5 +315,52 @@ describe("<PendingHumanInputCard />", () => {
     await user.click(screen.getByLabelText(/Confirmed/))
     await user.click(screen.getByRole("button", { name: "Approve" }))
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("submitFailedToast"))
+  })
+})
+
+describe("the form a tapped notification was about", () => {
+  const form = { ...request, fields: [] }
+  const other = { ...form, id: "hir_2", title: "Older form" }
+
+  it("comes first, marked and in view", async () => {
+    mockCall.mockResolvedValue({ requests: [other, form] })
+    render(<PendingHumanInputCard linkedId="hir_1" />)
+    const tapped = await screen.findByTestId("human-input-hir_1")
+    expect(screen.getAllByRole("listitem")[0]).toBe(tapped)
+    expect(within(tapped).getByText("linked")).toBeInTheDocument()
+    expect(screen.getAllByText("linked")).toHaveLength(1)
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  it("says so when it is no longer waiting", async () => {
+    mockCall.mockResolvedValue({ requests: [] })
+    const view = render(<PendingHumanInputCard linkedId="hir_1" />)
+    expect(view.container).toBeEmptyDOMElement()
+    expect(await screen.findByRole("status")).toHaveTextContent("linkedSettled")
+    expect(screen.queryByText("0 forms waiting")).toBeNull()
+  })
+
+  it("does not call it settled before the list was read, and reads it once the Host link is up", async () => {
+    mockCall.mockRejectedValue(new Error("offline"))
+    const view = render(<PendingHumanInputCard linkedId="hir_1" />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("listUnavailable")
+    expect(screen.queryByRole("status")).toBeNull()
+    mockCall.mockResolvedValue({ requests: [form] })
+    mockConnection = "connected"
+    view.rerender(<PendingHumanInputCard linkedId="hir_1" />)
+    expect(await screen.findByText("Release review")).toBeVisible()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("leaves without a notice once it is answered here", async () => {
+    let requests = [form]
+    mockCall.mockImplementation(async (name: string) => {
+      if (name === "workflow_human_input_list") return { requests }
+      requests = []
+      return { ok: true, completed: true }
+    })
+    const view = render(<PendingHumanInputCard linkedId="hir_1" />)
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }))
+    await waitFor(() => expect(view.container).toBeEmptyDOMElement())
   })
 })

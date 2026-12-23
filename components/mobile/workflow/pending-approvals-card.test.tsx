@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 const toastSuccess = jest.fn()
@@ -34,6 +34,11 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
   },
 }))
 
+let mockConnection: string | null = null
+jest.mock("@/hooks/companion/use-connection-state", () => ({
+  useConnectionState: () => mockConnection,
+}))
+
 import { PendingApprovalsCard } from "./pending-approvals-card"
 
 const approval = {
@@ -48,6 +53,8 @@ const approval = {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockConnection = null
+  Element.prototype.scrollIntoView = jest.fn()
   subscriptions.clear()
   mockCall.mockImplementation(async (name: string) =>
     name === "workflow_approval_list" ? { approvals: [approval] } : { ok: true }
@@ -142,5 +149,81 @@ describe("<PendingApprovalsCard />", () => {
     mockCall.mockResolvedValue({ approvals: [] })
     subscriptions.get("workflow://approval-resolved")?.({})
     await waitFor(() => expect(screen.queryByText("Deploy v2?")).toBeNull())
+  })
+})
+
+describe("the approval a tapped notification was about", () => {
+  const other = { ...approval, approvalId: "apr_2", title: "Older gate" }
+
+  it("comes first, marked and in view", async () => {
+    mockCall.mockResolvedValue({ approvals: [other, approval] })
+    render(<PendingApprovalsCard linkedId="apr_1" />)
+    const tapped = await screen.findByTestId("approval-apr_1")
+    expect(screen.getAllByRole("listitem")[0]).toBe(tapped)
+    expect(within(tapped).getByText("linked")).toBeInTheDocument()
+    expect(screen.getAllByText("linked")).toHaveLength(1)
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  it("says so when it is no longer waiting, next to the ones that are", async () => {
+    mockCall.mockResolvedValue({ approvals: [other] })
+    const view = render(<PendingApprovalsCard linkedId="apr_1" />)
+    expect(view.container).toBeEmptyDOMElement()
+    expect(await screen.findByRole("status")).toHaveTextContent("linkedSettled")
+    expect(screen.getByText("Older gate")).toBeInTheDocument()
+
+    mockCall.mockResolvedValue({ approvals: [] })
+    subscriptions.get("workflow://approval-resolved")?.({})
+    await waitFor(() => expect(screen.queryByText("Older gate")).toBeNull())
+    expect(screen.getByRole("status")).toHaveTextContent("linkedSettled")
+  })
+
+  it("does not call it settled when the list could not be read, and retries", async () => {
+    mockCall.mockRejectedValue(new Error("offline"))
+    render(<PendingApprovalsCard linkedId="apr_1" />)
+    expect(await screen.findByRole("status")).toHaveTextContent("linkedUnread")
+    mockCall.mockResolvedValue({ approvals: [approval] })
+    await userEvent.setup().click(screen.getByRole("button", { name: "retry" }))
+    expect(await screen.findByText("Deploy v2?")).toBeInTheDocument()
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it("reads the list again once the Host link is up", async () => {
+    mockCall.mockRejectedValue(new Error("offline"))
+    const view = render(<PendingApprovalsCard linkedId="apr_1" />)
+    await screen.findByRole("status")
+    mockCall.mockResolvedValue({ approvals: [approval] })
+    mockConnection = "connected"
+    view.rerender(<PendingApprovalsCard linkedId="apr_1" />)
+    expect(await screen.findByText("Deploy v2?")).toBeInTheDocument()
+  })
+
+  it("ignores a failure that arrives after a newer read", async () => {
+    let fail!: (error: Error) => void
+    mockCall
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)))
+      .mockResolvedValue({ approvals: [] })
+    render(<PendingApprovalsCard linkedId="apr_1" />)
+    await waitFor(() => expect(mockCall).toHaveBeenCalledTimes(1))
+    subscriptions.get("workflow://approval-resolved")?.({})
+    expect(await screen.findByRole("status")).toHaveTextContent("linkedSettled")
+    await act(async () => fail(new Error("timeout")))
+    expect(screen.getByRole("status")).toHaveTextContent("linkedSettled")
+  })
+
+  it("leaves without a notice once it is answered here", async () => {
+    let approvals = [approval]
+    mockCall.mockImplementation(async (name: string) => {
+      if (name === "workflow_approval_list") return { approvals }
+      approvals = []
+      return { ok: true }
+    })
+    const view = render(<PendingApprovalsCard linkedId="apr_1" />)
+    await userEvent.setup().click(await screen.findByTestId("approve-apr_1"))
+    await waitFor(() => expect(view.container).toBeEmptyDOMElement())
+    const reads = mockCall.mock.calls.length
+    subscriptions.get("workflow://approval-resolved")?.({})
+    await waitFor(() => expect(mockCall.mock.calls.length).toBeGreaterThan(reads))
+    expect(view.container).toBeEmptyDOMElement()
   })
 })

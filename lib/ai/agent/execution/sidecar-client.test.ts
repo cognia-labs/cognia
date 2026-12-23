@@ -1670,6 +1670,22 @@ describe("Claude session commands", () => {
     )
   })
 
+  it("approveTool stands the ask's backstop down once the answer left, not when it failed", async () => {
+    const { armApprovalBackstop, hasArmedBackstop, clearApprovalBackstops } =
+      await import("@/lib/companion/remote-attach-registry")
+    try {
+      armApprovalBackstop("sess-3", "req-1", jest.fn())
+      callSpy.mockRejectedValueOnce(new Error("sidecar unavailable"))
+      await expect(approveTool("sess-3", "req-1", "allow")).rejects.toThrow("sidecar unavailable")
+      expect(hasArmedBackstop("sess-3")).toBe(true)
+      callSpy.mockResolvedValueOnce(undefined)
+      await approveTool("sess-3", "req-1", "allow")
+      expect(hasArmedBackstop("sess-3")).toBe(false)
+    } finally {
+      clearApprovalBackstops("sess-3")
+    }
+  })
+
   it("approveTool records dispatch failures and preserves the transport error", async () => {
     const failure = new Error("sidecar unavailable")
     callSpy.mockRejectedValueOnce(failure)

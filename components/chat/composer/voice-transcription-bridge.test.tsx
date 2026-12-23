@@ -56,6 +56,11 @@ it("appends dictated text to the draft with one separating space", () => {
   expect(textInput.setInput).toHaveBeenCalledTimes(1)
 })
 
+it("asks for the one-button form where the composer has no room for more", () => {
+  render(<VoiceTranscriptionBridge compact textInput={textInputWith("")} destinationKey="s1" />)
+  expect(voiceProps).toHaveBeenLastCalledWith(expect.objectContaining({ compact: true }))
+})
+
 it("adds no space after one the draft already ends with", () => {
   const textInput = textInputWith("draft ")
   render(<VoiceTranscriptionBridge textInput={textInput} destinationKey="s1" />)

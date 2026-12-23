@@ -171,6 +171,8 @@ jest.mock("@/lib/sync/companion-sync", () => ({
 
 const registerPushMock = jest.fn()
 const reportPushTokenMock = jest.fn()
+/** The app language each report carried, oldest first. */
+const mockReportedLocales: Array<string | undefined> = []
 let pushTokenChangeHandler:
   ((registration: { token: string; platform: "android"; provider: "hms" }) => void) | null = null
 const pushTokenChangeUnsubMock = jest.fn(async () => {})
@@ -184,11 +186,14 @@ jest.mock("@/lib/push/push-notifications", () => ({
     token: string,
     platform: string,
     _transport?: unknown,
-    provider?: string
-  ) =>
-    provider
+    provider?: string,
+    locale?: string
+  ) => {
+    mockReportedLocales.push(locale)
+    return provider
       ? reportPushTokenMock(token, platform, provider)
-      : reportPushTokenMock(token, platform),
+      : reportPushTokenMock(token, platform)
+  },
   subscribeToPushTokenChanges: (handler: typeof pushTokenChangeHandler) =>
     subscribePushTokenChangesMock(handler),
 }))
@@ -196,8 +201,8 @@ jest.mock("@/lib/push/push-notifications", () => ({
 const uninstallPushBridgeMock = jest.fn(async () => {})
 const installPushBridgeMock = jest.fn()
 jest.mock("@/lib/notifications/inbound-push", () => ({
-  installPushNotificationBridge: (observer: (delivery: unknown) => void) =>
-    installPushBridgeMock(observer),
+  installPushNotificationBridge: (observer: (delivery: unknown) => void, topicOf: unknown) =>
+    installPushBridgeMock(observer, topicOf),
 }))
 
 const toastFn = jest.fn()
@@ -329,6 +334,7 @@ beforeEach(() => {
   installWorkflowRunStatusSyncMock.mockReset().mockReturnValue(() => {})
   registerPushMock.mockReset().mockResolvedValue({ kind: "permission_denied" })
   reportPushTokenMock.mockReset().mockResolvedValue({ ok: true })
+  mockReportedLocales.length = 0
   pushTokenChangeHandler = null
   pushTokenChangeUnsubMock.mockClear()
   subscribePushTokenChangesMock.mockClear()
@@ -1718,6 +1724,92 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     expect(registerPushMock).toHaveBeenCalledTimes(1)
   })
 
+  describe("app language", () => {
+    const nextIntl = jest.requireMock<{ useLocale: () => string }>("next-intl")
+    let useLocaleSpy: jest.SpyInstance
+    const tree = (
+      <CompanionBootProvider>
+        <div>child</div>
+      </CompanionBootProvider>
+    )
+    beforeEach(() => {
+      useLocaleSpy = jest.spyOn(nextIntl, "useLocale").mockReturnValue("en")
+      setMobile()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      registerPushMock.mockResolvedValue({ kind: "registered", token: "tok-1", platform: "ios" })
+    })
+    afterEach(() => useLocaleSpy.mockRestore())
+
+    it("reports it with the token, and again when it changes", async () => {
+      const view = render(tree)
+      await waitFor(() => expect(mockReportedLocales).toEqual(["en"]))
+
+      useLocaleSpy.mockReturnValue("zh-CN")
+      view.rerender(
+        <CompanionBootProvider>
+          <div>child</div>
+        </CompanionBootProvider>
+      )
+      await waitFor(() => expect(mockReportedLocales).toEqual(["en", "zh-CN"]))
+      expect(reportPushTokenMock).toHaveBeenLastCalledWith("tok-1", "ios")
+      // The same token: the phone is not registered a second time.
+      expect(registerPushMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("sends the new one after a report that was on its way", async () => {
+      let finish: (() => void) | undefined
+      reportPushTokenMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve({ ok: true })
+          })
+      )
+      const view = render(tree)
+      await waitFor(() => expect(mockReportedLocales).toEqual(["en"]))
+      useLocaleSpy.mockReturnValue("zh-CN")
+      view.rerender(
+        <CompanionBootProvider>
+          <div>child</div>
+        </CompanionBootProvider>
+      )
+      expect(mockReportedLocales).toEqual(["en"])
+      await act(async () => finish?.())
+      await waitFor(() => expect(mockReportedLocales).toEqual(["en", "zh-CN"]))
+    })
+
+    it("stays quiet when the computer is away, and catches up on reconnect", async () => {
+      const connectionListeners: Array<(state: string) => void> = []
+      mockTransport.onConnectionStateChange = (listener: (state: string) => void) => {
+        connectionListeners.push(listener)
+        return jest.fn()
+      }
+      const view = render(tree)
+      await waitFor(() => expect(mockReportedLocales).toEqual(["en"]))
+      ;(toast.error as jest.Mock).mockClear()
+
+      reportPushTokenMock.mockResolvedValueOnce({ ok: false, reason: "offline" })
+      useLocaleSpy.mockReturnValue("zh-CN")
+      view.rerender(
+        <CompanionBootProvider>
+          <div>child</div>
+        </CompanionBootProvider>
+      )
+      await waitFor(() =>
+        expect(logWarn).toHaveBeenCalledWith("companion: failed to report push token", {
+          reason: "offline",
+        })
+      )
+      // Notifications still arrive, in the old language: nothing to alarm about.
+      expect(toast.error).not.toHaveBeenCalled()
+
+      await act(async () => {
+        connectionListeners.forEach((listener) => listener("connected"))
+      })
+      await waitFor(() => expect(mockReportedLocales).toEqual(["en", "zh-CN", "zh-CN"]))
+      expect(registerPushMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it("retries a failed Huawei token refresh on reconnect without minting another token", async () => {
     setMobile()
     hydrateMock.mockResolvedValue(pairedConfig)
@@ -1808,6 +1900,32 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     expect(pushMock).not.toHaveBeenCalled()
   })
 
+  it("opens the exact decision a tapped needs-input push names", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValue(null)
+    getSettingsMock.mockResolvedValue({ mobileRuntimeMode: "standalone" })
+    let pushObserver: ((d: unknown) => void) | null = null
+    installPushBridgeMock.mockImplementationOnce((observer: (d: unknown) => void) => {
+      pushObserver = observer
+      return Promise.resolve(uninstallPushBridgeMock)
+    })
+    mount()
+    await waitFor(() => expect(pushObserver).not.toBeNull())
+
+    const href = "/remote-sessions?session=s-1&decision=req-2"
+    pushObserver!({ data: { sessionId: "s-1", requestId: "req-2", href }, foreground: true })
+    expect(pushMock).not.toHaveBeenCalled()
+    pushObserver!({ data: { sessionId: "s-1", requestId: "req-2", href }, foreground: false })
+    expect(pushMock).toHaveBeenLastCalledWith(href)
+
+    // A link that disagrees with the ids is not followed; the session still opens.
+    pushObserver!({
+      data: { sessionId: "s-1", requestId: "req-2", href: "/settings?session=s-1" },
+      foreground: false,
+    })
+    expect(pushMock).toHaveBeenLastCalledWith("/?session=s-1")
+  })
+
   it("opens the approvals page for a tapped run-approval push, and only that page", async () => {
     // ADR-0224 A7: the push carries the page whose approvals card answers it.
     setMobile()
@@ -1825,6 +1943,34 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     expect(pushMock).not.toHaveBeenCalled()
     pushObserver!({ data: { interruptId: "i1", href: "/scheduler" }, foreground: false })
     expect(pushMock).toHaveBeenCalledWith("/scheduler")
+  })
+
+  it("opens the request or the run a tapped workflow push is about", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValue(null)
+    getSettingsMock.mockResolvedValue({ mobileRuntimeMode: "standalone" })
+    let pushObserver: ((d: unknown) => void) | null = null
+    installPushBridgeMock.mockImplementationOnce((observer: (d: unknown) => void) => {
+      pushObserver = observer
+      return Promise.resolve(uninstallPushBridgeMock)
+    })
+    mount()
+    await waitFor(() => expect(pushObserver).not.toBeNull())
+    const run = { runId: "run-1", workflowId: "wf-1" }
+
+    pushObserver!({ data: { ...run, approvalId: "apr-1" }, foreground: true })
+    expect(pushMock).not.toHaveBeenCalled()
+    pushObserver!({ data: { ...run, approvalId: "apr-1" }, foreground: false })
+    expect(pushMock).toHaveBeenLastCalledWith("/workflows?approval=apr-1")
+    pushObserver!({ data: { ...run, requestId: "hir-1" }, foreground: false })
+    expect(pushMock).toHaveBeenLastCalledWith("/workflows?form=hir-1")
+    pushObserver!({ data: { ...run, status: "failed" }, foreground: false })
+    expect(pushMock).toHaveBeenLastCalledWith("/workflows/run?id=wf-1&runId=run-1")
+    // The Notification Center files it the same way.
+    expect(installPushBridgeMock.mock.calls[0][1]({ ...run, approvalId: "apr-1" })).toEqual({
+      source: "workflow",
+      href: "/workflows?approval=apr-1",
+    })
   })
 })
 
