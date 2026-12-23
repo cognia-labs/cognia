@@ -1,3 +1,4 @@
+import bypassCases from "@/protocol/fixtures/proxy-bypass-cases.json"
 import { DEFAULT_NETWORK_PROXY_SETTINGS, type NetworkProxySettings } from "@/types/network/proxy"
 import {
   isProxyActive,
@@ -43,6 +44,10 @@ describe("isProxyActive", () => {
 })
 
 describe("shouldBypass", () => {
+  it.each(bypassCases.cases)("routes $url like the Host and the sidecar", ({ url, direct }) => {
+    expect(shouldBypass(url, bypassCases.bypass)).toBe(direct)
+  })
+
   const bypass = ["localhost", "127.0.0.1", "::1", ".internal"]
 
   it("returns false when bypass list is empty", () => {

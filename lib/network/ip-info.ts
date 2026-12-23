@@ -1,26 +1,27 @@
 /**
- * Public IP + geolocation lookup for Settings → Network → Network Details
- * (and ProviderOnboardingBanner).
+ * Public IP + geolocation lookup for Settings → Network → Network Details, the
+ * mobile Network page and the provider onboarding banner.
  *
- * Improvements (N3 / N5):
- *   - Multi-provider fallback chain (`ipinfo.io` → Cloudflare Trace → `ip.sb`)
- *     so rate-limiting (HTTP 429 on shared VPN egress) or regional blocks
- *     recover automatically.
- *   - 60 s TTL in-memory cache + in-flight request deduplication so concurrent
- *     callers (`NetworkIpInfoTab`, `ProviderOnboardingBanner`) never hammer
- *     external services; automatically invalidated when the desktop proxy
- *     policy changes (`NETWORK_PROXY_APPLIED_EVENT`).
- *   - Dual-route comparison (`fetchDualRouteIpInfo`) comparing active proxy
- *     egress against direct egress (via `bypassProxy: true` on Tauri).
+ *   - Providers are asked one after another (`ipinfo.io` → Cloudflare Trace →
+ *     `ip.sb`), so rate limiting or a regional block recovers without showing
+ *     the address to all three at once.
+ *   - A lookup belongs to the callers waiting for it and to the network it was
+ *     started on: it ends, fallbacks included, when the last of them leaves or
+ *     when the proxy configuration or the connection changes.
+ *   - Answers are kept for 60 s per route. Only the newest lookup of a route
+ *     writes that cache.
+ *   - The lookup follows the active proxy. `bypassProxy` goes around it (Tauri
+ *     only) and shows the provider this machine's own address, so callers send
+ *     it only when the user asked for the comparison.
  *
- * Still strictly gated by the caller checking `networkProxy.ipLookupEnabled`:
- * this module never fires on its own.
+ * Gated by the caller checking `networkProxy.ipLookupEnabled`: this module
+ * never fires on its own.
  */
 
 import { loggers } from "@cognia/logging"
 
+import { onNetworkPathChange } from "@/lib/network/proxy-events"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { NETWORK_PROXY_APPLIED_EVENT } from "@/lib/network/proxy-events"
 
 const log = loggers.network
 
@@ -31,8 +32,12 @@ export const CLOUDFLARE_TRACE_URL = "https://1.1.1.1/cdn-cgi/trace"
 /** Tertiary fallback (ip.sb JSON geoip). */
 export const IP_SB_URL = "https://api.ip.sb/geoip"
 
-/** Request timeout — the lookup is a UI affordance, not a hot path. */
-const IP_INFO_TIMEOUT_SECS = 15
+/** How long one provider may take before the next is asked. */
+export const IP_INFO_PROVIDER_TIMEOUT_MS = 8_000
+/** How long a whole lookup may take, fallbacks included. */
+export const IP_INFO_LOOKUP_TIMEOUT_MS = 15_000
+/** Every provider answers in a few hundred bytes. */
+const IP_INFO_MAX_BYTES = 64 * 1024
 
 /** Cache TTL for successful lookups (N3). */
 export const IP_INFO_CACHE_TTL_MS = 60_000
@@ -59,17 +64,12 @@ export type IpInfoResult =
   | { ok: false; error: string; provider?: IpInfoProviderId }
 
 export interface FetchIpInfoOptions {
-  /** Force bypass of the 60 s cache. */
+  /** Ask again even when a fresh answer is cached. */
   forceRefresh?: boolean
-  /** Diagnostic bypass of the active desktop proxy (direct egress check, N5). */
+  /** Go around the active desktop proxy (direct egress check, N5). */
   bypassProxy?: boolean
-  /** Only query the primary provider without fallback (useful in narrow tests). */
-  disableFallback?: boolean
-}
-
-export interface DualRouteIpInfo {
-  proxied: IpInfoResult
-  direct: IpInfoResult | null
+  /** Leaves the lookup. One nobody waits for any more is cancelled. */
+  signal?: AbortSignal
 }
 
 function nonEmptyString(v: unknown): string | undefined {
@@ -184,126 +184,136 @@ const PROVIDERS: readonly ProviderSpec[] = [
   },
 ]
 
-interface CacheEntry {
-  result: Extract<IpInfoResult, { ok: true }>
-  expiresAt: number
+type Route = "active" | "direct"
+
+interface Lookup {
+  result: Promise<IpInfoResult>
+  abort: AbortController
+  callers: number
 }
 
-const cache = new Map<string, CacheEntry>()
-const inFlight = new Map<string, Promise<IpInfoResult>>()
-let cacheEpoch = 0
+const cache = new Map<Route, { result: Extract<IpInfoResult, { ok: true }>; expiresAt: number }>()
+/** The newest lookup of each route, while it runs. */
+const newest = new Map<Route, Lookup>()
+/** Every lookup still running, including ones a forced refresh has replaced. */
+const running = new Set<Lookup>()
+const listeners = new Set<() => void>()
 
-let listenerAttached = false
-function ensureProxyInvalidationListener(): void {
-  if (listenerAttached || typeof window === "undefined") return
-  listenerAttached = true
-  window.addEventListener(NETWORK_PROXY_APPLIED_EVENT, () => {
-    cacheEpoch += 1
-    cache.clear()
-    inFlight.clear()
-  })
+let watching = false
+function watchForChanges(): void {
+  if (watching || typeof window === "undefined") return
+  watching = true
+  onNetworkPathChange(resetIpInfoCache)
 }
 
-/** Clear cached IP responses — used when proxy settings change and in tests. */
+/**
+ * Forget the answers and end the running lookups: they are about a route this
+ * machine no longer uses. Runs when the proxy policy or the network changes.
+ */
 export function resetIpInfoCache(): void {
-  cacheEpoch += 1
   cache.clear()
-  inFlight.clear()
+  newest.clear()
+  for (const lookup of running) lookup.abort.abort(new Error("the network changed"))
+  for (const listener of [...listeners]) listener()
 }
 
-async function queryProvider(provider: ProviderSpec, bypassProxy: boolean): Promise<IpInfoResult> {
+/** Told when earlier answers no longer describe this machine's network. */
+export function onIpInfoReset(listener: () => void): () => void {
+  watchForChanges()
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+async function queryProvider(
+  provider: ProviderSpec,
+  route: Route,
+  lifetime: AbortSignal
+): Promise<IpInfoResult> {
   try {
     const res = await proxyFetch(provider.url, {
       headers: { Accept: provider.accept },
-      timeout: IP_INFO_TIMEOUT_SECS * 1000,
-      ...(bypassProxy ? { bypassProxy: true } : {}),
+      // With a byte limit the transport reads the body itself, so the timeout
+      // covers it in a browser too.
+      timeout: IP_INFO_PROVIDER_TIMEOUT_MS,
+      maxResponseBytes: IP_INFO_MAX_BYTES,
+      signal: lifetime,
+      ...(route === "direct" ? { bypassProxy: true } : {}),
     })
-    const status = res.status
     const body = await res.text()
-    if (status < 200 || status >= 300) {
-      return { ok: false, error: `HTTP ${status}`, provider: provider.id }
+    if (res.status < 200 || res.status >= 300) {
+      return { ok: false, error: `HTTP ${res.status}`, provider: provider.id }
     }
     const parsed = provider.parse(body)
-    if (!parsed.ok) {
-      return { ok: false, error: parsed.error, provider: provider.id }
-    }
-    return {
-      ok: true,
-      info: parsed.info,
-      provider: provider.id,
-      fetchedAt: Date.now(),
-    }
+    if (!parsed.ok) return { ok: false, error: parsed.error, provider: provider.id }
+    return { ok: true, info: parsed.info, provider: provider.id, fetchedAt: Date.now() }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    log.warn(`fetchIpInfo (${provider.id}) failed: ${message}`)
+    if (!lifetime.aborted) log.warn(`fetchIpInfo (${provider.id}) failed: ${message}`)
     return { ok: false, error: message, provider: provider.id }
   }
 }
 
-/**
- * Fetch the current public IP + geo info with multi-provider fallback,
- * 60 s TTL caching, and in-flight deduplication (N3).
- *
- * Never throws — failures resolve to `{ ok: false, error }`.
- */
-export async function fetchIpInfo(options: FetchIpInfoOptions = {}): Promise<IpInfoResult> {
-  ensureProxyInvalidationListener()
-  const bypassProxy = options.bypassProxy === true
-  const key = bypassProxy ? "direct" : "proxied"
-
-  if (!options.forceRefresh) {
-    const cached = cache.get(key)
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.result
-    }
-    const pending = inFlight.get(key)
-    if (pending) return pending
+async function queryProviders(route: Route, lifetime: AbortSignal): Promise<IpInfoResult> {
+  let failure: IpInfoResult | null = null
+  for (const provider of PROVIDERS) {
+    const outcome = await queryProvider(provider, route, lifetime)
+    if (outcome.ok) return outcome
+    failure ??= outcome
+    if (lifetime.aborted) break
   }
+  return failure ?? { ok: false, error: "all IP providers failed" }
+}
 
-  const requestEpoch = cacheEpoch
-  const providers = options.disableFallback ? [PROVIDERS[0]] : PROVIDERS
-  const task = (async (): Promise<IpInfoResult> => {
-    let firstError: IpInfoResult | null = null
-    for (const provider of providers) {
-      const outcome = await queryProvider(provider, bypassProxy)
-      if (outcome.ok) {
-        if (requestEpoch === cacheEpoch) {
-          cache.set(key, { result: outcome, expiresAt: Date.now() + IP_INFO_CACHE_TTL_MS })
-        }
-        return outcome
+function startLookup(route: Route): Lookup {
+  const abort = new AbortController()
+  const deadline = setTimeout(
+    () => abort.abort(new Error("the lookup timed out")),
+    IP_INFO_LOOKUP_TIMEOUT_MS
+  )
+  const lookup: Lookup = {
+    abort,
+    callers: 0,
+    result: queryProviders(route, abort.signal).then((result) => {
+      clearTimeout(deadline)
+      running.delete(lookup)
+      if (newest.get(route) === lookup) {
+        newest.delete(route)
+        if (result.ok) cache.set(route, { result, expiresAt: Date.now() + IP_INFO_CACHE_TTL_MS })
       }
-      if (!firstError) firstError = outcome
-    }
-    return firstError ?? { ok: false, error: "all IP providers failed" }
-  })()
-
-  if (!options.forceRefresh) {
-    inFlight.set(key, task)
+      return result
+    }),
   }
-  try {
-    return await task
-  } finally {
-    if (inFlight.get(key) === task) {
-      inFlight.delete(key)
-    }
-  }
+  running.add(lookup)
+  newest.set(route, lookup)
+  return lookup
 }
 
 /**
- * Compare active egress IP against direct (proxy-bypassed) egress IP (N5).
- * When `includeDirect` is false (e.g., proxy mode is Off or running in a
- * browser where the app cannot bypass the browser's own proxy), `direct` is
- * omitted (`null`).
+ * Fetch the current public IP + geo info. Never throws: failures, and a lookup
+ * that was cancelled, resolve to `{ ok: false, error }`.
  */
-export async function fetchDualRouteIpInfo(options: {
-  includeDirect: boolean
-  forceRefresh?: boolean
-}): Promise<DualRouteIpInfo> {
-  const [proxied, direct] = await Promise.all([
-    fetchIpInfo({ forceRefresh: options.forceRefresh }),
-    options.includeDirect
-      ? fetchIpInfo({ bypassProxy: true, forceRefresh: options.forceRefresh })
-      : Promise.resolve(null),
-  ])
-  return { proxied, direct }
+export async function fetchIpInfo(options: FetchIpInfoOptions = {}): Promise<IpInfoResult> {
+  const { forceRefresh, bypassProxy, signal } = options
+  watchForChanges()
+  if (signal?.aborted) return { ok: false, error: "cancelled" }
+  const route: Route = bypassProxy ? "direct" : "active"
+  if (!forceRefresh) {
+    const cached = cache.get(route)
+    if (cached && cached.expiresAt > Date.now()) return cached.result
+  }
+
+  const lookup = (forceRefresh ? undefined : newest.get(route)) ?? startLookup(route)
+  lookup.callers += 1
+  const leave = () => {
+    lookup.callers -= 1
+    if (lookup.callers > 0) return
+    if (newest.get(route) === lookup) newest.delete(route)
+    lookup.abort.abort(signal?.reason)
+  }
+  signal?.addEventListener("abort", leave, { once: true })
+  try {
+    return await lookup.result
+  } finally {
+    signal?.removeEventListener("abort", leave)
+  }
 }

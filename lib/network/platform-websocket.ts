@@ -30,6 +30,7 @@
  */
 
 import { loggers } from "@cognia/logging"
+import { decodeBase64Bytes } from "@cognia/web-search/bounded-response"
 
 import {
   connectorsWsClose,
@@ -46,8 +47,11 @@ export interface PlatformWebSocketHandlers {
   onMessage?: (data: string) => void
   onBinary?: (data: Uint8Array) => void
   /**
-   * Terminal. `code`/`reason` are null when the peer vanished without a close
-   * frame, which is what an abrupt EOF or a read error looks like.
+   * Terminal, for a connection that opened. One that ends before it opened
+   * rejects `createPlatformWebSocket` instead, so a caller hears of it once.
+   *
+   * `code`/`reason` are null when the peer vanished without a close frame,
+   * which is what an abrupt EOF or a read error looks like.
    */
   onClose?: (info: { code: number | null; reason: string | null }) => void
   /** Non-terminal on its own — `onClose` always follows. */
@@ -72,6 +76,11 @@ export interface PlatformWebSocketOptions extends PlatformWebSocketHandlers {
    * miss the proxy entirely.
    */
   protocols?: readonly string[]
+  /**
+   * Gives up on a connection that has not opened yet: the attempt is released
+   * and `createPlatformWebSocket` rejects. End an open one with `close()`.
+   */
+  signal?: AbortSignal
 }
 
 export interface PlatformWebSocket {
@@ -93,24 +102,19 @@ export class PlatformWebSocketHeadersUnsupportedError extends Error {
   }
 }
 
-function decodeBase64(value: string): Uint8Array {
-  const binary = atob(value)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
 async function openNative(
   options: PlatformWebSocketOptions,
   open: (handleId: string) => Promise<string>,
   createHandleId: () => string,
   onPrepared?: (socket: PlatformWebSocket) => void
 ): Promise<PlatformWebSocket> {
+  const { signal } = options
   const id = createHandleId()
   const unlisteners: ConnectorUnlistenFn[] = []
   let closed = false
   let opening = true
   let cancelled = false
+  let closedByPeer = false
   const teardown = () => {
     for (const unlisten of unlisteners) {
       try {
@@ -121,6 +125,12 @@ async function openNative(
     }
     unlisteners.length = 0
   }
+  const giveUp = () => {
+    cancelled = true
+    closed = true
+    teardown()
+  }
+  signal?.addEventListener("abort", giveUp, { once: true })
 
   try {
     unlisteners.push(
@@ -131,7 +141,7 @@ async function openNative(
 
     unlisteners.push(
       await connectorListen<string>(`connectors://ws/${id}/binary`, (event) => {
-        options.onBinary?.(decodeBase64(event.payload))
+        options.onBinary?.(decodeBase64Bytes(event.payload))
       })
     )
     unlisteners.push(
@@ -147,7 +157,10 @@ async function openNative(
         const code = typeof payload?.code === "number" ? payload.code : null
         const reason = typeof payload?.reason === "string" ? payload.reason : null
         teardown()
-        options.onClose?.({ code, reason })
+        // Rust pumps frames as soon as the upgrade succeeds, so a peer that
+        // hangs up at once can overtake the reply to `open`.
+        if (opening) closedByPeer = true
+        else options.onClose?.({ code, reason })
       })
     )
 
@@ -169,6 +182,7 @@ async function openNative(
       },
     }
     onPrepared?.(socket)
+    signal?.throwIfAborted()
     if (cancelled) return socket
     // Rust raises here when the target would be proxied but the user disabled
     // WebSocket proxying. Every listener already exists before the handshake.
@@ -178,11 +192,16 @@ async function openNative(
       await connectorsWsClose(openedId).catch(() => undefined)
       throw new Error("native WebSocket returned a different handle id")
     }
-    if (cancelled) await connectorsWsClose(id)
+    if (cancelled) {
+      await connectorsWsClose(id)
+      signal?.throwIfAborted()
+    } else if (closedByPeer) throw new Error("WebSocket connection closed while opening")
     return socket
   } catch (error) {
     teardown()
     throw error
+  } finally {
+    signal?.removeEventListener("abort", giveUp)
   }
 }
 
@@ -196,11 +215,20 @@ function openBrowser(
   }
   return new Promise((resolve, reject) => {
     const socket = factory(url, options.protocols)
-    let settled = false
+    let opened = false
     let closed = false
+    const { signal } = options
+    const giveUp = () => {
+      closed = true
+      socket.close()
+      reject(signal?.reason)
+    }
+    signal?.addEventListener("abort", giveUp, { once: true })
 
     socket.onopen = () => {
-      settled = true
+      signal?.removeEventListener("abort", giveUp)
+      if (closed) return
+      opened = true
       resolve({
         id: "browser",
         kind: "browser",
@@ -236,22 +264,21 @@ function openBrowser(
       }
     }
     socket.onerror = () => {
+      if (closed) return
       // The browser event carries no diagnostic detail by design (it would
       // leak cross-origin information), so there is nothing better to report.
       options.onError?.("WebSocket error")
       // Before `onopen`, an error is the connect failing — reject rather than
       // resolve a handle whose socket is already dead.
-      if (!settled) {
-        settled = true
-        reject(new Error(`WebSocket connection to ${url} failed`))
-      }
+      if (!opened) reject(new Error(`WebSocket connection to ${url} failed`))
     }
     socket.onclose = (event) => {
       if (closed) return
       closed = true
-      options.onClose?.({ code: event.code ?? null, reason: event.reason || null })
-      if (!settled) {
-        settled = true
+      signal?.removeEventListener("abort", giveUp)
+      if (opened) {
+        options.onClose?.({ code: event.code ?? null, reason: event.reason || null })
+      } else {
         reject(new Error(`WebSocket connection to ${url} closed before opening`))
       }
     }
@@ -289,6 +316,7 @@ export async function createPlatformWebSocket(
     onNativePrepared?: (socket: PlatformWebSocket) => void
   } = {}
 ): Promise<PlatformWebSocket> {
+  options.signal?.throwIfAborted()
   const onTauri = deps.isTauri ?? isTauri
   if (onTauri()) {
     const headers = withSubprotocolHeader(options.headers, options.protocols)

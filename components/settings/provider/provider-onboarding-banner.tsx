@@ -79,21 +79,19 @@ export function ProviderOnboardingBanner({
 
   useEffect(() => {
     if (dismissed || builtInAccess === true) return
-    let active = true
+    const lifetime = new AbortController()
     async function detectRegion() {
-      const result = ipLookupEnabled ? await fetchIpInfo() : null
+      const result = ipLookupEnabled ? await fetchIpInfo({ signal: lifetime.signal }) : null
       // IP describes the current network egress. Offline or opted out, use
       // the device timezone as a hint; UI language does not imply location.
       const country = result?.ok ? result.info.country?.trim().toUpperCase() : undefined
       const inChina = country
         ? country === "CN"
         : CHINA_TIMEZONES.has(Intl.DateTimeFormat().resolvedOptions().timeZone)
-      if (active) setIsInChina(inChina)
+      if (!lifetime.signal.aborted) setIsInChina(inChina)
     }
     void detectRegion()
-    return () => {
-      active = false
-    }
+    return () => lifetime.abort()
   }, [dismissed, builtInAccess, ipLookupEnabled])
 
   const quickSetupProviders = isInChina ? CHINA_QUICK_SETUP_PROVIDERS : QUICK_SETUP_PROVIDERS

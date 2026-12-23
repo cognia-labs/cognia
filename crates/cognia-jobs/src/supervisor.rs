@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cognia_net::proxy_config::application;
 use parking_lot::Mutex;
 use tokio::io::AsyncReadExt;
 use tokio::sync::Notify;
@@ -64,6 +65,8 @@ struct LiveJob {
     /// without a sleep loop.
     notify: Arc<Notify>,
     killed: Arc<AtomicBool>,
+    /// Which proxy policy the job runs under, for as long as it is live.
+    _proxy: application::OwnerRegistration,
 }
 
 /// Listener invoked once per job when it reaches a terminal state.
@@ -583,6 +586,7 @@ impl JobSupervisor {
             output: Arc::new(Mutex::new(output)),
             notify: Arc::new(Notify::new()),
             killed: Arc::new(AtomicBool::new(false)),
+            _proxy: application::register_inherited(application::OwnerKind::BackgroundJob),
         });
         let group = Arc::new(Mutex::new(group));
         self.live
@@ -745,6 +749,8 @@ impl JobSupervisor {
         let output = JobOutput::open(&self.log_dir, &id, Instant::now())
             .map_err(|e| JobError::Spawn(format!("could not open job log: {e}")))?;
 
+        let (proxy_env, proxy) =
+            application::child_network_env_for(application::OwnerKind::BackgroundJob);
         let mut cmd = tokio::process::Command::new(&req.program);
         #[cfg(not(windows))]
         cmd.args(&req.args);
@@ -755,7 +761,7 @@ impl JobSupervisor {
             // job spawned with `env_clear()` is the one outbound path that
             // dials past the proxy the user configured — and on a network that
             // only permits egress through it, simply fails.
-            .envs(cognia_net::proxy_config::child_network_env())
+            .envs(proxy_env)
             // Includes the sidecar's host-resolved workspace port overlay;
             // keep this final so neither ambient nor host defaults replace it.
             .envs(&req.env)
@@ -831,6 +837,7 @@ impl JobSupervisor {
             output: Arc::clone(&output),
             notify: Arc::clone(&notify),
             killed: Arc::clone(&killed),
+            _proxy: proxy,
         });
         self.live.lock().insert(id.clone(), Arc::clone(&live));
 

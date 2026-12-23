@@ -34,6 +34,7 @@ import {
   requestCapacitorHttp,
   serializeCapacitorRequestBody,
   decodeCapacitorResponseBody,
+  requestBudget,
   waitForCapacitorResult,
 } from "@/lib/connectivity/capacitor-http"
 import {
@@ -140,12 +141,14 @@ async function capacitorFetch(
   if (!plugin) throw new PlatformFetchUnavailableError("CapacitorHttp is unavailable")
   const request = new Request(input, init)
   if (request.signal.aborted) throw request.signal.reason
+  const remaining = requestBudget(init?.timeout ?? DEFAULT_TIMEOUT_MS)
   const body = await waitForCapacitorResult(() => serializeCapacitorRequestBody(request), {
     signal: request.signal,
-    timeoutMs: init?.timeout ?? DEFAULT_TIMEOUT_MS,
+    timeoutMs: remaining(),
   })
   const redirectMode = init?.redirect ?? request.redirect
   const disableRedirects = redirectMode === "manual" || redirectMode === "error"
+  const timeoutMs = remaining()
   const response = await requestCapacitorHttp(
     plugin,
     {
@@ -158,10 +161,10 @@ async function capacitorFetch(
       // native stacks answer with base64.
       responseType: init?.binaryResponse ? "blob" : "text",
       ...(disableRedirects ? { disableRedirects: true } : {}),
-      connectTimeout: init?.timeout ?? DEFAULT_TIMEOUT_MS,
-      readTimeout: init?.timeout ?? DEFAULT_TIMEOUT_MS,
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
     },
-    { signal: request.signal, timeoutMs: init?.timeout ?? DEFAULT_TIMEOUT_MS }
+    { signal: request.signal, timeoutMs }
   )
   if (redirectMode === "error" && response.status >= 300 && response.status < 400) {
     throw new TypeError(`Failed to fetch: redirect mode is error (HTTP ${response.status})`)

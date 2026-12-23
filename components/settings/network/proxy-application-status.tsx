@@ -7,10 +7,11 @@
  * "The setting was saved" and "every part of the app now uses it" are two
  * facts. Native HTTP/WebSocket clients read the live policy per connection, so
  * they follow a change on their next connection. A process that was started
- * earlier carries the policy in its environment until it is replaced: the
- * agent runtime (the sidecar) is the one such owner today. `proxy_apply` stops
- * it when it is idle; when a turn was running it is kept, and this panel says
- * so and offers an explicit restart instead of cutting the turn off silently.
+ * earlier carries the policy in its environment until it is replaced.
+ * `proxy_apply` stops the agent runtime (the sidecar) when it is idle; when a
+ * turn was running it is kept, and this panel says so and offers an explicit
+ * restart instead of cutting the turn off silently. Background jobs and plugin
+ * processes are somebody's running work, so they are only counted here.
  *
  * Reads `proxy_get_active` (sanitized: no credentials, no URL). Renders
  * nothing where there is no native Host to ask (web, secondary windows), which
@@ -40,6 +41,12 @@ import type { ProxyActiveStatus, ProxyOwnerApplication } from "@/types/network/p
 /** How often to re-read while an owner is pending, so a restart elsewhere shows up. */
 export const PENDING_REFRESH_MS = 5_000
 
+/** Owners the Host never restarts: a new policy reaches the next one started. */
+const NEXT_START_OWNERS = [
+  { owner: "background-job", label: "owner.backgroundJobs" },
+  { owner: "plugin-process", label: "owner.pluginProcesses" },
+] as const
+
 type Load = { kind: "loading" } | { kind: "failed" } | { kind: "ready"; status: ProxyActiveStatus }
 
 export function ProxyApplicationStatus() {
@@ -68,17 +75,21 @@ export function ProxyApplicationStatus() {
     return () => window.removeEventListener(NETWORK_PROXY_APPLIED_EVENT, onApplied)
   }, [refresh])
 
-  const agentRuntime =
-    load.kind === "ready"
-      ? load.status.applications?.find((row) => row.owner === "agent-runtime")
-      : undefined
+  const applications = (load.kind === "ready" && load.status.applications) || []
+  const agentRuntime = applications.find((row) => row.owner === "agent-runtime")
   const pending = agentRuntime?.state === "restart-pending"
+  const anyPending = applications.some((row) => row.state === "restart-pending")
+  const running = NEXT_START_OWNERS.map(({ owner, label }) => {
+    const rows = applications.filter((row) => row.owner === owner)
+    const outdated = rows.filter((row) => row.state === "restart-pending").length
+    return { owner, label, total: rows.length, outdated }
+  }).filter((group) => group.total > 0)
 
   useEffect(() => {
-    if (!pending) return
+    if (!anyPending) return
     const timer = setInterval(() => void refresh(), PENDING_REFRESH_MS)
     return () => clearInterval(timer)
-  }, [pending, refresh])
+  }, [anyPending, refresh])
 
   const restart = async () => {
     setRestarting(true)
@@ -157,6 +168,30 @@ export function ProxyApplicationStatus() {
           </p>
         )}
       </div>
+
+      {running.length > 0 && (
+        <div className="space-y-2">
+          {running.map(({ owner, label, total, outdated }) => (
+            <div
+              key={owner}
+              className="flex flex-wrap items-center justify-between gap-2"
+              data-testid={`proxy-owner-${owner}`}
+            >
+              <span className="text-sm">{t(label)}</span>
+              <Badge variant={outdated > 0 ? "outline" : "secondary"}>
+                {outdated > 0
+                  ? t("ownerState.outdatedCount", { outdated, total })
+                  : t("ownerState.currentCount", { total })}
+              </Badge>
+            </div>
+          ))}
+          {running.some((group) => group.outdated > 0) && (
+            <p className="text-xs text-muted-foreground">{t("nextStartHint")}</p>
+          )}
+        </div>
+      )}
+
+      <p className="text-xs text-muted-foreground">{t("notCovered")}</p>
 
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>

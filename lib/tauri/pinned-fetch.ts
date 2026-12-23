@@ -36,13 +36,16 @@
  * WSS remains available through the browser stack.
  */
 
+import { decodeBase64Bytes, encodeBytesBase64 } from "@cognia/web-search/bounded-response"
+
+import { isTauri } from "@/lib/platform/detect"
 // CapacitorHttp shim — types + runtime detector are owned by the
 // connectivity layer so the LAN scanner, healthz probe, and this fetch
 // wrapper all speak the same plugin shape.
-import { isTauri } from "@/lib/platform/detect"
 import {
   getCapacitorHttp,
   requestCapacitorHttp,
+  requestBudget,
   serializeCapacitorRequestBody,
   decodeCapacitorResponseBody,
   waitForCapacitorResult,
@@ -86,6 +89,15 @@ export class NativeResponseByteLimitUnavailableError extends Error {
     super(
       `${NATIVE_RESPONSE_BYTE_LIMIT_UNAVAILABLE}: the native HTTP transport cannot attest response byte-limit enforcement`
     )
+  }
+}
+
+/** The answer was larger than the caller's `maxResponseBytes`. */
+export class ResponseByteLimitError extends Error {
+  override name = "ResponseByteLimitError"
+
+  constructor() {
+    super("Response exceeds byte limit")
   }
 }
 
@@ -270,25 +282,6 @@ export interface DesktopPinnedFetchResponse {
   bodyBase64: string
 }
 
-function encodeBytesBase64(bytes: Uint8Array): string {
-  let binary = ""
-  const stride = 0x8000
-  for (let i = 0; i < bytes.length; i += stride) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + stride))
-  }
-  return btoa(binary)
-}
-
-function decodeBase64Bytes(encoded: string): Uint8Array {
-  if (!encoded) return new Uint8Array(0)
-  const binary = atob(encoded)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  return bytes
-}
-
 function flattenHeaders(headers: HeadersInit | undefined): Array<[string, string]> {
   if (!headers) return []
   const pairs: Array<[string, string]> = []
@@ -388,7 +381,7 @@ async function desktopPinnedFetch(
       ? new Uint8Array(0)
       : decodeBase64Bytes(resp.bodyBase64)
   if (init.maxResponseBytes !== undefined && rawBytes.byteLength > init.maxResponseBytes)
-    throw new Error("Response exceeds byte limit")
+    throw new ResponseByteLimitError()
   return buildResponseLike(
     resp.status,
     headerMap,
@@ -474,12 +467,12 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
         const declared = Number(contentLengthHeader)
         if (Number.isFinite(declared) && declared > maxResponseBytes) {
           void response.body?.cancel?.().catch(() => undefined)
-          throw new Error("Response exceeds byte limit")
+          throw new ResponseByteLimitError()
         }
       }
       if (!response.body || typeof response.body.getReader !== "function") {
         const buf = new Uint8Array(await response.arrayBuffer())
-        if (buf.byteLength > maxResponseBytes) throw new Error("Response exceeds byte limit")
+        if (buf.byteLength > maxResponseBytes) throw new ResponseByteLimitError()
         const bodyless =
           new Set([101, 103, 204, 205, 304]).has(response.status) || method === "HEAD"
         return new Response(bodyless ? null : buf, {
@@ -499,7 +492,7 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
           total += value.byteLength
           if (total > maxResponseBytes) {
             await reader.cancel().catch(() => undefined)
-            throw new Error("Response exceeds byte limit")
+            throw new ResponseByteLimitError()
           }
           chunks.push(value)
         }
@@ -524,10 +517,11 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
   }
 
   const method = (init.method ?? "GET").toUpperCase() as CapacitorHttpRequest["method"]
+  const remaining = requestBudget(init.timeoutMs ?? 30_000)
   if (trustMode === "pinned") {
     const attested = await waitForCapacitorResult(() => nativeSpkiPinningAttested(cap), {
       signal: init.signal,
-      timeoutMs: init.timeoutMs ?? 30_000,
+      timeoutMs: remaining(),
     })
     if (!attested) throw new NativePinningUnavailableError()
   }
@@ -536,7 +530,7 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
       () => nativeResponseByteLimitAttested(cap),
       {
         signal: init.signal,
-        timeoutMs: init.timeoutMs ?? 30_000,
+        timeoutMs: remaining(),
       }
     )
     if (!boundedAttested) throw new NativeResponseByteLimitUnavailableError()
@@ -546,11 +540,12 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
     () => serializeCapacitorRequestBody(new Request(url, init)),
     {
       signal: init.signal,
-      timeoutMs: init.timeoutMs ?? 30_000,
+      timeoutMs: remaining(),
     }
   )
 
   const disableRedirects = init.redirect === "manual" || init.redirect === "error"
+  const timeoutMs = remaining()
   const resp = await requestCapacitorHttp(
     cap,
     {
@@ -562,10 +557,10 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
       ...(disableRedirects ? { disableRedirects: true } : {}),
       ...(init.maxResponseBytes !== undefined ? { maxResponseBytes: init.maxResponseBytes } : {}),
       responseType: init.binaryResponse ? "blob" : "text",
-      connectTimeout: 30_000,
-      readTimeout: init.timeoutMs ?? 30_000,
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
     },
-    { signal: init.signal, timeoutMs: init.timeoutMs ?? 30_000 }
+    { signal: init.signal, timeoutMs }
   )
 
   if (init.redirect === "error" && resp.status >= 300 && resp.status < 400) {

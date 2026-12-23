@@ -17,7 +17,7 @@ pub mod wsproxy;
 
 use std::fmt;
 use std::net::IpAddr;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -274,35 +274,14 @@ impl ProxyConfig {
         if self.bypass.is_empty() {
             return false;
         }
-        // Bracket-stripped once, for every branch. `Url::host_str` keeps the
-        // brackets on an IPv6 literal, so the literal comparison below used to
-        // test `"[::1]" == "::1"` and never match — with `::1` in the DEFAULT
-        // bypass list, loopback IPv6 was silently proxied. Mirrors
-        // `normalizeProxyHostForMatch` on the TS side.
-        let host = match url::Url::parse(target_url) {
-            Ok(u) => normalize_host_for_match(u.host_str().unwrap_or("")),
-            Err(_) => return false,
-        };
-        if host.is_empty() {
+        let Ok(target) = url::Url::parse(target_url) else {
             return false;
-        }
-        let target_ip = host.parse::<IpAddr>().ok();
-        self.bypass.iter().any(|raw| {
-            let entry = normalize_host_for_match(raw);
-            if entry.is_empty() {
-                return false;
-            }
-            if let Some((network, prefix)) = parse_cidr(&entry) {
-                target_ip.is_some_and(|target| ip_in_cidr(target, network, prefix))
-            } else if let Some(suffix) = entry.strip_prefix('.') {
-                host == suffix || host.ends_with(&entry)
-            } else {
-                host == entry
-            }
-        })
+        };
+        host_matches_bypass(&self.bypass, target.host_str().unwrap_or(""))
     }
 
-    /// Build a `reqwest::Proxy` honouring the bypass list.
+    /// Build a `reqwest::Proxy` honouring the bypass list. reqwest asks it
+    /// about every connection target, redirect hops included.
     pub fn build_reqwest_proxy(&self) -> Result<Option<reqwest::Proxy>, ProxyError> {
         let Some(url) = self.credentialed_proxy_url()? else {
             return Ok(None);
@@ -315,48 +294,35 @@ impl ProxyConfig {
         })?;
         let bypass = self.bypass.clone();
         let proxy = reqwest::Proxy::custom(move |target| {
-            let host = normalize_host_for_match(target.host_str().unwrap_or(""));
-            let target_ip = host.parse::<IpAddr>().ok();
-            for raw in &bypass {
-                let entry = normalize_host_for_match(raw);
-                if entry.is_empty() {
-                    continue;
-                }
-                let matches = if let Some((network, prefix)) = parse_cidr(&entry) {
-                    target_ip.is_some_and(|target| ip_in_cidr(target, network, prefix))
-                } else if let Some(suffix) = entry.strip_prefix('.') {
-                    host == suffix || host.ends_with(&entry)
-                } else {
-                    host == entry
-                };
-                if matches {
-                    return None;
-                }
-            }
-            Some(parsed_url.clone())
+            (!host_matches_bypass(&bypass, target.host_str().unwrap_or("")))
+                .then(|| parsed_url.clone())
         });
         Ok(Some(proxy))
     }
 
+    /// Bind `builder` to this policy and report the route of `target_url`.
+    ///
+    /// An active policy always installs the per-target connector, even when
+    /// `target_url` itself is bypassed: a client that follows redirects would
+    /// otherwise carry the first host's direct route to a host the policy sends
+    /// through the proxy.
     pub fn apply_reqwest_policy(
         &self,
         builder: reqwest::ClientBuilder,
         target_url: &str,
     ) -> Result<(reqwest::ClientBuilder, ProxyRouteSummary), ProxyError> {
         let route = self.route_for(target_url)?;
-        let builder = match route {
-            ProxyRouteSummary::Direct { .. } => builder.no_proxy(),
-            ProxyRouteSummary::Proxy { .. } => {
-                let proxy = self.build_reqwest_proxy()?.ok_or_else(|| {
-                    ProxyError::new(
-                        ProxyErrorCode::ProxyInvalidConfig,
-                        "active proxy did not produce a connector",
-                    )
-                })?;
-                builder.proxy(proxy)
-            }
-        };
-        Ok((builder, route))
+        Ok((self.bind_reqwest(builder)?, route))
+    }
+
+    fn bind_reqwest(
+        &self,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<reqwest::ClientBuilder, ProxyError> {
+        Ok(match self.build_reqwest_proxy()? {
+            Some(proxy) => builder.proxy(proxy),
+            None => builder.no_proxy(),
+        })
     }
 
     /// Env vars suitable for spawning a child process (the Node sidecar, plugin
@@ -382,6 +348,7 @@ impl ProxyConfig {
             let no_proxy = self.bypass.join(",");
             out.push(("NO_PROXY".to_string(), no_proxy.clone()));
             out.push(("no_proxy".to_string(), no_proxy));
+            out.push((NO_PROXY_EXACT_ENV.to_string(), "1".to_string()));
         }
         out
     }
@@ -486,6 +453,31 @@ pub fn authority(host: &str, port: u16) -> String {
     } else {
         format!("{bare}:{port}")
     }
+}
+
+/// Whether `host` matches a bypass entry: a CIDR, a `.suffix` (the domain and
+/// its subdomains) or an exact host. Mirrors `shouldBypass` in
+/// `lib/network/proxy-config.ts` and the sidecar's fetch interceptor.
+///
+/// `host` may be a bracketed IPv6 literal, as `Url::host_str` returns it.
+fn host_matches_bypass(bypass: &[String], host: &str) -> bool {
+    let host = normalize_host_for_match(host);
+    if host.is_empty() {
+        return false;
+    }
+    let target_ip = host.parse::<IpAddr>().ok();
+    bypass.iter().any(|raw| {
+        let entry = normalize_host_for_match(raw);
+        if entry.is_empty() {
+            false
+        } else if let Some((network, prefix)) = parse_cidr(&entry) {
+            target_ip.is_some_and(|target| ip_in_cidr(target, network, prefix))
+        } else if let Some(suffix) = entry.strip_prefix('.') {
+            host == suffix || host.ends_with(&entry)
+        } else {
+            host == entry
+        }
+    })
 }
 
 /// Lowercase and strip the brackets a URL parser keeps on an IPv6 literal.
@@ -631,6 +623,11 @@ pub fn apply_current(config: ProxyConfig) -> Result<(), ProxyError> {
     Ok(())
 }
 
+/// Tells Cognia's own child processes that `NO_PROXY` holds a bypass list with
+/// the rules of [`host_matches_bypass`], where a plain domain does not cover its
+/// subdomains. Without it they read `NO_PROXY` the conventional way.
+const NO_PROXY_EXACT_ENV: &str = "COGNIA_NO_PROXY_EXACT";
+
 /// Proxy variables a server process is conventionally configured with, in
 /// the order they are consulted. The first non-empty one wins.
 pub const PROXY_ENVIRONMENT_VARIABLES: [&str; 6] = [
@@ -736,18 +733,31 @@ impl ProxyConfig {
                 if entry.is_empty() || entry == "*" {
                     continue;
                 }
+                let entry = conventional_bypass_entry(entry);
                 if !config
                     .bypass
                     .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(entry))
+                    .any(|existing| existing.eq_ignore_ascii_case(&entry))
                 {
-                    config.bypass.push(entry.to_string());
+                    config.bypass.push(entry);
                 }
             }
             break;
         }
         config.validate()?;
         Ok(Some(config))
+    }
+}
+
+/// A conventional `NO_PROXY` entry in the terms of the bypass list: a domain
+/// covers its subdomains there, which this list spells with a leading dot.
+fn conventional_bypass_entry(entry: &str) -> String {
+    let entry = entry.strip_prefix('*').unwrap_or(entry);
+    let is_address = normalize_host_for_match(entry).parse::<IpAddr>().is_ok();
+    if is_address || entry.starts_with('.') || entry.contains('/') || entry == "localhost" {
+        entry.to_string()
+    } else {
+        format!(".{entry}")
     }
 }
 
@@ -848,7 +858,8 @@ pub fn ensure_crypto_provider() {
 ///
 /// reqwest clients share a connection pool per client, so rebuilding costs a
 /// fresh pool; for the call sites here (auth discovery, workspace control
-/// plane) that is far cheaper than being wrong.
+/// plane) that is far cheaper than being wrong. Callers that send many requests
+/// use [`pooled_client`].
 pub fn managed_client(
     builder: reqwest::ClientBuilder,
     target_url: &str,
@@ -861,6 +872,62 @@ pub fn managed_client(
             format!("managed HTTP client build failed: {error}"),
         )
     })
+}
+
+struct PooledClient {
+    revision: u64,
+    client: reqwest::Client,
+}
+
+static POOLED_CLIENT: Mutex<Option<PooledClient>> = Mutex::new(None);
+
+/// Receive window of one pooled HTTP/2 connection. Large enough that several
+/// paused downloads (2 MiB of unread data each) cannot block the other
+/// requests that share their connection.
+const POOLED_HTTP2_CONNECTION_WINDOW: u32 = 32 * 1024 * 1024;
+
+/// The shared client for ordinary requests, bound to the live policy.
+///
+/// Reusing it keeps connections open between requests, which saves the TCP and
+/// TLS handshakes of a client per request. It is rebuilt whenever the policy
+/// revision changes, so a proxy switch applies to the next request.
+///
+/// It decides the route per request, never follows redirects and has no
+/// timeout: the caller owns both ([`crate::guarded_http::send`]).
+pub fn pooled_client() -> Result<reqwest::Client, ProxyError> {
+    let (config, revision) = current_with_revision();
+    let config = config?;
+    let mut slot = POOLED_CLIENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pooled) = slot.as_ref().filter(|pooled| pooled.revision == revision) {
+        return Ok(pooled.client.clone());
+    }
+    ensure_crypto_provider();
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .http2_initial_connection_window_size(POOLED_HTTP2_CONNECTION_WINDOW);
+    let client = config.bind_reqwest(builder)?.build().map_err(|error| {
+        ProxyError::new(
+            ProxyErrorCode::ProxyInvalidConfig,
+            format!("pooled HTTP client build failed: {error}"),
+        )
+    })?;
+    *slot = Some(PooledClient {
+        revision,
+        client: client.clone(),
+    });
+    Ok(client)
+}
+
+/// Forget the pooled connections after a request failed or timed out.
+///
+/// A network change or a sleep can leave connections that look open and never
+/// answer. Requests already running keep theirs; the next one dials again.
+pub fn retire_pooled_client() {
+    *POOLED_CLIENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// Sanitized snapshot of proxy env vars (`HTTPS_PROXY` / `HTTP_PROXY` /
@@ -938,6 +1005,7 @@ pub fn clear_inherited_proxy_environment() {
         "https_proxy",
         "all_proxy",
         "no_proxy",
+        NO_PROXY_EXACT_ENV,
     ] {
         std::env::remove_var(key);
     }
@@ -987,8 +1055,16 @@ pub fn install_uninitialized_proxy_environment() {
 /// without a network grant, and a sandbox deny policy all take precedence:
 /// handing proxy credentials to a process that must not reach the network
 /// would widen its permissions, not narrow them.
+///
+/// A child that outlives the call registers itself instead, through
+/// [`application::child_network_env_for`], so the settings page can tell
+/// which running ones still carry an older policy.
 pub fn child_network_env() -> Vec<(String, String)> {
-    match current() {
+    network_env(current())
+}
+
+fn network_env(policy: Result<ProxyConfig, ProxyError>) -> Vec<(String, String)> {
+    match policy {
         Ok(config) => config.env_vars(),
         Err(_) => {
             let mut out = Vec::new();
@@ -1082,6 +1158,43 @@ mod tests {
     }
 
     #[test]
+    fn turning_websocket_proxying_off_refuses_instead_of_going_direct() {
+        let route = |mode, proxy_websockets, url: &str| {
+            ProxyConfig {
+                mode,
+                protocol: ProxyProtocol::Http,
+                host: "127.0.0.1".into(),
+                port: 7890,
+                bypass: vec![".internal".into()],
+                proxy_websockets,
+                ..ProxyConfig::default()
+            }
+            .websocket_route_for(url)
+        };
+        let public = "wss://gateway.discord.gg/";
+        assert!(matches!(
+            route(ProxyMode::Off, false, public),
+            Ok(ProxyRouteSummary::Direct {
+                reason: DirectReason::Off
+            })
+        ));
+        assert!(matches!(
+            route(ProxyMode::Manual, true, public),
+            Ok(ProxyRouteSummary::Proxy { port: 7890, .. })
+        ));
+        assert!(matches!(
+            route(ProxyMode::Manual, false, "wss://chat.internal/ws"),
+            Ok(ProxyRouteSummary::Direct {
+                reason: DirectReason::Bypass
+            })
+        ));
+        assert_eq!(
+            route(ProxyMode::Manual, false, public).unwrap_err().code,
+            ProxyErrorCode::ProxyConnectFailed
+        );
+    }
+
+    #[test]
     fn default_is_inactive() {
         let cfg = ProxyConfig::default();
         assert!(!cfg.is_active());
@@ -1155,6 +1268,22 @@ mod tests {
     }
 
     #[test]
+    fn should_bypass_follows_the_shared_cases() {
+        let shared: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../protocol/fixtures/proxy-bypass-cases.json"
+        ))
+        .unwrap();
+        let config = ProxyConfig {
+            bypass: serde_json::from_value(shared["bypass"].clone()).unwrap(),
+            ..ProxyConfig::default()
+        };
+        for case in shared["cases"].as_array().unwrap() {
+            let url = case["url"].as_str().unwrap();
+            assert_eq!(config.should_bypass(url), case["direct"], "{url}");
+        }
+    }
+
+    #[test]
     fn should_bypass_matches_domain_suffix() {
         let cfg = ProxyConfig {
             bypass: vec![".internal".to_string()],
@@ -1197,6 +1326,7 @@ mod tests {
         assert_eq!(env.get("https_proxy").unwrap(), "http://127.0.0.1:7890");
         // Default bypass list is non-empty → NO_PROXY is set.
         assert!(env.get("NO_PROXY").unwrap().contains("127.0.0.1"));
+        assert_eq!(env.get("COGNIA_NO_PROXY_EXACT").unwrap(), "1");
     }
 
     #[test]
@@ -1621,7 +1751,10 @@ mod environment_tests {
         let config = ProxyConfig::from_environment(lookup(&[
             ("HTTP_PROXY", "http://other:1"),
             ("HTTPS_PROXY", "http://us%40er:p%3Ass@proxy.corp:3128"),
-            ("no_proxy", ".corp.internal, 10.0.0.0/8,localhost"),
+            (
+                "no_proxy",
+                ".corp.internal, 10.0.0.0/8,localhost,partner.test,*.wild.test,192.0.2.7",
+            ),
         ]))
         .unwrap()
         .expect("a policy");
@@ -1638,11 +1771,16 @@ mod environment_tests {
                 "127.0.0.1",
                 "::1",
                 ".corp.internal",
-                "10.0.0.0/8"
+                "10.0.0.0/8",
+                ".partner.test",
+                ".wild.test",
+                "192.0.2.7"
             ]
         );
         assert!(config.should_bypass("http://127.0.0.1:47823/v1/models"));
         assert!(config.should_bypass("https://llm.corp.internal/v1"));
+        assert!(config.should_bypass("https://partner.test/"));
+        assert!(config.should_bypass("https://api.partner.test/"));
         assert!(!config.should_bypass("https://api.anthropic.com/v1/messages"));
     }
 

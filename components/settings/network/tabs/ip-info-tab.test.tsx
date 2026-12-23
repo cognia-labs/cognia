@@ -20,6 +20,20 @@ jest.mock("@/stores/settings", () => ({
 
 jest.mock("@/lib/network/ip-info", () => ({
   fetchIpInfo: jest.fn(),
+  onIpInfoReset: jest.fn(() => () => {}),
+}))
+let tauri = false
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isTauri: () => tauri,
+}))
+let snapshot: Record<string, unknown> = {}
+jest.mock("@/hooks/use-network-snapshot", () => ({
+  useNetworkSnapshot: () => ({ loading: false, snapshot, refresh: jest.fn() }),
+}))
+const writeClipboardText = jest.fn((_text: string) => Promise.resolve())
+jest.mock("@/lib/tauri/clipboard", () => ({
+  writeClipboardText: (text: string) => writeClipboardText(text),
 }))
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -40,6 +54,9 @@ beforeEach(() => {
   fetchIpInfoMock.mockReset()
   fetchIpInfoMock.mockResolvedValue({ ok: true, info: { ip: "1.2.3.4" } })
   mockedSettings = { networkProxy: { ...DEFAULT_NETWORK_PROXY_SETTINGS } }
+  tauri = false
+  snapshot = { interfaces: [], activeTunnels: [], systemProxy: null }
+  writeClipboardText.mockClear()
 })
 
 describe("NetworkIpInfoTab", () => {
@@ -98,5 +115,78 @@ describe("NetworkIpInfoTab", () => {
     fetchIpInfoMock.mockReturnValue(new Promise(() => {}))
     render(<NetworkIpInfoTab />)
     expect(screen.getByTestId("ip-info-loading")).toBeInTheDocument()
+  })
+
+  describe("on a desktop with an active proxy", () => {
+    const manualProxy = {
+      ...DEFAULT_NETWORK_PROXY_SETTINGS,
+      mode: "manual",
+      host: "127.0.0.1",
+      port: 7890,
+    }
+    const bypassCalls = () =>
+      fetchIpInfoMock.mock.calls.filter(([options]) => options?.bypassProxy === true)
+
+    beforeEach(() => {
+      tauri = true
+      mockedSettings = { networkProxy: manualProxy }
+      fetchIpInfoMock.mockImplementation(async ({ bypassProxy }) =>
+        bypassProxy
+          ? { ok: true, info: { ip: "198.51.100.9" } }
+          : { ok: true, info: { ip: "203.0.113.7" } }
+      )
+    })
+
+    it("goes around the proxy only when asked to compare (D01)", async () => {
+      await mount()
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText("ipInfo.refresh"))
+      })
+      expect(bypassCalls()).toHaveLength(0)
+      expect(screen.queryByTestId("ip-info-direct")).not.toBeInTheDocument()
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("ip-info-compare"))
+      })
+      expect(bypassCalls()).toHaveLength(1)
+      expect(screen.getByTestId("ip-info-direct")).toHaveTextContent("198.51.100.9")
+    })
+
+    it("shows the proxy's address while the direct lookup is still out (D03)", async () => {
+      fetchIpInfoMock.mockImplementation(({ bypassProxy }) =>
+        bypassProxy
+          ? new Promise(() => {})
+          : Promise.resolve({ ok: true, info: { ip: "203.0.113.7" } })
+      )
+      await mount()
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("ip-info-compare"))
+      })
+      expect(screen.getByText("203.0.113.7")).toBeInTheDocument()
+    })
+  })
+
+  it("offers no comparison where there is no proxy to go around", async () => {
+    tauri = true
+    await mount()
+    expect(screen.queryByTestId("ip-info-compare")).not.toBeInTheDocument()
+  })
+
+  it("says so when the system does not report its resolvers", async () => {
+    snapshot = { ...snapshot, dnsServers: null }
+    await mount()
+    expect(screen.getByTestId("ip-info-dns")).toHaveTextContent("ipInfo.dnsUnknown")
+  })
+
+  it("masks resolver addresses in the copied diagnostics", async () => {
+    snapshot = { ...snapshot, dnsServers: ["10.20.30.53"] }
+    await mount()
+    expect(screen.getByTestId("ip-info-dns")).toHaveTextContent("10.20.30.53")
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("ip-info-copy"))
+    })
+    const copied = writeClipboardText.mock.calls[0]?.[0]
+    expect(copied).toContain("DNS: 10.20.")
+    expect(copied).not.toContain("10.20.30.53")
   })
 })

@@ -266,7 +266,7 @@ it.each(["deepinfra", "togetherai", "qwen"])(
       blockPrivate?: boolean
     }[] = []
     jest.mocked(invoke).mockImplementation(async (cmd, args) => {
-      if (cmd === "proxy_get_active") return {}
+      if (cmd === "proxy_http_prepare") return "admission"
       if (cmd !== "proxy_http_request") throw Error("unexpected " + cmd)
       const { input } = args as { input: (typeof requests)[number] }
       requests.push(input)

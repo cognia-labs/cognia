@@ -1,12 +1,14 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import MobileNetworkPage from "./page"
 import { useCompanionConfig } from "@/hooks/companion/use-companion-config"
 import { getStatus, subscribe } from "@/lib/capacitor/network"
+import { useConnectionState } from "@/hooks/companion/use-connection-state"
 import { fetchIpInfo } from "@/lib/network/ip-info"
+import { NETWORK_PROXY_APPLIED_EVENT } from "@/lib/network/proxy-events"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 
 jest.mock("@/hooks/companion/use-companion-config")
@@ -16,7 +18,9 @@ jest.mock("@/lib/capacitor/network", () => ({
 }))
 jest.mock("@/lib/network/ip-info", () => ({
   fetchIpInfo: jest.fn(),
+  onIpInfoReset: jest.fn(() => () => {}),
 }))
+jest.mock("@/hooks/companion/use-connection-state", () => ({ useConnectionState: jest.fn() }))
 jest.mock("@/lib/network/proxy-fetch", () => ({
   proxyFetch: jest.fn(),
 }))
@@ -36,6 +40,7 @@ const mockPaired = (paired: boolean) =>
 beforeEach(() => {
   jest.clearAllMocks()
   mockPaired(true)
+  ;(useConnectionState as jest.Mock).mockReturnValue("connected")
   ;(getStatus as jest.Mock).mockResolvedValue({
     kind: "ok",
     status: { connected: true, connectionType: "wifi" },
@@ -97,5 +102,58 @@ describe("MobileNetworkPage", () => {
     expect(screen.getByTestId("rendezvous-signaling")).toBeInTheDocument()
     expect(screen.getByTestId("rendezvous-stun")).toBeInTheDocument()
     expect(screen.getByTestId("rendezvous-turn")).toBeInTheDocument()
+  })
+
+  it("keeps an offline desktop apart from a relay that answers (D05)", async () => {
+    ;(useConnectionState as jest.Mock).mockReturnValue("offline")
+    render(<MobileNetworkPage />)
+    await waitFor(() => expect(screen.getByTestId("network-type")).toHaveTextContent("Wi-Fi"))
+    fireEvent.click(screen.getByTestId("network-relay-probe-btn"))
+    await waitFor(() => expect(screen.getByTestId("network-relay-rtt")).toBeInTheDocument())
+    expect(screen.getByTestId("network-host")).toHaveTextContent("Offline")
+    expect(screen.getByTestId("network-status")).toHaveTextContent("Online")
+  })
+
+  it("claims nothing about a desktop that is not paired", async () => {
+    mockPaired(false)
+    render(<MobileNetworkPage />)
+    await waitFor(() => expect(screen.getByTestId("network-type")).toHaveTextContent("Wi-Fi"))
+    expect(screen.queryByTestId("network-host")).toBeNull()
+  })
+
+  it("marks a relay measurement as old once the network has changed (D05)", async () => {
+    render(<MobileNetworkPage />)
+    fireEvent.click(screen.getByTestId("network-relay-probe-btn"))
+    await waitFor(() =>
+      expect(screen.getByTestId("network-relay-sampled-at")).toHaveTextContent(/^Measured at \S+$/)
+    )
+    const chip = screen.getByTestId("network-quality-chip")
+    await waitFor(() => expect(chip).toHaveAttribute("data-reachability", "online-verified"))
+    expect(chip).toHaveTextContent("ms")
+
+    act(() => {
+      window.dispatchEvent(new Event(NETWORK_PROXY_APPLIED_EVENT))
+    })
+    expect(screen.getByTestId("network-relay-sampled-at")).toHaveTextContent(
+      "before the network changed"
+    )
+    await waitFor(() => expect(chip).toHaveAttribute("data-reachability", "unknown"))
+    expect(chip).not.toHaveTextContent("ms")
+  })
+
+  it("drops a probe the network changed under", async () => {
+    let answer: (response: unknown) => void = () => {}
+    ;(proxyFetch as jest.Mock).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    render(<MobileNetworkPage />)
+    fireEvent.click(screen.getByTestId("network-relay-probe-btn"))
+    expect(screen.getByTestId("network-relay-probe-btn")).toBeDisabled()
+
+    act(() => {
+      window.dispatchEvent(new Event(NETWORK_PROXY_APPLIED_EVENT))
+    })
+    expect((proxyFetch as jest.Mock).mock.calls[0][1].signal.aborted).toBe(true)
+    expect(screen.getByTestId("network-relay-probe-btn")).toBeEnabled()
+    await act(async () => answer({ ok: true, status: 200 }))
+    expect(screen.queryByTestId("network-relay-rtt")).toBeNull()
   })
 })

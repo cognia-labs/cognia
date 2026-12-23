@@ -32,18 +32,23 @@
  */
 
 import { Channel, invoke } from "@tauri-apps/api/core"
+import { decodeBase64Bytes, isBodylessResponse } from "@cognia/web-search/bounded-response"
 
 import { isTauri } from "@/lib/tauri"
 import { instrumentHttpFetch } from "@/lib/network/platform-fetch"
-import { headerRecord } from "@/lib/network/proxy-fetch"
+import { bodyBase64, describeResponse, headerRecord } from "@/lib/network/proxy-fetch"
 
 export interface StreamingFetchOptions extends RequestInit {
-  /** Bounds the response *head* only. A stream body is unbounded by design. */
+  /**
+   * Bounds everything up to the response *head*: connecting, redirects and
+   * waiting for the status. A stream body is unbounded by design.
+   */
   connectTimeout?: number
   /**
-   * Maximum silence between body chunks. Omit to leave the stream open
-   * indefinitely — what a subscription wants. SSE callers should set this
-   * above the origin's keep-alive interval so a dead peer is still detected.
+   * Maximum silence between body chunks, on every shell. Omit to leave the
+   * stream open indefinitely — what a subscription wants. SSE callers should
+   * set this above the origin's keep-alive interval so a dead peer is still
+   * detected.
    */
   readTimeout?: number
   /** Reject private/loopback/link-local targets in the native boundary. */
@@ -70,6 +75,8 @@ interface StreamOpenInput {
 interface StreamOpenOutput {
   requestId: string
   status: number
+  /** The address that answered, after redirects. */
+  url?: string
   headers: Record<string, string>
 }
 
@@ -77,12 +84,6 @@ type StreamEvent =
   | { kind: "chunk"; seq: number; bodyBase64: string }
   | { kind: "error"; message: string }
   | { kind: "end" }
-
-/**
- * Statuses whose `Response` MUST have a null body. Same list as the buffered
- * bridge — a zero-length stream is still a body and the constructor throws.
- */
-const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304])
 
 function requestId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `proxy-stream-${Date.now()}-${Math.random()}`
@@ -96,49 +97,53 @@ function abortError(): Error {
   return error
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ""
-  const chunkSize = 0x8000
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
-  }
-  return btoa(binary)
-}
-
-function base64ToBytes(value: string): Uint8Array {
-  const binary = atob(value)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
-async function bodyBase64(request: Request): Promise<string | undefined> {
-  if (request.method === "GET" || request.method === "HEAD") return undefined
-  const bytes = new Uint8Array(await request.clone().arrayBuffer())
-  return bytes.length > 0 ? bytesToBase64(bytes) : undefined
-}
+/**
+ * Received bytes the native side may be left waiting for before they are
+ * acknowledged: half of `MAX_UNACKED_BYTES` in
+ * `src-tauri/src/proxy_config/stream.rs`. Below it the native window is open
+ * anyway, so a token stream costs no acknowledgement calls at all. Above it
+ * every chunk handed over is acknowledged at once, which is what keeps a slow
+ * reader's stream from being taken for a stalled one.
+ */
+export const ACK_THRESHOLD_BYTES = 2 * 1024 * 1024
 
 /**
  * Bridge one native stream onto a `ReadableStream`.
  *
+ * Build it before `proxy_http_stream_open` is invoked: the native side starts
+ * sending as soon as it has the head, so chunks (and even the end) can arrive
+ * before the command's own answer, and a channel without a handler drops them.
+ *
  * Chunks arrive on the channel whether or not the consumer is reading, so they
- * queue here and each is acknowledged only once handed to the consumer. That
+ * queue here and count as acknowledged only once handed to the consumer. The
  * ack is the flow-control signal the Rust side pauses on — without it a fast
  * origin and a slow reader reproduce the buffered bridge's memory problem.
  */
 function nativeBodyStream(
   id: string,
-  channel: Channel<StreamEvent>,
   onDone: () => void
-): { stream: ReadableStream<Uint8Array>; abort: (reason: Error) => void } {
+): {
+  channel: Channel<StreamEvent>
+  stream: ReadableStream<Uint8Array>
+  abort: (reason: Error) => void
+} {
   const queue: Uint8Array[] = []
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined
   let ended = false
   let failure: Error | undefined
   let cancelled = false
 
-  const ack = (bytes: number) => {
-    void invoke("proxy_http_stream_ack", { requestId: id, bytes }).catch(() => undefined)
+  /** Received and not yet acknowledged, and the part of it already handed over. */
+  let outstanding = 0
+  let handedOver = 0
+
+  const ack = () => {
+    if (handedOver === 0 || outstanding < ACK_THRESHOLD_BYTES) return
+    void invoke("proxy_http_stream_ack", { requestId: id, bytes: handedOver }).catch(
+      () => undefined
+    )
+    outstanding -= handedOver
+    handedOver = 0
   }
 
   const drain = () => {
@@ -146,8 +151,9 @@ function nativeBodyStream(
     while (queue.length > 0 && (controller.desiredSize ?? 1) > 0) {
       const chunk = queue.shift()!
       controller.enqueue(chunk)
-      ack(chunk.byteLength)
+      handedOver += chunk.byteLength
     }
+    ack()
     if (queue.length > 0 || !ended) return
     // Terminate only once the controller itself has nothing buffered.
     // `desiredSize > 0` is that signal, and it matters because `error()`
@@ -162,13 +168,17 @@ function nativeBodyStream(
     onDone()
   }
 
+  const channel = new Channel<StreamEvent>()
   channel.onmessage = (event) => {
     if (cancelled) return
     switch (event.kind) {
-      case "chunk":
-        queue.push(base64ToBytes(event.bodyBase64))
+      case "chunk": {
+        const chunk = decodeBase64Bytes(event.bodyBase64)
+        queue.push(chunk)
+        outstanding += chunk.byteLength
         drain()
         break
+      }
       case "error":
         // Recorded, not raised: `end` always follows, and surfacing the error
         // there keeps termination on a single path.
@@ -216,7 +226,7 @@ function nativeBodyStream(
     onDone()
   }
 
-  return { stream, abort }
+  return { channel, stream, abort }
 }
 
 async function tauriStreamingFetch(
@@ -241,19 +251,12 @@ async function tauriStreamingFetch(
   }
   if (request.signal.aborted) throw abortError()
 
-  const channel = new Channel<StreamEvent>()
-  // Set once the body stream exists. Before that, an abort can only cancel the
-  // native side — there is no stream to error yet, and `open` rejects instead.
-  // A holder rather than a `let`: the abort listener closes over it and reads
-  // it before the assignment below, which is exactly the shape `prefer-const`
-  // rejects.
-  const abortBody: { current?: (reason: Error) => void } = {}
-  const onAbort = () => {
-    if (abortBody.current) abortBody.current(abortError())
-    else void invoke("proxy_http_stream_cancel", { requestId: id }).catch(() => undefined)
-  }
-  request.signal.addEventListener("abort", onAbort, { once: true })
   const detachAbort = () => request.signal.removeEventListener("abort", onAbort)
+  const { channel, stream, abort } = nativeBodyStream(id, detachAbort)
+  // Also cancels an open that has not answered yet: the native side remembers
+  // a cancel that overtakes the open and then refuses to send the request.
+  const onAbort = () => abort(abortError())
+  request.signal.addEventListener("abort", onAbort, { once: true })
 
   let head: StreamOpenOutput
   try {
@@ -267,39 +270,88 @@ async function tauriStreamingFetch(
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`Proxy stream failed: ${message}`, { cause: error })
   }
+  if (request.signal.aborted) throw abortError()
 
-  const headers = new Headers(head.headers)
-  if (NULL_BODY_STATUSES.has(head.status)) {
-    // No body will ever arrive; release the native side rather than leaving a
-    // task parked on a stream nobody reads.
-    void invoke("proxy_http_stream_cancel", { requestId: id }).catch(() => undefined)
-    detachAbort()
-    return new Response(null, { status: head.status, headers })
+  let body: ReadableStream<Uint8Array> | null = stream
+  if (isBodylessResponse(head, request.method)) {
+    // Nobody will read this body; release the native side instead of leaving a
+    // task parked on it.
+    void stream.cancel()
+    body = null
   }
+  const response = new Response(body, { status: head.status, headers: new Headers(head.headers) })
+  return describeResponse(response, request.url, head.url)
+}
 
-  const { stream, abort } = nativeBodyStream(id, channel, detachAbort)
-  abortBody.current = abort
-  // A signal that fired between `open` resolving and this assignment already
-  // cancelled the native side; error the body now so the caller does not read
-  // a stream that will only ever close empty.
-  if (request.signal.aborted) abort(abortError())
-  return new Response(stream, { status: head.status, headers })
+/**
+ * Fail a browser body that stays silent for `limitMs`, and stop the request.
+ *
+ * The clock runs only while a read is waiting on the network, so a consumer
+ * that is slow to read is not mistaken for a silent server.
+ */
+function withReadTimeout(
+  body: ReadableStream<Uint8Array>,
+  limitMs: number
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader()
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          const { done, value } = await Promise.race([
+            reader.read(),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(
+                () => reject(new Error("read body failed: the server went silent")),
+                limitMs
+              )
+            }),
+          ])
+          if (done) controller.close()
+          else controller.enqueue(value)
+        } catch (error) {
+          controller.error(error)
+          void reader.cancel(error).catch(() => undefined)
+        } finally {
+          clearTimeout(timer)
+        }
+      },
+      cancel: (reason) => reader.cancel(reason),
+    },
+    { highWaterMark: 0 }
+  )
 }
 
 async function browserStreamingFetch(
   input: RequestInfo | URL,
   init: StreamingFetchOptions = {}
 ): Promise<Response> {
-  // `connectTimeout` maps onto an abort because the browser exposes no
-  // head-only deadline; `readTimeout` and `blockPrivateHosts` are native-only
-  // guards with no browser equivalent, and silently dropping them here is
-  // correct — the shell that needs them is the one that has them.
   const {
     connectTimeout,
-    readTimeout: _readTimeout,
+    readTimeout,
     blockPrivateHosts: _blockPrivateHosts,
     ...requestInit
   } = init
+  const response = await browserHead(input, requestInit, connectTimeout)
+  if (!readTimeout || !response.body) return response
+  const guarded = new Response(withReadTimeout(response.body, readTimeout), response)
+  return Object.defineProperties(guarded, {
+    url: { value: response.url },
+    redirected: { value: response.redirected },
+    type: { value: response.type },
+  })
+}
+
+/**
+ * The browser's own fetch. `connectTimeout` maps onto an abort because the
+ * browser exposes no head-only deadline.
+ */
+async function browserHead(
+  input: RequestInfo | URL,
+  requestInit: RequestInit,
+  connectTimeout: number | undefined
+): Promise<Response> {
   if (!connectTimeout) return fetch(input, requestInit)
 
   const request = new Request(input, requestInit)

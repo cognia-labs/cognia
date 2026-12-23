@@ -15,6 +15,8 @@
  * explicit native capability attestation at its caller.
  */
 
+import { decodeBase64Bytes, encodeBytesBase64 } from "@cognia/web-search/bounded-response"
+
 export interface CapacitorHttpResponse {
   data: unknown
   status: number
@@ -54,8 +56,19 @@ export interface CapacitorHttpRequest {
 }
 
 /**
- * Cancel the JS wait and discard late results. Stock CapacitorHttp cannot
- * cancel native I/O; connect/read timeouts still bound that operation.
+ * One time budget for every step of a request: what is left of `timeoutMs`,
+ * in whole milliseconds.
+ */
+export function requestBudget(timeoutMs: number): () => number {
+  const end = performance.now() + timeoutMs
+  return () => Math.max(0, Math.ceil(end - performance.now()))
+}
+
+/**
+ * Cancel the JS wait and discard late results. A step whose time is already
+ * used up never starts. Stock CapacitorHttp cannot cancel native I/O, so a
+ * request that was sent may still take effect on the server; connect/read
+ * timeouts bound how long it runs on.
  */
 export function waitForCapacitorResult<T>(
   start: () => Promise<T>,
@@ -63,7 +76,9 @@ export function waitForCapacitorResult<T>(
 ): Promise<T> {
   const { signal, timeoutMs } = options
   const abortReason = () => signal?.reason ?? new DOMException("Request aborted", "AbortError")
+  const timedOut = () => new DOMException("Request timed out", "TimeoutError")
   if (signal?.aborted) return Promise.reject(abortReason())
+  if (timeoutMs !== undefined && timeoutMs <= 0) return Promise.reject(timedOut())
   return new Promise((resolve, reject) => {
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -78,10 +93,7 @@ export function waitForCapacitorResult<T>(
     const onAbort = () => finish(true, abortReason())
     signal?.addEventListener("abort", onAbort, { once: true })
     if (timeoutMs !== undefined) {
-      timer = setTimeout(
-        () => finish(true, new DOMException("Request timed out", "TimeoutError")),
-        timeoutMs
-      )
+      timer = setTimeout(() => finish(true, timedOut()), timeoutMs)
     }
     try {
       start().then(
@@ -217,19 +229,8 @@ export async function serializeCapacitorRequestBody(request: Request): Promise<{
     return { headers, data: await request.text() }
   }
   if (!contentType) headers["content-type"] = "application/octet-stream"
-  const bytes = new Uint8Array(await request.arrayBuffer())
-  let binary = ""
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
-  }
-  return { headers, data: btoa(binary), dataType: "file" }
-}
-
-function decodeBase64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(encoded)
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length))
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-  return bytes
+  const data = encodeBytesBase64(new Uint8Array(await request.arrayBuffer()))
+  return { headers, data, dataType: "file" }
 }
 
 /** Native JSON responses are parsed even when blob was requested. */
@@ -256,7 +257,7 @@ export function decodeCapacitorResponseBody(
       // decodes to valid JSON text (so iOS native-parsed JSON strings are kept).
       if (!contentType.includes("application/json")) {
         try {
-          const bytes = decodeBase64ToBytes(response.data)
+          const bytes = decodeBase64Bytes(response.data)
           const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
           JSON.parse(text)
           return bytes
@@ -267,7 +268,7 @@ export function decodeCapacitorResponseBody(
       return JSON.stringify(response.data)
     }
     try {
-      return decodeBase64ToBytes(response.data)
+      return decodeBase64Bytes(response.data)
     } catch {
       if (response.status >= 400) return response.data
       throw new Error("CapacitorHttp returned invalid base64 for binaryResponse")

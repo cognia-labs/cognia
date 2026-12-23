@@ -209,7 +209,7 @@ describe("StatusBarNetwork", () => {
     meter = makeMeter({
       interfaces: [{ name: "en0", rxBytes: 10, txBytes: 5, kind: "wifi", ipv4: ["192.168.1.55"] }],
       activeTunnels: [{ name: "utun4", kind: "tun", ipv4: ["198.18.0.1"] }],
-      latency: sample(142, { dnsMs: 12, tcpMs: 24, tlsMs: 48, ttfbMs: 58 }),
+      latency: sample(142, { dnsMs: 12, tcpMs: 24, tlsMs: 48 }),
     })
     render(<StatusBarNetwork />)
     await user.click(screen.getByTestId("status-network"))

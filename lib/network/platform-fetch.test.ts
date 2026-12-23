@@ -187,6 +187,7 @@ describe("createPlatformFetch", () => {
       url: "https://cdn.test/v.mp4",
     })
     getCapacitorHttp.mockReturnValue({ request })
+    const clock = jest.spyOn(performance, "now").mockReturnValue(0)
     const platformFetch = createPlatformFetch({ kind: "capacitor" })
 
     const response = await platformFetch("https://cdn.test/v.mp4", {
@@ -202,15 +203,51 @@ describe("createPlatformFetch", () => {
       })
     )
     expect(Array.from(new Uint8Array(await response.arrayBuffer()))).toEqual([0, 1, 2, 253])
+    clock.mockRestore()
   })
 
   it("keeps the 30 s text defaults when the caller asks for neither", async () => {
     const request = jest.fn().mockResolvedValue({ data: "{}", status: 200, headers: {}, url: "" })
     getCapacitorHttp.mockReturnValue({ request })
+    const clock = jest.spyOn(performance, "now").mockReturnValue(0)
     await createPlatformFetch({ kind: "capacitor" })("https://diag.test/v1/groups")
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({ responseType: "text", connectTimeout: 30_000, readTimeout: 30_000 })
     )
+    clock.mockRestore()
+  })
+
+  it("spends one budget on encoding the body and sending it (S09)", async () => {
+    const request = jest.fn().mockResolvedValue({ data: "{}", status: 200, headers: {}, url: "" })
+    getCapacitorHttp.mockReturnValue({ request })
+    let now = 0
+    const clock = jest.spyOn(performance, "now").mockImplementation(() => now)
+    const encode = (ms: number) => () => {
+      now += ms
+      return Promise.resolve(new ArrayBuffer(1))
+    }
+    const encoding = jest.spyOn(Request.prototype, "arrayBuffer")
+    const upload = () =>
+      createPlatformFetch({ kind: "capacitor" })("https://diag.test/upload", {
+        method: "POST",
+        body: new Uint8Array(1),
+        timeout: 1_000,
+      })
+    try {
+      encoding.mockImplementationOnce(encode(400))
+      await upload()
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({ connectTimeout: 600, readTimeout: 600 })
+      )
+      // Nothing is sent once the time is used up: the caller already gave up on it.
+      request.mockClear()
+      encoding.mockImplementationOnce(encode(1_000))
+      await expect(upload()).rejects.toMatchObject({ name: "TimeoutError" })
+      expect(request).not.toHaveBeenCalled()
+    } finally {
+      encoding.mockRestore()
+      clock.mockRestore()
+    }
   })
 
   it("passes the timeout to the desktop bridge and drops the binary hint", async () => {

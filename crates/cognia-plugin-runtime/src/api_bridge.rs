@@ -1022,10 +1022,12 @@ async fn handle_auth(
             .await
             .map_err(|error| {
                 PluginApiError::new(
-                    if error == cognia_net::oauth_exchange::ConfidentialExchangeError::Timeout {
-                        "TIMEOUT"
-                    } else {
-                        "INVALID_REQUEST"
+                    match error {
+                        cognia_net::oauth_exchange::ConfidentialExchangeError::Timeout => "TIMEOUT",
+                        cognia_net::oauth_exchange::ConfidentialExchangeError::RateLimited => {
+                            "RATE_LIMITED"
+                        }
+                        _ => "INVALID_REQUEST",
                     },
                     error.to_string(),
                 )
@@ -2296,7 +2298,10 @@ pub(crate) fn shell_command(
     args: &[String],
     cwd: Option<&str>,
     env: &HashMap<String, String>,
-) -> std::process::Command {
+) -> (
+    std::process::Command,
+    cognia_net::proxy_config::application::OwnerRegistration,
+) {
     let mut cmd = std::process::Command::new(command);
     cmd.args(args);
     if let Some(c) = cwd {
@@ -2312,14 +2317,15 @@ pub(crate) fn shell_command(
     // takes the same route as every other outbound path — and, while
     // the policy is uninitialized or blocked, the same black hole, so
     // this is not the one child that escapes by being early.
-    for (key, value) in cognia_net::proxy_config::child_network_env() {
-        cmd.env(key, value);
-    }
+    let (proxy_env, proxy) = cognia_net::proxy_config::application::child_network_env_for(
+        cognia_net::proxy_config::application::OwnerKind::PluginProcess,
+    );
+    cmd.envs(proxy_env);
     // The caller's own env last: an explicit override still wins.
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd
+    (cmd, proxy)
 }
 
 /// Spawn an allow-listed command on a blocking pool, enforce a wall-clock
@@ -2336,7 +2342,7 @@ async fn run_shell_exec(
     let bounded_timeout_ms = timeout_ms.clamp(1, MAX_SHELL_TIMEOUT_MS);
     let out = tokio::task::spawn_blocking(
         move || -> std::result::Result<(i32, String, String), String> {
-            let mut cmd = shell_command(&command, &args, cwd.as_deref(), &env);
+            let (mut cmd, _proxy) = shell_command(&command, &args, cwd.as_deref(), &env);
             let mut child = cmd
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())

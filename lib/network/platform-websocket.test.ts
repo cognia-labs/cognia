@@ -166,6 +166,46 @@ describe("createPlatformWebSocket on Tauri", () => {
     expect(onMessage).toHaveBeenCalledWith("first")
   })
 
+  it("rejects, once, when the peer closes before the open call returns", async () => {
+    const onClose = jest.fn()
+    connectorsWsOpen.mockImplementationOnce(async () => {
+      emit(`connectors://ws/${HANDLE_ID}/close`, { code: 1011, reason: "restarting" })
+      return HANDLE_ID
+    })
+
+    await expect(
+      createPlatformWebSocket("wss://agent.example.com/acp", { onClose })
+    ).rejects.toThrow("closed while opening")
+    expect(onClose).not.toHaveBeenCalled()
+    expect(listeners.size).toBe(0)
+  })
+
+  it("releases a native handshake that is given up", async () => {
+    const lifetime = new AbortController()
+    const reply = Promise.withResolvers<string>()
+    connectorsWsOpen.mockReturnValue(reply.promise)
+    const onClose = jest.fn()
+    const pending = createPlatformWebSocket("wss://sync.example.com/socket", {
+      signal: lifetime.signal,
+      onClose,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    lifetime.abort(new Error("stopped"))
+    expect(listeners.size).toBe(0)
+    reply.resolve(HANDLE_ID)
+    await expect(pending).rejects.toThrow("stopped")
+    expect(connectorsWsClose).toHaveBeenCalledWith(HANDLE_ID)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("leaves an open connection to close(), not to the signal that guarded opening it", async () => {
+    const lifetime = new AbortController()
+    await createPlatformWebSocket("wss://sync.example.com/socket", { signal: lifetime.signal })
+    lifetime.abort()
+    expect(connectorsWsClose).not.toHaveBeenCalled()
+    expect(listeners.size).toBeGreaterThan(0)
+  })
+
   it("propagates the native refusal when WebSocket proxying is disabled", async () => {
     // Rust's `websocket_route_for` fails rather than dialling direct. Swallowing
     // that would route the connection around a proxy the user chose.
@@ -474,6 +514,24 @@ describe("createPlatformWebSocket off Tauri", () => {
     socket.__error()
 
     await expect(pending).rejects.toThrow("failed")
+  })
+
+  it("closes a socket that is given up before it opened", async () => {
+    const socket = fakeSocket()
+    const lifetime = new AbortController()
+    const onError = jest.fn()
+    const pending = createPlatformWebSocket(
+      "wss://sync.example.com/socket",
+      { signal: lifetime.signal, onError },
+      { socketFactory: () => socket }
+    )
+    lifetime.abort(new Error("stopped"))
+    await expect(pending).rejects.toThrow("stopped")
+    expect(socket.closeCalls).toBe(1)
+    // What a browser fires for a connection closed while connecting.
+    socket.__error()
+    socket.__close(1006, "")
+    expect(onError).not.toHaveBeenCalled()
   })
 
   it("reports a close after opening without rejecting the settled handle", async () => {

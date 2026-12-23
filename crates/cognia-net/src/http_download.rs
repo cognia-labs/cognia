@@ -47,6 +47,38 @@ pub async fn read_bounded_response(
     Ok(body)
 }
 
+/// How much of a rejected response is kept for the error message.
+pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// How long to wait for a rejected response's body.
+const ERROR_BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Read the start of an error response, for the message shown to the user.
+///
+/// Never fails and never grows past [`MAX_ERROR_BODY_BYTES`]: whatever arrived
+/// before the limit, a transport error or the deadline is returned.
+pub async fn read_error_body(response: reqwest::Response) -> String {
+    use futures_util::StreamExt as _;
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    let _ = tokio::time::timeout(ERROR_BODY_TIMEOUT, async {
+        while let Some(Ok(chunk)) = stream.next().await {
+            let room = MAX_ERROR_BODY_BYTES - body.len();
+            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if body.len() == MAX_ERROR_BODY_BYTES {
+                break;
+            }
+        }
+    })
+    .await;
+    // The limit can fall inside a character; drop that partial character.
+    let text = match std::str::from_utf8(&body) {
+        Err(error) if error.error_len().is_none() => &body[..error.valid_up_to()],
+        _ => &body[..],
+    };
+    String::from_utf8_lossy(text).into_owned()
+}
+
 /// What a completed download produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadOutcome {

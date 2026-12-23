@@ -5,14 +5,15 @@
  *
  * - Multi-provider fallback with 60s cache (`lib/network/ip-info.ts`).
  * - Immediate loading Skeleton on mount (fixes N4 15s blank-screen bug).
- * - Dual-route Direct vs Active Proxy egress comparison on Tauri when a proxy
- *   is active (N5).
+ * - Direct vs active proxy egress comparison on Tauri when a proxy is active
+ *   (N5), sent only when asked for: it goes around the proxy, so the provider
+ *   sees this machine's own address.
  * - Local interfaces (kind + LAN IPv4/IPv6), active TUN/VPN tunnels, DNS
  *   servers, and one-click redacted network diagnostics copy (N5 / N6 / N11).
  * - Strictly gated behind `networkProxy.ipLookupEnabled` for public IP lookup.
  */
 
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { AlertTriangleIcon, ClipboardCopyIcon, GlobeIcon, RefreshCwIcon } from "lucide-react"
@@ -24,8 +25,9 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 
+import { useEgressIp } from "@/hooks/use-egress-ip"
 import { useNetworkSnapshot } from "@/hooks/use-network-snapshot"
-import { fetchIpInfo, type IpInfo, type IpInfoResult } from "@/lib/network/ip-info"
+import type { IpInfo } from "@/lib/network/ip-info"
 import { isProxyActive } from "@/lib/network/proxy-config"
 import { redactDiagnosticsText, redactIpAddress } from "@/lib/security/redact-diagnostics"
 import { isTauri } from "@/lib/platform/detect"
@@ -41,68 +43,27 @@ export function NetworkIpInfoTab() {
 
   const cfg: NetworkProxySettings = settings ?? DEFAULT_NETWORK_PROXY_SETTINGS
   const enabled = cfg.ipLookupEnabled
-  const compareDirect = isTauri() && isProxyActive(cfg)
+  const canCompare = enabled && isTauri() && isProxyActive(cfg)
+  const [comparing, setComparing] = useState(false)
 
-  const [refreshing, setRefreshing] = useState(false)
-  const [result, setResult] = useState<IpInfoResult | null>(null)
-  const [directResult, setDirectResult] = useState<IpInfoResult | null>(null)
-  const mountedRef = useRef(true)
+  const active = useEgressIp({ enabled })
+  const direct = useEgressIp({ enabled: canCompare && comparing, bypassProxy: true })
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
-  const refresh = async () => {
-    setRefreshing(true)
-    try {
-      const [proxied, direct] = await Promise.all([
-        fetchIpInfo({ forceRefresh: true }),
-        compareDirect
-          ? fetchIpInfo({ bypassProxy: true, forceRefresh: true })
-          : Promise.resolve(null),
-        refreshSnapshot(),
-      ])
-      if (!mountedRef.current) return
-      setResult(proxied)
-      setDirectResult(direct)
-    } finally {
-      if (mountedRef.current) setRefreshing(false)
-    }
+  const refresh = () => {
+    active.refresh()
+    if (canCompare && comparing) direct.refresh()
+    void refreshSnapshot()
   }
 
-  // Auto-fetch on mount (and when flipped on). Initial pending state is derived
-  // cleanly (`enabled && result === null`) so Skeleton renders immediately on
-  // first paint without calling setState synchronously inside the effect (N4).
-  useEffect(() => {
-    if (!enabled) return
-    let active = true
-    void fetchIpInfo().then((r) => {
-      if (active) setResult(r)
-    })
-    if (compareDirect) {
-      void fetchIpInfo({ bypassProxy: true }).then((r) => {
-        if (active) setDirectResult(r)
-      })
-    }
-    return () => {
-      active = false
-    }
-  }, [enabled, compareDirect])
-
   const toggle = async (next: boolean) => {
-    if (!next) {
-      setResult(null)
-      setDirectResult(null)
-    }
+    if (!next) setComparing(false)
     await save({ networkProxy: { ...cfg, ipLookupEnabled: next } })
   }
 
-  const info = enabled && result?.ok ? result.info : null
-  const directInfo = enabled && compareDirect && directResult?.ok ? directResult.info : null
-  const loading = refreshing || (enabled && result === null)
+  const { result } = active
+  const info = result?.ok ? result.info : null
+  const directInfo = direct.result?.ok ? direct.result.info : null
+  const loading = active.loading || direct.loading
 
   const copyRedactedDiagnostics = async () => {
     const lines = [
@@ -117,7 +78,9 @@ export function NetworkIpInfoTab() {
       netSnapshot.activeTunnels.length > 0
         ? `Tunnels: ${netSnapshot.activeTunnels.map((tun) => `${tun.name}:${tun.kind}`).join(", ")}`
         : null,
-      netSnapshot.dnsServers.length > 0 ? `DNS: ${netSnapshot.dnsServers.join(", ")}` : null,
+      netSnapshot.dnsServers
+        ? `DNS: ${netSnapshot.dnsServers.map(redactIpAddress).join(", ")}`
+        : null,
       netSnapshot.interfaces.length > 0
         ? `Interfaces: ${netSnapshot.interfaces
             .map(
@@ -185,7 +148,7 @@ export function NetworkIpInfoTab() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => void refresh()}
+                onClick={refresh}
                 disabled={loading}
                 aria-label={t("ipInfo.refresh")}
               >
@@ -195,14 +158,14 @@ export function NetworkIpInfoTab() {
             </div>
           </div>
 
-          {loading && !info && (
+          {active.loading && !info && (
             <div className="space-y-2" data-testid="ip-info-loading">
               <p className="text-xs text-muted-foreground">{t("ipInfo.loading")}</p>
               <Skeleton className="h-36 w-full" />
             </div>
           )}
 
-          {!loading && result && !result.ok && (
+          {!active.loading && result && !result.ok && (
             <Card>
               <CardContent className="flex items-center gap-2 p-4 text-sm text-destructive">
                 <AlertTriangleIcon className="size-4" />
@@ -233,19 +196,41 @@ export function NetworkIpInfoTab() {
               )}
             </div>
           )}
+
+          {canCompare && !comparing && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
+              <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+                {t("ipInfo.compareHint")}
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setComparing(true)}
+                data-testid="ip-info-compare"
+              >
+                {t("ipInfo.compare")}
+              </Button>
+            </div>
+          )}
+          {direct.result && !direct.result.ok && !direct.loading && (
+            <p className="text-xs text-destructive" data-testid="ip-info-direct-error">
+              {t("ipInfo.directError", { error: direct.result.error })}
+            </p>
+          )}
         </>
       )}
 
       {(netSnapshot.interfaces.length > 0 ||
         netSnapshot.activeTunnels.length > 0 ||
-        netSnapshot.dnsServers.length > 0) && (
+        netSnapshot.dnsServers !== undefined) && (
         <Card data-testid="ip-info-local-network">
           <CardContent className="space-y-3 p-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-medium">{t("ipInfo.interfacesHeading")}</p>
-              {netSnapshot.dnsServers.length > 0 && (
-                <span className="font-mono text-muted-foreground">
-                  {t("ipInfo.dnsLabel")}: {netSnapshot.dnsServers.join(", ")}
+              {netSnapshot.dnsServers !== undefined && (
+                <span className="font-mono text-muted-foreground" data-testid="ip-info-dns">
+                  {t("ipInfo.dnsLabel")}:{" "}
+                  {netSnapshot.dnsServers?.join(", ") || t("ipInfo.dnsUnknown")}
                 </span>
               )}
             </div>
@@ -253,11 +238,12 @@ export function NetworkIpInfoTab() {
               <p className="text-muted-foreground">
                 {t("ipInfo.tunnelsActive", {
                   names: netSnapshot.activeTunnels
-                    .map((tun) =>
-                      tun.ipv4?.[0]
-                        ? `${tun.name} (${tun.kind} · ${tun.ipv4[0]})`
+                    .map((tun) => {
+                      const address = tun.ipv4?.[0] ?? tun.ipv6?.[0]
+                      return address
+                        ? `${tun.name} (${tun.kind} · ${address})`
                         : `${tun.name} (${tun.kind})`
-                    )
+                    })
                     .join(", "),
                 })}
               </p>

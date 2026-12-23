@@ -138,25 +138,48 @@ describe("NetworkTestTab", () => {
     })
   })
 
-  it("renders auth-or-method-rejected (405/401) as reachable and shows segmented timings (N1 / N8)", async () => {
-    invokeMock.mockResolvedValue({
-      ok: true,
-      latencyMs: 198,
-      status: 405,
-      reachability: "auth-or-method-rejected",
-      dnsMs: 18,
-      tcpMs: 32,
-      tlsMs: 64,
-      ttfbMs: 84,
-      route: { kind: "proxy", protocol: "http", host: "127.0.0.1", port: 7897 },
-    })
-    render(<NetworkTestTab />)
-    await act(async () => {
-      fireEvent.click(screen.getByText("test.run"))
-    })
-    await waitFor(() => {
-      expect(screen.getByText("test.authRequiredReachable")).toBeInTheDocument()
-    })
-    expect(screen.getByTestId("proxy-test-segments")).toBeInTheDocument()
-  })
+  it.each([
+    ["auth-required", 401, "test.authRequiredReachable"],
+    // Not about credentials: saying so would send people to change their key.
+    ["http-error", 404, "test.answeredReachable"],
+    ["http-error", 429, "test.answeredReachable"],
+  ])(
+    "names a reachable target's %s answer (%i) for what it is",
+    async (reachability, status, heading) => {
+      invokeMock.mockResolvedValue({ ok: true, latencyMs: 198, status, reachability })
+      render(<NetworkTestTab />)
+      await act(async () => {
+        fireEvent.click(screen.getByText("test.run"))
+      })
+      expect(await screen.findByText(heading)).toBeInTheDocument()
+      expect(screen.getByText(String(status))).toBeInTheDocument()
+      expect(screen.queryByTestId("proxy-test-segments")).not.toBeInTheDocument()
+    }
+  )
+
+  it.each([
+    [{ kind: "proxy", protocol: "http", host: "127.0.0.1", port: 7897 }, "test.segmentsProxyHint"],
+    [{ kind: "direct", reason: "off" }, "test.segmentsHint"],
+  ])(
+    "shows setup times as their own connection's, not as parts of the latency",
+    async (route, hint) => {
+      // The probe connection took longer than the request itself.
+      const timing = { latencyMs: 100, dnsMs: 40, tcpMs: 50, tlsMs: 60 }
+      invokeMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        reachability: "reachable",
+        route,
+        ...timing,
+      })
+      render(<NetworkTestTab />)
+      await act(async () => {
+        fireEvent.click(screen.getByText("test.run"))
+      })
+      const segments = await screen.findByTestId("proxy-test-segments")
+      expect(segments).toHaveTextContent(hint)
+      expect(segments.textContent).not.toContain("ttfb")
+      expect(screen.getByText("100 ms")).toBeInTheDocument()
+    }
+  )
 })

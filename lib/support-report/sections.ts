@@ -143,7 +143,7 @@ const network: SupportReportSectionSpec = {
         ? { source: snap.systemProxy.source, enabled: snap.systemProxy.enabled }
         : null,
       activeTunnels: snap.activeTunnels.map((t) => ({ name: t.name, kind: t.kind })),
-      dnsServers: snap.dnsServers,
+      dnsServers: snap.dnsServers?.map(redactIpAddress) ?? null,
       interfaces: snap.interfaces.map((i) => ({
         name: i.name,
         kind: i.kind,

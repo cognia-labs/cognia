@@ -21,7 +21,7 @@ jest.mock("@/lib/network/network-snapshot", () => ({
     saveData: false,
     interfaces: [{ name: "en0", kind: "wifi", rxBytes: 0, txBytes: 0, ipv4: ["192.168.1.55"] }],
     activeTunnels: [{ name: "utun4", kind: "tun" }],
-    dnsServers: ["1.1.1.1"],
+    dnsServers: ["10.20.30.53"],
     systemProxy: { source: "macos-scutil", enabled: true, bypass: [] },
   })),
 }))
@@ -196,6 +196,8 @@ describe("collectors", () => {
     expect(out).toContain('"utun4"')
     expect(out).toContain("192.168.x.x")
     expect(out).not.toContain("192.168.1.55")
+    expect(out).toContain("10.20.x.x")
+    expect(out).not.toContain("10.20.30.53")
   })
 
   it("recentErrors lists entries and yields null when empty", async () => {

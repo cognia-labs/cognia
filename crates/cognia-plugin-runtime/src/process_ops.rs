@@ -157,7 +157,8 @@ pub(crate) fn spawn(
             .unwrap_or(MAX_SHELL_TIMEOUT_MS)
             .clamp(1, MAX_SHELL_TIMEOUT_MS),
     );
-    let command = shell_command(program, &options.args, options.cwd.as_deref(), &options.env);
+    let (command, proxy) =
+        shell_command(program, &options.args, options.cwd.as_deref(), &options.env);
 
     // Recheck while holding both ledgers through registration so racing
     // revocation or unload always sees the newly launched process.
@@ -233,6 +234,8 @@ pub(crate) fn spawn(
     let registry = Arc::downgrade(&state.shell_processes);
     let key = id.clone();
     tokio::spawn(async move {
+        // Held until the process is gone: it carries the policy it started with.
+        let _proxy = proxy;
         let deadline = tokio::time::Instant::now() + timeout.min(grant_lifetime);
         let result = loop {
             tokio::select! {
@@ -550,8 +553,14 @@ mod tests {
     #[test]
     fn kill_signal_parses_supported_signals_and_rejects_unknown() {
         assert_eq!(KillSignal::parse(None).unwrap(), KillSignal::Kill);
-        assert_eq!(KillSignal::parse(Some("SIGKILL")).unwrap(), KillSignal::Kill);
-        assert_eq!(KillSignal::parse(Some("SIGTERM")).unwrap(), KillSignal::Term);
+        assert_eq!(
+            KillSignal::parse(Some("SIGKILL")).unwrap(),
+            KillSignal::Kill
+        );
+        assert_eq!(
+            KillSignal::parse(Some("SIGTERM")).unwrap(),
+            KillSignal::Term
+        );
         assert_eq!(KillSignal::parse(Some("SIGINT")).unwrap(), KillSignal::Int);
         assert!(KillSignal::parse(Some("SIGHUP")).is_err());
     }

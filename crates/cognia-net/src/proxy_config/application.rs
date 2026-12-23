@@ -22,7 +22,9 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-use super::{policy_ready, policy_revision, policy_revision_label};
+use super::{
+    current_with_revision, network_env, policy_ready, policy_revision, policy_revision_label,
+};
 
 /// A kind of process that carries the policy in its environment. A closed
 /// set, so the UI can name each one and nobody files free-text owners.
@@ -31,6 +33,10 @@ use super::{policy_ready, policy_revision, policy_revision_label};
 pub enum OwnerKind {
     /// The Node/Bun agent sidecar and everything it spawns.
     AgentRuntime,
+    /// A command left running in the background. It may outlive this Host.
+    BackgroundJob,
+    /// A process a plugin started: a shell command or a runtime operation.
+    PluginProcess,
 }
 
 impl OwnerKind {
@@ -38,6 +44,7 @@ impl OwnerKind {
     pub fn update(self) -> OwnerUpdate {
         match self {
             Self::AgentRuntime => OwnerUpdate::ProcessRestart,
+            Self::BackgroundJob | Self::PluginProcess => OwnerUpdate::NextStart,
         }
     }
 }
@@ -46,8 +53,11 @@ impl OwnerKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OwnerUpdate {
-    /// Only a replacement process sees it.
+    /// Only a replacement process sees it, and the Host can start one.
     ProcessRestart,
+    /// The running process is somebody's work and is left to finish; the next
+    /// one started carries the new policy.
+    NextStart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -112,7 +122,9 @@ impl Drop for OwnerRegistration {
 }
 
 fn owners() -> std::sync::MutexGuard<'static, BTreeMap<u64, Entry>> {
-    OWNERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    OWNERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Record that `kind` just spawned a child with the policy read at `revision`
@@ -122,6 +134,19 @@ pub fn register(kind: OwnerKind, revision: u64) -> OwnerRegistration {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     owners().insert(id, Entry { kind, revision });
     OwnerRegistration { id, revision }
+}
+
+/// The proxy environment for a child about to be started as `kind`, with the
+/// registration to keep for as long as that child lives.
+pub fn child_network_env_for(kind: OwnerKind) -> (Vec<(String, String)>, OwnerRegistration) {
+    let (config, revision) = current_with_revision();
+    (network_env(config), register(kind, revision))
+}
+
+/// Record a `kind` process an earlier Host lifetime started. Which policy it
+/// carries is not known any more, so it never counts as current.
+pub fn register_inherited(kind: OwnerKind) -> OwnerRegistration {
+    register(kind, 0)
 }
 
 /// Every live owner, oldest registration first.
@@ -256,6 +281,39 @@ mod tests {
         ));
         assert!(registration.is_stale());
         assert!(!registration.replacement_would_apply());
+    }
+
+    #[tokio::test]
+    async fn work_in_progress_keeps_its_environment_and_says_so() {
+        let _guard = NETWORK_ENV_TEST.lock().await;
+        apply_current(manual(7300)).unwrap();
+        let (env, old) = child_network_env_for(OwnerKind::BackgroundJob);
+        assert!(env
+            .iter()
+            .any(|(key, value)| key == "HTTPS_PROXY" && value.ends_with(":7300")));
+        apply_current(manual(7301)).unwrap();
+        let (env, new) = child_network_env_for(OwnerKind::BackgroundJob);
+        assert!(env
+            .iter()
+            .any(|(key, value)| key == "HTTPS_PROXY" && value.ends_with(":7301")));
+        let inherited = register_inherited(OwnerKind::BackgroundJob);
+        let rows: Vec<_> = applications()
+            .into_iter()
+            .filter(|row| row.owner == OwnerKind::BackgroundJob)
+            .collect();
+        assert_eq!(
+            rows.iter().map(|row| row.state).collect::<Vec<_>>(),
+            vec![
+                OwnerApplicationState::RestartPending,
+                OwnerApplicationState::Current,
+                OwnerApplicationState::RestartPending,
+            ]
+        );
+        assert!(rows.iter().all(|row| row.update == OwnerUpdate::NextStart));
+        drop((old, new, inherited));
+        assert!(applications()
+            .iter()
+            .all(|row| row.owner != OwnerKind::BackgroundJob));
     }
 
     #[test]

@@ -10,6 +10,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { evaluateFetchTarget } from "@cognia/network-guard"
 import {
+  decodeBase64Bytes,
   encodeBytesBase64,
   isBodylessResponse,
   readBytesBounded,
@@ -102,14 +103,6 @@ function timeoutError(): Error {
   return error
 }
 
-function base64ToArrayBuffer(value: string): ArrayBuffer {
-  const binary = atob(value)
-  const buffer = new ArrayBuffer(binary.length)
-  const bytes = new Uint8Array(buffer)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return buffer
-}
-
 /**
  * HTTP statuses that MUST NOT carry a body. The `Response` constructor throws
  * a `TypeError` for any non-null body on these — and a zero-length
@@ -123,9 +116,13 @@ function base64ToArrayBuffer(value: string): ArrayBuffer {
  * issue mirror), and 204 is what GitHub's DELETE endpoints return. Both were
  * unreachable through this transport.
  */
-function nullBodyFor(status: number, method: string, bodyBase64: string): ArrayBuffer | null {
+function nullBodyFor(
+  status: number,
+  method: string,
+  bodyBase64: string
+): Uint8Array<ArrayBuffer> | null {
   if (isBodylessResponse({ status }, method)) return null
-  return base64ToArrayBuffer(bodyBase64)
+  return decodeBase64Bytes(bodyBase64)
 }
 
 export function headerRecord(headers: Headers): Record<string, string> {
@@ -139,9 +136,28 @@ export function headerRecord(headers: Headers): Record<string, string> {
   return result
 }
 
-async function bodyBase64(request: Request): Promise<string | undefined> {
+/**
+ * Give a rebuilt `Response` the `url` and `redirected` the constructor cannot
+ * take. `finalUrl` is the address the native side ended on.
+ */
+export function describeResponse(
+  response: Response,
+  requestUrl: string,
+  finalUrl: string | undefined
+): Response {
+  if (!finalUrl) return response
+  // A response URL never carries a fragment.
+  const url = finalUrl.replace(/#.*$/, "")
+  return Object.defineProperties(response, {
+    url: { value: url },
+    redirected: { value: url !== requestUrl.replace(/#.*$/, "") },
+  })
+}
+
+/** Consumes the body: `request` must be the bridge's own. */
+export async function bodyBase64(request: Request): Promise<string | undefined> {
   if (request.method === "GET" || request.method === "HEAD") return undefined
-  const bytes = new Uint8Array(await request.clone().arrayBuffer())
+  const bytes = new Uint8Array(await request.arrayBuffer())
   return bytes.length > 0 ? encodeBytesBase64(bytes) : undefined
 }
 
@@ -161,14 +177,10 @@ async function tauriProxiedFetch(
   if (request.signal.aborted) throw request.signal.reason ?? abortError()
   const id = requestId()
   let admissionToken: string | undefined
-  let legacyDispatched = false
-  let released = false
+  let settled = false
   const cancelNative = () => {
-    if (!admissionToken && !legacyDispatched) return
-    void invoke("proxy_http_cancel", {
-      requestId: id,
-      ...(admissionToken ? { admissionToken } : {}),
-    }).catch(() => undefined)
+    if (!admissionToken) return
+    void invoke("proxy_http_cancel", { requestId: id, admissionToken }).catch(() => undefined)
   }
 
   let rejectAborted: ((error: unknown) => void) | undefined
@@ -208,32 +220,15 @@ async function tauriProxiedFetch(
       ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
       ...(bypassProxy ? { bypassProxy: true } : {}),
     }
-    const capabilities = await Promise.race([
-      invoke<{ downloadPolicyVersion?: number; requestAdmissionVersion?: number }>(
-        "proxy_get_active"
-      ),
-      aborted,
-      deadline,
-    ])
-    const admitted = capabilities?.requestAdmissionVersion === 1
-    if (capabilities?.requestAdmissionVersion !== undefined && !admitted) {
-      throw new Error("request_admission_unsupported")
-    }
-    if (downloadPolicy && (capabilities?.downloadPolicyVersion !== 2 || !admitted)) {
-      throw new Error("download_policy_unsupported")
-    }
-    if (admitted) {
-      const preparation = invoke<string>("proxy_http_prepare", { requestId: id }).then((token) => {
-        if (typeof token !== "string" || !token || token.length > 128)
-          throw new Error("request_admission_invalid")
-        admissionToken = token
-        if (released || request.signal.aborted) cancelNative()
-        return token
-      })
-      payload.admissionToken = await Promise.race([preparation, aborted, deadline])
-    }
-    if (request.signal.aborted) throw request.signal.reason ?? abortError()
-    legacyDispatched = !admitted
+    // Reserved before the request is sent, so a cancel that overtakes the
+    // request still stops it.
+    const preparation = invoke<string>("proxy_http_prepare", { requestId: id }).then((token) => {
+      admissionToken = token
+      // Aborted or timed out meanwhile: nobody is left to use the reservation.
+      if (settled) cancelNative()
+      return token
+    })
+    payload.admissionToken = await Promise.race([preparation, aborted, deadline])
     const native = invoke<ProxiedRequestOutput>("proxy_http_request", { input: payload })
     const result = await Promise.race([native, aborted, deadline])
     const responseHeaders = new Headers(result.headers)
@@ -241,7 +236,7 @@ async function tauriProxiedFetch(
       status: result.status,
       headers: responseHeaders,
     })
-    if (result.url) Object.defineProperty(response, "url", { value: result.url })
+    describeResponse(response, request.url, result.url)
     if (typeof result.headersMs === "number") {
       setResponseTimingMeta(response, { headersMs: result.headersMs })
     }
@@ -264,8 +259,7 @@ async function tauriProxiedFetch(
     }
     throw new Error(`Proxy request failed: ${message}`, { cause: error })
   } finally {
-    released = true
-    if (admissionToken) cancelNative()
+    settled = true
     if (timer !== undefined) clearTimeout(timer)
     request.signal.removeEventListener("abort", onAbort)
   }

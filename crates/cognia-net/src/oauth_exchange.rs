@@ -90,6 +90,9 @@ pub struct ConfidentialExchangeResponse {
 pub enum ConfidentialExchangeError {
     #[error("OAuth token destination refused")]
     InvalidDestination,
+    /// The per-host request budget is spent; nothing was sent.
+    #[error("OAuth token host is receiving too many requests, retry shortly")]
+    RateLimited,
     #[error("Invalid OAuth exchange request")]
     InvalidRequest,
     #[error("OAuth token redirect refused")]
@@ -127,7 +130,7 @@ fn validate_destination(url: &url::Url) -> Result<(), ConfidentialExchangeError>
     {
         return Err(ConfidentialExchangeError::InvalidDestination);
     }
-    crate::http_client::admit_host(url).map_err(|_| ConfidentialExchangeError::InvalidDestination)
+    Ok(())
 }
 
 /// POST once through the managed proxy policy. No redirect, including a
@@ -158,6 +161,11 @@ pub async fn confidential_token_exchange(
     {
         return Err(Error::InvalidRequest);
     }
+    // Last check before sending, so an invalid request never spends the budget.
+    crate::http_client::admit_host(&url).map_err(|refusal| match refusal {
+        crate::http_client::HostRefusal::RateLimited { .. } => Error::RateLimited,
+        crate::http_client::HostRefusal::MetadataEndpoint => Error::InvalidDestination,
+    })?;
     let timeout = req
         .timeout
         .clamp(Duration::from_millis(1), Duration::from_secs(120));
@@ -428,8 +436,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oauth_exchange_reports_a_spent_host_budget_as_rate_limited() {
+        let _guard = crate::proxy_config::NETWORK_ENV_TEST.lock().await;
+        crate::http_client::reset_rate_limits_for_tests();
+        let url = url::Url::parse("http://127.0.0.1/token").unwrap();
+        while crate::http_client::admit_host(&url).is_ok() {}
+        assert_eq!(
+            confidential_token_exchange(request(url.into(), ClientSecretPlacement::Form))
+                .await
+                .unwrap_err(),
+            ConfidentialExchangeError::RateLimited
+        );
+        crate::http_client::reset_rate_limits_for_tests();
+    }
+
+    #[tokio::test]
     async fn oauth_exchange_refuses_every_redirect_without_contacting_target() {
         let _guard = crate::proxy_config::NETWORK_ENV_TEST.lock().await;
+        crate::http_client::reset_rate_limits_for_tests();
         crate::proxy_config::apply_current(Default::default()).unwrap();
         let target = MockServer::start().await;
         for status in [300, 301, 302, 303, 304, 307, 308] {

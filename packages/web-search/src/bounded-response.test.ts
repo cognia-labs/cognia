@@ -1,4 +1,5 @@
 import {
+  decodeBase64Bytes,
   decodeResponseBytes,
   encodeBytesBase64,
   InvalidEncodedBytesError,
@@ -107,6 +108,35 @@ describe("readBodyBounded", () => {
     }
     expect(thrown).toBeInstanceOf(InvalidEncodedBytesError)
     expect(isInvalidEncodedBytes(thrown)).toBe(true)
+  })
+})
+
+describe("base64 codec", () => {
+  // Longer than one stride of the string loop, with every byte value.
+  const raw = Uint8Array.from({ length: 100_000 }, (_, index) => (index * 31 + (index >> 8)) & 255)
+  const natives = Uint8Array as unknown as {
+    fromBase64?: unknown
+    prototype: { toBase64?: unknown }
+  }
+
+  it("gives the same answers with and without the engine's own codec", () => {
+    const encoded = encodeBytesBase64(raw)
+    expect(encoded).toBe(Buffer.from(raw).toString("base64"))
+    expect(decodeBase64Bytes(encoded)).toEqual(raw)
+
+    const { fromBase64 } = natives
+    const { toBase64 } = natives.prototype
+    natives.fromBase64 = undefined
+    natives.prototype.toBase64 = undefined
+    try {
+      expect(encodeBytesBase64(raw)).toBe(encoded)
+      expect(decodeBase64Bytes(encoded)).toEqual(raw)
+      expect(() => decodeBase64Bytes("not base64!")).toThrow()
+    } finally {
+      natives.fromBase64 = fromBase64
+      natives.prototype.toBase64 = toBase64
+    }
+    expect(() => decodeBase64Bytes("not base64!")).toThrow()
   })
 })
 

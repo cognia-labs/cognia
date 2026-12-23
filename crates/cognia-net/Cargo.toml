@@ -26,7 +26,7 @@ base64.workspace = true
 # Same feature set as src-tauri so the unified build behaves identically
 # (socks is needed for socks5:// proxy URLs, json for the Clash controller
 # probe, stream for http_download's bytes_stream()).
-reqwest = { workspace = true, features = ["json", "rustls-no-provider", "socks", "stream"] }
+reqwest = { workspace = true, features = ["http2", "json", "rustls-no-provider", "socks", "stream"] }
 # `macros` for the detect-stage tokio::join!; `fs` for http_download's
 # streamed writes.
 tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "macros", "fs", "sync"] }
@@ -51,6 +51,11 @@ http-body-util = "0.1"
 sysinfo = { workspace = true, features = ["system", "network"] }
 dirs.workspace = true
 regex.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Interface types and the resolvers in use, for `net_meter`. Already in the
+# lockfile through reqwest.
+system-configuration = "0.7"
 
 [features]
 # Test-only hooks for dependent crates' suites (never enabled by a shipping build).

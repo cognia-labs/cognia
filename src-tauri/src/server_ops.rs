@@ -54,6 +54,9 @@ enum StreamMessage {
     Closed {
         /// `None` on a clean end of stream; the transport error otherwise.
         error: Option<String>,
+        /// The HTTP status of a rejected subscription, so the renderer can tell
+        /// an expired or under-privileged token from an unreachable host.
+        status: Option<u16>,
     },
 }
 
@@ -127,18 +130,27 @@ fn events_client(url: &str) -> Result<reqwest::Client, String> {
         .map_err(|error| format!("client build failed: {error}"))
 }
 
-/// Describe a stream failure for the renderer's toast.
+/// The terminal message for one finished subscription.
 ///
 /// The controller answers a rejected subscription with its own JSON body
-/// (`{"code":"insufficient_scope",…}`); passing that through unchanged is what
-/// lets the UI tell an expired token apart from an unreachable host, which are
-/// the two failures an operator actually acts on differently.
-fn describe(error: SseError) -> String {
-    match error {
-        SseError::Status { status, body } if !body.trim().is_empty() => {
-            format!("controller returned {status}: {body}")
-        }
-        other => other.to_string(),
+/// (`{"code":"insufficient_scope",…}`). That body and the status go through
+/// unchanged, and the renderer decodes them like any other controller error.
+fn closed(outcome: Option<Result<u64, SseError>>) -> StreamMessage {
+    match outcome {
+        // Cancelled by the renderer or ended by the server: terminal, but not
+        // a failure.
+        None | Some(Ok(_)) => StreamMessage::Closed {
+            error: None,
+            status: None,
+        },
+        Some(Err(SseError::Status { status, body })) => StreamMessage::Closed {
+            error: Some(body),
+            status: Some(status),
+        },
+        Some(Err(other)) => StreamMessage::Closed {
+            error: Some(other.to_string()),
+            status: None,
+        },
     }
 }
 
@@ -148,7 +160,8 @@ fn describe(error: SseError) -> String {
 ///
 /// Returns as soon as the subscription is registered — the renderer learns the
 /// outcome from the `open` / `closed` messages, so a controller that is slow to
-/// answer never blocks the invoke.
+/// answer never blocks the invoke. `open` means the controller accepted the
+/// subscription, not that the request was sent.
 #[tauri::command]
 pub async fn server_ops_events_open(
     app: tauri::AppHandle,
@@ -171,9 +184,11 @@ pub async fn server_ops_events_open(
     let channel = stream_channel(&stream_id);
 
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = app.emit(&channel, StreamMessage::Open) {
-            log::warn!("failed to emit server-ops stream open: {error}");
-        }
+        let mut on_open = || {
+            if let Err(error) = app.emit(&channel, StreamMessage::Open) {
+                log::warn!("failed to emit server-ops stream open: {error}");
+            }
+        };
         let mut on_event = |event: SseEvent| {
             if let Err(error) = app.emit(&channel, StreamMessage::Event { event }) {
                 log::warn!("failed to emit server-ops operation event: {error}");
@@ -182,18 +197,12 @@ pub async fn server_ops_events_open(
         let outcome = tokio::select! {
             biased;
             _ = cancelled => None,
-            result = stream_sse_get(&client, &url, headers, &mut on_event) => {
+            result = stream_sse_get(&client, &url, headers, &mut on_open, &mut on_event) => {
                 Some(result)
             }
         };
-        let error = match outcome {
-            // Cancelled by the renderer: still terminal, but not a failure.
-            None => None,
-            Some(Ok(_)) => None,
-            Some(Err(error)) => Some(describe(error)),
-        };
         streams().finish(&stream_id, generation);
-        if let Err(emit_error) = app.emit(&channel, StreamMessage::Closed { error }) {
+        if let Err(emit_error) = app.emit(&channel, closed(outcome)) {
             log::warn!("failed to emit server-ops stream close: {emit_error}");
         }
     });
@@ -265,20 +274,27 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_controller_error_body_in_the_failure_description() {
-        let described = describe(SseError::Status {
-            status: 403,
-            body: "{\"code\":\"insufficient_scope\"}".into(),
-        });
-        assert!(described.contains("403"));
-        assert!(described.contains("insufficient_scope"));
-
-        // An empty body has nothing to add, so the plain error text wins.
-        let bare = describe(SseError::Status {
-            status: 502,
-            body: "  ".into(),
-        });
-        assert!(bare.contains("502"));
+    fn a_rejected_subscription_closes_with_its_status_and_body() {
+        let wire = |outcome| serde_json::to_value(closed(outcome)).unwrap();
+        assert_eq!(
+            wire(Some(Err(SseError::Status {
+                status: 403,
+                body: "{\"code\":\"insufficient_scope\"}".into(),
+            }))),
+            serde_json::json!({
+                "kind": "closed",
+                "error": "{\"code\":\"insufficient_scope\"}",
+                "status": 403,
+            })
+        );
+        // Not an HTTP answer: no status to report.
+        let dropped = wire(Some(Err(SseError::FrameTooLong { max: 1 })));
+        assert!(dropped["status"].is_null());
+        assert!(dropped["error"].as_str().unwrap().contains("cap"));
+        // A cancelled and a cleanly ended stream are not failures.
+        for outcome in [None, Some(Ok(3))] {
+            assert!(wire(outcome)["error"].is_null());
+        }
     }
 
     #[test]

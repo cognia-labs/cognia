@@ -7,7 +7,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { ProxyActiveStatus } from "@/types/network/proxy"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key} ${JSON.stringify(values)}` : key,
 }))
 
 const getProxyRuntimeStatus = jest.fn<Promise<ProxyActiveStatus>, []>()
@@ -83,6 +84,32 @@ describe("ProxyApplicationStatus", () => {
     render(<ProxyApplicationStatus />)
     expect(await screen.findByText("ownerState.current")).toBeInTheDocument()
     expect(screen.queryByText("restart")).not.toBeInTheDocument()
+  })
+
+  it("counts running work on an older policy without offering to stop it", async () => {
+    const work = (
+      owner: "background-job" | "plugin-process",
+      state: "current" | "restart-pending"
+    ) => ({ owner, update: "next-start" as const, appliedRevision: "e-2", state })
+    getProxyRuntimeStatus.mockResolvedValue({
+      ...READY,
+      applications: [
+        work("background-job", "restart-pending"),
+        work("background-job", "current"),
+        work("plugin-process", "current"),
+      ],
+    })
+    render(<ProxyApplicationStatus />)
+    expect(await screen.findByTestId("proxy-owner-background-job")).toHaveTextContent(
+      'owner.backgroundJobsownerState.outdatedCount {"outdated":1,"total":2}'
+    )
+    expect(screen.getByTestId("proxy-owner-plugin-process")).toHaveTextContent(
+      'ownerState.currentCount {"total":1}'
+    )
+    expect(screen.getByText("nextStartHint")).toBeInTheDocument()
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    // The agent engine is a separate row and keeps its own state.
+    expect(screen.getByText("ownerState.notRunning")).toBeInTheDocument()
   })
 
   it("surfaces a blocked policy with its error code", async () => {

@@ -15,7 +15,6 @@
 
 import {
   getStatus as getCapacitorNetworkStatus,
-  subscribe as subscribeCapacitorNetwork,
   type ConnectionType,
   type NetworkStatus,
 } from "@/lib/capacitor/network"
@@ -95,7 +94,8 @@ export interface NetworkSnapshotV1 {
   saveData: boolean
   interfaces: InterfaceCounters[]
   activeTunnels: ActiveTunnel[]
-  dnsServers: string[]
+  /** `null` where the platform does not say; absent where nothing was asked. */
+  dnsServers?: string[] | null
   systemProxy: SystemProxySnapshot | null
 }
 
@@ -119,6 +119,7 @@ export interface GatherNetworkSnapshotOptions {
   countersReader?: () => Promise<{
     interfaces: InterfaceCounters[]
     activeTunnels?: ActiveTunnel[]
+    primaryInterface?: string
     dnsServers?: string[]
     systemProxy?: SystemProxySnapshot | null
   } | null>
@@ -149,14 +150,15 @@ export async function gatherNetworkSnapshot(
     (options.countersReader ?? defaultCountersReader)(),
   ])
   const hint = readNetworkInformationHint()
+  // Only the interface in use says what the connection is; an idle Wi-Fi card
+  // beside a wired link, or a tunnel over either, does not.
+  const primary = counters?.interfaces.find((iface) => iface.name === counters.primaryInterface)
   const inferredType: ConnectionType =
-    status.connectionType !== "unknown"
+    status.connectionType !== "unknown" || !status.connected
       ? status.connectionType
-      : counters?.interfaces.some((i) => i.kind === "wifi")
-        ? "wifi"
-        : status.connected
-          ? "unknown"
-          : "none"
+      : primary?.kind === "wifi" || primary?.kind === "cellular"
+        ? primary.kind
+        : "unknown"
 
   return {
     schemaVersion: 1,
@@ -169,10 +171,7 @@ export async function gatherNetworkSnapshot(
     saveData: hint?.saveData === true,
     interfaces: counters?.interfaces ?? [],
     activeTunnels: counters?.activeTunnels ?? [],
-    dnsServers: counters?.dnsServers ?? [],
+    ...(counters ? { dnsServers: counters.dnsServers ?? null } : {}),
     systemProxy: counters?.systemProxy ?? null,
   }
 }
-
-/** Subscribe to network connectivity transitions across Capacitor & Web. */
-export const subscribeNetworkTransitions = subscribeCapacitorNetwork

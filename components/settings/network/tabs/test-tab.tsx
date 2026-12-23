@@ -7,7 +7,7 @@
  * quick AI/cloud preset targets) and surfaces:
  *   - Accurate reachability classification (`401`/`405` on unauthenticated API
  *     endpoints count as reachable, not a false-negative red error)
- *   - Segmented DNS / TCP / TLS / TTFB timing breakdown bar
+ *   - DNS / TCP / TLS setup times of a separate connection to the same target
  *   - One-click batch probe across common endpoints
  */
 
@@ -42,11 +42,8 @@ function TimingBreakdownBar({ result }: { result: ExtendedProxyTestResult }) {
   const dns = result.dnsMs ?? 0
   const tcp = result.tcpMs ?? 0
   const tls = result.tlsMs ?? 0
-  const ttfb = result.ttfbMs ?? 0
-  const total = dns + tcp + tls + ttfb
-  if (total <= 0 || (result.dnsMs == null && result.tcpMs == null && result.tlsMs == null)) {
-    return null
-  }
+  const total = dns + tcp + tls
+  if (total <= 0) return null
   const pct = (n: number) => `${Math.max(n > 0 ? 4 : 0, Math.round((n / total) * 100))}%`
   return (
     <div className="space-y-1.5 pt-1" data-testid="proxy-test-segments">
@@ -54,15 +51,16 @@ function TimingBreakdownBar({ result }: { result: ExtendedProxyTestResult }) {
         {dns > 0 && <div className="bg-sky-500" style={{ width: pct(dns) }} />}
         {tcp > 0 && <div className="bg-teal-500" style={{ width: pct(tcp) }} />}
         {tls > 0 && <div className="bg-violet-500" style={{ width: pct(tls) }} />}
-        {ttfb > 0 && <div className="bg-amber-500" style={{ width: pct(ttfb) }} />}
       </div>
       <p className="font-mono text-[11px] text-muted-foreground">
         {t("test.segments", {
           dns: msOrDash(result.dnsMs),
           tcp: msOrDash(result.tcpMs),
           tls: msOrDash(result.tlsMs),
-          ttfb: msOrDash(result.ttfbMs),
         })}
+      </p>
+      <p className="text-[11px] text-muted-foreground">
+        {t(result.route?.kind === "proxy" ? "test.segmentsProxyHint" : "test.segmentsHint")}
       </p>
     </div>
   )
@@ -130,7 +128,8 @@ export function NetworkTestTab() {
   }
 
   const statusHeading = (r: ExtendedProxyTestResult): string => {
-    if (r.reachability === "auth-or-method-rejected") return t("test.authRequiredReachable")
+    if (r.reachability === "auth-required") return t("test.authRequiredReachable")
+    if (r.ok && r.reachability === "http-error") return t("test.answeredReachable")
     if (r.reachability === "proxy-auth-required") return t("test.proxyAuthRequired")
     return r.ok ? t("test.success") : t("test.failure")
   }

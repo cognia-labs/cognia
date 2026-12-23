@@ -20,21 +20,25 @@
 
 use serde::de::DeserializeOwned;
 
+use crate::line_framer::{LineEnding, LineFramer};
+
 #[derive(Debug, thiserror::Error)]
 pub enum NdjsonError {
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
 
+    /// `body` is a bounded prefix of the response, see
+    /// [`crate::http_download::read_error_body`].
     #[error("server returned {status}: {body}")]
     Status { status: u16, body: String },
 
     /// A single line outgrew the ceiling. Guards against a server that never
-    /// sends a newline, which would otherwise grow `buffer` without bound.
+    /// sends a newline, which would otherwise grow the buffer without bound.
     #[error("a single NDJSON line exceeded the {max}-byte cap")]
     LineTooLong { max: usize },
 }
 
-/// Cap for one un-terminated line. Ollama's progress objects are well under a
+/// Cap for one line, finished or not. Ollama's progress objects are well under a
 /// kilobyte; a megabyte without a newline means the peer is not speaking
 /// NDJSON, and buffering more of it only helps it exhaust our memory.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -97,53 +101,43 @@ where
     // whole value of the failure to a user.
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
         return Err(NdjsonError::Status {
             status: status.as_u16(),
-            body,
+            body: crate::http_download::read_error_body(resp).await,
         });
     }
 
     let mut delivered: u64 = 0;
-    let mut buffer = String::new();
-    let mut stream = resp.bytes_stream();
-
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        // Chunk boundaries fall wherever the network puts them, so a chunk
-        // routinely splits a line — and may split a multi-byte UTF-8 sequence.
-        // Lossy decoding of a chunk in isolation would corrupt that character;
-        // in practice Ollama's payloads are ASCII, and a replacement char in a
-        // status string is preferable to dropping the stream.
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(newline) = buffer.find('\n') {
-            let line = buffer[..newline].trim().to_string();
-            buffer.drain(..=newline);
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(parsed) = serde_json::from_str::<T>(&line) {
-                on_line(parsed);
-                delivered = delivered.saturating_add(1);
-            }
+    let mut deliver = |line: &[u8]| {
+        if line.len() > MAX_LINE_BYTES {
+            return Err(NdjsonError::LineTooLong {
+                max: MAX_LINE_BYTES,
+            });
         }
+        // `trim` also drops the `\r` of a CRLF server.
+        let text = String::from_utf8_lossy(line);
+        if let Ok(parsed) = serde_json::from_str::<T>(text.trim()) {
+            on_line(parsed);
+            delivered = delivered.saturating_add(1);
+        }
+        Ok(())
+    };
 
-        if buffer.len() > MAX_LINE_BYTES {
+    let mut framer = LineFramer::new(LineEnding::Lf);
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        framer.push(&chunk?);
+        while let Some(line) = framer.next_line() {
+            deliver(line)?;
+        }
+        if framer.unfinished().len() > MAX_LINE_BYTES {
             return Err(NdjsonError::LineTooLong {
                 max: MAX_LINE_BYTES,
             });
         }
     }
-
     // A final line without a trailing newline is still a line.
-    let tail = buffer.trim();
-    if !tail.is_empty() {
-        if let Ok(parsed) = serde_json::from_str::<T>(tail) {
-            on_line(parsed);
-            delivered = delivered.saturating_add(1);
-        }
-    }
+    deliver(framer.unfinished())?;
 
     Ok(delivered)
 }
@@ -165,7 +159,10 @@ mod tests {
     /// Serve one canned HTTP response and shut down. `chunks` are written with
     /// a flush between each so the client observes real streaming boundaries
     /// rather than one coalesced buffer.
-    async fn serve_once(status_line: &'static str, chunks: Vec<&'static str>) -> SocketAddr {
+    async fn serve_once<C>(status_line: &'static str, chunks: Vec<C>) -> SocketAddr
+    where
+        C: AsRef<[u8]> + Send + 'static,
+    {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -173,9 +170,14 @@ mod tests {
             let mut discard = [0u8; 2048];
             let _ = sock.read(&mut discard).await;
             sock.write_all(status_line.as_bytes()).await.unwrap();
+            sock.set_nodelay(true).unwrap();
             for chunk in chunks {
-                sock.write_all(chunk.as_bytes()).await.unwrap();
-                sock.flush().await.unwrap();
+                // The client may have stopped reading (an oversized line).
+                if sock.write_all(chunk.as_ref()).await.is_err() {
+                    return;
+                }
+                let _ = sock.flush().await;
+                tokio::task::yield_now().await;
             }
             let _ = sock.shutdown().await;
         });
@@ -298,6 +300,30 @@ mod tests {
         assert_eq!(seen[0].completed, 7);
     }
 
+    /// A chunk boundary may also fall inside one character.
+    #[tokio::test]
+    async fn keeps_multi_byte_text_split_across_chunks() {
+        let line = "{\"status\":\"网络 🚀\"}\n".as_bytes();
+        for split in 1..line.len() {
+            let addr = serve_once(
+                OK_HEADERS,
+                vec![line[..split].to_vec(), line[split..].to_vec()],
+            )
+            .await;
+            let mut seen: Vec<Progress> = Vec::new();
+            stream_ndjson_post(
+                &test_client(),
+                &format!("http://{addr}/api/pull"),
+                &serde_json::json!({}),
+                &mut |p: Progress| seen.push(p),
+            )
+            .await
+            .unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].status, "网络 🚀", "split at byte {split}");
+        }
+    }
+
     /// Ollama's own stream mixes shapes — a malformed or simply different line
     /// must not abort a download that is otherwise progressing.
     #[tokio::test]
@@ -361,6 +387,31 @@ mod tests {
             NdjsonError::LineTooLong { max } => assert_eq!(max, MAX_LINE_BYTES),
             other => panic!("expected LineTooLong, got {other:?}"),
         }
+    }
+
+    /// The newline of an oversized line may arrive with it; the line is still
+    /// refused instead of delivered.
+    #[tokio::test]
+    async fn refuses_an_oversized_line_that_is_already_terminated() {
+        let addr = serve_once(
+            OK_HEADERS,
+            vec![format!(
+                "{{\"status\":\"{}\"}}\n",
+                "x".repeat(MAX_LINE_BYTES)
+            )],
+        )
+        .await;
+        let mut seen: Vec<Progress> = Vec::new();
+        let err = stream_ndjson_post(
+            &test_client(),
+            &format!("http://{addr}/api/pull"),
+            &serde_json::json!({}),
+            &mut |p: Progress| seen.push(p),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, NdjsonError::LineTooLong { .. }));
+        assert!(seen.is_empty());
     }
 
     #[tokio::test]

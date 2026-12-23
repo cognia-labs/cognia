@@ -104,15 +104,30 @@ function sniffHtmlMetaCharset(bytes: Uint8Array): string | undefined {
   return undefined
 }
 
-/** Encode raw bytes as standard base64 without Node-only Buffer APIs. */
+/**
+ * Base64 for the native bridges, whose messages are JSON.
+ *
+ * The built-in codec is used where the WebView has it (Safari 18.2, Chrome
+ * 140): 64 MiB takes a few milliseconds there, against more than half a second
+ * of blocked main thread for the string loop older engines need.
+ */
 export function encodeBytesBase64(bytes: Uint8Array): string {
-  if (bytes.byteLength === 0) return ""
+  if (typeof bytes.toBase64 === "function") return bytes.toBase64()
   let binary = ""
   const stride = 0x8000
   for (let i = 0; i < bytes.byteLength; i += stride) {
     binary += String.fromCharCode(...bytes.subarray(i, i + stride))
   }
   return btoa(binary)
+}
+
+/** The inverse of {@link encodeBytesBase64}. Throws on malformed input. */
+export function decodeBase64Bytes(encoded: string): Uint8Array<ArrayBuffer> {
+  if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(encoded)
+  const binary = atob(encoded)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return bytes
 }
 
 function concatChunks(chunks: Uint8Array[], totalLength: number): Uint8Array {

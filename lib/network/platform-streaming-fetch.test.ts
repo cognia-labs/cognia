@@ -26,7 +26,10 @@ jest.mock("@/lib/tauri", () => ({
   isTauri: () => mockIsTauri(),
 }))
 
-import { createPlatformStreamingFetch } from "./platform-streaming-fetch"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
+import { ACK_THRESHOLD_BYTES, createPlatformStreamingFetch } from "./platform-streaming-fetch"
 
 type StreamEvent =
   | { kind: "chunk"; seq: number; bodyBase64: string }
@@ -109,20 +112,86 @@ describe("createPlatformStreamingFetch on Tauri", () => {
     expect(await body).toBe("data: one\n\ndata: two\n\n")
   })
 
-  it("acknowledges each chunk it hands to the consumer", async () => {
-    respondWithHead(headOk())
+  it("keeps the events that arrive before the open command answers", async () => {
+    // The native side starts sending once it has the head, so a short answer
+    // can be over before the command's own result crosses the bridge.
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command !== "proxy_http_stream_open") return true
+      fire({ kind: "chunk", seq: 0, bodyBase64: encode("early ") })
+      fire({ kind: "chunk", seq: 1, bodyBase64: encode("answer") })
+      fire({ kind: "end" })
+      return headOk()
+    })
     const response = await createPlatformStreamingFetch()("https://api.example.com/events")
+    expect(await readAll(response)).toBe("early answer")
+  })
 
-    const body = readAll(response)
-    fire({ kind: "chunk", seq: 0, bodyBase64: encode("abcde") })
-    fire({ kind: "end" })
-    await body
+  it("reports the address that answered", async () => {
+    respondWithHead({ ...headOk(), url: "https://cdn.example.com/events" } as never)
+    const send = createPlatformStreamingFetch()
+    const moved = await send("https://api.example.com/events")
+    expect([moved.url, moved.redirected]).toEqual(["https://cdn.example.com/events", true])
+    const same = await send("https://cdn.example.com/events#part")
+    expect([same.url, same.redirected]).toEqual(["https://cdn.example.com/events", false])
+  })
 
-    // The ack is the flow-control signal the native reader parks on; a
-    // consumer that never acks would stall the stream after 4 MiB.
-    expect(mockInvoke).toHaveBeenCalledWith("proxy_http_stream_ack", {
-      requestId: expect.any(String),
-      bytes: 5,
+  describe("acknowledgement", () => {
+    const acks = () =>
+      mockInvoke.mock.calls
+        .filter(([command]) => command === "proxy_http_stream_ack")
+        .map(([, args]) => (args as { bytes: number }).bytes)
+    const block = (seq: number) =>
+      fire({ kind: "chunk", seq, bodyBase64: encode("x".repeat(256 * 1024)) })
+    const perThreshold = ACK_THRESHOLD_BYTES / (256 * 1024)
+
+    it("costs a token stream no calls: the native window never fills (H08)", async () => {
+      respondWithHead(headOk())
+      const response = await createPlatformStreamingFetch()("https://api.example.com/events")
+      const body = readAll(response)
+      for (let seq = 0; seq < 200; seq += 1)
+        fire({ kind: "chunk", seq, bodyBase64: encode("data: token\n\n") })
+      fire({ kind: "end" })
+      await body
+      expect(acks()).toEqual([])
+    })
+
+    it("reports a fast reader's progress in one call per half window", async () => {
+      respondWithHead(headOk())
+      const response = await createPlatformStreamingFetch()("https://api.example.com/file")
+      const reader = response.body!.getReader()
+      for (let seq = 0; seq < perThreshold * 3; seq += 1) {
+        block(seq)
+        await reader.read()
+      }
+      const reported = acks()
+      expect(reported.length).toBeLessThanOrEqual(3)
+      // What is still unreported leaves the native window open.
+      const received = perThreshold * 3 * 256 * 1024
+      expect(received - reported.reduce((sum, bytes) => sum + bytes, 0)).toBeLessThan(
+        ACK_THRESHOLD_BYTES
+      )
+    })
+
+    it("reports every chunk a slow reader takes from a full window", async () => {
+      respondWithHead(headOk())
+      const response = await createPlatformStreamingFetch()("https://api.example.com/file")
+      const reader = response.body!.getReader()
+      for (let seq = 0; seq < perThreshold * 2; seq += 1) block(seq)
+      const before = acks().length
+      for (let reads = 1; reads <= 3; reads += 1) {
+        await reader.read()
+        await Promise.resolve()
+        expect(acks()).toHaveLength(before + reads)
+      }
+    })
+
+    it("stays under the window the native side pauses at", () => {
+      const source = readFileSync(
+        join(process.cwd(), "src-tauri/src/proxy_config/stream.rs"),
+        "utf8"
+      )
+      const window = /const MAX_UNACKED_BYTES: u64 = (\d+) \* 1024 \* 1024;/.exec(source)?.[1]
+      expect(Number(window) * 1024 * 1024).toBe(2 * ACK_THRESHOLD_BYTES)
     })
   })
 
@@ -165,6 +234,26 @@ describe("createPlatformStreamingFetch on Tauri", () => {
     expect(mockInvoke).not.toHaveBeenCalled()
   })
 
+  it("cancels an open that has not answered yet", async () => {
+    let refuse!: (reason: unknown) => void
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "proxy_http_stream_open")
+        return new Promise((_resolve, reject) => (refuse = reject))
+      return Promise.resolve(false)
+    })
+    const controller = new AbortController()
+    const pending = createPlatformStreamingFetch()("https://api.example.com/events", {
+      signal: controller.signal,
+    })
+    await new Promise((resolve) => setTimeout(resolve))
+    controller.abort()
+    expect(mockInvoke).toHaveBeenLastCalledWith("proxy_http_stream_cancel", {
+      requestId: expect.any(String),
+    })
+    refuse("request cancelled")
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+  })
+
   it("cancels the native stream and errors the body when the signal fires mid-stream", async () => {
     respondWithHead(headOk())
     const controller = new AbortController()
@@ -196,20 +285,26 @@ describe("createPlatformStreamingFetch on Tauri", () => {
     })
   })
 
-  it("returns a null body for statuses that must not carry one, and releases the stream", async () => {
-    respondWithHead({ requestId: "r", status: 204, headers: {} })
+  it.each([
+    ["DELETE", 204],
+    ["HEAD", 200],
+  ])(
+    "returns a null body for a %s answered %i, and releases the stream",
+    async (method, status) => {
+      respondWithHead({ requestId: "r", status, headers: {} })
 
-    const response = await createPlatformStreamingFetch()("https://api.example.com/thing", {
-      method: "DELETE",
-    })
+      const response = await createPlatformStreamingFetch()("https://api.example.com/thing", {
+        method,
+      })
 
-    expect(response.status).toBe(204)
-    expect(response.body).toBeNull()
-    // No body will ever arrive, so the native task must not stay parked.
-    expect(mockInvoke).toHaveBeenCalledWith("proxy_http_stream_cancel", {
-      requestId: expect.any(String),
-    })
-  })
+      expect(response.status).toBe(status)
+      expect(response.body).toBeNull()
+      // No body will ever arrive, so the native task must not stay parked.
+      expect(mockInvoke).toHaveBeenCalledWith("proxy_http_stream_cancel", {
+        requestId: expect.any(String),
+      })
+    }
+  )
 
   it("forwards the body, timeouts and SSRF guard to the native command", async () => {
     respondWithHead(headOk())
@@ -285,6 +380,33 @@ describe("createPlatformStreamingFetch off Tauri", () => {
     expect(init).not.toHaveProperty("readTimeout")
     expect(init).not.toHaveProperty("blockPrivateHosts")
     expect(init.method).toBe("POST")
+  })
+
+  it("fails a body that goes silent for the read timeout, not one read slowly", async () => {
+    mockIsTauri.mockReturnValue(false)
+    const cancelled = jest.fn()
+    const platformFetch = jest.fn(async () => {
+      let sent = 0
+      const body = new ReadableStream<Uint8Array>({
+        // Two chunks at once, then silence.
+        pull: (controller) =>
+          sent++ < 2 ? controller.enqueue(new TextEncoder().encode("x")) : new Promise(() => {}),
+        cancel: cancelled,
+      })
+      return new Response(body)
+    })
+    globalThis.fetch = platformFetch as unknown as typeof globalThis.fetch
+
+    const response = await createPlatformStreamingFetch()("https://api.example.com/events", {
+      readTimeout: 20,
+    })
+    const reader = response.body!.getReader()
+    await reader.read()
+    // The consumer pauses for longer than the limit; the server did not.
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect((await reader.read()).done).toBe(false)
+    await expect(reader.read()).rejects.toThrow("went silent")
+    expect(cancelled).toHaveBeenCalled()
   })
 
   it("honours the injected shell probe instead of the ambient one", async () => {

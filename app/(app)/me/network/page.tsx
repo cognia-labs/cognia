@@ -8,13 +8,17 @@
  * connectivity, metered status, optional redacted public egress IP, live
  * signaling relay RTT probe, and redacted diagnostics copy are now ALWAYS
  * available; only host-mirrored rendezvous/proxy details require pairing.
+ *
+ * This device's connection, the relay and the paired desktop are three
+ * separate states: a reachable relay says nothing about the desktop.
  */
 
-import { useEffect, useRef, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { ClipboardCopyIcon, MonitorSmartphoneIcon, ZapIcon } from "lucide-react"
 
+import { CONNECTION_STATE_META } from "@/components/mobile/connection-state-badge"
 import { MeSection } from "@/components/mobile/me/me-section"
 import { PairedOnly } from "@/components/mobile/me/paired-only"
 import { displaySignalingUrl, RendezvousCard } from "@/components/mobile/me/rendezvous-card"
@@ -24,31 +28,71 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Item, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item"
 import { useCompanionConfig } from "@/hooks/companion/use-companion-config"
-import { getStatus, subscribe, type NetworkStatus } from "@/lib/capacitor/network"
-import { fetchIpInfo, type IpInfo } from "@/lib/network/ip-info"
-import { isConnectionMetered } from "@/lib/network/network-snapshot"
+import { useConnectionState } from "@/hooks/companion/use-connection-state"
+import { useEgressIp } from "@/hooks/use-egress-ip"
+import { useNetworkSnapshot } from "@/hooks/use-network-snapshot"
+import { onNetworkPathChange } from "@/lib/network/proxy-events"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { relayHealthUrl } from "@/lib/signaling/relay-health"
 import { DEFAULT_SIGNALING_URL } from "@/lib/signaling/types"
 import { redactDiagnosticsText, redactIpAddress } from "@/lib/security/redact-diagnostics"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
+import { cn } from "@/lib/utils"
 import { useConfiguredSignalingUrl, useNetworkProxy } from "@/stores/network-proxy"
 
-type ProbeState =
-  { kind: "idle" } | { kind: "probing" } | { kind: "ok"; latencyMs: number } | { kind: "failed" }
+interface RelaySample {
+  /** `null` when the relay did not answer. */
+  latencyMs: number | null
+  at: number
+  /** The relay address it was taken from. */
+  url: string
+  /** The network has changed since. */
+  stale: boolean
+}
 
-async function probeRelayHealth(healthUrl: string): Promise<ProbeState> {
-  const started = Date.now()
-  try {
-    const res = await proxyFetch(healthUrl, { method: "HEAD", timeout: 8_000 })
+/** One request at a time to the relay's health address, only when asked. */
+function useRelayProbe(signalingUrl: string) {
+  const [probing, setProbing] = useState(false)
+  const [sample, setSample] = useState<RelaySample | null>(null)
+  const running = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const stop = onNetworkPathChange(() => {
+      running.current?.abort()
+      setProbing(false)
+      setSample((last) => last && { ...last, stale: true })
+    })
+    return () => {
+      stop()
+      running.current?.abort()
+    }
+  }, [])
+
+  const run = useCallback(async () => {
+    const own = new AbortController()
+    running.current?.abort()
+    running.current = own
+    setProbing(true)
+    const started = Date.now()
+    const health = relayHealthUrl(signalingUrl)
     const reachable =
-      res.ok === true || (typeof res.status === "number" && res.status >= 200 && res.status < 400)
-    return reachable
-      ? { kind: "ok", latencyMs: Math.max(1, Date.now() - started) }
-      : { kind: "failed" }
-  } catch {
-    return { kind: "failed" }
-  }
+      health !== null &&
+      (await proxyFetch(health, { method: "HEAD", timeout: 8_000, signal: own.signal }).then(
+        (res) => res.status >= 200 && res.status < 400,
+        () => false
+      ))
+    if (own.signal.aborted) return
+    const at = Date.now()
+    setSample({
+      latencyMs: reachable ? Math.max(1, at - started) : null,
+      at,
+      url: signalingUrl,
+      stale: false,
+    })
+    setProbing(false)
+  }, [signalingUrl])
+
+  return { probing, sample: sample?.url === signalingUrl ? sample : null, run }
 }
 
 function NetworkBody() {
@@ -56,80 +100,31 @@ function NetworkBody() {
   const { paired } = useCompanionConfig()
   const proxySettings = useNetworkProxy()
   const configuredSignalingUrl = useConfiguredSignalingUrl()
-  const ipLookupEnabled = proxySettings.ipLookupEnabled
   const signalingUrl = configuredSignalingUrl?.trim() || DEFAULT_SIGNALING_URL
-  const mountedRef = useRef(true)
 
-  const [status, setStatus] = useState<NetworkStatus | null>(null)
-  const [egress, setEgress] = useState<IpInfo | null>(null)
-  const [probe, setProbe] = useState<ProbeState>({ kind: "idle" })
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
-  useEffect(() => {
-    let active = true
-    let unsub: (() => void) | undefined
-    void getStatus().then((res) => {
-      if (active && res.kind !== "error") setStatus(res.status)
-    })
-    void subscribe((s) => {
-      if (active) setStatus(s)
-    }).then((u) => {
-      if (active) unsub = u
-      else u()
-    })
-    return () => {
-      active = false
-      unsub?.()
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!ipLookupEnabled) return
-    let active = true
-    void fetchIpInfo().then((res) => {
-      if (active && res.ok) setEgress(res.info)
-    })
-    return () => {
-      active = false
-    }
-  }, [ipLookupEnabled])
-
-  const connected = status?.connected ?? false
-  const type = status?.connectionType ?? "unknown"
-  const metered = isConnectionMetered(type)
-
-  const visibleEgress = ipLookupEnabled ? egress : null
-
-  const runRelayProbe = async () => {
-    const health = relayHealthUrl(signalingUrl)
-    if (!health) {
-      setProbe({ kind: "failed" })
-      return
-    }
-    setProbe({ kind: "probing" })
-    const outcome = await probeRelayHealth(health)
-    if (mountedRef.current) setProbe(outcome)
-  }
+  const tConnection = useTranslations("mobile.connectionState")
+  const format = useFormatter()
+  const { snapshot } = useNetworkSnapshot()
+  const { connected, connectionType: type, metered } = snapshot
+  const { result: lookup } = useEgressIp({ enabled: proxySettings.ipLookupEnabled })
+  const egress = lookup?.ok ? lookup.info : null
+  const hostState = useConnectionState()
+  const host = paired && hostState ? CONNECTION_STATE_META[hostState] : null
+  const { probing, sample, run: runRelayProbe } = useRelayProbe(signalingUrl)
+  const current = sample && !sample.stale ? sample : null
 
   const copyDiagnostics = async () => {
     const lines = [
       `Connected: ${connected ? "online" : "offline"}`,
       `Connection type: ${type}${metered ? " (metered)" : ""}`,
       `Paired: ${paired ? "yes" : "no"}`,
-      visibleEgress
-        ? `Public egress: ${redactIpAddress(visibleEgress.ip)}${visibleEgress.country ? ` (${visibleEgress.country})` : ""}`
+      host ? `Paired desktop: ${hostState}` : null,
+      egress
+        ? `Public egress: ${redactIpAddress(egress.ip)}${egress.country ? ` (${egress.country})` : ""}`
         : null,
-      probe.kind === "ok"
-        ? `Relay RTT: ${probe.latencyMs} ms`
-        : probe.kind === "failed"
-          ? "Relay RTT: unreachable"
-          : null,
+      sample
+        ? `Relay: ${sample.latencyMs === null ? "unreachable" : `${sample.latencyMs} ms`} at ${new Date(sample.at).toISOString()}${sample.stale ? " (before the network changed)" : ""}`
+        : null,
     ]
       .filter(Boolean)
       .join("\n")
@@ -149,8 +144,8 @@ function NetworkBody() {
             {t("intro")}
           </p>
           <NetworkQualityChip
-            rttMs={probe.kind === "ok" ? probe.latencyMs : null}
-            probeOk={probe.kind === "ok" ? true : probe.kind === "failed" ? false : null}
+            rttMs={current?.latencyMs ?? null}
+            probeOk={current ? current.latencyMs !== null : null}
           />
         </div>
         <Button
@@ -193,21 +188,32 @@ function NetworkBody() {
             )}
           </div>
         </Item>
-        {visibleEgress && (
+        {egress && (
           <Item size="sm" data-testid="network-egress">
             <ItemContent>
               <ItemTitle className="text-xs">{t("connectivity.egressLabel")}</ItemTitle>
             </ItemContent>
             <span className="font-mono text-xs text-muted-foreground">
-              {redactIpAddress(visibleEgress.ip)}
-              {visibleEgress.country ? ` (${visibleEgress.country})` : ""}
+              {redactIpAddress(egress.ip)}
+              {egress.country ? ` (${egress.country})` : ""}
             </span>
+          </Item>
+        )}
+        {host && (
+          <Item size="sm" data-testid="network-host">
+            <ItemContent>
+              <ItemTitle className="text-xs">{t("connectivity.hostLabel")}</ItemTitle>
+            </ItemContent>
+            <Badge variant="outline" className={host.tone}>
+              {tConnection(host.labelKey)}
+            </Badge>
           </Item>
         )}
       </MeSection>
 
       <MeSection
         title={t("connectivity.probeHeading")}
+        description={t("connectivity.probeDescription")}
         withSeparators
         testid="me-section-network-probe"
       >
@@ -217,16 +223,29 @@ function NetworkBody() {
             <ItemDescription className="break-all font-mono text-[11px]">
               {displaySignalingUrl(signalingUrl)}
             </ItemDescription>
+            {sample && (
+              <ItemDescription className="text-[11px]" data-testid="network-relay-sampled-at">
+                {t(sample.stale ? "connectivity.probeStale" : "connectivity.probeSampledAt", {
+                  time: format.dateTime(new Date(sample.at), { timeStyle: "medium" }),
+                })}
+              </ItemDescription>
+            )}
           </ItemContent>
           <div className="flex items-center gap-2">
-            {probe.kind === "ok" && (
-              <Badge variant="secondary" className="font-mono" data-testid="network-relay-rtt">
-                {probe.latencyMs} ms
-              </Badge>
-            )}
-            {probe.kind === "failed" && (
-              <Badge variant="destructive" data-testid="network-relay-failed">
-                {t("connectivity.probeFailed")}
+            {sample && (
+              <Badge
+                variant={sample.latencyMs === null ? "destructive" : "secondary"}
+                className={cn(
+                  sample.latencyMs !== null && "font-mono",
+                  sample.stale && "opacity-50"
+                )}
+                data-testid={
+                  sample.latencyMs === null ? "network-relay-failed" : "network-relay-rtt"
+                }
+              >
+                {sample.latencyMs === null
+                  ? t("connectivity.probeFailed")
+                  : `${sample.latencyMs} ms`}
               </Badge>
             )}
             <Button
@@ -234,14 +253,12 @@ function NetworkBody() {
               size="sm"
               variant="outline"
               className="h-7 gap-1 px-2 text-xs"
-              disabled={probe.kind === "probing"}
+              disabled={probing}
               onClick={() => void runRelayProbe()}
               data-testid="network-relay-probe-btn"
             >
               <ZapIcon className="size-3" aria-hidden />
-              {probe.kind === "probing"
-                ? t("connectivity.probeProbing")
-                : t("connectivity.probeButton")}
+              {probing ? t("connectivity.probeProbing") : t("connectivity.probeButton")}
             </Button>
           </div>
         </Item>

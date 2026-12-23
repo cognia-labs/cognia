@@ -140,6 +140,11 @@ impl TokenBucket {
         }
     }
 
+    fn is_full(&self) -> bool {
+        let refilled = self.last_refill.elapsed().as_secs_f64() * f64::from(REFILL_TOKENS_PER_SEC);
+        f64::from(self.tokens) + refilled >= f64::from(self.max_tokens)
+    }
+
     /// Take one token, refilling at [`REFILL_TOKENS_PER_SEC`] first. On
     /// exhaustion returns `Err(retry_after)` — the time until the next token
     /// becomes available.
@@ -182,10 +187,19 @@ pub fn reset_rate_limits_for_tests() {
         .clear();
 }
 
+/// Hosts tracked before a new one evicts the idle ones. Plugins and feeds can
+/// name any number of hosts over the life of the process.
+const IDLE_BUCKET_SWEEP: usize = 256;
+
 fn check_rate_limit(host: &str) -> Result<(), Duration> {
     let mut map = rate_limits()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if map.len() >= IDLE_BUCKET_SWEEP && !map.contains_key(host) {
+        // A bucket that refilled completely grants exactly what a new one
+        // would, so forgetting it never loosens a host's limit.
+        map.retain(|_, bucket| !bucket.is_full());
+    }
     let bucket = map
         .entry(host.to_string())
         .or_insert_with(|| TokenBucket::new(DEFAULT_MAX_TOKENS));
@@ -294,26 +308,35 @@ where
     read_response(resp, Some(MAX_PLUGIN_RESPONSE_BYTES)).await
 }
 
+/// Why [`admit_host`] refused a request.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum HostRefusal {
+    #[error("requests to the link-local metadata endpoint (169.254.169.254) are not allowed")]
+    MetadataEndpoint,
+    #[error("rate limit exceeded for host: {host}; retry after ~{}ms", .retry_after.as_millis().max(1))]
+    RateLimited { host: String, retry_after: Duration },
+}
+
+impl From<HostRefusal> for String {
+    fn from(refusal: HostRefusal) -> Self {
+        refusal.to_string()
+    }
+}
+
 /// Cheap SSRF deny-list and per-host rate limit, applied to every host this
 /// module contacts (the first URL and, in [`http_request_checked`], each hop).
 /// See the module header for the trust model. Only the link-local metadata
 /// endpoint is blocked; localhost must stay reachable (OneBot forward-WS, local
 /// dev flows).
-pub(crate) fn admit_host(url: &url::Url) -> Result<(), String> {
-    let host = url.host_str().unwrap_or("").to_string();
+pub(crate) fn admit_host(url: &url::Url) -> Result<(), HostRefusal> {
+    let host = url.host_str().unwrap_or("");
     if host == "169.254.169.254" {
-        return Err(
-            "requests to the link-local metadata endpoint (169.254.169.254) are not allowed"
-                .to_string(),
-        );
+        return Err(HostRefusal::MetadataEndpoint);
     }
-    if let Err(retry_after) = check_rate_limit(&host) {
-        return Err(format!(
-            "rate limit exceeded for host: {host}; retry after ~{}ms",
-            retry_after.as_millis().max(1)
-        ));
-    }
-    Ok(())
+    check_rate_limit(host).map_err(|retry_after| HostRefusal::RateLimited {
+        host: host.to_string(),
+        retry_after,
+    })
 }
 
 async fn read_response(
@@ -509,6 +532,29 @@ mod tests {
             assert!(bucket.try_acquire().is_ok());
         }
         assert!(bucket.try_acquire().is_err(), "6th token must not exist");
+    }
+
+    #[test]
+    fn idle_hosts_are_forgotten_and_limited_ones_are_kept() {
+        let _guard = crate::proxy_config::NETWORK_ENV_TEST.blocking_lock();
+        reset_rate_limits_for_tests();
+        for _ in 0..DEFAULT_MAX_TOKENS {
+            check_rate_limit("busy.example").unwrap();
+        }
+        assert!(check_rate_limit("busy.example").is_err());
+        let idle_since = Instant::now() - Duration::from_secs(60);
+        for index in 0..IDLE_BUCKET_SWEEP {
+            check_rate_limit(&format!("idle-{index}.example")).unwrap();
+        }
+        for (host, bucket) in rate_limits().lock().unwrap().iter_mut() {
+            if host.starts_with("idle-") {
+                bucket.last_refill = idle_since;
+            }
+        }
+        check_rate_limit("new.example").unwrap();
+        assert!(rate_limits().lock().unwrap().len() <= 2);
+        assert!(check_rate_limit("busy.example").is_err());
+        reset_rate_limits_for_tests();
     }
 
     #[test]

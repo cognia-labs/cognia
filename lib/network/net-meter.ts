@@ -39,6 +39,7 @@ export interface ActiveTunnel {
   name: string
   kind: TunnelKind
   ipv4?: string[]
+  ipv6?: string[]
 }
 
 /** Mirror of `cognia_net::net_meter::InterfaceCounters`. */
@@ -61,7 +62,9 @@ export interface NetworkCounters {
   atMs: number
   /** Active VPN/TUN virtual interfaces (excluded from totals, N6). */
   activeTunnels?: ActiveTunnel[]
-  /** Host DNS servers (cached best-effort, N5). */
+  /** The interface or tunnel the default route leaves through, when known. */
+  primaryInterface?: string
+  /** The resolvers in use (N5); absent where the platform does not say. */
   dnsServers?: string[]
   /** Host OS proxy snapshot (cached best-effort, N2). */
   systemProxy?: SystemProxySnapshot | null
@@ -78,10 +81,10 @@ export interface LatencySample {
   route: ProxyRouteSummary | null
   error: string | null
   atMs: number
+  /** Stages of a separate connection to the target, not parts of the figures above. */
   dnsMs?: number | null
   tcpMs?: number | null
   tlsMs?: number | null
-  ttfbMs?: number | null
 }
 
 export interface Throughput {

@@ -129,7 +129,6 @@ it("uses the real buffered native proxy rather than WebView fetch for a desktop 
     usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 },
   }
   jest.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "proxy_get_active") return { requestAdmissionVersion: 1 }
     if (command === "proxy_http_prepare") return "admission-test"
     if (command === "proxy_http_request")
       return {

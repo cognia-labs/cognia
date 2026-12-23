@@ -26,9 +26,9 @@
 //!   `cancel` → drops the request. An `AbortSignal` on the TS side calls it.
 //!
 //! Everything that makes the buffered bridge safe applies here unchanged: the
-//! same `apply_reqwest_policy` (so proxy, bypass and fail-closed behave
-//! identically), the same reserved-header rejection, the same optional
-//! private-host guard, the same redirect modes.
+//! same `guarded_http::send` (so proxy, bypass, redirects, fail-closed and the
+//! optional private-host guard behave identically) and the same reserved-header
+//! rejection.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,7 +52,9 @@ use cognia_net::guarded_http::{host_is_private, redirect_policy as parse_redirec
 /// stream never pauses) and small enough that a renderer which stops reading a
 /// 2 GiB download cannot make the host hold the whole thing. The renderer
 /// acknowledges from the `ReadableStream`'s pull, so the window tracks actual
-/// consumption rather than arrival.
+/// consumption rather than arrival. It stays silent below half of this
+/// (`ACK_THRESHOLD_BYTES` in `lib/network/platform-streaming-fetch.ts`), where
+/// the window is open anyway.
 const MAX_UNACKED_BYTES: u64 = 4 * 1024 * 1024;
 
 /// How long the reader waits for the window to open before giving up.
@@ -79,9 +81,10 @@ pub struct ProxyHttpStreamInput {
     pub body_base64: Option<String>,
     #[serde(default)]
     pub headers: Option<HashMap<String, String>>,
-    /// Bounds the *response head* only. A stream body is unbounded by design,
-    /// so this must not become a whole-request timeout the way it is on the
-    /// buffered bridge.
+    /// Bounds everything up to the response head: DNS, connecting, redirects and
+    /// waiting for the status. A stream body is unbounded by design, so this
+    /// must not become a whole-request timeout the way it is on the buffered
+    /// bridge. Without it, `read_timeout_ms` bounds the head as well.
     #[serde(default)]
     pub connect_timeout_ms: Option<u64>,
     /// Maximum silence between body chunks. `None` leaves the stream open
@@ -100,6 +103,8 @@ pub struct ProxyHttpStreamInput {
 pub struct ProxyHttpStreamOpenOutput {
     pub request_id: String,
     pub status: u16,
+    /// The address that answered, after redirects.
+    pub url: String,
     pub headers: HashMap<String, String>,
 }
 
@@ -231,23 +236,45 @@ pub async fn proxy_http_stream_open(
         ));
     }
 
+    // Registering first means a `cancel` that lands at any later point, or
+    // that overtook this command, stops the request before it is sent.
+    let (generation, cancelled) = cancellations().register(&input.request_id);
+    let window = Arc::new(FlowWindow::new());
+    windows()
+        .lock()
+        .expect("proxy stream window registry poisoned")
+        .insert(input.request_id.clone(), (generation, Arc::clone(&window)));
+
+    let request_id = input.request_id.clone();
+    let opened = open(input, on_event, window, cancelled, generation).await;
+    if opened.is_err() {
+        finish(&request_id, generation);
+    }
+    opened
+}
+
+async fn open(
+    input: ProxyHttpStreamInput,
+    on_event: Channel<ProxyHttpStreamEvent>,
+    window: Arc<FlowWindow>,
+    mut cancelled: tokio::sync::oneshot::Receiver<()>,
+    generation: u64,
+) -> Result<ProxyHttpStreamOpenOutput, String> {
+    let read_timeout = input.read_timeout_ms.map(Duration::from_millis);
+    let head_timeout = input
+        .connect_timeout_ms
+        .map(Duration::from_millis)
+        .or(read_timeout);
+    // Used for the hops of a guarded request only.
     let make_builder = |url: &str| {
-        let mut builder =
+        let builder =
             reqwest::Client::builder().redirect(parse_redirect(input.redirect.as_deref())?);
-        if let Some(ms) = input.connect_timeout_ms {
-            builder = builder.connect_timeout(Duration::from_millis(ms));
-        }
-        if let Some(ms) = input.read_timeout_ms {
-            builder = builder.read_timeout(Duration::from_millis(ms));
-        }
         super::apply_reqwest_policy(builder, url)
             .map(|(builder, _route)| builder)
             .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))
     };
-    let builder = make_builder(&input.url)?;
-    let client = builder
-        .build()
-        .map_err(|error| format!("client build failed: {error}"))?;
+    let client = super::pooled_client()
+        .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
 
     let method = input
         .method
@@ -274,14 +301,9 @@ pub async fn proxy_http_stream_open(
         request = request.body(bytes);
     }
 
-    // Registering before the send means a `cancel` racing a slow origin still
-    // aborts, rather than leaking a task the renderer believes it stopped.
-    let (generation, mut cancelled) = cancellations().register(&input.request_id);
-    let window = Arc::new(FlowWindow::new());
-    windows()
-        .lock()
-        .expect("proxy stream window registry poisoned")
-        .insert(input.request_id.clone(), (generation, Arc::clone(&window)));
+    let request = request
+        .build()
+        .map_err(|error| format!("invalid request: {}", error.without_url()))?;
 
     // `&mut` rather than by value: `oneshot::Receiver` is `Unpin`, so the same
     // receiver covers the head and then moves into the body task. Re-registering
@@ -289,27 +311,18 @@ pub async fn proxy_http_stream_open(
     // window registry from the cancellation registry.
     let response = tokio::select! {
         biased;
-        _ = &mut cancelled => {
-            finish(&input.request_id, generation);
-            return Err("request cancelled".to_string());
-        }
+        _ = &mut cancelled => return Err("request cancelled".to_string()),
         result = cognia_net::guarded_http::send(
             request,
             input.block_private,
             input.redirect.as_deref(),
             make_builder,
-            input.connect_timeout_ms.map(Duration::from_millis),
-        ) => result,
-    };
-    let response = match response {
-        Ok(response) => response,
-        Err(error) => {
-            finish(&input.request_id, generation);
-            return Err(error);
-        }
+            head_timeout,
+        ) => result?,
     };
 
     let status = response.status().as_u16();
+    let url = response.url().to_string();
     let headers: HashMap<String, String> = response
         .headers()
         .iter()
@@ -320,7 +333,7 @@ pub async fn proxy_http_stream_open(
 
     let request_id = input.request_id.clone();
     tauri::async_runtime::spawn(async move {
-        let error = pump_body(response, &on_event, &window, cancelled).await;
+        let error = pump_body(response, &on_event, &window, cancelled, read_timeout).await;
         finish(&request_id, generation);
         if let Some(message) = error {
             let _ = on_event.send(ProxyHttpStreamEvent::Error { message });
@@ -331,6 +344,7 @@ pub async fn proxy_http_stream_open(
     Ok(ProxyHttpStreamOpenOutput {
         request_id: input.request_id,
         status,
+        url,
         headers,
     })
 }
@@ -341,6 +355,7 @@ async fn pump_body(
     on_event: &Channel<ProxyHttpStreamEvent>,
     window: &FlowWindow,
     mut cancelled: tokio::sync::oneshot::Receiver<()>,
+    read_timeout: Option<Duration>,
 ) -> Option<String> {
     let mut stream = response.bytes_stream();
     let mut seq: u64 = 0;
@@ -351,7 +366,16 @@ async fn pump_body(
             // Cancellation is not an error: the renderer asked, and it still
             // gets the terminal `end` below.
             _ = &mut cancelled => return None,
-            next = stream.next() => next,
+            next = async {
+                match read_timeout {
+                    Some(limit) => tokio::time::timeout(limit, stream.next()).await,
+                    None => Ok(stream.next().await),
+                }
+            } => next,
+        };
+        let Ok(next) = next else {
+            super::retire_pooled_client();
+            return Some("read body failed: the server went silent".to_string());
         };
         // `?` on the `Option`: a `None` from the stream is a clean end of body.
         let chunk = next?;
@@ -424,7 +448,8 @@ pub fn proxy_http_stream_ack(request_id: String, bytes: u64) -> bool {
 /// Cancel an in-flight stream. Idempotent.
 #[tauri::command]
 pub fn proxy_http_stream_cancel(request_id: String) -> bool {
-    let cancelled = cancellations().cancel(&request_id);
+    // Stream ids are random per request, so an early cancel can be remembered.
+    let cancelled = cancellations().cancel_unique(&request_id);
     if let Ok(mut registry) = windows().lock() {
         // Wake a reader parked on the window so it observes the cancellation
         // immediately instead of after the stall timeout.
@@ -457,9 +482,87 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(error.starts_with("refusing to fetch a private/loopback address"));
-            assert!(!proxy_http_stream_cancel(request_id.clone()));
+            assert!(!cancellations().cancel(&request_id));
             assert!(!windows().lock().unwrap().contains_key(&request_id));
         }
+    }
+
+    #[tokio::test]
+    async fn a_cancel_that_overtakes_the_open_stops_it_before_any_request() {
+        super::super::apply_current(Default::default()).unwrap();
+        let server = wiremock::MockServer::start().await;
+        let id = "cancel-before-open".to_string();
+        assert!(!proxy_http_stream_cancel(id.clone()));
+        let input = serde_json::from_value(serde_json::json!({
+            "requestId": id, "url": server.uri(),
+        }))
+        .unwrap();
+        let error = proxy_http_stream_open(input, Channel::new(|_| Ok(())))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "request cancelled");
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert!(!windows().lock().unwrap().contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn head_and_silence_deadlines_apply_and_the_final_address_is_reported() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        super::super::apply_current(Default::default()).unwrap();
+        // `/slow` answers late; `/moved` redirects to `/silent`, which sends a
+        // head and one chunk and then nothing.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0_u8; 2048];
+                    while let Ok(read @ 1..) = socket.read(&mut request).await {
+                        let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                        let reply = if request.contains("/moved") {
+                            "HTTP/1.1 302 Found\r\nlocation: /silent\r\ncontent-length: 0\r\n\r\n"
+                        } else {
+                            if request.contains("/slow") {
+                                tokio::time::sleep(Duration::from_secs(30)).await;
+                            }
+                            "HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhi"
+                        };
+                        if socket.write_all(reply.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let open = |path: &str, events: tokio::sync::mpsc::UnboundedSender<String>| {
+            let input = serde_json::from_value(serde_json::json!({
+                "requestId": format!("deadline-{path}"), "url": format!("{base}{path}"),
+                "connectTimeoutMs": 200, "readTimeoutMs": 200,
+            }))
+            .unwrap();
+            let channel = Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                    let _ = events.send(json);
+                }
+                Ok(())
+            });
+            proxy_http_stream_open(input, channel)
+        };
+        let (events, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let error = open("/slow", events.clone()).await.unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+
+        let head = open("/moved", events).await.unwrap();
+        assert_eq!((head.status, head.url), (200, format!("{base}/silent")));
+        let mut kinds = Vec::new();
+        while let Some(event) = seen.recv().await {
+            let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+            kinds.push(event["kind"].as_str().unwrap().to_string());
+            if event["kind"] == "error" {
+                assert!(event["message"].as_str().unwrap().contains("silent"));
+            }
+        }
+        assert_eq!(kinds, ["chunk", "error", "end"]);
     }
 
     #[test]

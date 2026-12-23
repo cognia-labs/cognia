@@ -1,0 +1,74 @@
+{
+  "$comment": "Which hosts skip the configured proxy. Read by the Rust policy (crates/cognia-net), the renderer (lib/network/proxy-config.ts) and the sidecar (sidecar/src/platform/net/proxy-policy.ts), so every process routes the same bypass list the same way. A plain domain matches only itself; a leading dot adds its subdomains.",
+  "bypass": [
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "company.test",
+    ".internal.test",
+    "10.42.0.0/16",
+    "2001:db8::/32"
+  ],
+  "cases": [
+    {
+      "url": "http://localhost:3000/",
+      "direct": true
+    },
+    {
+      "url": "http://127.0.0.1:8080/",
+      "direct": true
+    },
+    {
+      "url": "http://[::1]:8080/",
+      "direct": true
+    },
+    {
+      "url": "https://company.test/",
+      "direct": true
+    },
+    {
+      "url": "https://COMPANY.test/",
+      "direct": true
+    },
+    {
+      "url": "https://company.test:8443/",
+      "direct": true
+    },
+    {
+      "url": "https://api.company.test/",
+      "direct": false
+    },
+    {
+      "url": "https://notcompany.test/",
+      "direct": false
+    },
+    {
+      "url": "https://internal.test/",
+      "direct": true
+    },
+    {
+      "url": "https://api.internal.test/",
+      "direct": true
+    },
+    {
+      "url": "https://notinternal.test/",
+      "direct": false
+    },
+    {
+      "url": "https://10.42.8.9/",
+      "direct": true
+    },
+    {
+      "url": "https://10.43.8.9/",
+      "direct": false
+    },
+    {
+      "url": "https://[2001:db8:abcd::1]/",
+      "direct": true
+    },
+    {
+      "url": "https://[2001:db9::1]/",
+      "direct": false
+    }
+  ]
+}

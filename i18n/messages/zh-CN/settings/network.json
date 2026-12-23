@@ -2,12 +2,18 @@
   "application": {
     "description": "原生请求会在下一次建立连接时使用新策略。已经在运行的进程会保留启动时的策略，直到重启。",
     "loading": "正在检查代理策略的生效范围…",
+    "nextStartHint": "正在运行的任务会继续执行完，下次启动时使用当前策略。",
+    "notCovered": "终端和其他程序不在此列，它们会一直使用启动时的环境变量。",
     "owner": {
-      "agentRuntime": "Agent 引擎"
+      "agentRuntime": "Agent 引擎",
+      "backgroundJobs": "后台作业",
+      "pluginProcesses": "插件进程"
     },
     "ownerState": {
       "current": "使用当前策略",
+      "currentCount": "{total} 个运行中，均使用当前策略",
       "notRunning": "未运行——启动时使用当前策略",
+      "outdatedCount": "{total} 个中有 {outdated} 个仍在使用之前的策略",
       "pending": "仍在使用之前的策略"
     },
     "pendingHint": "策略变更时它正在执行任务，因此没有被重启。下次启动时会切换到当前策略。",
@@ -30,7 +36,7 @@
     "http": "HTTP 代理",
     "socks5": "SOCKS5 代理"
   },
-  "description": "将本桌面应用的所有出站 HTTP、HTTPS 和 WebSocket 请求经本地代理转发 —— Clash Verge、Mihomo、V2Ray、Shadowsocks 或任意 HTTP/SOCKS5 代理。移动端与浏览器会话使用各自的系统设置。",
+  "description": "将本桌面应用发起的出站 HTTP、HTTPS 和 WebSocket 请求经本地代理转发 —— Clash Verge、Mihomo、V2Ray、Shadowsocks 或任意 HTTP/SOCKS5 代理。移动端与浏览器会话使用各自的系统设置。",
   "detection": {
     "apply": "应用",
     "button": "立即检测",
@@ -75,20 +81,24 @@
     "port": "端口",
     "portError": "请输入 1–65535 之间的端口。",
     "protocol": "协议",
-    "proxyWebsocketsHint": "通过 HTTP CONNECT 隧道或 SOCKS5 转发 Discord Gateway、Slack Socket Mode 等 WSS 长连接。",
+    "proxyWebsocketsHint": "通过 HTTP CONNECT 隧道或 SOCKS5 转发 Discord Gateway、Slack Socket Mode 等 WSS 长连接。关闭后，WSS 连接会被拒绝，不会绕过代理直连；只有绕过列表中的主机仍会直连。",
     "proxyWebsocketsLabel": "WebSocket 走代理",
     "removeBypass": "从绕过列表中移除 {entry}",
     "username": "用户名"
   },
   "ipInfo": {
+    "compare": "对比直连出口",
+    "compareHint": "上面的查询经过你的代理。对比会额外绕过代理发送一次请求，查询服务会看到本机的真实地址。",
     "copyDiagnostics": "复制脱敏网络诊断",
     "copyFailed": "无法复制网络诊断信息。",
     "copySuccess": "已复制脱敏网络诊断信息。",
     "directCardBadge": "对照基准",
     "directCardTitle": "本机直连出口（绕过代理）",
+    "directError": "无法获取直连出口：{error}",
     "disabled": "IP 查询已关闭。开启后将通过多源容错（ipinfo.io → Cloudflare Trace → ip.sb）获取公网 IP 及归属地。",
     "dnsLabel": "DNS 服务器",
-    "enableHint": "通过多源容错（ipinfo.io → Cloudflare Trace → ip.sb）与 60 秒缓存获取当前公网出口 IP；关闭后严格零外呼。",
+    "dnsUnknown": "当前系统未提供",
+    "enableHint": "通过当前代理查询公网出口 IP（依次尝试 ipinfo.io、Cloudflare Trace、ip.sb），结果保留 60 秒。关闭后不会联系任何外部服务。",
     "enableLabel": "显示当前 IP 与网络详情",
     "error": "获取 IP 信息失败：{error}",
     "fields": {
@@ -152,7 +162,8 @@
     "test": "连通性测试"
   },
   "test": {
-    "authRequiredReachable": "网络可达（端点需鉴权/方法校验）",
+    "answeredReachable": "可达（目标返回了错误状态）",
+    "authRequiredReachable": "可达（需要身份验证）",
     "batchRun": "一键全测",
     "batchRunning": "探测中…",
     "directConnection": "直连，未应用代理。",
@@ -163,7 +174,9 @@
     "proxyUrl": "代理通道",
     "run": "发送请求",
     "running": "发送中…",
-    "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
+    "segments": "DNS {dns} · TCP {tcp} · TLS {tls}",
+    "segmentsHint": "这是另一条测试连接的建立耗时，不包含在上面的延迟里。",
+    "segmentsProxyHint": "这是另一条测试连接的建立耗时：DNS 和 TCP 包括连接代理和建立隧道，TLS 针对目标站点。它们不包含在上面的延迟里。",
     "statusLabel": "HTTP 状态码",
     "success": "可达",
     "urlLabel": "测试 URL",

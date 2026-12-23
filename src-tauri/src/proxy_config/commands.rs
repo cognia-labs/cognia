@@ -37,28 +37,29 @@ const PROXY_CREDENTIAL_KEY: &str = "manual-password";
 #[serde(rename_all = "kebab-case")]
 pub enum ProxyTestReachability {
     Reachable,
-    AuthOrMethodRejected,
+    AuthRequired,
     ProxyAuthRequired,
     HttpError,
     TransportFailed,
 }
 
-/// Classify an HTTP status returned during a proxy connectivity probe (N1).
-/// Any non-proxy-failure response from the origin (including 401/403/404/405/
-/// 429 on unauthenticated LLM API endpoints like `/v1/messages`) proves the
-/// network path and proxy tunnel are working. `407` (Proxy Auth Required) and
-/// `502/503/504` (proxy/gateway upstream errors) remain failures.
-pub fn classify_proxy_test_status(status: u16) -> (bool, ProxyTestReachability) {
-    if (200..400).contains(&status) {
-        (true, ProxyTestReachability::Reachable)
-    } else if status == 407 {
-        (false, ProxyTestReachability::ProxyAuthRequired)
-    } else if (400..500).contains(&status) {
-        (true, ProxyTestReachability::AuthOrMethodRejected)
-    } else if matches!(status, 502 | 503 | 504) {
-        (false, ProxyTestReachability::HttpError)
-    } else {
-        (true, ProxyTestReachability::HttpError)
+/// Classify the HTTP answer to a connectivity probe (N1).
+///
+/// An answer from the target proves the route, whatever its status: a model API
+/// answers an unauthenticated probe with 401, 404 or 405. `proxy_may_answer` is
+/// true where the proxy itself speaks HTTP to us, which is only for `http:`
+/// targets; there a 407 or a gateway status is the proxy failing. Inside a
+/// tunnel those statuses come from the target too.
+pub fn classify_proxy_test_status(
+    status: u16,
+    proxy_may_answer: bool,
+) -> (bool, ProxyTestReachability) {
+    match status {
+        200..=399 => (true, ProxyTestReachability::Reachable),
+        407 if proxy_may_answer => (false, ProxyTestReachability::ProxyAuthRequired),
+        502..=504 if proxy_may_answer => (false, ProxyTestReachability::HttpError),
+        401 | 403 => (true, ProxyTestReachability::AuthRequired),
+        _ => (true, ProxyTestReachability::HttpError),
     }
 }
 
@@ -70,14 +71,14 @@ pub struct ProxyTestResult {
     pub latency_ms: u128,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reachability: Option<ProxyTestReachability>,
+    /// Stages of a second connection opened only to time them. They describe
+    /// the route and are not parts of `latencyMs`.
     #[serde(rename = "dnsMs", skip_serializing_if = "Option::is_none")]
     pub dns_ms: Option<u64>,
     #[serde(rename = "tcpMs", skip_serializing_if = "Option::is_none")]
     pub tcp_ms: Option<u64>,
     #[serde(rename = "tlsMs", skip_serializing_if = "Option::is_none")]
     pub tls_ms: Option<u64>,
-    #[serde(rename = "ttfbMs", skip_serializing_if = "Option::is_none")]
-    pub ttfb_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
@@ -192,8 +193,6 @@ async fn publish_applied_policy(input: ProxyApplyInput) -> Result<(), ProxyError
 pub struct ProxyActiveStatus {
     #[serde(flatten)]
     runtime: ProxyRuntimeStatus,
-    download_policy_version: u8,
-    request_admission_version: u8,
     /// Long-lived process owners and whether each carries the published
     /// revision. Absent from older Hosts: a client reads that as unknown.
     applications: Vec<cognia_net::proxy_config::application::OwnerApplication>,
@@ -210,8 +209,6 @@ impl std::ops::Deref for ProxyActiveStatus {
 pub async fn proxy_get_active() -> Result<ProxyActiveStatus, String> {
     Ok(ProxyActiveStatus {
         runtime: runtime_status(),
-        download_policy_version: 2,
-        request_admission_version: 1,
         applications: cognia_net::proxy_config::application::applications(),
     })
 }
@@ -321,13 +318,11 @@ pub async fn proxy_test(input: ProxyTestInput) -> Result<ProxyTestResult, String
     Ok(match result {
         Ok(resp) => {
             let status_code = resp.status().as_u16();
-            let (ok, reachability) = classify_proxy_test_status(status_code);
-            let setup_ms = seg
-                .dns_ms
-                .unwrap_or(0)
-                .saturating_add(seg.tcp_ms.unwrap_or(0))
-                .saturating_add(seg.tls_ms.unwrap_or(0));
-            let ttfb_ms = (latency_ms as u64).checked_sub(setup_ms).or(Some(latency_ms as u64));
+            let proxy_may_answer = timing_cfg.is_some()
+                && parsed_url
+                    .as_ref()
+                    .is_some_and(|url| url.scheme() == "http");
+            let (ok, reachability) = classify_proxy_test_status(status_code, proxy_may_answer);
             ProxyTestResult {
                 ok,
                 status: Some(status_code),
@@ -336,7 +331,6 @@ pub async fn proxy_test(input: ProxyTestInput) -> Result<ProxyTestResult, String
                 dns_ms: seg.dns_ms,
                 tcp_ms: seg.tcp_ms,
                 tls_ms: seg.tls_ms,
-                ttfb_ms,
                 error: None,
                 error_code: None,
                 route: Some(route.clone()),
@@ -350,7 +344,6 @@ pub async fn proxy_test(input: ProxyTestInput) -> Result<ProxyTestResult, String
             dns_ms: seg.dns_ms,
             tcp_ms: seg.tcp_ms,
             tls_ms: seg.tls_ms,
-            ttfb_ms: None,
             error: Some(e.without_url().to_string()),
             error_code: Some(ProxyErrorCode::ProxyConnectFailed),
             route: Some(route),
@@ -407,8 +400,8 @@ pub async fn network_latency_probe(
 #[serde(rename_all = "camelCase")]
 pub struct ProxyHttpRequestInput {
     pub request_id: String,
-    #[serde(default)]
-    pub admission_token: Option<String>,
+    /// The reservation [`proxy_http_prepare`] made for this request.
+    pub admission_token: String,
     pub url: String,
     #[serde(default)]
     pub method: Option<String>,
@@ -461,14 +454,6 @@ fn download_slots() -> &'static tokio::sync::Semaphore {
     SLOTS.get_or_init(|| tokio::sync::Semaphore::new(2))
 }
 
-fn proxy_http_cancellations(
-) -> &'static cognia_net::request_cancellation::RequestCancellationRegistry {
-    static CANCELLATIONS: std::sync::OnceLock<
-        cognia_net::request_cancellation::RequestCancellationRegistry,
-    > = std::sync::OnceLock::new();
-    CANCELLATIONS.get_or_init(Default::default)
-}
-
 fn proxy_http_admissions() -> &'static cognia_net::request_cancellation::RequestAdmissionRegistry {
     static ADMISSIONS: std::sync::OnceLock<
         cognia_net::request_cancellation::RequestAdmissionRegistry,
@@ -487,26 +472,17 @@ pub fn proxy_http_prepare(request_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn proxy_http_cancel(request_id: String, admission_token: Option<String>) -> bool {
-    if let Some(token) = admission_token {
-        proxy_http_admissions().cancel(&request_id, &token)
-    } else {
-        proxy_http_cancellations().cancel(&request_id)
-    }
+pub fn proxy_http_cancel(request_id: String, admission_token: String) -> bool {
+    proxy_http_admissions().cancel(&request_id, &admission_token)
 }
 
 #[tauri::command]
 pub async fn proxy_http_request(
     input: ProxyHttpRequestInput,
 ) -> Result<ProxyHttpRequestOutput, String> {
-    let (admission_guard, admitted_cancelled) = if let Some(token) = &input.admission_token {
-        let (guard, cancelled) = proxy_http_admissions()
-            .claim(&input.request_id, token)
-            .map_err(|_| "request cancelled".to_string())?;
-        (Some(guard), Some(cancelled))
-    } else {
-        (None, None)
-    };
+    let (_admission, cancelled) = proxy_http_admissions()
+        .claim(&input.request_id, &input.admission_token)
+        .map_err(|_| "request cancelled".to_string())?;
     let strict = input.download_policy.is_some();
     if let Some(policy) = &input.download_policy {
         let url = reqwest::Url::parse(&input.url)
@@ -536,40 +512,28 @@ pub async fn proxy_http_request(
         input.timeout_ms.unwrap_or(30_000)
     });
     super::ensure_crypto_provider();
-    let make_builder = |url: &str| {
-        let direct_diag =
-            !strict && input.bypass_proxy == Some(true) && is_allowed_direct_diagnostic_url(url);
-        let builder = reqwest::Client::builder().timeout(timeout).redirect(
-            if direct_diag {
-                reqwest::redirect::Policy::none()
-            } else {
-                cognia_net::guarded_http::redirect_policy(input.redirect.as_deref())?
-            },
-        );
-        let (builder, route) = if direct_diag {
-            // Must still verify the runtime proxy state is initialized & Ready.
-            let _ = super::current().map_err(|error| {
-                serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
-            })?;
-            super::apply_direct_diagnostic_policy(builder)
+    let policy_failed = |error: ProxyError| {
+        if strict {
+            "download_proxy_policy_failed".to_string()
         } else {
-            super::apply_reqwest_policy(builder, url).map_err(|error| {
-                if strict {
-                    "download_proxy_policy_failed".to_string()
-                } else {
-                    serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
-                }
-            })?
-        };
-        if strict && matches!(route, ProxyRouteSummary::Proxy { .. }) {
-            return Err("download_proxy_unsupported".into());
+            serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
         }
-        Ok(builder)
     };
-    let builder = make_builder(&input.url)?;
-    let client = builder
-        .build()
-        .map_err(|e| format!("client build failed: {e}"))?;
+    // Used for the hops of a guarded request or a strict download only; other
+    // requests share the pooled client.
+    let make_builder = |url: &str| {
+        let builder = reqwest::Client::builder().redirect(
+            cognia_net::guarded_http::redirect_policy(input.redirect.as_deref())?,
+        );
+        super::apply_reqwest_policy(builder, url)
+            .map(|(builder, _)| builder)
+            .map_err(policy_failed)
+    };
+    // Also verifies that the proxy policy is initialized and ready, which the
+    // direct diagnostic below must not skip.
+    let client = super::pooled_client().map_err(policy_failed)?;
+    let direct_diagnostic =
+        !strict && input.bypass_proxy == Some(true) && is_allowed_direct_diagnostic_url(&input.url);
 
     let method = input
         .method
@@ -603,17 +567,10 @@ pub async fn proxy_http_request(
         req = req.body(bytes);
     }
 
-    if strict && input.admission_token.is_none() {
-        return Err("request_admission_required".into());
-    }
-    let (generation, cancelled) = if let Some(cancelled) = admitted_cancelled {
-        (None, cancelled)
-    } else {
-        let (generation, cancelled) = proxy_http_cancellations().register(&input.request_id);
-        (Some(generation), cancelled)
-    };
-    let request_id = input.request_id.clone();
     let operation = async {
+        let req = req
+            .build()
+            .map_err(|error| format!("invalid request: {}", error.without_url()))?;
         let _slot = if strict {
             Some(
                 download_slots()
@@ -627,13 +584,22 @@ pub async fn proxy_http_request(
         let request_started = std::time::Instant::now();
         let resp = if let Some(policy) = &input.download_policy {
             cognia_net::guarded_http::send_download(req, policy, make_builder, timeout).await?
+        } else if direct_diagnostic {
+            let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+            let (builder, _route) = super::apply_direct_diagnostic_policy(builder);
+            builder
+                .build()
+                .map_err(|e| format!("client build failed: {e}"))?
+                .execute(req)
+                .await
+                .map_err(|error| format!("request failed: {}", error.without_url()))?
         } else {
             cognia_net::guarded_http::send(
                 req,
                 input.block_private,
                 input.redirect.as_deref(),
                 make_builder,
-                Some(timeout),
+                None,
             )
             .await?
         };
@@ -685,26 +651,17 @@ pub async fn proxy_http_request(
         })
     };
 
-    let result = tokio::select! {
+    tokio::select! {
         biased;
         _ = cancelled => Err("request cancelled".to_string()),
+        // One budget for DNS, every redirect and the body.
         result = async {
-            if strict || input.block_private == Some(true) {
-                // Bound DNS, every redirect and the body by the original budget.
-                tokio::time::timeout(timeout, operation)
-                    .await
-                    .map_err(|_| "request failed: operation timed out".to_string())?
-            } else {
-                operation.await
-            }
+            tokio::time::timeout(timeout, operation).await.unwrap_or_else(|_| {
+                super::retire_pooled_client();
+                Err("request failed: operation timed out".to_string())
+            })
         } => result,
-    };
-    if let Some(generation) = generation {
-        proxy_http_cancellations().finish(&request_id, generation);
     }
-    drop(admission_guard);
-
-    result
 }
 
 #[cfg(test)]
@@ -736,6 +693,13 @@ mod tests {
         true
     }
 
+    /// A request as the renderer sends it: with a reservation of its own.
+    fn prepared_input(mut input: serde_json::Value) -> ProxyHttpRequestInput {
+        let id = input["requestId"].as_str().unwrap().to_string();
+        input["admissionToken"] = proxy_http_prepare(id).unwrap().into();
+        serde_json::from_value(input).unwrap()
+    }
+
     #[tokio::test]
     async fn pre_entry_cancel_and_stale_tokens_cannot_start_http_or_cancel_a_replacement() {
         apply_current(ProxyConfig::default()).unwrap();
@@ -747,7 +711,7 @@ mod tests {
             .await;
         let id = "pre-entry-generation".to_string();
         let old = proxy_http_prepare(id.clone()).unwrap();
-        assert!(proxy_http_cancel(id.clone(), Some(old.clone())));
+        assert!(proxy_http_cancel(id.clone(), old.clone()));
         let make_input = |token: String| {
             serde_json::from_value(serde_json::json!({
                 "requestId": id, "admissionToken": token, "url": server.uri(), "timeoutMs": 1000
@@ -762,7 +726,7 @@ mod tests {
         );
         assert!(server.received_requests().await.unwrap().is_empty());
         let current = proxy_http_prepare(id.clone()).unwrap();
-        assert!(!proxy_http_cancel(id.clone(), Some(old.clone())));
+        assert!(!proxy_http_cancel(id.clone(), old.clone()));
         assert_eq!(
             proxy_http_request(make_input(old.clone()))
                 .await
@@ -776,7 +740,7 @@ mod tests {
         use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
         assert_eq!(B64.decode(response.body_base64).unwrap(), bytes);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
-        assert!(!proxy_http_cancel(id.clone(), Some(current)));
+        assert!(!proxy_http_cancel(id.clone(), current));
         let invalid_token = proxy_http_prepare(id.clone()).unwrap();
         let mut invalid = make_input(invalid_token.clone());
         invalid.url = "https://files.example/binary".into();
@@ -789,63 +753,56 @@ mod tests {
             proxy_http_request(invalid).await.unwrap_err(),
             "download_request_invalid"
         );
-        assert!(!proxy_http_cancel(id, Some(invalid_token)));
+        assert!(!proxy_http_cancel(id, invalid_token));
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn active_proxy_body_read_can_be_cancelled_without_a_late_result() {
-        for admitted in [false, true] {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            apply_current(ProxyConfig::default()).unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let (started, receiving) = tokio::sync::oneshot::channel();
-            let server = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut buffer = [0; 4096];
-                socket.read(&mut buffer).await.unwrap();
-                socket
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n\0",
-                    )
-                    .await
-                    .unwrap();
-                started.send(()).unwrap();
-                tokio::time::timeout(Duration::from_secs(2), socket.read(&mut buffer))
-                    .await
-                    .unwrap()
-            });
-            let token = if admitted {
-                Some(proxy_http_prepare("active-body-cancel".into()).unwrap())
-            } else {
-                None
-            };
-            let input = serde_json::from_value(serde_json::json!({
-            "requestId": "active-body-cancel", "url": format!("http://{addr}/binary"), "timeoutMs": 5000
-            , "admissionToken": token
-        })).unwrap();
-            let request = tokio::spawn(proxy_http_request(input));
-            tokio::time::timeout(Duration::from_secs(2), receiving)
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        apply_current(ProxyConfig::default()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (started, receiving) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            socket.read(&mut buffer).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n\0")
+                .await
+                .unwrap();
+            started.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), socket.read(&mut buffer))
                 .await
                 .unwrap()
-                .unwrap();
-            assert!(proxy_http_cancel(
-                "active-body-cancel".into(),
-                token.clone()
-            ));
-            assert_eq!(request.await.unwrap().unwrap_err(), "request cancelled");
-            match server.await.unwrap() {
-                Ok(0) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
-                    ) => {}
-                result => panic!("cancel must close the unfinished body socket: {result:?}"),
-            }
-            assert!(!proxy_http_cancel("active-body-cancel".into(), token));
+        });
+        let input = prepared_input(serde_json::json!({
+            "requestId": "active-body-cancel",
+            "url": format!("http://{addr}/binary"),
+            "timeoutMs": 5000
+        }));
+        let token = input.admission_token.clone();
+        let request = tokio::spawn(proxy_http_request(input));
+        tokio::time::timeout(Duration::from_secs(2), receiving)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(proxy_http_cancel(
+            "active-body-cancel".into(),
+            token.clone()
+        ));
+        assert_eq!(request.await.unwrap().unwrap_err(), "request cancelled");
+        match server.await.unwrap() {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ) => {}
+            result => panic!("cancel must close the unfinished body socket: {result:?}"),
         }
+        assert!(!proxy_http_cancel("active-body-cancel".into(), token));
     }
 
     #[tokio::test]
@@ -869,23 +826,20 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let input = serde_json::from_value(serde_json::json!({
+        let input = prepared_input(serde_json::json!({
             "requestId": "ordinary-limit-compat", "url": format!("http://{addr}/video"), "timeoutMs": 1000
-        })).unwrap();
+        }));
         let error = proxy_http_request(input).await.unwrap_err();
         server.await.unwrap();
         assert_eq!(error, "response body exceeds proxy bridge byte limit");
     }
 
     fn strict_fixture_input(id: &str, timeout: u64) -> ProxyHttpRequestInput {
-        let token = proxy_http_prepare(id.to_string()).unwrap();
-        serde_json::from_value(serde_json::json!({
+        prepared_input(serde_json::json!({
             "requestId": id, "url": "https://public.test/opaque?token=secret",
-            "admissionToken": token,
             "timeoutMs": timeout,
             "downloadPolicy": { "allowedOrigins": ["https://public.test"], "maxBytes": 4 }
         }))
-        .unwrap()
     }
 
     #[tokio::test]
@@ -918,29 +872,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn strict_download_does_not_bypass_a_configured_proxy() {
-        if run_isolated_policy_test("strict_download_does_not_bypass_a_configured_proxy") {
-            return;
-        }
-        apply_current(ProxyConfig {
-            mode: ProxyMode::Manual,
-            protocol: ProxyProtocol::Http,
-            host: "127.0.0.1".into(),
-            port: 1,
-            bypass: vec![],
-            ..ProxyConfig::default()
-        })
-        .unwrap();
-        let result = proxy_http_request(strict_fixture_input("strict-proxy", 1000)).await;
-        apply_current(ProxyConfig::default()).unwrap();
-        assert_eq!(result.unwrap_err(), "download_proxy_unsupported");
-    }
-
-    #[tokio::test]
-    async fn download_capability_is_explicit_without_changing_status_shape() {
+    async fn active_status_keeps_its_shape() {
         let status = serde_json::to_value(proxy_get_active().await.unwrap()).unwrap();
-        assert_eq!(status["downloadPolicyVersion"], 2);
-        assert_eq!(status["requestAdmissionVersion"], 1);
         assert!(status.get("state").is_some());
         assert!(status.get("credentialConfigured").is_some());
         assert!(status["revision"]
@@ -957,11 +890,11 @@ mod tests {
             .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(vec![0, 255, 80, 75]))
             .mount(&server)
             .await;
-        let input: ProxyHttpRequestInput = serde_json::from_value(serde_json::json!({
+        let input = prepared_input(serde_json::json!({
             "requestId": "strict-reject", "url": format!("{}/secret-path?token=secret", server.uri()),
             "timeoutMs": 1000,
             "downloadPolicy": { "allowedOrigins": ["https://public.test"], "maxBytes": 4 }
-        })).unwrap();
+        }));
         let error = proxy_http_request(input).await.unwrap_err();
         assert_eq!(error, "download_destination_denied");
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -1053,35 +986,33 @@ mod tests {
     }
 
     #[test]
-    fn classify_proxy_test_status_treats_401_and_405_as_reachable_but_407_and_502_as_failed() {
-        assert_eq!(
-            classify_proxy_test_status(200),
-            (true, ProxyTestReachability::Reachable)
-        );
-        assert_eq!(
-            classify_proxy_test_status(302),
-            (true, ProxyTestReachability::Reachable)
-        );
-        assert_eq!(
-            classify_proxy_test_status(401),
-            (true, ProxyTestReachability::AuthOrMethodRejected)
-        );
-        assert_eq!(
-            classify_proxy_test_status(405),
-            (true, ProxyTestReachability::AuthOrMethodRejected)
-        );
-        assert_eq!(
-            classify_proxy_test_status(407),
-            (false, ProxyTestReachability::ProxyAuthRequired)
-        );
-        assert_eq!(
-            classify_proxy_test_status(502),
-            (false, ProxyTestReachability::HttpError)
-        );
-        assert_eq!(
-            classify_proxy_test_status(503),
-            (false, ProxyTestReachability::HttpError)
-        );
+    fn a_probe_answer_proves_the_route_unless_the_proxy_gave_it() {
+        use ProxyTestReachability::*;
+        for (status, tunnelled, by_proxy) in [
+            (200, (true, Reachable), (true, Reachable)),
+            (302, (true, Reachable), (true, Reachable)),
+            (401, (true, AuthRequired), (true, AuthRequired)),
+            (403, (true, AuthRequired), (true, AuthRequired)),
+            // Neither is about credentials.
+            (404, (true, HttpError), (true, HttpError)),
+            (405, (true, HttpError), (true, HttpError)),
+            (429, (true, HttpError), (true, HttpError)),
+            (500, (true, HttpError), (true, HttpError)),
+            (407, (true, HttpError), (false, ProxyAuthRequired)),
+            (502, (true, HttpError), (false, HttpError)),
+            (503, (true, HttpError), (false, HttpError)),
+        ] {
+            assert_eq!(
+                classify_proxy_test_status(status, false),
+                tunnelled,
+                "{status}"
+            );
+            assert_eq!(
+                classify_proxy_test_status(status, true),
+                by_proxy,
+                "{status}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1134,13 +1065,12 @@ mod tests {
             .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(vec![b'a'; 64]))
             .mount(&server)
             .await;
-        let input: ProxyHttpRequestInput = serde_json::from_value(serde_json::json!({
+        let input = prepared_input(serde_json::json!({
             "requestId": "caller-max-bytes",
             "url": server.uri(),
             "timeoutMs": 1000,
             "maxResponseBytes": 16
-        }))
-        .unwrap();
+        }));
         let error = proxy_http_request(input).await.unwrap_err();
         assert_eq!(error, "response body exceeds proxy bridge byte limit");
     }
@@ -1166,14 +1096,13 @@ mod tests {
                 socket.write_all(resp_bytes.as_bytes()).await.unwrap();
             });
             let url = format!("http://{addr}/resource");
-            let input: ProxyHttpRequestInput = serde_json::from_value(serde_json::json!({
+            let input = prepared_input(serde_json::json!({
                 "requestId": format!("bodyless-{method}"),
                 "url": url,
                 "method": method,
                 "timeoutMs": 1000,
                 "maxResponseBytes": 32
-            }))
-            .unwrap();
+            }));
             let output = proxy_http_request(input).await.unwrap();
             server.await.unwrap();
             assert_eq!(output.status, if method == "HEAD" { 200 } else { 304 });
@@ -1185,42 +1114,21 @@ mod tests {
     #[tokio::test]
     async fn proxy_http_request_rejects_invalid_url() {
         apply_current(ProxyConfig::default()).unwrap();
-        let res = proxy_http_request(ProxyHttpRequestInput {
-            request_id: "invalid-url".into(),
-            admission_token: None,
-            url: "not a url".to_string(),
-            method: None,
-            body_base64: None,
-            headers: None,
-            timeout_ms: Some(1_000),
-            redirect: None,
-            block_private: None,
-            download_policy: None,
-            max_response_bytes: None,
-            bypass_proxy: None,
-        })
-        .await;
+        let input = prepared_input(serde_json::json!({
+            "requestId": "invalid-url", "url": "not a url", "timeoutMs": 1_000
+        }));
+        let res = proxy_http_request(input).await;
         assert!(res.is_err());
     }
 
     #[tokio::test]
     async fn proxy_http_request_rejects_invalid_method() {
         apply_current(ProxyConfig::default()).unwrap();
-        let res = proxy_http_request(ProxyHttpRequestInput {
-            request_id: "invalid-method".into(),
-            admission_token: None,
-            url: "http://127.0.0.1:1/".to_string(),
-            method: Some("@@@bad".to_string()),
-            body_base64: None,
-            headers: None,
-            timeout_ms: Some(1_000),
-            redirect: None,
-            block_private: None,
-            download_policy: None,
-            max_response_bytes: None,
-            bypass_proxy: None,
-        })
-        .await;
+        let input = prepared_input(serde_json::json!({
+            "requestId": "invalid-method", "url": "http://127.0.0.1:1/", "method": "@@@bad",
+            "timeoutMs": 1_000
+        }));
+        let res = proxy_http_request(input).await;
         assert!(res.unwrap_err().starts_with("invalid HTTP method: "));
     }
 
@@ -1232,24 +1140,14 @@ mod tests {
             "http://[::ffff:127.0.0.1]/",
         ] {
             let request_id = format!("blocked-private-{url}");
-            let error = proxy_http_request(ProxyHttpRequestInput {
-                request_id: request_id.clone(),
-                admission_token: None,
-                url: url.into(),
-                method: None,
-                body_base64: None,
-                headers: None,
-                timeout_ms: Some(1_000),
-                redirect: None,
-                block_private: Some(true),
-                download_policy: None,
-                max_response_bytes: None,
-                bypass_proxy: None,
-            })
-            .await
-            .unwrap_err();
+            let input = prepared_input(serde_json::json!({
+                "requestId": request_id, "url": url, "timeoutMs": 1_000, "blockPrivate": true
+            }));
+            let token = input.admission_token.clone();
+            let error = proxy_http_request(input).await.unwrap_err();
             assert!(error.starts_with("refusing to fetch a private/loopback address"));
-            assert!(!proxy_http_cancel(request_id, None));
+            // A refused request gives its reservation back.
+            assert!(!proxy_http_cancel(request_id, token));
         }
     }
 

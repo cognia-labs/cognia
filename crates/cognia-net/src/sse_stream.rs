@@ -21,19 +21,22 @@
 //! Deliberately *not* a policy layer: allowlists, proxy selection, auth and
 //! timeouts belong to the [`reqwest::Client`] the caller passes in.
 
-/// One decoded SSE frame.
+use crate::line_framer::{LineEnding, LineFramer};
+
+/// One dispatched SSE event.
 ///
-/// Comment-only frames (the `:keep-alive` the controller emits every 15s) are
-/// swallowed by the parser and never surface here — a keep-alive is transport
-/// liveness, not an event, and a caller that treated it as one would advance
-/// its cursor past nothing.
+/// Blocks without a `data` field (the `:keep-alive` comment the controller
+/// emits every 15s, an `id:` on its own) dispatch nothing, as the standard
+/// requires: a caller that treated one as an event would advance its cursor
+/// past nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct SseEvent {
-    /// `id:` — the stream cursor. Echoed back as `Last-Event-ID` on reconnect.
+    /// The stream cursor: the most recent `id:` seen on this stream. Echoed
+    /// back as `Last-Event-ID` on reconnect.
     pub id: Option<String>,
     /// `event:` — the event name. Absent means the default `message` type.
     pub event: Option<String>,
-    /// `data:` — every data line of the frame, joined with `\n`.
+    /// `data:` — every data line of the block, joined with `\n`.
     pub data: String,
     /// `retry:` — the server's reconnect hint, in milliseconds.
     pub retry: Option<u64>,
@@ -44,34 +47,40 @@ pub enum SseError {
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
 
+    /// `body` is a bounded prefix of the response, see
+    /// [`crate::http_download::read_error_body`].
     #[error("server returned {status}: {body}")]
     Status { status: u16, body: String },
 
-    /// One un-terminated frame outgrew the ceiling. Guards against a peer that
-    /// never sends a frame boundary, which would otherwise grow `buffer`
-    /// without bound.
+    /// One event block outgrew the ceiling. Guards against a peer that never
+    /// sends a blank line, which would otherwise grow the buffer without bound.
     #[error("a single SSE frame exceeded the {max}-byte cap")]
     FrameTooLong { max: usize },
 }
 
-/// Cap for one un-terminated frame. Operation events are a few hundred bytes;
-/// a megabyte without a blank line means the peer is not speaking SSE, and
-/// buffering more of it only helps it exhaust our memory.
+/// Cap for one event block, complete or not. Operation events are a few
+/// hundred bytes; a megabyte without a blank line means the peer is not
+/// speaking SSE, and buffering more of it only helps it exhaust our memory.
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
-/// GET `url` and invoke `on_event` for every SSE frame the server sends, as it
+/// GET `url` and invoke `on_event` for every SSE event the server sends, as it
 /// arrives. Returns the number of events delivered once the stream ends.
+///
+/// `on_open` runs once, after the server accepted the subscription and before
+/// the first event. A rejected subscription never calls it.
 ///
 /// The future resolves only when the server closes the body or the caller drops
 /// it — an SSE stream is unbounded by design, so callers run this inside a task
 /// they can abort.
 ///
-/// `on_event` carries a `Send` bound so the returned future stays `Send`, which
-/// Tauri's command macro requires of any `async` command body awaiting this.
+/// Both callbacks carry a `Send` bound so the returned future stays `Send`,
+/// which Tauri's command macro requires of any `async` command body awaiting
+/// this.
 pub async fn stream_sse_get(
     client: &reqwest::Client,
     url: &str,
     headers: reqwest::header::HeaderMap,
+    on_open: &mut (dyn FnMut() + Send),
     on_event: &mut (dyn FnMut(SseEvent) + Send),
 ) -> Result<u64, SseError> {
     use futures_util::StreamExt as _;
@@ -88,180 +97,219 @@ pub async fn stream_sse_get(
     // whole value of the failure to the renderer.
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
         return Err(SseError::Status {
             status: status.as_u16(),
-            body,
+            body: crate::http_download::read_error_body(response).await,
         });
     }
+    on_open();
 
+    let mut parser = SseParser::new();
     let mut delivered: u64 = 0;
-    let mut buffer = String::new();
     let mut stream = response.bytes_stream();
-
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        // Chunk boundaries fall wherever the network puts them, so a chunk
-        // routinely splits a frame — and may split a multi-byte UTF-8 sequence.
-        // Lossy decoding of a chunk in isolation would corrupt that character;
-        // a replacement char inside a log message is preferable to dropping a
-        // live operation stream.
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some((frame, rest)) = split_frame(&buffer) {
-            let frame = frame.to_owned();
-            buffer = rest.to_owned();
-            if let Some(event) = parse_frame(&frame) {
-                on_event(event);
-                delivered = delivered.saturating_add(1);
-            }
-        }
-
-        if buffer.len() > MAX_FRAME_BYTES {
-            return Err(SseError::FrameTooLong {
-                max: MAX_FRAME_BYTES,
-            });
-        }
+        delivered = delivered.saturating_add(parser.push(&chunk?, on_event)?);
     }
-
-    // A final frame without its trailing blank line is still a frame — servers
-    // that close mid-flush would otherwise drop their last event.
-    if let Some(event) = parse_frame(&buffer) {
-        on_event(event);
-        delivered = delivered.saturating_add(1);
-    }
-
+    // An event block the server never finished is discarded, as the standard
+    // requires. Delivering it would move the caller's cursor past an event it
+    // may only have seen part of; the reconnect replays it whole.
     Ok(delivered)
 }
 
-/// Split off the first complete frame, returning `(frame, remainder)`.
-///
-/// SSE terminates a frame with a blank line, and the wire form of "blank line"
-/// depends on the server's line endings — Axum writes `\n\n`, other stacks
-/// write `\r\n\r\n`, and a proxy may rewrite either. Scanning for the earliest
-/// of the three keeps all of them working.
-fn split_frame(buffer: &str) -> Option<(&str, &str)> {
-    let boundary = ["\r\n\r\n", "\n\n", "\r\r"]
-        .iter()
-        .filter_map(|separator| buffer.find(separator).map(|index| (index, separator.len())))
-        .min_by_key(|(index, _)| *index)?;
-    let (index, length) = boundary;
-    Some((&buffer[..index], &buffer[index + length..]))
+/// The event-stream interpretation of the HTML standard, fed chunk by chunk.
+struct SseParser {
+    framer: LineFramer,
+    /// The next line is the first of the stream and may open with a BOM.
+    at_start: bool,
+    /// Raw bytes of the current block's finished lines, line endings excluded.
+    block_bytes: usize,
+    last_event_id: Option<String>,
+    event: Option<String>,
+    data: Option<String>,
+    retry: Option<u64>,
 }
 
-/// Decode one frame's fields. Returns `None` for a frame that carries no
-/// fields at all — a keep-alive comment, or the empty remainder left behind
-/// after the last boundary.
-fn parse_frame(frame: &str) -> Option<SseEvent> {
-    let mut event = SseEvent::default();
-    let mut data_lines: Vec<&str> = Vec::new();
-    let mut has_field = false;
-
-    for line in frame.split(['\n', '\r']) {
-        // A line opening with `:` is a comment. The controller's keep-alive is
-        // exactly this, and treating it as an event would emit a null frame
-        // every 15 seconds.
-        if line.is_empty() || line.starts_with(':') {
-            continue;
+impl SseParser {
+    fn new() -> Self {
+        Self {
+            framer: LineFramer::new(LineEnding::Any),
+            at_start: true,
+            block_bytes: 0,
+            last_event_id: None,
+            event: None,
+            data: None,
+            retry: None,
         }
-        let (field, raw_value) = match line.split_once(':') {
-            Some((field, value)) => (field, value),
-            // A field name with no colon is a field with an empty value.
-            None => (line, ""),
+    }
+
+    fn push(
+        &mut self,
+        chunk: &[u8],
+        on_event: &mut (dyn FnMut(SseEvent) + Send),
+    ) -> Result<u64, SseError> {
+        const TOO_LONG: SseError = SseError::FrameTooLong {
+            max: MAX_FRAME_BYTES,
         };
+        let mut delivered = 0;
+        self.framer.push(chunk);
+        while let Some(line) = self.framer.next_line() {
+            if self.block_bytes + line.len() > MAX_FRAME_BYTES {
+                return Err(TOO_LONG);
+            }
+            let line = if self.at_start {
+                line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line)
+            } else {
+                line
+            };
+            self.at_start = false;
+            if !line.is_empty() {
+                self.block_bytes += line.len();
+                let line = String::from_utf8_lossy(line).into_owned();
+                self.field(&line);
+                continue;
+            }
+            self.block_bytes = 0;
+            let (event, retry) = (self.event.take(), self.retry.take());
+            if let Some(data) = self.data.take() {
+                on_event(SseEvent {
+                    id: self.last_event_id.clone(),
+                    event,
+                    data,
+                    retry,
+                });
+                delivered += 1;
+            }
+        }
+        if self.block_bytes + self.framer.unfinished().len() > MAX_FRAME_BYTES {
+            return Err(TOO_LONG);
+        }
+        Ok(delivered)
+    }
+
+    fn field(&mut self, line: &str) {
+        // A field name with no colon is a field with an empty value. An empty
+        // name is a comment, which matches no field below.
+        let (name, value) = line.split_once(':').unwrap_or((line, ""));
         // Exactly one leading space after the colon is part of the framing,
         // not of the value.
-        let value = raw_value.strip_prefix(' ').unwrap_or(raw_value);
-        match field {
-            "id" => {
-                has_field = true;
-                // The spec drops an id containing NUL; nothing else validates.
-                if !value.contains('\0') {
-                    event.id = Some(value.to_owned());
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match name {
+            // The standard drops an id containing NUL; nothing else validates.
+            "id" if !value.contains('\0') => self.last_event_id = Some(value.to_owned()),
+            "event" => self.event = Some(value.to_owned()),
+            "data" => match &mut self.data {
+                Some(data) => {
+                    data.push('\n');
+                    data.push_str(value);
                 }
-            }
-            "event" => {
-                has_field = true;
-                event.event = Some(value.to_owned());
-            }
-            "data" => {
-                has_field = true;
-                data_lines.push(value);
-            }
-            "retry" => {
-                has_field = true;
-                event.retry = value.parse::<u64>().ok();
-            }
-            // Unknown fields are ignored by the spec, but their presence still
-            // makes this a real frame rather than a comment.
-            _ => has_field = true,
+                None => self.data = Some(value.to_owned()),
+            },
+            "retry" => self.retry = value.parse().ok(),
+            _ => {}
         }
     }
-
-    if !has_field {
-        return None;
-    }
-    event.data = data_lines.join("\n");
-    Some(event)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parse_chunks(chunks: &[&[u8]]) -> Result<Vec<SseEvent>, SseError> {
+        let mut parser = SseParser::new();
+        let mut seen = Vec::new();
+        for chunk in chunks {
+            parser.push(chunk, &mut |event| seen.push(event))?;
+        }
+        Ok(seen)
+    }
+
+    fn parse(input: &str) -> Vec<SseEvent> {
+        parse_chunks(&[input.as_bytes()]).unwrap()
+    }
+
     #[test]
     fn parses_an_operation_frame() {
-        let event = parse_frame("id: 42\nevent: operation\ndata: {\"id\":42}").unwrap();
-        assert_eq!(event.id.as_deref(), Some("42"));
-        assert_eq!(event.event.as_deref(), Some("operation"));
-        assert_eq!(event.data, "{\"id\":42}");
+        let events = parse("id: 42\nevent: operation\ndata: {\"id\":42}\n\n");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id.as_deref(), Some("42"));
+        assert_eq!(events[0].event.as_deref(), Some("operation"));
+        assert_eq!(events[0].data, "{\"id\":42}");
     }
 
     #[test]
-    fn joins_multiple_data_lines_with_newlines() {
-        let event = parse_frame("data: first\ndata: second").unwrap();
-        assert_eq!(event.data, "first\nsecond");
+    fn joins_data_lines_and_strips_exactly_one_leading_space() {
+        assert_eq!(
+            parse("data: first\ndata:  second\ndata\n\n")[0].data,
+            "first\n second\n"
+        );
     }
 
     #[test]
-    fn strips_exactly_one_leading_space() {
-        let event = parse_frame("data:  padded").unwrap();
-        assert_eq!(event.data, " padded");
-    }
-
-    #[test]
-    fn treats_a_comment_only_frame_as_no_event() {
+    fn dispatches_nothing_for_a_block_without_data() {
         // The controller's 15-second keep-alive. Surfacing it would advance a
         // caller's cursor past an event that does not exist.
-        assert!(parse_frame(":keep-alive").is_none());
-        assert!(parse_frame("").is_none());
-    }
-
-    #[test]
-    fn reads_a_field_with_no_colon_as_an_empty_value() {
-        let event = parse_frame("data").unwrap();
-        assert_eq!(event.data, "");
+        assert!(parse(":keep-alive\n\n\n\n").is_empty());
+        // An id on its own dispatches nothing, but it is the cursor of the
+        // events that follow.
+        let events = parse("id: 7\nevent: dropped\n\ndata: x\n\n");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id.as_deref(), Some("7"));
+        assert_eq!(events[0].event, None);
     }
 
     #[test]
     fn parses_retry_hints_and_ignores_unparsable_ones() {
-        assert_eq!(parse_frame("retry: 2500").unwrap().retry, Some(2500));
-        assert_eq!(parse_frame("retry: soon").unwrap().retry, None);
+        assert_eq!(parse("retry: 2500\ndata\n\n")[0].retry, Some(2500));
+        assert_eq!(parse("retry: soon\ndata\n\n")[0].retry, None);
     }
 
     #[test]
-    fn splits_on_lf_crlf_and_cr_boundaries() {
-        assert_eq!(split_frame("a\n\nb"), Some(("a", "b")));
-        assert_eq!(split_frame("a\r\n\r\nb"), Some(("a", "b")));
-        assert_eq!(split_frame("a\r\rb"), Some(("a", "b")));
-        assert_eq!(split_frame("a\nb"), None);
+    fn every_chunk_boundary_yields_the_same_events() {
+        // Multi-byte text, a BOM and a different line ending per block.
+        let input =
+            "\u{feff}id: 1\ndata: 网络\n\nid: 2\r\ndata: 🚀 état\r\n\r\ndata: c\r\rdata: d\n\r\n";
+        let whole = parse(input);
+        assert_eq!(
+            whole.iter().map(|e| e.data.as_str()).collect::<Vec<_>>(),
+            ["网络", "🚀 état", "c", "d"]
+        );
+        assert_eq!(whole[0].id.as_deref(), Some("1"));
+        let bytes = input.as_bytes();
+        for split in 0..=bytes.len() {
+            assert_eq!(
+                parse_chunks(&[&bytes[..split], &bytes[split..]]).unwrap(),
+                whole,
+                "split at byte {split}"
+            );
+        }
+        let single: Vec<&[u8]> = bytes.chunks(1).collect();
+        assert_eq!(parse_chunks(&single).unwrap(), whole);
     }
 
     #[test]
-    fn splits_at_the_earliest_boundary_when_forms_are_mixed() {
-        // A CRLF stream whose payload contains a bare LF pair must still break
-        // at the first real boundary, not at whichever form is checked first.
-        assert_eq!(split_frame("a\n\nb\r\n\r\nc"), Some(("a", "b\r\n\r\nc")));
+    fn caps_a_block_before_delivering_it() {
+        let block = |payload: usize| format!("data:{}\n\n", "x".repeat(payload));
+        let at_limit = MAX_FRAME_BYTES - "data:".len();
+        assert_eq!(parse(&block(at_limit)).len(), 1);
+
+        // One byte over, with its terminator in the same chunk and split off.
+        let over = block(at_limit + 1);
+        for split in [over.len(), over.len() - 2, 100] {
+            let mut delivered = 0;
+            let mut parser = SseParser::new();
+            let mut on_event = |_| delivered += 1;
+            let result = parser
+                .push(&over.as_bytes()[..split], &mut on_event)
+                .and_then(|_| parser.push(&over.as_bytes()[split..], &mut on_event));
+            assert!(matches!(result, Err(SseError::FrameTooLong { .. })));
+            assert_eq!(delivered, 0);
+        }
+
+        // Many small events may add up to more than the cap in one chunk.
+        assert_eq!(parse(&block(1000).repeat(1100)).len(), 1100);
+        // A block made of many short lines is capped as a whole.
+        let lines = format!("{}\n", "data:x\n".repeat(MAX_FRAME_BYTES / 6 + 1));
+        assert!(parse_chunks(&[lines.as_bytes()]).is_err());
     }
 
     #[tokio::test]
@@ -287,8 +335,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            // A healthy stream that ends without a trailing blank line, so the
-            // tail-flush path is exercised too. No Content-Length: end of body
+            // A stream cut off inside its third event, which must not be
+            // delivered. No Content-Length: end of body
             // is end of connection, which is also how an aborted SSE stream
             // reaches us in production.
             respond(
@@ -299,23 +347,24 @@ mod tests {
                     "Connection: close\r\n\r\n",
                     ":keep-alive\n\n",
                     "id: 1\nevent: operation\ndata: one\n\n",
-                    "id: 2\ndata: two",
+                    "id: 2\ndata: two\n\n",
+                    "id: 3\ndata: unfinished",
                 )
                 .as_bytes(),
             )
             .await;
 
-            // A rejected subscription whose body carries the controller code.
-            respond(
-                &listener,
-                concat!(
-                    "HTTP/1.1 403 Forbidden\r\n",
-                    "Connection: close\r\n\r\n",
-                    r#"{"code":"insufficient_scope"}"#,
-                )
-                .as_bytes(),
+            // A rejected subscription whose body carries the controller code,
+            // followed by far more text than an error message needs.
+            let mut rejected = concat!(
+                "HTTP/1.1 403 Forbidden\r\n",
+                "Connection: close\r\n\r\n",
+                r#"{"code":"insufficient_scope"}"#,
             )
-            .await;
+            .as_bytes()
+            .to_vec();
+            rejected.resize(rejected.len() + 2 * 1024 * 1024, b' ');
+            respond(&listener, &rejected).await;
         });
 
         // This test owns a loopback origin and must not inherit the
@@ -325,18 +374,21 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let url = format!("http://{address}/v1/events");
         let mut seen: Vec<SseEvent> = Vec::new();
+        let mut opened = 0;
         let delivered = stream_sse_get(
             &client,
             &url,
             reqwest::header::HeaderMap::new(),
+            &mut || opened += 1,
             &mut |event| seen.push(event),
         )
         .await
         .unwrap();
+        assert_eq!(opened, 1);
 
         assert_eq!(
             delivered, 2,
-            "the keep-alive comment must not count: {seen:?}"
+            "neither the keep-alive nor the unfinished event counts: {seen:?}"
         );
         assert_eq!(seen[0].id.as_deref(), Some("1"));
         assert_eq!(seen[0].event.as_deref(), Some("operation"));
@@ -348,14 +400,17 @@ mod tests {
             &client,
             &url,
             reqwest::header::HeaderMap::new(),
+            &mut || opened += 1,
             &mut |_| {},
         )
         .await
         .unwrap_err();
+        assert_eq!(opened, 1, "a rejected subscription never opens");
         match error {
             SseError::Status { status, body } => {
                 assert_eq!(status, 403);
-                assert!(body.contains("insufficient_scope"), "body was {body}");
+                assert!(body.contains("insufficient_scope"));
+                assert!(body.len() <= crate::http_download::MAX_ERROR_BODY_BYTES);
             }
             other => panic!("expected a status error, got {other:?}"),
         }

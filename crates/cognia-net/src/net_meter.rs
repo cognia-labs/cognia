@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 use sysinfo::Networks;
 use tokio::sync::Mutex;
 
+use crate::net_system;
 use crate::proxy_config::sysproxy::{self, SystemProxySnapshot};
 use crate::proxy_config::{self, ProxyRouteSummary};
 
@@ -64,6 +65,8 @@ pub struct ActiveTunnel {
     pub kind: TunnelKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ipv4: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv6: Vec<String>,
 }
 
 /// One interface's cumulative counters + address metadata.
@@ -98,9 +101,13 @@ pub struct NetworkCounters {
     /// to avoid double counting, exposed so users can see transparent routing (N6).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_tunnels: Vec<ActiveTunnel>,
-    /// Configured DNS servers (best-effort, cached).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dns_servers: Vec<String>,
+    /// The interface or tunnel the default route leaves through, when the
+    /// system names one. An idle Wi-Fi card is not the connection in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_interface: Option<String>,
+    /// The resolvers in use (cached); absent where the platform does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_servers: Option<Vec<String>>,
     /// Operating-system proxy snapshot (best-effort, cached).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_proxy: Option<SystemProxySnapshot>,
@@ -137,116 +144,101 @@ fn is_family_member(name: &str, family: &str) -> bool {
         .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Whether `name` is an interface whose bytes reach the network and are not
-/// already counted on another interface.
-pub fn is_counted_interface(name: &str) -> bool {
+/// What an interface is, decided once so that a tunnel can neither be listed and
+/// counted as a physical link at the same time nor be neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InterfaceClass {
+    kind: InterfaceKind,
+    tunnel: Option<TunnelKind>,
+}
+
+impl InterfaceClass {
+    /// Whether its bytes reach the network and are not already counted on
+    /// another interface.
+    fn is_counted(self) -> bool {
+        matches!(
+            self.kind,
+            InterfaceKind::Wifi
+                | InterfaceKind::Ethernet
+                | InterfaceKind::Cellular
+                | InterfaceKind::Other
+        )
+    }
+}
+
+/// Classify an interface by its name, and by `wireless` where the system knows
+/// whether the link is Wi-Fi.
+fn classify_interface(name: &str, wireless: Option<bool>) -> InterfaceClass {
     let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
+    if let Some(tunnel) = classify_tunnel_kind(&lower) {
+        return InterfaceClass {
+            kind: InterfaceKind::VpnTun,
+            tunnel: Some(tunnel),
+        };
     }
-    if SKIPPED_FAMILIES
-        .iter()
-        .any(|family| is_family_member(&lower, family))
+    let kind = if is_family_member(&lower, "lo") || lower.contains("loopback") {
+        InterfaceKind::Loopback
+    } else if lower.is_empty()
+        || SKIPPED_FAMILIES
+            .iter()
+            .any(|family| is_family_member(&lower, family))
+        || SKIPPED_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+        || SKIPPED_SUBSTRINGS
+            .iter()
+            .any(|needle| lower.contains(needle))
     {
-        return false;
-    }
-    if SKIPPED_PREFIXES
+        InterfaceKind::Virtual
+    } else if wireless == Some(true)
+        || lower.starts_with("wl")
+        || ["wi-fi", "wifi", "wlan", "wireless"]
+            .iter()
+            .any(|needle| lower.contains(needle))
+    {
+        InterfaceKind::Wifi
+    } else if lower.starts_with("wwan") || lower.starts_with("pdp_ip") || lower.contains("cellular")
+    {
+        InterfaceKind::Cellular
+    } else if ["eth", "enp", "eno", "ens", "enx"]
         .iter()
         .any(|prefix| lower.starts_with(prefix))
-    {
-        return false;
-    }
-    !SKIPPED_SUBSTRINGS
-        .iter()
-        .any(|needle| lower.contains(needle))
-}
-
-/// Classify an interface name into a coarse UI kind.
-pub fn classify_interface_kind(name: &str) -> InterfaceKind {
-    let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return InterfaceKind::Other;
-    }
-    if is_family_member(&lower, "lo") || lower.contains("loopback") {
-        return InterfaceKind::Loopback;
-    }
-    if classify_tunnel_kind(&lower).is_some() {
-        return InterfaceKind::VpnTun;
-    }
-    if !is_counted_interface(&lower) {
-        return InterfaceKind::Virtual;
-    }
-    if lower.starts_with("wl")
-        || lower.contains("wi-fi")
-        || lower.contains("wifi")
-        || lower.contains("wlan")
-        || lower.contains("wireless")
-        || lower == "en0"
-    {
-        return InterfaceKind::Wifi;
-    }
-    if lower.starts_with("eth")
-        || lower.starts_with("enp")
-        || lower.starts_with("eno")
-        || lower.starts_with("ens")
         || lower.contains("ethernet")
         || lower.contains("local area connection")
-        || is_family_member(&lower, "en")
+        // Every Apple network port is an `en<n>`, Wi-Fi included.
+        || (is_family_member(&lower, "en") && wireless == Some(false))
     {
-        return InterfaceKind::Ethernet;
-    }
-    if lower.starts_with("wwan") || lower.starts_with("pdp_ip") || lower.contains("cellular") {
-        return InterfaceKind::Cellular;
-    }
-    InterfaceKind::Other
+        InterfaceKind::Ethernet
+    } else {
+        InterfaceKind::Other
+    };
+    InterfaceClass { kind, tunnel: None }
 }
 
-/// Classify a skipped interface as a user-facing VPN/TUN tunnel, if applicable.
-pub fn classify_tunnel_kind(name: &str) -> Option<TunnelKind> {
-    let lower = name.trim().to_ascii_lowercase();
+/// The user-facing VPN/TUN kind of an interface, if it is one.
+fn classify_tunnel_kind(lower: &str) -> Option<TunnelKind> {
     if lower.starts_with("tailscale") {
         return Some(TunnelKind::Tailscale);
     }
-    if is_family_member(&lower, "wg") || lower.contains("wireguard") {
+    if is_family_member(lower, "wg") || lower.contains("wireguard") {
         return Some(TunnelKind::Wireguard);
     }
-    if is_family_member(&lower, "utun")
-        || is_family_member(&lower, "tun")
-        || is_family_member(&lower, "tap")
+    if is_family_member(lower, "utun")
+        || is_family_member(lower, "tun")
+        || is_family_member(lower, "tap")
         || lower.starts_with("zt")
     {
         return Some(TunnelKind::Tun);
     }
-    if is_family_member(&lower, "ipsec") || is_family_member(&lower, "ppp") || lower.contains("vpn")
-    {
+    if is_family_member(lower, "ipsec") || is_family_member(lower, "ppp") || lower.contains("vpn") {
         return Some(TunnelKind::Vpn);
     }
     None
 }
 
-/// Parse DNS server IP strings from `/etc/resolv.conf`.
-pub fn parse_resolv_conf_dns(content: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        if parts.next() == Some("nameserver") {
-            if let Some(ip) = parts.next() {
-                if !ip.is_empty() && !out.iter().any(|existing| existing == ip) {
-                    out.push(ip.to_string());
-                }
-            }
-        }
-    }
-    out
-}
-
-fn read_dns_servers_cached() -> Vec<String> {
+fn read_dns_servers_cached() -> Option<Vec<String>> {
     const TTL: Duration = Duration::from_secs(30);
-    static CACHE: OnceLock<StdMutex<Option<(Instant, Vec<String>)>>> = OnceLock::new();
+    static CACHE: OnceLock<StdMutex<Option<(Instant, Option<Vec<String>>)>>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| StdMutex::new(None));
     if let Ok(mut guard) = lock.lock() {
         if let Some((at, ref servers)) = *guard {
@@ -254,13 +246,11 @@ fn read_dns_servers_cached() -> Vec<String> {
                 return servers.clone();
             }
         }
-        let servers = std::fs::read_to_string("/etc/resolv.conf")
-            .map(|text| parse_resolv_conf_dns(&text))
-            .unwrap_or_default();
+        let servers = net_system::dns_servers();
         *guard = Some((Instant::now(), servers.clone()));
         return servers;
     }
-    Vec::new()
+    None
 }
 
 fn read_system_proxy_cached() -> Option<SystemProxySnapshot> {
@@ -282,50 +272,91 @@ fn read_system_proxy_cached() -> Option<SystemProxySnapshot> {
     None
 }
 
-/// Fold raw `(name, rx, tx)` triples into [`NetworkCounters`], keeping only the
-/// counted interfaces. Pure, so the filter and the sums are testable without
-/// the host's real interfaces.
-pub fn summarize_counters<I, S>(raw: I, at_ms: u64) -> NetworkCounters
-where
-    I: IntoIterator<Item = (S, u64, u64)>,
-    S: Into<String>,
-{
-    let mut interfaces: Vec<InterfaceCounters> = raw
-        .into_iter()
-        .map(|(name, rx_bytes, tx_bytes)| {
-            let name = name.into();
-            let kind = classify_interface_kind(&name);
-            InterfaceCounters {
-                name,
-                rx_bytes,
-                tx_bytes,
-                kind,
-                ipv4: Vec::new(),
-                ipv6: Vec::new(),
-            }
-        })
-        .filter(|iface| is_counted_interface(&iface.name))
+/// One interface as the system reports it.
+#[derive(Debug, Clone, Default)]
+struct RawInterface {
+    name: String,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    addresses: Vec<IpAddr>,
+    wireless: Option<bool>,
+}
+
+/// Whether an address can carry traffic beyond its own link. macOS keeps a few
+/// `utun` devices up that hold nothing but an IPv6 link-local address.
+fn is_routable(address: &IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => !v4.is_loopback() && !v4.is_link_local(),
+        IpAddr::V6(v6) => !v6.is_loopback() && v6.segments()[0] & 0xffc0 != 0xfe80,
+    }
+}
+
+fn address_strings(addresses: &[IpAddr], keep: impl Fn(&IpAddr) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = addresses
+        .iter()
+        .filter(|address| !address.is_loopback() && keep(address))
+        .map(ToString::to_string)
         .collect();
-    interfaces.sort_by(|a, b| {
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Fold the system's interfaces into [`NetworkCounters`]. Pure, so the
+/// classification and the sums are testable without the host's own.
+fn summarize_interfaces(
+    raw: Vec<RawInterface>,
+    primary_address: Option<IpAddr>,
+    at_ms: u64,
+) -> NetworkCounters {
+    let mut counters = NetworkCounters {
+        rx_bytes: 0,
+        tx_bytes: 0,
+        interfaces: Vec::new(),
+        at_ms,
+        active_tunnels: Vec::new(),
+        primary_interface: primary_address.and_then(|address| {
+            raw.iter()
+                .find(|iface| iface.addresses.contains(&address))
+                .map(|iface| iface.name.clone())
+        }),
+        dns_servers: None,
+        system_proxy: None,
+    };
+    for iface in raw {
+        let class = classify_interface(&iface.name, iface.wireless);
+        let ipv4 = address_strings(&iface.addresses, IpAddr::is_ipv4);
+        let ipv6 = address_strings(&iface.addresses, IpAddr::is_ipv6);
+        if class.is_counted() {
+            counters.rx_bytes = counters.rx_bytes.saturating_add(iface.rx_bytes);
+            counters.tx_bytes = counters.tx_bytes.saturating_add(iface.tx_bytes);
+            counters.interfaces.push(InterfaceCounters {
+                name: iface.name,
+                rx_bytes: iface.rx_bytes,
+                tx_bytes: iface.tx_bytes,
+                kind: class.kind,
+                ipv4,
+                ipv6,
+            });
+        } else if let Some(kind) = class
+            .tunnel
+            .filter(|_| iface.addresses.iter().any(is_routable))
+        {
+            counters.active_tunnels.push(ActiveTunnel {
+                name: iface.name,
+                kind,
+                ipv4,
+                ipv6,
+            });
+        }
+    }
+    counters.interfaces.sort_by(|a, b| {
         (b.rx_bytes.saturating_add(b.tx_bytes))
             .cmp(&a.rx_bytes.saturating_add(a.tx_bytes))
             .then_with(|| a.name.cmp(&b.name))
     });
-    let rx_bytes = interfaces
-        .iter()
-        .fold(0u64, |acc, iface| acc.saturating_add(iface.rx_bytes));
-    let tx_bytes = interfaces
-        .iter()
-        .fold(0u64, |acc, iface| acc.saturating_add(iface.tx_bytes));
-    NetworkCounters {
-        rx_bytes,
-        tx_bytes,
-        interfaces,
-        at_ms,
-        active_tunnels: Vec::new(),
-        dns_servers: Vec::new(),
-        system_proxy: None,
-    }
+    counters.active_tunnels.sort_by(|a, b| a.name.cmp(&b.name));
+    counters
 }
 
 fn now_ms() -> u64 {
@@ -338,72 +369,21 @@ fn now_ms() -> u64 {
 /// Read the machine's cumulative interface counters, active VPN/TUN tunnels,
 /// DNS servers, and OS system proxy right now.
 pub fn read_interface_counters() -> NetworkCounters {
-    let networks = Networks::new_with_refreshed_list();
-    let mut interfaces = Vec::new();
-    let mut active_tunnels = Vec::new();
-
-    for (name, data) in networks.iter() {
-        let mut ipv4 = Vec::new();
-        let mut ipv6 = Vec::new();
-        for net in data.ip_networks() {
-            match net.addr {
-                IpAddr::V4(v4) if !v4.is_loopback() => ipv4.push(v4.to_string()),
-                IpAddr::V6(v6) if !v6.is_loopback() => ipv6.push(v6.to_string()),
-                _ => {}
-            }
-        }
-        ipv4.sort();
-        ipv4.dedup();
-        ipv6.sort();
-        ipv6.dedup();
-
-        let rx_bytes = data.total_received();
-        let tx_bytes = data.total_transmitted();
-
-        if is_counted_interface(name) {
-            interfaces.push(InterfaceCounters {
-                name: name.clone(),
-                rx_bytes,
-                tx_bytes,
-                kind: classify_interface_kind(name),
-                ipv4,
-                ipv6,
-            });
-        } else if let Some(kind) = classify_tunnel_kind(name) {
-            // Surface TUN/VPN interfaces that carry an IPv4 address (filtering
-            // out dormant macOS utun0/utun1 system stubs with no IPv4).
-            if !ipv4.is_empty() {
-                active_tunnels.push(ActiveTunnel {
-                    name: name.clone(),
-                    kind,
-                    ipv4,
-                });
-            }
-        }
-    }
-
-    interfaces.sort_by(|a, b| {
-        (b.rx_bytes.saturating_add(b.tx_bytes))
-            .cmp(&a.rx_bytes.saturating_add(a.tx_bytes))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    active_tunnels.sort_by(|a, b| a.name.cmp(&b.name));
-
-    let rx_bytes = interfaces
+    let links = net_system::LinkTypes::read();
+    let raw = Networks::new_with_refreshed_list()
         .iter()
-        .fold(0u64, |acc, iface| acc.saturating_add(iface.rx_bytes));
-    let tx_bytes = interfaces
-        .iter()
-        .fold(0u64, |acc, iface| acc.saturating_add(iface.tx_bytes));
-
+        .map(|(name, data)| RawInterface {
+            name: name.clone(),
+            rx_bytes: data.total_received(),
+            tx_bytes: data.total_transmitted(),
+            addresses: data.ip_networks().iter().map(|net| net.addr).collect(),
+            wireless: links.wireless(name),
+        })
+        .collect();
     NetworkCounters {
-        rx_bytes,
-        tx_bytes,
-        interfaces,
-        at_ms: now_ms(),
-        active_tunnels,
         dns_servers: read_dns_servers_cached(),
         system_proxy: read_system_proxy_cached(),
+        ..summarize_interfaces(raw, net_system::primary_address(), now_ms())
     }
 }
 
@@ -419,7 +399,8 @@ pub struct LatencySample {
     pub ok: bool,
     /// Round trip of the measured request, in milliseconds. On a reused
     /// connection this is one request; on a fresh one it is the warm request
-    /// that follows the connection setup (see `connect_ms`).
+    /// that follows the connection setup, or the setup itself (equal to
+    /// `connect_ms`) when the connection did not last for a second request.
     pub latency_ms: Option<u64>,
     /// Total time of the request that opened a new connection (DNS + TCP +
     /// TLS + request), when this probe had to open one.
@@ -433,15 +414,15 @@ pub struct LatencySample {
     /// Short transport error, when `ok` is false.
     pub error: Option<String>,
     pub at_ms: u64,
-    /// Segmented connection timings (populated on fresh connections, N8).
+    /// How long the stages of a separate connection to the same target took,
+    /// timed when this probe opened a new one. They describe the route, not
+    /// parts of `latency_ms` or `connect_ms`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dns_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tcp_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ttfb_ms: Option<u64>,
 }
 
 struct CachedClient {
@@ -499,7 +480,6 @@ impl LatencyProbe {
                 dns_ms: None,
                 tcp_ms: None,
                 tls_ms: None,
-                ttfb_ms: None,
             };
 
         let parsed = match reqwest::Url::parse(url) {
@@ -585,7 +565,6 @@ impl LatencyProbe {
                 dns_ms: None,
                 tcp_ms: None,
                 tls_ms: None,
-                ttfb_ms: Some(first_ms),
             };
         }
 
@@ -616,7 +595,6 @@ impl LatencyProbe {
                 dns_ms: seg.dns_ms,
                 tcp_ms: seg.tcp_ms,
                 tls_ms: seg.tls_ms,
-                ttfb_ms: Some(warm_ms),
             },
             // The setup request answered, so the endpoint is reachable; report
             // what was measured rather than a failure.
@@ -632,7 +610,6 @@ impl LatencyProbe {
                 dns_ms: seg.dns_ms,
                 tcp_ms: seg.tcp_ms,
                 tls_ms: seg.tls_ms,
-                ttfb_ms: Some(first_ms),
             },
         }
     }
@@ -641,6 +618,16 @@ impl LatencyProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn raw(name: &str, rx_bytes: u64, tx_bytes: u64, addresses: &[&str]) -> RawInterface {
+        RawInterface {
+            name: name.into(),
+            rx_bytes,
+            tx_bytes,
+            addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
+            wireless: None,
+        }
+    }
 
     #[test]
     fn counts_physical_interfaces_only() {
@@ -657,7 +644,10 @@ mod tests {
             "Local Area Connection",
             "apple-wifi",
         ] {
-            assert!(is_counted_interface(name), "{name} should count");
+            assert!(
+                classify_interface(name, None).is_counted(),
+                "{name} should count"
+            );
         }
         for name in [
             "lo",
@@ -676,21 +666,44 @@ mod tests {
             "Loopback Pseudo-Interface 1",
             "vEthernet (WSL)",
             "VirtualBox Host-Only Network",
+            // Descriptive tunnel names: their bytes are on the physical link too.
+            "WireGuard Tunnel",
+            "office-wireguard",
+            "OpenVPN Wintun",
             "",
         ] {
-            assert!(!is_counted_interface(name), "{name:?} should be skipped");
+            assert!(
+                !classify_interface(name, None).is_counted(),
+                "{name:?} should be skipped"
+            );
         }
     }
 
     #[test]
+    fn names_wifi_only_where_the_link_is_known_to_be() {
+        let kind = |name, wireless| classify_interface(name, wireless).kind;
+        // The same name on a MacBook and on a wired Mac Studio.
+        assert_eq!(kind("en0", Some(true)), InterfaceKind::Wifi);
+        assert_eq!(kind("en0", Some(false)), InterfaceKind::Ethernet);
+        assert_eq!(kind("en0", None), InterfaceKind::Other);
+        assert_eq!(kind("wlan0", None), InterfaceKind::Wifi);
+        assert_eq!(kind("eth0", None), InterfaceKind::Ethernet);
+        assert_eq!(kind("wwan0", None), InterfaceKind::Cellular);
+        assert_eq!(kind("lo0", None), InterfaceKind::Loopback);
+        assert_eq!(kind("docker0", None), InterfaceKind::Virtual);
+        assert_eq!(kind("utun4", None), InterfaceKind::VpnTun);
+    }
+
+    #[test]
     fn sums_counted_interfaces_and_orders_busiest_first() {
-        let counters = summarize_counters(
+        let counters = summarize_interfaces(
             vec![
-                ("lo0", 9_000, 9_000),
-                ("en1", 10, 5),
-                ("en0", 1_000, 200),
-                ("utun2", 800, 100),
+                raw("lo0", 9_000, 9_000, &["127.0.0.1"]),
+                raw("en1", 10, 5, &[]),
+                raw("en0", 1_000, 200, &["192.168.1.7", "fe80::1"]),
+                raw("utun2", 800, 100, &["10.8.0.2"]),
             ],
+            None,
             42,
         );
         assert_eq!(counters.rx_bytes, 1_010);
@@ -702,11 +715,69 @@ mod tests {
             .map(|i| i.name.as_str())
             .collect();
         assert_eq!(names, ["en0", "en1"]);
+        assert_eq!(counters.interfaces[0].ipv4, ["192.168.1.7"]);
+        assert_eq!(counters.interfaces[0].ipv6, ["fe80::1"]);
+    }
+
+    #[test]
+    fn lists_every_tunnel_that_carries_traffic_and_no_other() {
+        let counters = summarize_interfaces(
+            vec![
+                raw("wg0", 1, 1, &["10.0.0.2"]),
+                raw("office-wireguard", 1, 1, &["10.0.1.2"]),
+                // IPv6 only.
+                raw("utun5", 1, 1, &["fd7a:115c:a1e0::1"]),
+                // The idle devices macOS keeps around.
+                raw("utun0", 1, 1, &["fe80::ce81:b1c:bd2c:69e"]),
+                raw("utun1", 0, 0, &[]),
+            ],
+            None,
+            0,
+        );
+        let tunnels: Vec<_> = counters
+            .active_tunnels
+            .iter()
+            .map(|t| (t.name.as_str(), t.kind))
+            .collect();
+        assert_eq!(
+            tunnels,
+            [
+                ("office-wireguard", TunnelKind::Wireguard),
+                ("utun5", TunnelKind::Tun),
+                ("wg0", TunnelKind::Wireguard),
+            ]
+        );
+        assert_eq!(counters.active_tunnels[1].ipv6, ["fd7a:115c:a1e0::1"]);
+        assert_eq!((counters.rx_bytes, counters.interfaces.len()), (0, 0));
+    }
+
+    #[test]
+    fn names_the_interface_the_default_route_uses() {
+        let interfaces = || {
+            vec![
+                // An idle Wi-Fi card beside the wired link in use.
+                raw("wlan0", 0, 0, &[]),
+                raw("eth0", 5, 5, &["192.168.1.9"]),
+                raw("tun0", 5, 5, &["10.8.0.2"]),
+            ]
+        };
+        let primary = |address: Option<&str>| {
+            summarize_interfaces(interfaces(), address.map(|a| a.parse().unwrap()), 0)
+                .primary_interface
+        };
+        assert_eq!(primary(Some("192.168.1.9")).as_deref(), Some("eth0"));
+        assert_eq!(primary(Some("10.8.0.2")).as_deref(), Some("tun0"));
+        assert_eq!(primary(Some("203.0.113.1")), None);
+        assert_eq!(primary(None), None);
     }
 
     #[test]
     fn saturates_instead_of_overflowing() {
-        let counters = summarize_counters(vec![("en0", u64::MAX, 1), ("en1", 5, u64::MAX)], 0);
+        let counters = summarize_interfaces(
+            vec![raw("en0", u64::MAX, 1, &[]), raw("en1", 5, u64::MAX, &[])],
+            None,
+            0,
+        );
         assert_eq!(counters.rx_bytes, u64::MAX);
         assert_eq!(counters.tx_bytes, u64::MAX);
     }
@@ -718,7 +789,7 @@ mod tests {
         assert!(counters
             .interfaces
             .iter()
-            .all(|i| is_counted_interface(&i.name)));
+            .all(|i| classify_interface(&i.name, Some(true)).is_counted()));
     }
 
     #[test]
@@ -790,28 +861,6 @@ mod tests {
             "the pooled connection is reused"
         );
         assert_eq!(server.received_requests().await.unwrap().len(), 3);
-    }
-
-    #[test]
-    fn classifies_interface_and_tunnel_kinds() {
-        assert_eq!(classify_interface_kind("en0"), InterfaceKind::Wifi);
-        assert_eq!(classify_interface_kind("wlan0"), InterfaceKind::Wifi);
-        assert_eq!(classify_interface_kind("eth0"), InterfaceKind::Ethernet);
-        assert_eq!(classify_interface_kind("lo0"), InterfaceKind::Loopback);
-        assert_eq!(classify_interface_kind("utun4"), InterfaceKind::VpnTun);
-        assert_eq!(classify_tunnel_kind("utun4"), Some(TunnelKind::Tun));
-        assert_eq!(classify_tunnel_kind("wg0"), Some(TunnelKind::Wireguard));
-        assert_eq!(
-            classify_tunnel_kind("tailscale0"),
-            Some(TunnelKind::Tailscale)
-        );
-        assert_eq!(classify_tunnel_kind("en0"), None);
-    }
-
-    #[test]
-    fn parses_resolv_conf_nameservers_deduped() {
-        let conf = "# comment\nnameserver 223.5.5.5\nnameserver 1.1.1.1\nnameserver 223.5.5.5\n";
-        assert_eq!(parse_resolv_conf_dns(conf), vec!["223.5.5.5", "1.1.1.1"]);
     }
 
     #[tokio::test]

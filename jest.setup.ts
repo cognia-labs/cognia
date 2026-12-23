@@ -175,7 +175,7 @@ if (typeof (globalThis as { Response?: unknown }).Response === "undefined") {
     readonly statusText: string
     readonly ok: boolean
     readonly headers: Headers
-    private _body: string
+    private readonly bytes: Uint8Array
 
     constructor(
       body: string | Uint8Array | null | undefined,
@@ -185,15 +185,18 @@ if (typeof (globalThis as { Response?: unknown }).Response === "undefined") {
       this.statusText = init.statusText ?? ""
       this.ok = this.status >= 200 && this.status < 300
       this.headers = new Headers(init.headers)
-      this._body =
-        body == null ? "" : typeof body === "string" ? body : new TextDecoder().decode(body)
+      this.bytes =
+        typeof body === "string" ? new TextEncoder().encode(body) : new Uint8Array(body ?? [])
     }
 
     async text(): Promise<string> {
-      return this._body
+      return new TextDecoder().decode(this.bytes)
     }
     async json(): Promise<unknown> {
-      return JSON.parse(this._body) as unknown
+      return JSON.parse(await this.text()) as unknown
+    }
+    async arrayBuffer(): Promise<ArrayBuffer> {
+      return this.bytes.slice().buffer
     }
   }
   ;(globalThis as unknown as { Response: typeof MinimalResponse }).Response = MinimalResponse

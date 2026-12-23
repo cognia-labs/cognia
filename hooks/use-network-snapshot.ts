@@ -14,10 +14,9 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import {
   gatherNetworkSnapshot,
   isBrowserOnline,
-  subscribeNetworkTransitions,
   type NetworkSnapshotV1,
 } from "@/lib/network/network-snapshot"
-import { NETWORK_PROXY_APPLIED_EVENT } from "@/lib/network/proxy-events"
+import { onNetworkPathChange } from "@/lib/network/proxy-events"
 
 export interface UseNetworkSnapshotResult {
   loading: boolean
@@ -37,7 +36,6 @@ function initialSnapshot(): NetworkSnapshotV1 {
     saveData: false,
     interfaces: [],
     activeTunnels: [],
-    dnsServers: [],
     systemProxy: null,
   }
 }
@@ -48,7 +46,8 @@ export function useNetworkSnapshot(options?: {
 }): UseNetworkSnapshotResult {
   const probeOk = options?.probeOk
   const loaderRef = useRef(options?.loader)
-  const mountedRef = useRef(true)
+  /** The newest read. An older one that ends later describes an earlier network. */
+  const newest = useRef(0)
 
   const [loading, setLoading] = useState(true)
   const [snapshot, setSnapshot] = useState<NetworkSnapshotV1>(initialSnapshot)
@@ -57,79 +56,25 @@ export function useNetworkSnapshot(options?: {
     loaderRef.current = options?.loader
   }, [options?.loader])
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
   const refresh = useCallback(async () => {
-    try {
-      const next = loaderRef.current
-        ? await loaderRef.current()
-        : await gatherNetworkSnapshot({ probeOk })
-      if (mountedRef.current) setSnapshot(next)
-    } catch {
-      /* retain previous snapshot */
-    } finally {
-      if (mountedRef.current) setLoading(false)
-    }
+    const own = ++newest.current
+    const next = await (loaderRef.current ?? (() => gatherNetworkSnapshot({ probeOk })))().catch(
+      () => null
+    )
+    if (own !== newest.current) return
+    // A failed read keeps the previous snapshot.
+    if (next) setSnapshot(next)
+    setLoading(false)
   }, [probeOk])
 
   useEffect(() => {
-    let cancelled = false
-    let unsub: (() => void) | null = null
-
-    const run = async () => {
-      try {
-        const next = loaderRef.current
-          ? await loaderRef.current()
-          : await gatherNetworkSnapshot({ probeOk })
-        if (!cancelled) {
-          setSnapshot(next)
-          setLoading(false)
-        }
-      } catch {
-        if (!cancelled) setLoading(false)
-      }
-    }
-
-    void run()
-
-    void subscribeNetworkTransitions(() => {
-      if (!cancelled) void run()
-    }).then((fn) => {
-      if (cancelled) {
-        try {
-          fn()
-        } catch {
-          /* ignore */
-        }
-      } else {
-        unsub = fn
-      }
-    })
-
-    const onProxyApplied = () => {
-      if (!cancelled) void run()
-    }
-    if (typeof window !== "undefined") {
-      window.addEventListener(NETWORK_PROXY_APPLIED_EVENT, onProxyApplied)
-    }
-
+    void refresh()
+    const stop = onNetworkPathChange(() => void refresh())
     return () => {
-      cancelled = true
-      try {
-        unsub?.()
-      } catch {
-        /* ignore */
-      }
-      if (typeof window !== "undefined") {
-        window.removeEventListener(NETWORK_PROXY_APPLIED_EVENT, onProxyApplied)
-      }
+      stop()
+      newest.current += 1
     }
-  }, [probeOk])
+  }, [refresh])
 
   return { loading, snapshot, refresh }
 }

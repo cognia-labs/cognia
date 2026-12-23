@@ -77,6 +77,23 @@ pub enum PublicRedirects {
     Delegated,
 }
 
+/// Which hops of a pinned request may be contacted.
+#[derive(Clone, Copy)]
+enum HopRule<'a> {
+    Public(PublicRedirects),
+    /// Only the origins this download was granted, on every hop.
+    Download(&'a DownloadPolicy),
+}
+
+impl HopRule<'_> {
+    fn check(self, target: &Url, initial: &url::Origin) -> Result<(), String> {
+        match self {
+            Self::Public(redirects) => validate_public_hop(target, initial, redirects),
+            Self::Download(policy) => policy.validate(target),
+        }
+    }
+}
+
 fn validate_public_hop(
     target: &Url,
     initial: &url::Origin,
@@ -93,7 +110,7 @@ fn validate_public_hop(
 }
 
 async fn resolve_public_host(url: Url, timeout: Duration) -> Result<CheckedHost, String> {
-    let checked = resolve_before_timeout(&url, Some(timeout), CheckedHost::resolve(&url))
+    let checked = resolve_before_timeout(&url, timeout, CheckedHost::resolve(&url))
         .await
         .map_err(|_| "public_destination_denied".to_string())?;
     if checked
@@ -213,7 +230,7 @@ where
         timeout,
         send_pinned_with_body_limit(
             request,
-            PublicRedirects::None,
+            HopRule::Public(PublicRedirects::None),
             make_builder,
             |url| resolve_public_host(url, timeout),
             || crate::proxy_config::current().map_err(|_| "public_proxy_policy_failed".into()),
@@ -285,7 +302,7 @@ where
 {
     send_pinned_with_body_limit(
         request,
-        redirects,
+        HopRule::Public(redirects),
         make_builder,
         resolve,
         proxy,
@@ -297,7 +314,7 @@ where
 
 async fn send_pinned_with_body_limit<F, R, Fut, P>(
     mut request: Request,
-    redirects: PublicRedirects,
+    rule: HopRule<'_>,
     make_builder: F,
     resolve: R,
     proxy: P,
@@ -312,7 +329,8 @@ where
 {
     let initial = request.url().origin();
     for hop in 0..=max_redirects {
-        validate_public_hop(request.url(), &initial, redirects)?;
+        rule.check(request.url(), &initial)?;
+        // A signed path/query is a credential too. Never synthesize Referer.
         request.headers_mut().remove(REFERER);
         request.headers_mut().remove(HOST);
         request.headers_mut().remove(PROXY_AUTHORIZATION);
@@ -356,7 +374,7 @@ where
         if !is_redirect(response.status()) {
             return Ok(response);
         }
-        if redirects == PublicRedirects::None {
+        if matches!(rule, HopRule::Public(PublicRedirects::None)) {
             return Err("public_redirect_denied".into());
         }
         if hop == max_redirects {
@@ -369,10 +387,10 @@ where
             .and_then(|value| response.url().join(value).ok())
             .ok_or("public_redirect_invalid")?;
         // Authorize and validate before resolving or contacting the next host.
-        validate_public_hop(&target, &initial, redirects)?;
+        rule.check(&target, &initial)?;
         let cross_origin = next.url().origin() != target.origin();
         prepare_redirect(&mut next, response.status(), target);
-        if cross_origin {
+        if cross_origin && matches!(rule, HopRule::Public(_)) {
             next.headers_mut().clear();
         }
         next.headers_mut().remove(REFERER);
@@ -381,10 +399,14 @@ where
     unreachable!("redirect limit returns before the loop ends")
 }
 
-/// The builder must preserve host proxy policy and reject proxy routes whose
-/// remote DNS cannot enforce the checked destination. Errors never expose URLs.
+/// A bounded GET that only ever reaches the origins it was granted.
+///
+/// Each hop is resolved and checked here, then dialled at that address: over
+/// the host's proxy when the policy routes the hop through one, directly
+/// otherwise. A proxy never gets to resolve the name again, and a proxy that
+/// refuses the tunnel fails the download. Errors never expose URLs.
 pub async fn send_download<F>(
-    request: RequestBuilder,
+    mut request: Request,
     policy: &DownloadPolicy,
     make_builder: F,
     dns_timeout: Duration,
@@ -392,39 +414,28 @@ pub async fn send_download<F>(
 where
     F: Fn(&str) -> Result<ClientBuilder, String>,
 {
-    let mut request = request
-        .build()
-        .map_err(|_| "download_request_invalid".to_string())?;
     if request.method() != Method::GET || request.body().is_some() {
         return Err("download_request_invalid".into());
     }
     request.headers_mut().remove(HOST);
-    send_checked_with_policy(
+    send_pinned_with_body_limit(
         request,
-        None,
+        HopRule::Download(policy),
         make_builder,
-        |url| async move {
-            let checked =
-                resolve_before_timeout(&url, Some(dns_timeout), CheckedHost::resolve(&url))
-                    .await
-                    .map_err(|_| "download_destination_denied".to_string())?;
-            if checked
-                .addrs
-                .iter()
-                .any(|addr| crate::egress::is_forbidden_dest_ip(&addr.ip()))
-            {
-                return Err("download_destination_denied".into());
-            }
-            Ok(checked)
-        },
-        Some(policy),
+        |url| resolve_public_host(url, dns_timeout),
+        || crate::proxy_config::current().map_err(|_| "public_proxy_policy_failed".into()),
+        64 * 1024,
+        MAX_REDIRECTS,
     )
     .await
-    .map_err(|error| match error.as_str() {
-        "download_policy_invalid"
-        | "download_destination_denied"
-        | "download_proxy_unsupported" => error,
-        _ => "download_failed".to_string(),
+    .map_err(|error| {
+        match error.as_str() {
+            "download_policy_invalid" | "download_destination_denied" => return error,
+            "public_destination_denied" => "download_destination_denied",
+            "public_proxy_policy_failed" => "download_proxy_policy_failed",
+            _ => "download_failed",
+        }
+        .to_string()
     })
 }
 
@@ -515,41 +526,106 @@ pub fn redirect_policy(mode: Option<&str>) -> Result<reqwest::redirect::Policy, 
     })
 }
 
-/// Send unguarded requests through their original client unchanged. Guarded
-/// requests get a fresh, checked DNS override per hop, including same-host
-/// redirects. `make_builder` reapplies the caller's timeouts and proxy policy
-/// for the actual hop URL (including proxy bypass rules).
+/// Send one request, following redirects by hand.
+///
+/// Unguarded requests use the shared [`crate::proxy_config::pooled_client`].
+/// Guarded requests (`block_private`) get a fresh, checked DNS override per
+/// hop, including same-host redirects; `make_builder` reapplies the proxy
+/// policy (including bypass rules) for the actual hop URL.
+///
+/// `head_timeout` bounds everything up to the response head: DNS, connecting,
+/// every redirect and waiting for the final status. The body is the caller's.
 pub async fn send<F>(
-    request: RequestBuilder,
+    request: Request,
     block_private: Option<bool>,
     redirect: Option<&str>,
     make_builder: F,
-    dns_timeout: Option<Duration>,
+    head_timeout: Option<Duration>,
 ) -> Result<Response, String>
 where
     F: Fn(&str) -> Result<ClientBuilder, String>,
 {
-    if block_private != Some(true) {
-        return request.send().await.map_err(request_failed);
-    }
-    let request = request.build().map_err(request_failed)?;
-    send_checked(request, redirect, make_builder, |url| async move {
-        resolve_before_timeout(&url, dns_timeout, CheckedHost::resolve(&url)).await
+    let guarded = block_private == Some(true);
+    let sent = async {
+        if guarded {
+            send_checked(request, redirect, make_builder, |url| async move {
+                CheckedHost::resolve(&url).await
+            })
+            .await
+        } else {
+            send_pooled(request, redirect).await
+        }
+    };
+    let Some(limit) = head_timeout else {
+        return sent.await;
+    };
+    tokio::time::timeout(limit, sent).await.unwrap_or_else(|_| {
+        if !guarded {
+            crate::proxy_config::retire_pooled_client();
+        }
+        Err("request failed: timed out waiting for the response".into())
     })
-    .await
+}
+
+async fn send_pooled(mut request: Request, redirect: Option<&str>) -> Result<Response, String> {
+    let mode = redirect.unwrap_or("follow");
+    // The same modes as the guarded path.
+    redirect_policy(Some(mode))?;
+    for hop in 0..=MAX_REDIRECTS {
+        let client = crate::proxy_config::pooled_client()
+            .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
+        // Bridge bodies are buffered bytes, so replaying a 307/308 is safe.
+        let next = request.try_clone();
+        let response = client.execute(request).await.map_err(|error| {
+            crate::proxy_config::retire_pooled_client();
+            request_failed(error)
+        })?;
+        if mode == "manual" {
+            return Ok(response);
+        }
+        let Some(target) = redirect_target(&response, hop)? else {
+            return Ok(response);
+        };
+        if mode == "error" {
+            return Err("request failed: redirect blocked".into());
+        }
+        let mut next = next.ok_or_else(|| "request body cannot be replayed".to_string())?;
+        prepare_redirect(&mut next, response.status(), target);
+        request = next;
+    }
+    unreachable!("redirect limit returns before the loop ends")
+}
+
+/// Where a followed `response` leads, or `None` when it is the final one.
+fn redirect_target(response: &Response, hop: usize) -> Result<Option<Url>, String> {
+    if !is_redirect(response.status()) {
+        return Ok(None);
+    }
+    let Some(target) = response
+        .headers()
+        .get(LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| response.url().join(value).ok())
+    else {
+        return Ok(None);
+    };
+    if hop == MAX_REDIRECTS {
+        return Err("request failed: too many redirects".into());
+    }
+    if !matches!(target.scheme(), "http" | "https") {
+        return Err("request failed: redirect to a non-HTTP(S) URL".into());
+    }
+    Ok(Some(target))
 }
 
 async fn resolve_before_timeout(
     url: &Url,
-    timeout: Option<Duration>,
+    timeout: Duration,
     resolution: impl Future<Output = Result<CheckedHost, String>>,
 ) -> Result<CheckedHost, String> {
-    match timeout {
-        Some(timeout) => tokio::time::timeout(timeout, resolution)
-            .await
-            .map_err(|_| refused(url, "DNS resolution timed out"))?,
-        None => resolution.await,
-    }
+    tokio::time::timeout(timeout, resolution)
+        .await
+        .map_err(|_| refused(url, "DNS resolution timed out"))?
 }
 
 fn request_failed(error: reqwest::Error) -> String {
@@ -557,25 +633,10 @@ fn request_failed(error: reqwest::Error) -> String {
 }
 
 async fn send_checked<F, R, Fut>(
-    request: Request,
-    redirect: Option<&str>,
-    make_builder: F,
-    resolve: R,
-) -> Result<Response, String>
-where
-    F: Fn(&str) -> Result<ClientBuilder, String>,
-    R: Fn(Url) -> Fut,
-    Fut: Future<Output = Result<CheckedHost, String>>,
-{
-    send_checked_with_policy(request, redirect, make_builder, resolve, None).await
-}
-
-async fn send_checked_with_policy<F, R, Fut>(
     mut request: Request,
     redirect: Option<&str>,
     make_builder: F,
     resolve: R,
-    download_policy: Option<&DownloadPolicy>,
 ) -> Result<Response, String>
 where
     F: Fn(&str) -> Result<ClientBuilder, String>,
@@ -584,11 +645,6 @@ where
 {
     let follow = redirect.unwrap_or("follow") == "follow";
     for hop in 0..=MAX_REDIRECTS {
-        if let Some(policy) = download_policy {
-            policy.validate(request.url())?;
-            // A signed path/query is a credential too. Never synthesize Referer.
-            request.headers_mut().remove(REFERER);
-        }
         // Never rely on a proxy's DNS override support. Even a remote-DNS
         // HTTP/SOCKS route must pass this local check before it is sent.
         let checked = resolve(request.url().clone()).await?;
@@ -605,23 +661,12 @@ where
             .try_clone()
             .ok_or_else(|| "request body cannot be replayed".to_string())?;
         let response = client.execute(request).await.map_err(request_failed)?;
-        if !follow || !is_redirect(response.status()) {
+        if !follow {
             return Ok(response);
         }
-        let Some(target) = response
-            .headers()
-            .get(LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| response.url().join(value).ok())
-        else {
+        let Some(target) = redirect_target(&response, hop)? else {
             return Ok(response);
         };
-        if hop == MAX_REDIRECTS {
-            return Err("request failed: too many redirects".into());
-        }
-        if !matches!(target.scheme(), "http" | "https") {
-            return Err("request failed: redirect to a non-HTTP(S) URL".into());
-        }
         prepare_redirect(&mut next, response.status(), target);
         request = next;
     }
@@ -734,7 +779,7 @@ where
         let (builder, _) = crate::proxy_config::apply_reqwest_policy(builder, url.as_str())
             .map_err(|error| format!("client build failed: {:?}", error.code))?;
         // An allowlist entry naming a local destination is distinct from a
-        // public domain or wildcard. As in send_checked_with_policy, even
+        // public domain or wildcard. As in send_checked, even
         // proxies with remote DNS require a locally approved destination.
         let builder = if explicit_local(&url) {
             builder
@@ -747,23 +792,9 @@ where
             .build()
             .map_err(|_| "client build failed: ProxyInvalidConfig")?;
         let response = client.execute(request).await.map_err(request_failed)?;
-        if !is_redirect(response.status()) {
-            return Ok(response);
-        }
-        let Some(target) = response
-            .headers()
-            .get(LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| response.url().join(value).ok())
-        else {
+        let Some(target) = redirect_target(&response, hop)? else {
             return Ok(response);
         };
-        if hop == MAX_REDIRECTS {
-            return Err("request failed: too many redirects".into());
-        }
-        if !matches!(target.scheme(), "http" | "https") {
-            return Err("request failed: redirect to a non-HTTP(S) URL".into());
-        }
         let status = response.status();
         let mut next = match replay {
             Some(next) => next,
@@ -1336,9 +1367,9 @@ mod tests {
             .header(REFERER, "https://secret.test/path?secret")
             .build()
             .unwrap();
-        let response = send_checked_with_policy(
+        let response = send_pinned_with_body_limit(
             request,
-            None,
+            HopRule::Download(&policy),
             builder,
             |url| {
                 let addr = if url.port() == Some(first.port()) {
@@ -1348,7 +1379,9 @@ mod tests {
                 };
                 local_origin(url, addr)
             },
-            Some(&policy),
+            || Ok(crate::proxy_config::ProxyConfig::default()),
+            64 * 1024,
+            MAX_REDIRECTS,
         )
         .await
         .unwrap();
@@ -1400,15 +1433,17 @@ mod tests {
                 .build()
                 .unwrap();
             let calls = AtomicUsize::new(0);
-            let error = send_checked_with_policy(
+            let error = send_pinned_with_body_limit(
                 request,
-                None,
+                HopRule::Download(&policy),
                 builder,
                 |url| {
                     calls.fetch_add(1, Ordering::SeqCst);
                     local_origin(url, addr)
                 },
-                Some(&policy),
+                || Ok(crate::proxy_config::ProxyConfig::default()),
+                64 * 1024,
+                MAX_REDIRECTS,
             )
             .await
             .unwrap_err();
@@ -1419,12 +1454,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_download_behind_a_proxy_is_tunnelled_to_the_checked_address() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::proxy_config::ensure_crypto_provider();
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let connect = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8(head).unwrap()
+        });
+        let origin_url = format!("https://public.test:{}", origin_addr.port());
+        let policy = DownloadPolicy {
+            allowed_origins: vec![origin_url.clone()],
+            max_bytes: 4,
+        };
+        let request = reqwest::Client::new()
+            .get(format!("{origin_url}/photo?token=secret"))
+            .build()
+            .unwrap();
+        let error = send_pinned_with_body_limit(
+            request,
+            HopRule::Download(&policy),
+            |_| panic!("a proxied hop must not build a direct client"),
+            |url| local_origin(url, origin_addr),
+            || {
+                Ok(crate::proxy_config::ProxyConfig {
+                    mode: crate::proxy_config::ProxyMode::Manual,
+                    protocol: crate::proxy_config::ProxyProtocol::Http,
+                    host: proxy_addr.ip().to_string(),
+                    port: proxy_addr.port(),
+                    bypass: vec![],
+                    ..Default::default()
+                })
+            },
+            64 * 1024,
+            MAX_REDIRECTS,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "pinned_proxy_connect_failed");
+        let connect = connect.await.unwrap();
+        assert!(connect.starts_with(&format!("CONNECT {origin_addr} HTTP/1.1")));
+        assert!(!connect.contains("public.test") && !connect.contains("secret"));
+        // The refusal ends the download; nothing went around the proxy.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), origin.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn stalled_dns_is_bounded_by_the_connection_timeout() {
         let url = Url::parse("https://public.test/").unwrap();
-        let error =
-            resolve_before_timeout(&url, Some(Duration::from_millis(1)), std::future::pending())
-                .await
-                .unwrap_err();
+        let error = resolve_before_timeout(&url, Duration::from_millis(1), std::future::pending())
+            .await
+            .unwrap_err();
         assert!(error.starts_with(PRIVATE_ADDRESS_PREFIX));
         assert!(error.contains("DNS resolution timed out"));
     }
@@ -1694,40 +1789,181 @@ mod tests {
         assert!(!received[0].headers.contains_key(COOKIE));
     }
 
+    fn get(url: String) -> Request {
+        Request::new(Method::GET, Url::parse(&url).unwrap())
+    }
+
+    fn no_builder(_: &str) -> Result<ClientBuilder, String> {
+        panic!("an unguarded request must use the pooled client")
+    }
+
     #[tokio::test]
-    async fn none_and_false_preserve_automatic_redirects_and_response_bytes() {
+    async fn unguarded_requests_follow_redirects_and_keep_response_bytes() {
+        let _guard = crate::proxy_config::NETWORK_ENV_TEST.lock().await;
+        crate::proxy_config::apply_current(Default::default()).unwrap();
         let server = MockServer::start().await;
         Mock::given(path("/start"))
-            .respond_with(
-                ResponseTemplate::new(302)
-                    .insert_header("Location", format!("{}/end", server.uri())),
-            )
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/end"))
             .mount(&server)
             .await;
         Mock::given(path("/end"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0, 255, 42]))
             .mount(&server)
             .await;
+        Mock::given(path("/loop"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/loop"))
+            .mount(&server)
+            .await;
+        let start = format!("{}/start", server.uri());
         for block_private in [None, Some(false)] {
-            let request = local_builder(*server.address(), None)
-                .build()
-                .unwrap()
-                .get(format!(
-                    "http://public.test:{}/start",
-                    server.address().port()
-                ));
-            let response = send(
-                request,
-                block_private,
-                None,
-                |_| panic!("unguarded send must use the original client"),
-                None,
-            )
-            .await
-            .unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
+            let response = send(get(start.clone()), block_private, None, no_builder, None)
+                .await
+                .unwrap();
+            assert_eq!(response.url().path(), "/end");
             assert_eq!(response.bytes().await.unwrap().as_ref(), &[0, 255, 42]);
         }
+        let manual = send(get(start.clone()), None, Some("manual"), no_builder, None).await;
+        assert_eq!(manual.unwrap().status(), StatusCode::FOUND);
+        let refused = send(get(start), None, Some("error"), no_builder, None).await;
+        assert_eq!(refused.unwrap_err(), "request failed: redirect blocked");
+        let looping = get(format!("{}/loop", server.uri()));
+        assert!(send(looping, None, None, no_builder, None)
+            .await
+            .unwrap_err()
+            .contains("too many redirects"));
+        crate::proxy_config::reset_uninitialized();
+    }
+
+    /// A bypassed first host must not give the redirect target its direct
+    /// route, and a proxied first host must not proxy a bypassed target.
+    #[tokio::test]
+    async fn each_redirect_hop_uses_the_route_of_its_own_host() {
+        use crate::proxy_config::{apply_current, ProxyConfig, ProxyMode, NETWORK_ENV_TEST};
+        let _guard = NETWORK_ENV_TEST.lock().await;
+        let direct = MockServer::start().await;
+        let proxy = MockServer::start().await;
+        Mock::given(path("/to-proxied"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("Location", "http://proxied.test/end"),
+            )
+            .mount(&direct)
+            .await;
+        Mock::given(path("/end"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("direct"))
+            .mount(&direct)
+            .await;
+        Mock::given(path("/end"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("proxy"))
+            .mount(&proxy)
+            .await;
+        Mock::given(path("/to-direct"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("Location", format!("{}/end", direct.uri())),
+            )
+            .mount(&proxy)
+            .await;
+        apply_current(ProxyConfig {
+            mode: ProxyMode::Manual,
+            host: "localhost".into(),
+            port: proxy.address().port(),
+            bypass: vec!["127.0.0.1".into()],
+            ..ProxyConfig::default()
+        })
+        .unwrap();
+
+        for (start, expected) in [
+            (format!("{}/to-proxied", direct.uri()), "proxy"),
+            ("http://proxied.test/to-direct".to_string(), "direct"),
+        ] {
+            let mut request = get(start.clone());
+            request
+                .headers_mut()
+                .insert("x-api-key", "SECRET".parse().unwrap());
+            let response = send(request, None, None, no_builder, None).await.unwrap();
+            assert_eq!(response.text().await.unwrap(), expected, "from {start}");
+            // The same rule for clients that let reqwest follow redirects.
+            let client =
+                crate::proxy_config::managed_client(reqwest::Client::builder(), &start).unwrap();
+            let body = client.get(&start).send().await.unwrap().text().await;
+            assert_eq!(body.unwrap(), expected, "managed client from {start}");
+        }
+        for server in [&direct, &proxy] {
+            for request in server.received_requests().await.unwrap() {
+                if request.url.path() == "/end" {
+                    assert!(!request.headers.contains_key("x-api-key"));
+                }
+            }
+        }
+        crate::proxy_config::reset_uninitialized();
+    }
+
+    /// Answers every request on a connection, counting the connections.
+    async fn keep_alive_origin(head_delay: Duration) -> (String, std::sync::Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let connections = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = connections.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut request = [0_u8; 2048];
+                    while matches!(socket.read(&mut request).await, Ok(read) if read > 0) {
+                        tokio::time::sleep(head_delay).await;
+                        let head = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                        if socket.write_all(head).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (url, connections)
+    }
+
+    #[tokio::test]
+    async fn unguarded_requests_share_connections_until_the_policy_changes() {
+        use crate::proxy_config::{apply_current, ProxyConfig, NETWORK_ENV_TEST};
+        let _guard = NETWORK_ENV_TEST.lock().await;
+        apply_current(ProxyConfig::default()).unwrap();
+        crate::proxy_config::retire_pooled_client();
+        let (url, connections) = keep_alive_origin(Duration::ZERO).await;
+        let fetch = || async {
+            let response = send(get(url.clone()), None, None, no_builder, None).await;
+            assert_eq!(response.unwrap().text().await.unwrap(), "ok");
+        };
+        for _ in 0..5 {
+            fetch().await;
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        apply_current(ProxyConfig {
+            bypass: vec!["changed.test".into()],
+            ..ProxyConfig::default()
+        })
+        .unwrap();
+        fetch().await;
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+        crate::proxy_config::reset_uninitialized();
+    }
+
+    #[tokio::test]
+    async fn the_head_timeout_covers_a_server_that_accepts_and_stays_silent() {
+        use crate::proxy_config::{apply_current, NETWORK_ENV_TEST};
+        let _guard = NETWORK_ENV_TEST.lock().await;
+        apply_current(Default::default()).unwrap();
+        let (url, connections) = keep_alive_origin(Duration::from_secs(30)).await;
+        for attempt in 1..=2 {
+            let limit = Some(Duration::from_millis(50));
+            let error = send(get(url.clone()), None, None, no_builder, limit)
+                .await
+                .unwrap_err();
+            assert!(error.contains("timed out"), "{error}");
+            // The silent connection is not offered to the next request.
+            assert_eq!(connections.load(Ordering::SeqCst), attempt);
+        }
+        crate::proxy_config::reset_uninitialized();
     }
 
     #[tokio::test]

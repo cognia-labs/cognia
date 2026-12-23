@@ -254,7 +254,6 @@ describe("media handlers", () => {
     jest.mocked(isTauri).mockReturnValue(true)
     jest
       .mocked(invoke)
-      .mockResolvedValueOnce({ requestAdmissionVersion: 1 })
       .mockResolvedValueOnce("test-admission")
       .mockResolvedValueOnce({
         status: 200,

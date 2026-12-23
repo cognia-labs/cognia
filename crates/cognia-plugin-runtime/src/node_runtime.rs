@@ -894,9 +894,10 @@ async fn run_process(
             command.env(key, value);
         }
     }
-    for (key, value) in cognia_net::proxy_config::child_network_env() {
-        command.env(key, value);
-    }
+    let (proxy_env, _proxy) = cognia_net::proxy_config::application::child_network_env_for(
+        cognia_net::proxy_config::application::OwnerKind::PluginProcess,
+    );
+    command.envs(proxy_env);
     // A pnpm executable/shim may itself spawn `node`. Desktop selection must
     // remain authoritative even when the GUI's inherited PATH has no Node.
     if let Some(Ok(node)) = cognia_core::node_runtime::configured_node_executable() {

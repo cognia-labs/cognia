@@ -43,18 +43,14 @@ export interface SystemProxySnapshot {
 }
 
 export type ProxyTestReachability =
-  | "reachable"
-  | "auth-or-method-rejected"
-  | "proxy-auth-required"
-  | "http-error"
-  | "transport-failed"
+  "reachable" | "auth-required" | "proxy-auth-required" | "http-error" | "transport-failed"
 
 export interface ExtendedProxyTestResult extends ProxyTestResult {
   reachability?: ProxyTestReachability
+  /** Stages of a separate connection to the target, not parts of `latencyMs`. */
   dnsMs?: number
   tcpMs?: number
   tlsMs?: number
-  ttfbMs?: number
 }
 
 /**
@@ -62,13 +58,16 @@ export interface ExtendedProxyTestResult extends ProxyTestResult {
  * (`cognia_net::proxy_config::application::OwnerKind`). Host-only: plugins do
  * not see `proxy_get_active`, so this stays out of the plugin contract.
  */
-export type ProxyOwnerKind = "agent-runtime"
+export type ProxyOwnerKind = "agent-runtime" | "background-job" | "plugin-process"
 
 /** One live owner and whether it runs on the published policy revision. */
 export interface ProxyOwnerApplication {
   owner: ProxyOwnerKind
-  /** How a new policy reaches it: only a replacement process sees it. */
-  update: "process-restart"
+  /**
+   * How a new policy reaches it. Always through a new process: one the Host can
+   * start in its place, or the next one somebody starts.
+   */
+  update: "process-restart" | "next-start"
   /** Opaque revision label it was started with. */
   appliedRevision: string
   state: "current" | "restart-pending"

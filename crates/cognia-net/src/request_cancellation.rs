@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
@@ -12,19 +12,36 @@ struct Entry {
     sender: oneshot::Sender<()>,
 }
 
+/// How long [`RequestCancellationRegistry::cancel_unique`] remembers an id
+/// whose request has not registered yet, and how many it remembers.
+const EARLY_CANCEL_TTL: Duration = Duration::from_secs(30);
+const EARLY_CANCEL_CAPACITY: usize = 256;
+
 /// A request-id registry that prevents an older request's cleanup from
 /// unregistering a newer request that reused the same id.
 #[derive(Default)]
 pub struct RequestCancellationRegistry {
     next_generation: AtomicU64,
     entries: Mutex<HashMap<String, Entry>>,
+    early: Mutex<HashMap<String, Instant>>,
 }
 
 impl RequestCancellationRegistry {
-    /// Register `request_id`, cancelling any previous owner of that id.
+    /// Register `request_id`, cancelling any previous owner of that id. The
+    /// receiver is already cancelled when [`Self::cancel_unique`] came first.
     pub fn register(&self, request_id: &str) -> (u64, oneshot::Receiver<()>) {
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
+        // Held until the entry is inserted, so a concurrent `cancel_unique`
+        // sees either the entry or the empty slot it fills.
+        let mut early = self.early.lock().unwrap_or_else(PoisonError::into_inner);
+        if early
+            .remove(request_id)
+            .is_some_and(|at| at.elapsed() < EARLY_CANCEL_TTL)
+        {
+            let _ = sender.send(());
+            return (generation, receiver);
+        }
         let previous = self.entries.lock().ok().and_then(|mut entries| {
             entries
                 .insert(request_id.to_string(), Entry { generation, sender })
@@ -43,6 +60,24 @@ impl RequestCancellationRegistry {
             .ok()
             .and_then(|mut entries| entries.remove(request_id))
             .is_some_and(|entry| entry.sender.send(()).is_ok())
+    }
+
+    /// [`Self::cancel`] for callers that never reuse a request id.
+    ///
+    /// The cancel of a request can overtake its own registration, because the
+    /// two arrive as separate commands. The id is then remembered, and the
+    /// request is refused when it registers. A reused id would be refused too,
+    /// which is why this is not the behavior of `cancel`.
+    pub fn cancel_unique(&self, request_id: &str) -> bool {
+        let mut early = self.early.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.cancel(request_id) {
+            return true;
+        }
+        early.retain(|_, at| at.elapsed() < EARLY_CANCEL_TTL);
+        if early.len() < EARLY_CANCEL_CAPACITY {
+            early.insert(request_id.to_string(), Instant::now());
+        }
+        false
     }
 
     /// Remove a completed registration only if it is still the current owner.
@@ -267,6 +302,26 @@ mod tests {
             third.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
+    }
+
+    #[test]
+    fn a_unique_cancel_that_overtakes_its_request_still_stops_it() {
+        let registry = RequestCancellationRegistry::default();
+        assert!(!registry.cancel_unique("early"));
+        let (_, mut cancelled) = registry.register("early");
+        assert!(cancelled.try_recv().is_ok());
+        // Remembered once, and never for a plain cancel, whose ids are reused.
+        let (_, mut next) = registry.register("early");
+        assert!(next.try_recv().is_err());
+        assert!(!registry.cancel("reused"));
+        let (_, mut reused) = registry.register("reused");
+        assert!(reused.try_recv().is_err());
+        assert!(registry.cancel_unique("reused"));
+        assert!(reused.try_recv().is_ok());
+        for index in 0..EARLY_CANCEL_CAPACITY + 10 {
+            registry.cancel_unique(&format!("finished-{index}"));
+        }
+        assert_eq!(registry.early.lock().unwrap().len(), EARLY_CANCEL_CAPACITY);
     }
 
     #[test]

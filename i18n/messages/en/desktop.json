@@ -950,7 +950,7 @@
       "worst": "Worst",
       "loss": "Failed",
       "samples": "Probes",
-      "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
+      "segments": "DNS {dns} · TCP {tcp} · TLS {tls}",
       "settings": "Network settings",
       "tunnels": "VPN/TUN: {names}"
     }

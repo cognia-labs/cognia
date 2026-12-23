@@ -168,7 +168,6 @@ export function StatusBarNetwork() {
                 dns: latency.dnsMs != null ? ms(latency.dnsMs) : "—",
                 tcp: latency.tcpMs != null ? ms(latency.tcpMs) : "—",
                 tls: latency.tlsMs != null ? ms(latency.tlsMs) : "—",
-                ttfb: latency.ttfbMs != null ? ms(latency.ttfbMs) : "—",
               })}
             </p>
           ) : null}

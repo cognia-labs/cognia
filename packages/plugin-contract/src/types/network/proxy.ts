@@ -31,7 +31,11 @@ export interface NetworkProxySettings {
    * directly.
    */
   bypass: string[]
-  /** When false, WSS connections skip the proxy even when `mode !== "off"`. */
+  /**
+   * When false, a WSS connection that would have to go through the proxy is
+   * refused rather than dialled around it. Hosts on the bypass list, and every
+   * host while `mode` is `"off"`, still connect directly.
+   */
   proxyWebsockets: boolean
   /** Epoch ms — populated whenever auto-detect successfully writes a host. */
   lastDetectedAt?: number
