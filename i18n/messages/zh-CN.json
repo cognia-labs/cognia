@@ -60913,6 +60913,7 @@
         "handoffDeliveryUnknown": "所选交付已不在此 Host 上。",
         "handoffScriptInvalid": "请输入 npm 脚本名：以字母、数字、: 或 _ 开头，其后可用字母、数字、: _ . 或 -。",
         "humanRequired": "请在所属 Host 批准待处理请求，然后重试此操作。如果费用估算已过期，请刷新后重新申请批准。",
+        "memberRestricted": "组织成员无法访问供应商设置。请联系 Host 管理员确认云桌面是否可用。",
         "policyLimit": "请求超过第一阶段上限：期限最多 60 分钟、空闲最多 10 分钟、并发最多 2 个。已明确拒绝，未缩短请求。",
         "priceUnknown": "费用估算缺失或已过期。请在 Host 更新所选规格单价，并重新获取估算。",
         "qualificationNotAwaiting": "该运行当前不需要批准。",

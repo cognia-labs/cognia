@@ -10,9 +10,34 @@
 #     -f compose.member-desktop.yaml \
 #     --profile server up -d --wait
 #
-# These services alone do not offer desktops: COGNIA_ORG_MEMBER_DESKTOP_ENABLED
-# stays off until this Host has qualified (ADR-0276, WP8 of its plan).
+# This alone does not offer desktops: COGNIA_ORG_MEMBER_DESKTOP_ENABLED stays off
+# until this Host has qualified (ADR-0276, WP8 of its plan).
+
+# The shape of every desktop. `cognia-server` builds it and the Docker proxy
+# admits nothing else, so both read it from here.
+x-desktop-shape: &desktop-shape
+  COGNIA_DESKTOP_IMAGE: ${COGNIA_DESKTOP_IMAGE:?set COGNIA_DESKTOP_IMAGE to the desktop image, pinned by digest}
+  COGNIA_DESKTOP_SUBNET: ${COGNIA_DESKTOP_SUBNET:-10.213.0.0/16}
+  COGNIA_DESKTOP_CPU_MILLIS: ${COGNIA_DESKTOP_CPU_MILLIS:-2000}
+  COGNIA_DESKTOP_MEMORY_MIB: ${COGNIA_DESKTOP_MEMORY_MIB:-2048}
+  COGNIA_DESKTOP_PIDS: ${COGNIA_DESKTOP_PIDS:-512}
+  COGNIA_MEMBER_VOLUMES_DIR: ${COGNIA_MEMBER_VOLUMES_DIR:-/var/lib/cognia-member-volumes}
+
 services:
+  # Asks the three services below, each over a socket of its own.
+  cognia-server:
+    environment:
+      <<: *desktop-shape
+      COGNIA_DESKTOP_DOCKER_SOCKET: /run/cognia-desktop-docker/docker.sock
+      COGNIA_MEMBER_VOLUMES_SOCKET: /run/cognia-member-volumes/service.sock
+      COGNIA_DESKTOP_GATEWAY_SOCKET: /run/cognia-desktop-gateway/control.sock
+      # How many run at once, as far as the Host's sandbox budget has room.
+      COGNIA_DESKTOP_MAX: ${COGNIA_DESKTOP_MAX:-2}
+    volumes:
+      - cognia_desktop_docker_socket:/run/cognia-desktop-docker
+      - cognia_member_volumes_socket:/run/cognia-member-volumes
+      - cognia_desktop_gateway_socket:/run/cognia-desktop-gateway
+
   # The one privileged container of the deployment, and why: it attaches loop
   # devices, creates device-mapper devices and mounts filesystems. It has no
   # network, and its socket takes a volume id and nothing else.
@@ -106,13 +131,7 @@ services:
       # The only container that may join a desktop's network.
       COGNIA_DOCKER_PROXY_COMPOSE_PROJECT: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}
       COGNIA_DOCKER_PROXY_COMPOSE_SERVICE: desktop-gateway
-      # The shape of every desktop.
-      COGNIA_DESKTOP_IMAGE: ${COGNIA_DESKTOP_IMAGE:?set COGNIA_DESKTOP_IMAGE to the desktop image, pinned by digest}
-      COGNIA_DESKTOP_SUBNET: ${COGNIA_DESKTOP_SUBNET:-10.213.0.0/16}
-      COGNIA_DESKTOP_CPU_MILLIS: ${COGNIA_DESKTOP_CPU_MILLIS:-2000}
-      COGNIA_DESKTOP_MEMORY_MIB: ${COGNIA_DESKTOP_MEMORY_MIB:-2048}
-      COGNIA_DESKTOP_PIDS: ${COGNIA_DESKTOP_PIDS:-512}
-      COGNIA_MEMBER_VOLUMES_DIR: ${COGNIA_MEMBER_VOLUMES_DIR:-/var/lib/cognia-member-volumes}
+      <<: *desktop-shape
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - cognia_desktop_docker_socket:/run/cognia-desktop-docker

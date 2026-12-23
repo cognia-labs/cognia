@@ -121687,53 +121687,141 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  id:
-                    type: string
-                  providerConfigId:
-                    type: string
-                  generation:
-                    type: integer
-                  state:
-                    type: string
-                    enum:
-                      - creating
-                      - running
-                      - deleting
-                      - destroyRetrying
-                      - destroyed
-                      - error
-                  deadlineAt:
-                    type: integer
-                  idleTimeoutSeconds:
-                    type: integer
-                  createdAt:
-                    type: integer
-                  updatedAt:
-                    type: integer
-                  lastErrorCode:
-                    type:
-                      - string
-                      - "null"
-                  cleanupAttempts:
-                    type: integer
-                  qualification:
-                    type: string
-                required:
-                  - id
-                  - providerConfigId
-                  - generation
-                  - state
-                  - deadlineAt
-                  - idleTimeoutSeconds
-                  - createdAt
-                  - updatedAt
-                  - lastErrorCode
-                  - cleanupAttempts
-                  - qualification
-                additionalProperties: false
-                x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                oneOf:
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                      providerConfigId:
+                        type: string
+                      generation:
+                        type: integer
+                      state:
+                        type: string
+                        enum:
+                          - creating
+                          - running
+                          - deleting
+                          - destroyRetrying
+                          - destroyed
+                          - error
+                      deadlineAt:
+                        type: integer
+                      idleTimeoutSeconds:
+                        type: integer
+                      createdAt:
+                        type: integer
+                      updatedAt:
+                        type: integer
+                      lastErrorCode:
+                        type:
+                          - string
+                          - "null"
+                      cleanupAttempts:
+                        type: integer
+                      qualification:
+                        type: string
+                    required:
+                      - id
+                      - providerConfigId
+                      - generation
+                      - state
+                      - deadlineAt
+                      - idleTimeoutSeconds
+                      - createdAt
+                      - updatedAt
+                      - lastErrorCode
+                      - cleanupAttempts
+                      - qualification
+                    additionalProperties: false
+                    x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                      generation:
+                        type: integer
+                      state:
+                        enum:
+                          - quoted
+                          - reserved
+                          - provisioning
+                          - verified
+                          - active
+                          - paused
+                          - destroying
+                          - pending_reconcile
+                          - settled
+                          - quarantined
+                      deadlineMs:
+                        type: integer
+                      billingActive:
+                        type: boolean
+                      currency:
+                        type: string
+                      reservedCents:
+                        type: integer
+                      settledCents:
+                        type:
+                          - integer
+                          - "null"
+                      persistenceMode:
+                        enum:
+                          - encrypted_member_volume
+                          - ephemeral_ack_by_owner
+                      usage:
+                        oneOf:
+                          - type: object
+                            properties:
+                              pausesAtMs:
+                                type:
+                                  - integer
+                                  - "null"
+                              stopsAtMs:
+                                type:
+                                  - integer
+                                  - "null"
+                              startedAtMs:
+                                type:
+                                  - integer
+                                  - "null"
+                              pausedAtMs:
+                                type:
+                                  - integer
+                                  - "null"
+                              pausedMs:
+                                type: integer
+                              cpuMillis:
+                                type: integer
+                              memoryMib:
+                                type: integer
+                            required:
+                              - pausesAtMs
+                              - stopsAtMs
+                              - startedAtMs
+                              - pausedAtMs
+                              - pausedMs
+                              - cpuMillis
+                              - memoryMib
+                            additionalProperties: false
+                            x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
+                          - type: "null"
+                      cleanupPending:
+                        type: boolean
+                    required:
+                      - id
+                      - generation
+                      - state
+                      - deadlineMs
+                      - billingActive
+                      - currency
+                      - reservedCents
+                      - settledCents
+                      - persistenceMode
+                      - usage
+                      - cleanupPending
+                    additionalProperties: false
+                    x-cognia-wire-source: crates/cognia-companion-rpc/src/managed_desktops.rs
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -122749,53 +122837,71 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  id:
-                    type: string
-                  providerConfigId:
-                    type: string
-                  generation:
-                    type: integer
-                  state:
-                    type: string
-                    enum:
-                      - creating
-                      - running
-                      - deleting
-                      - destroyRetrying
-                      - destroyed
-                      - error
-                  deadlineAt:
-                    type: integer
-                  idleTimeoutSeconds:
-                    type: integer
-                  createdAt:
-                    type: integer
-                  updatedAt:
-                    type: integer
-                  lastErrorCode:
-                    type:
-                      - string
-                      - "null"
-                  cleanupAttempts:
-                    type: integer
-                  qualification:
-                    type: string
-                required:
-                  - id
-                  - providerConfigId
-                  - generation
-                  - state
-                  - deadlineAt
-                  - idleTimeoutSeconds
-                  - createdAt
-                  - updatedAt
-                  - lastErrorCode
-                  - cleanupAttempts
-                  - qualification
-                additionalProperties: false
-                x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                oneOf:
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                      providerConfigId:
+                        type: string
+                      generation:
+                        type: integer
+                      state:
+                        type: string
+                        enum:
+                          - creating
+                          - running
+                          - deleting
+                          - destroyRetrying
+                          - destroyed
+                          - error
+                      deadlineAt:
+                        type: integer
+                      idleTimeoutSeconds:
+                        type: integer
+                      createdAt:
+                        type: integer
+                      updatedAt:
+                        type: integer
+                      lastErrorCode:
+                        type:
+                          - string
+                          - "null"
+                      cleanupAttempts:
+                        type: integer
+                      qualification:
+                        type: string
+                    required:
+                      - id
+                      - providerConfigId
+                      - generation
+                      - state
+                      - deadlineAt
+                      - idleTimeoutSeconds
+                      - createdAt
+                      - updatedAt
+                      - lastErrorCode
+                      - cleanupAttempts
+                      - qualification
+                    additionalProperties: false
+                    x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                  - type: object
+                    properties:
+                      state:
+                        enum:
+                          - quoted
+                          - reserved
+                          - provisioning
+                          - verified
+                          - active
+                          - paused
+                          - destroying
+                          - pending_reconcile
+                          - settled
+                          - quarantined
+                    required:
+                      - state
+                    additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -124257,28 +124363,11 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  reachable:
-                    type: boolean
-                  state:
-                    type: string
-                    enum:
-                      - creating
-                      - running
-                      - deleting
-                      - destroyRetrying
-                      - destroyed
-                      - error
-                  desktop:
-                    type: object
+                oneOf:
+                  - type: object
                     properties:
-                      id:
-                        type: string
-                      providerConfigId:
-                        type: string
-                      generation:
-                        type: integer
+                      reachable:
+                        type: boolean
                       state:
                         type: string
                         enum:
@@ -124288,47 +124377,152 @@ paths:
                           - destroyRetrying
                           - destroyed
                           - error
-                      deadlineAt:
-                        type: integer
-                      idleTimeoutSeconds:
-                        type: integer
-                      createdAt:
-                        type: integer
-                      updatedAt:
-                        type: integer
-                      lastErrorCode:
+                      desktop:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                          providerConfigId:
+                            type: string
+                          generation:
+                            type: integer
+                          state:
+                            type: string
+                            enum:
+                              - creating
+                              - running
+                              - deleting
+                              - destroyRetrying
+                              - destroyed
+                              - error
+                          deadlineAt:
+                            type: integer
+                          idleTimeoutSeconds:
+                            type: integer
+                          createdAt:
+                            type: integer
+                          updatedAt:
+                            type: integer
+                          lastErrorCode:
+                            type:
+                              - string
+                              - "null"
+                          cleanupAttempts:
+                            type: integer
+                          qualification:
+                            type: string
+                        required:
+                          - id
+                          - providerConfigId
+                          - generation
+                          - state
+                          - deadlineAt
+                          - idleTimeoutSeconds
+                          - createdAt
+                          - updatedAt
+                          - lastErrorCode
+                          - cleanupAttempts
+                          - qualification
+                        additionalProperties: false
+                        x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                      errorCode:
                         type:
                           - string
                           - "null"
-                      cleanupAttempts:
-                        type: integer
-                      qualification:
-                        type: string
                     required:
-                      - id
-                      - providerConfigId
-                      - generation
+                      - reachable
                       - state
-                      - deadlineAt
-                      - idleTimeoutSeconds
-                      - createdAt
-                      - updatedAt
-                      - lastErrorCode
-                      - cleanupAttempts
-                      - qualification
+                      - desktop
+                      - errorCode
                     additionalProperties: false
                     x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
-                  errorCode:
-                    type:
-                      - string
-                      - "null"
-                required:
-                  - reachable
-                  - state
-                  - desktop
-                  - errorCode
-                additionalProperties: false
-                x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                      generation:
+                        type: integer
+                      state:
+                        enum:
+                          - quoted
+                          - reserved
+                          - provisioning
+                          - verified
+                          - active
+                          - paused
+                          - destroying
+                          - pending_reconcile
+                          - settled
+                          - quarantined
+                      deadlineMs:
+                        type: integer
+                      billingActive:
+                        type: boolean
+                      currency:
+                        type: string
+                      reservedCents:
+                        type: integer
+                      settledCents:
+                        type:
+                          - integer
+                          - "null"
+                      persistenceMode:
+                        enum:
+                          - encrypted_member_volume
+                          - ephemeral_ack_by_owner
+                      usage:
+                        oneOf:
+                          - type: object
+                            properties:
+                              pausesAtMs:
+                                type:
+                                  - integer
+                                  - "null"
+                              stopsAtMs:
+                                type:
+                                  - integer
+                                  - "null"
+                              startedAtMs:
+                                type:
+                                  - integer
+                                  - "null"
+                              pausedAtMs:
+                                type:
+                                  - integer
+                                  - "null"
+                              pausedMs:
+                                type: integer
+                              cpuMillis:
+                                type: integer
+                              memoryMib:
+                                type: integer
+                            required:
+                              - pausesAtMs
+                              - stopsAtMs
+                              - startedAtMs
+                              - pausedAtMs
+                              - pausedMs
+                              - cpuMillis
+                              - memoryMib
+                            additionalProperties: false
+                            x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
+                          - type: "null"
+                      cleanupPending:
+                        type: boolean
+                    required:
+                      - id
+                      - generation
+                      - state
+                      - deadlineMs
+                      - billingActive
+                      - currency
+                      - reservedCents
+                      - settledCents
+                      - persistenceMode
+                      - usage
+                      - cleanupPending
+                    additionalProperties: false
+                    x-cognia-wire-source: crates/cognia-companion-rpc/src/managed_desktops.rs
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -124491,55 +124685,155 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    id:
-                      type: string
-                    providerConfigId:
-                      type: string
-                    generation:
-                      type: integer
-                    state:
-                      type: string
-                      enum:
-                        - creating
-                        - running
-                        - deleting
-                        - destroyRetrying
-                        - destroyed
-                        - error
-                    deadlineAt:
-                      type: integer
-                    idleTimeoutSeconds:
-                      type: integer
-                    createdAt:
-                      type: integer
-                    updatedAt:
-                      type: integer
-                    lastErrorCode:
-                      type:
-                        - string
-                        - "null"
-                    cleanupAttempts:
-                      type: integer
-                    qualification:
-                      type: string
-                  required:
-                    - id
-                    - providerConfigId
-                    - generation
-                    - state
-                    - deadlineAt
-                    - idleTimeoutSeconds
-                    - createdAt
-                    - updatedAt
-                    - lastErrorCode
-                    - cleanupAttempts
-                    - qualification
-                  additionalProperties: false
-                  x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                oneOf:
+                  - type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        providerConfigId:
+                          type: string
+                        generation:
+                          type: integer
+                        state:
+                          type: string
+                          enum:
+                            - creating
+                            - running
+                            - deleting
+                            - destroyRetrying
+                            - destroyed
+                            - error
+                        deadlineAt:
+                          type: integer
+                        idleTimeoutSeconds:
+                          type: integer
+                        createdAt:
+                          type: integer
+                        updatedAt:
+                          type: integer
+                        lastErrorCode:
+                          type:
+                            - string
+                            - "null"
+                        cleanupAttempts:
+                          type: integer
+                        qualification:
+                          type: string
+                      required:
+                        - id
+                        - providerConfigId
+                        - generation
+                        - state
+                        - deadlineAt
+                        - idleTimeoutSeconds
+                        - createdAt
+                        - updatedAt
+                        - lastErrorCode
+                        - cleanupAttempts
+                        - qualification
+                      additionalProperties: false
+                      x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                  - type: object
+                    properties:
+                      scope:
+                        const: member
+                      desktops:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            generation:
+                              type: integer
+                            state:
+                              enum:
+                                - quoted
+                                - reserved
+                                - provisioning
+                                - verified
+                                - active
+                                - paused
+                                - destroying
+                                - pending_reconcile
+                                - settled
+                                - quarantined
+                            deadlineMs:
+                              type: integer
+                            billingActive:
+                              type: boolean
+                            currency:
+                              type: string
+                            reservedCents:
+                              type: integer
+                            settledCents:
+                              type:
+                                - integer
+                                - "null"
+                            persistenceMode:
+                              enum:
+                                - encrypted_member_volume
+                                - ephemeral_ack_by_owner
+                            usage:
+                              oneOf:
+                                - type: object
+                                  properties:
+                                    pausesAtMs:
+                                      type:
+                                        - integer
+                                        - "null"
+                                    stopsAtMs:
+                                      type:
+                                        - integer
+                                        - "null"
+                                    startedAtMs:
+                                      type:
+                                        - integer
+                                        - "null"
+                                    pausedAtMs:
+                                      type:
+                                        - integer
+                                        - "null"
+                                    pausedMs:
+                                      type: integer
+                                    cpuMillis:
+                                      type: integer
+                                    memoryMib:
+                                      type: integer
+                                  required:
+                                    - pausesAtMs
+                                    - stopsAtMs
+                                    - startedAtMs
+                                    - pausedAtMs
+                                    - pausedMs
+                                    - cpuMillis
+                                    - memoryMib
+                                  additionalProperties: false
+                                  x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
+                                - type: "null"
+                            cleanupPending:
+                              type: boolean
+                          required:
+                            - id
+                            - generation
+                            - state
+                            - deadlineMs
+                            - billingActive
+                            - currency
+                            - reservedCents
+                            - settledCents
+                            - persistenceMode
+                            - usage
+                            - cleanupPending
+                          additionalProperties: false
+                          x-cognia-wire-source: crates/cognia-companion-rpc/src/managed_desktops.rs
+                    required:
+                      - scope
+                      - desktops
+                    additionalProperties: false
+                    x-cognia-wire-source: crates/cognia-companion-rpc/src/managed_desktops.rs
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -125098,59 +125392,1139 @@ paths:
           content:
             application/json:
               schema:
+                oneOf:
+                  - type: object
+                    properties:
+                      observedAt:
+                        type: integer
+                      billedDesktops:
+                        type: integer
+                        minimum: 0
+                      maximumExposureMicros:
+                        type: object
+                        additionalProperties:
+                          type: integer
+                          minimum: 0
+                      oldestPendingCreateAt:
+                        type:
+                          - integer
+                          - "null"
+                      oldestPendingDeleteAt:
+                        type:
+                          - integer
+                          - "null"
+                      alerts:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            kind:
+                              type: string
+                              enum:
+                                - pastDeadline
+                                - cleanupStalled
+                                - templateCleanupStalled
+                            subjectId:
+                              type: string
+                            providerConfigId:
+                              type: string
+                            since:
+                              type: integer
+                          required:
+                            - kind
+                            - subjectId
+                            - providerConfigId
+                            - since
+                          additionalProperties: false
+                          x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                    required:
+                      - observedAt
+                      - billedDesktops
+                      - maximumExposureMicros
+                      - oldestPendingCreateAt
+                      - oldestPendingDeleteAt
+                      - alerts
+                    additionalProperties: false
+                    x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                  - type: object
+                    properties:
+                      scope:
+                        const: member
+                      desktops:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            generation:
+                              type: integer
+                            state:
+                              enum:
+                                - quoted
+                                - reserved
+                                - provisioning
+                                - verified
+                                - active
+                                - paused
+                                - destroying
+                                - pending_reconcile
+                                - settled
+                                - quarantined
+                            deadlineMs:
+                              type: integer
+                            billingActive:
+                              type: boolean
+                            currency:
+                              type: string
+                            reservedCents:
+                              type: integer
+                            settledCents:
+                              type:
+                                - integer
+                                - "null"
+                            persistenceMode:
+                              enum:
+                                - encrypted_member_volume
+                                - ephemeral_ack_by_owner
+                            usage:
+                              oneOf:
+                                - type: object
+                                  properties:
+                                    pausesAtMs:
+                                      type:
+                                        - integer
+                                        - "null"
+                                    stopsAtMs:
+                                      type:
+                                        - integer
+                                        - "null"
+                                    startedAtMs:
+                                      type:
+                                        - integer
+                                        - "null"
+                                    pausedAtMs:
+                                      type:
+                                        - integer
+                                        - "null"
+                                    pausedMs:
+                                      type: integer
+                                    cpuMillis:
+                                      type: integer
+                                    memoryMib:
+                                      type: integer
+                                  required:
+                                    - pausesAtMs
+                                    - stopsAtMs
+                                    - startedAtMs
+                                    - pausedAtMs
+                                    - pausedMs
+                                    - cpuMillis
+                                    - memoryMib
+                                  additionalProperties: false
+                                  x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
+                                - type: "null"
+                            cleanupPending:
+                              type: boolean
+                          required:
+                            - id
+                            - generation
+                            - state
+                            - deadlineMs
+                            - billingActive
+                            - currency
+                            - reservedCents
+                            - settledCents
+                            - persistenceMode
+                            - usage
+                            - cleanupPending
+                          additionalProperties: false
+                          x-cognia-wire-source: crates/cognia-companion-rpc/src/managed_desktops.rs
+                    required:
+                      - scope
+                      - desktops
+                    additionalProperties: false
+                    x-cognia-wire-source: crates/cognia-companion-rpc/src/managed_desktops.rs
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/managed_desktop_org_get:
+    post:
+      operationId: internalRpcManagedDesktopOrgGet
+      tags:
+        - headless-rpc
+      summary: managed_desktop_org_get (host.observe)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+              required: []
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
                 type: object
                 properties:
-                  observedAt:
+                  limit:
                     type: integer
-                  billedDesktops:
+                  desktopCpuMillis:
                     type: integer
-                    minimum: 0
-                  maximumExposureMicros:
-                    type: object
-                    additionalProperties:
-                      type: integer
-                      minimum: 0
-                  oldestPendingCreateAt:
-                    type:
-                      - integer
-                      - "null"
-                  oldestPendingDeleteAt:
-                    type:
-                      - integer
-                      - "null"
-                  alerts:
+                  desktopMemoryMib:
+                    type: integer
+                  capacity:
+                    oneOf:
+                      - type: object
+                        properties:
+                          cpuMillis:
+                            type: object
+                            properties:
+                              limit:
+                                type:
+                                  - integer
+                                  - "null"
+                              held:
+                                type: integer
+                            required:
+                              - limit
+                              - held
+                            additionalProperties: false
+                          memoryMib:
+                            type: object
+                            properties:
+                              limit:
+                                type:
+                                  - integer
+                                  - "null"
+                              held:
+                                type: integer
+                            required:
+                              - limit
+                              - held
+                            additionalProperties: false
+                          waiting:
+                            type: integer
+                        required:
+                          - cpuMillis
+                          - memoryMib
+                          - waiting
+                        additionalProperties: false
+                      - type: "null"
+                  isolation:
+                    enum:
+                      - gvisor
+                      - microvm
+                  requiredIsolation:
+                    enum:
+                      - gvisor
+                      - microvm
+                  allowedDomains:
+                    oneOf:
+                      - type: object
+                        properties:
+                          revision:
+                            type: integer
+                          domains:
+                            type: array
+                            items:
+                              type: string
+                        required:
+                          - revision
+                          - domains
+                        additionalProperties: false
+                      - type: "null"
+                  desktops:
                     type: array
                     items:
                       type: object
                       properties:
-                        kind:
+                        id:
                           type: string
-                          enum:
-                            - pastDeadline
-                            - cleanupStalled
-                            - templateCleanupStalled
-                        subjectId:
-                          type: string
-                        providerConfigId:
-                          type: string
-                        since:
+                        generation:
                           type: integer
+                        ownerId:
+                          type: string
+                        state:
+                          enum:
+                            - quoted
+                            - reserved
+                            - provisioning
+                            - verified
+                            - active
+                            - paused
+                            - destroying
+                            - pending_reconcile
+                            - settled
+                            - quarantined
+                        deadlineMs:
+                          type: integer
+                        usage:
+                          type: object
+                          properties:
+                            pausesAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            stopsAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            startedAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            pausedAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            pausedMs:
+                              type: integer
+                            cpuMillis:
+                              type: integer
+                            memoryMib:
+                              type: integer
+                          required:
+                            - pausesAtMs
+                            - stopsAtMs
+                            - startedAtMs
+                            - pausedAtMs
+                            - pausedMs
+                            - cpuMillis
+                            - memoryMib
+                          additionalProperties: false
+                          x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
                       required:
-                        - kind
-                        - subjectId
-                        - providerConfigId
-                        - since
+                        - id
+                        - generation
+                        - ownerId
+                        - state
+                        - deadlineMs
+                        - usage
                       additionalProperties: false
-                      x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
                 required:
-                  - observedAt
-                  - billedDesktops
-                  - maximumExposureMicros
-                  - oldestPendingCreateAt
-                  - oldestPendingDeleteAt
-                  - alerts
+                  - limit
+                  - desktopCpuMillis
+                  - desktopMemoryMib
+                  - capacity
+                  - isolation
+                  - requiredIsolation
+                  - allowedDomains
+                  - desktops
                 additionalProperties: false
-                x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/managed_desktop_org_pause:
+    post:
+      operationId: internalRpcManagedDesktopOrgPause
+      tags:
+        - headless-rpc
+      summary: managed_desktop_org_pause (host.admin)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                desktopId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                generation:
+                  type: integer
+                  minimum: 1
+                adminLease:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                admin_lease:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+              required:
+                - desktopId
+                - generation
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  limit:
+                    type: integer
+                  desktopCpuMillis:
+                    type: integer
+                  desktopMemoryMib:
+                    type: integer
+                  capacity:
+                    oneOf:
+                      - type: object
+                        properties:
+                          cpuMillis:
+                            type: object
+                            properties:
+                              limit:
+                                type:
+                                  - integer
+                                  - "null"
+                              held:
+                                type: integer
+                            required:
+                              - limit
+                              - held
+                            additionalProperties: false
+                          memoryMib:
+                            type: object
+                            properties:
+                              limit:
+                                type:
+                                  - integer
+                                  - "null"
+                              held:
+                                type: integer
+                            required:
+                              - limit
+                              - held
+                            additionalProperties: false
+                          waiting:
+                            type: integer
+                        required:
+                          - cpuMillis
+                          - memoryMib
+                          - waiting
+                        additionalProperties: false
+                      - type: "null"
+                  isolation:
+                    enum:
+                      - gvisor
+                      - microvm
+                  requiredIsolation:
+                    enum:
+                      - gvisor
+                      - microvm
+                  allowedDomains:
+                    oneOf:
+                      - type: object
+                        properties:
+                          revision:
+                            type: integer
+                          domains:
+                            type: array
+                            items:
+                              type: string
+                        required:
+                          - revision
+                          - domains
+                        additionalProperties: false
+                      - type: "null"
+                  desktops:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        generation:
+                          type: integer
+                        ownerId:
+                          type: string
+                        state:
+                          enum:
+                            - quoted
+                            - reserved
+                            - provisioning
+                            - verified
+                            - active
+                            - paused
+                            - destroying
+                            - pending_reconcile
+                            - settled
+                            - quarantined
+                        deadlineMs:
+                          type: integer
+                        usage:
+                          type: object
+                          properties:
+                            pausesAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            stopsAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            startedAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            pausedAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            pausedMs:
+                              type: integer
+                            cpuMillis:
+                              type: integer
+                            memoryMib:
+                              type: integer
+                          required:
+                            - pausesAtMs
+                            - stopsAtMs
+                            - startedAtMs
+                            - pausedAtMs
+                            - pausedMs
+                            - cpuMillis
+                            - memoryMib
+                          additionalProperties: false
+                          x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
+                      required:
+                        - id
+                        - generation
+                        - ownerId
+                        - state
+                        - deadlineMs
+                        - usage
+                      additionalProperties: false
+                required:
+                  - limit
+                  - desktopCpuMillis
+                  - desktopMemoryMib
+                  - capacity
+                  - isolation
+                  - requiredIsolation
+                  - allowedDomains
+                  - desktops
+                additionalProperties: false
+                x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/managed_desktop_org_set:
+    post:
+      operationId: internalRpcManagedDesktopOrgSet
+      tags:
+        - headless-rpc
+      summary: managed_desktop_org_set (host.admin)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                requiredIsolation:
+                  enum:
+                    - gvisor
+                    - microvm
+                allowedDomains:
+                  type: object
+                  properties:
+                    revision:
+                      type: integer
+                      minimum: 0
+                    domains:
+                      type: array
+                      maxItems: 256
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 255
+                  required:
+                    - revision
+                    - domains
+                  additionalProperties: false
+                adminLease:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                admin_lease:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+              required: []
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  limit:
+                    type: integer
+                  desktopCpuMillis:
+                    type: integer
+                  desktopMemoryMib:
+                    type: integer
+                  capacity:
+                    oneOf:
+                      - type: object
+                        properties:
+                          cpuMillis:
+                            type: object
+                            properties:
+                              limit:
+                                type:
+                                  - integer
+                                  - "null"
+                              held:
+                                type: integer
+                            required:
+                              - limit
+                              - held
+                            additionalProperties: false
+                          memoryMib:
+                            type: object
+                            properties:
+                              limit:
+                                type:
+                                  - integer
+                                  - "null"
+                              held:
+                                type: integer
+                            required:
+                              - limit
+                              - held
+                            additionalProperties: false
+                          waiting:
+                            type: integer
+                        required:
+                          - cpuMillis
+                          - memoryMib
+                          - waiting
+                        additionalProperties: false
+                      - type: "null"
+                  isolation:
+                    enum:
+                      - gvisor
+                      - microvm
+                  requiredIsolation:
+                    enum:
+                      - gvisor
+                      - microvm
+                  allowedDomains:
+                    oneOf:
+                      - type: object
+                        properties:
+                          revision:
+                            type: integer
+                          domains:
+                            type: array
+                            items:
+                              type: string
+                        required:
+                          - revision
+                          - domains
+                        additionalProperties: false
+                      - type: "null"
+                  desktops:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        generation:
+                          type: integer
+                        ownerId:
+                          type: string
+                        state:
+                          enum:
+                            - quoted
+                            - reserved
+                            - provisioning
+                            - verified
+                            - active
+                            - paused
+                            - destroying
+                            - pending_reconcile
+                            - settled
+                            - quarantined
+                        deadlineMs:
+                          type: integer
+                        usage:
+                          type: object
+                          properties:
+                            pausesAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            stopsAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            startedAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            pausedAtMs:
+                              type:
+                                - integer
+                                - "null"
+                            pausedMs:
+                              type: integer
+                            cpuMillis:
+                              type: integer
+                            memoryMib:
+                              type: integer
+                          required:
+                            - pausesAtMs
+                            - stopsAtMs
+                            - startedAtMs
+                            - pausedAtMs
+                            - pausedMs
+                            - cpuMillis
+                            - memoryMib
+                          additionalProperties: false
+                          x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
+                      required:
+                        - id
+                        - generation
+                        - ownerId
+                        - state
+                        - deadlineMs
+                        - usage
+                      additionalProperties: false
+                required:
+                  - limit
+                  - desktopCpuMillis
+                  - desktopMemoryMib
+                  - capacity
+                  - isolation
+                  - requiredIsolation
+                  - allowedDomains
+                  - desktops
+                additionalProperties: false
+                x-cognia-wire-source: crates/cognia-companion-rpc/src/member_desktop_host.rs
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -127509,55 +128883,105 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  id:
-                    type: string
-                  providerConfigId:
-                    type: string
-                  configRevision:
-                    type: integer
-                  lifetimeSeconds:
-                    type: integer
-                  expiresAt:
-                    type: integer
-                  currency:
-                    type: string
-                  hourlyRateMicros:
-                    type: integer
-                  maximumComputeCostMicros:
-                    type: integer
-                  priceObservedAt:
-                    type: integer
-                  region:
-                    type:
-                      - string
-                      - "null"
-                  cpuCount:
-                    type: integer
-                  memoryMb:
-                    type: integer
-                  bindingDigest:
-                    type: string
-                  ownerPrincipalId:
-                    type: string
-                required:
-                  - id
-                  - providerConfigId
-                  - configRevision
-                  - lifetimeSeconds
-                  - expiresAt
-                  - currency
-                  - hourlyRateMicros
-                  - maximumComputeCostMicros
-                  - priceObservedAt
-                  - region
-                  - cpuCount
-                  - memoryMb
-                  - bindingDigest
-                  - ownerPrincipalId
-                additionalProperties: false
-                x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                oneOf:
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                      providerConfigId:
+                        type: string
+                      configRevision:
+                        type: integer
+                      lifetimeSeconds:
+                        type: integer
+                      expiresAt:
+                        type: integer
+                      currency:
+                        type: string
+                      hourlyRateMicros:
+                        type: integer
+                      maximumComputeCostMicros:
+                        type: integer
+                      priceObservedAt:
+                        type: integer
+                      region:
+                        type:
+                          - string
+                          - "null"
+                      cpuCount:
+                        type: integer
+                      memoryMb:
+                        type: integer
+                      bindingDigest:
+                        type: string
+                      ownerPrincipalId:
+                        type: string
+                    required:
+                      - id
+                      - providerConfigId
+                      - configRevision
+                      - lifetimeSeconds
+                      - expiresAt
+                      - currency
+                      - hourlyRateMicros
+                      - maximumComputeCostMicros
+                      - priceObservedAt
+                      - region
+                      - cpuCount
+                      - memoryMb
+                      - bindingDigest
+                      - ownerPrincipalId
+                    additionalProperties: false
+                    x-cognia-wire-source: crates/cognia-automation/src/cua_sandbox/managed/contracts.rs
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                      providerConfigId:
+                        type: string
+                      templateDigest:
+                        type: string
+                      currency:
+                        type: string
+                      maximumCostCents:
+                        type: integer
+                      expiresAt:
+                        type: integer
+                      lifetimeSeconds:
+                        type: integer
+                      idleTimeoutSeconds:
+                        type: integer
+                      persistenceMode:
+                        enum:
+                          - encrypted_member_volume
+                          - ephemeral_ack_by_owner
+                      computeCents:
+                        type: integer
+                      minimumBillingCents:
+                        type: integer
+                      persistentVolumeCents:
+                        type: integer
+                      transferCents:
+                        type: integer
+                      cleanupTailCents:
+                        type: integer
+                    required:
+                      - id
+                      - providerConfigId
+                      - templateDigest
+                      - currency
+                      - maximumCostCents
+                      - expiresAt
+                      - lifetimeSeconds
+                      - idleTimeoutSeconds
+                      - persistenceMode
+                      - computeCents
+                      - minimumBillingCents
+                      - persistentVolumeCents
+                      - transferCents
+                      - cleanupTailCents
+                    additionalProperties: false
+                    x-cognia-wire-source: crates/cognia-companion-rpc/src/managed_desktops.rs
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -239294,6 +240718,9 @@ components:
           - managed_desktop_list
           - managed_desktop_list_configs
           - managed_desktop_monitor
+          - managed_desktop_org_get
+          - managed_desktop_org_pause
+          - managed_desktop_org_set
           - managed_desktop_prepare_template
           - managed_desktop_qualify_approve
           - managed_desktop_qualify_cancel
@@ -240028,10 +241455,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1041
-  generatedRequestSchemaCount: 1041
+  internalCommandCount: 1044
+  generatedRequestSchemaCount: 1044
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1041
+  contractRequestSchemaCount: 1044
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1041
+  generatedResponseSchemaCount: 1044
   loopbackOnly: true

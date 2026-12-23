@@ -538,8 +538,19 @@ async function call<T>(
 export const callManagedDesktop = call
 
 export const managedDesktopClient = {
-  list: (target: ManagedDesktopTarget) =>
-    call<ManagedDesktopResource[]>(target, "managed_desktop_list", {}),
+  /** Desktops of the caller's own provider accounts. A Host shared by an
+   * organization answers with its members' desktops instead (Devices lists
+   * those), which have no provider configuration to show here. */
+  list: async (target: ManagedDesktopTarget) => {
+    const answer = await call<ManagedDesktopResource[] | { scope: string }>(
+      target,
+      "managed_desktop_list",
+      {}
+    )
+    if (answer && !Array.isArray(answer))
+      throw new Error("managed_desktop_member_action_unavailable")
+    return answer as ManagedDesktopResource[]
+  },
   releaseStatus: (target: ManagedDesktopTarget) =>
     call<ManagedDesktopReleaseStatus>(target, "managed_desktop_release_status", {}),
   saveConfig: (target: ManagedDesktopTarget, draft: ManagedDesktopConfigDraft) =>
@@ -956,6 +967,7 @@ export function managedDesktopErrorKey(error: unknown): string {
   if (error instanceof HostConsentRequiredError || isInvalidAdminLease(error))
     return "humanRequired"
   const codes: Record<string, string> = {
+    managed_desktop_member_action_unavailable: "memberRestricted",
     managed_desktop_policy_limit: "policyLimit",
     managed_desktop_entitlement_limit: "entitlementLimit",
     managed_desktop_entitlement_unknown: "entitlementUnknown",

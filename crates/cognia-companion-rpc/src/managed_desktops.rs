@@ -24,6 +24,9 @@ use serde_json::Value;
 
 pub(crate) const SECRET_SERVICE: &str = "cognia-managed-desktops";
 pub const COMMANDS: &[&str] = &[
+    "managed_desktop_org_get",
+    "managed_desktop_org_set",
+    "managed_desktop_org_pause",
     "managed_desktop_results_get_results",
     "managed_desktop_results_get_result",
     "managed_desktop_results_read_evidence",
@@ -371,8 +374,26 @@ pub async fn install(
     })
     .await
     .map_err(|_| refused("managed_desktop_storage_unavailable"))??;
-    install_delegation_runtime(&service, events.clone());
-    cognia_automation::cua_sandbox::registry::install_managed_agent_service(Some(&service));
+    if org_mode() {
+        cognia_automation::cua_sandbox::registry::install_managed_agent_service(None);
+        let changed = events.clone();
+        #[cfg(unix)]
+        if let Err(error) = crate::member_desktop_host::install(
+            &installed_directory,
+            host_id,
+            |key| std::env::var(key).ok(),
+            move || {
+                if let Some(events) = &changed {
+                    events(MONITOR_CHANGED_TOPIC, serde_json::json!({}));
+                }
+            },
+        ) {
+            log::warn!("this Host offers no member desktops: {error}");
+        }
+    } else {
+        install_delegation_runtime(&service, events.clone());
+        cognia_automation::cua_sandbox::registry::install_managed_agent_service(Some(&service));
+    }
     let qualification = Arc::new(qualification::QualificationRuntime::new(
         service.clone(),
         events.clone(),
@@ -478,6 +499,8 @@ fn monitor_signature(
 }
 
 pub fn shutdown() {
+    #[cfg(unix)]
+    crate::member_desktop_host::shutdown();
     cognia_automation::cua_sandbox::registry::install_managed_agent_service(None);
     let installed = INSTALLED.write().take();
     // The frame provider holds the service; release it with the service.
@@ -513,6 +536,15 @@ pub fn register_native_frames() -> Result<()> {
         .ok_or_else(|| refused("managed_desktop_host_unavailable"))?;
     let state = cognia_remote_desktop::commands::installed()
         .map_err(|_| refused("managed_desktop_frames_unavailable"))?;
+    #[cfg(unix)]
+    if let Some(desktops) = crate::member_desktop_host::installed() {
+        return state
+            .host()
+            .and_then(|host| {
+                host.register_native_frames("managed-desktop", Arc::new(desktops.screens()))
+            })
+            .map_err(|_| refused("managed_desktop_frames_unavailable"));
+    }
     state
         .host()
         .and_then(|host| {
@@ -891,6 +923,11 @@ pub fn task_deletion_admission(
 }
 
 fn principal(caller: &Caller<'_>, host_id: &str) -> Result<ManagedDesktopPrincipal> {
+    if org_mode() {
+        // This namespace is only an account-level boundary. All organization
+        // calls, including native frame providers, need a member binding.
+        return Err(refused("managed_desktop_member_binding_required"));
+    }
     let owner_principal_id = if caller.local {
         let binding =
             host_identity::current().map_err(|_| refused("managed_desktop_account_required"))?;
@@ -1701,19 +1738,410 @@ async fn execute_human_pipeline(
     result.map_err(policy_error)
 }
 
-static MEMBER_DESKTOP_ALLOCATOR: std::sync::OnceLock<
-    parking_lot::Mutex<cognia_automation::cua_sandbox::managed::member_allocation::MemberDesktopAllocator>,
-> = std::sync::OnceLock::new();
+fn org_mode() -> bool {
+    cognia_companion::deployment::deployment_mode()
+        == cognia_companion::deployment::DeploymentMode::MultiTenant
+}
 
-/// Process-wide ADR-0272 S02 per-member cloud desktop allocation tracker.
-pub fn member_desktop_allocator() -> &'static parking_lot::Mutex<
-    cognia_automation::cua_sandbox::managed::member_allocation::MemberDesktopAllocator,
-> {
-    MEMBER_DESKTOP_ALLOCATOR.get_or_init(|| {
-        parking_lot::Mutex::new(
-            cognia_automation::cua_sandbox::managed::member_allocation::MemberDesktopAllocator::default(),
-        )
-    })
+/// An administrator can look and pause before desktops are offered, and after.
+fn org_command(name: &str) -> bool {
+    name.starts_with("managed_desktop_org_")
+}
+
+/// Desktops on this Host come before those of a provider outside it.
+fn with_member_pool(
+    provider: &Arc<dyn ManagedDesktopProvider>,
+) -> Result<MemberPool<'_>> {
+    #[cfg(unix)]
+    if let Some(own) = crate::member_desktop_host::installed() {
+        return Ok(MemberPool::Own(own));
+    }
+    provider.member_pool().map(MemberPool::Provider)
+}
+
+enum MemberPool<'a> {
+    #[cfg(unix)]
+    Own(Arc<crate::member_desktop_host::HostDesktops>),
+    Provider(&'a dyn member_allocation::MemberDesktopPool),
+}
+
+impl<'a> std::ops::Deref for MemberPool<'a> {
+    type Target = dyn member_allocation::MemberDesktopPool + 'a;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            #[cfg(unix)]
+            Self::Own(own) => own.as_ref(),
+            Self::Provider(provider) => *provider,
+        }
+    }
+}
+
+/// What an administrator does with the desktops of the organization's members.
+/// None of it shows a screen.
+async fn org_dispatch(name: &str, args: Value, actions: &[String]) -> Result<Value> {
+    if !may_reclaim(actions) {
+        return Err(refused("managed_desktop_forbidden"));
+    }
+    #[cfg(unix)]
+    if let Some(desktops) = crate::member_desktop_host::installed() {
+        match name {
+            "managed_desktop_org_set" if !actions.iter().any(|a| a == "org.policy.manage") => {
+                return Err(refused("managed_desktop_forbidden"));
+            }
+            "managed_desktop_org_set" => desktops.change(decode(args)?).await?,
+            "managed_desktop_org_pause" => {
+                let input: DesktopArgs = decode(args)?;
+                desktops
+                    .pause_for(&input.desktop_id, input.generation)
+                    .await?;
+            }
+            _ => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Empty {}
+                let _: Empty = decode(args)?;
+            }
+        }
+        return desktops.overview().await;
+    }
+    let _ = (name, args);
+    Err(refused("managed_desktop_member_provider_unqualified"))
+}
+
+fn may_reclaim(actions: &[String]) -> bool {
+    actions
+        .iter()
+        .any(|a| a == "compute.reclaim" || a == "org.policy.manage")
+}
+
+fn member_gate(name: &str, enabled: bool) -> Result<()> {
+    if name.starts_with("managed_desktop_acceptance_")
+        || name.starts_with("managed_desktop_delegat")
+    {
+        return Err(refused("managed_desktop_delegation_unsupported_deployment"));
+    }
+    // Reclaim and reconciliation stay possible under the kill switch.
+    if !enabled && name != "managed_desktop_delete" && !org_command(name) {
+        return Err(refused("managed_desktop_member_disabled"));
+    }
+    if !matches!(
+        name,
+        "managed_desktop_quote"
+            | "managed_desktop_authorize"
+            | "managed_desktop_create"
+            | "managed_desktop_list"
+            | "managed_desktop_health"
+            | "managed_desktop_monitor"
+            | "managed_desktop_delete"
+            | "managed_desktop_org_get"
+            | "managed_desktop_org_set"
+            | "managed_desktop_org_pause"
+            | "remote_desktop_session_open"
+            | "remote_desktop_session_renew"
+            | "remote_desktop_session_close"
+    ) {
+        return Err(refused("managed_desktop_member_action_unavailable"));
+    }
+    Ok(())
+}
+
+async fn member_identity(
+    caller: &Caller<'_>,
+    host_id: &str,
+) -> Result<(member_allocation::DesktopMember, Vec<String>)> {
+    let denied = || refused("managed_desktop_member_identity_required");
+    if caller.local
+        || cognia_companion::jwt::is_service_scope(caller.scope)
+        || !matches!(caller.scope, None | Some("device" | "owner" | "oidc"))
+    {
+        return Err(denied());
+    }
+    let tenant = caller.tenant_id.ok_or_else(denied)?;
+    let store = security_store().ok_or_else(denied)?;
+    let identity = store
+        .active_oidc_device_person(tenant, caller.device_id)
+        .ok()
+        .flatten()
+        .ok_or_else(denied)?;
+    if store
+        .list_worker_devices(tenant)
+        .map_err(|_| denied())?
+        .iter()
+        .any(|worker| worker.device_id == caller.device_id)
+    {
+        return Err(denied());
+    }
+    let person = cognia_companion::host_surface_gate::Person {
+        user: identity.user_id.to_string(),
+        org: identity.org_id.to_string(),
+    };
+    let actions = cognia_companion::standing::authority()
+        .actions(&person, None, cognia_companion::standing::Freshness::Fresh)
+        .await
+        .map_err(|e| refused(e.code))?;
+    if store
+        .active_oidc_device_person(tenant, caller.device_id)
+        .ok()
+        .flatten()
+        != Some(identity)
+    {
+        return Err(denied());
+    }
+    Ok((
+        member_allocation::DesktopMember {
+            org_id: person.org,
+            user_id: person.user,
+            device_id: caller.device_id.into(),
+            host_id: host_id.into(),
+        },
+        actions,
+    ))
+}
+
+/// A desktop on this Host needs the proof of the image it is made from.
+fn member_proof(
+    path: cognia_sandbox_pool::capability_proof::CapabilityPath,
+) -> std::result::Result<(), String> {
+    use cognia_sandbox_pool::{boot, capability_proof::CapabilityPath};
+    #[cfg(unix)]
+    if let (CapabilityPath::MemberDesktop, Some(own)) =
+        (path, crate::member_desktop_host::installed())
+    {
+        return boot::require_active_proof_of(path, own.image_digest());
+    }
+    boot::require_active_proof(path)
+}
+
+fn require_member_proofs(
+    assistance: bool,
+    mut check: impl FnMut(
+        cognia_sandbox_pool::capability_proof::CapabilityPath,
+    ) -> std::result::Result<(), String>,
+) -> Result<()> {
+    use cognia_sandbox_pool::capability_proof::CapabilityPath;
+    check(CapabilityPath::MemberDesktop)
+        .map_err(|_| refused("managed_desktop_member_provider_unqualified"))?;
+    if assistance {
+        check(CapabilityPath::Assistance).map_err(|_| refused("managed_desktop_viewer_refused"))?;
+    }
+    Ok(())
+}
+
+/// Called after every wait that can outlive a device binding, consent or
+/// provider probe. Cleanup remains available without a launch proof.
+async fn revalidate_member(
+    caller: &Caller<'_>,
+    host: &str,
+    member: &member_allocation::DesktopMember,
+    assistance: bool,
+    control: bool,
+) -> Result<()> {
+    if member_identity(caller, host).await?.0 != *member {
+        return Err(refused("managed_desktop_member_identity_required"));
+    }
+    let flags = cognia_core::deployment::OrgCapabilitySwitches::from_env();
+    if !flags.member_desktop
+        || (assistance && (!flags.assistance || (control && !flags.assistance_input)))
+    {
+        return Err(refused("managed_desktop_member_disabled"));
+    }
+    require_member_proofs(assistance, member_proof)
+}
+
+fn member_outlook(row: &member_allocation::MemberDesktopAllocation) -> Value {
+    #[cfg(unix)]
+    if let Some(desktops) = crate::member_desktop_host::installed() {
+        return desktops.outlook(row);
+    }
+    let _ = row;
+    Value::Null
+}
+
+async fn member_dispatch(
+    service: &ManagedDesktopService,
+    host: &str,
+    caller: &Caller<'_>,
+    name: &str,
+    args: Value,
+) -> Result<Value> {
+    use member_allocation::*;
+    let (member, actions) = member_identity(caller, host).await?;
+    if org_command(name) {
+        return org_dispatch(name, args, &actions).await;
+    }
+    if name != "managed_desktop_delete" {
+        require_member_proofs(false, member_proof)?;
+    }
+    let provider = service.diagnostic_provider();
+    let pool = with_member_pool(&provider)?;
+    let pool = &*pool;
+    // Native management responses deliberately omit provider account,
+    // instance IDs, owner identifiers, secrets and guest content.
+    let summary = |row: &MemberDesktopAllocation| {
+        serde_json::json!({
+            "id": row.allocation_id, "generation": row.data_generation, "state":row.state,
+            "deadlineMs":row.deadline_ms,"billingActive":row.billing_active,"currency":row.currency,
+            "reservedCents":row.reserved_cents,"settledCents":row.settled_cents,"persistenceMode":row.persistence_mode,
+            "usage": member_outlook(row),
+            "cleanupPending": matches!(row.state, MemberDesktopState::PendingReconcile | MemberDesktopState::Destroying | MemberDesktopState::Quarantined)
+        })
+    };
+    match name {
+        "managed_desktop_quote" => {
+            let input: QuoteArgs = decode(args)?;
+            let offer = pool
+                .quote(&member, &input.provider_config_id, input.lifetime_seconds)
+                .await?;
+            revalidate_member(caller, host, &member, false, false).await?;
+            member.check_quote(&offer).map_err(refused)?;
+            offer
+                .validate_offer(chrono::Utc::now().timestamp_millis())
+                .map_err(refused)?;
+            if offer.owner_consented || offer.hard_deadline_secs != input.lifetime_seconds {
+                return Err(refused("desktop_quote_invalid"));
+            }
+            Ok(serde_json::json!({
+                "id":offer.quote_id, "providerConfigId":input.provider_config_id,"templateDigest":offer.template_digest,
+                "currency":offer.currency,"maximumCostCents":offer.total_reserved_cents(),"expiresAt":offer.expires_at_ms,
+                "lifetimeSeconds":offer.hard_deadline_secs, "idleTimeoutSeconds":offer.idle_timeout_secs,
+                "persistenceMode":offer.persistence_mode, "computeCents":offer.compute_cents,
+                "minimumBillingCents":offer.minimum_billing_cents,"persistentVolumeCents":offer.persistent_volume_cents,
+                "transferCents":offer.transfer_cents,"cleanupTailCents":offer.cleanup_tail_cents
+            }))
+        }
+        "managed_desktop_authorize" => {
+            let input: AuthorizeArgs = decode(args)?;
+            if input.action != AuthorizationPurpose::Create {
+                return Err(refused("managed_desktop_member_action_unavailable"));
+            }
+            let auth = pool
+                .confirm(&member, &input.provider_config_id, &input.quote_id)
+                .await?;
+            revalidate_member(caller, host, &member, false, false).await?;
+            if auth.quote_id.as_deref() != Some(input.quote_id.as_str())
+                || auth.purpose != AuthorizationPurpose::Create
+                || auth.principal_id != member.device_id
+                || auth.owner_principal_id != member.user_id
+                || auth.provider_config_id != input.provider_config_id
+                || auth.consumed_by.is_some()
+                || auth.expires_at <= chrono::Utc::now().timestamp_millis()
+            {
+                return Err(refused("member_desktop_consent_invalid"));
+            }
+            Ok(serde_json::json!({"id":auth.id,"expiresAt":auth.expires_at}))
+        }
+        "managed_desktop_create" => {
+            let input: CreateManagedDesktop = decode(args)?;
+            let mut ledger = MemberDesktopAllocator::load(pool, host).await?;
+            let row = ledger
+                .claim(pool, &member, &input, || {
+                    revalidate_member(caller, host, &member, false, false)
+                })
+                .await?;
+            Ok(summary(&row))
+        }
+        "managed_desktop_list" | "managed_desktop_monitor" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Empty {}
+            let _: Empty = decode(args)?;
+            let ledger = MemberDesktopAllocator::load(pool, host).await?;
+            revalidate_member(caller, host, &member, false, false).await?;
+            let rows: Vec<_> = ledger.owned(&member).map(summary).collect();
+            // A positive mode marker also distinguishes an empty member
+            // inventory from an empty single-user provider registry.
+            Ok(serde_json::json!({"scope":"member","desktops":rows}))
+        }
+        "managed_desktop_health" => {
+            let input: DesktopArgs = decode(args)?;
+            let ledger = MemberDesktopAllocator::load(pool, host).await?;
+            revalidate_member(caller, host, &member, false, false).await?;
+            let row = ledger
+                .owned(&member)
+                .find(|r| {
+                    r.allocation_id == input.desktop_id && r.data_generation == input.generation
+                })
+                .ok_or_else(|| refused("managed_desktop_not_found"))?;
+            Ok(summary(row))
+        }
+        "managed_desktop_delete" => {
+            let input: DesktopArgs = decode(args)?;
+            let mut ledger = MemberDesktopAllocator::load(pool, host).await?;
+            let may_reclaim = may_reclaim(&actions);
+            let state = ledger
+                .reclaim(
+                    pool,
+                    &member,
+                    &input.desktop_id,
+                    input.generation,
+                    may_reclaim,
+                )
+                .await?;
+            Ok(serde_json::json!({"state":state}))
+        }
+        _ => Err(refused("managed_desktop_member_action_unavailable")),
+    }
+}
+
+pub(crate) async fn open_member_viewer(
+    caller: Caller<'_>,
+    target: &str,
+    mode: cognia_remote_desktop::session::SessionMode,
+    close_rejected: impl FnOnce(&str),
+) -> Result<member_allocation::AuthorizedViewer> {
+    let flags = cognia_core::deployment::OrgCapabilitySwitches::from_env();
+    member_gate("remote_desktop_session_open", flags.member_desktop)?;
+    let (service, host_id) = INSTALLED
+        .read()
+        .as_ref()
+        .map(|i| (i.service.clone(), i.host_id.clone()))
+        .ok_or_else(|| refused("managed_desktop_host_unavailable"))?;
+    let (member, _) = member_identity(&caller, &host_id).await?;
+    let provider = service.diagnostic_provider();
+    let pool = with_member_pool(&provider)?;
+    #[cfg(unix)]
+    if let MemberPool::Own(desktops) = &pool {
+        revalidate_member(&caller, &host_id, &member, false, false).await?;
+        desktops.wake(&member, target).await?;
+    }
+    let pool = &*pool;
+    let ledger = member_allocation::MemberDesktopAllocator::load(pool, &host_id).await?;
+    let row = ledger
+        .viewer_candidate(&member, target, chrono::Utc::now().timestamp_millis())
+        .ok_or_else(|| refused("managed_desktop_viewer_refused"))?;
+    let assistance = row.owner_id != member.user_id;
+    let control = mode == cognia_remote_desktop::session::SessionMode::Control;
+    revalidate_member(&caller, &host_id, &member, assistance, control).await?;
+    let viewer = pool.viewer(&member, target, mode).await?;
+    let validation = async {
+        let guard = &viewer.guard;
+        let refreshed = member_allocation::MemberDesktopAllocator::load(pool, &host_id).await?;
+        let current = refreshed
+            .viewer_candidate(&member, target, chrono::Utc::now().timestamp_millis())
+            .ok_or_else(|| refused("managed_desktop_viewer_refused"))?;
+        if viewer.recipient != member
+            || current.data_generation != row.data_generation
+            || current.provider_instance_id != row.provider_instance_id
+            || current.owner_id != row.owner_id
+            || guard.owner_user_id != current.owner_id
+            || guard.allocation_generation != current.data_generation
+            || guard.desktop_id != target
+            || viewer.opened.mode != mode
+            || viewer.opened.url.is_some()
+            || viewer.opened.transport
+                != cognia_remote_desktop::session::SessionTransport::Companion
+            || (assistance && (!guard.permissions.observe || (control && !guard.permissions.input)))
+        {
+            return Err(refused("managed_desktop_viewer_refused"));
+        }
+        revalidate_member(&caller, &host_id, &member, assistance, control).await
+    }
+    .await;
+    if let Err(error) = validation {
+        close_rejected(&viewer.opened.session_id);
+        return Err(error);
+    }
+    Ok(viewer)
 }
 
 fn delegation_deployment(mode: cognia_companion::deployment::DeploymentMode) -> Result<()> {
@@ -1747,6 +2175,13 @@ pub async fn dispatch(
     if !COMMANDS.contains(&name) {
         return Err(refused("managed_desktop_unknown_command"));
     }
+    let member_mode = org_mode();
+    if member_mode {
+        member_gate(
+            name,
+            cognia_core::deployment::OrgCapabilitySwitches::from_env().member_desktop,
+        )?;
+    }
     let (service, host_id, directory, release) = INSTALLED
         .read()
         .as_ref()
@@ -1759,6 +2194,9 @@ pub async fn dispatch(
             )
         })
         .ok_or_else(|| refused("managed_desktop_host_unavailable"))?;
+    if member_mode {
+        return member_dispatch(&service, &host_id, &caller, name, args).await;
+    }
     let device = caller.device_id.to_owned();
     let tenant = caller.tenant_id.map(str::to_owned);
     let scope = caller.scope.map(str::to_owned);
@@ -2292,6 +2730,10 @@ pub async fn dispatch(
                 runtime.ok_or_else(|| refused("managed_desktop_control_policy_unavailable"))?;
             execute_input(&service, &principal, &authority, a, runtime).await?;
             Ok(Value::Null)
+        }
+        // An organization's Host answers these in `org_dispatch`.
+        "managed_desktop_org_get" | "managed_desktop_org_set" | "managed_desktop_org_pause" => {
+            Err(refused("managed_desktop_member_provider_unqualified"))
         }
         _ => Err(refused("managed_desktop_unknown_command")),
     };
@@ -4387,6 +4829,58 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_owner_proof_never_grants_assistance_or_survives_expiry() {
+        use cognia_sandbox_pool::capability_proof::CapabilityPath;
+        let mut paths = Vec::new();
+        let desktop_only = |path| {
+            paths.push(path);
+            if path == CapabilityPath::MemberDesktop {
+                Ok(())
+            } else {
+                Err("missing".into())
+            }
+        };
+        assert!(require_member_proofs(true, desktop_only).is_err());
+        assert_eq!(
+            paths,
+            [CapabilityPath::MemberDesktop, CapabilityPath::Assistance]
+        );
+        assert!(require_member_proofs(false, |_| Ok(())).is_ok());
+        assert!(require_member_proofs(false, |_| Err("expired".into())).is_err());
+    }
+
+    #[tokio::test]
+    async fn only_an_administrator_manages_the_organizations_desktops() {
+        // Also before desktops are offered: that is when limits are set.
+        assert!(member_gate("managed_desktop_org_get", false).is_ok());
+        for (actions, code) in [
+            (vec!["execution.request"], "managed_desktop_forbidden"),
+            (vec!["compute.reclaim"], "managed_desktop_member_provider_unqualified"),
+        ] {
+            let actions: Vec<String> = actions.into_iter().map(String::from).collect();
+            let refused = org_dispatch("managed_desktop_org_get", Value::Null, &actions).await;
+            assert_eq!(refused.unwrap_err().code, code);
+        }
+    }
+
+    #[test]
+    fn organization_desktop_switch_never_opens_legacy_account_routes() {
+        assert!(member_gate("managed_desktop_delete", false).is_ok());
+        assert!(member_gate("managed_desktop_create", false).is_err());
+        assert!(member_gate("managed_desktop_create", true).is_ok());
+        for name in COMMANDS {
+            if name.starts_with("managed_desktop_acceptance_")
+                || name.starts_with("managed_desktop_delegat")
+                || name.starts_with("managed_desktop_results_")
+                || name.starts_with("managed_desktop_control_")
+                || name.starts_with("managed_desktop_config_")
+                || name.starts_with("managed_desktop_files_")
+            {
+                assert!(member_gate(name, true).is_err(), "{name}");
+            }
+        }
+    }
     #[test]
     fn delegation_refuses_multi_tenant_with_a_dedicated_deployment_code() {
         assert_eq!(

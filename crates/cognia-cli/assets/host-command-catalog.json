@@ -53279,68 +53279,195 @@
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "providerConfigId": {
+                "type": "string"
+              },
+              "generation": {
+                "type": "integer"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "creating",
+                  "running",
+                  "deleting",
+                  "destroyRetrying",
+                  "destroyed",
+                  "error"
+                ]
+              },
+              "deadlineAt": {
+                "type": "integer"
+              },
+              "idleTimeoutSeconds": {
+                "type": "integer"
+              },
+              "createdAt": {
+                "type": "integer"
+              },
+              "updatedAt": {
+                "type": "integer"
+              },
+              "lastErrorCode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanupAttempts": {
+                "type": "integer"
+              },
+              "qualification": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "providerConfigId",
+              "generation",
+              "state",
+              "deadlineAt",
+              "idleTimeoutSeconds",
+              "createdAt",
+              "updatedAt",
+              "lastErrorCode",
+              "cleanupAttempts",
+              "qualification"
+            ],
+            "additionalProperties": false,
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
           },
-          "providerConfigId": {
-            "type": "string"
-          },
-          "generation": {
-            "type": "integer"
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "creating",
-              "running",
-              "deleting",
-              "destroyRetrying",
-              "destroyed",
-              "error"
-            ]
-          },
-          "deadlineAt": {
-            "type": "integer"
-          },
-          "idleTimeoutSeconds": {
-            "type": "integer"
-          },
-          "createdAt": {
-            "type": "integer"
-          },
-          "updatedAt": {
-            "type": "integer"
-          },
-          "lastErrorCode": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "cleanupAttempts": {
-            "type": "integer"
-          },
-          "qualification": {
-            "type": "string"
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "generation": {
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "quoted",
+                  "reserved",
+                  "provisioning",
+                  "verified",
+                  "active",
+                  "paused",
+                  "destroying",
+                  "pending_reconcile",
+                  "settled",
+                  "quarantined"
+                ]
+              },
+              "deadlineMs": {
+                "type": "integer"
+              },
+              "billingActive": {
+                "type": "boolean"
+              },
+              "currency": {
+                "type": "string"
+              },
+              "reservedCents": {
+                "type": "integer"
+              },
+              "settledCents": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "persistenceMode": {
+                "enum": [
+                  "encrypted_member_volume",
+                  "ephemeral_ack_by_owner"
+                ]
+              },
+              "usage": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "pausesAtMs": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "stopsAtMs": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "startedAtMs": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "pausedAtMs": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "pausedMs": {
+                        "type": "integer"
+                      },
+                      "cpuMillis": {
+                        "type": "integer"
+                      },
+                      "memoryMib": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "pausesAtMs",
+                      "stopsAtMs",
+                      "startedAtMs",
+                      "pausedAtMs",
+                      "pausedMs",
+                      "cpuMillis",
+                      "memoryMib"
+                    ],
+                    "additionalProperties": false,
+                    "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "cleanupPending": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "generation",
+              "state",
+              "deadlineMs",
+              "billingActive",
+              "currency",
+              "reservedCents",
+              "settledCents",
+              "persistenceMode",
+              "usage",
+              "cleanupPending"
+            ],
+            "additionalProperties": false,
+            "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
           }
-        },
-        "required": [
-          "id",
-          "providerConfigId",
-          "generation",
-          "state",
-          "deadlineAt",
-          "idleTimeoutSeconds",
-          "createdAt",
-          "updatedAt",
-          "lastErrorCode",
-          "cleanupAttempts",
-          "qualification"
-        ],
-        "additionalProperties": false,
-        "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+        ]
       },
       "outputTyped": true
     },
@@ -53949,68 +54076,95 @@
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "providerConfigId": {
+                "type": "string"
+              },
+              "generation": {
+                "type": "integer"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "creating",
+                  "running",
+                  "deleting",
+                  "destroyRetrying",
+                  "destroyed",
+                  "error"
+                ]
+              },
+              "deadlineAt": {
+                "type": "integer"
+              },
+              "idleTimeoutSeconds": {
+                "type": "integer"
+              },
+              "createdAt": {
+                "type": "integer"
+              },
+              "updatedAt": {
+                "type": "integer"
+              },
+              "lastErrorCode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanupAttempts": {
+                "type": "integer"
+              },
+              "qualification": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "providerConfigId",
+              "generation",
+              "state",
+              "deadlineAt",
+              "idleTimeoutSeconds",
+              "createdAt",
+              "updatedAt",
+              "lastErrorCode",
+              "cleanupAttempts",
+              "qualification"
+            ],
+            "additionalProperties": false,
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
           },
-          "providerConfigId": {
-            "type": "string"
-          },
-          "generation": {
-            "type": "integer"
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "creating",
-              "running",
-              "deleting",
-              "destroyRetrying",
-              "destroyed",
-              "error"
-            ]
-          },
-          "deadlineAt": {
-            "type": "integer"
-          },
-          "idleTimeoutSeconds": {
-            "type": "integer"
-          },
-          "createdAt": {
-            "type": "integer"
-          },
-          "updatedAt": {
-            "type": "integer"
-          },
-          "lastErrorCode": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "cleanupAttempts": {
-            "type": "integer"
-          },
-          "qualification": {
-            "type": "string"
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "enum": [
+                  "quoted",
+                  "reserved",
+                  "provisioning",
+                  "verified",
+                  "active",
+                  "paused",
+                  "destroying",
+                  "pending_reconcile",
+                  "settled",
+                  "quarantined"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "id",
-          "providerConfigId",
-          "generation",
-          "state",
-          "deadlineAt",
-          "idleTimeoutSeconds",
-          "createdAt",
-          "updatedAt",
-          "lastErrorCode",
-          "cleanupAttempts",
-          "qualification"
-        ],
-        "additionalProperties": false,
-        "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+        ]
       },
       "outputTyped": true
     },
@@ -54606,33 +54760,12 @@
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "object",
-        "properties": {
-          "reachable": {
-            "type": "boolean"
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "creating",
-              "running",
-              "deleting",
-              "destroyRetrying",
-              "destroyed",
-              "error"
-            ]
-          },
-          "desktop": {
+        "oneOf": [
+          {
             "type": "object",
             "properties": {
-              "id": {
-                "type": "string"
-              },
-              "providerConfigId": {
-                "type": "string"
-              },
-              "generation": {
-                "type": "integer"
+              "reachable": {
+                "type": "boolean"
               },
               "state": {
                 "type": "string",
@@ -54645,62 +54778,210 @@
                   "error"
                 ]
               },
-              "deadlineAt": {
-                "type": "integer"
+              "desktop": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "providerConfigId": {
+                    "type": "string"
+                  },
+                  "generation": {
+                    "type": "integer"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "creating",
+                      "running",
+                      "deleting",
+                      "destroyRetrying",
+                      "destroyed",
+                      "error"
+                    ]
+                  },
+                  "deadlineAt": {
+                    "type": "integer"
+                  },
+                  "idleTimeoutSeconds": {
+                    "type": "integer"
+                  },
+                  "createdAt": {
+                    "type": "integer"
+                  },
+                  "updatedAt": {
+                    "type": "integer"
+                  },
+                  "lastErrorCode": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "cleanupAttempts": {
+                    "type": "integer"
+                  },
+                  "qualification": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "providerConfigId",
+                  "generation",
+                  "state",
+                  "deadlineAt",
+                  "idleTimeoutSeconds",
+                  "createdAt",
+                  "updatedAt",
+                  "lastErrorCode",
+                  "cleanupAttempts",
+                  "qualification"
+                ],
+                "additionalProperties": false,
+                "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
               },
-              "idleTimeoutSeconds": {
-                "type": "integer"
-              },
-              "createdAt": {
-                "type": "integer"
-              },
-              "updatedAt": {
-                "type": "integer"
-              },
-              "lastErrorCode": {
+              "errorCode": {
                 "type": [
                   "string",
                   "null"
                 ]
-              },
-              "cleanupAttempts": {
-                "type": "integer"
-              },
-              "qualification": {
-                "type": "string"
               }
             },
             "required": [
-              "id",
-              "providerConfigId",
-              "generation",
+              "reachable",
               "state",
-              "deadlineAt",
-              "idleTimeoutSeconds",
-              "createdAt",
-              "updatedAt",
-              "lastErrorCode",
-              "cleanupAttempts",
-              "qualification"
+              "desktop",
+              "errorCode"
             ],
             "additionalProperties": false,
             "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
           },
-          "errorCode": {
-            "type": [
-              "string",
-              "null"
-            ]
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "generation": {
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "quoted",
+                  "reserved",
+                  "provisioning",
+                  "verified",
+                  "active",
+                  "paused",
+                  "destroying",
+                  "pending_reconcile",
+                  "settled",
+                  "quarantined"
+                ]
+              },
+              "deadlineMs": {
+                "type": "integer"
+              },
+              "billingActive": {
+                "type": "boolean"
+              },
+              "currency": {
+                "type": "string"
+              },
+              "reservedCents": {
+                "type": "integer"
+              },
+              "settledCents": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "persistenceMode": {
+                "enum": [
+                  "encrypted_member_volume",
+                  "ephemeral_ack_by_owner"
+                ]
+              },
+              "usage": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "pausesAtMs": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "stopsAtMs": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "startedAtMs": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "pausedAtMs": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "pausedMs": {
+                        "type": "integer"
+                      },
+                      "cpuMillis": {
+                        "type": "integer"
+                      },
+                      "memoryMib": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "pausesAtMs",
+                      "stopsAtMs",
+                      "startedAtMs",
+                      "pausedAtMs",
+                      "pausedMs",
+                      "cpuMillis",
+                      "memoryMib"
+                    ],
+                    "additionalProperties": false,
+                    "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "cleanupPending": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "generation",
+              "state",
+              "deadlineMs",
+              "billingActive",
+              "currency",
+              "reservedCents",
+              "settledCents",
+              "persistenceMode",
+              "usage",
+              "cleanupPending"
+            ],
+            "additionalProperties": false,
+            "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
           }
-        },
-        "required": [
-          "reachable",
-          "state",
-          "desktop",
-          "errorCode"
-        ],
-        "additionalProperties": false,
-        "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+        ]
       },
       "outputTyped": true
     },
@@ -54725,71 +55006,215 @@
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "providerConfigId": {
-              "type": "string"
-            },
-            "generation": {
-              "type": "integer"
-            },
-            "state": {
-              "type": "string",
-              "enum": [
-                "creating",
-                "running",
-                "deleting",
-                "destroyRetrying",
-                "destroyed",
-                "error"
-              ]
-            },
-            "deadlineAt": {
-              "type": "integer"
-            },
-            "idleTimeoutSeconds": {
-              "type": "integer"
-            },
-            "createdAt": {
-              "type": "integer"
-            },
-            "updatedAt": {
-              "type": "integer"
-            },
-            "lastErrorCode": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "cleanupAttempts": {
-              "type": "integer"
-            },
-            "qualification": {
-              "type": "string"
+        "oneOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "providerConfigId": {
+                  "type": "string"
+                },
+                "generation": {
+                  "type": "integer"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "creating",
+                    "running",
+                    "deleting",
+                    "destroyRetrying",
+                    "destroyed",
+                    "error"
+                  ]
+                },
+                "deadlineAt": {
+                  "type": "integer"
+                },
+                "idleTimeoutSeconds": {
+                  "type": "integer"
+                },
+                "createdAt": {
+                  "type": "integer"
+                },
+                "updatedAt": {
+                  "type": "integer"
+                },
+                "lastErrorCode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cleanupAttempts": {
+                  "type": "integer"
+                },
+                "qualification": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "providerConfigId",
+                "generation",
+                "state",
+                "deadlineAt",
+                "idleTimeoutSeconds",
+                "createdAt",
+                "updatedAt",
+                "lastErrorCode",
+                "cleanupAttempts",
+                "qualification"
+              ],
+              "additionalProperties": false,
+              "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
             }
           },
-          "required": [
-            "id",
-            "providerConfigId",
-            "generation",
-            "state",
-            "deadlineAt",
-            "idleTimeoutSeconds",
-            "createdAt",
-            "updatedAt",
-            "lastErrorCode",
-            "cleanupAttempts",
-            "qualification"
-          ],
-          "additionalProperties": false,
-          "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
-        }
+          {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "const": "member"
+              },
+              "desktops": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "generation": {
+                      "type": "integer"
+                    },
+                    "state": {
+                      "enum": [
+                        "quoted",
+                        "reserved",
+                        "provisioning",
+                        "verified",
+                        "active",
+                        "paused",
+                        "destroying",
+                        "pending_reconcile",
+                        "settled",
+                        "quarantined"
+                      ]
+                    },
+                    "deadlineMs": {
+                      "type": "integer"
+                    },
+                    "billingActive": {
+                      "type": "boolean"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "reservedCents": {
+                      "type": "integer"
+                    },
+                    "settledCents": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "persistenceMode": {
+                      "enum": [
+                        "encrypted_member_volume",
+                        "ephemeral_ack_by_owner"
+                      ]
+                    },
+                    "usage": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "pausesAtMs": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "stopsAtMs": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "startedAtMs": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "pausedAtMs": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "pausedMs": {
+                              "type": "integer"
+                            },
+                            "cpuMillis": {
+                              "type": "integer"
+                            },
+                            "memoryMib": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "pausesAtMs",
+                            "stopsAtMs",
+                            "startedAtMs",
+                            "pausedAtMs",
+                            "pausedMs",
+                            "cpuMillis",
+                            "memoryMib"
+                          ],
+                          "additionalProperties": false,
+                          "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "cleanupPending": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "generation",
+                    "state",
+                    "deadlineMs",
+                    "billingActive",
+                    "currency",
+                    "reservedCents",
+                    "settledCents",
+                    "persistenceMode",
+                    "usage",
+                    "cleanupPending"
+                  ],
+                  "additionalProperties": false,
+                  "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
+                }
+              }
+            },
+            "required": [
+              "scope",
+              "desktops"
+            ],
+            "additionalProperties": false,
+            "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
+          }
+        ]
       },
       "outputTyped": true
     },
@@ -55154,78 +55579,996 @@
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "observedAt": {
+                "type": "integer"
+              },
+              "billedDesktops": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maximumExposureMicros": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "oldestPendingCreateAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "oldestPendingDeleteAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "alerts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "pastDeadline",
+                        "cleanupStalled",
+                        "templateCleanupStalled"
+                      ]
+                    },
+                    "subjectId": {
+                      "type": "string"
+                    },
+                    "providerConfigId": {
+                      "type": "string"
+                    },
+                    "since": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "subjectId",
+                    "providerConfigId",
+                    "since"
+                  ],
+                  "additionalProperties": false,
+                  "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+                }
+              }
+            },
+            "required": [
+              "observedAt",
+              "billedDesktops",
+              "maximumExposureMicros",
+              "oldestPendingCreateAt",
+              "oldestPendingDeleteAt",
+              "alerts"
+            ],
+            "additionalProperties": false,
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "const": "member"
+              },
+              "desktops": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "generation": {
+                      "type": "integer"
+                    },
+                    "state": {
+                      "enum": [
+                        "quoted",
+                        "reserved",
+                        "provisioning",
+                        "verified",
+                        "active",
+                        "paused",
+                        "destroying",
+                        "pending_reconcile",
+                        "settled",
+                        "quarantined"
+                      ]
+                    },
+                    "deadlineMs": {
+                      "type": "integer"
+                    },
+                    "billingActive": {
+                      "type": "boolean"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "reservedCents": {
+                      "type": "integer"
+                    },
+                    "settledCents": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "persistenceMode": {
+                      "enum": [
+                        "encrypted_member_volume",
+                        "ephemeral_ack_by_owner"
+                      ]
+                    },
+                    "usage": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "pausesAtMs": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "stopsAtMs": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "startedAtMs": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "pausedAtMs": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "pausedMs": {
+                              "type": "integer"
+                            },
+                            "cpuMillis": {
+                              "type": "integer"
+                            },
+                            "memoryMib": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "pausesAtMs",
+                            "stopsAtMs",
+                            "startedAtMs",
+                            "pausedAtMs",
+                            "pausedMs",
+                            "cpuMillis",
+                            "memoryMib"
+                          ],
+                          "additionalProperties": false,
+                          "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "cleanupPending": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "generation",
+                    "state",
+                    "deadlineMs",
+                    "billingActive",
+                    "currency",
+                    "reservedCents",
+                    "settledCents",
+                    "persistenceMode",
+                    "usage",
+                    "cleanupPending"
+                  ],
+                  "additionalProperties": false,
+                  "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
+                }
+              }
+            },
+            "required": [
+              "scope",
+              "desktops"
+            ],
+            "additionalProperties": false,
+            "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
+          }
+        ]
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "managed_desktop_org_get",
+      "category": "automation",
+      "resource": "managed",
+      "target": "execution",
+      "operation": "read",
+      "capability": "host.observe",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "managed_desktop_org_get (host.observe)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
         "type": "object",
         "properties": {
-          "observedAt": {
+          "limit": {
             "type": "integer"
           },
-          "billedDesktops": {
-            "type": "integer",
-            "minimum": 0
+          "desktopCpuMillis": {
+            "type": "integer"
           },
-          "maximumExposureMicros": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "integer",
-              "minimum": 0
-            }
+          "desktopMemoryMib": {
+            "type": "integer"
           },
-          "oldestPendingCreateAt": {
-            "type": [
-              "integer",
-              "null"
+          "capacity": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cpuMillis": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "held": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "limit",
+                      "held"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "memoryMib": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "held": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "limit",
+                      "held"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "waiting": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "cpuMillis",
+                  "memoryMib",
+                  "waiting"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
             ]
           },
-          "oldestPendingDeleteAt": {
-            "type": [
-              "integer",
-              "null"
+          "isolation": {
+            "enum": [
+              "gvisor",
+              "microvm"
             ]
           },
-          "alerts": {
+          "requiredIsolation": {
+            "enum": [
+              "gvisor",
+              "microvm"
+            ]
+          },
+          "allowedDomains": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  },
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "revision",
+                  "domains"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desktops": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "kind": {
-                  "type": "string",
+                "id": {
+                  "type": "string"
+                },
+                "generation": {
+                  "type": "integer"
+                },
+                "ownerId": {
+                  "type": "string"
+                },
+                "state": {
                   "enum": [
-                    "pastDeadline",
-                    "cleanupStalled",
-                    "templateCleanupStalled"
+                    "quoted",
+                    "reserved",
+                    "provisioning",
+                    "verified",
+                    "active",
+                    "paused",
+                    "destroying",
+                    "pending_reconcile",
+                    "settled",
+                    "quarantined"
                   ]
                 },
-                "subjectId": {
-                  "type": "string"
-                },
-                "providerConfigId": {
-                  "type": "string"
-                },
-                "since": {
+                "deadlineMs": {
                   "type": "integer"
+                },
+                "usage": {
+                  "type": "object",
+                  "properties": {
+                    "pausesAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "stopsAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "startedAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "pausedAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "pausedMs": {
+                      "type": "integer"
+                    },
+                    "cpuMillis": {
+                      "type": "integer"
+                    },
+                    "memoryMib": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pausesAtMs",
+                    "stopsAtMs",
+                    "startedAtMs",
+                    "pausedAtMs",
+                    "pausedMs",
+                    "cpuMillis",
+                    "memoryMib"
+                  ],
+                  "additionalProperties": false,
+                  "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
                 }
               },
               "required": [
-                "kind",
-                "subjectId",
-                "providerConfigId",
-                "since"
+                "id",
+                "generation",
+                "ownerId",
+                "state",
+                "deadlineMs",
+                "usage"
               ],
-              "additionalProperties": false,
-              "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+              "additionalProperties": false
             }
           }
         },
         "required": [
-          "observedAt",
-          "billedDesktops",
-          "maximumExposureMicros",
-          "oldestPendingCreateAt",
-          "oldestPendingDeleteAt",
-          "alerts"
+          "limit",
+          "desktopCpuMillis",
+          "desktopMemoryMib",
+          "capacity",
+          "isolation",
+          "requiredIsolation",
+          "allowedDomains",
+          "desktops"
         ],
         "additionalProperties": false,
-        "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+        "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "managed_desktop_org_pause",
+      "category": "automation",
+      "resource": "managed",
+      "target": "execution",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "managed_desktop_org_pause (host.admin)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "desktopId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "admin_lease": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "desktopId",
+          "generation"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "desktopCpuMillis": {
+            "type": "integer"
+          },
+          "desktopMemoryMib": {
+            "type": "integer"
+          },
+          "capacity": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cpuMillis": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "held": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "limit",
+                      "held"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "memoryMib": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "held": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "limit",
+                      "held"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "waiting": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "cpuMillis",
+                  "memoryMib",
+                  "waiting"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isolation": {
+            "enum": [
+              "gvisor",
+              "microvm"
+            ]
+          },
+          "requiredIsolation": {
+            "enum": [
+              "gvisor",
+              "microvm"
+            ]
+          },
+          "allowedDomains": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  },
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "revision",
+                  "domains"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desktops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "generation": {
+                  "type": "integer"
+                },
+                "ownerId": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "quoted",
+                    "reserved",
+                    "provisioning",
+                    "verified",
+                    "active",
+                    "paused",
+                    "destroying",
+                    "pending_reconcile",
+                    "settled",
+                    "quarantined"
+                  ]
+                },
+                "deadlineMs": {
+                  "type": "integer"
+                },
+                "usage": {
+                  "type": "object",
+                  "properties": {
+                    "pausesAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "stopsAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "startedAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "pausedAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "pausedMs": {
+                      "type": "integer"
+                    },
+                    "cpuMillis": {
+                      "type": "integer"
+                    },
+                    "memoryMib": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pausesAtMs",
+                    "stopsAtMs",
+                    "startedAtMs",
+                    "pausedAtMs",
+                    "pausedMs",
+                    "cpuMillis",
+                    "memoryMib"
+                  ],
+                  "additionalProperties": false,
+                  "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+                }
+              },
+              "required": [
+                "id",
+                "generation",
+                "ownerId",
+                "state",
+                "deadlineMs",
+                "usage"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "limit",
+          "desktopCpuMillis",
+          "desktopMemoryMib",
+          "capacity",
+          "isolation",
+          "requiredIsolation",
+          "allowedDomains",
+          "desktops"
+        ],
+        "additionalProperties": false,
+        "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "managed_desktop_org_set",
+      "category": "automation",
+      "resource": "managed",
+      "target": "execution",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "managed_desktop_org_set (host.admin)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "requiredIsolation": {
+            "enum": [
+              "gvisor",
+              "microvm"
+            ]
+          },
+          "allowedDomains": {
+            "type": "object",
+            "properties": {
+              "revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "domains": {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "revision",
+              "domains"
+            ],
+            "additionalProperties": false
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "admin_lease": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "desktopCpuMillis": {
+            "type": "integer"
+          },
+          "desktopMemoryMib": {
+            "type": "integer"
+          },
+          "capacity": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cpuMillis": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "held": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "limit",
+                      "held"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "memoryMib": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "held": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "limit",
+                      "held"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "waiting": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "cpuMillis",
+                  "memoryMib",
+                  "waiting"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isolation": {
+            "enum": [
+              "gvisor",
+              "microvm"
+            ]
+          },
+          "requiredIsolation": {
+            "enum": [
+              "gvisor",
+              "microvm"
+            ]
+          },
+          "allowedDomains": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  },
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "revision",
+                  "domains"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desktops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "generation": {
+                  "type": "integer"
+                },
+                "ownerId": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "quoted",
+                    "reserved",
+                    "provisioning",
+                    "verified",
+                    "active",
+                    "paused",
+                    "destroying",
+                    "pending_reconcile",
+                    "settled",
+                    "quarantined"
+                  ]
+                },
+                "deadlineMs": {
+                  "type": "integer"
+                },
+                "usage": {
+                  "type": "object",
+                  "properties": {
+                    "pausesAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "stopsAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "startedAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "pausedAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "pausedMs": {
+                      "type": "integer"
+                    },
+                    "cpuMillis": {
+                      "type": "integer"
+                    },
+                    "memoryMib": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pausesAtMs",
+                    "stopsAtMs",
+                    "startedAtMs",
+                    "pausedAtMs",
+                    "pausedMs",
+                    "cpuMillis",
+                    "memoryMib"
+                  ],
+                  "additionalProperties": false,
+                  "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+                }
+              },
+              "required": [
+                "id",
+                "generation",
+                "ownerId",
+                "state",
+                "deadlineMs",
+                "usage"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "limit",
+          "desktopCpuMillis",
+          "desktopMemoryMib",
+          "capacity",
+          "isolation",
+          "requiredIsolation",
+          "allowedDomains",
+          "desktops"
+        ],
+        "additionalProperties": false,
+        "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
       },
       "outputTyped": true
     },
@@ -57068,72 +58411,144 @@
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "providerConfigId": {
+                "type": "string"
+              },
+              "configRevision": {
+                "type": "integer"
+              },
+              "lifetimeSeconds": {
+                "type": "integer"
+              },
+              "expiresAt": {
+                "type": "integer"
+              },
+              "currency": {
+                "type": "string"
+              },
+              "hourlyRateMicros": {
+                "type": "integer"
+              },
+              "maximumComputeCostMicros": {
+                "type": "integer"
+              },
+              "priceObservedAt": {
+                "type": "integer"
+              },
+              "region": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cpuCount": {
+                "type": "integer"
+              },
+              "memoryMb": {
+                "type": "integer"
+              },
+              "bindingDigest": {
+                "type": "string"
+              },
+              "ownerPrincipalId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "providerConfigId",
+              "configRevision",
+              "lifetimeSeconds",
+              "expiresAt",
+              "currency",
+              "hourlyRateMicros",
+              "maximumComputeCostMicros",
+              "priceObservedAt",
+              "region",
+              "cpuCount",
+              "memoryMb",
+              "bindingDigest",
+              "ownerPrincipalId"
+            ],
+            "additionalProperties": false,
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
           },
-          "providerConfigId": {
-            "type": "string"
-          },
-          "configRevision": {
-            "type": "integer"
-          },
-          "lifetimeSeconds": {
-            "type": "integer"
-          },
-          "expiresAt": {
-            "type": "integer"
-          },
-          "currency": {
-            "type": "string"
-          },
-          "hourlyRateMicros": {
-            "type": "integer"
-          },
-          "maximumComputeCostMicros": {
-            "type": "integer"
-          },
-          "priceObservedAt": {
-            "type": "integer"
-          },
-          "region": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "cpuCount": {
-            "type": "integer"
-          },
-          "memoryMb": {
-            "type": "integer"
-          },
-          "bindingDigest": {
-            "type": "string"
-          },
-          "ownerPrincipalId": {
-            "type": "string"
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "providerConfigId": {
+                "type": "string"
+              },
+              "templateDigest": {
+                "type": "string"
+              },
+              "currency": {
+                "type": "string"
+              },
+              "maximumCostCents": {
+                "type": "integer"
+              },
+              "expiresAt": {
+                "type": "integer"
+              },
+              "lifetimeSeconds": {
+                "type": "integer"
+              },
+              "idleTimeoutSeconds": {
+                "type": "integer"
+              },
+              "persistenceMode": {
+                "enum": [
+                  "encrypted_member_volume",
+                  "ephemeral_ack_by_owner"
+                ]
+              },
+              "computeCents": {
+                "type": "integer"
+              },
+              "minimumBillingCents": {
+                "type": "integer"
+              },
+              "persistentVolumeCents": {
+                "type": "integer"
+              },
+              "transferCents": {
+                "type": "integer"
+              },
+              "cleanupTailCents": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "providerConfigId",
+              "templateDigest",
+              "currency",
+              "maximumCostCents",
+              "expiresAt",
+              "lifetimeSeconds",
+              "idleTimeoutSeconds",
+              "persistenceMode",
+              "computeCents",
+              "minimumBillingCents",
+              "persistentVolumeCents",
+              "transferCents",
+              "cleanupTailCents"
+            ],
+            "additionalProperties": false,
+            "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
           }
-        },
-        "required": [
-          "id",
-          "providerConfigId",
-          "configRevision",
-          "lifetimeSeconds",
-          "expiresAt",
-          "currency",
-          "hourlyRateMicros",
-          "maximumComputeCostMicros",
-          "priceObservedAt",
-          "region",
-          "cpuCount",
-          "memoryMb",
-          "bindingDigest",
-          "ownerPrincipalId"
-        ],
-        "additionalProperties": false,
-        "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+        ]
       },
       "outputTyped": true
     },
@@ -119755,5 +121170,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "a3f01f32b5a16f98903fde8d74fd0f00e8d4340be5263dfd8df3e1702bea3ec8"
+  "catalogHash": "1f3c4c39e037e5f149b453564f2e7f96ba27b4ccbc63b83c462704b84564576d"
 }

@@ -35,6 +35,11 @@ pub use cognia_remote_desktop::commands::COMMANDS;
 pub fn sandbox_frame_admission(
 ) -> cognia_automation::cua_sandbox::frame_source::SandboxFrameAdmission {
     std::sync::Arc::new(|principal, _connection_id| {
+        if cognia_companion::deployment::deployment_mode()
+            == cognia_companion::deployment::DeploymentMode::MultiTenant
+        {
+            return false;
+        }
         if principal.is_local() {
             return true;
         }
@@ -78,6 +83,11 @@ pub async fn dispatch(
 ) -> Result<Value, RemoteDesktopError> {
     let state = installed()?;
     let principal = device_principal(caller.tenant_id.map(str::to_owned), caller.device_id);
+    if cognia_companion::deployment::deployment_mode()
+        == cognia_companion::deployment::DeploymentMode::MultiTenant
+    {
+        return member_dispatch(&state, name, args, caller, &principal).await;
+    }
     dispatch_with(
         &state,
         name,
@@ -88,6 +98,141 @@ pub async fn dispatch(
         principal.clone(),
     )
     .await
+}
+
+fn member_target<'a>(
+    target: &'a str,
+    binding: &str,
+    takeover: bool,
+) -> Result<&'a str, RemoteDesktopError> {
+    target
+        .strip_prefix("managed-desktop:")
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+                && binding == "native"
+                && !takeover
+        })
+        .ok_or_else(|| RemoteDesktopError::new("remote_desktop_member_binding_required"))
+}
+
+async fn member_dispatch(
+    state: &commands::RemoteDesktopState,
+    name: &str,
+    args: Value,
+    caller: Caller<'_>,
+    principal: &cognia_remote_desktop::session::Principal,
+) -> Result<Value, RemoteDesktopError> {
+    use cognia_companion::ws_remote_desktop::{
+        register_assistance_guard, remove_assistance_guard, validate_assistance_ws_attach,
+        AssistanceBinding,
+    };
+    let denied = || RemoteDesktopError::new("remote_desktop_member_binding_required");
+    if cognia_companion::jwt::is_service_scope(caller.scope) {
+        return Err(denied());
+    }
+    let device = caller.device_id;
+    let tenant = caller.tenant_id.ok_or_else(denied)?;
+    let host = state.host()?;
+    match name {
+        "remote_desktop_session_open" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Open {
+                target_id: String,
+                binding_id: String,
+                mode: SessionMode,
+                #[serde(default)]
+                takeover: bool,
+            }
+            let input: Open = serde_json::from_value(args).map_err(|_| denied())?;
+            let target = member_target(&input.target_id, &input.binding_id, input.takeover)?;
+            if !principal.admitted(input.mode) {
+                return Err(denied());
+            }
+            let store = cognia_companion::security_store::security_store().ok_or_else(denied)?;
+            let identity = store
+                .active_oidc_device_person(tenant, device)
+                .ok()
+                .flatten()
+                .ok_or_else(denied)?;
+            let viewer = crate::managed_desktops::open_member_viewer(
+                crate::managed_desktops::Caller {
+                    device_id: device,
+                    tenant_id: Some(tenant),
+                    scope: caller.scope,
+                    local: false,
+                },
+                target,
+                input.mode,
+                |id| host.close_session(principal, id),
+            )
+            .await
+            .map_err(|e| {
+                RemoteDesktopError::new(match e.code.as_str() {
+                    "managed_desktop_member_disabled" => "managed_desktop_member_disabled",
+                    "managed_desktop_member_provider_unqualified" => {
+                        "managed_desktop_member_provider_unqualified"
+                    }
+                    // Why a paused desktop could not go on, for its own member.
+                    "member_desktop_host_full" => "member_desktop_host_full",
+                    "member_desktop_programs_closed" => "member_desktop_programs_closed",
+                    "member_desktop_isolation_unavailable" => {
+                        "member_desktop_isolation_unavailable"
+                    }
+                    _ => "remote_desktop_member_binding_required",
+                })
+            })?;
+            let id = &viewer.opened.session_id;
+            if identity.org_id.to_string() != viewer.recipient.org_id
+                || identity.user_id.to_string() != viewer.recipient.user_id
+            {
+                host.close_session(principal, id);
+                return Err(denied());
+            }
+            let binding = AssistanceBinding {
+                guard: viewer.guard,
+                tenant: tenant.into(),
+                org: identity.org_id.to_string(),
+                viewer: identity.user_id.to_string(),
+                device: device.into(),
+                mode: input.mode,
+                expires: viewer.expires,
+                live: viewer.live,
+            };
+            if !host.native_frame_session(principal, id).unwrap_or(false)
+                || !principal.admitted(input.mode)
+                || register_assistance_guard(id, binding).is_err()
+                || validate_assistance_ws_attach(id, Some(tenant), device).is_err()
+            {
+                remove_assistance_guard(id, device);
+                host.close_session(principal, id);
+                return Err(denied());
+            }
+            serde_json::to_value(viewer.opened).map_err(|_| denied())
+        }
+        "remote_desktop_session_close" | "remote_desktop_session_renew" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Existing {
+                session_id: String,
+            }
+            let input: Existing = serde_json::from_value(args).map_err(|_| denied())?;
+            let id = &input.session_id;
+            if name == "remote_desktop_session_close" {
+                host.close_session(principal, id);
+                remove_assistance_guard(id, device);
+                return Ok(Value::Null);
+            }
+            validate_assistance_ws_attach(id, Some(tenant), device)
+                .map_err(RemoteDesktopError::new)?;
+            serde_json::to_value(host.renew_session(principal, id)?).map_err(|_| denied())
+        }
+        _ => Err(denied()),
+    }
 }
 
 async fn dispatch_with(
@@ -136,6 +281,18 @@ mod tests {
     use cognia_remote_desktop::{commands::RemoteDesktopState, session::Principal};
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn member_binding_rejects_sandbox_external_and_unscoped_takeover() {
+        assert_eq!(
+            member_target("managed-desktop:alloc_123", "native", false).unwrap(),
+            "alloc_123"
+        );
+        assert!(member_target("sandbox:mine", "native", false).is_err());
+        assert!(member_target("external", "native", false).is_err());
+        assert!(member_target("managed-desktop:alloc_123", "external", false).is_err());
+        assert!(member_target("managed-desktop:alloc_123", "native", true).is_err());
+    }
 
     #[test]
     fn sandbox_frames_admit_the_local_shell_and_owner_devices_of_the_bound_account() {

@@ -92,6 +92,12 @@ test("reads the installed release status without arguments through the same Host
   })
 })
 
+test("a members' desktop list is refused instead of read as provider desktops", async () => {
+  ;(localTransport.call as jest.Mock).mockResolvedValue({ scope: "member", desktops: [] })
+  const error = await managedDesktopClient.list({ kind: "local" }).catch((cause) => cause)
+  expect(managedDesktopErrorKey(error)).toBe("memberRestricted")
+})
+
 test("template and monitor reads go through the same Host seam", async () => {
   ;(localTransport.call as jest.Mock).mockResolvedValue([])
   await managedDesktopClient.templateList({ kind: "local" })

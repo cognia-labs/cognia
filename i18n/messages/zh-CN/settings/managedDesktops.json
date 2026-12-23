@@ -101,6 +101,7 @@
     "provider-and-guest-kernel": "Provider 策略与 guest 内核隔离"
   },
   "errors": {
+    "memberRestricted": "组织成员无法访问供应商设置。请联系 Host 管理员确认云桌面是否可用。",
     "adminRequired": "只有此 Host 的所有者设备可以修改桌面配置或密钥。",
     "configExists": "已存在相同 ID 的配置。请换一个 ID，或编辑现有配置。",
     "configInUse": "该配置仍拥有桌面或模板，请先删除它们。",

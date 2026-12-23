@@ -16191,6 +16191,333 @@
       "additionalProperties": false,
       "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
     },
+    "MemberDesktopUsage": {
+      "type": "object",
+      "properties": {
+        "pausesAtMs": {
+          "type": ["integer", "null"]
+        },
+        "stopsAtMs": {
+          "type": ["integer", "null"]
+        },
+        "startedAtMs": {
+          "type": ["integer", "null"]
+        },
+        "pausedAtMs": {
+          "type": ["integer", "null"]
+        },
+        "pausedMs": {
+          "type": "integer"
+        },
+        "cpuMillis": {
+          "type": "integer"
+        },
+        "memoryMib": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pausesAtMs",
+        "stopsAtMs",
+        "startedAtMs",
+        "pausedAtMs",
+        "pausedMs",
+        "cpuMillis",
+        "memoryMib"
+      ],
+      "additionalProperties": false,
+      "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+    },
+    "MemberDesktop": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "quoted",
+            "reserved",
+            "provisioning",
+            "verified",
+            "active",
+            "paused",
+            "destroying",
+            "pending_reconcile",
+            "settled",
+            "quarantined"
+          ]
+        },
+        "deadlineMs": {
+          "type": "integer"
+        },
+        "billingActive": {
+          "type": "boolean"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "reservedCents": {
+          "type": "integer"
+        },
+        "settledCents": {
+          "type": ["integer", "null"]
+        },
+        "persistenceMode": {
+          "enum": ["encrypted_member_volume", "ephemeral_ack_by_owner"]
+        },
+        "usage": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/MemberDesktopUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cleanupPending": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "generation",
+        "state",
+        "deadlineMs",
+        "billingActive",
+        "currency",
+        "reservedCents",
+        "settledCents",
+        "persistenceMode",
+        "usage",
+        "cleanupPending"
+      ],
+      "additionalProperties": false,
+      "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
+    },
+    "MemberDesktopList": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "const": "member"
+        },
+        "desktops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemberDesktop"
+          }
+        }
+      },
+      "required": ["scope", "desktops"],
+      "additionalProperties": false,
+      "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
+    },
+    "MemberDesktopQuote": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "providerConfigId": {
+          "type": "string"
+        },
+        "templateDigest": {
+          "type": "string"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "maximumCostCents": {
+          "type": "integer"
+        },
+        "expiresAt": {
+          "type": "integer"
+        },
+        "lifetimeSeconds": {
+          "type": "integer"
+        },
+        "idleTimeoutSeconds": {
+          "type": "integer"
+        },
+        "persistenceMode": {
+          "enum": ["encrypted_member_volume", "ephemeral_ack_by_owner"]
+        },
+        "computeCents": {
+          "type": "integer"
+        },
+        "minimumBillingCents": {
+          "type": "integer"
+        },
+        "persistentVolumeCents": {
+          "type": "integer"
+        },
+        "transferCents": {
+          "type": "integer"
+        },
+        "cleanupTailCents": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "providerConfigId",
+        "templateDigest",
+        "currency",
+        "maximumCostCents",
+        "expiresAt",
+        "lifetimeSeconds",
+        "idleTimeoutSeconds",
+        "persistenceMode",
+        "computeCents",
+        "minimumBillingCents",
+        "persistentVolumeCents",
+        "transferCents",
+        "cleanupTailCents"
+      ],
+      "additionalProperties": false,
+      "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
+    },
+    "OrgDesktops": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "desktopCpuMillis": {
+          "type": "integer"
+        },
+        "desktopMemoryMib": {
+          "type": "integer"
+        },
+        "capacity": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "cpuMillis": {
+                  "type": "object",
+                  "properties": {
+                    "limit": {
+                      "type": ["integer", "null"]
+                    },
+                    "held": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["limit", "held"],
+                  "additionalProperties": false
+                },
+                "memoryMib": {
+                  "type": "object",
+                  "properties": {
+                    "limit": {
+                      "type": ["integer", "null"]
+                    },
+                    "held": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["limit", "held"],
+                  "additionalProperties": false
+                },
+                "waiting": {
+                  "type": "integer"
+                }
+              },
+              "required": ["cpuMillis", "memoryMib", "waiting"],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isolation": {
+          "enum": ["gvisor", "microvm"]
+        },
+        "requiredIsolation": {
+          "enum": ["gvisor", "microvm"]
+        },
+        "allowedDomains": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "revision": {
+                  "type": "integer"
+                },
+                "domains": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": ["revision", "domains"],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "desktops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "generation": {
+                "type": "integer"
+              },
+              "ownerId": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "quoted",
+                  "reserved",
+                  "provisioning",
+                  "verified",
+                  "active",
+                  "paused",
+                  "destroying",
+                  "pending_reconcile",
+                  "settled",
+                  "quarantined"
+                ]
+              },
+              "deadlineMs": {
+                "type": "integer"
+              },
+              "usage": {
+                "$ref": "#/$defs/MemberDesktopUsage"
+              }
+            },
+            "required": ["id", "generation", "ownerId", "state", "deadlineMs", "usage"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "limit",
+        "desktopCpuMillis",
+        "desktopMemoryMib",
+        "capacity",
+        "isolation",
+        "requiredIsolation",
+        "allowedDomains",
+        "desktops"
+      ],
+      "additionalProperties": false,
+      "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+    },
     "ManagedDesktop": {
       "type": "object",
       "properties": {
@@ -20499,7 +20826,14 @@
       "additionalProperties": false
     },
     "managed_desktop_quote": {
-      "$ref": "#/$defs/ManagedDesktopQuote"
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ManagedDesktopQuote"
+        },
+        {
+          "$ref": "#/$defs/MemberDesktopQuote"
+        }
+      ]
     },
     "managed_desktop_prepare_template": {
       "$ref": "#/$defs/ManagedDesktopConfigSummary"
@@ -20536,7 +20870,14 @@
       ]
     },
     "managed_desktop_monitor": {
-      "$ref": "#/$defs/ManagedDesktopMonitor"
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ManagedDesktopMonitor"
+        },
+        {
+          "$ref": "#/$defs/MemberDesktopList"
+        }
+      ]
     },
     "managed_desktop_qualify_start": {
       "$ref": "#/$defs/ManagedDesktopQualificationRun"
@@ -20620,13 +20961,27 @@
       }
     },
     "managed_desktop_list": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ManagedDesktop"
-      }
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ManagedDesktop"
+          }
+        },
+        {
+          "$ref": "#/$defs/MemberDesktopList"
+        }
+      ]
     },
     "managed_desktop_health": {
-      "$ref": "#/$defs/ManagedDesktopHealth"
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ManagedDesktopHealth"
+        },
+        {
+          "$ref": "#/$defs/MemberDesktop"
+        }
+      ]
     },
     "managed_desktop_handoff_source_host": {
       "type": "object",
@@ -20720,10 +21075,51 @@
       }
     },
     "managed_desktop_delete": {
-      "$ref": "#/$defs/ManagedDesktop"
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ManagedDesktop"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "enum": [
+                "quoted",
+                "reserved",
+                "provisioning",
+                "verified",
+                "active",
+                "paused",
+                "destroying",
+                "pending_reconcile",
+                "settled",
+                "quarantined"
+              ]
+            }
+          },
+          "required": ["state"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "managed_desktop_org_get": {
+      "$ref": "#/$defs/OrgDesktops"
+    },
+    "managed_desktop_org_set": {
+      "$ref": "#/$defs/OrgDesktops"
+    },
+    "managed_desktop_org_pause": {
+      "$ref": "#/$defs/OrgDesktops"
     },
     "managed_desktop_create": {
-      "$ref": "#/$defs/ManagedDesktop"
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ManagedDesktop"
+        },
+        {
+          "$ref": "#/$defs/MemberDesktop"
+        }
+      ]
     },
     "managed_desktop_control_status": {
       "$ref": "#/$defs/ManagedDesktopControlStatus"

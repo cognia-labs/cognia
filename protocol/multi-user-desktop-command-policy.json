@@ -12,7 +12,7 @@
   },
   "groups": {
     "managed_desktop_": {
-      "expectedCount": 56,
+      "expectedCount": 59,
       "dispositions": {
         "member-lifecycle": [
           "managed_desktop_quote",
@@ -81,6 +81,11 @@
           "managed_desktop_delegation_revoke",
           "managed_desktop_delegation_list",
           "managed_desktop_local_call"
+        ],
+        "org-administration-without-content": [
+          "managed_desktop_org_get",
+          "managed_desktop_org_set",
+          "managed_desktop_org_pause"
         ]
       }
     },

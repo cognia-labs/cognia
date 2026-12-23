@@ -101,6 +101,7 @@
     "provider-and-guest-kernel": "Provider policy and guest-kernel isolation"
   },
   "errors": {
+    "memberRestricted": "Provider settings are unavailable to organization members. Contact your Host administrator to check desktop availability.",
     "adminRequired": "Only an owner device of this Host can change desktop configuration or keys.",
     "configExists": "A configuration with this ID already exists. Choose another ID or edit the existing one.",
     "configInUse": "This configuration still owns a desktop or template. Delete those first.",

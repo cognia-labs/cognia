@@ -20,6 +20,8 @@ pub mod skill_transactions;
 pub mod managed_desktop_operator;
 pub mod managed_desktop_release;
 pub mod managed_desktops;
+#[cfg(unix)]
+pub mod member_desktop_host;
 
 pub mod delivery_admission;
 

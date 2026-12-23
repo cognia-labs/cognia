@@ -15834,6 +15834,87 @@
       "required": [],
       "additionalProperties": false
     },
+    "managed_desktop_org_get": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "managed_desktop_org_pause": {
+      "type": "object",
+      "properties": {
+        "desktopId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "admin_lease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "desktopId",
+        "generation"
+      ],
+      "additionalProperties": false
+    },
+    "managed_desktop_org_set": {
+      "type": "object",
+      "properties": {
+        "requiredIsolation": {
+          "enum": [
+            "gvisor",
+            "microvm"
+          ]
+        },
+        "allowedDomains": {
+          "type": "object",
+          "properties": {
+            "revision": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "domains": {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            }
+          },
+          "required": [
+            "revision",
+            "domains"
+          ],
+          "additionalProperties": false
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "admin_lease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
     "managed_desktop_prepare_template": {
       "type": "object",
       "properties": {

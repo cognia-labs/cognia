@@ -31,6 +31,9 @@ cognia-fleet = { path = "../cognia-fleet" }
 cognia-git = { path = "../cognia-git" }
 cognia-git-mirror = { path = "../cognia-git-mirror" }
 cognia-media = { path = "../cognia-media" }
+# ADR-0276: member desktops on the organization's own Host.
+cognia-host-service = { path = "../cognia-host-service" }
+cognia-member-desktop = { path = "../cognia-member-desktop" }
 cognia-problem = { path = "../cognia-problem", features = ["axum"] }
 cognia-skills = { path = "../cognia-skills" }
 cognia-task-workspace = { path = "../cognia-task-workspace" }
@@ -74,6 +77,8 @@ qrcode = { version = "0.14", default-features = false }
 tauri = { workspace = true, optional = true }
 
 [dev-dependencies]
+# A paused clock for the wait for room (ADR-0276).
+tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 cognia-companion = { path = "../cognia-companion", features = ["test-support"] }
 cognia-secrets = { path = "../cognia-secrets", features = ["test-inmemory"] }

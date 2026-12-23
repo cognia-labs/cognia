@@ -60913,6 +60913,7 @@
         "handoffDeliveryUnknown": "The selected delivery no longer exists on this Host.",
         "handoffScriptInvalid": "Use an npm script name: start with a letter, digit, : or _, then letters, digits, : _ . or -.",
         "humanRequired": "Approve the pending request on the owning Host, then retry this action. If the estimate expires, refresh it and request approval again.",
+        "memberRestricted": "Provider settings are unavailable to organization members. Contact your Host administrator to check desktop availability.",
         "policyLimit": "The requested limit exceeds Phase 1 policy: at most 60 minutes, 10 idle minutes and 2 concurrent desktops. The request was refused without shortening it.",
         "priceUnknown": "The cost estimate is missing or stale. Update the selected specification price on the Host and request a fresh estimate.",
         "qualificationNotAwaiting": "The run is not waiting for an approval.",
