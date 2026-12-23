@@ -38,7 +38,8 @@ description: 所有已发布工作流统一由一个共享类型化 runner 执�
 - **`$trigger.payload.input.<字段>` 继续可用**，以此保存的工作流无论从哪个入口启动都能运行。
 - **输入优先于入口附带的同名记录**（`source`、`appId`、`depth` 等）。引擎代码从运行记录或谱系读取这些值：子工作流深度按谱系计算，`trigger.manual` 上的 `chainDepth` 与 `correlationId` 被忽略。
 - **名为 `input` 的启动字段**同样用 `$trigger.payload.input` 读取。声明了该字段的工作流经 API 启动时，得到的是该字段的值，不再是整个输入对象。
-- **编辑器在运行前询问已声明的输入**，桌面端、手机端以及针对配对 Host 的运行都是如此（`workflow_preview_run` 接受可选的 `inputs`）。
+- **编辑器在运行前询问已声明的输入**，桌面端、手机端以及针对配对 Host 的运行都是如此（`workflow_preview_run` 接受可选的 `inputs`）。手机工作流库的「运行」同样会询问，问的是已发布版本的输入（`runInputSchema`）。
+- **命令行里的输入写作 `--字段 值`**，用于聊天里的 `/workflow` 和终端里的 `/workflow run`（`lib/workflow/definition/input-args.ts`）。值一直读到下一个 `--字段`；字段名不存在或值的类型不对时不会启动。命令里没写全的用表单补填；没有必填项时，单独写 `--` 可跳过表单。
 
 ## 参考
 

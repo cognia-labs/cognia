@@ -1,0 +1,18 @@
+{
+  "asJson": "as JSON",
+  "doesNotFit": "--{name} does not fit: {detail}",
+  "formTitle": "Start inputs for {name}",
+  "missingValue": "--{name} needs a value",
+  "noInputs": "This workflow takes no inputs",
+  "notAnOption": "--{name} takes one of: {options}",
+  "notStarted": "Workflow \"{name}\" was not started. {reason}.",
+  "types": {
+    "array": "a JSON array",
+    "boolean": "true or false",
+    "integer": "a whole number",
+    "number": "a number",
+    "object": "a JSON object"
+  },
+  "unknownInput": "--{name} is not one of its inputs ({known})",
+  "wrongType": "--{name} takes {expected}"
+}

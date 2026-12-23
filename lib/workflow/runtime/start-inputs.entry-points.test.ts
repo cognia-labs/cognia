@@ -18,13 +18,16 @@ import { getDb } from "@/lib/db/schema"
 import { createWorkflow } from "@/lib/db/workflows"
 import { createWorkflowRunCore } from "@/lib/external-bridge/handlers/workflow"
 import { executeWorkflowTask } from "@/lib/scheduler/executors/workflow-executor"
+import { handleRunWorkflow } from "@/lib/slash-commands/actions/run-saved-workflow"
 import { createWorkflowAppRunHandoff } from "@/lib/workflow/api/handoff-run-service"
 import { createWorkflowApiRun } from "@/lib/workflow/api/workflow-api-service"
 import { admitWorkflowAppRun } from "@/lib/workflow/apps/app-api-service"
 import { sendChatflowMessage } from "@/lib/workflow/apps/chatflow-service"
+import { formatInputArgs, inputText } from "@/lib/workflow/definition/input-args"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { executeRunWorkflowTyped } from "@/lib/workflow/publish/run-workflow-typed-tool"
 import { triggerPublishedWorkflowRun } from "@/lib/workflow/remote/host-commands"
+import { runWorkflowFromLibrary } from "@/lib/workflow/remote/library-run"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import { retryWorkflowRun } from "./execution-authority"
@@ -71,6 +74,19 @@ async function settled(runId: string) {
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
   throw new Error(`run ${runId} did not settle`)
+}
+
+/** The run `start` adds, for a starter that does not answer with its id. */
+async function newRun(start: () => Promise<unknown>) {
+  const runs = () => getDb().workflowRuns.toCollection().primaryKeys()
+  const before = new Set(await runs())
+  await start()
+  for (let n = 0; n < 500; n++) {
+    const id = (await runs()).find((candidate) => !before.has(candidate))
+    if (id) return id
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error("nothing started")
 }
 
 type Echo = Awaited<ReturnType<typeof publishEcho>>
@@ -120,25 +136,59 @@ const STARTS: Record<string, Start> = {
     return result.runId
   },
   scheduler: async ({ workflow }, inputs) => {
-    const before = new Set(await getDb().workflowRuns.toCollection().primaryKeys())
-    const result = await executeWorkflowTask(
-      {
-        id: "task",
-        name: "Task",
-        type: "workflow",
-        payload: { workflowId: workflow.id, inputs },
-      } as unknown as ScheduledTask,
-      {
-        id: "exec",
-        taskId: "task",
-        retryAttempt: 0,
-        startedAt: new Date(),
-      } as unknown as TaskExecution,
-      new AbortController().signal
+    return newRun(async () => {
+      const result = await executeWorkflowTask(
+        {
+          id: "task",
+          name: "Task",
+          type: "workflow",
+          payload: { workflowId: workflow.id, inputs },
+        } as unknown as ScheduledTask,
+        {
+          id: "exec",
+          taskId: "task",
+          retryAttempt: 0,
+          startedAt: new Date(),
+        } as unknown as TaskExecution,
+        new AbortController().signal
+      )
+      if (!result.success) throw new Error(result.error)
+    })
+  },
+  "phone library": async ({ workflow }, inputs) => {
+    const outcome = await runWorkflowFromLibrary((await getDb().workflows.get(workflow.id))!, {
+      authority: () => "local",
+      askInputs: async () => inputs,
+    })
+    if (outcome.status !== "started") throw new Error(outcome.status)
+    return outcome.runId
+  },
+  "paired phone library": async ({ workflow }, inputs) => {
+    const queued: Record<string, unknown>[] = []
+    await runWorkflowFromLibrary((await getDb().workflows.get(workflow.id))!, {
+      authority: () => "host",
+      askInputs: async () => inputs,
+      enqueueUnlessQueued: async ({ payload }) => {
+        queued.push(payload)
+        return { row: {} as never, alreadyQueued: false }
+      },
+    })
+    const result = await triggerPublishedWorkflowRun({
+      ...(queued[0] as { workflowId: string; input: unknown }),
+      triggeredBy: { source: "api" },
+    })
+    if (result.status !== "admitted") throw new Error(result.status)
+    return result.runId
+  },
+  "chat command": ({ workflow }, inputs) => {
+    const texts = Object.entries(inputs).map(([name, value]) => [name, inputText(value)])
+    return newRun(() =>
+      handleRunWorkflow({
+        args: `${workflow.id} ${formatInputArgs(Object.fromEntries(texts))}`,
+        chatStatus: "idle",
+        pushSystemMessage: () => {},
+      } as never)
     )
-    if (!result.success) throw new Error(result.error)
-    const ids = await getDb().workflowRuns.toCollection().primaryKeys()
-    return ids.find((id) => !before.has(id))!
   },
   eval: async ({ workflow }, inputs) =>
     (

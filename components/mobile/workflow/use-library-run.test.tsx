@@ -31,7 +31,7 @@ jest.mock("next-intl", () => ({
 
 import { useLibraryRun } from "./use-library-run"
 
-const workflow = { id: "wf_1", name: "Digest" }
+const workflow = { id: "wf_1", name: "Digest", nodes: [] }
 
 beforeEach(() => {
   runWorkflowFromLibrary.mockReset()
@@ -52,6 +52,11 @@ async function run(outcome: LibraryRunOutcome | Error) {
 }
 
 describe("useLibraryRun", () => {
+  it("says nothing when the form for the start inputs was closed", async () => {
+    await expect(run({ status: "cancelled" })).resolves.toEqual({ status: "cancelled" })
+    for (const fn of Object.values(toast)) expect(fn).not.toHaveBeenCalled()
+  })
+
   it.each([
     [{ status: "queued" } as const, "success", 'queued:{"name":"Digest"}'],
     [{ status: "already-queued" } as const, "message", 'alreadyQueued:{"name":"Digest"}'],

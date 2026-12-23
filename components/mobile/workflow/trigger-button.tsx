@@ -7,7 +7,8 @@ import { PlayIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
-import { useLibraryRun, type LibraryRunTarget } from "./use-library-run"
+import type { LibraryRunTarget } from "@/lib/workflow/remote/library-run"
+import { useLibraryRun } from "./use-library-run"
 
 export interface TriggerButtonProps {
   /** The synced library row; its `published` decides what Run can do. */

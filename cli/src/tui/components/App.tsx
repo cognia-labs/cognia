@@ -31,6 +31,7 @@ import { type TitleStream, type TitleEnv } from "../terminal-title"
 import { ThemeProvider } from "../theme/context"
 import { CliI18nProvider, createCliTranslator } from "../i18n"
 import { loadGitDiff } from "../runtime/git-diff"
+import { inputErrorText } from "../runtime/workflow-inputs"
 import { measurePhase } from "../runtime/render-diagnostics"
 import { createStreamBatcher } from "../state/stream-batcher"
 import { animationClock } from "../render/animation-clock"
@@ -3329,7 +3330,12 @@ function SessionPane({
     if (state.overlay.kind !== "form") return
     const form = state.overlay.form
     const ts = createCliTranslator(state.config.locale, "cliUiSettings")
-    const result = formSubmit(form, (label) => ts("fieldRequired", { label }))
+    const tw = createCliTranslator(state.config.locale, "cliUiWorkflow")
+    const result = formSubmit(
+      form,
+      (label) => ts("fieldRequired", { label }),
+      (error) => inputErrorText(error, tw)
+    )
     if (!result.ok) {
       dispatch({ type: "FORM_UPDATE", form: result.form })
       return

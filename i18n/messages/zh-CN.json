@@ -15330,6 +15330,24 @@
     "unavailable": "操作失败或权限被拒绝，请核对状态后重试。",
     "versionUnknown": "版本未知"
   },
+  "cliUiWorkflow": {
+    "asJson": "JSON 格式",
+    "doesNotFit": "--{name} 不符合要求：{detail}",
+    "formTitle": "「{name}」的启动输入",
+    "missingValue": "--{name} 需要一个值",
+    "noInputs": "该工作流不接受输入",
+    "notAnOption": "--{name} 只能是：{options}",
+    "notStarted": "工作流「{name}」未启动。{reason}。",
+    "types": {
+      "array": "JSON 数组",
+      "boolean": "true 或 false",
+      "integer": "整数",
+      "number": "数字",
+      "object": "JSON 对象"
+    },
+    "unknownInput": "没有名为 --{name} 的输入（可用：{known}）",
+    "wrongType": "--{name} 需要填写{expected}"
+  },
   "cloudDocPreview": {
     "attachToChat": "附加到对话",
     "attachUnavailable": "输入框不可用或授权已过期。请打开此对话后重试。",
@@ -80893,7 +80911,8 @@
       "cancel": "取消",
       "description": "填写触发器声明的输入。节点以 $trigger.payload 的字段读取这些值。",
       "run": "运行",
-      "title": "启动输入"
+      "title": "启动输入",
+      "titleFor": "「{name}」的启动输入"
     },
     "runs": {
       "detail": {

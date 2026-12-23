@@ -1,0 +1,18 @@
+{
+  "asJson": "JSON 格式",
+  "doesNotFit": "--{name} 不符合要求：{detail}",
+  "formTitle": "「{name}」的启动输入",
+  "missingValue": "--{name} 需要一个值",
+  "noInputs": "该工作流不接受输入",
+  "notAnOption": "--{name} 只能是：{options}",
+  "notStarted": "工作流「{name}」未启动。{reason}。",
+  "types": {
+    "array": "JSON 数组",
+    "boolean": "true 或 false",
+    "integer": "整数",
+    "number": "数字",
+    "object": "JSON 对象"
+  },
+  "unknownInput": "没有名为 --{name} 的输入（可用：{known}）",
+  "wrongType": "--{name} 需要填写{expected}"
+}

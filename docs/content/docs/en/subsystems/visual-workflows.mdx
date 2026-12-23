@@ -285,7 +285,7 @@ Any field marked "supports `{{ }}` expressions" accepts:
 
 Per-item params (`data.transform`, `data.aggregate`) and `flow.loop` bodies also accept `{{ $item.field }}`. Workflows saved with the older `$node['stepId'].out.fieldName` form keep running; write the direct form.
 
-A start input of `trigger.manual` is `{{ $trigger.payload.<field> }}` however the run starts: the editor, the library, IM, a paired device, a scheduled task, the HTTP API, MCP, an app, an agent tool or `flow.subworkflow`. Some starters hand the inputs over as the payload, others as `{ input, ... }`; `withStartInputs` (`lib/workflow/runtime/start-inputs.ts`) makes the two read alike when the run starts, and the run row keeps the payload as it was handed over. Workflows that read `$trigger.payload.input.<field>` keep running; write the direct form.
+A start input of `trigger.manual` is `{{ $trigger.payload.<field> }}` however the run starts: the editor, the library, `/workflow` in the chat or the terminal, IM, a paired device, a scheduled task, the HTTP API, MCP, an app, an agent tool or `flow.subworkflow`. Some starters hand the inputs over as the payload, others as `{ input, ... }`; `withStartInputs` (`lib/workflow/runtime/start-inputs.ts`) makes the two read alike when the run starts, and the run row keeps the payload as it was handed over. Workflows that read `$trigger.payload.input.<field>` keep running; write the direct form.
 
 Supports `.field` / `['key']` / `[index]` access; `expression.test.ts` covers the full pipeline: token / eval / resolveExpression / resolveDeep.
 

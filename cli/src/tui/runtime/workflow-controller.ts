@@ -6,6 +6,8 @@
  */
 import { nanoid } from "nanoid"
 import { getWorkflow, getWorkflowRun, listWorkflows, listWorkflowRuns } from "@/lib/db/workflows"
+import { parseInputArgs, splitInputArgs } from "@/lib/workflow/definition/input-args"
+import { declaredInputs } from "@/lib/workflow/definition/published-interface"
 import { listRunEvents } from "@/lib/workflow/runtime/event-log"
 import type {
   RunStatus,
@@ -19,7 +21,9 @@ import {
   type ExecuteDeployedWorkflowInput,
 } from "@/lib/workflow/runtime/execution-authority"
 
+import { createCliTranslator, type CliLocale } from "../i18n"
 import { ensureDbOf, errorMessage } from "./shared"
+import { inputErrorText, workflowInputsForm } from "./workflow-inputs"
 import { buildWorkflowDocument, formatRunDuration, runStatusIcon } from "./workflow-doc"
 import {
   buildInitialSteps,
@@ -36,6 +40,7 @@ import type { TuiAction } from "../state/types"
 export interface WorkflowDeps {
   dispatch: (action: TuiAction) => void
   signal?: AbortSignal
+  locale?: CliLocale
   ensureDb?: () => Promise<unknown>
   list?: () => Promise<WorkflowRow[]>
   get?: (id: string) => Promise<WorkflowRow | undefined>
@@ -78,12 +83,39 @@ export async function workflowList(deps: WorkflowDeps): Promise<void> {
   })
 }
 
-export async function workflowRun(id: string, deps: WorkflowDeps): Promise<void> {
+/**
+ * `/workflow run <id> [--input value]`. A published workflow that declares
+ * start inputs asks for them when the line gives none or not all; the form
+ * submits back to this same line.
+ */
+export async function workflowRun(line: string, deps: WorkflowDeps): Promise<void> {
+  const { target: id, args } = splitInputArgs(line)
   await ensureDbOf(deps)()
   const wf = await (deps.get ?? getWorkflow)(id)
   if (!wf) {
     deps.dispatch({ type: "NOTICE", message: `Workflow ${id} not found.` })
     return
+  }
+
+  let inputs: Record<string, unknown> = {}
+  // An unpublished workflow is refused below; asking first would be for nothing.
+  if (wf.published) {
+    const t = createCliTranslator(deps.locale, "cliUiWorkflow")
+    const schema = wf.interface?.inputSchema
+    const parsed = parseInputArgs(args, schema)
+    if (!parsed.ok) {
+      const reason = inputErrorText(parsed.error, t)
+      deps.dispatch({ type: "NOTICE", message: t("notStarted", { name: wf.name, reason }) })
+      return
+    }
+    if (!parsed.complete && schema && declaredInputs(schema).length > 0) {
+      deps.dispatch({
+        type: "OVERLAY_OPEN",
+        overlay: { kind: "form", form: workflowInputsForm(wf, schema, parsed.values, t) },
+      })
+      return
+    }
+    inputs = parsed.values
   }
 
   // Generate the run id up front so the live watcher can subscribe to this run's
@@ -140,7 +172,7 @@ export async function workflowRun(id: string, deps: WorkflowDeps): Promise<void>
       caller: "cognia-cli",
       triggerKind: "trigger.manual",
       triggerOriginAt: Date.now(),
-      payload: {},
+      payload: inputs,
       requestedRunId: runId,
       triggeredBy: { source: "api" },
       signal: deps.signal,

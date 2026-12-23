@@ -24,9 +24,8 @@ import {
 import { derivePublishedInterface } from "@/lib/workflow/definition/published-interface"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
+import type { RunInputs } from "@/lib/workflow/runs/run-inputs-request"
 import { SchemaForm, type JsonSchema } from "./inspector/forms/schema-form"
-
-export type RunInputs = Record<string, unknown>
 
 /** Resolves to the inputs to start with, or undefined when the form was closed. */
 export type AskRunInputs = (scope: "full" | "partial") => Promise<RunInputs | undefined>
@@ -54,8 +53,10 @@ function initialValues(schema: JsonSchema, entered: RunInputs = {}): RunInputs {
 }
 
 interface PendingRun {
+  /** The workflow, where the screen behind the form does not name it. */
+  name?: string
   schema: JsonSchema
-  entered: RunInputs | undefined
+  entered?: RunInputs
   settle: (inputs: RunInputs | undefined) => void
 }
 
@@ -89,7 +90,7 @@ export function useRunInputs(store: EditorStore): { ask: AskRunInputs; dialog: R
   return { ask, dialog: pending ? <RunInputsDialog {...pending} /> : null }
 }
 
-export function RunInputsDialog({ schema, entered, settle }: PendingRun) {
+export function RunInputsDialog({ name, schema, entered, settle }: PendingRun) {
   const t = useTranslations("workflows.runInputs")
   const [values, setValues] = useState(() => initialValues(schema, entered))
   const inputs = withoutBlanks(values)
@@ -99,7 +100,7 @@ export function RunInputsDialog({ schema, entered, settle }: PendingRun) {
     <Dialog open onOpenChange={(open) => !open && settle(undefined)}>
       <DialogContent data-testid="workflow-run-inputs">
         <DialogHeader>
-          <DialogTitle>{t("title")}</DialogTitle>
+          <DialogTitle>{name ? t("titleFor", { name }) : t("title")}</DialogTitle>
           <DialogDescription>{t("description")}</DialogDescription>
         </DialogHeader>
         <form

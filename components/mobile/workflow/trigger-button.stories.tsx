@@ -9,7 +9,7 @@ const meta = {
   title: "Mobile/Workflow/TriggerButton",
   component: TriggerButton,
   parameters: { layout: "centered" },
-  args: { workflow: { id: "wf-daily", name: "Daily standup digest" } },
+  args: { workflow: { id: "wf-daily", name: "Daily standup digest", nodes: [] } },
 } satisfies Meta<typeof TriggerButton>
 
 export default meta

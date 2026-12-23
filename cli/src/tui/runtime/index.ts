@@ -399,7 +399,7 @@ export async function runRuntimeRequest(
 
   switch (req.feature) {
     case "workflow": {
-      const wd = { dispatch, signal }
+      const wd = { dispatch, signal, locale: config.locale }
       if (req.action === "run") return impl.workflowRun(arg, wd)
       if (req.action === "inspect") return impl.workflowInspect(arg, wd)
       if (req.action === "runs") return impl.workflowRuns(arg, wd)

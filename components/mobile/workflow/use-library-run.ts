@@ -6,7 +6,8 @@
  * they say the same thing about it.
  *
  * `runWorkflowFromLibrary` decides what a Run is on this phone (queued to the
- * paired Host, or run here on a standalone phone); this hook only turns its
+ * paired Host, or run here on a standalone phone) and asks for the start inputs
+ * a workflow declares (`RunInputsHost` shows the form); this hook only turns its
  * outcome into the toast and, for a run that started here, a way to open it.
  */
 
@@ -16,11 +17,12 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { impact } from "@/lib/capacitor/haptics"
-import { runWorkflowFromLibrary, type LibraryRunOutcome } from "@/lib/workflow/remote/library-run"
+import {
+  runWorkflowFromLibrary,
+  type LibraryRunOutcome,
+  type LibraryRunTarget,
+} from "@/lib/workflow/remote/library-run"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
-import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
-
-export type LibraryRunTarget = Pick<VisualWorkflow, "id" | "name" | "published">
 
 export function useLibraryRun(): (workflow: LibraryRunTarget) => Promise<LibraryRunOutcome | null> {
   const t = useTranslations("mobile.workflow.libraryRun")
@@ -53,6 +55,8 @@ export function useLibraryRun(): (workflow: LibraryRunTarget) => Promise<Library
           }
           case "handed-off":
             toast.success(t("handedOff", { name }))
+            break
+          case "cancelled":
             break
           case "refused":
             toast.error(t("refused", { name, detail: outcome.detail }))

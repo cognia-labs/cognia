@@ -75,9 +75,10 @@ export function WorkflowRowActionsSheet({ workflow, onOpenChange }: WorkflowRowA
   async function handleRun() {
     if (!workflow) return
     // The list's Run (`useLibraryRun`): queued to the paired Host only when
-    // published, never stacked twice, and it says which.
-    await runFromLibrary(workflow)
+    // published, never stacked twice, and it says which. The sheet goes first:
+    // Run may open the form for the workflow's start inputs.
     onOpenChange(false)
+    await runFromLibrary(workflow)
   }
 
   async function handleTogglePin() {

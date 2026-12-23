@@ -98,7 +98,12 @@ resolved to nothing without an error.
 - **A start field named `input`** is read as `$trigger.payload.input` too. A workflow that
   declares one and is started through the API gets that field, no longer the whole input object.
 - **The editor asks for declared inputs before it runs**, on the desktop, on the phone and
-  against a paired Host (`workflow_preview_run` takes an optional `inputs`).
+  against a paired Host (`workflow_preview_run` takes an optional `inputs`). So does the phone
+  library's Run, for the published version's inputs (`runInputSchema`).
+- **On a command line an input is `--field value`**, for `/workflow` in the chat and
+  `/workflow run` in the terminal (`lib/workflow/definition/input-args.ts`). A value runs to the
+  next `--field`; an unknown field or a value of the wrong type starts nothing. What the line
+  leaves out is asked for in a form, and a lone `--` skips the form when nothing is required.
 
 ## References
 

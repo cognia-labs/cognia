@@ -70,7 +70,7 @@ const published = { versionId: "ver_1", deploymentId: "dep_1" } as never
 describe("<TriggerButton />", () => {
   it("queues a run of the published workflow for the Host and toasts it", async () => {
     const user = userEvent.setup()
-    render(<TriggerButton workflow={{ id: "wf-1", name: "Daily Digest", published }} />)
+    render(<TriggerButton workflow={{ id: "wf-1", name: "Daily Digest", nodes: [], published }} />)
     await user.click(screen.getByTestId("workflow-trigger-wf-1"))
     await waitFor(async () => {
       const queue = await listByStatus("pending")
@@ -86,7 +86,7 @@ describe("<TriggerButton />", () => {
   // The Host could only refuse it, and the phone used to say "queued" anyway.
   it("does not queue a workflow that is not published", async () => {
     const user = userEvent.setup()
-    render(<TriggerButton workflow={{ id: "wf-2", name: "Draft" }} />)
+    render(<TriggerButton workflow={{ id: "wf-2", name: "Draft", nodes: [] }} />)
     await user.click(screen.getByTestId("workflow-trigger-wf-2"))
     await waitFor(() => expect(toastWarning).toHaveBeenCalledWith("Not published Draft"))
     expect(await listAll()).toHaveLength(0)
@@ -99,7 +99,7 @@ describe("<TriggerButton />", () => {
    */
   it("does not stack a second run of a workflow that is still queued", async () => {
     const user = userEvent.setup()
-    render(<TriggerButton workflow={{ id: "wf-3", name: "Daily Digest", published }} />)
+    render(<TriggerButton workflow={{ id: "wf-3", name: "Daily Digest", nodes: [], published }} />)
     const button = screen.getByTestId("workflow-trigger-wf-3")
     await user.click(button)
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Queued Daily Digest"))

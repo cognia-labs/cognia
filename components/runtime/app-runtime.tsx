@@ -171,6 +171,10 @@ const WorkflowRunToaster = dynamic(
   () => import("@/components/workflow/runs/workflow-run-toaster").then((m) => m.WorkflowRunToaster),
   { ssr: false }
 )
+const RunInputsHost = dynamic(
+  () => import("@/components/workflow/run-inputs-host").then((m) => m.RunInputsHost),
+  { ssr: false }
+)
 const CursorEffectLayer = dynamic(
   () => import("@/components/appearance/cursor-effect-layer").then((m) => m.CursorEffectLayer),
   { ssr: false }
@@ -506,6 +510,9 @@ export function AppRuntime({
                             </RuntimeInitializerBoundary>
                             <RuntimeInitializerBoundary name="workflow-run-toaster">
                               <WorkflowRunToaster />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="workflow-run-inputs">
+                              <RunInputsHost />
                             </RuntimeInitializerBoundary>
                             <RuntimeInitializerBoundary name="orchestration-dispatch">
                               <OrchestrationDispatchProvider />

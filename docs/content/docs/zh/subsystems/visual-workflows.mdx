@@ -259,7 +259,7 @@ stateDiagram-v2
 
 逐项求值的参数（`data.transform`、`data.aggregate`）和 `flow.loop` 循环体还接受 `{{ $item.field }}`。以旧写法 `$node['stepId'].out.fieldName` 保存的工作流仍能运行；新写的请用直接形式。
 
-`trigger.manual` 的启动输入一律写作 `{{ $trigger.payload.<字段> }}`，与启动方式无关：编辑器、工作流库、IM、配对设备、定时任务、HTTP API、MCP、应用、Agent 工具或 `flow.subworkflow`。有的入口把输入直接作为 payload 传入，有的传 `{ input, ... }`；运行开始时 `withStartInputs`（`lib/workflow/runtime/start-inputs.ts`）让两种形状读法一致，运行记录仍保存原始 payload。读取 `$trigger.payload.input.<字段>` 的工作流仍能运行；新写的请用直接形式。
+`trigger.manual` 的启动输入一律写作 `{{ $trigger.payload.<字段> }}`，与启动方式无关：编辑器、工作流库、聊天或终端里的 `/workflow`、IM、配对设备、定时任务、HTTP API、MCP、应用、Agent 工具或 `flow.subworkflow`。有的入口把输入直接作为 payload 传入，有的传 `{ input, ... }`；运行开始时 `withStartInputs`（`lib/workflow/runtime/start-inputs.ts`）让两种形状读法一致，运行记录仍保存原始 payload。读取 `$trigger.payload.input.<字段>` 的工作流仍能运行；新写的请用直接形式。
 
 支持 `.field` / `['key']` / `[index]` 访问；`expression.test.ts` 覆盖了 token / eval / resolveExpression / resolveDeep 全链路。
 

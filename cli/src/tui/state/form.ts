@@ -5,6 +5,12 @@
  */
 import { buildArgs, firstMissingRequired } from "@/lib/slash-commands/build-args"
 
+import {
+  formatInputArgs,
+  parseInputArgs,
+  type InputArgError,
+} from "@/lib/workflow/definition/input-args"
+
 import { moveIndex } from "../components/select-list-state"
 import { applyInputEdit, deleteForward } from "../input/buffer"
 import type { CommandArgSpec } from "../commands/types"
@@ -25,6 +31,8 @@ export interface FormOverlayState {
   commandName: string
   subcommand?: string
   fields: FormFieldState[]
+  /** The JSON schema of the fields, when they are a workflow's start inputs. */
+  inputs?: Record<string, unknown>
   activeField: number
   error?: string
 }
@@ -94,21 +102,32 @@ export type FormSubmitResult = { ok: true; args: string } | { ok: false; form: F
 /** Validate required fields and, when satisfied, emit the args string. */
 export function formSubmit(
   form: FormOverlayState,
-  formatMissing?: (label: string) => string
+  formatMissing?: (label: string) => string,
+  formatInputError?: (error: InputArgError) => string
 ): FormSubmitResult {
   const specs = form.fields.map((f) => f.spec)
   const values = Object.fromEntries(form.fields.map((f) => [f.spec.name, f.value]))
   const missing = firstMissingRequired(specs, values)
+  const refuse = (name: string, error: string): FormSubmitResult => {
+    const idx = form.fields.findIndex((f) => f.spec.name === name)
+    return { ok: false, form: { ...form, activeField: idx >= 0 ? idx : form.activeField, error } }
+  }
   if (missing) {
-    const idx = form.fields.findIndex((f) => f.spec.name === missing.name)
-    return {
-      ok: false,
-      form: {
-        ...form,
-        activeField: idx >= 0 ? idx : form.activeField,
-        error: formatMissing ? formatMissing(missing.label) : `${missing.label} is required`,
-      },
-    }
+    return refuse(
+      missing.name,
+      formatMissing ? formatMissing(missing.label) : `${missing.label} is required`
+    )
+  }
+  if (form.inputs) {
+    // Read the line back before it leaves, so a wrong value is fixed in the form.
+    const args = formatInputArgs(values)
+    const parsed = parseInputArgs(args, form.inputs)
+    if (parsed.ok) return { ok: true, args }
+    const { error } = parsed
+    return refuse(
+      error.name,
+      formatInputError ? formatInputError(error) : `${error.name}: ${error.code}`
+    )
   }
   return { ok: true, args: buildArgs(specs, values) }
 }

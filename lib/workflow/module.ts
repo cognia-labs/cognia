@@ -62,6 +62,9 @@ export default defineHostModule({
     "lib/workflow/api/workflow-api-service.ts",
     "lib/workflow/apps/result-sharing-service.ts",
     "lib/workflow/copilot-templates/index.ts",
+    // The chat's `/workflow` reads and asks for a workflow's start inputs.
+    "lib/workflow/definition/input-args.ts",
+    "lib/workflow/definition/published-interface.ts",
     "lib/workflow/definition/read-only.ts",
     "lib/workflow/editor/copilot-slash-commands.ts",
     "lib/workflow/editor/store.ts",
@@ -87,6 +90,7 @@ export default defineHostModule({
     // sync-pull guard that prevents stale pulls from overwriting queued edits.
     "lib/workflow/remote/host-commands.ts",
     "lib/workflow/remote/host-writes.ts",
+    "lib/workflow/runs/run-inputs-request.ts",
     "lib/workflow/runs/step-breakdown.ts",
     "lib/workflow/runs/usage-aggregate.ts",
     "lib/workflow/runtime/cancel-run.ts",

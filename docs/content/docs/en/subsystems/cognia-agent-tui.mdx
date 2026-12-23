@@ -331,6 +331,11 @@ Representative surface: `/goal`, `/workflow`, `/agents`, `/team`, `/memory`, `/p
 `/doctor`, `/init`, `/export`, `/hooks`, `/view`; and config commands `/model`, `/provider`, `/mode`,
 `/think`, `/theme`, `/output-style`, `/agent-mode`, `/statusbar`, `/mascot`, `/keybind`, `/layout`.
 
+`/workflow run <id>` takes a published workflow's start inputs as `--field value`, with each value
+running to the next `--field`. When the line gives none or not all, a form asks for the rest
+(`runtime/workflow-inputs.ts`) and submits back to the same command; a lone `--` runs without the
+optional ones.
+
 ### Agent modes (`/agent-mode`)
 
 `/agent-mode` lists built-ins such as `plan`, `code-gen`, `writing` and `research`, together

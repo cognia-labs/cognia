@@ -106,7 +106,12 @@ export const COGNIA_COMMANDS: CommandDescriptor[] = [
     handler: rt("workflow", "list"),
     subcommands: [
       { name: "list", description: "browse workflows", handler: rt("workflow", "list") },
-      { name: "run", description: "run a workflow by id", handler: rt("workflow", "run") },
+      {
+        name: "run",
+        description: "run a workflow by id",
+        argumentHint: "<id> [--input value]",
+        handler: rt("workflow", "run"),
+      },
       { name: "inspect", description: "inspect a workflow", handler: rt("workflow", "inspect") },
       {
         name: "runs",

@@ -87,3 +87,49 @@ describe("form state machine", () => {
     }
   })
 })
+
+describe("a form for a workflow's start inputs", () => {
+  const inputs = {
+    type: "object",
+    required: ["query"],
+    properties: {
+      query: { type: "string" },
+      limit: { type: "integer" },
+      dry: { type: "boolean" },
+    },
+  }
+  const form = (query: string, limit: string, dry = "false") => ({
+    ...createForm(
+      [
+        { name: "query", label: "Query", type: "string", required: true, default: query },
+        { name: "limit", label: "Limit", type: "string", default: limit },
+        { name: "dry", label: "Dry", type: "boolean", default: dry },
+      ],
+      "t",
+      "workflow",
+      "run w1"
+    ),
+    inputs,
+  })
+
+  it("spells out an unticked box and quotes what would read as a flag", () => {
+    expect(formSubmit(form("a --b", ""))).toEqual({
+      ok: true,
+      args: '--query "a --b" --dry false',
+    })
+  })
+
+  it("keeps a wrong value in the form, on its field, with the reason", () => {
+    const result = formSubmit(form("x", "many"), undefined, (error) => `bad ${error.name}`)
+    expect(result).toMatchObject({ ok: false, form: { activeField: 1, error: "bad limit" } })
+    expect(formSubmit(form("x", "many"))).toMatchObject({
+      form: { error: "limit: wrong-type" },
+    })
+  })
+
+  it("still names a missing required field first", () => {
+    expect(formSubmit(form("", "many"))).toMatchObject({
+      form: { activeField: 0, error: "Query is required" },
+    })
+  })
+})

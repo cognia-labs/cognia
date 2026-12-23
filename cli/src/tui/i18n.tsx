@@ -35,6 +35,8 @@ import enSessionSearch from "@/i18n/messages/en/cliUiSessionSearch.json"
 import zhSessionSearch from "@/i18n/messages/zh-CN/cliUiSessionSearch.json"
 import enReplay from "@/i18n/messages/en/cliUiReplay.json"
 import zhReplay from "@/i18n/messages/zh-CN/cliUiReplay.json"
+import enWorkflow from "@/i18n/messages/en/cliUiWorkflow.json"
+import zhWorkflow from "@/i18n/messages/zh-CN/cliUiWorkflow.json"
 
 export type CliLocale = "en" | "zh-CN"
 const LocaleContext = createContext<CliLocale>("en")
@@ -56,6 +58,7 @@ const messages = {
     cliUiEffects: enEffects,
     cliUiSessionSearch: enSessionSearch,
     cliUiReplay: enReplay,
+    cliUiWorkflow: enWorkflow,
     cliHostState: enHostState,
   },
   "zh-CN": {
@@ -75,6 +78,7 @@ const messages = {
     cliUiEffects: zhEffects,
     cliUiSessionSearch: zhSessionSearch,
     cliUiReplay: zhReplay,
+    cliUiWorkflow: zhWorkflow,
     cliHostState: zhHostState,
   },
 }

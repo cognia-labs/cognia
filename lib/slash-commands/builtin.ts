@@ -507,7 +507,7 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommand[] = [
     description: "Run a saved workflow from chat by name or id. Progress shows as a toast.",
     scope: "builtin",
     category: "system",
-    argumentHint: "<name | id>",
+    argumentHint: "<name | id> [--input value]",
     handler: handleRunWorkflow,
   },
   {

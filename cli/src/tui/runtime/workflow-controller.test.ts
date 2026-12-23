@@ -8,6 +8,7 @@ import {
   workflowRun,
   workflowRuns,
 } from "./workflow-controller"
+import { formSetValue, formSubmit, type FormOverlayState } from "../state/form"
 import type { TuiAction } from "../state/types"
 import type {
   WorkflowRunEventRow,
@@ -98,6 +99,80 @@ describe("workflowRun", () => {
     expect(types).toContain("WORKFLOW_RUN_START")
     expect(types).toContain("WORKFLOW_RUN_END")
     expect(actions.at(-1)).toMatchObject({ type: "ACTIVITY_END", status: "done" })
+  })
+
+  describe("start inputs", () => {
+    const inputSchema = {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: { type: "string", title: "Query" },
+        limit: { type: "integer", default: 10 },
+      },
+    }
+    const start = async (line: string, extra: Record<string, unknown> = {}) => {
+      const { dispatch, actions } = recorder()
+      const run = jest.fn(async (_input: unknown) => ({
+        runId: "r1",
+        status: "succeeded" as const,
+      }))
+      await workflowRun(line, {
+        dispatch,
+        ensureDb: async () => {},
+        get: async (id) =>
+          id === "w1"
+            ? ({
+                ...(wf("w1", "Nightly", 1) as object),
+                published: { at: 1, toolName: "wf_nightly" },
+                interface: { inputSchema },
+                ...extra,
+              } as never)
+            : undefined,
+        run,
+        subscribe: noSub,
+      })
+      const payload = (run.mock.calls[0]?.[0] as { payload?: unknown } | undefined)?.payload
+      return { actions, payload }
+    }
+
+    it("runs with what the line gives", async () => {
+      const { payload } = await start("w1 --query today's AI news --limit 5")
+      expect(payload).toEqual({ query: "today's AI news", limit: 5 })
+    })
+
+    it("opens a form that submits back to the same line when some are missing", async () => {
+      const { actions, payload } = await start("w1 --limit 5")
+      expect(payload).toBeUndefined()
+      expect(actions).toHaveLength(1)
+      const overlay = (actions[0] as { overlay: { kind: string; form: FormOverlayState } }).overlay
+      expect(overlay.kind).toBe("form")
+      expect(overlay.form.fields.map((f) => [f.spec.label, f.value])).toEqual([
+        ["Query", ""],
+        ["limit", "5"],
+      ])
+
+      const filled = formSubmit(formSetValue(overlay.form, "a --b"))
+      if (!filled.ok) throw new Error(filled.form.error)
+      expect(overlay.form).toMatchObject({ commandName: "workflow", subcommand: "run w1" })
+      const again = await start(`w1 ${filled.args}`)
+      expect(again.payload).toEqual({ query: "a --b", limit: 5 })
+    })
+
+    it("says what is wrong with a line and runs nothing", async () => {
+      const { actions, payload } = await start("w1 --query x --limit many")
+      expect(payload).toBeUndefined()
+      expect(actions).toEqual([
+        {
+          type: "NOTICE",
+          message: 'Workflow "Nightly" was not started. --limit takes a whole number.',
+        },
+      ])
+    })
+
+    it("does not ask for a workflow that is not published: running it is refused", async () => {
+      const { payload } = await start("w1", { published: undefined })
+      expect(payload).toEqual({})
+    })
   })
 
   it("commits a timeline cell and clears the panel before ending the activity", async () => {

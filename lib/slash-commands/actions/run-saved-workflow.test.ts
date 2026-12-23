@@ -1,6 +1,7 @@
 import { matchWorkflows, handleRunWorkflow } from "./run-saved-workflow"
 import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SlashContext } from "../builtin"
+import { pendingRunInputs, subscribeRunInputs } from "@/lib/workflow/runs/run-inputs-request"
 
 const listWorkflows = jest.fn<Promise<WorkflowRow[]>, []>()
 const runWorkflow = jest.fn((..._a: unknown[]) =>
@@ -147,5 +148,93 @@ describe("handleRunWorkflow", () => {
     await handleRunWorkflow(ctx)
     expect(listWorkflows).not.toHaveBeenCalled()
     expect(runWorkflow).not.toHaveBeenCalled()
+  })
+})
+
+describe("start inputs", () => {
+  const inputSchema = {
+    type: "object",
+    required: ["query"],
+    properties: {
+      query: { type: "string" },
+      limit: { type: "integer", default: 10 },
+      tone: { enum: ["formal", "casual"] },
+    },
+  }
+  const digest = {
+    ...wf("id-1", "Daily Digest"),
+    nodes: [{ id: "start", type: "trigger.manual", data: { params: { inputSchema } } }],
+  } as unknown as WorkflowRow
+
+  const payload = () =>
+    (runWorkflow.mock.calls[0]?.[0] as { trigger: { payload: unknown } } | undefined)?.trigger
+      .payload
+  const said = (ctx: SlashContext) => (ctx.pushSystemMessage as jest.Mock).mock.calls[0]?.[0]
+  const nextQuestion = async () => {
+    for (let n = 0; n < 50 && !pendingRunInputs(); n++) await new Promise((r) => setTimeout(r, 1))
+    return pendingRunInputs()!
+  }
+
+  beforeEach(() => listWorkflows.mockResolvedValue([digest]))
+
+  it("runs with what the line gives, without asking", async () => {
+    const leave = subscribeRunInputs(() => {})
+    await handleRunWorkflow(makeCtx("daily digest --query today's AI news --limit 5"))
+    expect(payload()).toEqual({ query: "today's AI news", limit: 5 })
+    leave()
+  })
+
+  it("asks for what the line leaves out, starting from what it gives", async () => {
+    const leave = subscribeRunInputs(() => {})
+    const done = handleRunWorkflow(makeCtx("Daily Digest --tone casual"))
+    const question = await nextQuestion()
+    expect(question).toMatchObject({
+      name: "Daily Digest",
+      schema: inputSchema,
+      entered: { tone: "casual", limit: 10 },
+    })
+    question.settle({ query: "V" })
+    await done
+    expect(payload()).toEqual({ query: "V" })
+    leave()
+  })
+
+  it("starts nothing when the form is closed", async () => {
+    const leave = subscribeRunInputs(() => {})
+    const ctx = makeCtx("Daily Digest")
+    const done = handleRunWorkflow(ctx)
+    ;(await nextQuestion()).settle(undefined)
+    await done
+    expect(runWorkflow).not.toHaveBeenCalled()
+    expect(said(ctx)).toBeUndefined()
+    leave()
+  })
+
+  it("lists the inputs where no form can be shown", async () => {
+    const ctx = makeCtx("Daily Digest")
+    await handleRunWorkflow(ctx)
+    expect(runWorkflow).not.toHaveBeenCalled()
+    expect(said(ctx)).toContain("- `--query` (string, required)")
+    expect(said(ctx)).toContain("- `--tone` (formal | casual)")
+  })
+
+  it.each([
+    ["--qurey x", "`--qurey` is not one of its inputs"],
+    ["--query", "`--query` needs a value"],
+    ["--query x --limit many", "`--limit` takes a value of type integer"],
+    ["--query x --tone loud", "`--tone` takes one of: `formal`, `casual`"],
+  ])("says what is wrong with %j and starts nothing", async (args, message) => {
+    const ctx = makeCtx(`Daily Digest ${args}`)
+    await handleRunWorkflow(ctx)
+    expect(runWorkflow).not.toHaveBeenCalled()
+    expect(said(ctx)).toContain(message)
+  })
+
+  it("refuses inputs for a workflow that declares none", async () => {
+    listWorkflows.mockResolvedValue([wf("id-2", "Cleanup")])
+    const ctx = makeCtx("Cleanup --query x")
+    await handleRunWorkflow(ctx)
+    expect(runWorkflow).not.toHaveBeenCalled()
+    expect(said(ctx)).toContain("It takes no inputs.")
   })
 })

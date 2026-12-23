@@ -225,5 +225,9 @@ describe("<WorkflowRowActionsSheet />", () => {
       expect(runFromLibrary).toHaveBeenCalledWith(expect.objectContaining({ id: "wf-1" }))
     )
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    // Run may open a form of its own, which must not land on top of the sheet.
+    expect(onOpenChange.mock.invocationCallOrder[0]).toBeLessThan(
+      runFromLibrary.mock.invocationCallOrder[0]
+    )
   })
 })

@@ -157,6 +157,8 @@ canonical `content-part` envelope 可承载 sources、文件 metadata、A2UI sur
 `/status`、`/limits`；`/mcp …`、`/plugin …`、`/skill …`；`/permissions list|remove|clear`、`/doctor`、
 `/init`、`/export`、`/hooks`、`/view`；以及配置命令 `/model`、`/provider`、`/mode`、`/think`、`/theme`、`/output-style`、`/agent-mode`、`/statusbar`、`/mascot`、`/keybind`、`/layout`。
 
+`/workflow run <id>` 用 `--字段 值` 接收已发布工作流的启动输入，每个值读到下一个 `--字段` 为止。命令里没写或没写全时，会用表单询问其余输入（`runtime/workflow-inputs.ts`），提交后仍走同一条命令；单独写 `--` 表示不填可选项直接运行。
+
 ### Agent 模式（`/agent-mode`）
 
 `/agent-mode` 列出 `plan`、`code-gen`、`writing`、`research` 等内置模式，以及 `.cognia/modes/*.json` 中的自定义模式。文件名去掉后缀即为模式 ID。内置名称保留，同名自定义模式优先采用项目文件。选择器会提示无效文件和 CLI 忽略的桌面专用字段。
