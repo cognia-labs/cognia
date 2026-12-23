@@ -43,6 +43,9 @@ jest.mock("./host-secrets/host-secrets-section", () => ({
 jest.mock("./org-models/org-models-section", () => ({
   OrgModelsSection: marker("org-models"),
 }))
+jest.mock("./org-desktops/org-desktops-section", () => ({
+  OrgDesktopsSection: marker("org-desktops"),
+}))
 jest.mock("./host-system/host-system-section", () => ({
   HostSystemSection: marker("host-system"),
 }))

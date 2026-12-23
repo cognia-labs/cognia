@@ -29,6 +29,7 @@ export type DeviceSectionId =
   | "always-on"
   | "host-secrets"
   | "org-models"
+  | "org-desktops"
   | "host-updates"
   | "host-runtimes"
   | "host-system"
@@ -161,6 +162,7 @@ const ORDER: Record<DeviceKind, readonly DeviceSectionId[]> = {
     "always-on",
     "host-secrets",
     "org-models",
+    "org-desktops",
     "host-updates",
     "host-runtimes",
     "sandbox",
@@ -273,6 +275,8 @@ function isApplicable(row: DeviceRow, id: DeviceSectionId): boolean {
     // (plan §9b, P6), which declares itself through the person brain that
     // serves this device's manifest.
     case "org-models":
+    // So do the desktops it gives its members (ADR-0276).
+    case "org-desktops":
       return Boolean(managementRefOf(row)) && servesPersonPartition(row)
     // The machine a Host was installed on by this desktop (ADR-0235).
     case "host-install":

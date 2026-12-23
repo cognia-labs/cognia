@@ -249,6 +249,7 @@ describe("planDeviceSections", () => {
       featureManifest: buildLocalHostFeatureManifest({ platform: "headless" }),
     }
     expect(ids(planDeviceSections(single).sections)).not.toContain("org-models")
+    expect(ids(planDeviceSections(single).sections)).not.toContain("org-desktops")
     const org = {
       ...host,
       featureManifest: buildLocalHostFeatureManifest({
@@ -260,8 +261,8 @@ describe("planDeviceSections", () => {
     const sections = ids(planDeviceSections(org).sections)
     // Right after the host's own secrets: both are keys the Host keeps.
     expect(
-      sections.slice(sections.indexOf("host-secrets"), sections.indexOf("host-secrets") + 2)
-    ).toEqual(["host-secrets", "org-models"])
+      sections.slice(sections.indexOf("host-secrets"), sections.indexOf("host-secrets") + 3)
+    ).toEqual(["host-secrets", "org-models", "org-desktops"])
     // A `/pair` Host this app is not routed to cannot be reached at all.
     const unreachable = { ...org, ref: "companion:org", hostId: undefined }
     expect(ids(planDeviceSections(unreachable).sections)).not.toContain("org-models")
@@ -291,6 +292,8 @@ describe("planDeviceSections", () => {
     }
     // Organization models follow the org role, not a device grant.
     expect(ids(plan.sections)).toContain("org-models")
+    // And a member's own desktop is what that section is for.
+    expect(ids(plan.sections)).toContain("org-desktops")
     // Stated first in the shared record, in page order, each in its own words.
     expect(plan.notApplicable.slice(0, 4)).toEqual([
       {
