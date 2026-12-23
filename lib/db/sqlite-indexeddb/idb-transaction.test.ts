@@ -188,4 +188,151 @@ describe("sqlite-indexeddb idb-transaction", () => {
       factory.closeAll()
     }
   })
+
+  // Dexie follows an `await` to its transaction by counting microtasks, so a
+  // second event before they have run makes it lose the first transaction.
+  describe("runs the microtasks of one event before the next one", () => {
+    let factory: SqliteIDBFactory
+    let db: IDBDatabase
+    let settling: string | null
+    let overlaps: string[]
+
+    /** Note an event that arrives while the microtasks of another are still running. */
+    const deliver = (name: string) => {
+      if (settling) overlaps.push(`${name} during ${settling}`)
+      settling = name
+      let turns = 20
+      const next = () => {
+        turns -= 1
+        if (turns > 0) queueMicrotask(next)
+        else if (settling === name) settling = null
+      }
+      queueMicrotask(next)
+    }
+
+    const watch = (name: string, tx: IDBTransaction) =>
+      new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => {
+          deliver(`${name}:complete`)
+          resolve()
+        }
+        tx.onabort = () => reject(tx.error ?? new Error("aborted"))
+      })
+
+    beforeEach(async () => {
+      settling = null
+      overlaps = []
+      factory = new SqliteIDBFactory({
+        mode: "disk",
+        sqliteDir: path.join(root, "sqlite"),
+        binaryRoot: root,
+      })
+      db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = factory.open("CogniaDB", 1)
+        request.onupgradeneeded = () => {
+          for (const name of ["a", "b", "c"]) request.result.createObjectStore(name)
+        }
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+    })
+
+    afterEach(() => factory.closeAll())
+
+    it("when several transactions start together", async () => {
+      const done = ["a", "b", "c"].map((name) => {
+        const tx = db.transaction(name)
+        tx.objectStore(name).get("k").onsuccess = () => deliver(`${name}:success`)
+        return watch(name, tx)
+      })
+      await Promise.all(done)
+      expect(overlaps).toEqual([])
+    })
+
+    it("when a finished write lets the next one in beside a running one", async () => {
+      const first = db.transaction("a", "readwrite")
+      first.objectStore("a").put(1, "k").onsuccess = () => deliver("first:success")
+      const beside = db.transaction("b", "readwrite")
+      let reads = 12
+      const read = () => {
+        beside.objectStore("b").get("k").onsuccess = () => {
+          deliver("beside:success")
+          reads -= 1
+          if (reads > 0) read()
+        }
+      }
+      read()
+      const next = db.transaction("a")
+      next.objectStore("a").get("k").onsuccess = () => deliver("next:success")
+      await Promise.all([watch("first", first), watch("beside", beside), watch("next", next)])
+      expect(overlaps).toEqual([])
+    })
+
+    it("when a large value has been staged", async () => {
+      const staged = db.transaction("a", "readwrite")
+      const put = staged.objectStore("a").put(new Blob([new Uint8Array(32 * 1024)]), "k")
+      const prepared = (staged as unknown as { _requests: { preStage(): Promise<unknown> }[] })
+        ._requests[0]!
+      const stage = prepared.preStage
+      prepared.preStage = async () => {
+        const value = await stage()
+        // Another event is being handled when the files are ready.
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        deliver("other:success")
+        return value
+      }
+      put.onsuccess = () => deliver("staged:success")
+      await watch("staged", staged)
+      expect(overlaps).toEqual([])
+    })
+  })
+
+  it("waits for a write that began while its large value was being staged", async () => {
+    const factory = new SqliteIDBFactory({
+      mode: "disk",
+      sqliteDir: path.join(root, "sqlite"),
+      binaryRoot: root,
+    })
+    try {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = factory.open("CogniaDB", 1)
+        request.onupgradeneeded = () => {
+          for (const name of ["files", "rows"]) request.result.createObjectStore(name)
+        }
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const settled = (tx: IDBTransaction) =>
+        new Promise<string>((resolve) => {
+          tx.oncomplete = () => resolve("complete")
+          tx.onabort = () => resolve(`abort:${tx.error?.message}`)
+        })
+      const files = db.transaction("files", "readwrite")
+      files.objectStore("files").put(new Blob([new Uint8Array(64 * 1024)]), "k")
+      const filesDone = settled(files)
+      let stagedLast = false
+      void filesDone.then(() => (stagedLast = true))
+
+      // Holds the writer lock until well after the files are staged.
+      const rows = db.transaction("rows", "readwrite")
+      const until = Date.now() + 200
+      const write = () => {
+        rows.objectStore("rows").put(1, "k").onsuccess = () => {
+          if (Date.now() < until) write()
+        }
+      }
+      write()
+      expect(await settled(rows)).toBe("complete")
+      expect(stagedLast).toBe(false)
+      expect(await filesDone).toBe("complete")
+      const stored = await new Promise<Blob>((resolve, reject) => {
+        const read = db.transaction("files").objectStore("files").get("k")
+        read.onsuccess = () => resolve(read.result as Blob)
+        read.onerror = () => reject(read.error)
+      })
+      expect(stored.size).toBe(64 * 1024)
+    } finally {
+      factory.closeAll()
+    }
+  })
 })

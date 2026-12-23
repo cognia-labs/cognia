@@ -68,6 +68,8 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
   _scope: Set<string>
   _state: TransactionState = "active"
   _started = false
+  /** Yielded its first write to the transaction that holds the SQLite writer lock. */
+  _awaitingWriter = false
   _conn: ManagedConnection | null = null
   _openRequest: { _transaction: unknown; _result: unknown } | null = null
   error: DOMException | null = null
@@ -212,7 +214,8 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
   }
 
   /**
-   * Called by the DB coordinator when this transaction is admitted to run.
+   * Called by the DB coordinator when this transaction is admitted to run; it
+   * pumps the queue afterwards.
    * For `readonly` transactions, pins the WAL MVCC snapshot immediately!
    * For `readwrite` transactions, defer `BEGIN IMMEDIATE` until the first
    * mutating request arrives so read-only-so-far `readwrite` transactions (such
@@ -227,10 +230,8 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
         this._ensureConn()
       } catch (error) {
         this._abortWithError(error instanceof DOMException ? error : new AbortError(String(error)))
-        return
       }
     }
-    this._pump()
   }
 
   private _isFinished(): boolean {
@@ -241,8 +242,19 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
     return this._state === "active" || this._state === "inactive"
   }
 
-  private _pump(): void {
+  private _mustAwaitWriter(item: QueuedRequest): boolean {
+    return (
+      item.mutating &&
+      this.mode === "readwrite" &&
+      !this._conn &&
+      this.db._hasActiveWriterLock(this)
+    )
+  }
+
+  /** Run queued requests up to the first one that fires an event, or commit. */
+  _pump(): void {
     if (this._processing || this._isFinished()) return
+    this._awaitingWriter = false
 
     while (!this._isFinished()) {
       let next: QueuedRequest | undefined
@@ -262,13 +274,9 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
       // If this `readwrite` transaction is about to execute its first mutation
       // while another disjoint-scope `readwrite` transaction currently holds
       // the single SQLite writer lock, yield until the writer lock frees.
-      if (
-        next.mutating &&
-        this.mode === "readwrite" &&
-        !this._conn &&
-        this.db._hasActiveWriterLock(this)
-      ) {
+      if (this._mustAwaitWriter(next)) {
         this._requests.unshift(next)
+        this._awaitingWriter = true
         return
       }
 
@@ -299,16 +307,28 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
       stageFailed = true
       stageError = err
     }
-    this._processing = false
-    if (this._isFinished()) return
-    if (stageFailed) {
-      this._completeRequest(item.request, false, undefined, stageError)
-    } else {
-      this._runSyncRequest(item, staged)
-    }
-    if (!this._isFinished()) {
-      queueTask(() => this._pump())
-    }
+    // The staging promise may settle among the microtasks of another event.
+    queueTask(() => {
+      this._processing = false
+      if (this._isFinished()) return
+      if (stageFailed) {
+        this._completeRequest(item.request, false, undefined, stageError)
+      } else if (this._mustAwaitWriter(item)) {
+        // Another transaction began writing during the staging.
+        this._requests.unshift({
+          ...item,
+          preStage: undefined,
+          operation: (conn) => item.operation(conn, staged),
+        })
+        this._awaitingWriter = true
+        return
+      } else {
+        this._runSyncRequest(item, staged)
+      }
+      if (!this._isFinished()) {
+        queueTask(() => this._pump())
+      }
+    })
   }
 
   /** Returns true if control should yield to a macrotask before running the next request. */

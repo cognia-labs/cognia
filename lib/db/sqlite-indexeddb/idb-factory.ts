@@ -450,7 +450,7 @@ export class SqliteIDBFactory implements IDBFactory {
             // Drain any requests queued inside `onupgradeneeded` and commit.
             queueTask(() => {
               if (upgradeTx._state !== "finished") {
-                ;(upgradeTx as unknown as { _pump(): void })._pump()
+                upgradeTx._pump()
               }
             })
           }

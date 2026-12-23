@@ -1207,6 +1207,48 @@ describe("cleanup ownership and target fences", () => {
     expect(await db.syncTombstones.get(["messages", "message"])).toBeDefined()
   })
 
+  it("leaves the prompt and model of a generated video kept in Files (C11)", async () => {
+    const db = getDb()
+    await db.sessions.put({ id: "conversation", updatedAt: 1 } as never)
+    await db.libraryItems.put({
+      key: "session-upload:video-hash",
+      kind: "session-upload",
+      sourceId: "video-hash",
+      originSessionId: "conversation",
+      favoritedAt: 1,
+      snapshot: { title: "boat.mp4" },
+      createdAt: 1,
+      updatedAt: 1,
+    } as never)
+    await db.messageMediaRefs.put({
+      messageId: "session-asset:conversation:video",
+      sessionId: "conversation",
+      hash: "original:video-hash",
+      sessionAsset: { sessionId: "conversation", assetId: "video", contentHash: "video-hash" },
+    } as never)
+    await db.mediaGenerationJobs.put({
+      id: "video-job",
+      kind: "video",
+      sessionId: "conversation",
+      status: "succeeded",
+      settledAt: 1,
+      request: { prompt: "a boat at dawn" },
+      provider: { providerId: "google", modelId: "veo-3" },
+      result: {
+        content: { kind: "session-asset", sessionId: "conversation", assetId: "video" },
+        mediaType: "video/mp4",
+      },
+    } as never)
+
+    expect((await cleanupCategories({ categories: ["chat"] })).errors).toEqual([])
+
+    expect(await db.mediaGenerationJobs.get("video-job")).toBeUndefined()
+    expect((await db.libraryItems.get("session-upload:video-hash"))?.snapshot).toMatchObject({
+      title: "boat.mp4",
+      generated: { prompt: "a boat at dawn", providerId: "google", modelId: "veo-3" },
+    })
+  })
+
   it("stops before the next category when the active database changes", async () => {
     const account = "cleanup-account",
       target = "cleanup-target"

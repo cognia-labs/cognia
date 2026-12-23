@@ -83,13 +83,24 @@ export class DatabaseCoordinator {
     const running = this.transactions.filter((tx) => tx._started && tx._state !== "finished")
     const waiting = this.transactions.filter((tx) => !tx._started && tx._state !== "finished")
 
-    // Wake any already-started disjoint-scope readwrite transaction that yielded
-    // waiting for the SQLite writer lock to free.
+    // A pump may fire an event. As in a browser, each event gets a task of its
+    // own, so its microtasks run before the next one: Dexie follows an `await`
+    // to its transaction by counting them, and loses it otherwise.
+    let pumped = false
+    const pump = (tx: SqliteIDBTransaction) => {
+      if (pumped) {
+        queueTask(() => tx._pump())
+        return
+      }
+      pumped = true
+      tx._pump()
+    }
+
+    // Wake the disjoint-scope readwrite transactions that yielded to the holder
+    // of the SQLite writer lock.
     if (!this.hasActiveWriterLock(null)) {
       for (const tx of running) {
-        if (tx.mode === "readwrite") {
-          ;(tx as unknown as { _pump(): void })._pump()
-        }
+        if (tx._awaitingWriter) pump(tx)
       }
     }
 
@@ -98,6 +109,7 @@ export class DatabaseCoordinator {
       if (!this.canStart(candidate, running, waiting, i)) continue
       running.push(candidate)
       candidate._start()
+      pump(candidate)
     }
   }
 
