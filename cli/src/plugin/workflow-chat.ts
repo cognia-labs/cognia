@@ -240,6 +240,7 @@ export async function createWorkflowChat(sessionId: string) {
     // Workspace grants admit local, explicit turns. No background producer
     // or steer replay can borrow the renderer's authority.
     ownedContinuationRef: { current: null },
+    stopRef: { current: null },
     sendRef: { current: null },
     continueFromLeaseRef: { current: null },
     sharedApprovalResponseRef: { current: null },
@@ -325,6 +326,7 @@ export async function createWorkflowChat(sessionId: string) {
       sessionId
     )
   }
+  chat.stopRef.current = stopChat
   // The shared dispatcher deduplicates sidecar requests across owners. It
   // must also hear child execution ids allocated by the Squad controller.
   const releaseTools = await subscribePluginToolDispatch()

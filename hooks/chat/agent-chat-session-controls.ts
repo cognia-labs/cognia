@@ -21,6 +21,7 @@ import {
   withdrawUnsentHostStateMessages,
 } from "@/lib/db/mobile-outbound-queue"
 import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
+import { holdChatLeaseUntilStopped } from "@/lib/execution/chat-lease"
 import { finishDirectChatExecutionRun } from "@/lib/execution/direct-chat-run"
 import { beginSessionStop, sessionTurnLockKey } from "@/lib/execution/session-turn-lock"
 import { refreshGitStatus } from "@/lib/git/load"
@@ -50,6 +51,7 @@ export interface AgentChatSessionControlContext {
   externalGatewayAbortRef: React.RefObject<Map<string, AbortController>>
   checkoutAbortRef: React.RefObject<Map<string, AbortController>>
   hostStateTurnsRef: React.RefObject<Set<string>>
+  externalTurnSettlementsRef: React.RefObject<Map<string, Promise<void>>>
   releaseExternalToolHost: (sessionId: string) => Promise<void>
   executionHandlesRef: React.RefObject<Map<string, AgentExecutionHandle>>
   executionHandleDirectory: import("@/components/providers/agent-execution-handle-provider").AgentExecutionHandleDirectory
@@ -87,6 +89,9 @@ export function registerPairedExternalRunStop(
     }
   }
 }
+
+/** How long Stop waits for proof that the turn ended before it goes on without. */
+const STOP_DEADLINE_MS = 5_000
 
 /** Aborts whatever runs a session's turn — the sidecar, an external agent's handle, a standalone or gateway request, a working-copy checkout — and drops its stream state. */
 export async function abortRunningChatTurn(
@@ -158,6 +163,7 @@ export async function stopChatTurn(
     | "hostStateTurnsRef"
     | "registry"
     | "abortRunningTurn"
+    | "externalTurnSettlementsRef"
   >,
   targetSessionId?: string
 ) {
@@ -167,6 +173,7 @@ export async function stopChatTurn(
     messagesMirrorRef,
     checkoutAbortRef,
     hostStateTurnsRef,
+    externalTurnSettlementsRef,
     registry,
     abortRunningTurn,
   } = ctx
@@ -211,7 +218,7 @@ export async function stopChatTurn(
           })
         )
         resolve()
-      }, 5_000)
+      }, STOP_DEADLINE_MS)
     })
     interruptSettled = () => {
       stopping.interruptSettled = true
@@ -316,6 +323,12 @@ export async function stopChatTurn(
     const abort = Promise.resolve()
       .then(() => abortRunningTurn(sessionId, hostStateAbortQueued))
       .finally(interruptSettled)
+    // An external agent's abort only asks; its turn settles once it has ended.
+    holdChatLeaseUntilStopped(
+      sessionId,
+      Promise.allSettled([abort, externalTurnSettlementsRef.current.get(sessionId)]),
+      STOP_DEADLINE_MS
+    )
     const stopProof: Promise<boolean> = (
       stopDeadline
         ? Promise.race([

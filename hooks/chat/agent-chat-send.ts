@@ -401,6 +401,8 @@ export interface AgentChatSendContext {
   pendingBranchTagRef: React.RefObject<Map<string, { groupId: string; index: number }>>
   pendingBranchOwnerRef: React.RefObject<Map<string, string>>
   ownedContinuationRef: React.RefObject<SendFn | null>
+  /** The controller's `stop`, defined after `send`. */
+  stopRef: React.RefObject<((sessionId: string) => Promise<void>) | null>
   sharedApprovalResponseRef: React.RefObject<
     ((approval: PendingApproval, decision: ApprovalDecision) => Promise<void>) | null
   >
@@ -692,6 +694,7 @@ export async function runChatSend(
     | "pendingBranchTagRef"
     | "pendingBranchOwnerRef"
     | "ownedContinuationRef"
+    | "stopRef"
     | "sharedApprovalResponseRef"
     | "squadWatchersRef"
     | "standaloneAbortRef"
@@ -735,6 +738,7 @@ export async function runChatSend(
     pendingBranchTagRef,
     pendingBranchOwnerRef,
     ownedContinuationRef,
+    stopRef,
     sharedApprovalResponseRef,
     squadWatchersRef,
     standaloneAbortRef,
@@ -2893,6 +2897,16 @@ export async function runChatSend(
       }),
       providerId: sendOptions.provider,
       providerLimit: sendOptions.providerConcurrencyLimit,
+      // Cancelling this turn from the execution monitor is its Stop. The
+      // default reaches the built-in sidecar only, so an external agent, a
+      // gateway request or a standalone turn would run on.
+      onCancel: () => {
+        void stopRef
+          .current?.(sessionId)
+          .catch((error: unknown) =>
+            chatLog.error("cancel from the execution monitor failed", error)
+          )
+      },
       // The broker is about to park this turn behind whatever holds its
       // working tree. Say so on the message itself, and write it through
       // now: a session switch or reload rehydrates from Dexie, and a

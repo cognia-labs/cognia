@@ -1072,8 +1072,13 @@ jest.mock("./plan-turn-settle", () => ({
 }))
 
 const isChatTurnQueuedMock = jest.fn((_sessionId: string) => false)
+const holdChatLeaseUntilStoppedMock = jest.fn(
+  (_sessionId: string, _stopped: Promise<unknown>, _timeoutMs: number) => undefined
+)
 jest.mock("@/lib/execution/chat-lease", () => ({
   acquireChatLease: (...args: unknown[]) => acquireChatLeaseMock(...args),
+  holdChatLeaseUntilStopped: (sessionId: string, stopped: Promise<unknown>, timeoutMs: number) =>
+    holdChatLeaseUntilStoppedMock(sessionId, stopped, timeoutMs),
   isChatTurnQueued: (sessionId: string) => isChatTurnQueuedMock(sessionId),
   isQueuedChatTurnCancellation: (error: unknown) =>
     error instanceof Error && error.name === "AbortError",
@@ -1423,6 +1428,7 @@ beforeEach(async () => {
   selectIsAtStreamCapMock.mockReset().mockReturnValue(false)
   isAtCapacityMock.mockReset().mockReturnValue(false)
   acquireChatLeaseMock.mockReset().mockResolvedValue(undefined)
+  holdChatLeaseUntilStoppedMock.mockClear()
   isChatTurnQueuedMock.mockReset().mockReturnValue(false)
   driveInSessionPlanAfterTurnMock.mockReset().mockResolvedValue(false)
   haltInSessionPlanOnTurnFailureMock.mockReset().mockResolvedValue(undefined)
@@ -6868,6 +6874,134 @@ describe("useAgentChat — actions", () => {
     expect(chatState.otherSlices["stopping-session"]?.steerQueue).toEqual([followUp])
     expect(chatState.clearSteerQueue).not.toHaveBeenCalled()
     expect(enqueueHostStateIntentMock).not.toHaveBeenCalled()
+    expect(interruptSessionMock).not.toHaveBeenCalled()
+  })
+
+  it("stop() keeps the directory until the interrupt is through, not until the GUI is idle", async () => {
+    chatState.status = "streaming"
+    let acknowledgeInterrupt!: () => void
+    interruptSessionMock.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (acknowledgeInterrupt = resolve))
+    )
+    holdChatLeaseUntilStoppedMock.mockImplementationOnce(() => {
+      // Asked for while the turn still reads busy: idle is what releases it.
+      expect(chatState.status).toBe("streaming")
+      return undefined
+    })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    let stopPromise: Promise<void> | undefined
+    act(() => {
+      stopPromise = result.current.stop()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(chatState.status).toBe("idle")
+    expect(holdChatLeaseUntilStoppedMock).toHaveBeenCalledWith("sess-1", expect.any(Promise), 5_000)
+    let stopped = false
+    void holdChatLeaseUntilStoppedMock.mock.calls[0][1].then(() => (stopped = true))
+    await flush()
+    expect(stopped).toBe(false)
+    acknowledgeInterrupt()
+    await act(async () => {
+      await stopPromise
+    })
+    await flush()
+    expect(stopped).toBe(true)
+  })
+
+  it("stop() waits for an external agent's turn to end, not only for the abort", async () => {
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
+    let taskSignal: AbortSignal | undefined
+    let finish!: () => void
+    executeOnExternalAgentMock.mockImplementation(
+      (_prompt: string, options: { signal: AbortSignal }) => {
+        taskSignal = options.signal
+        return new Promise((resolve) => {
+          finish = () => resolve({ success: false, error: "aborted" })
+        })
+      }
+    )
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    let sending: Promise<unknown>
+    await act(async () => {
+      sending = result.current.send("hi", undefined, { sessionId: "sess-1" })
+      await flush()
+    })
+    await waitFor(() => expect(taskSignal).toBeDefined())
+    await act(async () => {
+      await result.current.stop("sess-1")
+    })
+    expect(taskSignal!.aborted).toBe(true)
+    let stopped = false
+    void holdChatLeaseUntilStoppedMock.mock.calls[0][1].then(() => (stopped = true))
+    await flush()
+    expect(stopped).toBe(false)
+    finish()
+    await act(async () => {
+      await sending
+    })
+    await flush()
+    expect(stopped).toBe(true)
+  })
+
+  it("cancelling a turn from the execution monitor stops an external agent like Stop does", async () => {
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
+    let taskSignal: AbortSignal | undefined
+    executeOnExternalAgentMock.mockImplementation(
+      (_prompt: string, options: { signal: AbortSignal }) => {
+        taskSignal = options.signal
+        return new Promise((resolve) =>
+          options.signal.addEventListener(
+            "abort",
+            () => resolve({ success: false, error: "aborted" }),
+            { once: true }
+          )
+        )
+      }
+    )
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    let sending: Promise<unknown>
+    await act(async () => {
+      sending = result.current.send("hi", undefined, { sessionId: "sess-1" })
+      await flush()
+    })
+    await waitFor(() => expect(taskSignal).toBeDefined())
+    // What the broker calls when the lease is cancelled.
+    const { onCancel } = acquireChatLeaseMock.mock.calls.at(-1)![0] as { onCancel(): void }
+    await act(async () => {
+      onCancel()
+      await sending
+    })
+    expect(taskSignal!.aborted).toBe(true)
+    expect(chatState.setSessionStatus).toHaveBeenCalledWith("sess-1", "idle", {
+      turnOutcome: "interrupted",
+    })
+    expect(interruptSessionMock).not.toHaveBeenCalled()
+  })
+
+  it("cancelling a turn from the execution monitor stops a standalone turn", async () => {
+    standaloneFlag.value = true
+    let signal: AbortSignal | undefined
+    runStandaloneTurnMock.mockImplementation(async (args?: unknown) => {
+      signal = (args as { signal: AbortSignal }).signal
+      await new Promise(() => {})
+    })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      void result.current.send("hello")
+    })
+    await waitFor(() => expect(signal).toBeDefined())
+    const { onCancel } = acquireChatLeaseMock.mock.calls.at(-1)![0] as { onCancel(): void }
+    await act(async () => {
+      onCancel()
+      await flush()
+    })
+    expect(signal!.aborted).toBe(true)
     expect(interruptSessionMock).not.toHaveBeenCalled()
   })
 

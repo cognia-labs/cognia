@@ -431,6 +431,7 @@ export function useAgentChat() {
    */
   const sendRef = useRef<SendFn | null>(null)
   const ownedContinuationRef = useRef<SendFn | null>(null)
+  const stopRef = useRef<((sessionId: string) => Promise<void>) | null>(null)
   // Joins one exact lease (the turn that emitted a frame) or re-enters admission.
   const continueFromLeaseRef = useRef<
     ((lease: DesktopTurnLease | undefined, args: Parameters<SendFn>) => ReturnType<SendFn>) | null
@@ -722,6 +723,7 @@ export function useAgentChat() {
           pendingBranchTagRef,
           pendingBranchOwnerRef,
           ownedContinuationRef,
+          stopRef,
           sharedApprovalResponseRef,
           squadWatchersRef,
           standaloneAbortRef,
@@ -1183,6 +1185,7 @@ export function useAgentChat() {
           messagesMirrorRef,
           checkoutAbortRef,
           hostStateTurnsRef,
+          externalTurnSettlementsRef,
           registry,
           abortRunningTurn,
         },
@@ -1190,6 +1193,9 @@ export function useAgentChat() {
       ),
     [store, registry, abortRunningTurn, tSteer]
   )
+  useEffect(() => {
+    stopRef.current = stop
+  }, [stop])
 
   // "Interrupt & steer now": cut the running turn short so its settle replays
   // the queued steer immediately, instead of waiting for the turn to finish.

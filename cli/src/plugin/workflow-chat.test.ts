@@ -71,6 +71,9 @@ it("hydrates the bound session, filters other sessions and flushes the latest pa
     expect.objectContaining({ registry: chat.registry }),
     "s"
   )
+  // Cancelling the turn from an execution list takes the same way.
+  await chat.stopRef.current?.("s")
+  expect(stopChatTurn).toHaveBeenCalledTimes(2)
   const next: UIMessage[] = [
     ...history,
     { id: "a", role: "assistant", parts: [{ type: "text", text: "Answer" }] },

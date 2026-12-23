@@ -2,6 +2,7 @@ import {
   acquireChatLease,
   cancelQueuedChatTurn,
   hasChatLease,
+  holdChatLeaseUntilStopped,
   isChatTurnQueued,
   isQueuedChatTurnCancellation,
   releaseChatLease,
@@ -109,6 +110,139 @@ describe("chat-lease — a turn that has to wait", () => {
     // Nothing is left waiting on the tree.
     expect(broker.slotQueueLength("dir:/repo")).toBe(0)
     expect(cancelQueuedChatTurn("s")).toBe(false)
+  })
+})
+
+describe("chat-lease — a stopped turn that is still winding down", () => {
+  const TREE = "dir:/repo"
+  /** A turn in `TREE`, and another conversation waiting for that directory. */
+  async function stoppedWithAWaiter() {
+    const broker = getExecutionBroker()
+    await acquireChatLease({ sessionId: "s", label: "stopped", slotKey: TREE })
+    setStatus("s", "streaming")
+    let admitted = false
+    const other = broker
+      .acquire({ kind: "chat", label: "other", sessionId: "other", slotKey: TREE })
+      .then((lease) => {
+        admitted = true
+        return lease
+      })
+    let ended!: () => void
+    const stopped = new Promise<void>((resolve) => (ended = resolve))
+    return { broker, other, ended, stopped, isAdmitted: () => admitted }
+  }
+  const settle = async () => {
+    for (let round = 0; round < 4; round += 1) await Promise.resolve()
+  }
+
+  it("keeps the directory until the turn has really ended", async () => {
+    const h = await stoppedWithAWaiter()
+    holdChatLeaseUntilStopped("s", h.stopped, 5_000)
+    setStatus("s", "idle")
+    await settle()
+    expect(h.isAdmitted()).toBe(false)
+    h.ended()
+    await h.other
+    expect(hasChatLease("s")).toBe(false)
+  })
+
+  it("gives the directory up after the deadline when no end is ever reported", async () => {
+    jest.useFakeTimers()
+    try {
+      const h = await stoppedWithAWaiter()
+      holdChatLeaseUntilStopped("s", h.stopped, 5_000)
+      setStatus("s", "idle")
+      jest.advanceTimersByTime(4_999)
+      await settle()
+      expect(h.isAdmitted()).toBe(false)
+      jest.advanceTimersByTime(1)
+      await h.other
+      expect(hasChatLease("s")).toBe(false)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("treats a failed interrupt as the end of the wait", async () => {
+    const h = await stoppedWithAWaiter()
+    holdChatLeaseUntilStopped("s", Promise.reject(new Error("sidecar gone")), 5_000)
+    setStatus("s", "idle")
+    await h.other
+    expect(hasChatLease("s")).toBe(false)
+  })
+
+  it("leaves a turn that never went idle to its own settle", async () => {
+    await acquireChatLease({ sessionId: "s", label: "x", slotKey: TREE })
+    setStatus("s", "streaming")
+    holdChatLeaseUntilStopped("s", Promise.resolve(), 5_000)
+    await settle()
+    expect(hasChatLease("s")).toBe(true)
+    setStatus("s", "idle")
+    expect(hasChatLease("s")).toBe(false)
+  })
+
+  it("queues the conversation's own next turn behind the stopped one", async () => {
+    const broker = getExecutionBroker()
+    await acquireChatLease({ sessionId: "s", label: "stopped", slotKey: TREE })
+    setStatus("s", "streaming")
+    let ended!: () => void
+    holdChatLeaseUntilStopped("s", new Promise<void>((resolve) => (ended = resolve)), 5_000)
+    setStatus("s", "idle")
+    const onQueued = jest.fn()
+    let admitted = false
+    const next = acquireChatLease({ sessionId: "s", label: "next", slotKey: TREE, onQueued }).then(
+      () => (admitted = true)
+    )
+    expect(onQueued).toHaveBeenCalledTimes(1)
+    expect(onQueued).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reason: "slot",
+        slotKey: TREE,
+        holder: expect.objectContaining({ label: "stopped" }),
+      })
+    )
+    expect(isChatTurnQueued("s")).toBe(true)
+    await settle()
+    expect(admitted).toBe(false)
+    ended()
+    await next
+    expect(isChatTurnQueued("s")).toBe(false)
+    // A lease of its own: the stopped turn's end did not take it away.
+    expect(broker.list()).toEqual([
+      expect.objectContaining({ label: "next", sessionId: "s", state: "running" }),
+    ])
+    expect(broker.permitsInUse()).toBe(1)
+    let otherAdmitted = false
+    void broker
+      .acquire({ kind: "chat", label: "other", sessionId: "other", slotKey: TREE })
+      .then(() => (otherAdmitted = true))
+    await settle()
+    expect(otherAdmitted).toBe(false)
+  })
+
+  it("lets the user take that next message back while it waits", async () => {
+    await acquireChatLease({ sessionId: "s", label: "stopped", slotKey: TREE })
+    setStatus("s", "streaming")
+    let ended!: () => void
+    holdChatLeaseUntilStopped("s", new Promise<void>((resolve) => (ended = resolve)), 5_000)
+    setStatus("s", "idle")
+    const next = acquireChatLease({ sessionId: "s", label: "next", slotKey: TREE })
+    expect(cancelQueuedChatTurn("s")).toBe(true)
+    const error = await next.catch((reason: unknown) => reason)
+    expect(isQueuedChatTurnCancellation(error)).toBe(true)
+    expect(isChatTurnQueued("s")).toBe(false)
+    ended()
+    await settle()
+    expect(getExecutionBroker().list()).toEqual([])
+  })
+
+  it("holds nothing for a turn that has no directory", async () => {
+    await acquireChatLease({ sessionId: "s", label: "x" })
+    setStatus("s", "streaming")
+    holdChatLeaseUntilStopped("s", new Promise(() => {}), 5_000)
+    setStatus("s", "idle")
+    expect(hasChatLease("s")).toBe(false)
+    expect(() => holdChatLeaseUntilStopped("never-held", Promise.resolve(), 1)).not.toThrow()
   })
 })
 

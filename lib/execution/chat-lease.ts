@@ -43,6 +43,17 @@ const held = new Map<string, HeldChatLease>()
  * and the admission (or cancellation) that ends it.
  */
 const queued = new Map<string, AbortController>()
+
+/** A Stop whose turn has not proven its end. See {@link holdChatLeaseUntilStopped}. */
+interface PendingStop {
+  /** How the turn settled for the user, once its session left the active state. */
+  outcome?: "ok" | "error"
+  /** Resolves once the lease no longer waits for this stop. */
+  over: Promise<void>
+  finish: () => void
+}
+
+const stopping = new Map<string, PendingStop>()
 let watcherInstalled = false
 let unsubscribeWatcher: (() => void) | null = null
 
@@ -55,8 +66,14 @@ function ensureWatcher(): void {
     if (held.size === 0) return
     for (const [sessionId, entry] of [...held.entries()]) {
       const status = state.sessions[sessionId]?.status ?? "idle"
+      const stop = stopping.get(sessionId)
       if (ACTIVE_STATUSES.has(status)) {
         entry.sawActive = true
+        if (stop) stop.outcome = undefined
+        continue
+      }
+      if (stop && entry.sawActive) {
+        stop.outcome = status === "error" ? "error" : "ok"
         continue
       }
       // Settled (idle / error). Only release once we've seen the turn run, so
@@ -114,12 +131,18 @@ export interface AcquireChatLeaseParams {
  * exemption already covers the streaming session). Resolves once admitted;
  * because `send()` gates on {@link ExecutionBroker.isAtCapacity} first, this
  * normally resolves immediately.
+ *
+ * A stopped turn that is still winding down is not continued: the session's
+ * next turn waits for it, shown and withdrawable like any other wait.
  */
 export async function acquireChatLease(
   params: AcquireChatLeaseParams,
   broker: ExecutionBroker = getExecutionBroker()
 ): Promise<void> {
   ensureWatcher()
+  const stopped = held.get(params.sessionId)
+  const stop = stopping.get(params.sessionId)
+  if (stopped && stop?.outcome) await waitForStopped(params, stopped, stop, broker)
   if (held.has(params.sessionId)) return
   const request: ExecutionLeaseRequest = {
     kind: params.kind ?? "chat",
@@ -147,6 +170,38 @@ export async function acquireChatLease(
     if (waiting && queued.get(params.sessionId) === waiting) queued.delete(params.sessionId)
   }
   hold(lease, params)
+}
+
+async function waitForStopped(
+  params: AcquireChatLeaseParams,
+  stopped: HeldChatLease,
+  stop: PendingStop,
+  broker: ExecutionBroker
+): Promise<void> {
+  const { sessionId } = params
+  const waiting = new AbortController()
+  queued.set(sessionId, waiting)
+  const slotKey = stopped.params.slotKey ?? ""
+  params.onQueued?.({
+    reason: "slot",
+    slotKey,
+    holder: broker.list().find((leg) => leg.id === stopped.lease.id) ?? null,
+    ahead: broker.slotQueueLength(slotKey),
+  })
+  try {
+    await Promise.race([
+      stop.over,
+      new Promise<never>((_, reject) =>
+        waiting.signal.addEventListener(
+          "abort",
+          () => reject(new ExecutionAbortError("withdrawn while the stopped turn ends")),
+          { once: true }
+        )
+      ),
+    ])
+  } finally {
+    if (queued.get(sessionId) === waiting) queued.delete(sessionId)
+  }
 }
 
 /** Keep `lease` for the session's turn until the watcher sees it settle. */
@@ -236,8 +291,44 @@ export function releaseChatLease(
   held.delete(sessionId)
 }
 
+/**
+ * Keep a stopped turn's directory until `stopped` settles, at most `timeoutMs`.
+ *
+ * Stop shows the session as idle at once, and idle is what releases its lease.
+ * The agent is then still running: its interrupt has not even been sent. A
+ * turn waiting for that directory would start beside it. Call this BEFORE the
+ * session goes idle. A stop that never proves its end leaves the directory
+ * usable after the deadline (ADR-0255).
+ *
+ * No-op for a turn without a directory: nobody waits for one of those.
+ */
+export function holdChatLeaseUntilStopped(
+  sessionId: string,
+  stopped: Promise<unknown>,
+  timeoutMs: number
+): void {
+  if (!held.get(sessionId)?.params.slotKey || stopping.has(sessionId)) return
+  let resolveOver!: () => void
+  const over = new Promise<void>((resolve) => (resolveOver = resolve))
+  const stop: PendingStop = {
+    over,
+    finish: () => {
+      if (stopping.get(sessionId) !== stop) return
+      clearTimeout(timer)
+      stopping.delete(sessionId)
+      // Without an outcome the session never went idle: the watcher's to settle.
+      if (stop.outcome) releaseChatLease(sessionId, stop.outcome)
+      resolveOver()
+    },
+  }
+  const timer = setTimeout(stop.finish, timeoutMs)
+  stopping.set(sessionId, stop)
+  void stopped.then(stop.finish, stop.finish)
+}
+
 /** Tear down all held leases + the watcher (tests only). */
 export function __resetChatLeasesForTesting(): void {
+  for (const stop of [...stopping.values()]) stop.finish()
   for (const entry of held.values()) entry.lease.release("ok")
   held.clear()
   for (const waiting of queued.values()) waiting.abort()
