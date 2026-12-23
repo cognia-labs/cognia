@@ -317,3 +317,26 @@ it("settles when a socket closes silently before TLS negotiation", async () => {
     connect.mockRestore()
   }
 })
+
+it.each([undefined, "ab".repeat(32)])(
+  "ends a request the Host never answers at its deadline (pin: %s)",
+  async (serverFingerprint) => {
+    const held: net.Socket[] = []
+    const server = net.createServer((socket) => held.push(socket))
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const { port } = server.address() as net.AddressInfo
+    const scheme = serverFingerprint ? "https" : "http"
+    try {
+      await expect(
+        new CompanionWorkerTransport().fetch(`${scheme}://127.0.0.1:${port}/api`, {
+          method: "POST",
+          timeoutMs: 50,
+          ...(serverFingerprint ? { serverFingerprint } : {}),
+        })
+      ).rejects.toMatchObject({ name: "TimeoutError" })
+    } finally {
+      for (const socket of held) socket.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+)

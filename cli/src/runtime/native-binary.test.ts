@@ -18,8 +18,15 @@ describe("nativeBinaryName", () => {
 
 describe("bundledCandidates", () => {
   it("covers both the single-file and the chunks bundle layout", () => {
-    const candidates = bundledCandidates("file:///opt/app/chunks/entry.mjs", "helper")
+    const candidates = bundledCandidates(
+      "file:///opt/app/chunks/entry.mjs",
+      "helper",
+      "linux",
+      "x64"
+    )
     expect(candidates).toEqual([
+      path.join("/opt/app/chunks/native/linux-x64", "helper"),
+      path.join("/opt/app/native/linux-x64", "helper"),
       path.join("/opt/app/chunks", "helper"),
       path.join("/opt/app/chunks", "..", "helper"),
     ])
@@ -48,7 +55,7 @@ describe("defaultNativeCandidates", () => {
   it("omits the override when unset rather than emitting an empty candidate", () => {
     const candidates = defaultNativeCandidates({ ...options, env: { NODE_ENV: "test" } })
     expect(candidates).not.toContain("")
-    expect(candidates[0]).toBe(path.join("/opt/app", "cognia-sandbox-exec"))
+    expect(candidates[0]).toBe(path.join("/opt/app/native/linux-arm64", "cognia-sandbox-exec"))
   })
 
   it("puts the repo target directories last so a stale debug build never wins", () => {

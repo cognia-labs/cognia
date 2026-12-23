@@ -1,503 +1,605 @@
 /**
- * Worker daemon lifecycle manager: start, stop, status reporting, log rotation/reading, and garbage collection.
- */
-
-import fs from "node:fs"
-import path from "node:path"
-import { spawn as nodeSpawn, type ChildProcess } from "node:child_process"
-
-import { connectWorker, type WorkerConnectOptions } from "./worker-connect"
-import { detectVersionDrift, watchVersionDrift, type VersionDrift } from "./version-drift"
-import {
-  clearDaemonState,
-  daemonPaths,
-  defaultIsAlive,
-  ensureDaemonRoot,
-  normalizeProfile,
-  readDaemonMeta,
-  readDaemonStatus,
-  writeDaemonMeta,
-  type DaemonPaths,
-  type DaemonStateIo,
-  type DaemonStatus,
-} from "./daemon-state"
-
-/**
- * Process lifecycle for `cognia-agent worker`.
+ * Process lifecycle of `cognia-agent worker daemon`: start, stop, pause,
+ * restart, status and logs of the one process that owns a worker profile.
  *
- * `worker connect` maintains its own reconnect loop, so the connection was
- * never the fragile part — the *process* was. A worker started from a terminal
- * dies with that terminal, and a machine that quietly leaves the fleet still
- * shows as an enrolled host, so runs get placed on it and wait.
+ * `connectWorker` keeps the connection; this owns the process around it. A
+ * worker started from a terminal dies with that terminal, and a machine that
+ * quietly leaves the fleet still shows as an enrolled host.
  */
 
-/** How often a running daemon checks whether a newer CLI was installed under it. */
-const DRIFT_POLL_MS = 10 * 60 * 1000
-/** Grace period before a daemon that ignored SIGTERM is killed outright. */
-const STOP_GRACE_MS = 10_000
-const STOP_POLL_MS = 100
-/** Rotate a daemon log once it passes this size; keep one previous generation. */
-const MAX_LOG_BYTES = 8 * 1024 * 1024
+import { randomUUID } from "node:crypto"
+import { spawn } from "node:child_process"
+import fs from "node:fs"
+import { Writable } from "node:stream"
 
-export interface DaemonRuntimeIo {
-  spawn?: typeof nodeSpawn
-  isAlive?: (pid: number) => boolean
-  kill?: (pid: number, signal: NodeJS.Signals) => void
-  now?: () => number
-  sleep?: (ms: number) => Promise<void>
-  openLog?: (file: string) => number
-  statSync?: (file: string) => { size: number }
-  renameSync?: (from: string, to: string) => void
-  existsSync?: (file: string) => boolean
-  readFileSync?: (file: string) => string
-  writeFileSync?: (file: string, data: string, options: { mode: number }) => void
-  mkdirSync?: (dir: string, options: { recursive: true; mode: number }) => void
-  rmSync?: (file: string, options: { force: true }) => void
-  execPath?: string
-  scriptPath?: string
-  version?: string
-  pid?: number
+import { captureProcessOutput, RotatingLog, rotateLog, tailLines } from "./daemon-log"
+import {
+  installWorkerService,
+  startWorkerService,
+  stopWorkerService,
+  uninstallWorkerService,
+  workerDaemonArgv,
+  workerServiceState,
+  type ServiceIo,
+  type ServiceState,
+  type WorkerLaunch,
+} from "./daemon-service"
+import {
+  claimDevice,
+  claimProfile,
+  crashOf,
+  daemonPaths,
+  normalizeProfile,
+  profileIsOwned,
+  readControl,
+  readExit,
+  readRecord,
+  recordExit,
+  watchControl,
+  writeControl,
+  writeRecord,
+  type DaemonExit,
+  type DaemonPaths,
+  type DaemonRecord,
+  type WorkerActivity,
+} from "./daemon-state"
+import { installedVersion, watchVersionDrift } from "./version-drift"
+import { connectWorker, type WorkerConnectOptions, type WorkerHold } from "./worker-connect"
+
+/** How often a supervised daemon checks whether another CLI was installed under it. */
+const DRIFT_POLL_MS = 10 * 60 * 1000
+/** Grace period before a daemon that ignores a stop is killed outright. */
+const STOP_GRACE_MS = 10_000
+const KILL_GRACE_MS = 5_000
+/** How long `start` waits to learn whether the daemon reached its Host. */
+const START_WAIT_MS = 20_000
+const POLL_MS = 100
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+async function waitUntil(done: () => boolean, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (!done()) {
+    if (Date.now() >= deadline) return false
+    await sleep(POLL_MS)
+  }
+  return true
 }
 
-export interface StartDaemonOptions {
+/** A socket URL carries its ticket; no log line or status may repeat it. */
+function withoutTicket(message: string): string {
+  return message.replace(/([?&]ticket=)[^&\s"']+/g, "$1***")
+}
+
+function errorMessage(error: unknown): string {
+  return withoutTicket(error instanceof Error ? error.message : String(error))
+}
+
+class Hold implements WorkerHold {
+  private readonly reasons = new Set<string>()
+  private readonly listeners = new Set<() => void>()
+
+  get held(): boolean {
+    return this.reasons.size > 0
+  }
+
+  set(reason: string, held: boolean): void {
+    if (this.reasons.has(reason) === held) return
+    if (held) this.reasons.add(reason)
+    else this.reasons.delete(reason)
+    for (const listener of [...this.listeners]) listener()
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+}
+
+/** Who watches this daemon: its terminal, nobody, or a login service. */
+export type DaemonMode = "foreground" | "detached" | "supervised"
+
+export interface RunDaemonOptions {
   home: string
   profile?: string
-  /** Run the connection in this process instead of spawning a detached child. */
-  foreground?: boolean
-  connectOptions: Omit<WorkerConnectOptions, "signal">
+  mode: DaemonMode
+  scriptPath: string
+  version: string
+  connectOptions: Omit<WorkerConnectOptions, "signal" | "hold" | "onActivity">
   signal?: AbortSignal
   connect?: typeof connectWorker
-  /**
-   * Poll interval for the version-drift watcher. Zero disables it, which is
-   * what a caller with no login service configured wants: exiting for a
-   * restart nobody performs would just take the worker offline.
-   */
   driftPollMs?: number
-  onVersionRestart?: (drift: VersionDrift) => void
+}
+
+/** Be the daemon of a profile until told to stop. Null: another process is. */
+export async function runWorkerDaemon(options: RunDaemonOptions): Promise<DaemonExit | null> {
+  const profile = normalizeProfile(options.profile)
+  const paths = daemonPaths(options.home, profile)
+  fs.mkdirSync(paths.root, { recursive: true, mode: 0o700 })
+  const releaseProfile = await claimProfile(paths)
+  if (!releaseProfile) return null
+
+  const crashed = readRecord(paths)
+  if (crashed) recordExit(paths, crashOf(crashed))
+
+  const startedAt = Date.now()
+  const version = installedVersion(options.scriptPath) ?? options.version
+  const log = new RotatingLog(paths.logFile)
+  const releaseOutput = options.mode === "foreground" ? undefined : captureProcessOutput(log)
+  const diagnostic =
+    options.mode === "foreground"
+      ? new Writable({
+          write(chunk, _encoding, done) {
+            log.write(chunk)
+            process.stderr.write(chunk, () => done())
+          },
+        })
+      : log
+  let record: DaemonRecord = {
+    instanceId: randomUUID(),
+    pid: process.pid,
+    profile,
+    startedAt,
+    version,
+    supervised: options.mode === "supervised",
+    phase: "starting",
+    phaseSince: startedAt,
+  }
+  const event = (name: string, fields: Record<string, unknown> = {}) =>
+    diagnostic.write(
+      `${JSON.stringify({ at: Date.now(), instance: record.instanceId, event: name, ...fields })}\n`
+    )
+  const publish = (update: Partial<WorkerActivity>) => {
+    const phaseChanged = update.phase !== undefined && update.phase !== record.phase
+    const lastError = update.lastError && {
+      ...update.lastError,
+      message: withoutTicket(update.lastError.message),
+    }
+    record = {
+      ...record,
+      ...update,
+      ...(phaseChanged ? { phaseSince: Date.now() } : {}),
+      ...(lastError ? { lastError } : {}),
+      // The first time counts: it is how long this run took to be useful.
+      readyAt: record.readyAt ?? update.readyAt,
+    }
+    writeRecord(paths, record)
+    if (lastError) event("fault", { message: lastError.message })
+    if (phaseChanged) event("phase", { phase: record.phase })
+  }
+
+  const stop = new AbortController()
+  const hold = new Hold()
+  const applyControl = () => {
+    const control = readControl(paths)
+    hold.set("paused", control.paused)
+    if (control.stopInstance === record.instanceId) stop.abort()
+  }
+  const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal
+  let nextVersion: string | undefined
+  const cleanup: Array<() => void> = []
+  let exit: DaemonExit | undefined
+  try {
+    writeRecord(paths, record)
+    event("started", { version, pid: process.pid, mode: options.mode })
+    cleanup.push(watchControl(paths, applyControl))
+    applyControl()
+    cleanup.push(await claimDevice(options.connectOptions.deviceConfigPath))
+    // Only a supervisor brings the new version up after this process leaves,
+    // and Task Scheduler does not relaunch a task that ended well. Everyone
+    // else sees the drift in `status` and restarts when it suits them.
+    if (options.mode === "supervised" && process.platform !== "win32") {
+      cleanup.push(
+        watchVersionDrift({
+          startedFrom: version,
+          scriptPath: options.scriptPath,
+          intervalMs: options.driftPollMs ?? DRIFT_POLL_MS,
+          onDrift: (installed) => {
+            nextVersion = installed
+            event("version_restart", { from: version, to: installed })
+            hold.set("version", true)
+          },
+        })
+      )
+    }
+    await (options.connect ?? connectWorker)({
+      ...options.connectOptions,
+      diagnostic,
+      signal,
+      hold,
+      onActivity: (update) => {
+        publish(update)
+        // Paused with a new version waiting: every turn is done, so go.
+        if (update.phase === "paused" && nextVersion !== undefined) stop.abort()
+      },
+    })
+    exit = {
+      instanceId: record.instanceId,
+      startedAt,
+      endedAt: Date.now(),
+      reason: nextVersion === undefined ? "stopped" : "version_restart",
+      ...(record.readyAt ? { readyAt: record.readyAt } : {}),
+    }
+    return exit
+  } catch (error) {
+    exit = {
+      instanceId: record.instanceId,
+      startedAt,
+      endedAt: Date.now(),
+      reason: "failed",
+      error: errorMessage(error),
+      ...(record.readyAt ? { readyAt: record.readyAt } : {}),
+    }
+    throw error
+  } finally {
+    for (const undo of cleanup.reverse()) undo()
+    if (exit) {
+      event("exited", { reason: exit.reason, ...(exit.error ? { message: exit.error } : {}) })
+      recordExit(paths, exit)
+    }
+    releaseOutput?.()
+    log.destroy()
+    releaseProfile()
+  }
 }
 
 export interface StartDaemonResult {
   started: boolean
   alreadyRunning: boolean
-  pid: number
   profile: string
+  pid?: number
+  phase?: DaemonRecord["phase"]
+  /** Why it did not start, or what keeps it from its Host. */
+  error?: string
   logFile: string
 }
 
-function runtime(io: DaemonRuntimeIo) {
-  return {
-    spawn: io.spawn ?? nodeSpawn,
-    isAlive: io.isAlive ?? defaultIsAlive,
-    kill: io.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal)),
-    now: io.now ?? Date.now,
-    sleep:
-      io.sleep ??
-      ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.())),
-    openLog: io.openLog ?? ((file: string) => fs.openSync(file, "a", 0o600)),
-    statSync: io.statSync ?? ((file: string) => fs.statSync(file)),
-    renameSync: io.renameSync ?? ((from: string, to: string) => fs.renameSync(from, to)),
-    existsSync: io.existsSync ?? fs.existsSync,
-    readFileSync: io.readFileSync ?? ((file: string) => fs.readFileSync(file, "utf8")),
-    execPath: io.execPath ?? process.execPath,
-    scriptPath: io.scriptPath ?? process.argv[1] ?? "",
-    version: io.version ?? "unknown",
-    pid: io.pid ?? process.pid,
-  }
+export interface DaemonCommandDeps {
+  spawn?: typeof spawn
+  service?: ServiceIo
+  startWaitMs?: number
+  stopGraceMs?: number
 }
 
-/**
- * The daemon-state half of `DaemonRuntimeIo`.
- *
- * The pidfile/meta helpers take their own `DaemonStateIo`, and passing them
- * nothing meant every injected `existsSync` / `readFileSync` / `writeFileSync`
- * / `mkdirSync` / `rmSync` stub was ignored and the real filesystem used —
- * while `readDaemonStatus` did forward `isAlive`, so the gap read as
- * intentional. Projecting once keeps the two seams in step.
- */
-function stateIo(io: DaemonRuntimeIo): DaemonStateIo {
-  return {
-    ...(io.existsSync ? { existsSync: io.existsSync } : {}),
-    ...(io.readFileSync ? { readFileSync: io.readFileSync } : {}),
-    ...(io.writeFileSync ? { writeFileSync: io.writeFileSync } : {}),
-    ...(io.mkdirSync ? { mkdirSync: io.mkdirSync } : {}),
-    ...(io.rmSync ? { rmSync: io.rmSync } : {}),
-    ...(io.isAlive ? { isAlive: io.isAlive } : {}),
-  }
-}
-
-/**
- * Cap a daemon log before it is appended to.
- *
- * A long-lived worker writes a reconnect line per attempt; on a flaky network
- * that is unbounded growth on a machine nobody logs into. One previous
- * generation is kept so a crash's context survives the rotation that follows
- * it.
- */
-export function rotateDaemonLog(file: string, io: DaemonRuntimeIo = {}): boolean {
-  const rt = runtime(io)
-  if (!rt.existsSync(file)) return false
-  let size = 0
-  try {
-    size = rt.statSync(file).size
-  } catch {
-    return false
-  }
-  if (size <= MAX_LOG_BYTES) return false
-  try {
-    rt.renameSync(file, `${file}.1`)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** Spawn a detached background worker daemon process and persist its metadata. */
+/** Start the profile's daemon in the background and wait for what became of it. */
 export async function startWorkerDaemon(
-  options: StartDaemonOptions,
-  io: DaemonRuntimeIo = {}
+  launch: WorkerLaunch,
+  deps: DaemonCommandDeps = {}
 ): Promise<StartDaemonResult> {
-  const rt = runtime(io)
-  const profile = normalizeProfile(options.profile)
-  const paths = daemonPaths(options.home, profile)
-  ensureDaemonRoot(paths, stateIo(io))
-
-  const existing = readDaemonStatus(options.home, profile, {
-    ...stateIo(io),
-    isAlive: rt.isAlive,
-  })
-  if (existing.running) {
+  const profile = normalizeProfile(launch.profile)
+  const paths = daemonPaths(launch.home, profile)
+  fs.mkdirSync(paths.root, { recursive: true, mode: 0o700 })
+  const base = { profile, logFile: paths.logFile }
+  if (profileIsOwned(paths)) {
+    const owner = readRecord(paths)
     return {
+      ...base,
       started: false,
       alreadyRunning: true,
-      pid: existing.pid ?? 0,
-      profile,
-      logFile: paths.logFile,
+      ...(owner ? { pid: owner.pid, phase: owner.phase } : {}),
     }
   }
-  // A stale pidfile from a crash must not block a restart.
-  if (existing.stalePid !== undefined) clearDaemonState(paths, stateIo(io))
 
-  if (options.foreground) {
-    writeDaemonMeta(
-      paths,
-      {
-        pid: rt.pid,
-        profile,
-        startedAt: rt.now(),
-        argv: [rt.execPath, rt.scriptPath, "worker", "daemon", "start", "--foreground"],
-        version: rt.version,
-      },
-      stateIo(io)
-    )
-
-    // The connection loop reconnects forever, so a version restart has to come
-    // from outside it: the watcher aborts the loop at the first idle moment and
-    // the login service brings the new code up (launchd `KeepAlive`, systemd
-    // `Restart=always`). A Windows logon task does not restart within a
-    // session, so there the new version lands at next logon — `daemon status`
-    // reports the drift either way.
-    const restart = new AbortController()
-    const composed = composeSignals(options.signal, restart.signal)
-    let activeTurns = () => 0
-    const pollMs = options.driftPollMs ?? DRIFT_POLL_MS
-    const stopDriftWatch =
-      pollMs > 0
-        ? watchVersionDrift({
-            runningVersion: rt.version,
-            scriptPath: rt.scriptPath,
-            intervalMs: pollMs,
-            activeTurns: () => activeTurns(),
-            onRestartReady: (drift) => {
-              options.onVersionRestart?.(drift)
-              restart.abort()
-            },
-          })
-        : () => undefined
-
+  const since = Date.now()
+  let ended: string | undefined
+  if (workerServiceState(launch, deps.service).installed) {
+    // The login service owns this profile. A second, detached daemon would
+    // fight it for the profile at the next login.
+    await startWorkerService(launch, deps.service)
+  } else {
+    // Only what bypasses the daemon's own log lands here: a crash of the
+    // runtime itself, or a failure before the log is open.
+    rotateLog(paths.errorLogFile)
+    const output = fs.openSync(paths.errorLogFile, "a", 0o600)
     try {
-      await (options.connect ?? connectWorker)({
-        ...options.connectOptions,
-        onRuntimeReady: (probe) => {
-          activeTurns = () => probe.activeTurns()
-        },
-        signal: composed,
+      const [command, ...args] = workerDaemonArgv(launch, "detached")
+      const child = (deps.spawn ?? spawn)(command!, args, {
+        detached: true,
+        stdio: ["ignore", output, output],
       })
+      child.once("error", (error) => (ended = error.message))
+      child.once("exit", (code, signal) => (ended ??= `it exited with ${signal ?? `code ${code}`}`))
+      child.unref()
     } finally {
-      stopDriftWatch()
-      clearDaemonState(paths, stateIo(io))
+      fs.closeSync(output)
     }
-    return { started: true, alreadyRunning: false, pid: rt.pid, profile, logFile: paths.logFile }
   }
 
-  rotateDaemonLog(paths.logFile, io)
-  rotateDaemonLog(paths.errorLogFile, io)
-  const out = rt.openLog(paths.logFile)
-  const err = rt.openLog(paths.errorLogFile)
-  const child: ChildProcess = rt.spawn(
-    rt.execPath,
-    [rt.scriptPath, "worker", "daemon", "start", "--foreground", "--profile", profile],
-    {
-      // Detached + its own session: the daemon must outlive the shell that
-      // launched it, which is the entire reason this command exists.
-      detached: true,
-      stdio: ["ignore", out, err],
+  const current = () => {
+    const record = profileIsOwned(paths) ? readRecord(paths) : null
+    return record && record.startedAt >= since ? record : null
+  }
+  const failure = () => {
+    const exit = readExit(paths)
+    return exit?.endedAt !== undefined && exit.endedAt >= since ? exit : undefined
+  }
+  await waitUntil(() => {
+    const phase = current()?.phase
+    if (phase !== undefined && phase !== "starting" && phase !== "connecting") return true
+    return ended !== undefined || failure() !== undefined
+  }, deps.startWaitMs ?? START_WAIT_MS)
+  const record = current()
+  if (record) {
+    return {
+      ...base,
+      started: true,
+      alreadyRunning: false,
+      pid: record.pid,
+      phase: record.phase,
+      ...(record.phase === "reconnecting" && record.lastError
+        ? { error: record.lastError.message }
+        : {}),
     }
-  )
-  child.unref()
-  const pid = child.pid ?? 0
-  if (!pid) throw new Error("worker daemon did not start")
-  // The child rewrites this record with its own metadata once it is up; writing
-  // it here means `status` and `stop` work during the startup window too.
-  writeDaemonMeta(
-    paths,
-    {
-      pid,
-      profile,
-      startedAt: rt.now(),
-      argv: [rt.execPath, rt.scriptPath, "worker", "daemon", "start", "--foreground"],
-      version: rt.version,
-    },
-    stateIo(io)
-  )
-  return { started: true, alreadyRunning: false, pid, profile, logFile: paths.logFile }
+  }
+  return {
+    ...base,
+    started: false,
+    alreadyRunning: false,
+    error:
+      failure()?.error ??
+      (tailLines(paths.errorLogFile, 5).join("\n") || ended || "it did not report in time"),
+  }
 }
 
 export interface StopDaemonResult {
   stopped: boolean
-  pid?: number
   profile: string
-  /** True when the daemon had to be killed after ignoring SIGTERM. */
+  pid?: number
+  /** True when the daemon had to be killed after ignoring the request. */
   forced?: boolean
-  /**
-   * True when there was no live daemon to stop (never started, or only a stale
-   * pidfile). Distinguishes "stop was a no-op" from a failed stop so callers can
-   * treat the idempotent case as success instead of `stopped:false` ambiguity.
-   */
+  /** True when there was nothing to stop, which is a success. */
   notRunning?: boolean
 }
 
-/** Gracefully stop a running worker daemon process and clean up its state files. */
-export async function stopWorkerDaemon(
-  home: string,
-  profile: string | undefined,
-  io: DaemonRuntimeIo = {}
-): Promise<StopDaemonResult> {
-  const rt = runtime(io)
-  const normalized = normalizeProfile(profile)
-  const paths = daemonPaths(home, normalized)
-  const meta = readDaemonMeta(paths, stateIo(io))
-  if (!meta) return { stopped: false, notRunning: true, profile: normalized }
-  if (!rt.isAlive(meta.pid)) {
-    clearDaemonState(paths, stateIo(io))
-    return { stopped: false, notRunning: true, pid: meta.pid, profile: normalized }
+/** Stop the process that owns the profile and confirm that it is gone. */
+async function stopOwner(
+  paths: DaemonPaths,
+  graceMs: number
+): Promise<Omit<StopDaemonResult, "profile">> {
+  if (!profileIsOwned(paths)) return { stopped: false, notRunning: true }
+  const record = readRecord(paths)
+  // The owner writes its record right after taking the profile.
+  if (!record) return { stopped: false }
+  const gone = () => !profileIsOwned(paths)
+  if (process.platform === "win32") {
+    // Windows has no request to stop, only a kill.
+    writeControl(paths, { ...readControl(paths), stopInstance: record.instanceId })
+  } else {
+    signalProcess(record.pid, "SIGTERM")
   }
-
-  rt.kill(meta.pid, "SIGTERM")
-  const deadline = rt.now() + STOP_GRACE_MS
-  while (rt.now() < deadline) {
-    if (!rt.isAlive(meta.pid)) {
-      clearDaemonState(paths, stateIo(io))
-      return { stopped: true, pid: meta.pid, profile: normalized }
+  if (await waitUntil(gone, graceMs)) return { stopped: true, pid: record.pid }
+  // Still owned, and by the same run: the pid is the one that would not leave.
+  if (readRecord(paths)?.instanceId === record.instanceId) signalProcess(record.pid, "SIGKILL")
+  if (!(await waitUntil(gone, KILL_GRACE_MS))) return { stopped: false, pid: record.pid }
+  const release = await claimProfile(paths)
+  try {
+    if (release && readRecord(paths)?.instanceId === record.instanceId) {
+      recordExit(paths, {
+        ...crashOf(record),
+        endedAt: Date.now(),
+        reason: "stopped",
+        error: `killed after ignoring a stop request for ${graceMs / 1_000} s`,
+      })
     }
-    await rt.sleep(STOP_POLL_MS)
+  } finally {
+    release?.()
   }
-  // A worker mid-turn can legitimately take a while to unwind, but it cannot
-  // hold the profile forever — the next start would refuse to run.
-  rt.kill(meta.pid, "SIGKILL")
-  clearDaemonState(paths, stateIo(io))
-  return { stopped: true, pid: meta.pid, profile: normalized, forced: true }
+  return { stopped: true, pid: record.pid, forced: true }
 }
 
-export interface WorkerDaemonStatus extends DaemonStatus {
-  installedVersion?: string | null
-  /** A newer CLI is on disk; the daemon restarts onto it at the next idle turn. */
+function signalProcess(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(pid, signal)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
+  }
+}
+
+/**
+ * Stop the profile's daemon, and the login service that would relaunch it. The
+ * service stays installed, so the daemon is back at the next login or `start`.
+ */
+export async function stopWorkerDaemon(
+  launch: Pick<WorkerLaunch, "home" | "profile">,
+  deps: DaemonCommandDeps = {}
+): Promise<StopDaemonResult> {
+  const profile = normalizeProfile(launch.profile)
+  const paths = daemonPaths(launch.home, profile)
+  const running = profileIsOwned(paths) ? readRecord(paths) : null
+  const stopWorker = () => stopOwner(paths, deps.stopGraceMs ?? STOP_GRACE_MS)
+  const state = workerServiceState(launch, deps.service)
+  if (state.installed) {
+    await stopWorkerService(launch, { ...deps.service, stopWorker })
+  }
+  const result = await stopWorker()
+  // The service manager took the worker down with it.
+  if (result.notRunning && running) return { profile, stopped: true, pid: running.pid }
+  return { profile, ...result }
+}
+
+/** Ask the profile's worker to finish its turns and take no new ones, or undo that. */
+export function setWorkerPaused(home: string, profile: string | undefined, paused: boolean): void {
+  const paths = daemonPaths(home, profile)
+  writeControl(paths, { ...readControl(paths), paused })
+}
+
+/** Drain the worker, restart it, and let it work again unless it was paused before. */
+export async function restartWorkerDaemon(
+  launch: WorkerLaunch,
+  options: { drainTimeoutMs: number; onWait?: (activeTasks: number) => void },
+  deps: DaemonCommandDeps = {}
+): Promise<StartDaemonResult> {
+  const paths = daemonPaths(launch.home, launch.profile)
+  const wasPaused = readControl(paths).paused
+  if (profileIsOwned(paths)) {
+    setWorkerPaused(launch.home, launch.profile, true)
+    let reported: number | undefined
+    const drained = await waitUntil(() => {
+      const record = readRecord(paths)
+      const active = record?.activeTasks ?? 0
+      if (active > 0 && active !== reported) options.onWait?.((reported = active))
+      return !profileIsOwned(paths) || record?.phase === "paused"
+    }, options.drainTimeoutMs)
+    if (!drained) {
+      if (!wasPaused) setWorkerPaused(launch.home, launch.profile, false)
+      throw new Error(
+        `the worker still had turns running after ${options.drainTimeoutMs / 1_000} s; ` +
+          "it was not restarted"
+      )
+    }
+  }
+  try {
+    const stopped = await stopWorkerDaemon(launch, deps)
+    if (!stopped.stopped && !stopped.notRunning) {
+      throw new Error(`the worker (pid ${stopped.pid ?? "unknown"}) did not stop`)
+    }
+  } finally {
+    if (!wasPaused) setWorkerPaused(launch.home, launch.profile, false)
+  }
+  return startWorkerDaemon(launch, deps)
+}
+
+export interface WorkerDaemonStatus extends Partial<Omit<DaemonRecord, "profile">> {
+  profile: string
+  running: boolean
+  canAcceptWork: boolean
+  /** Why the Host cannot place work here right now. */
+  unavailableReason?:
+    | "not_running"
+    | "starting"
+    | "disconnected"
+    | "waiting_for_host"
+    | "draining"
+    | "paused"
+    | "no_repositories"
+    | "at_capacity"
+  paused: boolean
+  service: ServiceState
+  installedVersion?: string
+  /** Another CLI version is installed than the one this daemon runs. */
   versionDrifted?: boolean
+  lastExit?: DaemonExit
+  logFile: string
 }
 
-/** Return the current running status and log path for a worker daemon profile. */
+function unavailableReason(record: DaemonRecord): WorkerDaemonStatus["unavailableReason"] {
+  switch (record.phase) {
+    case "starting":
+      return "starting"
+    case "connecting":
+    case "reconnecting":
+      return "disconnected"
+    case "waiting_for_host":
+    case "draining":
+    case "paused":
+      return record.phase
+    case "ready":
+      if (record.repositories === 0) return "no_repositories"
+      return (record.activeTasks ?? 0) >= (record.maxActiveTurns ?? 1) ? "at_capacity" : undefined
+  }
+}
+
+/** What the profile's daemon is doing and whether work can reach it. */
 export function workerDaemonStatus(
-  home: string,
-  profile: string | undefined,
-  io: DaemonRuntimeIo = {}
+  launch: Pick<WorkerLaunch, "home" | "profile" | "scriptPath">,
+  deps: DaemonCommandDeps = {}
 ): WorkerDaemonStatus {
-  const rt = runtime(io)
-  const status = readDaemonStatus(home, profile, { ...stateIo(io), isAlive: rt.isAlive })
-  if (!status.running || !status.version) return status
-  const drift = detectVersionDrift(status.version, rt.scriptPath)
-  return { ...status, installedVersion: drift.installed, versionDrifted: drift.drifted }
+  const profile = normalizeProfile(launch.profile)
+  const paths = daemonPaths(launch.home, profile)
+  const recorded = readRecord(paths)
+  const record = recorded && profileIsOwned(paths) ? recorded : null
+  const lastExit = recorded && !record ? crashOf(recorded) : readExit(paths)
+  const common = {
+    profile,
+    paused: readControl(paths).paused,
+    service: workerServiceState(launch, deps.service),
+    ...(lastExit ? { lastExit } : {}),
+    logFile: paths.logFile,
+  }
+  if (!record) {
+    return { ...common, running: false, canAcceptWork: false, unavailableReason: "not_running" }
+  }
+  const reason = unavailableReason(record)
+  const installed = installedVersion(launch.scriptPath)
+  return {
+    ...record,
+    ...common,
+    running: true,
+    canAcceptWork: reason === undefined,
+    ...(reason ? { unavailableReason: reason } : {}),
+    ...(installed
+      ? { installedVersion: installed, versionDrifted: installed !== record.version }
+      : {}),
+  }
 }
 
 export interface LogReadResult {
   file: string
   lines: readonly string[]
+  /** What the runtime printed past the daemon's own log, e.g. a native crash. */
+  errorFile: string
+  errorLines: readonly string[]
 }
 
-/** Read the tail of the worker daemon log file for a profile. */
+/** Read the tail of the profile's logs. */
 export function readWorkerDaemonLog(
   home: string,
   profile: string | undefined,
-  lines: number,
-  io: DaemonRuntimeIo = {}
+  lines: number
 ): LogReadResult {
-  const rt = runtime(io)
   const paths = daemonPaths(home, profile)
-  if (!rt.existsSync(paths.logFile)) return { file: paths.logFile, lines: [] }
-  const content = rt.readFileSync(paths.logFile)
-  const all = content.split("\n")
-  if (all.at(-1) === "") all.pop()
-  return { file: paths.logFile, lines: all.slice(Math.max(0, all.length - lines)) }
-}
-
-export interface DaemonGcResult {
-  removedLogs: readonly string[]
-  removedWorkspaces: readonly string[]
-}
-
-export interface DaemonGcIo {
-  readdirSync?: (dir: string) => string[]
-  statSync?: (file: string) => { mtimeMs: number; isDirectory(): boolean }
-  rmSync?: (file: string, options: { force: true; recursive: true }) => void
-  existsSync?: (file: string) => boolean
-  now?: () => number
-}
-
-/** Depth and breadth ceiling for the freshness walk, so a pathological tree
- *  cannot turn a GC pass into a full-disk scan. */
-const ACTIVITY_SCAN_MAX_DEPTH = 6
-const ACTIVITY_SCAN_MAX_ENTRIES = 4_000
-
-/**
- * Whether anything under `dir` has been touched since `cutoff`.
- *
- * A directory's own mtime only moves when entries are added or removed
- * DIRECTLY in it, so a checkout that a run has been editing for a week — files
- * rewritten in place, objects landing under `.git/` — still reports a week-old
- * mtime at the top. Reclaiming on that alone deletes the workspace out from
- * under the run executing in it, and `rm -rf` on POSIX succeeds against open
- * files, so nothing downstream catches it.
- *
- * The walk stops at the FIRST fresh entry, so the case that matters — a live
- * workspace — is also the cheap one. Anything unreadable counts as fresh: this
- * decides a deletion, and the safe answer to "I cannot tell" is to keep it.
- */
-function hasActivitySince(
-  dir: string,
-  cutoff: number,
-  io: {
-    readdirSync: (dir: string) => string[]
-    statSync: (file: string) => { mtimeMs: number; isDirectory(): boolean }
-  },
-  budget: { entries: number },
-  depth = 0
-): boolean {
-  if (depth > ACTIVITY_SCAN_MAX_DEPTH) return true
-  let entries: string[]
-  try {
-    entries = io.readdirSync(dir)
-  } catch {
-    return true
+  return {
+    file: paths.logFile,
+    lines: tailLines(paths.logFile, lines),
+    errorFile: paths.errorLogFile,
+    errorLines: tailLines(paths.errorLogFile, lines),
   }
-  for (const entry of entries) {
-    if (budget.entries-- <= 0) return true
-    const child = path.join(dir, entry)
-    let stat: { mtimeMs: number; isDirectory(): boolean }
-    try {
-      stat = io.statSync(child)
-    } catch {
-      return true
-    }
-    if (stat.mtimeMs > cutoff) return true
-    if (stat.isDirectory() && hasActivitySince(child, cutoff, io, budget, depth + 1)) return true
-  }
-  return false
 }
 
-/**
- * Reclaim disk on a machine nobody logs into.
- *
- * Rotated logs and abandoned task workspaces are the two things a long-running
- * worker accumulates without bound. Both are keyed on mtime rather than on a
- * manifest, because the run that created a workspace may have died with the
- * process that would otherwise have cleaned it up — but for a workspace the
- * mtime that decides it is the newest one in the TREE, not the directory's own
- * (see {@link hasActivitySince}).
- */
-export function collectWorkerDaemonGarbage(
+/** Remove previous log generations nobody touched for `ttlMs`. */
+export function removeOldWorkerLogs(
   home: string,
   profile: string | undefined,
-  options: { workspaceRoot?: string; ttlMs: number },
-  io: DaemonGcIo = {}
-): DaemonGcResult {
-  const readdirSync = io.readdirSync ?? ((dir: string) => fs.readdirSync(dir))
-  const statSync = io.statSync ?? ((file: string) => fs.statSync(file))
-  const rmSync =
-    io.rmSync ?? ((file: string, opts: { force: true; recursive: true }) => fs.rmSync(file, opts))
-  const existsSync = io.existsSync ?? fs.existsSync
-  const now = (io.now ?? Date.now)()
-  const paths: DaemonPaths = daemonPaths(home, profile)
-  const removedLogs: string[] = []
-  const removedWorkspaces: string[] = []
-
-  for (const rotated of [`${paths.logFile}.1`, `${paths.errorLogFile}.1`]) {
-    if (!existsSync(rotated)) continue
-    try {
-      if (now - statSync(rotated).mtimeMs <= options.ttlMs) continue
-      rmSync(rotated, { force: true, recursive: true })
-      removedLogs.push(rotated)
-    } catch {
-      // A log we cannot stat or remove is not worth failing a GC pass over.
-    }
-  }
-
-  const workspaceRoot = options.workspaceRoot
-  if (workspaceRoot && existsSync(workspaceRoot)) {
-    for (const entry of readdirSync(workspaceRoot)) {
-      const candidate = path.join(workspaceRoot, entry)
-      try {
-        const stat = statSync(candidate)
-        if (!stat.isDirectory()) continue
-        if (now - stat.mtimeMs <= options.ttlMs) continue
-        // The top-level mtime says "stale"; the tree is what decides. A run
-        // editing files inside subdirectories never moves the mtime above.
-        if (
-          hasActivitySince(
-            candidate,
-            now - options.ttlMs,
-            { readdirSync, statSync },
-            {
-              entries: ACTIVITY_SCAN_MAX_ENTRIES,
-            }
-          )
-        ) {
-          continue
-        }
-        rmSync(candidate, { force: true, recursive: true })
-        removedWorkspaces.push(candidate)
-      } catch {
-        // A workspace we cannot stat or remove is not worth failing a pass over.
-      }
-    }
-  }
-
-  return { removedLogs, removedWorkspaces }
+  ttlMs: number
+): string[] {
+  const paths = daemonPaths(home, profile)
+  return [paths.logFile, paths.errorLogFile]
+    .map((file) => `${file}.1`)
+    .filter((file) => {
+      const stat = fs.statSync(file, { throwIfNoEntry: false })
+      if (!stat || Date.now() - stat.mtimeMs <= ttlMs) return false
+      fs.rmSync(file, { force: true })
+      return true
+    })
 }
 
-/**
- * One signal that aborts when either input does.
- *
- * The daemon has two independent reasons to stop — an operator signal and a
- * version restart — and `connectWorker` takes exactly one.
- */
-function composeSignals(...signals: ReadonlyArray<AbortSignal | undefined>): AbortSignal {
-  const present = signals.filter((signal): signal is AbortSignal => signal !== undefined)
-  if (present.length === 1) return present[0]!
-  const controller = new AbortController()
-  for (const signal of present) {
-    if (signal.aborted) {
-      controller.abort()
-      break
+/** Install the profile's login service in place of whatever runs it now. */
+export async function installWorkerDaemonService(
+  launch: WorkerLaunch,
+  deps: DaemonCommandDeps = {}
+): Promise<ServiceState> {
+  const paths = daemonPaths(launch.home, launch.profile)
+  const stopWorker = () => stopOwner(paths, deps.stopGraceMs ?? STOP_GRACE_MS)
+  // The service could never take a profile a detached daemon still owns.
+  if (profileIsOwned(paths) && readRecord(paths)?.supervised === false) await stopWorker()
+  return installWorkerService(launch, { ...deps.service, stopWorker })
+}
+
+/** Stop the profile's worker for good and remove its login service. */
+export async function uninstallWorkerDaemonService(
+  launch: Pick<WorkerLaunch, "home" | "profile">,
+  deps: DaemonCommandDeps = {}
+): Promise<ServiceState> {
+  const paths = daemonPaths(launch.home, launch.profile)
+  const stopWorker = () => stopOwner(paths, deps.stopGraceMs ?? STOP_GRACE_MS)
+  const state = await uninstallWorkerService(launch, { ...deps.service, stopWorker })
+  if (profileIsOwned(paths) && readRecord(paths)?.supervised) {
+    const stopped = await stopWorker()
+    if (!stopped.stopped && !stopped.notRunning) {
+      throw new Error(
+        `the service was removed, but its worker (pid ${stopped.pid ?? "unknown"}) still runs`
+      )
     }
-    signal.addEventListener("abort", () => controller.abort(), { once: true })
   }
-  return controller.signal
+  return state
 }

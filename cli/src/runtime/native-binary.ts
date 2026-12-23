@@ -30,10 +30,23 @@ export function nativeBinaryName(
   return platform === "win32" ? `${base}.exe` : base
 }
 
-/** Locations inside the shipped bundle, covering both single-file and `chunks/` layouts. */
-export function bundledCandidates(moduleUrl: string, name: string): string[] {
+/**
+ * Locations inside the shipped bundle, covering both single-file and `chunks/`
+ * layouts. The npm package carries the helpers of every platform it supports,
+ * each in `native/<platform>-<arch>/`; a standalone layout carries its own only.
+ */
+export function bundledCandidates(
+  moduleUrl: string,
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
+): string[] {
   const moduleDir = path.dirname(fileURLToPath(moduleUrl))
-  return [path.join(moduleDir, name), path.join(moduleDir, "..", name)]
+  const native = path.join("native", `${platform}-${arch}`, name)
+  return [native, name].flatMap((file) => [
+    path.join(moduleDir, file),
+    path.join(moduleDir, "..", file),
+  ])
 }
 
 export function isExecutable(candidate: string): boolean {
@@ -73,7 +86,7 @@ export function defaultNativeCandidates(options: NativeCandidateOptions): string
   const name = nativeBinaryName(options.base, platform)
   return [
     env[options.envVar],
-    ...bundledCandidates(options.moduleUrl, name),
+    ...bundledCandidates(options.moduleUrl, name, platform, arch),
     path.join(path.dirname(execPath), name),
     path.join(cwd, "cli", "dist", "native", `${platform}-${arch}`, name),
     path.join(cwd, "target", "release", name),

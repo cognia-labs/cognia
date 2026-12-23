@@ -175,9 +175,12 @@ if (BUILTIN_HOOK_FLAG && process.argv[2] === BUILTIN_HOOK_FLAG) {
     // loop alive, so only the public CLI may terminate at this boundary.
     forceExitOnSuccess:
       selectRole(process.env) === "cli" &&
-      // Both halves of workflow-chat drain their streams and dispose the
-      // Host before returning. UI store timers must not keep either alive.
-      (process.argv[2] === "workflow-chat" ||
+      // `serve` has closed its store by the time it returns, and its supervisor
+      // waits for the exit: a runtime's leftover handle must not hold it up.
+      (process.argv[2] === "serve" ||
+        // Both halves of workflow-chat drain their streams and dispose the
+        // Host before returning. UI store timers must not keep either alive.
+        process.argv[2] === "workflow-chat" ||
         Boolean(
           (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
         )),

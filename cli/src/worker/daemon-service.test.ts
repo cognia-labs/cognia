@@ -1,277 +1,330 @@
+import { spawn } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
 import {
   installWorkerService,
   renderWindowsTaskXml,
   renderXdgSupervisorScript,
-  serviceArgv,
+  startWorkerService,
+  stopWorkerService,
   uninstallWorkerService,
+  workerDaemonArgv,
+  workerServiceState,
   type ServiceIo,
   type ServiceRunResult,
+  type WorkerLaunch,
 } from "./daemon-service"
 
-const request = {
-  execPath: "/usr/local/bin/node",
-  scriptPath: "/opt/cognia/cli.js",
-  profile: "default",
-}
+jest.setTimeout(45_000)
 
-function harness(platform: NodeJS.Platform, runOk = true) {
-  const written = new Map<string, string>()
-  const removed: string[] = []
-  const commands: Array<{ command: string; args: readonly string[] }> = []
+let home: string
+let launch: WorkerLaunch
+
+beforeEach(() => {
+  home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-worker-service-")))
+  launch = {
+    execPath: "/usr/local/bin/node",
+    scriptPath: "/opt/cognia/cli.mjs",
+    packaged: false,
+    home: path.join(home, ".cognia"),
+    maxActiveTurns: 2,
+  }
+})
+
+afterEach(() => fs.rmSync(home, { recursive: true, force: true }))
+
+/** A manager that answers with `answer`, or succeeds, and remembers what it was asked. */
+function manager(
+  platform: NodeJS.Platform,
+  answer: (line: string) => Partial<ServiceRunResult> | undefined = () => undefined
+) {
+  const ran: string[] = []
   const io: ServiceIo = {
     platform,
-    homedir: "/home/worker",
-    env: {},
-    mkdirSync: () => undefined,
-    writeFileSync: (file, data) => void written.set(file, data),
-    rmSync: (file) => void removed.push(file),
-    existsSync: (file) => written.has(file),
+    homedir: home,
+    env: { LOCALAPPDATA: path.join(home, "local") },
+    sleep: async () => undefined,
+    launchDetached: (file) => void ran.push(`launch ${file}`),
+    runsScript: () => false,
+    stopWorker: async () => void ran.push("stop worker"),
     run: (command, args) => {
-      commands.push({ command, args })
-      return { ok: runOk }
+      const line = [command, ...args].join(" ")
+      ran.push(line)
+      return { ok: true, ...answer(line) }
     },
   }
-  return { io, written, removed, commands }
+  return { io, ran }
 }
 
-describe("serviceArgv", () => {
-  it("runs the daemon in the foreground so the OS owns supervision", () => {
-    // A service that spawned its own detached child would leave the supervisor
-    // watching a process that exits immediately, and it would restart forever.
-    expect(serviceArgv(request)).toEqual([
+/** launchd, as far as loading and unloading one job goes. */
+function launchctl(options: { failBootstraps?: number; unloadAfter?: number } = {}) {
+  let loaded = false
+  let failures = options.failBootstraps ?? 0
+  let ending = 0
+  const definitions: string[] = []
+  const fake = manager("darwin", (line) => {
+    if (line.includes(" print ")) {
+      if (ending > 0 && --ending === 0) loaded = false
+      return { ok: loaded }
+    }
+    if (line.includes(" bootout ")) {
+      ending = options.unloadAfter ?? 1
+      return { ok: true }
+    }
+    if (loaded || failures-- > 0) return { ok: false, stderr: "Input/output error" }
+    loaded = true
+    definitions.push(fs.readFileSync(line.split(" ").at(-1)!, "utf8"))
+    return { ok: true }
+  })
+  return { ...fake, definitions, isLoaded: () => loaded }
+}
+
+describe("workerDaemonArgv", () => {
+  it("carries the whole launch, because a manager passes no environment on", () => {
+    expect(
+      workerDaemonArgv(
+        { ...launch, profile: "ci", dataDir: "/data", config: "/keys/device.json" },
+        "supervised"
+      )
+    ).toEqual([
       "/usr/local/bin/node",
-      "/opt/cognia/cli.js",
+      "/opt/cognia/cli.mjs",
+      ..."worker daemon start --foreground --supervised --profile ci".split(" "),
+      ...["--home", launch.home, "--data-dir", "/data", "--config", "/keys/device.json"],
+      ...["--max-active-turns", "2"],
+    ])
+  })
+
+  it("starts a standalone executable without a script path", () => {
+    expect(workerDaemonArgv({ ...launch, packaged: true }, "detached").slice(0, 3)).toEqual([
+      "/usr/local/bin/node",
       "worker",
       "daemon",
-      "start",
-      "--foreground",
-      "--profile",
-      "default",
     ])
   })
 })
 
-describe("installWorkerService", () => {
-  it("writes a per-user LaunchAgent and bootstraps it on macOS", () => {
-    const { io, written, commands } = harness("darwin")
+describe("launchd", () => {
+  it("installs an escaped agent that is relaunched, and removes it", async () => {
+    const { io, isLoaded } = launchctl()
+    const state = await installWorkerService({ ...launch, scriptPath: '/opt/a&b/"cli".mjs' }, io)
 
-    const result = installWorkerService(request, io)
-
-    expect(result).toMatchObject({ installed: true, mechanism: "launchd" })
-    const plist = written.get(result.path!)!
-    expect(plist).toContain("<key>Label</key><string>com.cognia.worker</string>")
-    expect(plist).toContain("<key>RunAtLoad</key><true/>")
+    const plist = fs.readFileSync(state.path, "utf8")
+    expect(plist).toContain("/opt/a&amp;b/&quot;cli&quot;.mjs")
     expect(plist).toContain("<key>KeepAlive</key><true/>")
-    expect(plist).toContain("<string>--foreground</string>")
-    // Boot out first so an install over an existing agent replaces it.
-    expect(commands[0]?.args[0]).toBe("bootout")
-    expect(commands.at(-1)?.args[0]).toBe("bootstrap")
+    expect(isLoaded()).toBe(true)
+    expect(workerServiceState(launch, io)).toMatchObject({ installed: true, mechanism: "launchd" })
+
+    await uninstallWorkerService(launch, io)
+    expect(isLoaded()).toBe(false)
+    expect(fs.existsSync(state.path)).toBe(false)
   })
 
-  it("escapes a path that would otherwise break the plist XML", () => {
-    const { io, written } = harness("darwin")
-
-    const result = installWorkerService({ ...request, scriptPath: '/opt/a&b/"cli".js' }, io)
-
-    const plist = written.get(result.path!)!
-    expect(plist).toContain("/opt/a&amp;b/&quot;cli&quot;.js")
-    expect(plist).not.toContain('/opt/a&b/"cli".js')
+  it("waits for the old job to end before loading the new one", async () => {
+    const { io, isLoaded } = launchctl({ unloadAfter: 5 })
+    await installWorkerService(launch, io)
+    await installWorkerService({ ...launch, maxActiveTurns: 3 }, io)
+    expect(isLoaded()).toBe(true)
   })
 
-  it("prefers a systemd user unit on Linux and drops the autostart fallback", () => {
-    const { io, written, removed, commands } = harness("linux")
-    // Pretend a fallback from an earlier install is present.
-    written.set("/home/worker/.config/autostart/cognia-worker.desktop", "stale")
-
-    const result = installWorkerService(request, io)
-
-    expect(result).toMatchObject({ installed: true, mechanism: "systemd-user" })
-    const unit = written.get("/home/worker/.config/systemd/user/cognia-worker.service")!
-    expect(unit).toContain("Restart=always")
-    expect(unit).toContain("WantedBy=default.target")
-    expect(commands.map((entry) => entry.args[1])).toContain("daemon-reload")
-    // Two autostart mechanisms would start two daemons for one profile.
-    expect(removed).toContain("/home/worker/.config/autostart/cognia-worker.desktop")
-  })
-
-  it("falls back to XDG autostart with a restart supervisor and removes the unused systemd unit (#16)", () => {
-    const { io, written, removed } = harness("linux", false)
-
-    const result = installWorkerService(request, io)
-
-    expect(result).toMatchObject({ installed: true, mechanism: "xdg-autostart" })
-    const desktop = written.get(result.path!)!
-    expect(desktop).toContain("X-GNOME-Autostart-enabled=true")
-    const supervisorPath = "/home/worker/.config/cognia/cognia-worker-supervisor.sh"
-    expect(desktop).toContain(`Exec="${supervisorPath}"`)
-    const supervisor = written.get(supervisorPath)!
-    expect(supervisor).toContain('while [ "$stop" -eq 0 ]; do')
-    expect(supervisor).toContain("sleep 5")
-    expect(supervisor).toContain("trap ")
-    // Unused systemd unit must be removed so both mechanisms never double-start.
-    expect(removed).toContain("/home/worker/.config/systemd/user/cognia-worker.service")
-  })
-
-  it("registers a Windows logon task via XML with RestartOnFailure and no 72h timeout (#16)", () => {
-    const { io, written, commands } = harness("win32")
-
-    const result = installWorkerService(request, io)
-
-    expect(result).toMatchObject({ installed: true, mechanism: "schtasks", label: "Cognia Worker" })
-    expect(commands[0]?.args).toEqual([
-      "/Create",
-      "/TN",
-      "Cognia Worker",
-      "/XML",
-      result.path,
-      "/F",
-    ])
-    const xml = written.get(result.path!)!
-    expect(xml).toContain("<LogonTrigger>")
-    expect(xml).toContain("<RunLevel>LeastPrivilege</RunLevel>")
-    expect(xml).toContain("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
-    expect(xml).toContain("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>")
-    expect(xml).toContain("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>")
-    expect(xml).toContain("<RestartOnFailure>")
-    expect(xml).toContain("<Interval>PT1M</Interval>")
-    expect(xml).toContain("<Count>255</Count>")
-  })
-
-  it("renders XML-escaped Windows task definitions and POSIX-quoted XDG supervisor scripts (#16)", () => {
-    const xml = renderWindowsTaskXml(
-      { ...request, scriptPath: "C:\\Program Files\\A&B\\cli.js" },
-      "Cognia Worker"
-    )
-    expect(xml).toContain("A&amp;B")
-    const sh = renderXdgSupervisorScript(["/usr/bin/node", "/opt/a'b/cli.js"])
-    expect(sh).toContain("'/opt/a'\\''b/cli.js'")
-  })
-
-  it("fails loudly rather than reporting an install the OS refused", () => {
-    const { io } = harness("darwin", false)
-
-    expect(() => installWorkerService(request, io)).toThrow("launchctl")
-  })
-
-  it("names a non-default profile distinctly on every platform", () => {
-    const profiled = { ...request, profile: "build-box" }
-    expect(installWorkerService(profiled, harness("darwin").io).label).toBe(
-      "com.cognia.worker.build-box"
-    )
-    expect(installWorkerService(profiled, harness("linux").io).label).toBe(
-      "cognia-worker@build-box.service"
-    )
-    expect(installWorkerService(profiled, harness("win32").io).label).toBe(
-      "Cognia Worker (build-box)"
-    )
-  })
-})
-
-describe("uninstallWorkerService", () => {
-  it("stops and removes the LaunchAgent", () => {
-    const { io, written, removed, commands } = harness("darwin")
-    const installed = installWorkerService(request, io)
-    commands.length = 0
-    removed.length = 0
-
-    const result = uninstallWorkerService(request, io)
-
-    expect(result.installed).toBe(false)
-    expect(commands[0]?.args[0]).toBe("bootout")
-    expect(removed).toContain(installed.path)
-    expect(written.has(installed.path!)).toBe(true) // the map is the write log, not the fs
-  })
-
-  it("disables the systemd unit and removes both Linux mechanisms", () => {
-    const { io, removed, commands } = harness("linux")
-    installWorkerService(request, io)
-    commands.length = 0
-
-    uninstallWorkerService(request, io)
-
-    expect(commands[0]?.args).toEqual(["--user", "disable", "--now", "cognia-worker.service"])
-    expect(removed).toContain("/home/worker/.config/systemd/user/cognia-worker.service")
-  })
-
-  it("deletes the Windows logon task", () => {
-    const { io, commands } = harness("win32")
-
-    const result = uninstallWorkerService(request, io)
-
-    expect(result.installed).toBe(false)
-    expect(commands[0]?.args).toEqual(["/Delete", "/TN", "Cognia Worker", "/F"])
-  })
-
-  it("fails loudly when Windows schtasks /Delete fails and the task still exists or error is unknown (#15)", () => {
-    const makeWinIo = (
-      deleteRes: ServiceRunResult,
-      queryRes: ServiceRunResult
-    ): { io: ServiceIo; commands: Array<{ command: string; args: readonly string[] }> } => {
-      const commands: Array<{ command: string; args: readonly string[] }> = []
-      return {
-        commands,
-        io: {
-          platform: "win32",
-          homedir: "/home/worker",
-          env: {},
-          mkdirSync: () => undefined,
-          writeFileSync: () => undefined,
-          rmSync: () => undefined,
-          existsSync: () => false,
-          run: (command, args) => {
-            commands.push({ command, args })
-            return args[0] === "/Delete" ? deleteRes : queryRes
-          },
-        },
-      }
-    }
-
-    // 1. Delete fails with Access Denied and Query confirms the task is still present.
-    const stillPresent = makeWinIo(
-      { ok: false, status: 1, stderr: "ERROR: Access is denied." },
-      { ok: true, status: 0, stdout: "TaskName: \\Cognia Worker" }
-    )
-    expect(() => uninstallWorkerService(request, stillPresent.io)).toThrow(/still registered/i)
-
-    // 2. Delete fails and Query also fails without a not-found error (e.g., RPC down).
-    const unknownFailure = makeWinIo(
-      { ok: false, status: 1, stderr: "ERROR: The RPC server is unavailable." },
-      { ok: false, status: 1, stderr: "ERROR: The RPC server is unavailable." }
-    )
-    expect(() => uninstallWorkerService(request, unknownFailure.io)).toThrow(/could not confirm/i)
-
-    // 3. Delete fails solely because the task was already removed -> idempotent uninstall.
-    const alreadyAbsent = makeWinIo(
-      { ok: false, status: 1, stderr: "ERROR: The system cannot find the file specified." },
-      { ok: false, status: 1, stderr: "ERROR: The system cannot find the file specified." }
-    )
-    expect(uninstallWorkerService(request, alreadyAbsent.io)).toMatchObject({
-      installed: false,
-      mechanism: "schtasks",
-    })
-  })
-
-  it("keeps the Linux unit and fails when systemctl cannot confirm the worker stopped (#15 sibling)", () => {
-    const written = new Map<string, string>([
-      ["/home/worker/.config/systemd/user/cognia-worker.service", "[Unit]"],
-    ])
-    const removed: string[] = []
+  it("brings the previous service back when the new one cannot be loaded", async () => {
+    const working = launchctl()
+    const { path: file } = await installWorkerService(launch, working.io)
+    const before = fs.readFileSync(file, "utf8")
+    let failed = false
     const io: ServiceIo = {
-      platform: "linux",
-      homedir: "/home/worker",
-      env: {},
-      mkdirSync: () => undefined,
-      writeFileSync: (f, d) => void written.set(f, d),
-      rmSync: (f) => void removed.push(f),
-      existsSync: (f) => written.has(f),
-      run: (_cmd, args) => {
-        if (args.includes("disable")) {
-          return { ok: false, status: 1, stderr: "Failed to connect to bus" }
+      ...working.io,
+      run: (command, args) => {
+        if (args[0] === "bootstrap" && !failed) {
+          failed = true
+          return { ok: false, stderr: "Input/output error" }
         }
-        return { ok: false, status: 1, stderr: "Failed to connect to bus" }
+        return working.io.run!(command, args)
       },
     }
-    expect(() => uninstallWorkerService(request, io)).toThrow(/unit file was kept/i)
-    expect(removed).toEqual([])
+
+    await expect(installWorkerService({ ...launch, maxActiveTurns: 9 }, io)).rejects.toThrow(
+      "Input/output error"
+    )
+    expect(fs.readFileSync(file, "utf8")).toBe(before)
+    expect(working.isLoaded()).toBe(true)
+    expect(working.definitions.at(-1)).toBe(before)
+  })
+
+  it("leaves nothing behind when a first install fails", async () => {
+    const { io } = launchctl({ failBootstraps: 1 })
+    await expect(installWorkerService(launch, io)).rejects.toThrow("could not load")
+    expect(workerServiceState(launch, io).installed).toBe(false)
+  })
+
+  it("stops until the next start and keeps the service installed", async () => {
+    const { io, isLoaded } = launchctl()
+    await installWorkerService(launch, io)
+    await stopWorkerService(launch, io)
+    expect(isLoaded()).toBe(false)
+    expect(workerServiceState(launch, io).installed).toBe(true)
+    await startWorkerService(launch, io)
+    expect(isLoaded()).toBe(true)
+  })
+
+  it("keeps the definition when the job cannot be unloaded", async () => {
+    const { io } = launchctl({ unloadAfter: 1_000 })
+    const { path: file } = await installWorkerService(launch, io)
+    await expect(uninstallWorkerService(launch, io)).rejects.toThrow("still loaded")
+    expect(fs.existsSync(file)).toBe(true)
+  })
+})
+
+describe("systemd", () => {
+  it("installs a unit whose arguments systemd does not expand", async () => {
+    const { io, ran } = manager("linux")
+    const state = await installWorkerService({ ...launch, scriptPath: "/opt/100%/$HOME/cli" }, io)
+    const unit = fs.readFileSync(state.path, "utf8")
+    expect(unit).toContain('"/opt/100%%/$$HOME/cli"')
+    expect(unit).toContain("Restart=always")
+    expect(ran).toEqual([
+      "systemctl --user show-environment",
+      "systemctl --user daemon-reload",
+      "systemctl --user enable cognia-worker.service",
+      "systemctl --user restart cognia-worker.service",
+    ])
+  })
+
+  it("restores the previous unit when the manager refuses the new one", async () => {
+    await installWorkerService(launch, manager("linux").io)
+    const { path: file } = workerServiceState(launch, manager("linux").io)
+    const before = fs.readFileSync(file, "utf8")
+    let refused = false
+    const { io, ran } = manager("linux", (line) => {
+      if (!line.includes(" restart ") || refused) return
+      refused = true
+      return { ok: false, stderr: "bad unit" }
+    })
+
+    await expect(installWorkerService({ ...launch, maxActiveTurns: 9 }, io)).rejects.toThrow(
+      "bad unit"
+    )
+    expect(fs.readFileSync(file, "utf8")).toBe(before)
+    expect(ran.at(-1)).toBe("systemctl --user restart cognia-worker.service")
+    // A manager that refuses is no reason to start a second mechanism.
+    expect(ran.some((line) => line.startsWith("launch"))).toBe(false)
+  })
+
+  it("keeps the unit when it cannot be stopped", async () => {
+    const { path: file } = await installWorkerService(launch, manager("linux").io)
+    const { io } = manager("linux", () => ({ ok: false, stderr: "Failed to connect to bus" }))
+    await expect(uninstallWorkerService(launch, io)).rejects.toThrow("Failed to connect to bus")
+    expect(fs.existsSync(file)).toBe(true)
+  })
+})
+
+describe("XDG autostart", () => {
+  it("is used only without a user manager, and replaced once there is one", async () => {
+    const none = manager("linux", () => ({ ok: false }))
+    const state = await installWorkerService(launch, none.io)
+    expect(state.mechanism).toBe("xdg-autostart")
+    expect(fs.readFileSync(state.path, "utf8")).toContain("X-GNOME-Autostart-enabled=true")
+    expect(none.ran.at(-1)).toMatch(/^launch .*cognia-worker-supervisor\.sh$/)
+
+    await installWorkerService(launch, manager("linux").io)
+    expect(fs.existsSync(state.path)).toBe(false)
+    expect(workerServiceState(launch, none.io).mechanism).toBe("systemd-user")
+  })
+
+  it("runs a loop that relaunches the worker, and that a stop ends for good", async () => {
+    const files = { pidFile: path.join(home, "pid"), stopFile: path.join(home, "stop") }
+    const starts = path.join(home, "starts")
+    const script = path.join(home, "supervisor.sh")
+    const worker = `echo run >> '${starts}'; exec sleep 30`
+    fs.writeFileSync(
+      script,
+      renderXdgSupervisorScript(["/bin/sh", "-c", worker], files).replace("sleep 5", "sleep 0.1"),
+      { mode: 0o700 }
+    )
+    fs.writeFileSync(files.stopFile, "left over from the last stop")
+    const count = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").length / 4 : 0)
+    const until = async (done: () => boolean) => {
+      for (let i = 0; i < 600 && !done(); i += 1) await new Promise((r) => setTimeout(r, 25))
+      expect(done()).toBe(true)
+    }
+    const supervisor = spawn(script, { stdio: "ignore", detached: true })
+    const exited = new Promise<number | null>((resolve) => supervisor.once("exit", resolve))
+    try {
+      await until(() => count() === 1)
+      expect(Number(fs.readFileSync(files.pidFile, "utf8"))).toBe(supervisor.pid)
+      const children = () =>
+        spawnText("pgrep", ["-P", String(supervisor.pid)]).then((text) => text.trim())
+      process.kill(Number(await children()), "SIGKILL")
+      await until(() => count() === 2)
+
+      supervisor.kill("SIGTERM")
+      await exited
+      expect(count()).toBe(2)
+      expect(fs.existsSync(files.pidFile)).toBe(false)
+    } finally {
+      try {
+        process.kill(-supervisor.pid!, "SIGKILL")
+      } catch {
+        // Already gone, which is what the test wants.
+      }
+    }
+  })
+})
+
+function spawnText(command: string, args: string[]): Promise<string> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args)
+    let text = ""
+    child.stdout.on("data", (chunk) => (text += chunk))
+    child.once("close", () => resolve(text))
+  })
+}
+
+describe("Windows Task Scheduler", () => {
+  it("installs a task that starts now and never times out", async () => {
+    const { io, ran } = manager("win32")
+    const state = await installWorkerService({ ...launch, profile: "ci" }, io)
+    expect(state.label).toBe("Cognia Worker (ci)")
+    expect(ran.map((line) => line.split(" ")[1])).toEqual(["/Create", "/Run"])
+    const xml = fs.readFileSync(state.path, "utf8")
+    expect(xml).toContain("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
+    expect(xml).toContain("<RunLevel>LeastPrivilege</RunLevel>")
+  })
+
+  it("quotes a path that ends in a backslash", () => {
+    const xml = renderWindowsTaskXml({ ...launch, home: "C:\\A&B\\" }, "Cognia Worker")
+    expect(xml).toContain("&quot;C:\\A&amp;B\\\\&quot;")
+  })
+
+  it("asks the worker to stop, ends the task, and only then deletes it", async () => {
+    await installWorkerService(launch, manager("win32").io)
+    const { io, ran } = manager("win32")
+    await uninstallWorkerService(launch, io)
+    expect(ran).toEqual([
+      "stop worker",
+      "schtasks.exe /End /TN Cognia Worker",
+      "schtasks.exe /Delete /TN Cognia Worker /F",
+    ])
+  })
+
+  it("does not claim a removal it cannot confirm, whatever the language", async () => {
+    const { path: file } = await installWorkerService(launch, manager("win32").io)
+    const failing = (tasks: Partial<ServiceRunResult>) =>
+      manager("win32", (line) => {
+        if (line.includes("/Delete")) return { ok: false, stderr: "拒绝访问。" }
+        if (line.includes("/Query")) return tasks
+      }).io
+    await expect(
+      uninstallWorkerService(launch, failing({ stdout: '"\\Cognia Worker","N/A","就绪"' }))
+    ).rejects.toThrow("could not delete")
+    await expect(uninstallWorkerService(launch, failing({ ok: false }))).rejects.toThrow(
+      "could not confirm"
+    )
+    expect(fs.existsSync(file)).toBe(true)
+    // Someone deleted the task by hand: there is nothing left to do.
+    await uninstallWorkerService(launch, failing({ stdout: '"\\Cognia Worker (ci)","N/A"' }))
+    expect(fs.existsSync(file)).toBe(false)
   })
 })

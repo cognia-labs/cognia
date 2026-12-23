@@ -24,7 +24,8 @@ export const BINARY_PRUNE_GRACE_MS = 60 * 60 * 1000
 
 const SHA256_HEX = /^[a-f0-9]{64}$/
 
-export type WriterLeaseStore = "sqlite" | "binary" | "backup" | `eval-${string}`
+export type WriterLeaseStore =
+  "sqlite" | "binary" | "backup" | `eval-${string}` | `worker-${string}`
 
 export class WriterBusyError extends Error {
   readonly code = "writer-busy" as const

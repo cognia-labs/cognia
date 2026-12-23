@@ -219,6 +219,41 @@ pnpm cli:api:check   # fail if it drifts from the protocol contract
 Run it after changing `protocol/companion-commands.json` or regenerating the
 Companion specs with `pnpm companion-api:gen`.
 
+## Running a worker
+
+A worker is this machine offered to a Cognia Host as a place to run agent work.
+Enroll it once with a one-time enrollment from the Host, bind the repositories
+it may work in, then keep it connected:
+
+```bash
+cognia-agent worker enroll --help
+cognia-agent worker bind --help
+
+cognia-agent worker daemon start        # in the background, until stop or sign-out
+cognia-agent worker service install     # at every login instead (launchd / systemd / schtasks)
+```
+
+`start` answers once the worker has claimed its profile and tried its Host, and
+exits non-zero with the reason when it could not start.
+
+| Command                     | What it does                                                             |
+| --------------------------- | ------------------------------------------------------------------------ |
+| `worker daemon status`      | Phase, last contact, tasks in flight, and why it cannot take work if so  |
+| `worker daemon pause`       | Take no new work, let the work in flight finish, then disconnect         |
+| `worker daemon resume`      | Take work again                                                          |
+| `worker daemon restart`     | Stop, then start                                                         |
+| `worker daemon stop`        | Stop it, and its service until the next login, and confirm it is gone    |
+| `worker daemon diagnose`    | Recent runs: time to ready, outages with their cause, and how each ended |
+| `worker daemon logs [-n N]` | The latest log lines                                                     |
+| `worker daemon gc`          | Remove old logs and reclaim finished task workspaces                     |
+
+`--profile <name>` on any worker command selects another device: a named profile
+has its own identity, repositories and log, and is enrolled on its own with
+`worker enroll --profile <name>`. `--json` prints the machine-readable form.
+
+A Host restart or a lost network is retried with backoff for as long as the
+daemon runs. A revoked device is not: the daemon ends and `status` says why.
+
 ## Configuration
 
 Layered, low → high precedence for model providers:

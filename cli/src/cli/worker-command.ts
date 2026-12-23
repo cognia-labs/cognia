@@ -6,22 +6,52 @@ import {
   type WorkerWorkspaceClient,
   type WorkerWorkspaceCapture,
 } from "../worker/workspace-client"
-import { connectWorker, enrollWorker } from "../worker/worker-connect"
+import { connectWorker, enrollWorker, loadWorkerDeviceConfig } from "../worker/worker-connect"
 import {
-  collectWorkerDaemonGarbage,
+  installWorkerDaemonService,
   readWorkerDaemonLog,
+  removeOldWorkerLogs,
+  restartWorkerDaemon,
+  runWorkerDaemon,
+  setWorkerPaused,
   startWorkerDaemon,
   stopWorkerDaemon,
+  uninstallWorkerDaemonService,
   workerDaemonStatus,
+  type DaemonMode,
 } from "../worker/daemon"
-import { installWorkerService, uninstallWorkerService } from "../worker/daemon-service"
+import { diagnoseWorkerDaemon } from "../worker/daemon-diagnosis"
+import { workerServiceState, type WorkerLaunch } from "../worker/daemon-service"
+import { claimDevice, daemonPaths, type DaemonPaths } from "../worker/daemon-state"
 import { loadConfig, resolveHome } from "../config/load"
 import { VERSION } from "../version"
-import { boolFlag, numberFlag, stringFlag, type ParsedArgs } from "./args"
+import { boolFlag, flagsMissingValues, numberFlag, stringFlag, type ParsedArgs } from "./args"
 import { emitJson, realOutput, type OutputSink } from "./output"
 
-/** How long a rotated log or an abandoned task workspace survives a GC pass. */
-const DAEMON_GC_TTL_MS = 7 * 24 * 60 * 60 * 1000
+/** How long a rotated log survives a GC pass. */
+const LOG_TTL_MS = 7 * 24 * 60 * 60 * 1000
+/** How long `daemon restart` lets the turns in flight run on. */
+const DEFAULT_DRAIN_SECONDS = 30 * 60
+
+const VALUE_FLAGS = [
+  "profile",
+  "home",
+  "data-dir",
+  "config",
+  "max-active-turns",
+  "timeout",
+  "n",
+  "repository-ref",
+  "path",
+  "session-id",
+  "task-id",
+  "run-id",
+  "server-url",
+  "tenant-id",
+  "enrollment",
+  "name",
+  "fingerprint",
+] as const
 
 export interface WorkerCommandDeps {
   out?: OutputSink
@@ -32,15 +62,19 @@ export interface WorkerCommandDeps {
   enroll?: typeof enrollWorker
   loadConfig?: typeof loadConfig
   daemon?: {
+    run?: typeof runWorkerDaemon
     start?: typeof startWorkerDaemon
     stop?: typeof stopWorkerDaemon
+    restart?: typeof restartWorkerDaemon
+    pause?: typeof setWorkerPaused
     status?: typeof workerDaemonStatus
     logs?: typeof readWorkerDaemonLog
-    gc?: typeof collectWorkerDaemonGarbage
+    diagnose?: typeof diagnoseWorkerDaemon
   }
   service?: {
-    install?: typeof installWorkerService
-    uninstall?: typeof uninstallWorkerService
+    install?: typeof installWorkerDaemonService
+    uninstall?: typeof uninstallWorkerDaemonService
+    state?: typeof workerServiceState
   }
   execPath?: string
   scriptPath?: string
@@ -52,12 +86,41 @@ export async function workerCommand(
 ): Promise<number> {
   const out = deps.out ?? realOutput
   const env = deps.env ?? process.env
-  const home = resolveHome(env, deps.homedir ?? os.homedir())
+  const missing = flagsMissingValues(args, VALUE_FLAGS)
+  if (missing.length > 0) {
+    out.error(`${missing.map((name) => `--${name}`).join(", ")} needs a value\n`)
+    return 2
+  }
+  // A daemon is started without the shell's environment, so it is told its
+  // home; everything it loads or launches finds it where a shell would put it.
+  const homeFlag = stringFlag(args, "home")
+  if (homeFlag) env.COGNIA_HOME = homeFlag
+  const home = path.resolve(resolveHome(env, deps.homedir ?? os.homedir()))
+  let paths: DaemonPaths
+  try {
+    paths = daemonPaths(home, stringFlag(args, "profile"))
+  } catch (error) {
+    out.error(`${error instanceof Error ? error.message : String(error)}\n`)
+    return 2
+  }
+  const dataDir = stringFlag(args, "data-dir") ?? env.COGNIA_DATA_DIR?.trim()
   const workspace =
-    deps.workspace ??
-    createWorkerWorkspaceClient({
-      dataDir: env.COGNIA_DATA_DIR?.trim() || path.join(home, "worker-data"),
-    })
+    deps.workspace ?? createWorkerWorkspaceClient({ dataDir: dataDir || paths.dataDir })
+  const context: WorkerContext = {
+    args,
+    deps,
+    out,
+    paths,
+    workspace,
+    launch: {
+      execPath: deps.execPath ?? process.execPath,
+      scriptPath: deps.scriptPath ?? process.argv[1] ?? "",
+      profile: stringFlag(args, "profile"),
+      home,
+      ...(dataDir ? { dataDir: path.resolve(dataDir) } : {}),
+      ...(stringFlag(args, "config") ? { config: path.resolve(requiredFlag(args, "config")) } : {}),
+    },
+  }
   let capture: WorkerWorkspaceCapture | undefined
   try {
     let result: unknown
@@ -116,15 +179,21 @@ export async function workerCommand(
         break
       }
       case "connect": {
-        await (deps.connect ?? connectWorker)(connectOptions(args, deps, home, workspace))
+        const options = connectOptions(context)
+        const release = await claimDevice(options.deviceConfigPath)
+        try {
+          await (deps.connect ?? connectWorker)(options)
+        } finally {
+          release()
+        }
         return 0
       }
       case "daemon":
-        return await daemonSubcommand(args, deps, out, home, workspace)
+        return await daemonSubcommand(context)
       case "service":
-        return serviceSubcommand(args, deps, out)
+        return await serviceSubcommand(context)
       case "enroll": {
-        const deviceConfigPath = stringFlag(args, "config") ?? path.join(home, "worker-device.json")
+        const deviceConfigPath = stringFlag(args, "config") ?? paths.deviceConfigFile
         const enrolled = await (deps.enroll ?? enrollWorker)({
           baseUrl: requiredFlag(args, "server-url"),
           tenantId: requiredFlag(args, "tenant-id"),
@@ -146,8 +215,10 @@ export async function workerCommand(
             "  diff    --run-id ID [--path FILE] [--json]\n" +
             "  undo    --run-id ID [--json]\n" +
             "  settle  --run-id ID --executor-stopped [--json]\n" +
-            "  daemon  start [--foreground] | stop | status | logs [-n N] | gc  [--profile <name>]\n" +
-            "  service install | uninstall  [--profile <name>]\n"
+            "  daemon  start [--foreground] | stop | restart [--timeout SECONDS] | pause | resume\n" +
+            "          status | diagnose | logs [-n N] | gc\n" +
+            "  service install | uninstall\n" +
+            "A profile is its own worker device: pass --profile <name> to every command that is for it.\n"
         )
         return 2
     }
@@ -163,115 +234,161 @@ export async function workerCommand(
   }
 }
 
-function connectOptions(
-  args: ParsedArgs,
-  deps: WorkerCommandDeps,
-  home: string,
+interface WorkerContext {
+  args: ParsedArgs
+  deps: WorkerCommandDeps
+  out: OutputSink
+  paths: DaemonPaths
   workspace: WorkerWorkspaceClient
-) {
-  const requestedMax = Number(stringFlag(args, "max-active-turns") ?? "1")
-  if (!Number.isInteger(requestedMax) || requestedMax < 1 || requestedMax > 32) {
+  launch: WorkerLaunch
+}
+
+function maxActiveTurns(args: ParsedArgs): number {
+  const requested = Number(stringFlag(args, "max-active-turns") ?? "1")
+  if (!Number.isInteger(requested) || requested < 1 || requested > 32) {
     throw new Error("--max-active-turns must be an integer between 1 and 32")
   }
+  return requested
+}
+
+function connectOptions({ args, deps, paths, workspace, launch }: WorkerContext) {
   return {
-    deviceConfigPath: stringFlag(args, "config") ?? path.join(home, "worker-device.json"),
+    deviceConfigPath: launch.config ?? paths.deviceConfigFile,
     runtimeConfig: (deps.loadConfig ?? loadConfig)(),
-    home,
+    home: launch.home,
     workspace,
-    maxActiveTurns: requestedMax,
+    maxActiveTurns: maxActiveTurns(args),
   }
 }
 
-async function daemonSubcommand(
-  args: ParsedArgs,
-  deps: WorkerCommandDeps,
-  out: OutputSink,
-  home: string,
-  workspace: WorkerWorkspaceClient
-): Promise<number> {
-  const profile = stringFlag(args, "profile")
+async function daemonSubcommand(context: WorkerContext): Promise<number> {
+  const { args, deps, out, launch, workspace } = context
+  const { home, profile } = launch
   const action = args.positionals[0]
   const emit = (value: unknown) => emitJson(out, value, boolFlag(args, "json"))
 
   switch (action) {
     case "start": {
-      const foreground = boolFlag(args, "foreground")
-      const shutdown = foreground ? shutdownSignal() : null
-      try {
-        const result = await (deps.daemon?.start ?? startWorkerDaemon)(
-          {
-            home,
-            ...(profile ? { profile } : {}),
-            foreground,
-            connectOptions: connectOptions(args, deps, home, workspace),
-            ...(shutdown ? { signal: shutdown.signal } : {}),
-          },
-          {
-            version: VERSION,
-            ...(deps.execPath ? { execPath: deps.execPath } : {}),
-            ...(deps.scriptPath ? { scriptPath: deps.scriptPath } : {}),
-          }
-        )
-        if (result.alreadyRunning) {
-          out.error(`worker daemon is already running (pid ${result.pid})\n`)
-          return 1
-        }
-        if (!foreground) emit(result)
-        return 0
-      } finally {
-        shutdown?.dispose()
-      }
+      const requested = { ...launch, maxActiveTurns: maxActiveTurns(args) }
+      if (boolFlag(args, "foreground")) return runForeground(context)
+      assertServiceKeepsItsSettings(context)
+      const result = await (deps.daemon?.start ?? startWorkerDaemon)(requested)
+      emit(result)
+      return result.started ? 0 : 1
     }
     case "stop": {
-      const result = await (deps.daemon?.stop ?? stopWorkerDaemon)(home, profile)
+      const result = await (deps.daemon?.stop ?? stopWorkerDaemon)(launch)
       emit(result)
-      // Idempotent: stopping a daemon that was not running is a successful
-      // no-op (same contract as `systemctl stop` / `docker stop`), not an error.
+      // Stopping what is not running is a success, like `systemctl stop`.
       return result.stopped || result.notRunning === true ? 0 : 1
     }
+    case "restart": {
+      const requested = { ...launch, maxActiveTurns: maxActiveTurns(args) }
+      assertServiceKeepsItsSettings(context)
+      const seconds = numberFlag(args, "timeout") ?? DEFAULT_DRAIN_SECONDS
+      if (seconds < 0) throw new Error("--timeout must not be negative")
+      const result = await (deps.daemon?.restart ?? restartWorkerDaemon)(requested, {
+        drainTimeoutMs: seconds * 1_000,
+        onWait: (active) => out.error(`waiting for ${active} running turn(s) to finish\n`),
+      })
+      emit(result)
+      return result.started ? 0 : 1
+    }
+    case "pause":
+    case "resume":
+      ;(deps.daemon?.pause ?? setWorkerPaused)(home, profile, action === "pause")
+      emit((deps.daemon?.status ?? workerDaemonStatus)(launch))
+      return 0
     case "status": {
-      const status = (deps.daemon?.status ?? workerDaemonStatus)(home, profile)
+      const status = (deps.daemon?.status ?? workerDaemonStatus)(launch)
       emit(status)
       return status.running ? 0 : 1
     }
+    case "diagnose":
+      emit((deps.daemon?.diagnose ?? diagnoseWorkerDaemon)(launch))
+      return 0
     case "logs": {
       const lines = numberFlag(args, "n") ?? 200
       const result = (deps.daemon?.logs ?? readWorkerDaemonLog)(home, profile, lines)
       if (boolFlag(args, "json")) out.json(result)
-      else out.write(result.lines.length ? `${result.lines.join("\n")}\n` : "")
+      else {
+        const all = [...result.lines, ...result.errorLines]
+        out.write(all.length ? `${all.join("\n")}\n` : "")
+      }
       return 0
     }
-    case "gc": {
-      const result = (deps.daemon?.gc ?? collectWorkerDaemonGarbage)(home, profile, {
-        workspaceRoot: path.join(home, "worker-data", "workspaces"),
-        ttlMs: DAEMON_GC_TTL_MS,
+    case "gc":
+      // Workspaces belong to the native service: it knows which are pinned,
+      // still running or not handed over yet, and why it kept each one.
+      emit({
+        removedLogs: removeOldWorkerLogs(home, profile, LOG_TTL_MS),
+        workspaces: await workspace.maintain(),
       })
-      emit(result)
       return 0
-    }
     default:
-      out.error("Usage: cognia-agent worker daemon <start|stop|status|logs|gc>\n")
+      out.error(
+        "Usage: cognia-agent worker daemon <start|stop|restart|pause|resume|status|diagnose|logs|gc>\n"
+      )
       return 2
   }
 }
 
-function serviceSubcommand(args: ParsedArgs, deps: WorkerCommandDeps, out: OutputSink): number {
-  const action = args.positionals[0]
-  const request = {
-    execPath: deps.execPath ?? process.execPath,
-    scriptPath: deps.scriptPath ?? process.argv[1] ?? "",
-    profile: stringFlag(args, "profile") ?? "default",
+async function runForeground(context: WorkerContext): Promise<number> {
+  const { args, deps, out, launch } = context
+  const mode: DaemonMode = boolFlag(args, "supervised")
+    ? "supervised"
+    : boolFlag(args, "detached")
+      ? "detached"
+      : "foreground"
+  const shutdown = shutdownSignal()
+  try {
+    const exit = await (deps.daemon?.run ?? runWorkerDaemon)({
+      home: launch.home,
+      profile: launch.profile,
+      mode,
+      scriptPath: launch.scriptPath,
+      version: VERSION,
+      connectOptions: connectOptions(context),
+      signal: shutdown.signal,
+    })
+    if (exit) return 0
+    out.error("worker daemon is already running for this profile\n")
+    return 1
+  } finally {
+    shutdown.dispose()
   }
-  const emit = (value: unknown) => {
-    if (boolFlag(args, "json")) out.json(value)
-    else out.write(`${JSON.stringify(value, null, 2)}\n`)
-  }
-  switch (action) {
-    case "install":
-      emit((deps.service?.install ?? installWorkerService)(request))
+}
+
+/** A login service starts the worker with what it was installed with. */
+function assertServiceKeepsItsSettings({ args, deps, launch }: WorkerContext): void {
+  const changed = ["config", "max-active-turns", "data-dir"].filter((name) =>
+    stringFlag(args, name)
+  )
+  if (changed.length === 0) return
+  if (!(deps.service?.state ?? workerServiceState)(launch).installed) return
+  throw new Error(
+    `a login service runs this profile; change ${changed.map((name) => `--${name}`).join(", ")} ` +
+      "with `cognia-agent worker service install`"
+  )
+}
+
+async function serviceSubcommand(context: WorkerContext): Promise<number> {
+  const { args, deps, out, launch, paths } = context
+  const emit = (value: unknown) => emitJson(out, value, boolFlag(args, "json"))
+  switch (args.positionals[0]) {
+    case "install": {
+      const turns = maxActiveTurns(args)
+      if (!deps.service?.install) loadWorkerDeviceConfig(launch.config ?? paths.deviceConfigFile)
+      emit(
+        await (deps.service?.install ?? installWorkerDaemonService)({
+          ...launch,
+          maxActiveTurns: turns,
+        })
+      )
       return 0
+    }
     case "uninstall":
-      emit((deps.service?.uninstall ?? uninstallWorkerService)(request))
+      emit(await (deps.service?.uninstall ?? uninstallWorkerDaemonService)(launch))
       return 0
     default:
       out.error("Usage: cognia-agent worker service <install|uninstall>\n")

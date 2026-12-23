@@ -174,11 +174,12 @@ function responseFromNode(
   })
 }
 
-/** The rejection an aborted request settles with, like `fetch`'s. */
+/** The rejection an aborted request settles with, like `fetch`'s: its reason. */
 function abortError(signal: AbortSignal | undefined): Error {
-  const reason: unknown = signal?.reason
-  if (reason instanceof Error) return reason
-  return new DOMException("This operation was aborted", "AbortError")
+  return (
+    (signal?.reason as Error | undefined) ??
+    new DOMException("This operation was aborted", "AbortError")
+  )
 }
 
 function codeOf(error: Error): string | undefined {
@@ -248,11 +249,16 @@ async function pinnedRequest(
 /** Node-only transport for Companion enrollment/tickets and worker WSS. */
 export class CompanionWorkerTransport {
   readonly fetch: AuthFetcher = async (url, init) => {
-    if (!init.serverFingerprint) {
-      const { serverFingerprint: _fingerprint, ...standard } = init
-      return fetch(url, standard)
-    }
-    return pinnedRequest(new URL(url), init, init.serverFingerprint)
+    const { serverFingerprint, timeoutMs, ...standard } = init
+    const signals = [
+      ...(standard.signal ? [standard.signal] : []),
+      ...(timeoutMs ? [AbortSignal.timeout(timeoutMs)] : []),
+    ]
+    const bounded =
+      signals.length > 0 ? { ...standard, signal: AbortSignal.any(signals) } : standard
+    return serverFingerprint
+      ? pinnedRequest(new URL(url), bounded, serverFingerprint)
+      : fetch(url, bounded)
   }
 
   /**
@@ -300,10 +306,7 @@ class WsWorkerSocket implements WorkerWebSocket {
     this.socket.close(code, reason)
   }
 
-  addEventListener(
-    type: "open" | "message" | "close" | "error",
-    listener: (event: { data?: unknown; error?: unknown }) => void
-  ): void {
+  addEventListener(...[type, listener]: Parameters<WorkerWebSocket["addEventListener"]>): void {
     if (type === "message") {
       this.socket.on("message", (data, isBinary) =>
         listener({ data: isBinary ? data : data.toString("utf8") })
@@ -312,6 +315,10 @@ class WsWorkerSocket implements WorkerWebSocket {
     }
     if (type === "error") {
       this.socket.on("error", (error) => listener({ error }))
+      return
+    }
+    if (type === "close") {
+      this.socket.on("close", (code, reason) => listener({ code, reason: reason.toString("utf8") }))
       return
     }
     this.socket.on(type, () => listener({}))

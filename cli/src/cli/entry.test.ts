@@ -195,6 +195,19 @@ test("catches and exits 1 when the built-in hook runner rejects instead of leavi
   }
 })
 
+test("a stopped Host brain exits although a runtime left a handle open", async () => {
+  const argv = process.argv
+  try {
+    process.argv = [argv[0], "cognia-agent", "serve"]
+    await jest.isolateModulesAsync(async () => {
+      await import("./entry")
+    })
+    expect(mockForceExit).toBe(true)
+  } finally {
+    process.argv = argv
+  }
+})
+
 test("a paired terminal can finish after cleanup even with timers in shared UI stores", async () => {
   const argv = process.argv
   try {

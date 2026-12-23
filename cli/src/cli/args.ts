@@ -101,6 +101,10 @@ export const BOOLEAN_FLAGS = new Set([
   "fake",
   // `prompts list --modified` — only the prompts with an override.
   "modified",
+  // `worker daemon start --foreground --supervised|--detached` — the process a
+  // login service, or `daemon start`, launched.
+  "supervised",
+  "detached",
   // `worker daemon start --foreground` — run in the foreground instead of detaching.
   "foreground",
 ])

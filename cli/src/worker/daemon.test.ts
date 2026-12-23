@@ -1,417 +1,397 @@
+import { spawn, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
 import {
-  collectWorkerDaemonGarbage,
   readWorkerDaemonLog,
-  rotateDaemonLog,
+  removeOldWorkerLogs,
+  restartWorkerDaemon,
+  runWorkerDaemon,
+  setWorkerPaused,
   startWorkerDaemon,
   stopWorkerDaemon,
   workerDaemonStatus,
+  type RunDaemonOptions,
 } from "./daemon"
-import { daemonPaths, readDaemonMeta } from "./daemon-state"
+import { diagnoseWorkerDaemon } from "./daemon-diagnosis"
+import { daemonPaths, profileIsOwned, readExit, readRecord } from "./daemon-state"
+import type { WorkerConnectOptions } from "./worker-connect"
 
-const connectOptions = {
-  deviceConfigPath: "/tmp/device.json",
-  runtimeConfig: {} as never,
-  home: "/tmp",
-  workspace: {} as never,
+jest.setTimeout(30_000)
+
+let home: string
+let children: ChildProcess[]
+const service = { platform: "linux" as const, homedir: "", run: () => ({ ok: false }) }
+
+beforeEach(() => {
+  home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-worker-daemon-")))
+  service.homedir = home
+  fs.writeFileSync(path.join(home, "worker-device.json"), "{}")
+  children = []
+})
+
+afterEach(() => {
+  for (const child of children) child.kill("SIGKILL")
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+const paths = () => daemonPaths(home, undefined)
+const launch = () => ({ execPath: process.execPath, scriptPath: path.join(home, "cli.mjs"), home })
+
+function run(
+  connect: (options: WorkerConnectOptions) => Promise<void>,
+  options: Partial<RunDaemonOptions> = {}
+) {
+  return runWorkerDaemon({
+    home,
+    mode: "detached",
+    scriptPath: launch().scriptPath,
+    version: "1.0.0",
+    connectOptions: {
+      deviceConfigPath: paths().deviceConfigFile,
+      runtimeConfig: {} as never,
+      home,
+      workspace: {} as never,
+    },
+    connect,
+    ...options,
+  })
 }
 
-describe("worker daemon lifecycle", () => {
-  let home: string
+const until = (signal: AbortSignal | undefined) =>
+  new Promise<void>((resolve) => signal!.addEventListener("abort", () => resolve(), { once: true }))
 
-  beforeEach(() => {
-    home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-worker-daemon-"))
-  })
-
-  afterEach(() => {
-    fs.rmSync(home, { recursive: true, force: true })
-  })
-
-  it("spawns a detached child that outlives the launching shell", async () => {
-    // Detached + its own stdio is the entire point: a worker started from a
-    // terminal used to die with that terminal, silently removing the machine
-    // from the fleet while it still showed as enrolled.
-    const unref = jest.fn()
-    const spawn = jest.fn(() => ({ pid: 9911, unref }))
-
-    const result = await startWorkerDaemon(
-      { home, connectOptions },
-      {
-        spawn: spawn as never,
-        isAlive: () => false,
-        execPath: "/usr/bin/node",
-        scriptPath: "/cli.js",
-      }
+/** A stand-in for the spawned CLI: takes the profile the way the daemon does. */
+function fakeDaemon(script: string): typeof spawn {
+  return ((_command: string, _args: readonly string[], options: object) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const fs = require("node:fs"), path = require("node:path")
+         const { DatabaseSync } = require("node:sqlite")
+         const root = process.argv[1]
+         const own = (phase, extra = {}) => {
+           const db = new DatabaseSync(path.join(root, ".worker-daemon-writer.sqlite"))
+           db.exec("BEGIN IMMEDIATE"); globalThis.db = db
+           fs.writeFileSync(path.join(root, "daemon.json"), JSON.stringify({
+             instanceId: "child", pid: process.pid, profile: "default", startedAt: Date.now(),
+             version: "1.0.0", supervised: false, phase, phaseSince: Date.now(), ...extra }))
+           setInterval(() => {}, 1000)
+         }
+         ${script}`,
+        paths().root,
+      ],
+      options
     )
+    children.push(child)
+    return child
+  }) as typeof spawn
+}
 
-    expect(result).toMatchObject({ started: true, pid: 9911, profile: "default" })
-    expect(unref).toHaveBeenCalled()
-    const [, argv, options] = spawn.mock.calls[0] as unknown as [
-      string,
-      string[],
-      { detached: boolean },
-    ]
-    expect(argv).toEqual([
-      "/cli.js",
-      "worker",
-      "daemon",
-      "start",
-      "--foreground",
-      "--profile",
-      "default",
-    ])
-    expect(options.detached).toBe(true)
-    expect(readDaemonMeta(daemonPaths(home, "default"))?.pid).toBe(9911)
-  })
-
-  it("refuses to start a second daemon for a profile that already has one", async () => {
-    const spawn = jest.fn(() => ({ pid: 1, unref: jest.fn() }))
-    await startWorkerDaemon(
-      { home, connectOptions },
-      { spawn: spawn as never, isAlive: () => false }
-    )
-
-    const second = await startWorkerDaemon(
-      { home, connectOptions },
-      { spawn: spawn as never, isAlive: () => true }
-    )
-
-    expect(second).toMatchObject({ started: false, alreadyRunning: true })
-    expect(spawn).toHaveBeenCalledTimes(1)
-  })
-
-  it("starts over a stale pidfile left by a crash", async () => {
-    const spawn = jest.fn(() => ({ pid: 22, unref: jest.fn() }))
-    await startWorkerDaemon(
-      { home, connectOptions },
-      { spawn: spawn as never, isAlive: () => false }
-    )
-
-    const restarted = await startWorkerDaemon(
-      { home, connectOptions },
-      { spawn: spawn as never, isAlive: () => false }
-    )
-
-    expect(restarted.started).toBe(true)
-    expect(spawn).toHaveBeenCalledTimes(2)
-  })
-
-  it("runs the connection in-process and releases the profile when it ends", async () => {
-    const connect = jest.fn(async () => {
-      // While connected, the profile is claimed by this process.
-      expect(readDaemonMeta(daemonPaths(home, "ci"))?.pid).toBe(4242)
-    })
-
-    const result = await startWorkerDaemon(
-      { home, profile: "ci", foreground: true, connectOptions, connect },
-      { pid: 4242, isAlive: () => false }
-    )
-
-    expect(result).toMatchObject({ started: true, pid: 4242, profile: "ci" })
-    expect(connect).toHaveBeenCalled()
-    expect(readDaemonMeta(daemonPaths(home, "ci"))).toBeNull()
-  })
-
-  it("releases the profile even when the connection loop throws", async () => {
-    const connect = jest.fn(async () => {
-      throw new Error("enrollment revoked")
-    })
-
-    await expect(
-      startWorkerDaemon(
-        { home, foreground: true, connectOptions, connect },
-        { pid: 7, isAlive: () => false }
-      )
-    ).rejects.toThrow("enrollment revoked")
-    expect(readDaemonMeta(daemonPaths(home, "default"))).toBeNull()
-  })
-
-  it("restarts onto a newer CLI only once the worker goes idle", async () => {
-    // npm swaps the files under a running daemon; nothing in Node reloads them,
-    // so the fleet would keep executing last month's code forever. The restart
-    // is a clean exit that the login service turns into a fresh process.
-    const manifest = path.join(home, "package.json")
-    fs.writeFileSync(manifest, JSON.stringify({ version: "9.9.9" }))
-    let activeTurns = 1
-    let aborted = false
-    const onVersionRestart = jest.fn()
-
-    const connect = jest.fn(
-      async (options: {
-        signal?: AbortSignal
-        onRuntimeReady?: (probe: { activeTurns(): number }) => void
-      }) => {
-        options.onRuntimeReady?.({ activeTurns: () => activeTurns })
-        await new Promise<void>((resolve) => {
-          options.signal?.addEventListener("abort", () => {
-            aborted = true
-            resolve()
-          })
-          // Busy first, then quiescent: the watcher must skip the busy window.
-          setTimeout(() => {
-            activeTurns = 0
-          }, 30)
+describe("runWorkerDaemon", () => {
+  it("owns the profile while connected and records how it ended", async () => {
+    const stop = new AbortController()
+    const exit = await run(
+      async ({ onActivity, signal }) => {
+        expect(profileIsOwned(paths())).toBe(true)
+        onActivity!({ phase: "ready", readyAt: Date.now(), repositories: 1, maxActiveTurns: 1 })
+        expect(workerDaemonStatus(launch(), { service })).toMatchObject({
+          running: true,
+          pid: process.pid,
+          phase: "ready",
+          canAcceptWork: true,
         })
-      }
-    )
-
-    await startWorkerDaemon(
-      {
-        home,
-        foreground: true,
-        connectOptions,
-        connect: connect as never,
-        driftPollMs: 10,
-        onVersionRestart,
+        const ended = until(signal)
+        stop.abort()
+        await ended
       },
-      { pid: 500, isAlive: () => false, version: "0.1.0", scriptPath: path.join(home, "cli.js") }
+      { signal: stop.signal }
     )
 
-    expect(aborted).toBe(true)
-    expect(onVersionRestart).toHaveBeenCalledWith(
-      expect.objectContaining({ drifted: true, installed: "9.9.9", running: "0.1.0" })
-    )
-    expect(readDaemonMeta(daemonPaths(home, "default"))).toBeNull()
-  })
-
-  it("does not restart a daemon whose CLI has not moved", async () => {
-    fs.writeFileSync(path.join(home, "package.json"), JSON.stringify({ version: "0.1.0" }))
-    const onVersionRestart = jest.fn()
-    const connect = jest.fn(
-      async (options: { onRuntimeReady?: (probe: { activeTurns(): number }) => void }) => {
-        options.onRuntimeReady?.({ activeTurns: () => 0 })
-        await new Promise((resolve) => setTimeout(resolve, 40))
-      }
-    )
-
-    await startWorkerDaemon(
-      {
-        home,
-        foreground: true,
-        connectOptions,
-        connect: connect as never,
-        driftPollMs: 5,
-        onVersionRestart,
-      },
-      { pid: 501, isAlive: () => false, version: "0.1.0", scriptPath: path.join(home, "cli.js") }
-    )
-
-    expect(onVersionRestart).not.toHaveBeenCalled()
-  })
-
-  it("stops with SIGTERM and clears the pidfile", async () => {
-    const spawn = jest.fn(() => ({ pid: 555, unref: jest.fn() }))
-    await startWorkerDaemon(
-      { home, connectOptions },
-      { spawn: spawn as never, isAlive: () => false }
-    )
-    const signals: string[] = []
-    let alive = true
-
-    const result = await stopWorkerDaemon(home, "default", {
-      isAlive: () => alive,
-      kill: (_pid, signal) => {
-        signals.push(signal)
-        alive = false
-      },
-      now: () => 0,
-      sleep: async () => undefined,
-    })
-
-    expect(signals).toEqual(["SIGTERM"])
-    expect(result).toMatchObject({ stopped: true, pid: 555 })
-    expect(result.forced).toBeUndefined()
-    expect(readDaemonMeta(daemonPaths(home, "default"))).toBeNull()
-  })
-
-  it("kills a daemon that ignores SIGTERM rather than holding the profile forever", async () => {
-    const spawn = jest.fn(() => ({ pid: 556, unref: jest.fn() }))
-    await startWorkerDaemon(
-      { home, connectOptions },
-      { spawn: spawn as never, isAlive: () => false }
-    )
-    const signals: string[] = []
-    let clock = 0
-
-    const result = await stopWorkerDaemon(home, "default", {
-      isAlive: () => true,
-      kill: (_pid, signal) => void signals.push(signal),
-      now: () => clock,
-      sleep: async () => {
-        clock += 1_000
-      },
-    })
-
-    expect(signals).toEqual(["SIGTERM", "SIGKILL"])
-    expect(result).toMatchObject({ stopped: true, forced: true })
-  })
-
-  it("reports nothing to stop when no daemon was ever started", async () => {
-    await expect(stopWorkerDaemon(home, "default")).resolves.toMatchObject({
-      stopped: false,
-      notRunning: true,
+    expect(exit).toMatchObject({ reason: "stopped", readyAt: expect.any(Number) })
+    expect(profileIsOwned(paths())).toBe(false)
+    expect(readRecord(paths())).toBeNull()
+    expect(workerDaemonStatus(launch(), { service })).toMatchObject({
+      running: false,
+      unavailableReason: "not_running",
+      lastExit: { reason: "stopped" },
     })
   })
 
-  it("clears a stale pidfile and reports notRunning when the recorded pid is dead", async () => {
-    const spawn = jest.fn(() => ({ pid: 557, unref: jest.fn() }))
-    await startWorkerDaemon(
-      { home, connectOptions },
-      { spawn: spawn as never, isAlive: () => false }
+  it("leaves a running daemon's state alone when it finds the profile taken", async () => {
+    const stop = new AbortController()
+    let connected!: () => void
+    const ready = new Promise<void>((resolve) => (connected = resolve))
+    const first = run(
+      async ({ signal }) => {
+        connected()
+        await until(signal)
+      },
+      { signal: stop.signal }
     )
-    const result = await stopWorkerDaemon(home, "default", { isAlive: () => false })
-    expect(result).toMatchObject({ stopped: false, notRunning: true, pid: 557 })
-    expect(readDaemonMeta(daemonPaths(home, "default"))).toBeNull()
+    await ready
+    const owner = readRecord(paths())!.instanceId
+
+    await expect(run(async () => undefined)).resolves.toBeNull()
+    expect(readRecord(paths())!.instanceId).toBe(owner)
+    expect(profileIsOwned(paths())).toBe(true)
+    stop.abort()
+    await first
   })
 
-  it("reads the tail of the daemon log", () => {
-    const paths = daemonPaths(home, "default")
-    fs.mkdirSync(paths.root, { recursive: true })
-    fs.writeFileSync(paths.logFile, "one\ntwo\nthree\n")
+  it("keeps the reason of a failure for status and logs, without the ticket", async () => {
+    await expect(
+      run(async ({ diagnostic }) => {
+        diagnostic!.write("connecting\n")
+        throw new Error("refused wss://host/ws/worker?ticket=secret-ticket")
+      })
+    ).rejects.toThrow("refused")
 
-    expect(readWorkerDaemonLog(home, "default", 2).lines).toEqual(["two", "three"])
-    expect(readWorkerDaemonLog(home, "missing-profile", 10).lines).toEqual([])
+    expect(readExit(paths())).toMatchObject({
+      reason: "failed",
+      error: "refused wss://host/ws/worker?ticket=***",
+    })
+    const log = readWorkerDaemonLog(home, undefined, 50).lines.join("\n")
+    expect(log).toContain("connecting")
+    expect(log).toContain('"event":"exited"')
+    expect(log).not.toContain("secret-ticket")
   })
 
-  it("reports a pending version restart in status", async () => {
-    // A Windows logon task cannot restart the daemon within a session, so the
-    // drift has to be legible to whoever runs `daemon status`.
-    fs.writeFileSync(path.join(home, "package.json"), JSON.stringify({ version: "2.0.0" }))
-    const spawn = jest.fn(() => ({ pid: 4040, unref: jest.fn() }))
-    await startWorkerDaemon(
-      { home, connectOptions },
-      { spawn: spawn as never, isAlive: () => false, version: "1.0.0" }
-    )
+  it("explains why work cannot be placed here", async () => {
+    await run(async ({ onActivity }) => {
+      const reason = () => workerDaemonStatus(launch(), { service }).unavailableReason
+      expect(reason()).toBe("starting")
+      onActivity!({ phase: "waiting_for_host", repositories: 0, maxActiveTurns: 1 })
+      expect(reason()).toBe("waiting_for_host")
+      onActivity!({ phase: "ready" })
+      expect(reason()).toBe("no_repositories")
+      onActivity!({ repositories: 2, activeTasks: 1 })
+      expect(reason()).toBe("at_capacity")
+      onActivity!({ activeTasks: 0 })
+      expect(reason()).toBeUndefined()
+      onActivity!({ phase: "reconnecting" })
+      expect(reason()).toBe("disconnected")
+    })
+  })
 
-    const status = workerDaemonStatus(home, "default", {
-      isAlive: () => true,
-      scriptPath: path.join(home, "cli.js"),
+  it("holds the connection while paused, before and after it starts", async () => {
+    setWorkerPaused(home, undefined, true)
+    await run(async ({ hold }) => {
+      expect(hold!.held).toBe(true)
+      const released = new Promise<void>((resolve) => hold!.subscribe(resolve))
+      setWorkerPaused(home, undefined, false)
+      await released
+      expect(hold!.held).toBe(false)
+    })
+  })
+
+  describe("when another CLI version is installed", () => {
+    const install = (version: string) =>
+      fs.writeFileSync(
+        path.join(home, "package.json"),
+        JSON.stringify({ name: "@cognia/agent-cli", version })
+      )
+    beforeEach(() => {
+      fs.writeFileSync(launch().scriptPath, "")
+      install("1.0.0")
     })
 
-    expect(status).toMatchObject({ versionDrifted: true, installedVersion: "2.0.0" })
+    it("drains and leaves for its supervisor to start the new one", async () => {
+      const exit = await run(
+        async ({ hold, onActivity, signal }) => {
+          onActivity!({ phase: "ready", activeTasks: 1 })
+          const held = new Promise<void>((resolve) => hold!.subscribe(resolve))
+          install("1.1.0")
+          await held
+          expect(signal!.aborted).toBe(false)
+          onActivity!({ phase: "paused", activeTasks: 0 })
+          expect(signal!.aborted).toBe(true)
+        },
+        { mode: "supervised", driftPollMs: 10 }
+      )
+      expect(exit?.reason).toBe("version_restart")
+    })
+
+    it("stays up and only says so when nothing would start it again", async () => {
+      await run(
+        async ({ hold }) => {
+          install("1.1.0")
+          await new Promise((resolve) => setTimeout(resolve, 60))
+          expect(hold!.held).toBe(false)
+          expect(workerDaemonStatus(launch(), { service })).toMatchObject({
+            version: "1.0.0",
+            installedVersion: "1.1.0",
+            versionDrifted: true,
+          })
+        },
+        { driftPollMs: 10 }
+      )
+    })
+  })
+})
+
+describe("startWorkerDaemon", () => {
+  it("reports success only once the child itself owns the profile and connected", async () => {
+    const result = await startWorkerDaemon(launch(), {
+      service,
+      spawn: fakeDaemon(`setTimeout(() => own("ready"), 200)`),
+    })
+    expect(result).toMatchObject({ started: true, phase: "ready", pid: children[0]!.pid })
+
+    await expect(startWorkerDaemon(launch(), { service })).resolves.toMatchObject({
+      started: false,
+      alreadyRunning: true,
+      pid: children[0]!.pid,
+    })
   })
 
-  it("reports status without a daemon and after one starts", async () => {
-    expect(workerDaemonStatus(home, "default").running).toBe(false)
+  it("reports what the child died of", async () => {
+    const result = await startWorkerDaemon(launch(), {
+      service,
+      spawn: fakeDaemon(`console.error("worker-device.json is missing"); process.exit(1)`),
+    })
+    expect(result).toMatchObject({ started: false, error: "worker-device.json is missing" })
+    expect(readWorkerDaemonLog(home, undefined, 5).errorLines).toEqual([
+      "worker-device.json is missing",
+    ])
+  })
 
-    const spawn = jest.fn(() => ({ pid: 31337, unref: jest.fn() }))
-    await startWorkerDaemon(
-      { home, connectOptions },
-      { spawn: spawn as never, isAlive: () => false }
+  it("counts a daemon that is retrying an unreachable Host as started, and says why", async () => {
+    const result = await startWorkerDaemon(launch(), {
+      service,
+      spawn: fakeDaemon(
+        `own("reconnecting", { lastError: { at: 1, message: "connect ECONNREFUSED" } })`
+      ),
+    })
+    expect(result).toMatchObject({ started: true, error: "connect ECONNREFUSED" })
+  })
+})
+
+describe("stopWorkerDaemon", () => {
+  const start = (script: string) =>
+    startWorkerDaemon(launch(), { service, spawn: fakeDaemon(script) })
+
+  it("returns once the daemon is gone", async () => {
+    const { pid } = await start(`own("ready")`)
+    await expect(stopWorkerDaemon(launch(), { service })).resolves.toEqual({
+      profile: "default",
+      stopped: true,
+      pid,
+    })
+    expect(profileIsOwned(paths())).toBe(false)
+  })
+
+  it("kills a daemon that ignores the request and confirms it died", async () => {
+    await start(`process.on("SIGTERM", () => {}); own("ready")`)
+    await expect(stopWorkerDaemon(launch(), { service, stopGraceMs: 200 })).resolves.toMatchObject({
+      stopped: true,
+      forced: true,
+    })
+    expect(readExit(paths())).toMatchObject({ reason: "stopped", error: expect.any(String) })
+  })
+
+  it("never signals the process a stale record names", async () => {
+    // This test's own pid stands in for one the system gave to someone else.
+    fs.mkdirSync(paths().root, { recursive: true })
+    fs.writeFileSync(paths().recordFile, JSON.stringify({ instanceId: "old", pid: process.pid }))
+    const kill = jest.spyOn(process, "kill")
+    try {
+      await expect(stopWorkerDaemon(launch(), { service })).resolves.toMatchObject({
+        notRunning: true,
+      })
+      expect(kill).not.toHaveBeenCalled()
+    } finally {
+      kill.mockRestore()
+    }
+    expect(workerDaemonStatus(launch(), { service })).toMatchObject({
+      running: false,
+      lastExit: { reason: "crashed" },
+    })
+  })
+})
+
+describe("restartWorkerDaemon", () => {
+  const drains = `
+    own("ready", { activeTasks: 1 })
+    fs.watch(root, () => {
+      if (!fs.existsSync(path.join(root, "control.json"))) return
+      let control; try { control = JSON.parse(fs.readFileSync(path.join(root, "control.json"))) } catch { return }
+      if (!control.paused || globalThis.done) return
+      globalThis.done = true
+      const record = JSON.parse(fs.readFileSync(path.join(root, "daemon.json")))
+      setTimeout(() => fs.writeFileSync(path.join(root, "daemon.json"),
+        JSON.stringify({ ...record, phase: "paused", activeTasks: 0 })), 300)
+    })`
+
+  it("waits for running turns, then replaces the process and lets it work", async () => {
+    await startWorkerDaemon(launch(), { service, spawn: fakeDaemon(drains) })
+    const onWait = jest.fn()
+    const result = await restartWorkerDaemon(
+      launch(),
+      { drainTimeoutMs: 10_000, onWait },
+      { service, spawn: fakeDaemon(`own("ready")`) }
     )
+    expect(onWait).toHaveBeenCalledWith(1)
+    expect(result).toMatchObject({ started: true, pid: children[1]!.pid })
+    expect(workerDaemonStatus(launch(), { service }).paused).toBe(false)
+  })
 
-    expect(workerDaemonStatus(home, "default", { isAlive: () => true })).toMatchObject({
+  it("leaves the worker running and accepting when its turns outlast the timeout", async () => {
+    const { pid } = await startWorkerDaemon(launch(), {
+      service,
+      spawn: fakeDaemon(`own("ready", { activeTasks: 1 })`),
+    })
+    await expect(
+      restartWorkerDaemon(launch(), { drainTimeoutMs: 200 }, { service })
+    ).rejects.toThrow("it was not restarted")
+    expect(workerDaemonStatus(launch(), { service })).toMatchObject({
       running: true,
-      pid: 31337,
+      paused: false,
+      pid,
     })
   })
 })
 
-describe("rotateDaemonLog", () => {
-  let home: string
+describe("diagnoseWorkerDaemon", () => {
+  it("tells crashes, outages and time to ready apart by run", async () => {
+    await run(async ({ onActivity }) => {
+      onActivity!({ phase: "connecting" })
+      onActivity!({ phase: "ready", readyAt: Date.now() })
+      onActivity!({ lastError: { at: 1, message: "connection closed (1012)" } })
+      onActivity!({ phase: "reconnecting" })
+      onActivity!({ phase: "connecting" })
+      onActivity!({ phase: "ready" })
+    })
+    fs.appendFileSync(
+      paths().logFile,
+      `not json\n${JSON.stringify({ at: 5, instance: "lost", event: "started" })}\n`
+    )
 
-  beforeEach(() => {
-    home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-worker-log-"))
-  })
-
-  afterEach(() => {
-    fs.rmSync(home, { recursive: true, force: true })
-  })
-
-  it("rotates only once the log passes its cap", () => {
-    // A worker on a flaky network writes a reconnect line per attempt, forever,
-    // on a machine nobody logs into.
-    const file = path.join(home, "daemon.log")
-    fs.writeFileSync(file, "small")
-
-    expect(rotateDaemonLog(file)).toBe(false)
-    expect(rotateDaemonLog(file, { statSync: () => ({ size: 9 * 1024 * 1024 }) })).toBe(true)
-    expect(fs.existsSync(`${file}.1`)).toBe(true)
-  })
-
-  it("is a no-op for a log that does not exist yet", () => {
-    expect(rotateDaemonLog(path.join(home, "absent.log"))).toBe(false)
+    const { runs } = diagnoseWorkerDaemon(launch(), { service })
+    expect(runs).toHaveLength(2)
+    expect(runs[0]).toMatchObject({ instanceId: "lost", exit: { reason: "crashed" } })
+    expect(runs[1]).toMatchObject({
+      readyAfterMs: expect.any(Number),
+      outageCount: 1,
+      outages: [{ cause: "connection closed (1012)", to: expect.any(Number) }],
+      exit: { reason: "stopped" },
+    })
   })
 })
 
-describe("collectWorkerDaemonGarbage", () => {
-  let home: string
+describe("removeOldWorkerLogs", () => {
+  it("removes only previous generations past their time", () => {
+    fs.mkdirSync(paths().root, { recursive: true })
+    for (const file of [paths().logFile, `${paths().logFile}.1`, `${paths().errorLogFile}.1`]) {
+      fs.writeFileSync(file, "x")
+    }
+    const old = new Date(Date.now() - 60_000)
+    fs.utimesSync(paths().logFile, old, old)
+    fs.utimesSync(`${paths().logFile}.1`, old, old)
 
-  beforeEach(() => {
-    home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-worker-gc-"))
-  })
-
-  afterEach(() => {
-    fs.rmSync(home, { recursive: true, force: true })
-  })
-
-  it("removes rotated logs and abandoned workspaces past the TTL, keeping fresh ones", () => {
-    // Workspaces are keyed on mtime, not on a manifest: the run that created
-    // one may have died with the process that would have cleaned it up.
-    const paths = daemonPaths(home, "default")
-    fs.mkdirSync(paths.root, { recursive: true })
-    fs.writeFileSync(`${paths.logFile}.1`, "old")
-    const workspaceRoot = path.join(home, "workspaces")
-    fs.mkdirSync(path.join(workspaceRoot, "stale"), { recursive: true })
-    fs.mkdirSync(path.join(workspaceRoot, "fresh"), { recursive: true })
-    fs.writeFileSync(path.join(workspaceRoot, "loose-file"), "not a workspace")
-
-    const now = 10_000_000
-    const result = collectWorkerDaemonGarbage(
-      home,
-      "default",
-      { workspaceRoot, ttlMs: 1_000 },
-      {
-        now: () => now,
-        statSync: (file: string) => ({
-          mtimeMs: file.endsWith("fresh") ? now : 0,
-          isDirectory: () => !file.endsWith("loose-file"),
-        }),
-      }
-    )
-
-    expect(result.removedLogs).toEqual([`${paths.logFile}.1`])
-    expect(result.removedWorkspaces).toEqual([path.join(workspaceRoot, "stale")])
-    expect(fs.existsSync(path.join(workspaceRoot, "fresh"))).toBe(true)
-  })
-
-  it("keeps a workspace whose TREE is fresh even when its own mtime is stale", () => {
-    // A directory's mtime only moves when entries are added or removed
-    // DIRECTLY in it, so a checkout a run has been editing for a week — files
-    // rewritten in place, objects landing under `.git/` — still looks a week
-    // old at the top. Deleting on that alone destroys the workspace the run is
-    // executing in, and `rm -rf` succeeds against open files.
-    const workspaceRoot = path.join(home, "workspaces")
-    const live = path.join(workspaceRoot, "live")
-    fs.mkdirSync(path.join(live, ".git", "objects"), { recursive: true })
-    fs.writeFileSync(path.join(live, ".git", "objects", "abcd"), "recent")
-
-    const now = 10_000_000
-    const result = collectWorkerDaemonGarbage(
-      home,
-      "default",
-      { workspaceRoot, ttlMs: 1_000 },
-      {
-        now: () => now,
-        statSync: (file: string) => ({
-          // Only the deepest file is recent; every directory reports stale.
-          mtimeMs: file.endsWith("abcd") ? now : 0,
-          isDirectory: () => !file.endsWith("abcd"),
-        }),
-      }
-    )
-
-    expect(result.removedWorkspaces).toEqual([])
-    expect(fs.existsSync(live)).toBe(true)
-  })
-
-  it("returns empty when there is nothing to reclaim", () => {
-    expect(collectWorkerDaemonGarbage(home, "default", { ttlMs: 1_000 })).toEqual({
-      removedLogs: [],
-      removedWorkspaces: [],
-    })
+    expect(removeOldWorkerLogs(home, undefined, 30_000)).toEqual([`${paths().logFile}.1`])
+    expect(fs.existsSync(paths().logFile)).toBe(true)
   })
 })

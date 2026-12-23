@@ -1,65 +1,103 @@
 /**
- * On-disk profile path resolution, PID/metadata persistence, and liveness checks for the worker daemon.
+ * On-disk state of a worker daemon profile: who owns it, what it is doing, how
+ * it last ended, and what an operator asked of it.
  */
 
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 
-/**
- * On-disk lifecycle for a worker daemon.
- *
- * A worker is only useful when it is connected, and `worker connect` is a
- * foreground process: close the terminal and the machine silently leaves the
- * fleet. Nothing here supervises the connection itself — `connectWorker`
- * already reconnects with backoff — this owns the surrounding process: is one
- * running, which one, and where did it write its log.
- *
- * State lives under `<COGNIA_HOME>/worker/<profile>/` so several profiles can
- * point one machine at different hosts without fighting over a pidfile.
- */
+import { acquireWriterLease, hasLiveWriter, WriterBusyError } from "@/lib/db/sqlite-indexeddb"
 
+import { readTextFileOrNull, writeAtomicFileSync } from "../util/fs"
+
+/**
+ * State lives under `<COGNIA_HOME>/worker/<profile>/`. A profile is one worker
+ * device: `default` keeps its identity and workspaces directly under the home,
+ * every other profile has its own, so two profiles never share a device and
+ * push each other offline.
+ *
+ * Ownership is a kernel lock (the SQLite lease the durable stores use), never
+ * the recorded pid: the kernel drops it when the owner dies, however it dies,
+ * and a reused pid cannot hold it. The record is written by the lock's holder,
+ * so while the lock is held the pid in it is the owner's.
+ */
 export interface DaemonPaths {
   root: string
-  pidFile: string
+  /** Default identity file of the profile's device. */
+  deviceConfigFile: string
+  /** Default Task Workspace data directory of the profile. */
+  dataDir: string
   logFile: string
+  /** Raw output of a detached daemon that died before or beneath its own log. */
   errorLogFile: string
-  metaFile: string
+  recordFile: string
+  exitFile: string
+  controlFile: string
 }
 
-export interface DaemonMeta {
+/** What a running worker is doing. Only `ready` takes new work. */
+export type WorkerPhase =
+  | "starting"
+  | "connecting"
+  /** The socket is open; the Host has not opened the RPC session yet. */
+  | "waiting_for_host"
+  | "ready"
+  | "reconnecting"
+  | "draining"
+  | "paused"
+
+export interface WorkerFault {
+  at: number
+  message: string
+}
+
+export interface WorkerActivity {
+  phase: WorkerPhase
+  phaseSince: number
+  /** Repositories this worker offered the Host on its last connection. */
+  repositories?: number
+  maxActiveTurns?: number
+  activeTasks?: number
+  readyAt?: number
+  lastHostContactAt?: number
+  nextAttemptAt?: number
+  lastError?: WorkerFault
+}
+
+export interface DaemonRecord extends WorkerActivity {
+  /** One run of the daemon process; log events and the exit record carry it. */
+  instanceId: string
   pid: number
   profile: string
   startedAt: number
-  /** Argv of the process that was launched, for `status` and version drift. */
-  argv: readonly string[]
   version: string
+  /** A login service relaunches this process when it exits. */
+  supervised: boolean
 }
 
-export interface DaemonStatus {
-  running: boolean
-  profile: string
-  pid?: number
-  startedAt?: number
-  version?: string
-  logFile: string
-  /** Set when a pidfile was found but the process behind it is gone. */
-  stalePid?: number
+export interface DaemonExit {
+  instanceId: string
+  startedAt: number
+  /** Absent for a crash: nothing was left to write down when it happened. */
+  endedAt?: number
+  reason: "stopped" | "version_restart" | "failed" | "crashed"
+  error?: string
+  /** First time this run was ready for work. */
+  readyAt?: number
 }
 
-export interface DaemonStateIo {
-  /** Narrower than `fs.existsSync` on purpose: every call site here passes a
-   *  string, and the wide `PathLike` signature is not assignable from the
-   *  `(file: string) => boolean` stubs `DaemonRuntimeIo` carries. */
-  existsSync?: (file: string) => boolean
-  readFileSync?: (file: string) => string
-  writeFileSync?: (file: string, data: string, options: { mode: number }) => void
-  mkdirSync?: (dir: string, options: { recursive: true; mode: number }) => void
-  rmSync?: (file: string, options: { force: true }) => void
-  /** Signal 0 probe. Returns false when the pid is gone or not ours. */
-  isAlive?: (pid: number) => boolean
+export interface DaemonControl {
+  paused: boolean
+  /** Asks this one run to stop; a later run ignores it. */
+  stopInstance?: string
 }
 
 const DEFAULT_PROFILE = "default"
+const LEASE = "worker-daemon"
+/** A status query takes the lock for an instant; a claim outwaits it. */
+const CLAIM_ATTEMPTS = 10
+const CLAIM_RETRY_MS = 25
 
 /** Validate and normalize a worker daemon profile name, defaulting to `default`. */
 export function normalizeProfile(profile: string | undefined): string {
@@ -72,107 +110,136 @@ export function normalizeProfile(profile: string | undefined): string {
   return value
 }
 
-/** Resolve the state directory, metadata file, lock file, and log file paths for a profile. */
+/** Resolve every path a profile owns. */
 export function daemonPaths(home: string, profile: string | undefined): DaemonPaths {
-  const root = path.join(home, "worker", normalizeProfile(profile))
+  const normalized = normalizeProfile(profile)
+  const root = path.join(home, "worker", normalized)
+  const isDefault = normalized === DEFAULT_PROFILE
   return {
     root,
-    pidFile: path.join(root, "daemon.pid"),
+    deviceConfigFile: isDefault
+      ? path.join(home, "worker-device.json")
+      : path.join(root, "device.json"),
+    dataDir: isDefault ? path.join(home, "worker-data") : path.join(root, "data"),
     logFile: path.join(root, "daemon.log"),
     errorLogFile: path.join(root, "daemon.err.log"),
-    metaFile: path.join(root, "daemon.json"),
+    recordFile: path.join(root, "daemon.json"),
+    exitFile: path.join(root, "last-exit.json"),
+    controlFile: path.join(root, "control.json"),
   }
 }
 
-function defaultIsAlive(pid: number): boolean {
-  try {
-    // Signal 0 performs the permission and existence check without delivering
-    // anything. ESRCH means gone; EPERM means alive but owned by someone else,
-    // which for our purposes still means "do not start a second one".
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM"
-  }
-}
-
-export function ensureDaemonRoot(paths: DaemonPaths, io: DaemonStateIo = {}): void {
-  // 0700: the log can contain host URLs and worker identity, and the pidfile
-  // gates process control. Same posture as the enrolled device config.
-  ;(io.mkdirSync ?? fs.mkdirSync)(paths.root, { recursive: true, mode: 0o700 })
-}
-
-export function readDaemonMeta(paths: DaemonPaths, io: DaemonStateIo = {}): DaemonMeta | null {
-  const exists = io.existsSync ?? fs.existsSync
-  if (!exists(paths.metaFile)) return null
-  try {
-    const raw = (io.readFileSync ?? ((file: string) => fs.readFileSync(file, "utf8")))(
-      paths.metaFile
-    )
-    const parsed = JSON.parse(raw) as Partial<DaemonMeta>
-    if (typeof parsed.pid !== "number" || !Number.isInteger(parsed.pid)) return null
-    return {
-      pid: parsed.pid,
-      profile: typeof parsed.profile === "string" ? parsed.profile : DEFAULT_PROFILE,
-      startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : 0,
-      argv: Array.isArray(parsed.argv) ? parsed.argv.map(String) : [],
-      version: typeof parsed.version === "string" ? parsed.version : "unknown",
+async function claim(root: string, name: `worker-${string}`): Promise<(() => void) | null> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return acquireWriterLease(root, name)
+    } catch (error) {
+      if (!(error instanceof WriterBusyError)) throw error
+      if (attempt === CLAIM_ATTEMPTS) return null
+      await new Promise((resolve) => setTimeout(resolve, CLAIM_RETRY_MS))
     }
+  }
+}
+
+/** Become the only daemon of a profile, or learn (null) that one already runs. */
+export function claimProfile(paths: DaemonPaths): Promise<(() => void) | null> {
+  return claim(paths.root, LEASE)
+}
+
+/** Whether a live process owns the profile. */
+export function profileIsOwned(paths: DaemonPaths): boolean {
+  return hasLiveWriter(paths.root, LEASE)
+}
+
+/**
+ * Become the only process connecting with a device identity. The Host keeps one
+ * connection per device, so a second one would only push the first offline.
+ */
+export async function claimDevice(deviceConfigPath: string): Promise<() => void> {
+  if (!fs.existsSync(deviceConfigPath)) {
+    throw new Error(
+      `no worker device is enrolled at ${deviceConfigPath}; run \`cognia-agent worker enroll\` first`
+    )
+  }
+  const real = fs.realpathSync(deviceConfigPath)
+  const key = createHash("sha256").update(path.basename(real)).digest("hex").slice(0, 16)
+  const release = await claim(path.dirname(real), `worker-device-${key}`)
+  if (!release) {
+    throw new Error(
+      `another worker process is already connected with ${deviceConfigPath}; ` +
+        "enroll a separate device with `worker enroll --profile <name>`"
+    )
+  }
+  return release
+}
+
+/** A record cut short by a kill reads as absent instead of failing every command. */
+function readJson<T>(file: string): T | null {
+  const raw = readTextFileOrNull(file)
+  if (raw === null) return null
+  try {
+    const value: unknown = JSON.parse(raw)
+    return value !== null && typeof value === "object" ? (value as T) : null
   } catch {
-    // A truncated record from a killed write must not brick `status`/`stop`.
     return null
   }
 }
 
-export function writeDaemonMeta(
-  paths: DaemonPaths,
-  meta: DaemonMeta,
-  io: DaemonStateIo = {}
-): void {
-  const write =
-    io.writeFileSync ??
-    ((file: string, data: string, options: { mode: number }) =>
-      fs.writeFileSync(file, data, { encoding: "utf8", mode: options.mode }))
-  write(paths.metaFile, `${JSON.stringify(meta, null, 2)}\n`, { mode: 0o600 })
-  write(paths.pidFile, `${meta.pid}\n`, { mode: 0o600 })
+function writeJson(file: string, value: unknown): void {
+  writeAtomicFileSync(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
-export function clearDaemonState(paths: DaemonPaths, io: DaemonStateIo = {}): void {
-  const remove = io.rmSync ?? ((file: string, options: { force: true }) => fs.rmSync(file, options))
-  remove(paths.pidFile, { force: true })
-  remove(paths.metaFile, { force: true })
+export function readRecord(paths: DaemonPaths): DaemonRecord | null {
+  const record = readJson<DaemonRecord>(paths.recordFile)
+  return record && Number.isInteger(record.pid) ? record : null
 }
 
-/** Read persisted daemon metadata and check whether the recorded PID is currently alive. */
-export function readDaemonStatus(
-  home: string,
-  profile: string | undefined,
-  io: DaemonStateIo = {}
-): DaemonStatus {
-  const normalized = normalizeProfile(profile)
-  const paths = daemonPaths(home, normalized)
-  const meta = readDaemonMeta(paths, io)
-  if (!meta) return { running: false, profile: normalized, logFile: paths.logFile }
-  const alive = (io.isAlive ?? defaultIsAlive)(meta.pid)
-  if (!alive) {
-    // A crashed daemon leaves its pidfile behind. Reporting "running" off a
-    // dead pid is how a fleet ends up with a machine everyone believes is
-    // connected, so the stale record is surfaced instead of trusted.
-    return {
-      running: false,
-      profile: normalized,
-      logFile: paths.logFile,
-      stalePid: meta.pid,
-    }
-  }
+export function writeRecord(paths: DaemonPaths, record: DaemonRecord): void {
+  writeJson(paths.recordFile, record)
+}
+
+export function readExit(paths: DaemonPaths): DaemonExit | null {
+  return readJson<DaemonExit>(paths.exitFile)
+}
+
+/** Replace the live record with how the run ended. Call it while owning the profile. */
+export function recordExit(paths: DaemonPaths, exit: DaemonExit): void {
+  writeJson(paths.exitFile, exit)
+  fs.rmSync(paths.recordFile, { force: true })
+}
+
+/** A record without an owner is a run that died before it could write its exit. */
+export function crashOf(record: DaemonRecord): DaemonExit {
   return {
-    running: true,
-    profile: normalized,
-    pid: meta.pid,
-    startedAt: meta.startedAt,
-    version: meta.version,
-    logFile: paths.logFile,
+    instanceId: record.instanceId,
+    startedAt: record.startedAt,
+    reason: "crashed",
+    ...(record.readyAt ? { readyAt: record.readyAt } : {}),
+    ...(record.lastError ? { error: record.lastError.message } : {}),
   }
 }
 
-export { defaultIsAlive }
+export function readControl(paths: DaemonPaths): DaemonControl {
+  const control = readJson<DaemonControl>(paths.controlFile)
+  return {
+    paused: control?.paused === true,
+    ...(control?.stopInstance ? { stopInstance: control.stopInstance } : {}),
+  }
+}
+
+export function writeControl(paths: DaemonPaths, control: DaemonControl): void {
+  fs.mkdirSync(paths.root, { recursive: true, mode: 0o700 })
+  writeJson(paths.controlFile, control)
+}
+
+/** Call `onChange` whenever an operator rewrites the control file. */
+export function watchControl(
+  paths: DaemonPaths,
+  onChange: (control: DaemonControl) => void
+): () => void {
+  // The file is replaced by rename, so the directory is what can be watched.
+  const watcher = fs.watch(paths.root, (_event, name) => {
+    if (name === null || name === path.basename(paths.controlFile)) onChange(readControl(paths))
+  })
+  return () => watcher.close()
+}

@@ -27,4 +27,18 @@ describe("CLI reconnect delay", () => {
     await expect(cancelled).rejects.toThrow("reconnect cancelled")
     await expect(waitForReconnectDelay(1)).resolves.toBeUndefined()
   })
+
+  it("keeps the process alive for the wait and leaves no listener behind", async () => {
+    const { signal } = new AbortController()
+    const add = jest.spyOn(signal, "addEventListener")
+    const remove = jest.spyOn(signal, "removeEventListener")
+    const timer = jest.spyOn(global, "setTimeout")
+    try {
+      await waitForReconnectDelay(1, signal)
+      expect((timer.mock.results[0]!.value as NodeJS.Timeout).hasRef()).toBe(true)
+    } finally {
+      timer.mockRestore()
+    }
+    expect(remove).toHaveBeenCalledWith("abort", add.mock.calls[0]![1])
+  })
 })

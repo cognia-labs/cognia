@@ -1,8 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
 import type { WorkerWorkspaceClient } from "../worker/workspace-client"
-import type { collectWorkerDaemonGarbage, startWorkerDaemon } from "../worker/daemon"
 import type { OutputSink } from "./output"
 import { parseArgv } from "./args"
-import { workerCommand } from "./worker-command"
+import { workerCommand, type WorkerCommandDeps } from "./worker-command"
 
 function sink() {
   const stdout: string[] = []
@@ -22,6 +25,7 @@ function client(): jest.Mocked<WorkerWorkspaceClient> {
     remove: jest.fn(),
     resolve: jest.fn(),
     begin: jest.fn(),
+    maintain: jest.fn(),
   }
 }
 
@@ -162,21 +166,33 @@ describe("workerCommand", () => {
 
   it("connects with the paired worker identity and existing Task Workspace client", async () => {
     const workspace = client()
-    const connect = jest.fn().mockResolvedValue(undefined)
     const runtimeConfig = { providers: {} } as never
-
-    await expect(
-      workerCommand(parseArgv(["worker", "connect", "--config", "/secure/worker.json"]), {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "cognia-worker-connect-"))
+    const deviceConfigPath = path.join(dir, "worker.json")
+    writeFileSync(deviceConfigPath, "{}")
+    const run = () =>
+      workerCommand(parseArgv(["worker", "connect", "--config", deviceConfigPath]), {
         workspace,
         connect,
         loadConfig: () => runtimeConfig,
         env: { COGNIA_HOME: "/worker-home" },
+        out: sink().out,
       })
-    ).resolves.toBe(0)
+    const connect = jest.fn(async () => {
+      // One device, one connection: a second worker would push this one offline.
+      if (connect.mock.calls.length === 1) await expect(run()).resolves.toBe(1)
+    })
+
+    try {
+      await expect(run()).resolves.toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    expect(connect).toHaveBeenCalledTimes(1)
 
     expect(connect).toHaveBeenCalledWith(
       expect.objectContaining({
-        deviceConfigPath: "/secure/worker.json",
+        deviceConfigPath,
         runtimeConfig,
         home: "/worker-home",
         workspace,
@@ -220,240 +236,202 @@ describe("workerCommand", () => {
   })
 })
 
-describe("workerCommand daemon", () => {
-  const base = { home: "/home/.cognia" }
-
-  function deps(overrides: Record<string, unknown> = {}) {
-    const output = sink()
-    return {
-      output,
-      deps: {
-        out: output.out,
-        workspace: client(),
-        env: { COGNIA_HOME: base.home },
-        homedir: "/home",
-        loadConfig: (() => ({}) as never) as never,
-        ...overrides,
-      },
-    }
+describe("workerCommand daemon and service", () => {
+  let home: string
+  let env: Record<string, string | undefined>
+  let output: ReturnType<typeof sink>
+  const run = (line: string, deps: WorkerCommandDeps = {}) =>
+    workerCommand(parseArgv(["worker", ...line.split(" ")]), {
+      out: output.out,
+      workspace: client(),
+      env,
+      homedir: "/home",
+      loadConfig: () => ({}) as never,
+      execPath: "/usr/bin/node",
+      scriptPath: "/cli.mjs",
+      ...deps,
+    })
+  const notInstalled = {
+    state: () => ({
+      installed: false,
+      mechanism: "launchd" as const,
+      label: "x",
+      path: "/x",
+    }),
   }
 
-  it("starts a background daemon and prints the pid it claimed", async () => {
-    const start = jest
-      .fn<ReturnType<typeof startWorkerDaemon>, Parameters<typeof startWorkerDaemon>>()
-      .mockResolvedValue({
-        started: true,
-        alreadyRunning: false,
-        pid: 4242,
-        profile: "default",
-        logFile: "/home/.cognia/worker/default/daemon.log",
-      })
-    const harness = deps({ daemon: { start } })
-
-    const code = await workerCommand(
-      parseArgv(["worker", "daemon", "start", "--json"]),
-      harness.deps as never
-    )
-
-    expect(code).toBe(0)
-    expect(start.mock.calls[0]?.[0]).toMatchObject({ home: base.home, foreground: false })
-    expect(JSON.parse(harness.output.stdout[0]!)).toMatchObject({ pid: 4242 })
+  beforeEach(() => {
+    home = mkdtempSync(path.join(os.tmpdir(), "cognia-worker-command-"))
+    env = { COGNIA_HOME: home }
+    output = sink()
   })
 
-  it("exits non-zero when a daemon already owns the profile", async () => {
-    const start = jest
-      .fn<ReturnType<typeof startWorkerDaemon>, Parameters<typeof startWorkerDaemon>>()
-      .mockResolvedValue({
-        started: false,
-        alreadyRunning: true,
-        pid: 99,
-        profile: "build-box",
-        logFile: "/log",
-      })
-    const harness = deps({ daemon: { start } })
+  afterEach(() => rmSync(home, { recursive: true, force: true }))
 
-    const code = await workerCommand(
-      parseArgv(["worker", "daemon", "start", "--profile", "build-box"]),
-      harness.deps as never
-    )
-
-    expect(code).toBe(1)
-    expect(harness.output.stderr.join("")).toContain("already running")
-  })
-
-  it("passes an abort signal only to a foreground daemon", async () => {
-    // The foreground process is the one the OS supervisor signals; the launcher
-    // returns immediately and must not install handlers it will never use.
-    const start = jest
-      .fn<ReturnType<typeof startWorkerDaemon>, Parameters<typeof startWorkerDaemon>>()
-      .mockResolvedValue({
-        started: true,
-        alreadyRunning: false,
-        pid: 1,
-        profile: "default",
-        logFile: "/log",
-      })
-    const harness = deps({ daemon: { start } })
-
-    await workerCommand(
-      parseArgv(["worker", "daemon", "start", "--foreground"]),
-      harness.deps as never
-    )
-    expect(start.mock.calls[0]?.[0]).toMatchObject({ foreground: true })
-    expect((start.mock.calls[0]?.[0] as { signal?: AbortSignal }).signal).toBeInstanceOf(
-      AbortSignal
-    )
-
-    await workerCommand(parseArgv(["worker", "daemon", "start"]), harness.deps as never)
-    expect((start.mock.calls[1]?.[0] as { signal?: AbortSignal }).signal).toBeUndefined()
-  })
-
-  it("reports status and exits non-zero when nothing is running", async () => {
-    const status = jest.fn(() => ({
-      running: false,
-      profile: "default",
+  it("starts in the background with everything the operator passed", async () => {
+    const start = jest.fn(async () => ({
+      started: true,
+      alreadyRunning: false,
+      profile: "ci",
       logFile: "/log",
     }))
-    const harness = deps({ daemon: { status } })
-
-    const code = await workerCommand(
-      parseArgv(["worker", "daemon", "status", "--json"]),
-      harness.deps as never
+    env.COGNIA_DATA_DIR = "/data"
+    const code = await run(
+      "daemon start --profile ci --config /keys/device.json --max-active-turns 4 --json",
+      { daemon: { start }, service: notInstalled }
     )
-
-    expect(code).toBe(1)
-    expect(JSON.parse(harness.output.stdout[0]!)).toMatchObject({ running: false })
-  })
-
-  it("stops a daemon and reports whether one was there", async () => {
-    const stop = jest.fn(async () => ({ stopped: true, pid: 7, profile: "default" }))
-    const harness = deps({ daemon: { stop } })
-
-    const code = await workerCommand(
-      parseArgv(["worker", "daemon", "stop", "--json"]),
-      harness.deps as never
-    )
-
     expect(code).toBe(0)
-    expect(stop).toHaveBeenCalledWith(base.home, undefined)
-  })
-
-  it("treats stopping a not-running daemon as a successful no-op", async () => {
-    const stop = jest.fn(async () => ({
-      stopped: false,
-      notRunning: true,
-      pid: 7,
-      profile: "default",
-    }))
-    const harness = deps({ daemon: { stop } })
-
-    const code = await workerCommand(
-      parseArgv(["worker", "daemon", "stop", "--json"]),
-      harness.deps as never
-    )
-
-    expect(code).toBe(0)
-    expect(JSON.parse(harness.output.stdout[0]!)).toMatchObject({ notRunning: true })
-  })
-
-  it("still fails stop when the dep reports a plain stopped:false result", async () => {
-    const stop = jest.fn(async () => ({ stopped: false, profile: "default" }))
-    const harness = deps({ daemon: { stop } })
-
-    const code = await workerCommand(
-      parseArgv(["worker", "daemon", "stop", "--json"]),
-      harness.deps as never
-    )
-
-    expect(code).toBe(1)
-  })
-
-  it("prints raw log lines by default and structured output with --json", async () => {
-    const logs = jest.fn(() => ({ file: "/log", lines: ["first", "second"] }))
-    const plain = deps({ daemon: { logs } })
-
-    await workerCommand(parseArgv(["worker", "daemon", "logs", "-n", "2"]), plain.deps as never)
-    expect(plain.output.stdout.join("")).toBe("first\nsecond\n")
-    expect(logs).toHaveBeenCalledWith(base.home, undefined, 2)
-
-    const structured = deps({ daemon: { logs } })
-    await workerCommand(parseArgv(["worker", "daemon", "logs", "--json"]), structured.deps as never)
-    expect(JSON.parse(structured.output.stdout[0]!)).toMatchObject({ lines: ["first", "second"] })
-    expect(logs).toHaveBeenLastCalledWith(base.home, undefined, 200)
-  })
-
-  it("reclaims disk under the CLI home", async () => {
-    const gc = jest
-      .fn<
-        ReturnType<typeof collectWorkerDaemonGarbage>,
-        Parameters<typeof collectWorkerDaemonGarbage>
-      >()
-      .mockReturnValue({ removedLogs: ["/log.1"], removedWorkspaces: [] })
-    const harness = deps({ daemon: { gc } })
-
-    const code = await workerCommand(
-      parseArgv(["worker", "daemon", "gc", "--json"]),
-      harness.deps as never
-    )
-
-    expect(code).toBe(0)
-    expect(gc.mock.calls[0]?.[2]).toMatchObject({ ttlMs: expect.any(Number) })
-  })
-
-  it("rejects an unknown daemon action with the usage exit code", async () => {
-    const harness = deps()
-
-    const code = await workerCommand(
-      parseArgv(["worker", "daemon", "restart"]),
-      harness.deps as never
-    )
-
-    expect(code).toBe(2)
-    expect(harness.output.stderr.join("")).toContain("start|stop|status|logs|gc")
-  })
-})
-
-describe("workerCommand service", () => {
-  it("installs and uninstalls the login service for a profile", async () => {
-    const output = sink()
-    const install = jest.fn(() => ({ installed: true, mechanism: "launchd", label: "x" }))
-    const uninstall = jest.fn(() => ({ installed: false, mechanism: "launchd", label: "x" }))
-    const deps = {
-      out: output.out,
-      workspace: client(),
-      env: { COGNIA_HOME: "/home/.cognia" },
-      homedir: "/home",
-      service: { install, uninstall },
+    expect(start).toHaveBeenCalledWith({
       execPath: "/usr/bin/node",
-      scriptPath: "/cli.js",
-    }
-
-    expect(
-      await workerCommand(
-        parseArgv(["worker", "service", "install", "--profile", "ci", "--json"]),
-        deps as never
-      )
-    ).toBe(0)
-    expect(install).toHaveBeenCalledWith({
-      execPath: "/usr/bin/node",
-      scriptPath: "/cli.js",
+      scriptPath: "/cli.mjs",
       profile: "ci",
+      home,
+      dataDir: "/data",
+      config: "/keys/device.json",
+      maxActiveTurns: 4,
     })
-
-    expect(await workerCommand(parseArgv(["worker", "service", "uninstall"]), deps as never)).toBe(
-      0
-    )
-    expect(uninstall).toHaveBeenCalled()
   })
 
-  it("rejects an unknown service action", async () => {
-    const output = sink()
-    const code = await workerCommand(parseArgv(["worker", "service", "status"]), {
-      out: output.out,
-      workspace: client(),
-    } as never)
+  it.each([
+    { started: false, alreadyRunning: true },
+    { started: false, alreadyRunning: false, error: "device config is missing" },
+  ])("fails when no daemon was started: %j", async (result) => {
+    const start = async () => ({ ...result, profile: "default", logFile: "/log" })
+    expect(await run("daemon start --json", { daemon: { start }, service: notInstalled })).toBe(1)
+    expect(JSON.parse(output.stdout[0]!)).toMatchObject(result)
+  })
 
-    expect(code).toBe(2)
-    expect(output.stderr.join("")).toContain("install|uninstall")
+  it("does not let start silently ignore settings a login service owns", async () => {
+    const start = jest.fn()
+    const code = await run("daemon start --max-active-turns 4", {
+      daemon: { start },
+      service: { state: () => ({ ...notInstalled.state(), installed: true }) },
+    })
+    expect(code).toBe(1)
+    expect(start).not.toHaveBeenCalled()
+    expect(output.stderr.join("")).toContain("worker service install")
+  })
+
+  it.each([
+    ["--supervised", "supervised"],
+    ["--detached", "detached"],
+    ["", "foreground"],
+  ])("runs in this process with the home it was given: %s", async (flag, mode) => {
+    const daemonRun = jest.fn(async () => null)
+    const code = await run(`daemon start --foreground --home /srv/cognia ${flag}`.trim(), {
+      daemon: { run: daemonRun },
+    })
+    expect(code).toBe(1)
+    expect(output.stderr.join("")).toContain("already running")
+    expect(env.COGNIA_HOME).toBe("/srv/cognia")
+    expect(daemonRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        home: "/srv/cognia",
+        mode,
+        connectOptions: expect.objectContaining({
+          deviceConfigPath: "/srv/cognia/worker-device.json",
+          maxActiveTurns: 1,
+        }),
+      })
+    )
+  })
+
+  it("gives a named profile its own device to enroll", async () => {
+    const enroll = jest.fn(async () => ({ deviceId: "w" }) as never)
+    await run("enroll --server-url https://b --tenant-id t --enrollment e --profile ci", { enroll })
+    expect(enroll).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deviceConfigPath: path.join(home, "worker", "ci", "device.json"),
+      })
+    )
+  })
+
+  it.each([
+    "daemon stop --profile",
+    "service uninstall --profile",
+    "daemon status --profile --json",
+  ])("refuses a flag without its value instead of acting on the default: %s", async (line) => {
+    const act = jest.fn()
+    expect(
+      await run(line, {
+        daemon: { stop: act, status: act },
+        service: { uninstall: act },
+      })
+    ).toBe(2)
+    expect(act).not.toHaveBeenCalled()
+    expect(output.stderr.join("")).toContain("--profile needs a value")
+  })
+
+  it.each([
+    [{ stopped: true }, 0],
+    [{ stopped: false, notRunning: true }, 0],
+    [{ stopped: false }, 1],
+  ])("reports a stop as it ended: %j", async (result, code) => {
+    const stop = async () => ({ ...result, profile: "default" })
+    expect(await run("daemon stop --json", { daemon: { stop } })).toBe(code)
+    expect(JSON.parse(output.stdout[0]!)).toMatchObject(result)
+  })
+
+  it("pauses, resumes and restarts with a drain limit", async () => {
+    const pause = jest.fn()
+    const status = jest.fn(() => ({ running: true }) as never)
+    const restart = jest.fn(async (_launch: unknown, options: { onWait?(n: number): void }) => {
+      options.onWait?.(2)
+      return { started: true, alreadyRunning: false, profile: "default", logFile: "/log" }
+    })
+    const deps: WorkerCommandDeps = {
+      daemon: { pause, status, restart: restart as never },
+      service: notInstalled,
+    }
+    expect(await run("daemon pause", deps)).toBe(0)
+    expect(await run("daemon resume", deps)).toBe(0)
+    expect(pause.mock.calls.map((call) => call[2])).toEqual([true, false])
+    expect(await run("daemon restart --timeout 5", deps)).toBe(0)
+    expect(restart.mock.calls[0]![1]).toMatchObject({ drainTimeoutMs: 5_000 })
+    expect(output.stderr.join("")).toContain("waiting for 2 running turn(s)")
+  })
+
+  it("prints the daemon's log and what the runtime printed beneath it", async () => {
+    const logs = jest.fn(() => ({
+      file: "/log",
+      lines: ["first"],
+      errorFile: "/err",
+      errorLines: ["fatal: out of memory"],
+    }))
+    await run("daemon logs -n 2", { daemon: { logs } })
+    expect(logs).toHaveBeenCalledWith(home, undefined, 2)
+    expect(output.stdout.join("")).toBe("first\nfatal: out of memory\n")
+  })
+
+  it("leaves workspaces to the native retention rules", async () => {
+    const workspace = client()
+    workspace.maintain.mockResolvedValue({ reclaimedWorkspaceIds: ["w1"] })
+    expect(await run("daemon gc --json", { workspace })).toBe(0)
+    expect(JSON.parse(output.stdout[0]!)).toEqual({
+      removedLogs: [],
+      workspaces: { reclaimedWorkspaceIds: ["w1"] },
+    })
+  })
+
+  it("installs and removes the login service of a profile", async () => {
+    const install = jest.fn(async () => ({ installed: true }) as never)
+    const uninstall = jest.fn(async () => ({ installed: false }) as never)
+    const deps = { service: { install, uninstall } }
+    expect(await run("service install --profile ci --max-active-turns 3", deps)).toBe(0)
+    expect(install).toHaveBeenCalledWith(
+      expect.objectContaining({ profile: "ci", home, maxActiveTurns: 3 })
+    )
+    expect(await run("service uninstall --profile ci", deps)).toBe(0)
+    expect(uninstall).toHaveBeenCalledWith(expect.objectContaining({ profile: "ci" }))
+  })
+
+  it("does not install a service for a device that is not enrolled", async () => {
+    expect(await run("service install")).toBe(1)
+    expect(output.stderr.join("")).toContain("worker-device.json")
+  })
+
+  it("rejects unknown actions with the usage exit code", async () => {
+    expect(await run("daemon reload")).toBe(2)
+    expect(await run("service status")).toBe(2)
   })
 })

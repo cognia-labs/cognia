@@ -149,8 +149,9 @@ Usage:
                      [--repository-ref ref] [--path path] [--config file]
                      [--server-url u] [--tenant-id id] [--enrollment token]
                      [--max-active-turns n] [--json]
-  cognia-agent worker daemon <start|stop|status|logs|gc> [--foreground]
-                     [--profile name] [-n lines]      background worker lifecycle
+  cognia-agent worker daemon <start|stop|restart|pause|resume|status|diagnose|logs|gc>
+                     [--profile name] [--foreground] [--timeout seconds] [-n lines]
+                     background worker lifecycle; each profile is its own device
   cognia-agent worker service <install|uninstall> [--profile name]
                      start the worker daemon at login (launchd / systemd / schtasks)
   cognia-agent security report --input <file> [--target t]

@@ -845,10 +845,12 @@ describe("external-agent sandbox launcher", () => {
         "file:///opt/cognia/cli/dist/chunks/external-host.mjs",
         "cognia-external-agent-launcher"
       )
-    ).toEqual([
-      "/opt/cognia/cli/dist/chunks/cognia-external-agent-launcher",
-      "/opt/cognia/cli/dist/cognia-external-agent-launcher",
-    ])
+    ).toEqual(
+      [`native/${process.platform}-${process.arch}/`, ""].flatMap((directory) => [
+        `/opt/cognia/cli/dist/chunks/${directory}cognia-external-agent-launcher`,
+        `/opt/cognia/cli/dist/${directory}cognia-external-agent-launcher`,
+      ])
+    )
   })
 
   it("passes the workspace, readable home, network gate, and target argv", () => {

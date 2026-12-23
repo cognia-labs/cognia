@@ -1,13 +1,20 @@
 import { PassThrough } from "node:stream"
 
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
+
+import { nativeBinaryName } from "../runtime/native-binary"
 
 import {
+  cancelUndeliveredRun,
   createWorkerWorkspaceClient,
+  isRunBeginIndeterminate,
   openWorkerTurnCapture,
   resolveWorkerWorkspaceHelper,
   WorkerWorkspaceError,
+  type WorkerWorkspaceCapture,
 } from "./workspace-client"
 
 describe("createWorkerWorkspaceClient", () => {
@@ -70,6 +77,10 @@ describe("createWorkerWorkspaceClient", () => {
       method: "markExecutorUnconfirmed",
       params: { runId: "run" },
     })
+    const task = capture.getTask("task")
+    stdout.write(JSON.stringify({ id: requests.at(-1)!.id, result: null }) + "\n")
+    await expect(task).resolves.toBeNull()
+    expect(requests.pop()).toMatchObject({ method: "getTask", params: { taskId: "task" } })
     const recovered = capture.settle("run", "failed", true)
     stdout.write(JSON.stringify({ id: requests[4].id, result: [] }) + "\n")
     await recovered
@@ -237,22 +248,76 @@ describe("createWorkerWorkspaceClient", () => {
     await expect(pending).rejects.toThrow("workspace source is not bound")
   })
 
-  it("resolves an installed helper beside the bundled module before the Node executable", () => {
-    const exists = jest
-      .spyOn(fs, "existsSync")
-      .mockImplementation((candidate) =>
-        String(candidate).endsWith("/cli/dist/cognia-task-workspace-worker")
-      )
-
-    expect(
+  it("finds this platform's helper in the package, and says when it has none", () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-helper-"))
+    const cwd = jest.spyOn(process, "cwd").mockReturnValue(dist)
+    const resolve = () =>
       resolveWorkerWorkspaceHelper(
         {},
-        "file:///opt/cognia/cli/dist/chunks/workspace-client.mjs",
-        "/usr/local/bin/node"
+        pathToFileURL(path.join(dist, "chunks", "workspace-client.mjs")).href,
+        path.join(dist, "node")
       )
-    ).toBe("/opt/cognia/cli/dist/cognia-task-workspace-worker")
+    try {
+      // The package a Linux runner built used to carry only a Linux helper.
+      const foreign = path.join(dist, "native", "other-os", "cognia-task-workspace-worker")
+      fs.mkdirSync(path.dirname(foreign), { recursive: true })
+      fs.writeFileSync(foreign, "", { mode: 0o755 })
+      expect(resolve).toThrow(`no Task Workspace helper for ${process.platform}-${process.arch}`)
 
-    exists.mockRestore()
+      const own = path.join(
+        dist,
+        "native",
+        `${process.platform}-${process.arch}`,
+        nativeBinaryName("cognia-task-workspace-worker")
+      )
+      fs.mkdirSync(path.dirname(own), { recursive: true })
+      fs.writeFileSync(own, "", { mode: 0o755 })
+      expect(resolve()).toBe(own)
+    } finally {
+      cwd.mockRestore()
+      fs.rmSync(dist, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("cancelUndeliveredRun", () => {
+  const capture = (settle: jest.Mock) =>
+    ({ settle, close: jest.fn(async () => undefined) }) as unknown as WorkerWorkspaceCapture
+
+  it("cancels through the helper that began the run", async () => {
+    const owner = capture(jest.fn(async () => []))
+    const openCapture = jest.fn()
+    await cancelUndeliveredRun(owner, "run", openCapture)
+    expect(owner.settle).toHaveBeenCalledWith("run", "cancelled")
+    expect(owner.close).toHaveBeenCalledTimes(1)
+    expect(openCapture).not.toHaveBeenCalled()
+  })
+
+  it("releases the run through a new helper only after a dead one has exited", async () => {
+    const owner = capture(jest.fn(async () => Promise.reject(new Error("helper exited"))))
+    const recovery = capture(jest.fn(async () => []))
+    await cancelUndeliveredRun(owner, "run", () => {
+      expect(owner.close).toHaveBeenCalledTimes(1)
+      return recovery
+    })
+    expect(recovery.settle).toHaveBeenCalledWith("run", "cancelled", true)
+    expect(recovery.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not replace the original failure when no helper can be opened", async () => {
+    const owner = capture(jest.fn(async () => Promise.reject(new Error("helper exited"))))
+    await expect(
+      cancelUndeliveredRun(owner, "run", () => {
+        throw new Error("spawn failed")
+      })
+    ).resolves.toBeUndefined()
+  })
+
+  it("treats only an answered refusal as proof that no run was stored", () => {
+    expect(isRunBeginIndeterminate(new WorkerWorkspaceError("capture_refused", "x"))).toBe(false)
+    expect(isRunBeginIndeterminate(new WorkerWorkspaceError("request_failed", "x"))).toBe(false)
+    expect(isRunBeginIndeterminate(new WorkerWorkspaceError("helper_timeout", "x"))).toBe(true)
+    expect(isRunBeginIndeterminate(new WorkerWorkspaceError("helper_exited", "x"))).toBe(true)
   })
 })
 

@@ -6,21 +6,26 @@ export function reconnectDelayMs(attempt: number, random = Math.random()): numbe
   return Math.round(RECONNECT_BACKOFF_MS[index] * (0.5 + Math.max(0, Math.min(1, random)) * 0.5))
 }
 
+/**
+ * The pending wait is what keeps a reconnecting process alive: with the socket
+ * gone there may be no other handle, so the timer must not be unreferenced.
+ */
 export function waitForReconnectDelay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
+    const cancelled = () =>
+      signal?.reason instanceof Error ? signal.reason : new Error("reconnect cancelled")
     if (signal?.aborted) {
-      reject(signal.reason instanceof Error ? signal.reason : new Error("reconnect cancelled"))
+      reject(cancelled())
       return
     }
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer)
-        reject(signal.reason instanceof Error ? signal.reason : new Error("reconnect cancelled"))
-      },
-      { once: true }
-    )
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(cancelled())
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener("abort", onAbort, { once: true })
   })
 }

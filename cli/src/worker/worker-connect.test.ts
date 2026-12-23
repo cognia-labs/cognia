@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { Readable, Writable } from "node:stream"
@@ -7,8 +7,11 @@ import type { HandoffEnvelope } from "@cognia/agent"
 
 import type { ResolvedConfig } from "../config/schema"
 import type { AgentRuntimeServiceOptions } from "../agent/rpc/runtime-service"
+import type { AgentRpcServerOptions } from "../agent/rpc/server"
 import type { BeginTaskWorkspaceTurn } from "@/lib/task-workspace/types"
+import { CompanionApiError } from "@/lib/tauri/companion-auth"
 import { CompanionWorkerTransportError } from "./companion-worker-transport"
+import { WorkerWorkspaceError } from "./workspace-client"
 import {
   buildWorkerManifest,
   connectWorker,
@@ -654,7 +657,11 @@ describe("worker connect contract", () => {
               input = request
               return begin(request, repositoryRef)
             },
-            listTasks: async () => [{ taskId: input.taskId, workspaceRoot: "/tmp/source-root" }],
+            // As on a retry: the task belongs to the session that opened it first.
+            getTask: async (taskId: string) =>
+              taskId === input.taskId
+                ? { taskId, sessionId: "first-session", workspaceRoot: "/tmp/source-root" }
+                : null,
             settle: jest.fn(async () => []),
             markExecutorUnconfirmed: jest.fn(async () => {}),
             close: jest.fn(async () => {}),
@@ -774,6 +781,15 @@ describe("worker connect contract", () => {
     await uncertain.capture.settle("failed")
     expect(uncertainOwner.settle).not.toHaveBeenCalled()
     expect(uncertainOwner.close).toHaveBeenCalledTimes(1)
+    const captureCount = captures.length
+    begin.mockRejectedValueOnce(new WorkerWorkspaceError("capture_refused", "owned elsewhere"))
+    await expect(resolveWorkspace(handoff, "command-9")).rejects.toThrow("owned elsewhere")
+    expect(captures).toHaveLength(captureCount + 1)
+    expect(captures.at(-1)!.settle).not.toHaveBeenCalled()
+    // A helper that dies mid-begin may have stored the run nobody will execute.
+    begin.mockRejectedValueOnce(new WorkerWorkspaceError("helper_timeout", "timed out"))
+    await expect(resolveWorkspace(handoff, "command-10")).rejects.toThrow("timed out")
+    expect(captures.at(-1)!.settle).toHaveBeenCalledWith("command-10", "cancelled")
     finishServer()
     await connecting
     expect(normalCapture.settle).toHaveBeenCalledWith("command-6", "cancelled")
@@ -832,5 +848,229 @@ describe("worker connect contract", () => {
       "wss://brain.example/ws/worker?ticket=once-1",
       "wss://brain.example/ws/worker?ticket=once-2",
     ])
+  })
+
+  describe("reconnecting", () => {
+    const base = {
+      deviceConfigPath: "worker.json",
+      runtimeConfig: config,
+      home: "/tmp/cognia-worker-test",
+      stat: () => ({ mode: 0o100600 }),
+      readFile: () => rawIdentity,
+      issueTicket: async () => ({ ticket: "once", expiresAt: 1 }),
+      createService: () => ({ close: jest.fn() }) as never,
+      random: () => 1,
+    }
+    const bindings = (...refs: string[]) => refs.map((bindingRef) => ({ bindingRef }))
+
+    it.each([
+      [408, true],
+      [429, true],
+      [503, true],
+      [401, false],
+      [403, false],
+    ])("trusts what the Host says about a %i, not its wording", (status, retryable) => {
+      const error = new CompanionApiError("temporarily unavailable", "x", status)
+      expect(isRetryableWorkerConnectionError(error)).toBe(retryable)
+      expect(isRetryableWorkerConnectionError(new Error("ticket", { cause: error }))).toBe(
+        retryable
+      )
+    })
+
+    it.each([
+      Object.assign(new Error("lookup failed"), { code: "ENOTFOUND" }),
+      new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      new Error("Unexpected server response: 503"),
+    ])("retries a network that is away: %s", (error) => {
+      expect(isRetryableWorkerConnectionError(error)).toBe(true)
+    })
+
+    it("waits as long as the Host asks, and backs off while connections do not last", async () => {
+      const stop = new AbortController()
+      const delays: number[] = []
+      let clock = 0
+      let served = 0
+      const refusals = [new CompanionApiError("busy", "rate_limited", 429, 20_000)]
+      await connectWorker({
+        ...base,
+        now: () => clock,
+        signal: stop.signal,
+        workspace: { list: async () => bindings("repo") } as never,
+        issueTicket: async () => {
+          const refusal = refusals.shift()
+          if (refusal) throw refusal
+          return { ticket: "once", expiresAt: 1 }
+        },
+        wsFactory: () => openingSocket().socket,
+        createServer: () =>
+          ({
+            serve: async () => {
+              served += 1
+              // The fourth connection is the first one that lasts.
+              if (served === 4) clock += 60_000
+            },
+          }) as never,
+        wait: async (ms) => {
+          delays.push(ms)
+          if (delays.length === 6) stop.abort()
+        },
+      })
+      expect(delays).toEqual([20_000, 1_000, 4_000, 16_000, 250, 1_000])
+    })
+
+    it("offers the repositories bound now, not the ones at start", async () => {
+      const lists = [bindings("old", "kept"), bindings("kept", "new")]
+      const hellos: string[][] = []
+      const stop = new AbortController()
+      await connectWorker({
+        ...base,
+        signal: stop.signal,
+        workspace: { list: async () => lists[hellos.length] } as never,
+        wsFactory: () => {
+          const { socket } = openingSocket()
+          socket.send.mockImplementation((frame: string) =>
+            hellos.push(JSON.parse(frame).manifest.workspaceBindingRefs)
+          )
+          return socket
+        },
+        createServer: () => ({ serve: async () => undefined }) as never,
+        wait: async () => {
+          if (hellos.length === 2) stop.abort()
+        },
+      })
+      expect(hellos).toEqual([
+        ["kept", "old"],
+        ["kept", "new"],
+      ])
+    })
+
+    it("proves the device again after one 401, and gives up on the second", async () => {
+      const refusal = new CompanionApiError("expired", "unauthorized", 401)
+      const issueTicket = jest.fn().mockRejectedValue(refusal)
+      await expect(
+        connectWorker({ ...base, issueTicket, workspace: { list: async () => [] } as never })
+      ).rejects.toBe(refusal)
+      expect(issueTicket).toHaveBeenCalledTimes(2)
+    })
+
+    it("cancels and bounds the ticket request", async () => {
+      const stop = new AbortController()
+      const issueTicket = jest.fn(
+        (_identity: unknown, _channel: unknown, _fetch: unknown, options) =>
+          new Promise<never>((_resolve, reject) => {
+            options.signal.addEventListener("abort", () => reject(options.signal.reason))
+            stop.abort()
+          })
+      )
+      await connectWorker({
+        ...base,
+        signal: stop.signal,
+        issueTicket: issueTicket as never,
+        workspace: { list: async () => [] } as never,
+      })
+      expect(issueTicket.mock.calls[0]![3]).toMatchObject({ timeoutMs: 15_000 })
+    })
+  })
+
+  it("drains when held: refuses new work, ends with its last turn, connects again later", async () => {
+    const stop = new AbortController()
+    const listeners = new Set<() => void>()
+    const hold = {
+      held: false,
+      subscribe(listener: () => void) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    }
+    const setHeld = (held: boolean) => {
+      hold.held = held
+      for (const listener of [...listeners]) listener()
+    }
+    let turns = 1
+    const service = { close: jest.fn(), stopAccepting: jest.fn(), activeTurns: () => turns }
+    const phases: string[] = []
+    const sockets: ReturnType<typeof openingSocket>[] = []
+    await connectWorker({
+      deviceConfigPath: "worker.json",
+      runtimeConfig: config,
+      home: "/tmp/cognia-worker-test",
+      workspace: { list: async () => [{ bindingRef: "repo" }] } as never,
+      stat: () => ({ mode: 0o100600 }),
+      readFile: () => rawIdentity,
+      issueTicket: async () => ({ ticket: "once", expiresAt: 1 }),
+      signal: stop.signal,
+      hold,
+      wsFactory: () => {
+        const opened = openingSocket()
+        sockets.push(opened)
+        return opened.socket
+      },
+      createService: () => service as never,
+      createServer: (({
+        input,
+        service: served,
+      }: Pick<AgentRpcServerOptions, "input" | "service">) => ({
+        serve: async () => {
+          sockets.at(-1)!.emit("message", { data: "{}" })
+          // A frame alone is not a session: the handshake may still be refused.
+          expect(phases.at(-1)).toBe("waiting_for_host")
+          served.connected?.({} as never)
+          if (sockets.length === 2) return stop.abort()
+          setHeld(true)
+          setTimeout(() => (turns = 0), 700)
+          input.resume()
+          await new Promise((resolve) => input.once("end", resolve))
+        },
+      })) as never,
+      onActivity: ({ phase }) => {
+        if (!phase) return
+        phases.push(phase)
+        if (phase === "paused") {
+          expect(turns).toBe(0)
+          expect(sockets[0]!.socket.close).toHaveBeenCalledWith(1000, "worker drained")
+          setTimeout(() => setHeld(false), 10)
+        }
+      },
+    })
+    expect(service.stopAccepting).toHaveBeenCalledTimes(1)
+    expect(phases).toEqual([
+      "connecting",
+      "waiting_for_host",
+      "ready",
+      "draining",
+      "paused",
+      "connecting",
+      "waiting_for_host",
+      "ready",
+    ])
+  })
+
+  it("does not spend an enrollment it has no place to save", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "cognia-worker-enroll-"))
+    const deviceConfigPath = path.join(dir, "device.json")
+    const register = jest.fn(async () => {
+      throw new Error("enrollment refused")
+    })
+    const enroll = () =>
+      enrollWorker({
+        baseUrl: "https://brain.example",
+        tenantId: "tenant-a",
+        enrollment: "one-time",
+        displayName: "worker",
+        deviceConfigPath,
+        register: register as never,
+      })
+    try {
+      writeFileSync(deviceConfigPath, "someone's identity")
+      await expect(enroll()).rejects.toThrow("EEXIST")
+      expect(register).not.toHaveBeenCalled()
+      expect(readFileSync(deviceConfigPath, "utf8")).toBe("someone's identity")
+
+      rmSync(deviceConfigPath)
+      await expect(enroll()).rejects.toThrow("enrollment refused")
+      expect(() => statSync(deviceConfigPath)).toThrow("ENOENT")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

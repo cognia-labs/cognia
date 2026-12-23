@@ -1,30 +1,27 @@
 /**
- * Cross-platform OS service installer/uninstaller (launchd, systemd, Windows Task Scheduler, XDG)
- * for the Cognia background worker daemon.
+ * The login service of a worker daemon: install, start, stop and remove it with
+ * launchd, a systemd user unit, Windows Task Scheduler, or, on a Linux session
+ * without a systemd user manager, an XDG autostart supervisor script.
  */
 
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { spawnSync, type SpawnSyncReturns } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 
+import { isPackaged } from "../runtime/packaged"
 import { shellQuote as posixSingleQuote } from "../util/shell"
-import { normalizeProfile } from "./daemon-state"
+import { daemonPaths, normalizeProfile } from "./daemon-state"
 
 /**
- * Register the worker daemon to start at login.
- *
- * The semantics are ported from `src-tauri/src/terminal_host_service.rs`, which
- * already solved this for the durable terminal host: a per-user LaunchAgent on
- * macOS, a systemd *user* unit on Linux with an XDG autostart fallback for
- * sessions without systemd, and a logon scheduled task on Windows. None of the
- * three needs root.
- *
- * It is reimplemented here rather than reused because that code ships only
- * inside the desktop app. A machine enrolled purely as a worker has the npm
- * package and nothing else — which is exactly the machine that most needs the
- * daemon to survive a reboot.
+ * None of these needs root. The desktop app has the same service for its
+ * terminal host (`crates/cognia-terminal`), but a machine enrolled purely as a
+ * worker has the npm package and nothing else.
  */
+
+/** How long a manager may take to end the service it is told to stop. */
+const STOP_WAIT_MS = 30_000
+const POLL_MS = 200
 
 export interface ServiceRunResult {
   ok: boolean
@@ -37,34 +34,58 @@ export interface ServiceIo {
   platform?: NodeJS.Platform
   homedir?: string
   env?: Record<string, string | undefined>
-  mkdirSync?: (dir: string, options: { recursive: true; mode: number }) => void
-  writeFileSync?: (file: string, data: string, options: { mode: number }) => void
-  rmSync?: (file: string, options: { force: true }) => void
-  existsSync?: (file: string) => boolean
   run?: (command: string, args: readonly string[]) => ServiceRunResult
+  /** Start the XDG supervisor script outside this process. */
+  launchDetached?: (file: string) => void
+  /** Whether `pid` is a live process running `file`. */
+  runsScript?: (pid: number, file: string) => boolean
+  /** Ask the worker process itself to stop, for managers that only kill. */
+  stopWorker?: () => Promise<unknown>
+  sleep?: (ms: number) => Promise<void>
 }
 
-export interface ServiceRequest {
-  /** Absolute path to the node binary that will host the daemon. */
+/** Everything needed to run a profile's daemon the way the operator configured it. */
+export interface WorkerLaunch {
   execPath: string
-  /** Absolute path to the CLI entry script. */
+  /** The CLI entry script; unused by a standalone executable. */
   scriptPath: string
-  profile: string
+  packaged?: boolean
+  profile?: string
+  home: string
+  dataDir?: string
+  /** Device identity file, when it is not the profile's own. */
+  config?: string
+  maxActiveTurns?: number
 }
 
-export interface ServiceResult {
+export type ServiceMechanism = "launchd" | "systemd-user" | "xdg-autostart" | "schtasks"
+
+export interface ServiceState {
   installed: boolean
-  mechanism: "launchd" | "systemd-user" | "xdg-autostart" | "schtasks"
-  path?: string
+  mechanism: ServiceMechanism
   label: string
+  path: string
 }
 
-function serviceLabel(profile: string): string {
-  return profile === "default" ? "com.cognia.worker" : `com.cognia.worker.${profile}`
+function resolveIo(overrides: ServiceIo) {
+  return {
+    platform: overrides.platform ?? process.platform,
+    homedir: overrides.homedir ?? os.homedir(),
+    env: overrides.env ?? process.env,
+    run: overrides.run ?? defaultRun,
+    launchDetached:
+      overrides.launchDetached ??
+      ((file: string) => spawn(file, [], { detached: true, stdio: "ignore" }).unref()),
+    runsScript: overrides.runsScript ?? defaultRunsScript,
+    stopWorker: overrides.stopWorker ?? (() => Promise.resolve()),
+    sleep: overrides.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms))),
+  }
 }
+
+type Io = ReturnType<typeof resolveIo>
 
 function defaultRun(command: string, args: readonly string[]): ServiceRunResult {
-  const result: SpawnSyncReturns<string> = spawnSync(command, [...args], {
+  const result = spawnSync(command, [...args], {
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
   })
@@ -76,32 +97,36 @@ function defaultRun(command: string, args: readonly string[]): ServiceRunResult 
   }
 }
 
-function io(overrides: ServiceIo) {
-  return {
-    platform: overrides.platform ?? process.platform,
-    homedir: overrides.homedir ?? os.homedir(),
-    env: overrides.env ?? process.env,
-    mkdirSync: overrides.mkdirSync ?? ((dir, options) => void fs.mkdirSync(dir, options)),
-    writeFileSync:
-      overrides.writeFileSync ??
-      ((file, data, options) => fs.writeFileSync(file, data, { encoding: "utf8", ...options })),
-    rmSync: overrides.rmSync ?? ((file, options) => fs.rmSync(file, options)),
-    existsSync: overrides.existsSync ?? fs.existsSync,
-    run: overrides.run ?? defaultRun,
-  }
+function defaultRunsScript(pid: number, file: string): boolean {
+  const listed = defaultRun("ps", ["-o", "args=", "-p", String(pid)])
+  return listed.ok && (listed.stdout ?? "").includes(file)
 }
 
-/** Command line the service runs: the daemon in the foreground, supervised by the OS. */
-export function serviceArgv(request: ServiceRequest): readonly string[] {
+/**
+ * The command line of a background daemon. It carries the launch itself, never
+ * the environment: a service manager starts it with none of the shell's.
+ */
+export function workerDaemonArgv(
+  launch: WorkerLaunch,
+  mode: "detached" | "supervised"
+): readonly string[] {
   return [
-    request.execPath,
-    request.scriptPath,
+    launch.execPath,
+    // A standalone executable is its own entry; a script path would reach it
+    // as the first command word.
+    ...((launch.packaged ?? isPackaged()) ? [] : [launch.scriptPath]),
     "worker",
     "daemon",
     "start",
     "--foreground",
+    `--${mode}`,
     "--profile",
-    request.profile,
+    normalizeProfile(launch.profile),
+    "--home",
+    launch.home,
+    ...(launch.dataDir ? ["--data-dir", launch.dataDir] : []),
+    ...(launch.config ? ["--config", launch.config] : []),
+    ...(launch.maxActiveTurns ? ["--max-active-turns", String(launch.maxActiveTurns)] : []),
   ]
 }
 
@@ -114,49 +139,413 @@ function xmlEscape(value: string): string {
     .replaceAll("'", "&apos;")
 }
 
-function shellQuote(value: string): string {
+function doubleQuote(value: string): string {
   return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`
 }
 
-function formatRunDetail(result: ServiceRunResult): string {
+/** One argument for the Windows C runtime's rules, where only `\\"` is special. */
+function windowsQuote(value: string): string {
+  return `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`
+}
+
+/** systemd expands `%` and `$` inside quotes too. */
+function systemdQuote(value: string): string {
+  return doubleQuote(value).replaceAll("%", "%%").replaceAll("$", "$$$$")
+}
+
+function detail(result: ServiceRunResult): string {
   const stderr = result.stderr?.trim()
   if (stderr) return `: ${stderr}`
-  if (typeof result.status === "number") return ` (exit code ${result.status})`
-  return ""
+  return typeof result.status === "number" ? ` (exit code ${result.status})` : ""
 }
 
-function isWindowsTaskNotFound(stderr?: string): boolean {
-  if (!stderr) return false
-  return /cannot find the (file|path) specified|does not exist|not found|找不到指定的文件|系统找不到指定的文件/i.test(
-    stderr
-  )
+function readIfPresent(file: string): string | null {
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null
 }
 
-function isSystemdStopped(result: ServiceRunResult): boolean {
-  if (!result.ok) return false
-  const stdout = result.stdout ?? ""
-  const activeMatch = stdout.match(/^ActiveState=(.+)$/m)
-  if (!activeMatch) return false
-  const active = activeMatch[1].trim()
-  if (active === "inactive" || active === "failed") {
-    const subMatch = stdout.match(/^SubState=(.+)$/m)
-    const sub = subMatch?.[1].trim()
-    return !sub || sub === "dead" || sub === "failed" || sub === "exited" || sub === "condition"
+function writeDefinition(file: string, content: string, mode = 0o600): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  fs.writeFileSync(file, content, { mode })
+  // `mode` only applies to a new file.
+  if (process.platform !== "win32") fs.chmodSync(file, mode)
+}
+
+async function waitUntil(io: Io, done: () => boolean): Promise<boolean> {
+  for (let waited = 0; ; waited += POLL_MS) {
+    if (done()) return true
+    if (waited >= STOP_WAIT_MS) return false
+    await io.sleep(POLL_MS)
   }
-  return false
+}
+
+interface Mechanism {
+  mechanism: ServiceMechanism
+  label: string
+  file: string
+  installed(): boolean
+  /** Put the definition in place and start it; on failure the previous one is back. */
+  install(): Promise<void>
+  start(): Promise<void>
+  stop(): Promise<void>
+  /** Remove a service that is already stopped. */
+  remove(): Promise<void>
+}
+
+function launchd(launch: WorkerLaunch, io: Io): Mechanism {
+  const profile = normalizeProfile(launch.profile)
+  const label = profile === "default" ? "com.cognia.worker" : `com.cognia.worker.${profile}`
+  const file = path.join(io.homedir, "Library", "LaunchAgents", `${label}.plist`)
+  const domain = `gui/${process.getuid?.() ?? 0}`
+  const loaded = () => io.run("launchctl", ["print", `${domain}/${label}`]).ok
+  const stop = async () => {
+    if (!loaded()) return
+    const bootout = io.run("launchctl", ["bootout", `${domain}/${label}`])
+    // bootout returns while the job is still ending, and a bootstrap before
+    // that fails.
+    if (!(await waitUntil(io, () => !loaded()))) {
+      throw new Error(`launchctl could not unload ${label}; it is still loaded${detail(bootout)}`)
+    }
+  }
+  const start = async () => {
+    if (loaded()) return
+    const bootstrap = io.run("launchctl", ["bootstrap", domain, file])
+    if (!bootstrap.ok) throw new Error(`launchctl could not load ${label}${detail(bootstrap)}`)
+  }
+  return {
+    mechanism: "launchd",
+    label,
+    file,
+    installed: () => fs.existsSync(file),
+    start,
+    stop,
+    async install() {
+      const previous = readIfPresent(file)
+      const wasLoaded = loaded()
+      await stop()
+      const program = workerDaemonArgv(launch, "supervised")
+        .map((value) => `<string>${xmlEscape(value)}</string>`)
+        .join("")
+      try {
+        writeDefinition(
+          file,
+          `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>${xmlEscape(label)}</string><key>ProgramArguments</key><array>${program}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n`
+        )
+        await start()
+      } catch (error) {
+        await restore(error, async () => {
+          if (previous === null) return fs.rmSync(file, { force: true })
+          writeDefinition(file, previous)
+          if (wasLoaded) await start()
+        })
+      }
+    },
+    async remove() {
+      fs.rmSync(file, { force: true })
+    },
+  }
+}
+
+/** Undo a failed install, and say so when even that failed. */
+async function restore(cause: unknown, undo: () => Promise<void> | void): Promise<never> {
+  const message = cause instanceof Error ? cause.message : String(cause)
+  try {
+    await undo()
+  } catch (error) {
+    throw new Error(
+      `${message}; the previous service could not be restored: ` +
+        (error instanceof Error ? error.message : String(error)),
+      { cause }
+    )
+  }
+  throw cause
+}
+
+function systemd(launch: WorkerLaunch, io: Io): Mechanism {
+  const profile = normalizeProfile(launch.profile)
+  const label = profile === "default" ? "cognia-worker.service" : `cognia-worker@${profile}.service`
+  const file = path.join(configHome(io), "systemd", "user", label)
+  const systemctl = (...args: string[]) => io.run("systemctl", ["--user", ...args])
+  const must = (...args: string[]) => {
+    const result = systemctl(...args)
+    if (!result.ok) throw new Error(`systemctl ${args[0]} failed for ${label}${detail(result)}`)
+  }
+  return {
+    mechanism: "systemd-user",
+    label,
+    file,
+    installed: () => fs.existsSync(file),
+    // `stop` returns once the unit is down, and fails when it is not.
+    stop: async () => must("stop", label),
+    start: async () => must("start", label),
+    async install() {
+      const previous = readIfPresent(file)
+      const wasActive = previous !== null && systemctl("is-active", "--quiet", label).ok
+      const argv = workerDaemonArgv(launch, "supervised").map(systemdQuote).join(" ")
+      try {
+        writeDefinition(
+          file,
+          // `Restart=always`, not `on-failure`: the daemon exits 0 on purpose when
+          // another CLI version is installed, and that exit has to bring it up.
+          `[Unit]\nDescription=Cognia execution worker (${profile})\n\n[Service]\nType=simple\nExecStart=${argv}\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n`
+        )
+        must("daemon-reload")
+        must("enable", label)
+        must("restart", label)
+      } catch (error) {
+        await restore(error, () => {
+          if (previous === null) {
+            must("disable", "--now", label)
+            fs.rmSync(file, { force: true })
+            must("daemon-reload")
+            return
+          }
+          writeDefinition(file, previous)
+          must("daemon-reload")
+          if (wasActive) must("restart", label)
+        })
+      }
+    },
+    async remove() {
+      must("disable", label)
+      fs.rmSync(file, { force: true })
+      must("daemon-reload")
+    },
+  }
+}
+
+function configHome(io: Io): string {
+  return io.env.XDG_CONFIG_HOME?.trim() || path.join(io.homedir, ".config")
+}
+
+function xdg(launch: WorkerLaunch, io: Io): Mechanism {
+  const profile = normalizeProfile(launch.profile)
+  const label = profile === "default" ? "cognia-worker" : `cognia-worker-${profile}`
+  const file = path.join(configHome(io), "autostart", `${label}.desktop`)
+  const script = path.join(configHome(io), "cognia", `${label}-supervisor.sh`)
+  const { root } = daemonPaths(launch.home, profile)
+  const pidFile = path.join(root, "supervisor.pid")
+  const stopFile = path.join(root, "supervisor.stop")
+  const supervising = () => {
+    const pid = Number(readIfPresent(pidFile))
+    return Number.isInteger(pid) && pid > 0 && io.runsScript(pid, script)
+  }
+  const start = async () => {
+    if (supervising()) return
+    fs.rmSync(stopFile, { force: true })
+    io.launchDetached(script)
+  }
+  const stop = async () => {
+    if (!supervising()) return
+    // The loop reads this before every relaunch, so it cannot revive a worker
+    // that was stopped while it slept.
+    fs.writeFileSync(stopFile, "", { mode: 0o600 })
+    await io.stopWorker()
+    if (!(await waitUntil(io, () => !supervising()))) {
+      throw new Error(`the ${label} supervisor did not stop`)
+    }
+  }
+  return {
+    mechanism: "xdg-autostart",
+    label,
+    file,
+    installed: () => fs.existsSync(file),
+    start,
+    stop,
+    async install() {
+      const previous = { file: readIfPresent(file), script: readIfPresent(script) }
+      await stop()
+      try {
+        fs.mkdirSync(root, { recursive: true, mode: 0o700 })
+        writeDefinition(
+          script,
+          renderXdgSupervisorScript(workerDaemonArgv(launch, "supervised"), { pidFile, stopFile }),
+          0o700
+        )
+        writeDefinition(
+          file,
+          `[Desktop Entry]\nType=Application\nName=Cognia Worker (${profile})\nExec=${doubleQuote(script)}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`
+        )
+        await start()
+      } catch (error) {
+        await restore(error, async () => {
+          if (previous.file === null || previous.script === null) return removeFiles()
+          writeDefinition(script, previous.script, 0o700)
+          writeDefinition(file, previous.file)
+          await start()
+        })
+      }
+    },
+    remove: async () => removeFiles(),
+  }
+  function removeFiles(): void {
+    for (const owned of [file, script, stopFile, pidFile]) fs.rmSync(owned, { force: true })
+  }
+}
+
+function schtasks(launch: WorkerLaunch, io: Io): Mechanism {
+  const profile = normalizeProfile(launch.profile)
+  const label = profile === "default" ? "Cognia Worker" : `Cognia Worker (${profile})`
+  const localAppData = io.env.LOCALAPPDATA?.trim() || path.join(io.homedir, "AppData", "Local")
+  const file = path.join(
+    localAppData,
+    "Cognia",
+    "worker-service",
+    profile === "default" ? "cognia-worker.xml" : `cognia-worker-${profile}.xml`
+  )
+  const task = (...args: string[]) => io.run("schtasks.exe", args)
+  const start = async () => {
+    const run = task("/Run", "/TN", label)
+    if (!run.ok) throw new Error(`schtasks could not start ${label}${detail(run)}`)
+  }
+  const stop = async () => {
+    // `/End` kills. Asked first, the worker ends well, and a task that ended
+    // well is not restarted.
+    await io.stopWorker()
+    task("/End", "/TN", label)
+  }
+  return {
+    mechanism: "schtasks",
+    label,
+    file,
+    installed: () => fs.existsSync(file),
+    start,
+    stop,
+    async install() {
+      const previous = readIfPresent(file)
+      if (previous !== null) await stop()
+      try {
+        writeDefinition(file, renderWindowsTaskXml(launch, label))
+        const created = task("/Create", "/TN", label, "/XML", file, "/F")
+        if (!created.ok) throw new Error(`schtasks could not create ${label}${detail(created)}`)
+        await start()
+      } catch (error) {
+        await restore(error, async () => {
+          if (previous === null) {
+            task("/Delete", "/TN", label, "/F")
+            return fs.rmSync(file, { force: true })
+          }
+          writeDefinition(file, previous)
+          const recreated = task("/Create", "/TN", label, "/XML", file, "/F")
+          if (!recreated.ok) throw new Error(`schtasks /Create failed${detail(recreated)}`)
+          await start()
+        })
+      }
+    },
+    async remove() {
+      const deleted = task("/Delete", "/TN", label, "/F")
+      if (!deleted.ok) {
+        // Error text is localized, so ask what tasks there are instead.
+        const listed = task("/Query", "/FO", "CSV", "/NH")
+        if (!listed.ok) {
+          throw new Error(`schtasks could not confirm removal of ${label}${detail(deleted)}`)
+        }
+        if ((listed.stdout ?? "").includes(`"\\${label}"`)) {
+          throw new Error(`schtasks could not delete ${label}${detail(deleted)}`)
+        }
+      }
+      fs.rmSync(file, { force: true })
+    },
+  }
+}
+
+/** The mechanisms of this platform, the preferred one first. */
+function mechanisms(launch: WorkerLaunch, io: Io): Mechanism[] {
+  if (io.platform === "darwin") return [launchd(launch, io)]
+  if (io.platform === "win32") return [schtasks(launch, io)]
+  return [systemd(launch, io), xdg(launch, io)]
+}
+
+function installedMechanism(launch: WorkerLaunch, io: Io): Mechanism | undefined {
+  return mechanisms(launch, io).find((candidate) => candidate.installed())
+}
+
+function asLaunch(launch: Partial<WorkerLaunch> & { home: string }): WorkerLaunch {
+  return { execPath: "", scriptPath: "", ...launch }
+}
+
+/** Whether a login service owns this profile, without changing anything. */
+export function workerServiceState(
+  launch: Pick<WorkerLaunch, "home" | "profile">,
+  overrides: ServiceIo = {}
+): ServiceState {
+  const io = resolveIo(overrides)
+  const all = mechanisms(asLaunch(launch), io)
+  const found = all.find((candidate) => candidate.installed())
+  const { mechanism, label, file } = found ?? all[0]!
+  return { installed: found !== undefined, mechanism, label, path: file }
+}
+
+/** Install the profile's login service, replacing the one it has, and start it. */
+export async function installWorkerService(
+  launch: WorkerLaunch,
+  overrides: ServiceIo = {}
+): Promise<ServiceState> {
+  const io = resolveIo(overrides)
+  const [preferred, fallback] = mechanisms(launch, io)
+  // Only a session without a user manager gets the script. A manager that is
+  // there and refuses is an error to show, not a reason to run two services.
+  const target =
+    fallback && !io.run("systemctl", ["--user", "show-environment"]).ok ? fallback : preferred!
+  const other = target === fallback ? preferred! : fallback
+  if (other === fallback && other?.installed()) await other.stop()
+  try {
+    await target.install()
+  } catch (error) {
+    if (other === fallback && other?.installed()) await other.start()
+    throw error
+  }
+  // Without its manager a unit cannot be running; its file is what would start
+  // a second daemon once there is a manager again.
+  if (other?.installed()) {
+    if (other === fallback) await other.remove()
+    else fs.rmSync(other.file, { force: true })
+  }
+  return { installed: true, mechanism: target.mechanism, label: target.label, path: target.file }
+}
+
+/** Stop the profile's login service and its worker, then remove it. */
+export async function uninstallWorkerService(
+  launch: Pick<WorkerLaunch, "home" | "profile">,
+  overrides: ServiceIo = {}
+): Promise<ServiceState> {
+  const io = resolveIo(overrides)
+  const all = mechanisms(asLaunch(launch), io)
+  for (const candidate of all) {
+    if (!candidate.installed()) continue
+    await candidate.stop()
+    await candidate.remove()
+  }
+  const { mechanism, label, file } = all[0]!
+  return { installed: false, mechanism, label, path: file }
+}
+
+/** Start an installed service now. */
+export async function startWorkerService(
+  launch: WorkerLaunch,
+  overrides: ServiceIo = {}
+): Promise<void> {
+  await installedMechanism(launch, resolveIo(overrides))?.start()
+}
+
+/** Stop an installed service until the next login or start. */
+export async function stopWorkerService(
+  launch: Pick<WorkerLaunch, "home" | "profile">,
+  overrides: ServiceIo = {}
+): Promise<void> {
+  await installedMechanism(asLaunch(launch), resolveIo(overrides))?.stop()
 }
 
 /**
  * Render a Task Scheduler 1.2 XML definition for the Windows logon worker
- * (#16): configures `LogonTrigger`, `LeastPrivilege` (no admin required),
+ * configures `LogonTrigger`, `LeastPrivilege` (no admin required),
  * `ExecutionTimeLimit=PT0S` (never time out a long-lived worker), battery
  * tolerance, and `RestartOnFailure` (`PT1M` interval, `255` retries — the
  * schema maximum for `unsignedByte`).
  */
-export function renderWindowsTaskXml(request: ServiceRequest, taskName: string): string {
-  const profile = normalizeProfile(request.profile)
-  const [, ...args] = serviceArgv({ ...request, profile })
-  const escapedArgs = args.map(shellQuote).join(" ")
+export function renderWindowsTaskXml(launch: WorkerLaunch, taskName: string): string {
+  const profile = normalizeProfile(launch.profile)
+  const [command, ...args] = workerDaemonArgv(launch, "supervised")
+  const escapedArgs = args.map(windowsQuote).join(" ")
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
@@ -193,7 +582,7 @@ export function renderWindowsTaskXml(request: ServiceRequest, taskName: string):
     "  </Settings>",
     '  <Actions Context="Author">',
     "    <Exec>",
-    `      <Command>${xmlEscape(request.execPath)}</Command>`,
+    `      <Command>${xmlEscape(command!)}</Command>`,
     `      <Arguments>${xmlEscape(escapedArgs)}</Arguments>`,
     "    </Exec>",
     "  </Actions>",
@@ -203,204 +592,33 @@ export function renderWindowsTaskXml(request: ServiceRequest, taskName: string):
 }
 
 /**
- * Render a POSIX `/bin/sh` supervisor loop for Linux XDG autostart fallback
- * (#16): forwards SIGINT/SIGTERM for clean shutdown and restarts the worker
- * after a 5-second delay on crash or clean upgrade exit (mirroring systemd's
- * `Restart=always`, `RestartSec=5`).
+ * Render the `/bin/sh` loop that stands in for a service manager on a session
+ * without one: it relaunches the worker 5 seconds after any exit, like
+ * systemd's `Restart=always`, until told to stop.
  */
-export function renderXdgSupervisorScript(argv: readonly string[]): string {
-  const command = argv.map(posixSingleQuote).join(" ")
+export function renderXdgSupervisorScript(
+  argv: readonly string[],
+  files: { pidFile: string; stopFile: string }
+): string {
   return [
     "#!/bin/sh",
-    "# Cognia worker XDG autostart supervisor (restart with 5s throttle).",
-    "stop=0",
+    `pidfile=${posixSingleQuote(files.pidFile)}`,
+    `stopfile=${posixSingleQuote(files.stopFile)}`,
+    // A stop lasts until the next login or start, and this is one of them.
+    'rm -f "$stopfile"',
+    'echo "$$" > "$pidfile"',
     'child=""',
-    'trap \'stop=1; [ -n "$child" ] && kill "$child" 2>/dev/null\' INT TERM',
-    'while [ "$stop" -eq 0 ]; do',
-    `  ${command} &`,
+    `trap 'rm -f "$pidfile"' EXIT`,
+    `trap ': > "$stopfile"; [ -n "$child" ] && kill "$child" 2>/dev/null' INT TERM`,
+    'while [ ! -e "$stopfile" ]; do',
+    `  ${argv.map(posixSingleQuote).join(" ")} &`,
     "  child=$!",
+    "  # A signal ends the first wait early; the second one is for the worker.",
     '  wait "$child"',
+    '  wait "$child" 2>/dev/null',
     '  child=""',
-    '  [ "$stop" -ne 0 ] && exit 0',
-    "  sleep 5",
+    '  [ -e "$stopfile" ] || sleep 5',
     "done",
     "",
   ].join("\n")
-}
-
-/** Install and enable the platform-native OS background service for the worker daemon. */
-export function installWorkerService(
-  request: ServiceRequest,
-  overrides: ServiceIo = {}
-): ServiceResult {
-  return applyWorkerService(true, request, overrides)
-}
-
-/** Stop and remove the platform-native OS background service for the worker daemon. */
-export function uninstallWorkerService(
-  request: ServiceRequest,
-  overrides: ServiceIo = {}
-): ServiceResult {
-  return applyWorkerService(false, request, overrides)
-}
-
-function applyWorkerService(
-  enabled: boolean,
-  request: ServiceRequest,
-  overrides: ServiceIo = {}
-): ServiceResult {
-  const profile = normalizeProfile(request.profile)
-  const label = serviceLabel(profile)
-  const fs_ = io(overrides)
-  const argv = serviceArgv({ ...request, profile })
-
-  if (fs_.platform === "darwin") {
-    const directory = path.join(fs_.homedir, "Library", "LaunchAgents")
-    const file = path.join(directory, `${label}.plist`)
-    const domain = `gui/${process.getuid?.() ?? 0}`
-    // Always boot out first: an install over an existing agent must replace it,
-    // and an uninstall must stop the running copy before the plist disappears.
-    const bootout = fs_.run("launchctl", ["bootout", `${domain}/${label}`])
-    if (!enabled) {
-      if (!bootout.ok) {
-        const stillLoaded = fs_.run("launchctl", ["print", `${domain}/${label}`])
-        if (stillLoaded.ok) {
-          throw new Error(
-            `launchctl could not unload ${label}; service is still loaded${formatRunDetail(bootout)}`
-          )
-        }
-      }
-      if (fs_.existsSync(file)) fs_.rmSync(file, { force: true })
-      return { installed: false, mechanism: "launchd", path: file, label }
-    }
-    fs_.mkdirSync(directory, { recursive: true, mode: 0o700 })
-    const programArguments = argv.map((value) => `<string>${xmlEscape(value)}</string>`).join("")
-    fs_.writeFileSync(
-      file,
-      `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>${xmlEscape(label)}</string><key>ProgramArguments</key><array>${programArguments}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n`,
-      { mode: 0o600 }
-    )
-    const bootstrapped = fs_.run("launchctl", ["bootstrap", domain, file])
-    if (!bootstrapped.ok) throw new Error(`launchctl could not bootstrap ${label}`)
-    return { installed: true, mechanism: "launchd", path: file, label }
-  }
-
-  if (fs_.platform === "win32") {
-    const taskName = profile === "default" ? "Cognia Worker" : `Cognia Worker (${profile})`
-    const localAppData = fs_.env.LOCALAPPDATA?.trim() || path.join(fs_.homedir, "AppData", "Local")
-    const taskDir = path.join(localAppData, "Cognia", "worker-service")
-    const taskXmlFile = path.join(
-      taskDir,
-      profile === "default" ? "cognia-worker.xml" : `cognia-worker-${profile}.xml`
-    )
-    if (!enabled) {
-      const deleted = fs_.run("schtasks.exe", ["/Delete", "/TN", taskName, "/F"])
-      if (!deleted.ok) {
-        const queried = fs_.run("schtasks.exe", ["/Query", "/TN", taskName])
-        if (queried.ok) {
-          throw new Error(
-            `schtasks could not delete ${taskName}; task is still registered${formatRunDetail(deleted)}`
-          )
-        }
-        if (!isWindowsTaskNotFound(deleted.stderr) && !isWindowsTaskNotFound(queried.stderr)) {
-          throw new Error(
-            `schtasks could not confirm removal of ${taskName}${formatRunDetail(deleted)}`
-          )
-        }
-      }
-      if (fs_.existsSync(taskXmlFile)) fs_.rmSync(taskXmlFile, { force: true })
-      return { installed: false, mechanism: "schtasks", path: taskXmlFile, label: taskName }
-    }
-    fs_.mkdirSync(taskDir, { recursive: true, mode: 0o700 })
-    fs_.writeFileSync(taskXmlFile, renderWindowsTaskXml({ ...request, profile }, taskName), {
-      mode: 0o600,
-    })
-    const created = fs_.run("schtasks.exe", ["/Create", "/TN", taskName, "/XML", taskXmlFile, "/F"])
-    if (!created.ok) {
-      if (fs_.existsSync(taskXmlFile)) fs_.rmSync(taskXmlFile, { force: true })
-      throw new Error(`schtasks could not create ${taskName}${formatRunDetail(created)}`)
-    }
-    return { installed: true, mechanism: "schtasks", path: taskXmlFile, label: taskName }
-  }
-
-  const configHome = fs_.env.XDG_CONFIG_HOME?.trim() || path.join(fs_.homedir, ".config")
-  const unitDirectory = path.join(configHome, "systemd", "user")
-  const unitName =
-    profile === "default" ? "cognia-worker.service" : `cognia-worker@${profile}.service`
-  const unitFile = path.join(unitDirectory, unitName)
-  const autostartDirectory = path.join(configHome, "autostart")
-  const desktopFile = path.join(
-    autostartDirectory,
-    profile === "default" ? "cognia-worker.desktop" : `cognia-worker-${profile}.desktop`
-  )
-  const supervisorDirectory = path.join(configHome, "cognia")
-  const supervisorFile = path.join(
-    supervisorDirectory,
-    profile === "default" ? "cognia-worker-supervisor.sh" : `cognia-worker-${profile}-supervisor.sh`
-  )
-  const exec = argv.map(shellQuote).join(" ")
-
-  if (!enabled) {
-    const unitPresent = fs_.existsSync(unitFile)
-    const disabled = fs_.run("systemctl", ["--user", "disable", "--now", unitName])
-    if (unitPresent && !disabled.ok) {
-      const state = fs_.run("systemctl", [
-        "--user",
-        "show",
-        "--no-pager",
-        "--property=LoadState,ActiveState,SubState",
-        unitName,
-      ])
-      if (!isSystemdStopped(state)) {
-        throw new Error(
-          `systemctl could not stop ${unitName}; unit file was kept${formatRunDetail(disabled)}`
-        )
-      }
-    }
-    for (const file of [unitFile, desktopFile, supervisorFile]) {
-      if (fs_.existsSync(file)) fs_.rmSync(file, { force: true })
-    }
-    if (unitPresent) {
-      fs_.run("systemctl", ["--user", "daemon-reload"])
-    }
-    return { installed: false, mechanism: "systemd-user", path: unitFile, label: unitName }
-  }
-
-  fs_.mkdirSync(unitDirectory, { recursive: true, mode: 0o700 })
-  fs_.writeFileSync(
-    unitFile,
-    // `Restart=always`, not `on-failure`: the daemon exits 0 on purpose when a
-    // newer CLI is installed and it is idle, and that clean exit is exactly the
-    // one that has to bring the new code up. `systemctl stop` still stops it.
-    `[Unit]\nDescription=Cognia execution worker (${profile})\n\n[Service]\nType=simple\nExecStart=${exec}\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n`,
-    { mode: 0o600 }
-  )
-  const systemdOk =
-    fs_.run("systemctl", ["--user", "daemon-reload"]).ok &&
-    fs_.run("systemctl", ["--user", "enable", "--now", unitName]).ok
-  if (systemdOk) {
-    // Two autostart mechanisms would start two daemons for one profile.
-    for (const stale of [desktopFile, supervisorFile]) {
-      if (fs_.existsSync(stale)) fs_.rmSync(stale, { force: true })
-    }
-    return { installed: true, mechanism: "systemd-user", path: unitFile, label: unitName }
-  }
-
-  // Clean up the unused systemd unit before installing the XDG fallback so
-  // both mechanisms cannot later start duplicate daemons for one profile.
-  fs_.run("systemctl", ["--user", "disable", "--now", unitName])
-  if (fs_.existsSync(unitFile)) fs_.rmSync(unitFile, { force: true })
-
-  // Sessions without a systemd user manager (some containers, some desktops)
-  // still honour XDG autostart. Wrap the daemon in a POSIX supervisor script
-  // so crashes and upgrade exits still restart with a 5s throttle (#16).
-  fs_.mkdirSync(supervisorDirectory, { recursive: true, mode: 0o700 })
-  fs_.writeFileSync(supervisorFile, renderXdgSupervisorScript(argv), { mode: 0o700 })
-  fs_.mkdirSync(autostartDirectory, { recursive: true, mode: 0o700 })
-  fs_.writeFileSync(
-    desktopFile,
-    `[Desktop Entry]\nType=Application\nName=Cognia Worker (${profile})\nExec=${shellQuote(supervisorFile)}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`,
-    { mode: 0o600 }
-  )
-  return { installed: true, mechanism: "xdg-autostart", path: desktopFile, label: unitName }
 }

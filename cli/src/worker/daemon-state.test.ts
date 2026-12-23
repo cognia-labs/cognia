@@ -1,97 +1,120 @@
+import { spawn } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
 import {
-  clearDaemonState,
+  claimDevice,
+  claimProfile,
   daemonPaths,
   normalizeProfile,
-  readDaemonMeta,
-  readDaemonStatus,
-  writeDaemonMeta,
-  type DaemonStateIo,
+  profileIsOwned,
+  readControl,
+  readRecord,
+  watchControl,
+  writeControl,
 } from "./daemon-state"
 
-function memoryIo(files = new Map<string, string>()): DaemonStateIo & {
-  files: Map<string, string>
-} {
-  return {
-    files,
-    existsSync: (file: string) => files.has(file),
-    readFileSync: (file: string) => files.get(file) ?? "",
-    writeFileSync: (file: string, data: string) => void files.set(file, data),
-    mkdirSync: () => undefined,
-    rmSync: (file: string) => void files.delete(file),
-  }
-}
+let home: string
 
-describe("normalizeProfile", () => {
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-worker-state-"))
+})
+
+afterEach(() => fs.rmSync(home, { recursive: true, force: true }))
+
+describe("profiles", () => {
   it("defaults to one profile and rejects anything path-like", () => {
-    // The profile becomes a directory under the CLI home, so a traversal here
-    // would let `--profile` write outside it.
     expect(normalizeProfile(undefined)).toBe("default")
-    expect(normalizeProfile("  ")).toBe("default")
-    expect(normalizeProfile("build-box")).toBe("build-box")
-    for (const bad of ["../escape", "a/b", ".", "..", "with space", "semi;colon"]) {
+    expect(normalizeProfile(" build-box ")).toBe("build-box")
+    for (const bad of ["../x", "a/b", ".", "..", "a b"]) {
       expect(() => normalizeProfile(bad)).toThrow("--profile")
     }
   })
+
+  it("gives every named profile its own device and workspaces", () => {
+    const standard = daemonPaths(home, undefined)
+    const ci = daemonPaths(home, "ci")
+    expect(standard.deviceConfigFile).toBe(path.join(home, "worker-device.json"))
+    expect(standard.dataDir).toBe(path.join(home, "worker-data"))
+    expect(new Set([...Object.values(standard), ...Object.values(ci)]).size).toBe(
+      Object.keys(standard).length * 2
+    )
+  })
 })
 
-describe("daemonPaths", () => {
-  it("keeps every profile's lifecycle files apart", () => {
-    const first = daemonPaths("/home/.cognia", "default")
-    const second = daemonPaths("/home/.cognia", "build-box")
-    expect(first.pidFile).not.toBe(second.pidFile)
-    expect(first.root.endsWith("/worker/default")).toBe(true)
-    expect(second.root.endsWith("/worker/build-box")).toBe(true)
+describe("ownership", () => {
+  it("lets exactly one of two concurrent claims win, and frees it on release", async () => {
+    const paths = daemonPaths(home, "ci")
+    const claims = await Promise.all([claimProfile(paths), claimProfile(paths)])
+    expect(claims.filter(Boolean)).toHaveLength(1)
+    expect(profileIsOwned(paths)).toBe(true)
+
+    claims.find(Boolean)!()
+    expect(profileIsOwned(paths)).toBe(false)
+  })
+
+  it("is freed by the kernel when the owner is killed", async () => {
+    const paths = daemonPaths(home, "ci")
+    ;(await claimProfile(paths))!()
+    const lease = path.join(paths.root, ".worker-daemon-writer.sqlite")
+    const owner = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { DatabaseSync } = require("node:sqlite");
+         const db = new DatabaseSync(process.argv[1]); db.exec("BEGIN IMMEDIATE");
+         console.log("held"); setInterval(() => db, 1000)`,
+        lease,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] }
+    )
+    await new Promise((resolve) => owner.stdout.once("data", resolve))
+    expect(profileIsOwned(paths)).toBe(true)
+
+    const exited = new Promise((resolve) => owner.once("exit", resolve))
+    owner.kill("SIGKILL")
+    await exited
+    expect(profileIsOwned(paths)).toBe(false)
+  })
+
+  it("refuses a second connection for one device, also through a link", async () => {
+    const device = path.join(home, "device.json")
+    fs.writeFileSync(device, "{}")
+    const link = path.join(home, "alias.json")
+    fs.symlinkSync(device, link)
+    const release = await claimDevice(device)
+    await expect(claimDevice(link)).rejects.toThrow("already connected")
+    release()
+    ;(await claimDevice(link))()
+  })
+
+  it("says how to get a device when there is none", async () => {
+    await expect(claimDevice(path.join(home, "none.json"))).rejects.toThrow("worker enroll")
   })
 })
 
-describe("readDaemonStatus", () => {
-  it("reports a live daemon with its recorded identity", () => {
-    const io = memoryIo()
-    const paths = daemonPaths("/home/.cognia", "default")
-    writeDaemonMeta(
-      paths,
-      { pid: 4321, profile: "default", startedAt: 100, argv: ["node"], version: "1.2.3" },
-      io
-    )
-
-    const status = readDaemonStatus("/home/.cognia", "default", { ...io, isAlive: () => true })
-
-    expect(status).toMatchObject({ running: true, pid: 4321, version: "1.2.3" })
+describe("records", () => {
+  it("treats a record cut short by a kill as absent", () => {
+    const paths = daemonPaths(home, undefined)
+    fs.mkdirSync(paths.root, { recursive: true })
+    fs.writeFileSync(paths.recordFile, '{"pid": 12')
+    expect(readRecord(paths)).toBeNull()
+    fs.writeFileSync(paths.recordFile, "null")
+    expect(readRecord(paths)).toBeNull()
   })
 
-  it("surfaces a stale pidfile instead of reporting a dead daemon as running", () => {
-    // A crashed daemon leaves its pidfile behind. Trusting it is how a fleet
-    // keeps placing runs on a machine that left hours ago.
-    const io = memoryIo()
-    const paths = daemonPaths("/home/.cognia", "default")
-    writeDaemonMeta(
-      paths,
-      { pid: 4321, profile: "default", startedAt: 100, argv: [], version: "1.2.3" },
-      io
-    )
-
-    const status = readDaemonStatus("/home/.cognia", "default", { ...io, isAlive: () => false })
-
-    expect(status.running).toBe(false)
-    expect(status.stalePid).toBe(4321)
-  })
-
-  it("treats a truncated record as absent rather than throwing", () => {
-    const io = memoryIo()
-    const paths = daemonPaths("/home/.cognia", "default")
-    io.files.set(paths.metaFile, '{"pid":')
-
-    expect(readDaemonMeta(paths, io)).toBeNull()
-    expect(readDaemonStatus("/home/.cognia", "default", io).running).toBe(false)
-  })
-
-  it("reports not-running once the state is cleared", () => {
-    const io = memoryIo()
-    const paths = daemonPaths("/home/.cognia", "default")
-    writeDaemonMeta(paths, { pid: 1, profile: "default", startedAt: 1, argv: [], version: "1" }, io)
-    clearDaemonState(paths, io)
-
-    expect(readDaemonStatus("/home/.cognia", "default", io)).toMatchObject({ running: false })
-    expect(io.files.has(paths.pidFile)).toBe(false)
+  it("tells a running daemon when an operator changes the control file", async () => {
+    const paths = daemonPaths(home, undefined)
+    expect(readControl(paths)).toEqual({ paused: false })
+    writeControl(paths, { paused: false })
+    let unwatch!: () => void
+    const seen = new Promise((resolve) => {
+      unwatch = watchControl(paths, (control) => control.paused && resolve(control))
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    writeControl(paths, { paused: true, stopInstance: "run-1" })
+    await expect(seen).resolves.toEqual({ paused: true, stopInstance: "run-1" })
+    unwatch()
   })
 })

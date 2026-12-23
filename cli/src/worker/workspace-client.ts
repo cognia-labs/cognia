@@ -5,7 +5,6 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import type {
   ApplyOutcome,
   BeginTaskWorkspaceTurn,
@@ -18,6 +17,8 @@ import type {
   AgentWorkspaceCaptureReceipt,
   AgentWorkspaceCaptureUnavailableReason,
 } from "@cognia/agent-config-types/agent-run-result"
+
+import { defaultNativeCandidates, findNativeBinary } from "../runtime/native-binary"
 
 export interface WorkerWorkspaceBinding {
   bindingRef: string
@@ -50,6 +51,7 @@ export interface WorkerWorkspaceCapture {
   markExecutorUnconfirmed(runId: string): Promise<void>
   getPatch(runId: string): Promise<PatchSet | null>
   readDiff(runId: string, path: string, allowSensitive?: boolean): Promise<string>
+  getTask(taskId: string): Promise<TaskWorkspace | null>
   listTasks(sessionId?: string): Promise<TaskWorkspace[]>
   listRuns(taskId: string): Promise<TaskRun[]>
   undo(runId: string): Promise<ApplyOutcome>
@@ -214,6 +216,43 @@ export class WorkerWorkspaceError extends Error {
   }
 }
 
+/**
+ * End a run that was provisioned for an executor nobody started, because its
+ * lease never reached the caller. Without this the helper's EOF would quarantine
+ * the run until an operator confirmed the stop of an executor that never was.
+ */
+export async function cancelUndeliveredRun(
+  capture: WorkerWorkspaceCapture,
+  runId: string,
+  openCapture: () => WorkerWorkspaceCapture
+): Promise<void> {
+  try {
+    await capture.settle(runId, "cancelled")
+    return
+  } catch {
+    // The helper that began the run is gone or could not settle it.
+  } finally {
+    await capture.close().catch(() => undefined)
+  }
+  let recovery: WorkerWorkspaceCapture | undefined
+  try {
+    recovery = openCapture()
+    await recovery.settle(runId, "cancelled", true)
+  } catch {
+    // The run was never stored, or this failure too leaves it quarantined.
+  } finally {
+    await recovery?.close().catch(() => undefined)
+  }
+}
+
+/** Whether a `begin` that failed may still have stored its run. */
+export function isRunBeginIndeterminate(error: unknown): boolean {
+  return !(
+    error instanceof WorkerWorkspaceError &&
+    ["capture_refused", "request_failed", "invalid_request", "request_limit"].includes(error.code)
+  )
+}
+
 /** An authoritative ownership refusal must stop execution, unlike missing capture support. */
 export function isWorkspaceCaptureRefusal(error: unknown): error is WorkerWorkspaceError {
   return error instanceof WorkerWorkspaceError && error.code === "capture_refused"
@@ -224,6 +263,8 @@ export interface WorkerWorkspaceClient {
   list(): Promise<WorkerWorkspaceBinding[]>
   remove(repositoryRef: string): Promise<{ removed: boolean }>
   resolve(repositoryRef: string): Promise<WorkerWorkspaceBinding>
+  /** Reclaim what retention allows and report what was kept and why. */
+  maintain(): Promise<Record<string, unknown>>
   /** @deprecated Provision execution through openCapture().begin so its owner stays alive. */
   begin(repositoryRef: string, request: unknown): Promise<Record<string, unknown>>
   /** Present on the native client; older injected administrative clients may omit it. */
@@ -235,13 +276,14 @@ export function createWorkerWorkspaceClient(
   options: WorkerWorkspaceClientOptions
 ): WorkerWorkspaceClient & { openCapture(): WorkerWorkspaceCapture } {
   const spawn = options.spawn ?? nodeSpawn
-  const helperPath =
-    options.helperPath ??
-    resolveWorkerWorkspaceHelper(process.env, import.meta.url, process.execPath)
+  // Looked up when first needed: stopping or inspecting a worker takes no helper.
+  let resolved = options.helperPath
+  const helperPath = () =>
+    (resolved ??= resolveWorkerWorkspaceHelper(process.env, import.meta.url, process.execPath))
 
   function call<T>(command: string, args: string[], input = ""): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      const child = spawn(helperPath, [command, "--data-dir", options.dataDir, ...args], {
+      const child = spawn(helperPath(), [command, "--data-dir", options.dataDir, ...args], {
         stdio: ["pipe", "pipe", "pipe"],
       })
       let stdout = ""
@@ -268,7 +310,7 @@ export function createWorkerWorkspaceClient(
 
   return {
     openCapture() {
-      return createCaptureSession(helperPath, options, spawn)
+      return createCaptureSession(helperPath(), options, spawn)
     },
     bind(repositoryRef, sourcePath) {
       return call("bind", ["--repository-ref", repositoryRef, "--path", sourcePath])
@@ -281,6 +323,9 @@ export function createWorkerWorkspaceClient(
     },
     resolve(repositoryRef) {
       return call("resolve", ["--repository-ref", repositoryRef])
+    },
+    maintain() {
+      return call("maintain", [])
     },
     begin(repositoryRef, request) {
       return call("begin", ["--repository-ref", repositoryRef], JSON.stringify(request))
@@ -436,6 +481,7 @@ function createCaptureSession(
     getPatch: (runId) => request("getPatch", { runId }),
     readDiff: (runId, path, allowSensitive = false) =>
       request("readDiff", { runId, path, allowSensitive }),
+    getTask: (taskId) => request("getTask", { taskId }),
     listTasks: (sessionId) => request("listTasks", sessionId ? { sessionId } : {}),
     listRuns: (taskId) => request("listRuns", { taskId }),
     undo: (runId) => request("undo", { runId }),
@@ -463,18 +509,18 @@ export function resolveWorkerWorkspaceHelper(
 ): string {
   const override = env.COGNIA_TASK_WORKSPACE_HELPER?.trim()
   if (override) return override
-  const executable =
-    process.platform === "win32"
-      ? "cognia-task-workspace-worker.exe"
-      : "cognia-task-workspace-worker"
-  const moduleDir = path.dirname(fileURLToPath(moduleUrl))
-  const candidates = [
-    path.join(moduleDir, executable),
-    path.join(moduleDir, "..", executable),
-    path.join(path.dirname(executablePath), executable),
-    path.join(process.cwd(), "cli", "dist", executable),
-    path.join(process.cwd(), "target", "release", executable),
-    path.join(process.cwd(), "target", "debug", executable),
-  ]
-  return candidates.find((candidate) => fs.existsSync(candidate)) ?? candidates[0]
+  const found = findNativeBinary(
+    defaultNativeCandidates({
+      base: "cognia-task-workspace-worker",
+      envVar: "COGNIA_TASK_WORKSPACE_HELPER",
+      moduleUrl,
+      env: env as NodeJS.ProcessEnv,
+      execPath: executablePath,
+    })
+  )
+  if (found) return found
+  throw new Error(
+    `this installation has no Task Workspace helper for ${process.platform}-${process.arch}; ` +
+      "set COGNIA_TASK_WORKSPACE_HELPER to one built for this machine"
+  )
 }
