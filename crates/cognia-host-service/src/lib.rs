@@ -120,8 +120,9 @@ pub struct ServiceSpec {
     /// Optional systemd `WatchdogSec=<secs>` supervising the outer server
     /// process via periodic `WATCHDOG=1` pings.
     pub watchdog_secs: Option<u64>,
-    /// Optional systemd `TimeoutStopSec=<secs>` so graceful drain outlives
-    /// systemd's default 90s SIGKILL window (R-05 / F5).
+    /// How long a stop may take before SIGKILL (systemd `TimeoutStopSec`,
+    /// launchd `ExitTimeOut`), so a graceful drain outlives the managers'
+    /// much shorter defaults (R-05 / F5).
     pub timeout_stop_secs: Option<u64>,
 }
 
@@ -509,6 +510,10 @@ pub fn render_launchd_plist(spec: &ServiceSpec, scope: ServiceScope) -> String {
         out,
         "  <key>ThrottleInterval</key>\n  <integer>{LAUNCHD_THROTTLE_INTERVAL_SECS}</integer>"
     );
+    // Zero would let a hung process stall a system shutdown for ever.
+    if let Some(secs) = spec.timeout_stop_secs.filter(|secs| *secs > 0) {
+        let _ = writeln!(out, "  <key>ExitTimeOut</key>\n  <integer>{secs}</integer>");
+    }
     out.push_str("</dict>\n</plist>\n");
     out
 }
@@ -1497,6 +1502,13 @@ mod tests {
         assert!(plist.contains("<key>KeepAlive</key>\n  <true/>"));
         assert!(plist.contains("<key>ThrottleInterval</key>\n  <integer>10</integer>"));
         assert!(plist.ends_with("</dict>\n</plist>\n"));
+        assert!(!plist.contains("ExitTimeOut"));
+        let drains = ServiceSpec {
+            timeout_stop_secs: Some(360),
+            ..spec.clone()
+        };
+        assert!(render_launchd_plist(&drains, ServiceScope::System)
+            .contains("<key>ExitTimeOut</key>\n  <integer>360</integer>"));
         // A user agent never names a user: it is always the one logged in.
         assert!(!render_launchd_plist(&spec, ServiceScope::User).contains("UserName"));
     }
