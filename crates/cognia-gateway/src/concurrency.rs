@@ -44,6 +44,28 @@ pub enum Slot {
     Held(#[allow(dead_code)] OwnedSemaphorePermit),
 }
 
+/// One caller's place among a key's waiters, given back on drop. The wait can
+/// end without returning: a client that disconnects drops the handler's future.
+struct WaiterPlace(Arc<AtomicUsize>);
+
+impl WaiterPlace {
+    /// `None` when the key's queue is full.
+    fn take(waiting: Arc<AtomicUsize>) -> Option<Self> {
+        waiting
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count < MAX_WAITERS_PER_KEY).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self(waiting))
+    }
+}
+
+impl Drop for WaiterPlace {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Per-key in-flight limiter shared on `GatewayState`.
 #[derive(Default)]
 pub struct ConcurrencyLimiter {
@@ -122,13 +144,8 @@ impl ConcurrencyLimiter {
             return Ok(Slot::Held(permit));
         }
         // Bound the queue before parking a waiter.
-        if waiting.load(Ordering::Relaxed) >= MAX_WAITERS_PER_KEY {
-            return Err(());
-        }
-        waiting.fetch_add(1, Ordering::Relaxed);
-        let res = tokio::time::timeout(wait, sem.acquire_owned()).await;
-        waiting.fetch_sub(1, Ordering::Relaxed);
-        match res {
+        let _place = WaiterPlace::take(waiting).ok_or(())?;
+        match tokio::time::timeout(wait, sem.acquire_owned()).await {
             Ok(Ok(permit)) => Ok(Slot::Held(permit)),
             _ => Err(()), // timed out (or semaphore closed — never happens here)
         }
@@ -196,6 +213,60 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         drop(held);
         assert!(waiter.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_waiter_whose_caller_goes_away_gives_its_place_back() {
+        let limiter = ConcurrencyLimiter::default();
+        let _held = limiter
+            .acquire("k", 1, Duration::from_millis(5))
+            .await
+            .expect("the only slot");
+        for _ in 0..MAX_WAITERS_PER_KEY {
+            // As axum does when the client disconnects: the handler's future is
+            // dropped while it waits.
+            let mut waiter = Box::pin(limiter.acquire("k", 1, Duration::from_secs(60)));
+            assert!(poll_once(waiter.as_mut()).is_none());
+            drop(waiter);
+        }
+        let waiting = limiter.gates.lock()["k"].waiting.load(Ordering::Relaxed);
+        assert_eq!(waiting, 0, "callers that left still count as waiting");
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_refuses_at_once_and_reopens_when_waiters_leave() {
+        let limiter = ConcurrencyLimiter::default();
+        let held = limiter
+            .acquire("k", 1, Duration::from_millis(5))
+            .await
+            .expect("the only slot");
+        let mut waiters = Vec::new();
+        for _ in 0..MAX_WAITERS_PER_KEY {
+            let mut waiter = Box::pin(limiter.acquire("k", 1, Duration::from_secs(60)));
+            assert!(poll_once(waiter.as_mut()).is_none());
+            waiters.push(waiter);
+        }
+        let started = std::time::Instant::now();
+        assert!(limiter
+            .acquire("k", 1, Duration::from_secs(60))
+            .await
+            .is_err());
+        assert!(started.elapsed() < Duration::from_secs(5), "it waited");
+        drop(waiters);
+        drop(held);
+        assert!(limiter
+            .acquire("k", 1, Duration::from_millis(5))
+            .await
+            .is_ok());
+    }
+
+    /// Poll `future` once; `None` while it is pending.
+    fn poll_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> Option<F::Output> {
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match future.poll(&mut context) {
+            std::task::Poll::Ready(value) => Some(value),
+            std::task::Poll::Pending => None,
+        }
     }
 
     #[tokio::test]
