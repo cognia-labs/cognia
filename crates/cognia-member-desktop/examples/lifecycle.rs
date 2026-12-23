@@ -34,6 +34,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         keep_disk: allocation == "first",
     };
+    if let Some(count) = env("TOGETHER") {
+        // Several members' desktops at once: all are up before one is frozen.
+        let names: Vec<String> = (0..count.parse::<u32>()?)
+            .map(|n| format!("m{n}"))
+            .collect();
+        let of = |name: &str| Request {
+            owner: DiskOwner {
+                org: "smoke".into(),
+                member: name.into(),
+                generation: 1,
+            },
+            keep_disk: false,
+            ..request(name)
+        };
+        for name in &names {
+            let made = engine()?.provision(&of(name)).await?;
+            println!(
+                "{}",
+                json!({ "step": "up", "name": name, "address": made.address })
+            );
+        }
+        engine()?.freeze(&names[0]).await?;
+        for name in &names[1..] {
+            let (mut stream, token) = engine()?.connect(name, SERVER_PORT).await?;
+            let ask = format!("GET /cognia/health HTTP/1.0\r\nHost: desktop\r\nX-Cognia-Sandbox-Token: {token}\r\n\r\n");
+            stream.write_all(ask.as_bytes()).await?;
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await?;
+            println!(
+                "{}",
+                json!({ "step": "beside", "answer": answer.lines().next() })
+            );
+        }
+        for name in &names {
+            engine()?.freeze(name).await?;
+            let released = engine()?.release(&of(name)).await?;
+            println!("{}", json!({ "step": "gone", "receipt": released }));
+        }
+        return Ok(());
+    }
     for allocation in ["first", "second"] {
         let made = engine()?.provision(&request(allocation)).await?;
         println!(

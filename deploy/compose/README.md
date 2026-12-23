@@ -1841,8 +1841,11 @@ single-user and non-partitioned receipt keys, storage schema and wire stay uncha
 ## Member desktops on an organization's Host
 
 `compose.member-desktop.yaml` adds the three services beside member desktops
-(ADR-0276). No desktop is offered yet: the provider that uses them is not built,
-and `COGNIA_ORG_MEMBER_DESKTOP_ENABLED` stays off until a Host has qualified.
+(ADR-0276) and connects `cognia-server` to them. No desktop is offered yet:
+`COGNIA_ORG_MEMBER_DESKTOP_ENABLED` stays off until a Host has qualified. Owners
+and admins already see the limits under **Desktops** on the Host's device page.
+`COGNIA_DESKTOP_MAX` (2) is how many run at once; each also needs room in the
+Host's sandbox budget.
 
 - **`member-volumes`** keeps one encrypted disk of fixed size per member. It is
   privileged, because it creates device-mapper devices and mounts filesystems.
@@ -1889,3 +1892,29 @@ node scripts/smoke/member-desktop-services.mjs \
 
 The last one is
 `cargo build -p cognia-member-desktop --example lifecycle --target <arch>-unknown-linux-musl`.
+
+### Qualify a Host
+
+A Host offers desktops only while a current proof says that its isolation holds.
+Two steps produce one:
+
+1. On the running Host, run the check above with the images of this deployment,
+   and add `--together 2 --record /etc/cognia/member-desktop.json`. The record is
+   written only when every check passes. Give `--together` at least the value of
+   `COGNIA_DESKTOP_MAX`.
+2. As root, repeat this every two minutes, for example with a systemd timer:
+
+   ```bash
+   node member-desktop-proof.mjs /etc/cognia/member-desktop.json \
+     <baseline.json> <COGNIA_INSTANCE> <proof directory>
+   ```
+
+   `<baseline.json>` is the file behind `COGNIA_ENVIRONMENT_BASELINE_HOST_FILE`,
+   and the directory is `COGNIA_ISOLATION_PROOFS_DIR` (`./secrets/proofs`). It
+   must belong to root, and only root may write to it.
+
+Each proof lasts four minutes and counts for one start of `cognia-server`. When
+the kernel, Docker, gVisor, an image or the CPU architecture differs from the
+record, the command removes the proof and says what changed. Nobody can start a
+desktop then until step 1 has passed again. Do not copy a record to another
+machine.

@@ -8,15 +8,18 @@
  * whether a full one takes space from the Host, and what a guest can reach.
  * The Host's addresses and the internet are also tried from the Host, so a
  * closed port is not mistaken for isolation; the other desktop is reached
- * through the gateway later. It does not qualify a
- * Host for desktops; that is WP8 of the plan.
+ * through the gateway later.
+ *
+ * With `--record` a run on which everything passed also writes down what it ran
+ * against. That record qualifies the Host for desktops for as long as
+ * `deploy/compose/member-desktop-proof.mjs` finds nothing changed.
  *
  *   node scripts/smoke/member-desktop-services.mjs \
  *     --volumes-image <image> --gateway-image <image> \
  *     --docker-proxy-image <image> --desktop-image <repository@sha256:…> \
  *     --engine <linux binary of cognia-member-desktop's example `lifecycle`> \
  *     [--runtime runsc] [--tool-image debian:bookworm-slim] \
- *     [--allowed-domain example.com]
+ *     [--allowed-domain example.com] [--together 2] [--record <file>]
  *
  * The daemon needs the runtime, dm-crypt and Docker 28 or newer. Everything the
  * smoke makes carries a random instance name and is removed at the end.
@@ -29,6 +32,8 @@ import { dirname, join } from "node:path"
 import process from "node:process"
 import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
+
+import { facts } from "../../deploy/compose/member-desktop-proof.mjs"
 
 const exec = promisify(execFile)
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -45,6 +50,10 @@ const { values: options } = parseArgs({
     runtime: { type: "string", default: "runsc" },
     "tool-image": { type: "string", default: "debian:bookworm-slim" },
     "allowed-domain": { type: "string", default: "example.com" },
+    // How many desktops have to run at once.
+    together: { type: "string", default: "2" },
+    // Where to write what passed and against what, for the proof command.
+    record: { type: "string" },
   },
 })
 const required = ["volumes-image", "gateway-image", "docker-proxy-image", "desktop-image", "engine"]
@@ -107,10 +116,11 @@ const compose = (...args) =>
     { env: composeEnv, timeout: 90_000, maxBuffer: 16 * MIB }
   )
 
+const passed = []
 const failures = []
-function check(name, passed, detail) {
-  console.log(`${passed ? "ok  " : "FAIL"} ${name}${passed ? "" : `: ${JSON.stringify(detail)}`}`)
-  if (!passed) failures.push(name)
+function check(name, holds, detail) {
+  console.log(`${holds ? "ok  " : "FAIL"} ${name}${holds ? "" : `: ${JSON.stringify(detail)}`}`)
+  ;(holds ? passed : failures).push(name)
 }
 
 // Perl's core has Unix sockets, and Debian's base image has perl.
@@ -596,13 +606,19 @@ async function checkEngine() {
     COGNIA_DESKTOP_MEMORY_MIB: composeEnv.COGNIA_DESKTOP_MEMORY_MIB,
     COGNIA_MEMBER_VOLUMES_DIR: hostDir,
   }
-  const output = await docker([
-    ...["run", "--rm", "--network", "none", "--user", SERVER_UID],
-    ...["--tmpfs", "/state:mode=1777", ...mounts],
-    ...Object.entries(settings).flatMap(([name, value]) => ["-e", `${name}=${value}`]),
-    ...["-v", `${join(scratch, "lifecycle")}:/lifecycle:ro`, tool, "/lifecycle"],
-  ])
-  const steps = output.split("\n").map((line) => JSON.parse(line))
+  const runEngine = async (more = {}) => {
+    const output = await docker([
+      ...["run", "--rm", "--network", "none", "--user", SERVER_UID],
+      ...["--tmpfs", "/state:mode=1777", ...mounts],
+      ...Object.entries({ ...settings, ...more }).flatMap(([name, value]) => [
+        "-e",
+        `${name}=${value}`,
+      ]),
+      ...["-v", `${join(scratch, "lifecycle")}:/lifecycle:ro`, tool, "/lifecycle"],
+    ])
+    return output.split("\n").map((line) => JSON.parse(line))
+  }
+  const steps = await runEngine()
   const digest = options["desktop-image"].split("@")[1]
   const receipts = steps.filter(({ step }) => step === "released").map(({ receipt }) => receipt)
   const every = (step, holds) =>
@@ -645,6 +661,24 @@ async function checkEngine() {
     receipts.map((r) => r.disk).join() === "closed,destroyed",
     receipts
   )
+  const count = Number(options.together)
+  const group = await runEngine({ TOGETHER: options.together })
+  const of = (step) => group.filter((s) => s.step === step)
+  check(
+    `${count} desktops run at once, each on a network of its own`,
+    new Set(of("up").map((s) => s.address)).size === count,
+    group
+  )
+  check(
+    "freezing one leaves the others running",
+    of("beside").length === count - 1 && of("beside").every((s) => / 200 /.test(s.answer)),
+    group
+  )
+  check(
+    "and each is accounted for",
+    of("gone").length === count && of("gone").every((s) => s.receipt.disk === "destroyed"),
+    group
+  )
   const left = await Promise.all([
     docker(["ps", "-aq", "--filter", `name=cognia-${run}-desktop-`]),
     docker(["network", "ls", "-q", "--filter", `name=cognia-${run}-desktop-`]),
@@ -685,6 +719,10 @@ writeFileSync(composeEnv.COGNIA_MEMBER_VOLUMES_MASTER_KEY_FILE, randomBytes(32).
 writeFileSync(
   overrideFile,
   `services:
+  # The overlay adds to the Host's own service, which this does not start.
+  cognia-server:
+    image: ${tool}
+    profiles: [host]
   desktop-gateway:
     extra_hosts: ["private.smoke.test:10.0.0.5", "metadata.smoke.test:169.254.169.254"]
 `
@@ -695,6 +733,26 @@ try {
   await checkGateway()
   await checkDesktop()
   await checkEngine()
+  if (options.record && !failures.length) {
+    const about = {
+      project,
+      desktopImage: options["desktop-image"],
+      tool,
+      runtime: options.runtime,
+    }
+    const record = {
+      version: 1,
+      passed: true,
+      qualifiedAt: new Date().toISOString(),
+      desktopReference: options["desktop-image"],
+      runtime: options.runtime,
+      tool,
+      together: Number(options.together),
+      checks: passed,
+      facts: await facts((...args) => docker(args), about),
+    }
+    writeFileSync(options.record, `${JSON.stringify(record, null, 2)}\n`)
+  }
 } catch (error) {
   failures.push(error.message)
   console.error(error.stderr || error)
