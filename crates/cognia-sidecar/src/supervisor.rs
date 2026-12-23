@@ -444,8 +444,13 @@ struct Inner {
     /// budget (ADR-0102 §4) is not so forgiving — it only clears after ten
     /// healthy minutes — so charging a deliberate restart against it would
     /// disable the sidecar and drop the app into safe mode after four ordinary
-    /// "restart sidecar" clicks. Only unexpected deaths count.
-    intentional_stop: bool,
+    /// "restart sidecar" clicks. Only unexpected deaths count. Holds the
+    /// generation that was stopped, so it can never excuse a later one.
+    intentional_stop: Option<u64>,
+    /// The generation whose exit has not been recorded yet. Outlives `child`,
+    /// which a shutdown takes out to reap: the process is gone then, but its
+    /// stdout may stay open for as long as a descendant holds it.
+    exit_pending: Option<u64>,
     /// The proxy policy revision the live child was spawned with, registered
     /// in `cognia_net::proxy_config::application` for as long as the child
     /// lives. Set and cleared together with `child`.
@@ -954,14 +959,18 @@ impl SidecarState {
 
     /// Mark the sidecar ready and reset the crash-loop counter. Called when the
     /// reader observes `{"type":"ready"}`.
-    async fn note_ready(&self) {
-        self.note_ready_at(Instant::now()).await;
+    async fn note_ready(&self, generation: u64) {
+        self.note_ready_at(generation, Instant::now()).await;
     }
 
     /// Returns the spawn → ready time the first time a child announces
-    /// ready, `None` for any later ready frame from the same child.
-    async fn note_ready_at(&self, now: Instant) -> Option<Duration> {
+    /// ready, `None` for any later ready frame from the same child. A frame a
+    /// replaced child still had buffered says nothing about its successor.
+    async fn note_ready_at(&self, generation: u64, now: Instant) -> Option<Duration> {
         let mut guard = self.inner.lock().await;
+        if guard.exit_pending != Some(generation) {
+            return None;
+        }
         guard.ready = true;
         guard.backoff.reset();
         let latency = guard
@@ -977,29 +986,41 @@ impl SidecarState {
     /// Single sink for everything that must happen when the sidecar exits
     /// (crash, clean shutdown, or watchdog kill): drop the child + stdin, clear
     /// per-session hook state (R6 — otherwise orphaned on crash), and record the
-    /// failure for backoff (R4). Locks `stdin` and `inner` sequentially (never
-    /// nested) so there is no lock-ordering hazard.
+    /// failure for backoff (R4).
     ///
-    /// Returns whether the exit was *unexpected* — i.e. not preceded by
-    /// [`kill_sidecar`]. Only unexpected exits are charged against the recovery
-    /// restart budget; see [`Inner::intentional_stop`].
-    async fn note_exit(&self, now: Instant) -> bool {
-        self.stdin.lock().await.take();
+    /// Acts once per generation, for whoever sees the exit first: the stdout
+    /// reader, or the spawn that replaces the process while that reader still
+    /// waits for an EOF. A late second report is `None` and touches nothing,
+    /// because the child, stdin and proxy registration are the successor's.
+    ///
+    /// Otherwise returns whether the exit was *unexpected* — i.e. not preceded
+    /// by [`kill_sidecar`]. Only unexpected exits are charged against the
+    /// recovery restart budget; see [`Inner::intentional_stop`].
+    async fn note_exit(&self, generation: u64, now: Instant) -> Option<bool> {
+        // stdin → inner is the order spawn publishes in.
+        let mut stdin = self.stdin.lock().await;
         let mut guard = self.inner.lock().await;
+        if guard.exit_pending != Some(generation) {
+            return None;
+        }
+        guard.exit_pending = None;
+        stdin.take();
         guard.child = None;
         guard.proxy_owner = None;
         guard.code_sandbox = None;
         guard.ready = false;
         guard.backoff.note_failure(now);
-        !std::mem::take(&mut guard.intentional_stop)
+        Some(guard.intentional_stop.take() != Some(generation))
     }
 
-    /// Latch that the next exit was asked for, so [`note_exit`] does not charge
-    /// it against the recovery restart budget.
+    /// Latch that the running process is being stopped on purpose, so
+    /// [`note_exit`] does not charge its exit against the recovery restart
+    /// budget. A no-op when nothing is running.
     ///
     /// [`note_exit`]: Self::note_exit
     async fn note_intentional_stop(&self) {
-        self.inner.lock().await.intentional_stop = true;
+        let mut guard = self.inner.lock().await;
+        guard.intentional_stop = guard.exit_pending;
     }
 
     /// Remaining crash-backoff window at `now`, or `None` if a respawn may
@@ -1121,6 +1142,14 @@ async fn spawn_with_runtime(
             "sidecar in crash-backoff ({} ms remaining); retry shortly",
             remaining.as_millis()
         ));
+    }
+
+    // The process a shutdown just reaped may still have its stdout open. Its
+    // exit is a fact now, and must be told before the replacement exists: the
+    // clients end every turn they were streaming when they hear of one.
+    let previous = state.inner.lock().await.exit_pending;
+    if let Some(previous) = previous {
+        record_exit(host.as_ref(), &state, previous).await;
     }
 
     let script = host.resolve_script()?;
@@ -1313,6 +1342,7 @@ async fn spawn_with_runtime(
         let mut guard = state.inner.lock().await;
         *stdin_slot = Some(stdin);
         guard.child = Some(child);
+        guard.exit_pending = Some(my_epoch);
         guard.proxy_owner = Some(cognia_net::proxy_config::application::register(
             cognia_net::proxy_config::application::OwnerKind::AgentRuntime,
             proxy_revision,
@@ -1355,7 +1385,7 @@ async fn spawn_with_runtime(
                                 // status checks before it has fully booted (also resets the
                                 // crash-loop counter and disarms the ready watchdog).
                                 if value.get("type").and_then(|t| t.as_str()) == Some("ready") {
-                                    state.note_ready().await;
+                                    state.note_ready(my_epoch).await;
                                 }
                                 handle_active_run_event(&state, my_epoch, &value);
                                 // PreToolUse hook: when the sidecar emits a permission_request
@@ -1431,23 +1461,7 @@ async fn spawn_with_runtime(
                     }
                 }
             }
-            // The sidecar exited. Clear state (incl. orphaned per-session hook
-            // state) and record the failure so the next spawn can back off a
-            // crash loop. `note_exit` is the single sink for all of that.
-            state.finish_generation_active_runs(my_epoch);
-            let unexpected = state.note_exit(Instant::now()).await;
-            if unexpected {
-                // ADR-0102 §4 — three automatic restarts per subsystem, then
-                // the subsystem is held back and the app enters safe mode. The
-                // local `CrashBackoff` above paces the *next* respawn; this
-                // budget is what stops an unpaceable loop.
-                host.report_failure();
-            }
-            log::warn!("sidecar process ended");
-            host.emit(
-                SIDECAR_EVENT,
-                &serde_json::json!({ "type": "sidecar_exited" }),
-            );
+            record_exit(host.as_ref(), &state, my_epoch).await;
         });
     }
 
@@ -1522,6 +1536,30 @@ async fn spawn_with_runtime(
     startup_guard.0 = None;
     Ok(())
 }
+
+/// The process of `generation` is gone: clear its state (incl. orphaned
+/// per-session hook state), record the failure so the next spawn can back off a
+/// crash loop, and tell the clients. Only the first report of a generation
+/// counts; see [`SidecarState::note_exit`].
+async fn record_exit(host: &dyn SidecarHost, state: &SidecarState, generation: u64) {
+    state.finish_generation_active_runs(generation);
+    let Some(unexpected) = state.note_exit(generation, Instant::now()).await else {
+        return;
+    };
+    if unexpected {
+        // ADR-0102 §4 — three automatic restarts per subsystem, then
+        // the subsystem is held back and the app enters safe mode. The
+        // local `CrashBackoff` above paces the *next* respawn; this
+        // budget is what stops an unpaceable loop.
+        host.report_failure();
+    }
+    log::warn!("sidecar process ended");
+    host.emit(
+        SIDECAR_EVENT,
+        &serde_json::json!({ "type": "sidecar_exited" }),
+    );
+}
+
 /// Answer one `host_rpc` frame and write the result back down the sidecar's
 /// stdin.
 ///
@@ -1818,16 +1856,33 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// Put a new generation on record the way spawn does, without a process.
+    async fn start_generation(state: &SidecarState) -> u64 {
+        let generation = state.next_epoch();
+        state.inner.lock().await.exit_pending = Some(generation);
+        generation
+    }
+
+    /// Start a generation and end it at `now`; whether that counted as a crash.
+    async fn run_and_exit(state: &SidecarState, now: Instant) -> bool {
+        let generation = start_generation(state).await;
+        state
+            .note_exit(generation, now)
+            .await
+            .expect("the first report of an exit counts")
+    }
+
     #[tokio::test]
     async fn ready_measures_the_spawn_to_ready_time_once() {
         let state = SidecarState::new();
         let started = Instant::now();
+        let generation = start_generation(&state).await;
         // A ready frame with no spawn on record measures nothing.
-        assert_eq!(state.note_ready_at(started).await, None);
+        assert_eq!(state.note_ready_at(generation, started).await, None);
         state.inner.lock().await.spawn_started = Some(started);
         assert_eq!(
             state
-                .note_ready_at(started + Duration::from_millis(420))
+                .note_ready_at(generation, started + Duration::from_millis(420))
                 .await,
             Some(Duration::from_millis(420))
         );
@@ -1835,7 +1890,7 @@ mod tests {
         // A second ready frame from the same child measures nothing new.
         assert_eq!(
             state
-                .note_ready_at(started + Duration::from_millis(900))
+                .note_ready_at(generation, started + Duration::from_millis(900))
                 .await,
             None
         );
@@ -2010,7 +2065,7 @@ mod tests {
         state.inner.lock().await.code_sandbox = Some(live.clone());
         assert_eq!(state.code_sandbox_capability().await, live);
 
-        state.note_exit(Instant::now()).await;
+        run_and_exit(&state, Instant::now()).await;
         let after = state.code_sandbox_capability().await;
         assert_eq!(
             after.generation, None,
@@ -2841,7 +2896,7 @@ mod tests {
     async fn an_unasked_for_exit_is_reported_as_unexpected() {
         let s = SidecarState::new();
         assert!(
-            s.note_exit(Instant::now()).await,
+            run_and_exit(&s, Instant::now()).await,
             "a crash must be charged against the recovery restart budget"
         );
     }
@@ -2849,8 +2904,9 @@ mod tests {
     #[tokio::test]
     async fn a_deliberate_stop_is_not_charged_to_the_restart_budget() {
         let s = SidecarState::new();
+        let generation = start_generation(&s).await;
         s.note_intentional_stop().await;
-        assert!(!s.note_exit(Instant::now()).await);
+        assert_eq!(s.note_exit(generation, Instant::now()).await, Some(false));
     }
 
     #[tokio::test]
@@ -2968,18 +3024,60 @@ mod tests {
         // Otherwise a single "restart sidecar" click would mask every later
         // crash, and the budget would never fire.
         let s = SidecarState::new();
+        let generation = start_generation(&s).await;
         s.note_intentional_stop().await;
-        assert!(!s.note_exit(Instant::now()).await);
-        assert!(s.note_exit(Instant::now()).await);
+        assert_eq!(s.note_exit(generation, Instant::now()).await, Some(false));
+        assert!(run_and_exit(&s, Instant::now()).await);
+        // Nor may a stop with nothing running excuse the next crash.
+        kill_sidecar(s.clone()).await;
+        assert!(run_and_exit(&s, Instant::now()).await);
     }
 
     #[tokio::test]
     async fn killing_the_sidecar_latches_the_intentional_stop() {
         let s = SidecarState::new();
-        // No child is running; the latch must still be set, because the reader
-        // task for a child that is already dying will consume it.
+        // The child is already out; the latch must still be set, because the
+        // reader task of the dying process will consume it.
+        let generation = start_generation(&s).await;
         kill_sidecar(s.clone()).await;
-        assert!(!s.note_exit(Instant::now()).await);
+        assert_eq!(s.note_exit(generation, Instant::now()).await, Some(false));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_exit_of_a_replaced_process_leaves_its_successor_alone() {
+        let state = SidecarState::new();
+        publish_stand_in(&state, stale_proxy_owner()).await;
+        let old = state.current_epoch();
+        shutdown_sidecar(state.clone()).await.expect("shutdown");
+        assert_eq!(
+            state.inner.lock().await.exit_pending,
+            Some(old),
+            "reaping a process is not hearing its stdout end"
+        );
+        // What spawn does before it publishes the replacement.
+        let host = super::super::host::tests::TestHost::default();
+        record_exit(&host, &state, old).await;
+        publish_stand_in(&state, stale_proxy_owner()).await;
+        let new = state.current_epoch();
+
+        // The old reader sees its EOF only now, then a buffered ready frame.
+        record_exit(&host, &state, old).await;
+        assert_eq!(state.note_ready_at(old, Instant::now()).await, None);
+
+        assert!(
+            state.stdin.lock().await.is_some(),
+            "stdin is the successor's"
+        );
+        {
+            let inner = state.inner.lock().await;
+            assert!(inner.child.is_some());
+            assert!(inner.proxy_owner.is_some());
+            assert!(!inner.ready);
+            assert_eq!(inner.exit_pending, Some(new));
+        }
+        // And a real crash of the successor still counts as one.
+        assert_eq!(state.note_exit(new, Instant::now()).await, Some(true));
     }
 
     #[cfg(unix)]
@@ -3022,7 +3120,7 @@ mod tests {
         cognia_exec_sandbox::proc_group::apply_process_group(&mut command);
         let mut child = command.spawn().expect("spawn test sidecar");
         *state.stdin.lock().await = child.stdin.take();
-        state.next_epoch();
+        start_generation(state).await;
         let mut inner = state.inner.lock().await;
         inner.child = Some(child);
         inner.proxy_owner = Some(owner);
@@ -3101,7 +3199,7 @@ mod tests {
             "the stopped owner leaves the ledger"
         );
         assert!(
-            inner.intentional_stop,
+            inner.intentional_stop.is_some(),
             "the retirement is not charged as a crash"
         );
         drop(inner);
@@ -3197,7 +3295,7 @@ mod tests {
     async fn backoff_remaining_single_failure_is_immediate() {
         let s = SidecarState::new();
         let t0 = Instant::now();
-        s.note_exit(t0).await; // failures = 1 → delay 0 → no backoff
+        run_and_exit(&s, t0).await; // failures = 1 → delay 0 → no backoff
         assert!(s.backoff_remaining(t0).await.is_none());
     }
 
@@ -3205,8 +3303,8 @@ mod tests {
     async fn backoff_remaining_inside_and_past_window() {
         let s = SidecarState::new();
         let t0 = Instant::now();
-        s.note_exit(t0).await; // failures = 1
-        s.note_exit(t0).await; // failures = 2 → delay 250ms
+        run_and_exit(&s, t0).await; // failures = 1
+        run_and_exit(&s, t0).await; // failures = 2 → delay 250ms
         let inside = s.backoff_remaining(t0 + Duration::from_millis(100)).await;
         assert!(inside.is_some());
         assert!(inside.unwrap() <= Duration::from_millis(150));
@@ -3220,9 +3318,10 @@ mod tests {
     async fn note_ready_resets_crash_loop() {
         let s = SidecarState::new();
         let t0 = Instant::now();
-        s.note_exit(t0).await;
-        s.note_exit(t0).await; // failures = 2
-        s.note_ready().await; // a successful boot clears the counter
+        run_and_exit(&s, t0).await;
+        run_and_exit(&s, t0).await; // failures = 2
+        let generation = start_generation(&s).await;
+        s.note_ready(generation).await; // a successful boot clears the counter
         assert!(s
             .backoff_remaining(t0 + Duration::from_millis(1))
             .await
