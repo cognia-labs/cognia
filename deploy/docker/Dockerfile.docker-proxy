@@ -4,6 +4,9 @@
 # Cargo.lock, whose floor is the workspace channel, not this crate's own
 # `rust-version`.
 FROM rust:1.99.0-bookworm AS builder
+# The image already holds this compiler. Without this, cargo downloads the
+# development components that rust-toolchain.toml asks for.
+ENV RUSTUP_TOOLCHAIN=1.99.0
 WORKDIR /src
 COPY . .
 RUN cargo build --locked --release -p cognia-docker-proxy
