@@ -135,6 +135,7 @@
     "toggle": "Toggle always-on host mode",
     "status": {
       "hosting": "Hosting: this computer runs your always-on work.",
+      "hosting-starting": "Starting: host mode is on, and the background scheduler has not reported in yet.",
       "hosting-blocked": "Blocked: host mode is on, but background work cannot run yet.",
       "hosting-degraded": "Hosting (degraded): background work is running with limitations.",
       "standing-by": "Standing by: you are driving another host, which runs the work while you do.",
@@ -150,6 +151,24 @@
     "closeLocked": "Always-on host mode keeps this on Minimize to tray.",
     "enabledToast": "This computer is now an always-on host.",
     "disabledToast": "Always-on host mode is off.",
-    "failed": "Could not change always-on host mode: {error}"
+    "failed": "Could not change always-on host mode: {error}",
+    "coverage": {
+      "executor": {
+        "this-computer": "Always-on work runs on this computer.",
+        "remote-host": "Always-on work runs on the Host you are driving. It does not depend on this computer staying on.",
+        "nobody": "Nothing is running always-on work right now."
+      },
+      "situation": {
+        "idle": "Left idle",
+        "screen-locked": "Screen locked",
+        "window-closed": "Cognia window closed",
+        "lid-closed": "Asleep, or laptop lid closed",
+        "app-quit": "Cognia quit",
+        "signed-out": "Signed out of the computer, or shut down"
+      },
+      "keepsRunning": "Keeps running",
+      "stops": "Stops",
+      "aroundTheClock": "For work that must run around the clock, install a Host on a machine that stays on."
+    }
   }
 }

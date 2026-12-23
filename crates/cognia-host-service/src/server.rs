@@ -10,6 +10,7 @@
 //! service, in a root-only file handed over as a systemd credential.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,15 @@ pub const MASTER_KEY_FILE_NAME: &str = "master.key";
 pub const MASTER_KEY_CREDENTIAL: &str = "cognia-master-key";
 /// Where a Linux system service keeps its root-only master key.
 pub const LINUX_SYSTEM_KEY_DIR: &str = "/etc/cognia-server";
+
+/// How long a service manager lets the server drain before killing it
+/// (systemd's `TimeoutStopSec`). Whoever waits for a stop, a restart or an
+/// uninstall must wait at least this long.
+pub const SERVER_STOP_TIMEOUT_SECS: u64 = 360;
+/// The brain bundle the server runs.
+pub const BRAIN_ENTRY_ENV: &str = "COGNIA_BRAIN_ENTRY";
+/// The sidecar script the brain runs.
+pub const SIDECAR_SCRIPT_ENV: &str = "COGNIA_SIDECAR_SCRIPT";
 
 /// The fixed layout of a host install directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,11 +170,11 @@ pub fn server_service_spec(opts: &ServerServiceOptions, platform: ServicePlatfor
             opts.data_dir.to_string_lossy().into_owned(),
         ),
         (
-            "COGNIA_BRAIN_ENTRY".to_string(),
+            BRAIN_ENTRY_ENV.to_string(),
             opts.layout.brain_entry().to_string_lossy().into_owned(),
         ),
         (
-            "COGNIA_SIDECAR_SCRIPT".to_string(),
+            SIDECAR_SCRIPT_ENV.to_string(),
             opts.layout.sidecar_script().to_string_lossy().into_owned(),
         ),
         ("NODE_ENV".to_string(), "production".to_string()),
@@ -212,8 +222,64 @@ pub fn server_service_spec(opts: &ServerServiceOptions, platform: ServicePlatfor
         restart: RestartPolicy::Always,
         systemd_notify: true,
         watchdog_secs: Some(60),
-        timeout_stop_secs: Some(360),
+        timeout_stop_secs: Some(SERVER_STOP_TIMEOUT_SECS),
     }
+}
+
+/// What `to` needs changed in an environment made for `from`: the definition
+/// names the brain, the sidecar and Node of the version `current` runs, and a
+/// version on trial must run its own. A value the operator pointed outside
+/// `from` is left alone.
+pub fn version_env(
+    from: &HostLayout,
+    to: &HostLayout,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(&'static str, OsString)> {
+    let same = |a: &Path, b: &Path| {
+        std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+    };
+    let mut changed: Vec<(&'static str, OsString)> = [
+        (BRAIN_ENTRY_ENV, from.brain_entry(), to.brain_entry()),
+        (SIDECAR_SCRIPT_ENV, from.sidecar_script(), to.sidecar_script()),
+    ]
+    .into_iter()
+    .filter(|(name, old, _)| var(name).is_some_and(|value| same(Path::new(&value), old)))
+    .map(|(name, _, new)| (name, new.into_os_string()))
+    .collect();
+    if let Some(path) = var("PATH") {
+        let old = from.node_bin_dir();
+        let entries = std::env::split_paths(&path).map(|entry| {
+            if same(&entry, &old) {
+                to.node_bin_dir()
+            } else {
+                entry
+            }
+        });
+        // Only an entry holding a separator cannot be joined, and splitting
+        // never yields one; the new entry comes from the data dir.
+        if let Ok(path) = std::env::join_paths(entries) {
+            changed.push(("PATH", path));
+        }
+    }
+    changed
+}
+
+/// Start `command` in place of this process, keeping its pid. Returns only when
+/// that failed, with this process fit to carry on.
+#[cfg(unix)]
+pub fn replace_process(mut command: std::process::Command) -> std::io::Error {
+    use std::os::unix::process::CommandExt as _;
+    let error = command.exec();
+    // `exec` restores the default SIGPIPE before it tries, which would end
+    // this server at the first client that hangs up.
+    // SAFETY: SIG_IGN installs no handler and SIGPIPE is a valid signal.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    error
+}
+
+#[cfg(not(unix))]
+pub fn replace_process(_command: std::process::Command) -> std::io::Error {
+    std::io::Error::from(std::io::ErrorKind::Unsupported)
 }
 
 /// An OS account, for running a system service as someone other than root.
@@ -597,6 +663,10 @@ pub fn install_server_service(
     };
     let created = ensure_master_key_file(opts.master_key.path(), key_owner)
         .map_err(ServiceError::Invalid)?;
+    // Everything that can still fail without having changed the install home
+    // comes before `current` moves.
+    let prepared =
+        crate::prepare_install(&resolved.spec, request.scope, env.platform, env.ctx, io)?;
     let mut adopted = resolved
         .home
         .adopt_transaction(&resolved.source.root)
@@ -611,7 +681,8 @@ pub fn install_server_service(
     }
     let owner = resolved.owner;
     let home_root = resolved.home.root().to_path_buf();
-    let plan = crate::install_with_rollback(
+    let plan = crate::install_prepared(
+        prepared,
         &resolved.spec,
         request.scope,
         env.platform,
@@ -651,7 +722,10 @@ pub struct ServerStatusReport {
     pub definition_path: PathBuf,
     pub installed: bool,
     /// The service manager has it loaded (launchd) or active (systemd).
-    pub running: bool,
+    /// `None` when it would not say; `manager_error` tells why.
+    pub running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_error: Option<String>,
     pub data_dir: PathBuf,
     /// Where the master key of this scope lives, and whether it exists there.
     /// An installer must keep it: without it the host's secrets cannot be
@@ -661,8 +735,17 @@ pub struct ServerStatusReport {
     /// The version the install home's `current` points at.
     pub current_version: Option<String>,
     pub installed_versions: Vec<String>,
-    /// A self-update between switching `current` and committing.
+    /// A self-update that has not proven itself yet.
     pub pending_update: Option<crate::install_home::PendingUpdate>,
+    /// Why the update in progress cannot be read, when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_update_error: Option<String>,
+    /// How the last self-update ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update: Option<crate::install_home::UpdateOutcome>,
+    /// What the server's recent runs went through, latest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_runs: Vec<crate::run_history::HostRun>,
     /// The server's `/readyz` on its loopback port. Filled by the binary,
     /// which owns the HTTP client; [`status_report`] leaves it unset.
     #[serde(default)]
@@ -701,6 +784,10 @@ pub struct Readiness {
     /// Why the server refused the brain, when it did.
     #[serde(default)]
     pub brain_refusal: Option<String>,
+    /// Why the server stopped starting its brain, when it did: nothing starts
+    /// it again until an operator acts (ADR-0260 §6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brain_parked: Option<String>,
     /// Why there was no answer, or why the answer is not this Host's.
     #[serde(default)]
     pub error: Option<String>,
@@ -734,6 +821,7 @@ impl Readiness {
             ready: false,
             failing: Vec::new(),
             brain_refusal: None,
+            brain_parked: None,
             error: Some(error),
             version: None,
             same_host: None,
@@ -868,6 +956,7 @@ impl Readiness {
             ready: ok && failing.is_empty(),
             failing,
             brain_refusal: describe_brain_refusal_json(body),
+            brain_parked: describe_brain_parked_json(body),
             error: None,
             version: None,
             same_host: None,
@@ -905,11 +994,35 @@ impl Readiness {
         } else {
             format!("not ready ({})", self.failing.join(", "))
         };
-        match &self.brain_refusal {
-            Some(refusal) => format!("{summary}; {refusal}"),
+        // A refused brain is parked too; the refusal says more.
+        match self.brain_refusal.as_ref().or(self.brain_parked.as_ref()) {
+            Some(why) => format!("{summary}; {why}"),
             None => summary,
         }
     }
+
+    /// Why waiting longer cannot make this Host ready.
+    pub fn terminal_reason(&self) -> Option<&str> {
+        self.brain_refusal
+            .as_deref()
+            .or(self.brain_parked.as_deref())
+    }
+}
+
+/// Why the server parked its brain, from `/readyz`'s `reason` and
+/// `parkedReason`, with what starts it again.
+pub fn describe_brain_parked_json(body: &serde_json::Value) -> Option<String> {
+    if body.get("reason")?.as_str()? != "brainParked" {
+        return None;
+    }
+    let reason = body
+        .get("parkedReason")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    Some(format!(
+        "the server stopped restarting its brain ({reason}); \
+         `cognia-server recovery status` shows why and `cognia-server recovery restart-brain` starts it again"
+    ))
 }
 
 /// Why the server refused the brain, from `/readyz`'s `brainRefusal`.
@@ -954,17 +1067,30 @@ pub fn status_report(
     let service = crate::status(&server_service_identity(), scope, platform, ctx, io);
     let home = InstallHome::in_data_dir(data_dir);
     let master_key = MasterKeyPlacement::default_for(platform, scope, data_dir);
+    let (running, manager_error) = match service.manager {
+        crate::ManagerState::Active => (Some(true), None),
+        crate::ManagerState::Stopped => (Some(false), None),
+        crate::ManagerState::Unknown(detail) => (None, Some(detail)),
+    };
+    let (pending_update, pending_update_error) = match home.read_pending() {
+        Ok(pending) => (pending, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
     ServerStatusReport {
         scope: scope.as_str().to_owned(),
         definition_path: service.definition_path,
         installed: service.installed,
-        running: service.running,
+        running,
+        manager_error,
         data_dir: data_dir.to_path_buf(),
         master_key_present: io.exists(master_key.path()),
         master_key_path: master_key.path().to_path_buf(),
         current_version: home.current_version(),
         installed_versions: home.installed_versions(),
-        pending_update: home.pending(),
+        pending_update,
+        pending_update_error,
+        last_update: home.last_outcome(),
+        recent_runs: crate::run_history::recent_runs(data_dir),
         readiness: None,
     }
 }
@@ -1165,6 +1291,7 @@ mod tests {
             ready: true,
             failing: Vec::new(),
             brain_refusal: None,
+            brain_parked: None,
             error: None,
             version: None,
             same_host: None,
@@ -1508,7 +1635,8 @@ mod tests {
 
         let installed = status_report(ServiceScope::User, ServicePlatform::Linux, &ctx, &io, &data);
         assert!(installed.installed);
-        assert!(installed.running, "the fake service manager reports active");
+        assert_eq!(installed.running, Some(true));
+        assert_eq!(installed.manager_error, None);
         assert!(installed.master_key_present);
         assert_eq!(installed.current_version.as_deref(), Some("1.4.0"));
         assert_eq!(installed.installed_versions, vec!["1.4.0".to_string()]);
@@ -1728,6 +1856,156 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_replacement_leaves_broken_pipes_ignored() {
+        let error = replace_process(std::process::Command::new("/no/such/cognia-server"));
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        // SAFETY: reads the disposition by swapping it for the same one.
+        let sigpipe = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        assert_eq!(sigpipe, libc::SIG_IGN);
+    }
+
+    /// H11: a failure between resolving the install and loading the service
+    /// leaves `current` and the definition as they were.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_definition_stops_the_install_before_current_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::InstallerContext {
+            home: dir.path().join("home"),
+            uid: 501,
+        };
+        let data = dir.path().join("data");
+        let io = RecordingIo::default();
+        let everything = |_: &Path| true;
+        let account = |_: &str| None;
+        let install = |version: &str| {
+            let source = dir.path().join(format!("src-{version}"));
+            crate::test_support::write_install(&source, version, "darwin-arm64");
+            let mut req = request(ServiceScope::User);
+            req.data_dir = Some(data.clone());
+            req.install_root = Some(source);
+            install_server_service(&req, &env(&ctx, &everything, &account, false), &io)
+        };
+        let first = install("1.4.0").unwrap();
+        // Not UTF-8: it exists and cannot be read back.
+        std::fs::write(&first.definition_path, [0xff, 0xfe]).unwrap();
+        let error = install("1.5.0").unwrap_err();
+        assert!(matches!(error, crate::ServiceError::Io { .. }), "{error}");
+        let home = InstallHome::in_data_dir(&data);
+        assert_eq!(home.current_version().as_deref(), Some("1.4.0"));
+        assert_eq!(home.installed_versions(), vec!["1.4.0".to_string()]);
+        assert_eq!(
+            std::fs::read(&first.definition_path).unwrap(),
+            [0xff, 0xfe]
+        );
+    }
+
+    #[test]
+    fn a_status_report_says_what_it_could_not_find_out() {
+        struct Mute(RecordingIo);
+        impl crate::ServiceIo for Mute {
+            fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+                self.0.create_dir_all(path)
+            }
+            fn read_file(&self, path: &Path) -> std::io::Result<String> {
+                self.0.read_file(path)
+            }
+            fn write_file(&self, path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
+                self.0.write_file(path, text, mode)
+            }
+            fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+                self.0.remove_file(path)
+            }
+            fn exists(&self, path: &Path) -> bool {
+                self.0.exists(path)
+            }
+            fn run(&self, _: &[String]) -> std::io::Result<crate::CommandOutcome> {
+                Err(std::io::Error::other("no bus"))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::InstallerContext {
+            home: dir.path().join("home"),
+            uid: 501,
+        };
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(data.join("install")).unwrap();
+        std::fs::write(data.join("install/pending-update.json"), "{\"attem").unwrap();
+        let report = status_report(
+            ServiceScope::User,
+            ServicePlatform::Linux,
+            &ctx,
+            &Mute(RecordingIo::default()),
+            &data,
+        );
+        assert_eq!(report.running, None);
+        assert!(report.manager_error.unwrap().contains("no bus"));
+        assert_eq!(report.pending_update, None);
+        assert!(report.pending_update_error.is_some());
+        // A host that predates the field still reads as what it said.
+        let mut older = serde_json::to_value(status_report(
+            ServiceScope::User,
+            ServicePlatform::Linux,
+            &ctx,
+            &RecordingIo::default(),
+            &data,
+        ))
+        .unwrap();
+        older["running"] = true.into();
+        let older: ServerStatusReport = serde_json::from_value(older).unwrap();
+        assert_eq!(older.running, Some(true));
+    }
+
+    #[test]
+    fn a_parked_brain_is_a_terminal_answer_with_its_way_out() {
+        let parked = Readiness::from_readyz_json(
+            false,
+            &serde_json::json!({
+                "checks": { "brain": false },
+                "reason": "brainParked",
+                "parkedReason": "safeBootFailed",
+            }),
+        );
+        let why = parked.terminal_reason().unwrap();
+        assert!(why.contains("safeBootFailed") && why.contains("restart-brain"), "{why}");
+        assert!(parked.describe().contains(why));
+        let starting =
+            Readiness::from_readyz_json(false, &serde_json::json!({ "checks": { "brain": false } }));
+        assert_eq!(starting.terminal_reason(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_version_on_trial_runs_its_own_brain_sidecar_and_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = InstallHome::in_data_dir(dir.path());
+        for version in ["1.4.0", "1.5.0"] {
+            crate::test_support::write_install(&home.version_dir(version), version, "linux-x64");
+        }
+        home.point_current_at("1.4.0").unwrap();
+        let mut opts = options(ServicePlatform::Linux, ServiceScope::User);
+        opts.layout = home.current_layout();
+        let definition = server_service_spec(&opts, ServicePlatform::Linux).env;
+        let from = HostLayout::new(home.version_dir("1.4.0"));
+        let to = HostLayout::new(home.version_dir("1.5.0"));
+        let changed: BTreeMap<_, _> =
+            version_env(&from, &to, |name| definition.get(name).map(OsString::from))
+                .into_iter()
+                .collect();
+        assert_eq!(changed[BRAIN_ENTRY_ENV], to.brain_entry().into_os_string());
+        assert_eq!(changed[SIDECAR_SCRIPT_ENV], to.sidecar_script().into_os_string());
+        let path: Vec<_> = std::env::split_paths(&changed["PATH"]).collect();
+        assert_eq!(path[0], to.node_bin_dir());
+        assert!(path.contains(&PathBuf::from("/usr/bin")));
+        // Values the operator pointed elsewhere stay.
+        let own = version_env(&from, &to, |name| {
+            (name != "PATH").then(|| OsString::from("/opt/mine/cli.mjs"))
+        });
+        assert!(own.is_empty(), "{own:?}");
+    }
+
     #[test]
     fn readiness_round_trips_safe_mode_and_held_replays() {
         let safe = Readiness {
@@ -1735,6 +2013,7 @@ mod tests {
             ready: true,
             failing: Vec::new(),
             brain_refusal: None,
+            brain_parked: None,
             error: None,
             version: Some("1.5.0".into()),
             same_host: Some(true),

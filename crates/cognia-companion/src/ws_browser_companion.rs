@@ -64,6 +64,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// heartbeat is therefore an application text frame.
 const HEARTBEAT_SECS: u64 = 20;
 const IDLE_TIMEOUT_SECS: u64 = 75;
+/// How long one write may take. While it waits, the socket loop checks neither
+/// idleness nor authorization, so a browser that stopped reading is dropped.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(HEARTBEAT_SECS);
 /// Periodic authorization reconciliation cadence (executed on `spawn_blocking`
 /// so SQLite reads never block Tokio async worker threads). Every outbound
 /// frame also re-checks authorization synchronously before send.
@@ -319,6 +322,11 @@ pub async fn ws_browser_companion_handler(
         .into_response()
 }
 
+/// Whether a socket write went through within [`WRITE_TIMEOUT`].
+async fn written<E>(write: impl std::future::Future<Output = Result<(), E>>) -> bool {
+    matches!(tokio::time::timeout(WRITE_TIMEOUT, write).await, Ok(Ok(())))
+}
+
 async fn handle_socket(mut socket: WebSocket, tenant_id: String, device_id: String) {
     let (extension_version, features) =
         match tokio::time::timeout(HELLO_TIMEOUT, receive_hello(&mut socket)).await {
@@ -361,7 +369,7 @@ async fn handle_socket(mut socket: WebSocket, tenant_id: String, device_id: Stri
         "agentProfile": agent_profile,
     })
     .to_string();
-    if socket.send(Message::Text(welcome.into())).await.is_err() {
+    if !written(socket.send(Message::Text(welcome.into()))).await {
         remove(&tenant_id, &device_id, &connection_id);
         fail_pending(&pending, "browser_extension_disconnected");
         return;
@@ -380,14 +388,14 @@ async fn handle_socket(mut socket: WebSocket, tenant_id: String, device_id: Stri
             queued = outgoing.recv() => {
                 match queued {
                     Some(queued) => {
-                        if poll_fn(|cx| std::pin::Pin::new(&mut socket).poll_ready(cx)).await.is_err() {
+                        if !written(poll_fn(|cx| std::pin::Pin::new(&mut socket).poll_ready(cx))).await {
                             break;
                         }
                         let sent = dispatch_queued(&tenant_id, &device_id, &connection_id, queued,
                             |text| std::pin::Pin::new(&mut socket).start_send(Message::Text(text.into())));
                         match sent {
                             Err(_) => break,
-                            Ok(true) => if socket.flush().await.is_err() { break; },
+                            Ok(true) => if !written(socket.flush()).await { break; },
                             Ok(false) => {},
                         }
                     }
@@ -423,7 +431,7 @@ async fn handle_socket(mut socket: WebSocket, tenant_id: String, device_id: Stri
                     }
                     Some(Ok(Message::Ping(bytes))) => {
                         last_activity = Instant::now();
-                        if socket.send(Message::Pong(bytes)).await.is_err() { break; }
+                        if !written(socket.send(Message::Pong(bytes))).await { break; }
                     }
                     Some(Ok(Message::Pong(_))) => last_activity = Instant::now(),
                     Some(Ok(Message::Binary(_))) => {
@@ -438,7 +446,7 @@ async fn handle_socket(mut socket: WebSocket, tenant_id: String, device_id: Stri
                     break;
                 }
                 let beat = serde_json::json!({ "t": "heartbeat" }).to_string();
-                if socket.send(Message::Text(beat.into())).await.is_err() { break; }
+                if !written(socket.send(Message::Text(beat.into()))).await { break; }
             }
             _ = authorization.tick() => {
                 // A stop already under way decides how this socket closes:
@@ -488,7 +496,7 @@ async fn handle_socket(mut socket: WebSocket, tenant_id: String, device_id: Stri
                         fail_pending(&pending, "browser_drive_revoked");
                     }
                     let frame = serde_json::json!({ "t": "drive", "allowed": drive_allowed }).to_string();
-                    if socket.send(Message::Text(frame.into())).await.is_err() { break; }
+                    if !written(socket.send(Message::Text(frame.into()))).await { break; }
                 }
             }
             changed = shutdown_rx.changed() => {
@@ -1265,6 +1273,15 @@ pub fn operation_error_response(error: OperationError) -> RpcFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_write_the_browser_never_reads_is_given_up() {
+        assert!(written(async { Ok::<(), ()>(()) }).await);
+        assert!(!written(async { Err::<(), ()>(()) }).await);
+        let started = Instant::now();
+        assert!(!written(std::future::pending::<Result<(), ()>>()).await);
+        assert_eq!(started.elapsed(), WRITE_TIMEOUT);
+    }
 
     #[tokio::test]
     async fn real_socket_dispatches_a_result_and_closes_on_authorization_change() {

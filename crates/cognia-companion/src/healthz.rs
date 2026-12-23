@@ -82,8 +82,9 @@ pub async fn readyz_handler(State(_state): State<SharedState>, headers: HeaderMa
     if let Some(services) = super::runtime::headless() {
         let storage_ready = super::data_plane::headless_store().is_some();
         let brain_required = std::env::var_os(super::runtime::BRAIN_ENTRY_ENV).is_some();
-        let brain_ready =
-            !brain_required || super::runtime::brain_status().is_some_and(|status| status.ready);
+        // Connected, not ready: what its runtimes lack is `requiredRuntimes`,
+        // so a deploy agent can tell a failed runtime from a missing brain.
+        let brain_ready = !brain_required || super::ws_bridge::bridge_connected();
         let sidecar_ready = services.sidecar_ready().await;
         let gateway_required = services.gateway_enabled()
             || std::env::var("COGNIA_GATEWAY").is_ok_and(|value| value == "1" || value == "true");
@@ -172,6 +173,48 @@ pub(crate) fn recovery_readiness(
         "replaysHeld": decision.replays_held,
         "heldReplays": holds.map(|holds| holds.replays),
     }))
+}
+
+/// What keeps this headless Host from taking work, as a short reason code, or
+/// `None` when it can. Coarser than `/readyz`: the server's run history polls it.
+pub fn work_blocker() -> Option<String> {
+    blocker_of(
+        &super::runtime::brain_status()?,
+        super::ws_bridge::connected_brain_runtime_health(),
+    )
+}
+
+fn blocker_of(
+    brain: &super::runtime::BrainStatus,
+    connected: Option<super::ws_bridge::BrainRuntimeHealth>,
+) -> Option<String> {
+    if brain.parked {
+        return Some(match brain.parked_reason {
+            Some(reason) => format!(
+                "brain-parked:{}",
+                serde_json::to_value(reason)
+                    .ok()
+                    .and_then(|code| code.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            ),
+            None => "brain-parked".to_owned(),
+        });
+    }
+    match connected {
+        None if brain.running => Some("brain-disconnected".to_owned()),
+        None => Some("brain-not-running".to_owned()),
+        Some(health) if health.required_ready() => None,
+        Some(health) => Some(
+            match health
+                .failed_required
+                .first()
+                .or(health.restarting_required.first())
+            {
+                Some(name) => format!("runtime:{name}"),
+                None => "brain-starting".to_owned(),
+            },
+        ),
+    }
 }
 
 fn config_revision_matches(expected: Option<&str>, actual: Option<&str>) -> bool {
@@ -518,6 +561,43 @@ mod tests {
         crate::server::set_draining_for_test(false);
     }
 
+    #[test]
+    fn the_work_blocker_names_the_one_thing_in_the_way() {
+        use crate::ws_bridge::BrainRuntimeHealth;
+        use cognia_host_service::recovery_socket::BrainParkReason;
+        let brain = |running, parked_reason: Option<BrainParkReason>| crate::runtime::BrainStatus {
+            running,
+            ready: false,
+            restart_count: 0,
+            rss_bytes: 0,
+            version: None,
+            refusal: None,
+            parked: parked_reason.is_some(),
+            parked_reason,
+            startup: None,
+        };
+        let health = |failed: &[&str], bootstrapped| BrainRuntimeHealth {
+            failed_required: failed.iter().map(|name| (*name).to_owned()).collect(),
+            bootstrapped: Some(bootstrapped),
+            ..Default::default()
+        };
+        let up = brain(true, None);
+        assert_eq!(blocker_of(&up, Some(health(&[], true))), None);
+        for (status, connected, expected) in [
+            (&up, Some(health(&[], false)), "brain-starting"),
+            (&up, Some(health(&["scheduler"], true)), "runtime:scheduler"),
+            (&up, None, "brain-disconnected"),
+            (&brain(false, None), None, "brain-not-running"),
+            (
+                &brain(false, Some(BrainParkReason::SafeBootFailed)),
+                None,
+                "brain-parked:safeBootFailed",
+            ),
+        ] {
+            assert_eq!(blocker_of(status, connected).as_deref(), Some(expected));
+        }
+    }
+
     #[tokio::test]
     async fn readyz_names_a_refused_brain_until_one_is_accepted() {
         let _guard = crate::ws_bridge::test_support::lock_slot().await;
@@ -645,6 +725,68 @@ mod tests {
             ])
         );
         assert_eq!(body["runtimes"]["degraded"], true);
+    }
+
+    /// H02: a connected brain with a failed required runtime is still a
+    /// connected brain. The fixture is what `cognia-deploy-agent` decides an
+    /// update by (`host_updates::docker`), so both sides hold one answer.
+    #[tokio::test]
+    async fn a_failed_required_runtime_does_not_read_as_a_missing_brain() {
+        use crate::ws_bridge::{test_support, BrainRuntimeHealth};
+        let _guard = test_support::lock_slot().await;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                std::env::remove_var(crate::runtime::BRAIN_ENTRY_ENV);
+                crate::ws_bridge::test_support::clear_socket_for_testing();
+                crate::runtime::test_support::clear_headless();
+            }
+        }
+        let _reset = Reset;
+        crate::server::set_draining_for_test(false);
+        test_support::clear_refusal_for_testing();
+        crate::runtime::test_support::install_fake_headless();
+        std::env::set_var(crate::runtime::BRAIN_ENTRY_ENV, "/brain.mjs");
+        let state = test_state();
+        let _brain = test_support::install_socket_for_testing(&state);
+        test_support::report_runtime_health_for_testing(BrainRuntimeHealth {
+            bootstrapped: Some(true),
+            failed: vec!["connector-runtime".into()],
+            failed_required: vec!["connector-runtime".into()],
+            ..Default::default()
+        });
+        let readyz = || async {
+            let request = Request::builder().uri("/readyz").body(Body::empty());
+            let response = build_router(test_state()).oneshot(request.unwrap()).await;
+            body_json(response.unwrap()).await
+        };
+        let body = readyz().await;
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../cognia-deploy-agent/fixtures/readyz-failed-required-runtime.json"
+        ))
+        .unwrap();
+        let names = |body: &serde_json::Value| {
+            body["checks"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&body), names(&fixture));
+        assert_eq!(body["status"], fixture["status"]);
+        for check in [
+            "brain",
+            "bootstrapped",
+            "requiredRuntimes",
+            "failedRequiredRuntimes",
+            "restartingRequiredRuntimes",
+        ] {
+            assert_eq!(body["checks"][check], fixture["checks"][check], "{check}");
+        }
+
+        test_support::clear_socket_for_testing();
+        assert_eq!(readyz().await["checks"]["brain"], false);
     }
 
     #[tokio::test]

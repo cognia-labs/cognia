@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { act, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import type { HostInstallDeps } from "@/hooks/host-installer/use-host-install"
@@ -66,6 +66,7 @@ function inspection(overrides: Partial<InspectionView> = {}): InspectionView {
     glibc: "2.35",
     freeBytes: 2048,
     existing: null,
+    statusError: null,
     repairVersion: null,
     offers: ["fresh"],
     notices: [],
@@ -436,6 +437,40 @@ describe("HostInstallFlow", () => {
         .status
     ).toBe("failed")
     expect(mockFileHost).not.toHaveBeenCalled()
+  })
+
+  it("tells a broken install and an unknown service state from an absent or stopped one", async () => {
+    const broken = makeClient(
+      inspection({
+        offers: ["repair"],
+        repairVersion: "1.4.0",
+        statusError: "cannot execute binary file",
+      })
+    )
+    mount(broken)
+    await connect()
+    expect(screen.getByTestId("host-install-existing")).toHaveTextContent("existing.broken")
+    expect(screen.getByTestId("host-install-existing-error")).toHaveTextContent(
+      "cannot execute binary file"
+    )
+    cleanup()
+
+    mount(
+      makeClient(
+        inspection({
+          offers: ["repair", "re_pair", "uninstall"],
+          existing: {
+            installed: true,
+            running: null,
+            version: "1.4.0",
+            ready: false,
+            masterKeyPresent: true,
+          },
+        })
+      )
+    )
+    await connect()
+    expect(screen.getByTestId("host-install-existing")).toHaveTextContent("existing.stateUnknown")
   })
 
   it("surfaces safe mode and held replays on both inspection and post-install completion", async () => {

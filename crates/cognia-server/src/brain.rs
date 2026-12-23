@@ -88,6 +88,18 @@ const RUNTIME_READY_POLL: Duration = Duration::from_millis(500);
 /// (ADR-0260 §4.4, the desktop's rule).
 const UNHEALTHY_STARTS_BUDGET: usize = 2;
 
+/// How long a brain asked to stop may take to stop its runtimes and close its
+/// store. A Host shutdown stops the person brains together and then the
+/// operator brain, so two of these fit in the time it keeps for that.
+const STOP_GRACE: Duration = Duration::from_secs(20);
+
+/// The same for a brain that never became ready: it has no work to finish.
+const UNREADY_STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// Tells the child its [`BrainConfig::stop_grace`], in ms, so it finishes
+/// inside it (`runtimeStopBudget` in `cli/src/serve/serve-command.ts`).
+const STOP_GRACE_ENV: &str = "COGNIA_BRAIN_STOP_GRACE_MS";
+
 /// How long an admin's restart waits for the next brain to spawn.
 const RESTART_SPAWN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -171,6 +183,8 @@ pub struct BrainConfig {
     pub ready_timeout: Duration,
     /// How long its required runtimes may take after the hello.
     pub runtime_ready_timeout: Duration,
+    /// How long a ready child may take to stop before it is killed.
+    pub stop_grace: Duration,
     /// How often a parked supervisor looks for a replaced brain entry.
     pub parked_entry_poll: Duration,
     /// The startup policy's directory (`<data>/diagnostics/recovery`). The
@@ -207,6 +221,7 @@ impl BrainConfig {
             node_extra_ca_certs,
             ready_timeout: Duration::from_secs(90),
             runtime_ready_timeout: RUNTIME_READY_TIMEOUT,
+            stop_grace: STOP_GRACE,
             parked_entry_poll: PARKED_ENTRY_POLL,
             recovery_dir: Some(recovery_dir),
         }
@@ -995,6 +1010,10 @@ impl BrainSupervisor {
                 .arg("serve")
                 .stdin(Stdio::piped())
                 .env("COGNIA_BRAIN_PARENT_PIPE", "1")
+                .env(
+                    STOP_GRACE_ENV,
+                    self.config.stop_grace.as_millis().to_string(),
+                )
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
@@ -1064,8 +1083,7 @@ impl BrainSupervisor {
         refusals.mark_unchanged();
         let mut refused = false;
         let mut outcome = ChildOutcome::Unhealthy;
-        let mut unresponsive = ws_bridge::subscribe_unresponsive();
-        unresponsive.mark_unchanged();
+        let mut unresponsive = ws_bridge::watch_unresponsive(&self.config.local_account_id);
         // ADR-0260 §5: the required runtimes' deadline runs from the hello.
         let mut hello_at: Option<Instant> = None;
         let mut runtimes_ready = false;
@@ -1192,10 +1210,7 @@ impl BrainSupervisor {
 
                 // ADR-0260 §5: three heartbeats in a row unanswered. The
                 // bridge closed the socket; a blocked brain never comes back.
-                changed = unresponsive.changed(), if !self.person && was_ready => {
-                    if changed.is_err() {
-                        continue;
-                    }
+                () = unresponsive.reported(), if was_ready => {
                     log::error!("brain supervisor: the brain stopped answering heartbeats; killing it");
                     cognia_exec_sandbox::proc_group::kill_process_group(child_pid);
                     let _ = child.start_kill();
@@ -1250,8 +1265,9 @@ impl BrainSupervisor {
                         drop(generation.take());
                         let managed = shutdown_pipe.is_some();
                         drop(shutdown_pipe);
+                        let grace = if was_ready { self.config.stop_grace } else { UNREADY_STOP_GRACE };
                         if !managed || !matches!(
-                            tokio::time::timeout(Duration::from_secs(2), child.wait()).await,
+                            tokio::time::timeout(grace, child.wait()).await,
                             Ok(Ok(_))
                         ) {
                             log::warn!("brain supervisor: shutdown deadline reached, killing child");
@@ -1524,6 +1540,7 @@ pub(crate) mod tests {
             node_extra_ca_certs: Some(PathBuf::from("/data/cognia/companion/tls.pem")),
             ready_timeout,
             runtime_ready_timeout: RUNTIME_READY_TIMEOUT,
+            stop_grace: Duration::from_secs(4),
             parked_entry_poll: Duration::from_millis(50),
             recovery_dir: None,
         }
@@ -2166,7 +2183,9 @@ pub(crate) mod tests {
             sup.supervise_child(sleeper(), None, &mut shutdown, StartupEvidence::capture()),
             async {
                 tokio::time::sleep(Duration::from_millis(200)).await;
-                ws_bridge::test_support::report_unresponsive_for_testing();
+                ws_bridge::test_support::report_unresponsive_for_testing(
+                    &sup.config.local_account_id,
+                );
             }
         );
         assert_eq!(outcome, ChildOutcome::Unhealthy);
@@ -2174,6 +2193,49 @@ pub(crate) mod tests {
             started.elapsed() < Duration::from_secs(10),
             "killed, not waited out"
         );
+        ws_bridge::test_support::clear_socket_for_testing();
+    }
+
+    /// H14: a member's frozen brain is killed by its own supervisor, which
+    /// then starts another; one member's report touches nobody else's brain.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_person_brain_that_stops_answering_is_killed_alone() {
+        let _guard = ws_bridge::test_support::lock_slot().await;
+        ws_bridge::test_support::clear_socket_for_testing();
+        let person = |account: &str| {
+            let mut config = test_config(PathBuf::from("x.mjs"), Duration::from_secs(30));
+            config.local_account_id = account.into();
+            BrainSupervisor::new_person(config, test_state())
+        };
+        let (frozen, healthy) = (person("pb_frozen"), person("pb_healthy"));
+        let connect = ws_bridge::test_support::install_person_socket_for_testing;
+        let _frozen_socket = connect(&frozen.state, "pb_frozen");
+        let _healthy_socket = connect(&healthy.state, "pb_healthy");
+        let (_tx, mut shutdown) = watch::channel(false);
+        let mut healthy_shutdown = shutdown.clone();
+        let evidence = StartupEvidence::capture();
+        let healthy_run = healthy.supervise_child(sleeper(), None, &mut healthy_shutdown, evidence);
+        tokio::pin!(healthy_run);
+        let frozen_run = tokio::time::timeout(
+            Duration::from_secs(10),
+            frozen.supervise_child(sleeper(), None, &mut shutdown, evidence),
+        );
+        let (outcome, ()) = tokio::join!(
+            async {
+                tokio::select! {
+                    outcome = frozen_run => outcome.expect("the frozen brain was never killed"),
+                    _ = &mut healthy_run => panic!("the healthy brain ended"),
+                }
+            },
+            async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                ws_bridge::test_support::report_unresponsive_for_testing("pb_frozen");
+            }
+        );
+        assert_eq!(outcome, ChildOutcome::Unhealthy);
+        let still_running = tokio::time::timeout(Duration::from_millis(300), &mut healthy_run);
+        assert!(still_running.await.is_err());
         ws_bridge::test_support::clear_socket_for_testing();
     }
 
@@ -2277,6 +2339,47 @@ pub(crate) mod tests {
         );
         assert_eq!(outcome, ChildOutcome::Shutdown);
         assert_eq!(std::fs::read_to_string(marker).unwrap().trim(), "disposed");
+    }
+
+    /// H15: a ready brain keeps its whole grace to write what stopping its
+    /// runtimes ended with; one that never became ready has nothing to write.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_ready_brain_gets_the_whole_grace_to_stop() {
+        let _slot = ws_bridge::test_support::lock_slot().await;
+        for ready in [true, false] {
+            ws_bridge::test_support::clear_socket_for_testing();
+            let tmp = tempfile::tempdir().unwrap();
+            let marker = tmp.path().join("persisted");
+            let child = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    r#"read line; sleep 3; echo persisted > "$1""#,
+                    "brain",
+                ])
+                .arg(&marker)
+                .stdin(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let sup = BrainSupervisor::new(
+                test_config(PathBuf::from("unused"), Duration::from_secs(30)),
+                test_state(),
+            );
+            let _socket =
+                ready.then(|| ws_bridge::test_support::install_socket_for_testing(&sup.state));
+            let mut shutdown = sup.shutdown_rx.clone();
+            let (outcome, ()) = tokio::join!(
+                sup.supervise_child(child, None, &mut shutdown, StartupEvidence::capture()),
+                async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    sup.shutdown();
+                }
+            );
+            assert_eq!(outcome, ChildOutcome::Shutdown);
+            assert_eq!(marker.exists(), ready);
+        }
+        ws_bridge::test_support::clear_socket_for_testing();
     }
 
     /// An admin's restart respawns the brain at once and spends no budget.

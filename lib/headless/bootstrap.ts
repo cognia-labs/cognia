@@ -70,8 +70,14 @@ export interface BootstrapResult {
    * {@link HeadlessRuntimeControlError} when it cannot be restarted at all.
    */
   restart(name: string): Promise<HeadlessRuntimeStatus>
-  /** Stop everything that started, in reverse start order. Idempotent. */
-  stop(): Promise<void>
+  /**
+   * Stop everything that started, in reverse start order. Idempotent.
+   *
+   * With `budgetMs` it takes no longer than that: each teardown may use half
+   * of what is left, so one that hangs neither starves the ones after it nor
+   * holds up what the caller does next. One that runs over is left behind.
+   */
+  stop(budgetMs?: number): Promise<void>
 }
 
 interface RuntimeRecord {
@@ -100,6 +106,23 @@ function snapshot(record: RuntimeRecord): HeadlessRuntimeStatus {
   if (record.error !== undefined) status.error = record.error
   if (record.startedAt !== undefined) status.startedAt = record.startedAt
   return status
+}
+
+/** Whether `work` settled within `ms`. Rejects as `work` does; no `ms`, no limit. */
+async function settledWithin(work: Promise<unknown>, ms: number | undefined): Promise<boolean> {
+  if (ms === undefined) {
+    await work
+    return true
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expired = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms)
+  })
+  try {
+    return await Promise.race([work.then(() => true), expired])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export async function bootstrapHeadlessRuntimes(
@@ -202,20 +225,32 @@ export async function bootstrapHeadlessRuntimes(
     return record.restarting
   }
 
-  async function stop(): Promise<void> {
+  async function stop(budgetMs?: number): Promise<void> {
     if (stopped) return
     stopped = true
+    const deadline = budgetMs === undefined ? undefined : performance.now() + budgetMs
+    const share = () =>
+      deadline === undefined ? undefined : Math.max(0, deadline - performance.now()) / 2
     // A restart in flight finishes first, so its fresh teardown is the one run.
-    await Promise.allSettled(
-      Array.from(records.values(), (record) => record.restarting).filter(Boolean)
+    await settledWithin(
+      Promise.allSettled(
+        Array.from(records.values(), (record) => record.restarting).filter(Boolean)
+      ),
+      share()
     )
     for (const record of Array.from(records.values()).reverse()) {
       const { teardown } = record
       if (!teardown) continue
       record.teardown = undefined
       try {
-        await teardown()
-        ctx.log("info", `headless runtime stopped: ${record.runtime.name}`)
+        if (await settledWithin(Promise.resolve(teardown()), share())) {
+          ctx.log("info", `headless runtime stopped: ${record.runtime.name}`)
+        } else {
+          ctx.log(
+            "warn",
+            `headless runtime did not stop in time, left behind: ${record.runtime.name}`
+          )
+        }
       } catch (error) {
         ctx.log(
           "warn",

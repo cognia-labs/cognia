@@ -51,6 +51,10 @@ use axum::{
     },
     response::Response,
 };
+use futures_util::{
+    stream::{SplitSink, SplitStream},
+    Sink, SinkExt as _, StreamExt as _,
+};
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -78,13 +82,13 @@ const HELLO_TIMEOUT: Duration = Duration::from_millis(400);
 
 /// Interval between server-sent protocol pings.
 const HEARTBEAT_SECS: u64 = 25;
-/// Heartbeats in a row the operator brain may leave unanswered (75 s) before
-/// the server tells its supervisor to kill it (ADR-0260 §5). A brain whose
-/// event loop is blocked answers nothing at all.
+/// Heartbeats in a row a brain may leave unanswered (75 s) before the server
+/// closes its connection and tells its supervisor to kill it (ADR-0260 §5). A
+/// brain whose event loop is blocked answers nothing at all.
 pub const MISSED_PONG_LIMIT: u32 = 3;
 
-/// Maximum silence from the brain before the server closes the connection.
-const IDLE_TIMEOUT_SECS: u64 = 90;
+/// How long a close frame may wait on a peer that has stopped reading.
+const CLOSE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Upper bound on a single bridge frame. `respond` frames carry whole table
 /// deltas (`sync_pull` of a large messages table), so this is far larger than
@@ -433,21 +437,52 @@ pub fn brain_refusal() -> Option<BrainRefusal> {
     BRAIN_REFUSAL.read().clone()
 }
 
-/// Wakes on every refusal.
-/// Bumped each time the operator brain left [`MISSED_PONG_LIMIT`] heartbeats
-/// in a row unanswered and its connection was closed. The supervisor kills
-/// the brain on a change: a blocked event loop never reconnects.
-static UNRESPONSIVE: Lazy<(watch::Sender<u64>, watch::Receiver<u64>)> =
-    Lazy::new(|| watch::channel(0));
+/// How often each account's brain left [`MISSED_PONG_LIMIT`] heartbeats in a
+/// row unanswered and had its connection closed.
+static UNRESPONSIVE: Lazy<watch::Sender<HashMap<String, u64>>> =
+    Lazy::new(|| watch::Sender::new(HashMap::new()));
 
-pub fn subscribe_unresponsive() -> watch::Receiver<u64> {
-    UNRESPONSIVE.1.clone()
+/// One account's unresponsive brain, as its own supervisor waits for it. The
+/// supervisor kills the brain: a blocked event loop never reconnects.
+pub struct UnresponsiveBrain {
+    local_account_id: String,
+    seen: u64,
+    counts: watch::Receiver<HashMap<String, u64>>,
 }
 
-fn record_unresponsive() {
-    UNRESPONSIVE
-        .0
-        .send_modify(|count| *count = count.wrapping_add(1));
+impl UnresponsiveBrain {
+    /// Resolves once there are reports since the last one seen. Cancel-safe.
+    pub async fn reported(&mut self) {
+        loop {
+            let count =
+                unresponsive_count(&self.counts.borrow_and_update(), &self.local_account_id);
+            if count != self.seen {
+                self.seen = count;
+                return;
+            }
+            // The sender is a static, so this only ever wakes on a change.
+            let _ = self.counts.changed().await;
+        }
+    }
+}
+
+fn unresponsive_count(counts: &HashMap<String, u64>, local_account_id: &str) -> u64 {
+    counts.get(local_account_id).copied().unwrap_or(0)
+}
+
+/// Watch for reports about `local_account_id`'s brain from now on.
+pub fn watch_unresponsive(local_account_id: &str) -> UnresponsiveBrain {
+    let mut counts = UNRESPONSIVE.subscribe();
+    let seen = unresponsive_count(&counts.borrow_and_update(), local_account_id);
+    UnresponsiveBrain {
+        local_account_id: local_account_id.to_owned(),
+        seen,
+        counts,
+    }
+}
+
+fn record_unresponsive(local_account_id: &str) {
+    UNRESPONSIVE.send_modify(|counts| *counts.entry(local_account_id.to_owned()).or_default() += 1);
 }
 
 /// Whether the heartbeat that is due finds the brain unresponsive: `missed`
@@ -461,6 +496,7 @@ fn heartbeat_missed(missed: &mut u32, pong_since_last_ping: bool, pinged_before:
     *missed >= MISSED_PONG_LIMIT
 }
 
+/// Wakes on every refusal.
 pub fn subscribe_refusals() -> watch::Receiver<u64> {
     REFUSALS.1.clone()
 }
@@ -1068,14 +1104,17 @@ pub async fn ws_bridge_handler(
         .on_upgrade(move |socket| handle_socket(socket, state, ctx.tenant_id, person_token))
 }
 
-/// Send a close frame with `code`/`reason`, ignoring transport errors.
-pub(crate) async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
-    let _ = socket
-        .send(Message::Close(Some(CloseFrame {
-            code,
-            reason: reason.to_string().into(),
-        })))
-        .await;
+/// Send a close frame with `code`/`reason`, ignoring transport errors and a
+/// peer that no longer reads.
+pub(crate) async fn close_with<S>(socket: &mut S, code: u16, reason: &str)
+where
+    S: Sink<Message> + Unpin,
+{
+    let close = socket.send(Message::Close(Some(CloseFrame {
+        code,
+        reason: reason.to_string().into(),
+    })));
+    let _ = tokio::time::timeout(CLOSE_SEND_TIMEOUT, close).await;
 }
 
 fn now_ms() -> i64 {
@@ -1241,9 +1280,9 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_
 
     // ── 3. Install as the process-wide socket bridge ─────────────────────────
     let conn_id = CONN_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let (out_tx, mut out_rx) = mpsc::channel::<QueuedBridgeMessage>(MAX_BRIDGE_QUEUE_FRAMES);
+    let (out_tx, out_rx) = mpsc::channel::<QueuedBridgeMessage>(MAX_BRIDGE_QUEUE_FRAMES);
     let transport = SocketBridgeTransport::new(out_tx, conn_id);
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     if !person { BRAIN_REFUSAL.write().take(); }
     let hello = BrainHello {
             brain_version,
@@ -1267,90 +1306,138 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_
     log::info!("companion-api ws-bridge: brain connected (conn {conn_id})");
 
     // ── 4. Pump loop ─────────────────────────────────────────────────────────
+    let (mut sink, stream) = socket.split();
+    let end = pump(
+        &state,
+        &transport,
+        &local_account_id,
+        &mut sink,
+        stream,
+        out_rx,
+        shutdown_rx,
+    )
+    .await;
+
+    // Before the close frame, which may wait on a brain that reads nothing.
+    transport.mark_disconnected();
+    clear_socket_bridge_if(conn_id);
+    match end {
+        PumpEnd::Closed => {}
+        PumpEnd::Replaced => {
+            close_with(
+                &mut sink,
+                CLOSE_POLICY_VIOLATION,
+                "replaced by a newer brain connection",
+            )
+            .await;
+        }
+        PumpEnd::Unresponsive => {
+            log::error!(
+                "companion-api ws-bridge: brain {local_account_id} answered none of the last {MISSED_PONG_LIMIT} heartbeats; closing and asking its supervisor to kill it"
+            );
+            record_unresponsive(&local_account_id);
+        }
+    }
+    log::info!("companion-api ws-bridge: brain disconnected (conn {conn_id})");
+}
+
+/// Why a brain connection's pump stopped.
+enum PumpEnd {
+    Closed,
+    /// A newer connection for the account took over.
+    Replaced,
+    Unresponsive,
+}
+
+/// Carry frames both ways until the connection ends.
+///
+/// Writing is its own future beside the reads, the heartbeat and the
+/// replacement signal. A brain that stops reading fills the socket's buffers
+/// and blocks the write for good; awaited inside the loop, that write held up
+/// the very heartbeat that has to notice it.
+async fn pump(
+    state: &SharedState,
+    transport: &SocketBridgeTransport,
+    local_account_id: &str,
+    sink: &mut SplitSink<WebSocket, Message>,
+    mut stream: SplitStream<WebSocket>,
+    out_rx: mpsc::Receiver<QueuedBridgeMessage>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> PumpEnd {
+    let ping_due = Notify::new();
+    let writer = write_outgoing(sink, out_rx, &ping_due);
+    tokio::pin!(writer);
     let mut hb_ticker = interval(Duration::from_secs(HEARTBEAT_SECS));
     hb_ticker.tick().await; // consume the immediate first tick
-    let idle_timeout = Duration::from_secs(IDLE_TIMEOUT_SECS);
-    let mut last_brain_activity = Instant::now();
-    // ADR-0260 §5: consecutive pings the operator brain left unanswered.
+    // ADR-0260 §5: consecutive pings the brain left unanswered.
     let mut missed_pongs = 0u32;
     let mut pinged = false;
     let mut pong_since_last_ping = false;
 
     loop {
         tokio::select! {
-            // Outgoing frame (bridge emit / token refresh).
-            out = out_rx.recv() => {
-                match out {
-                    Some(queued) => {
-                        if socket.send(queued.message).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break, // transport dropped — should not happen while installed
-                }
-            }
+            () = &mut writer => return PumpEnd::Closed,
 
-            // Incoming frame from the brain.
-            msg = socket.recv() => {
-                match msg {
-                    Some(Ok(Message::Text(text))) => {
-                        last_brain_activity = Instant::now();
-                        if handle_brain_frame(&state, text.as_str(), &transport, &local_account_id) {
-                            pong_since_last_ping = true;
-                        }
+            // Incoming frame from the brain. The transport answers WS pings.
+            msg = stream.next() => match msg {
+                Some(Ok(Message::Text(text))) => {
+                    if handle_brain_frame(state, text.as_str(), transport, local_account_id) {
+                        pong_since_last_ping = true;
                     }
-                    Some(Ok(Message::Ping(data))) => {
-                        last_brain_activity = Instant::now();
-                        let _ = socket.send(Message::Pong(data)).await;
-                    }
-                    Some(Ok(Message::Pong(_))) => {
-                        last_brain_activity = Instant::now();
-                    }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(_)) => {} // binary frames ignored
-                    Some(Err(_)) => break,
                 }
-            }
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return PumpEnd::Closed,
+                Some(Ok(_)) => {} // binary and WS control frames carry nothing
+            },
 
-            // Replaced by a newer brain connection.
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
-                    close_with(&mut socket, CLOSE_POLICY_VIOLATION, "replaced by a newer brain connection").await;
-                    break;
+                    return PumpEnd::Replaced;
                 }
             }
 
-            // Heartbeat.
             _ = hb_ticker.tick() => {
-                if !person && heartbeat_missed(&mut missed_pongs, pong_since_last_ping, pinged) {
-                    log::error!(
-                        "companion-api ws-bridge: the brain answered none of the last {MISSED_PONG_LIMIT} heartbeats; closing and asking its supervisor to kill it"
-                    );
-                    record_unresponsive();
-                    break;
-                }
-                if last_brain_activity.elapsed() > idle_timeout {
-                    log::warn!("companion-api ws-bridge: brain idle timeout, closing");
-                    break;
+                if heartbeat_missed(&mut missed_pongs, pong_since_last_ping, pinged) {
+                    return PumpEnd::Unresponsive;
                 }
                 pinged = true;
                 pong_since_last_ping = false;
-                let ping = BridgeFrame::Ping { v: BRIDGE_PROTOCOL_VERSION, ts: now_ms() };
-                match serde_json::to_string(&ping) {
-                    Ok(text) => {
-                        if socket.send(Message::Text(text.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => log::warn!("companion-api ws-bridge: failed to serialize ping: {e}"),
-                }
+                ping_due.notify_one();
             }
         }
     }
+}
 
-    transport.mark_disconnected();
-    clear_socket_bridge_if(conn_id);
-    log::info!("companion-api ws-bridge: brain disconnected (conn {conn_id})");
+/// Write queued frames, and a ping whenever one is due, until the socket fails
+/// or the transport is dropped. Pings go ahead of the queue, and one waiting
+/// ping stands for any that come due behind it.
+async fn write_outgoing(
+    sink: &mut SplitSink<WebSocket, Message>,
+    mut out_rx: mpsc::Receiver<QueuedBridgeMessage>,
+    ping_due: &Notify,
+) {
+    loop {
+        // The permit is released once the frame is written: it bounds the queue.
+        let (message, _bytes) = tokio::select! {
+            biased;
+            () = ping_due.notified() => {
+                let ping = BridgeFrame::Ping { v: BRIDGE_PROTOCOL_VERSION, ts: now_ms() };
+                match serde_json::to_string(&ping) {
+                    Ok(text) => (Message::Text(text.into()), None),
+                    Err(e) => {
+                        log::warn!("companion-api ws-bridge: failed to serialize ping: {e}");
+                        continue;
+                    }
+                }
+            }
+            queued = out_rx.recv() => match queued {
+                Some(queued) => (queued.message, Some(queued._bytes)),
+                None => return, // transport dropped — should not happen while installed
+            },
+        };
+        if sink.send(message).await.is_err() {
+            return;
+        }
+    }
 }
 
 /// Read frames until the first `hello`. Non-hello frames before the handshake
@@ -2080,10 +2167,10 @@ pub mod test_support {
         );
     }
 
-    /// Signal the supervisor as if the brain had left three heartbeats
+    /// Signal the supervisor as if the account's brain had left three heartbeats
     /// unanswered.
-    pub fn report_unresponsive_for_testing() {
-        record_unresponsive();
+    pub fn report_unresponsive_for_testing(local_account_id: &str) {
+        record_unresponsive(local_account_id);
     }
 
     /// Record a refusal as if a brain had just been refused.
@@ -3139,6 +3226,68 @@ mod tests {
         assert_eq!(account_rss_bytes("pb_runs"), 5);
         test_support::clear_socket_for_testing();
         assert_eq!(account_activity("pb_runs"), None);
+    }
+
+    /// H13: a brain that stops reading blocks the write for good. The
+    /// heartbeat still ends the connection, frees the slot and reports the
+    /// brain to its supervisor, and nobody else's.
+    #[tokio::test]
+    async fn a_brain_that_stops_reading_is_reported_while_a_write_is_blocked() {
+        let _guard = lock_slot().await;
+        test_support::clear_socket_for_testing();
+        let addr = serve_bridge(test_state()).await;
+        let mut brain = connect(addr, &service_token()).await;
+        handshake(&mut brain).await;
+        wait_connected().await;
+        let mut reported = watch_unresponsive(ACCOUNT_ID);
+        let mut other = watch_unresponsive("someone-else");
+        fill_the_socket(&socket_bridge_transport().unwrap()).await;
+
+        tokio::time::pause();
+        tokio::time::timeout(Duration::from_secs(5 * HEARTBEAT_SECS), reported.reported())
+            .await
+            .expect("the blocked write held up the heartbeat");
+        assert!(!bridge_connected());
+        let elsewhere = tokio::time::timeout(Duration::from_secs(1), other.reported()).await;
+        assert!(elsewhere.is_err());
+        drop(brain);
+    }
+
+    /// H13: nor does it hold up its replacement's takeover.
+    #[tokio::test]
+    async fn a_replaced_connection_ends_while_its_write_is_blocked() {
+        let _guard = lock_slot().await;
+        test_support::clear_socket_for_testing();
+        let addr = serve_bridge(test_state()).await;
+        let mut old = connect(addr, &service_token()).await;
+        handshake(&mut old).await;
+        wait_connected().await;
+        let blocked = socket_bridge_transport().unwrap();
+        fill_the_socket(&blocked).await;
+
+        let mut new = connect(addr, &service_token()).await;
+        handshake(&mut new).await;
+        // Its pump owns the queue's receiver: closed means the pump is gone.
+        tokio::time::timeout(Duration::from_secs(5), blocked.tx.closed())
+            .await
+            .expect("the old connection's pump is still blocked");
+        assert!(bridge_connected(), "the new connection keeps the slot");
+        test_support::clear_socket_for_testing();
+        drop(old);
+    }
+
+    /// Queue more than loopback buffers hold, and let the pump run into it.
+    async fn fill_the_socket(transport: &SocketBridgeTransport) {
+        for _ in 0..3 {
+            transport
+                .emit("test://filler", json!("x".repeat(15 * 1024 * 1024)))
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            transport.queued_bytes.available_permits() < MAX_BRIDGE_QUEUE_BYTES,
+            "the write is not blocked"
+        );
     }
 
     #[tokio::test]

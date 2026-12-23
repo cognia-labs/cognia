@@ -35,7 +35,7 @@ use std::time::Duration;
 use cognia_host_service::install_home::{CURRENT_LINK, INSTALL_HOME_DIR};
 use cognia_host_service::server::{
     data_dir_in_home, server_service_identity, InstalledServerService, Readiness,
-    ServerStatusReport, SERVER_BINARY_IN_INSTALL,
+    ServerStatusReport, SERVER_BINARY_IN_INSTALL, SERVER_STOP_TIMEOUT_SECS,
 };
 use cognia_host_service::{parse_definition, user_definition_in_home, ServicePlatform};
 use serde::Deserialize;
@@ -191,6 +191,9 @@ pub struct Inspection {
     /// What the installed binary reports; `None` when there is no binary that
     /// runs.
     pub existing: Option<ServerStatusReport>,
+    /// Why the installed binary, though present, could not report. A repair
+    /// is then offered on the install's definition and `current` link alone.
+    pub status_error: Option<String>,
     pub offers: Vec<PlanKind>,
     pub notices: Vec<Notice>,
 }
@@ -340,6 +343,10 @@ pub struct ReleaseSource<'a> {
     pub now_ms: i64,
 }
 
+/// What `service install` does besides stopping the old server: copy and check
+/// the install, and wait for the new server to start.
+const SERVICE_WORK: Duration = Duration::from_secs(240);
+
 /// Wait budgets, per step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Deadlines {
@@ -347,6 +354,9 @@ pub struct Deadlines {
     pub digest: Duration,
     pub extract: Duration,
     pub stage: Duration,
+    /// `service install` and `service uninstall`: both wait for the running
+    /// server to drain, which its service manager allows
+    /// [`SERVER_STOP_TIMEOUT_SECS`] for.
     pub service: Duration,
     /// How long the Host may take to answer ready after `service install`.
     pub ready: Duration,
@@ -362,7 +372,7 @@ impl Default for Deadlines {
             digest: Duration::from_secs(120),
             extract: Duration::from_secs(120),
             stage: Duration::from_secs(300),
-            service: Duration::from_secs(120),
+            service: Duration::from_secs(SERVER_STOP_TIMEOUT_SECS) + SERVICE_WORK,
             ready: Duration::from_secs(180),
             ready_poll: Duration::from_secs(3),
             pair: Duration::from_secs(60),
@@ -577,7 +587,15 @@ impl<'a> Session<'a> {
                 None => format!("{home}/{}", data_dir_in_home(target.platform)),
             };
             let installed_version = self.read_current_version(&data_dir).await?;
-            let existing = self.read_status(&data_dir).await?;
+            let owned = installed_service.is_some() || installed_version.is_some();
+            let (existing, status_error) = match self.read_status(&data_dir).await {
+                Ok(existing) => (existing, None),
+                // The binary ran and could not say. What the service
+                // definition or the link already proved to be an install can
+                // still be repaired; anything else is not guessed about.
+                Err(InstallError::Failed { detail, .. }) if owned => (None, Some(detail)),
+                Err(error) => return Err(error),
+            };
             let offers = offers_for(
                 installed_service.is_some(),
                 installed_version.is_some(),
@@ -592,6 +610,7 @@ impl<'a> Session<'a> {
                 installed_service,
                 installed_version,
                 existing,
+                status_error,
                 offers,
             })
         })
@@ -1020,12 +1039,17 @@ impl<'a> Session<'a> {
                             .filter(|seen| *seen != version)
                             .map(|seen| format!("the Host still runs version {seen}"))
                     });
-                    if let Some(refusal) = &readiness.brain_refusal {
-                        // Not a wait: the server and brain come from
-                        // different builds.
+                    // Not a wait: nothing starts this Host's brain again
+                    // until someone acts.
+                    let ours = readiness.same_host != Some(false)
+                        && readiness
+                            .version
+                            .as_deref()
+                            .is_none_or(|seen| seen == version);
+                    if let Some(reason) = readiness.terminal_reason().filter(|_| ours) {
                         return Err(InstallError::Failed {
                             stage: StageName::Service,
-                            detail: refusal.clone(),
+                            detail: reason.to_owned(),
                         });
                     }
                 }

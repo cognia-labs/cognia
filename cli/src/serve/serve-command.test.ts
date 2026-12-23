@@ -27,6 +27,7 @@ import {
   countActiveBrainRuns,
   projectWorkerPlacement,
   resolveServeCollabConfig,
+  runtimeStopBudget,
   serveCommand,
 } from "./serve-command"
 import type { HeadlessRuntimeContext } from "@/lib/headless/types"
@@ -139,6 +140,9 @@ describe("projectWorkerPlacement", () => {
       executionProfile: {},
     }
     expect(projectWorkerPlacement(worker(base))).toMatchObject({ placementReady: true })
+    expect(
+      projectWorkerPlacement({ ...(worker(base) as object), draining: true } as never)
+    ).toMatchObject({ placementReady: false, placementReason: "worker_draining" })
     expect(projectWorkerPlacement(worker({ ...base, executionProfile: undefined }))).toMatchObject({
       placementReady: false,
       placementReason: "execution_profile_missing",
@@ -821,6 +825,16 @@ describe("serveCommand", () => {
       fs.rmSync(home, { recursive: true, force: true })
     }
   }, 30_000)
+})
+
+describe("runtimeStopBudget", () => {
+  it("leaves part of the Host's stop grace for closing the store", () => {
+    expect(runtimeStopBudget({ COGNIA_BRAIN_STOP_GRACE_MS: "20000" })).toBe(15_000)
+  })
+
+  it("sets no limit when no Host is waiting", () => {
+    expect(runtimeStopBudget({})).toBeUndefined()
+  })
 })
 
 describe("actsForLine", () => {

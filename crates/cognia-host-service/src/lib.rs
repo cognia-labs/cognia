@@ -24,6 +24,7 @@ pub mod line_message;
 pub mod local_socket;
 pub mod member_desktop;
 pub mod recovery_socket;
+pub mod run_history;
 pub mod sd_notify;
 pub mod server;
 #[cfg(any(test, feature = "test-support"))]
@@ -72,8 +73,11 @@ impl ServicePlatform {
 
 /// systemd's start-rate window for a Cognia service (ADR-0260 §4.4).
 pub const SYSTEMD_START_LIMIT_INTERVAL_SECS: u32 = 600;
-/// Starts systemd allows inside [`SYSTEMD_START_LIMIT_INTERVAL_SECS`].
-pub const SYSTEMD_START_LIMIT_BURST: u32 = 5;
+/// Starts systemd allows inside [`SYSTEMD_START_LIMIT_INTERVAL_SECS`]: five of
+/// the service's own, plus the ones a failed self-update takes (every trial and
+/// the start that gives it up), so an update never spends the budget the
+/// restored version needs.
+pub const SYSTEMD_START_LIMIT_BURST: u32 = 5 + install_home::MAX_TRIAL_BOOTS + 1;
 /// The shortest gap between two launchd relaunches (ADR-0260 §4.4).
 pub const LAUNCHD_THROTTLE_INTERVAL_SECS: u32 = 10;
 
@@ -543,8 +547,8 @@ pub fn render_systemd_unit(spec: &ServiceSpec, scope: ServiceScope) -> String {
     let mut out = String::from("[Unit]\n");
     let _ = writeln!(out, "Description={}", spec.description.replace('\n', " "));
     out.push_str("After=network-online.target\nWants=network-online.target\n");
-    // Five starts in ten minutes and systemd stops restarting the process
-    // (ADR-0260 §5): the server owns the Brain's budget, systemd only its own.
+    // Past the burst systemd stops restarting the process (ADR-0260 §5): the
+    // server owns the Brain's budget, systemd only its own.
     let _ = writeln!(
         out,
         "StartLimitIntervalSec={SYSTEMD_START_LIMIT_INTERVAL_SECS}\nStartLimitBurst={SYSTEMD_START_LIMIT_BURST}"
@@ -1050,6 +1054,7 @@ fn rollback_install(
                 }
             }
             if reload_previous && previous_definition.is_some() {
+                reset_start_limit(spec, scope, platform, io);
                 let unit = format!("{}.service", spec.unit);
                 let restart = match scope {
                     ServiceScope::User => argv(&["systemctl", "--user", "restart", &unit]),
@@ -1084,21 +1089,24 @@ pub fn install(
     ctx: &InstallerContext,
     io: &dyn ServiceIo,
 ) -> Result<InstallPlan, ServiceError> {
-    install_with_rollback(spec, scope, platform, ctx, io, || Ok(()))
+    let prepared = prepare_install(spec, scope, platform, ctx, io)?;
+    install_prepared(prepared, spec, scope, platform, ctx, io, || Ok(()))
 }
 
-/// Like [`install`], running `restore_before_reload` before re-loading any
-/// previous service definition during rollback (for example, to repoint
-/// `install/current` back to the prior version before launchd/systemd restarts
-/// it).
-pub(crate) fn install_with_rollback(
+/// An install whose definition is rendered and whose predecessor is read:
+/// everything that can fail before the machine is changed.
+pub(crate) struct PreparedInstall {
+    plan: InstallPlan,
+    previous_definition: Option<String>,
+}
+
+pub(crate) fn prepare_install(
     spec: &ServiceSpec,
     scope: ServiceScope,
     platform: ServicePlatform,
     ctx: &InstallerContext,
     io: &dyn ServiceIo,
-    restore_before_reload: impl FnOnce() -> Result<(), String>,
-) -> Result<InstallPlan, ServiceError> {
+) -> Result<PreparedInstall, ServiceError> {
     let plan = install_plan(spec, scope, platform, ctx)?;
     let previous_definition = if io.exists(&plan.definition_path) {
         Some(
@@ -1111,6 +1119,48 @@ pub(crate) fn install_with_rollback(
     } else {
         None
     };
+    Ok(PreparedInstall {
+        plan,
+        previous_definition,
+    })
+}
+
+/// Flush the unit's start counter, which also counts manual starts: without
+/// this, reinstalling a service that crash-looped into its limit is refused.
+/// Failing is fine, an unknown unit has no counter.
+fn reset_start_limit(
+    spec: &ServiceSpec,
+    scope: ServiceScope,
+    platform: ServicePlatform,
+    io: &dyn ServiceIo,
+) {
+    if platform != ServicePlatform::Linux {
+        return;
+    }
+    let unit = format!("{}.service", spec.unit);
+    let _ = io.run(&match scope {
+        ServiceScope::User => argv(&["systemctl", "--user", "reset-failed", &unit]),
+        ServiceScope::System => argv(&["systemctl", "reset-failed", &unit]),
+    });
+}
+
+/// Apply a [`PreparedInstall`], running `restore_before_reload` before
+/// re-loading any previous service definition during rollback (for example, to
+/// repoint `install/current` back to the prior version before launchd/systemd
+/// restarts it).
+pub(crate) fn install_prepared(
+    prepared: PreparedInstall,
+    spec: &ServiceSpec,
+    scope: ServiceScope,
+    platform: ServicePlatform,
+    ctx: &InstallerContext,
+    io: &dyn ServiceIo,
+    restore_before_reload: impl FnOnce() -> Result<(), String>,
+) -> Result<InstallPlan, ServiceError> {
+    let PreparedInstall {
+        plan,
+        previous_definition,
+    } = prepared;
     let was_active = matches!(
         query_manager_state(spec, scope, platform, ctx, io),
         Ok(ManagerState::Active)
@@ -1163,6 +1213,7 @@ pub(crate) fn install_with_rollback(
         );
         return Err(append_rollback_errors(err, rb));
     }
+    reset_start_limit(spec, scope, platform, io);
     for command in &plan.load {
         let outcome = match io.run(command) {
             Ok(outcome) => outcome,
@@ -1279,8 +1330,8 @@ pub fn uninstall(
 pub struct ServiceStatus {
     pub definition_path: PathBuf,
     pub installed: bool,
-    /// The service manager has it loaded (launchd) or active (systemd).
-    pub running: bool,
+    /// What the service manager says, including that it would not say.
+    pub manager: ManagerState,
 }
 
 pub fn status(
@@ -1292,14 +1343,12 @@ pub fn status(
 ) -> ServiceStatus {
     let definition_path = definition_path(spec, scope, platform, ctx);
     let installed = io.exists(&definition_path);
-    let running = matches!(
-        query_manager_state(spec, scope, platform, ctx, io),
-        Ok(ManagerState::Active)
-    );
+    let manager = query_manager_state(spec, scope, platform, ctx, io)
+        .unwrap_or_else(|error| ManagerState::Unknown(error.to_string()));
     ServiceStatus {
         definition_path,
         installed,
-        running,
+        manager,
     }
 }
 
@@ -1465,7 +1514,7 @@ mod tests {
         assert!(unit.contains("Restart=always"));
         // Start limits belong to [Unit]; systemd ignores them under [Service].
         let unit_section = &unit[..unit.find("[Service]").unwrap()];
-        assert!(unit_section.contains("StartLimitIntervalSec=600\nStartLimitBurst=5\n"));
+        assert!(unit_section.contains("StartLimitIntervalSec=600\nStartLimitBurst=9\n"));
         assert!(unit.contains("WantedBy=multi-user.target"));
         let user = render_systemd_unit(&spec(), ServiceScope::User);
         assert!(!user.contains("User=max"));
@@ -1586,13 +1635,57 @@ mod tests {
         let io = FakeIo::default();
         install(&spec(), ServiceScope::System, ServicePlatform::Linux, &ctx(), &io).unwrap();
         let installed = status(&spec(), ServiceScope::System, ServicePlatform::Linux, &ctx(), &io);
-        assert!(installed.installed && installed.running);
+        assert!(installed.installed);
+        assert_eq!(installed.manager, ManagerState::Active);
 
         uninstall(&spec(), ServiceScope::System, ServicePlatform::Linux, &ctx(), &io).unwrap();
         let removed = status(&spec(), ServiceScope::System, ServicePlatform::Linux, &ctx(), &io);
         assert!(!removed.installed);
+        assert_eq!(removed.manager, ManagerState::Stopped);
         // Uninstalling twice is not an error.
         assert!(uninstall(&spec(), ServiceScope::System, ServicePlatform::Linux, &ctx(), &io).is_ok());
+    }
+
+    /// H17: a manager that will not answer is not a stopped service.
+    #[test]
+    fn status_keeps_a_failed_manager_query_apart_from_a_stopped_service() {
+        for platform in [ServicePlatform::Linux, ServicePlatform::MacOs] {
+            let io = FakeIo::default();
+            *io.status_override.borrow_mut() = Some(CommandOutcome {
+                success: false,
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: "Failed to connect to bus: Permission denied".into(),
+            });
+            let found = status(&spec(), ServiceScope::User, platform, &ctx(), &io);
+            assert_eq!(
+                found.manager,
+                ManagerState::Unknown("Failed to connect to bus: Permission denied".into()),
+                "{platform:?}"
+            );
+        }
+    }
+
+    /// H09: systemd counts manual starts too, so the counter of a unit that
+    /// crash-looped is flushed before every start an install makes.
+    #[test]
+    fn a_reinstall_is_not_refused_by_a_spent_start_limit() {
+        let io = FakeIo::default();
+        install(&spec(), ServiceScope::User, ServicePlatform::Linux, &ctx(), &io).unwrap();
+        io.ran.borrow_mut().clear();
+        *io.fail_once.borrow_mut() = Some("restart");
+        install(&spec(), ServiceScope::User, ServicePlatform::Linux, &ctx(), &io).unwrap_err();
+        let verbs: Vec<String> = io.ran.borrow().iter().map(|argv| argv[2].clone()).collect();
+        let restarts: Vec<usize> = (0..verbs.len()).filter(|at| verbs[*at] == "restart").collect();
+        assert_eq!(restarts.len(), 2, "{verbs:?}");
+        let mut from = 0;
+        for restart in restarts {
+            assert!(
+                verbs[from..restart].iter().any(|verb| verb == "reset-failed"),
+                "{verbs:?}"
+            );
+            from = restart;
+        }
     }
 
     /// F20: an unload that leaves the service running keeps its definition
@@ -1616,7 +1709,7 @@ mod tests {
             );
             assert!(io.exists(&plan.definition_path), "{platform:?}");
             let still = status(&spec(), ServiceScope::User, platform, &ctx(), &io);
-            assert!(still.installed && still.running);
+            assert!(still.installed && still.manager == ManagerState::Active);
         }
     }
 

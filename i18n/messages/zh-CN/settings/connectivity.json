@@ -105,6 +105,7 @@
     "alwaysOn": "常驻 host",
     "alwaysOnValue": {
       "hosting": "正在托管",
+      "hosting-starting": "正在启动",
       "hosting-blocked": "已受阻",
       "hosting-degraded": "已降级",
       "standing-by": "待命",
@@ -112,6 +113,7 @@
     },
     "alwaysOnHint": {
       "hosting": "这台电脑保持唤醒，在你离开时运行 bot 和定时任务。",
+      "hosting-starting": "常驻 host 模式已开启，调度器启动后即开始运行后台任务。",
       "hosting-blocked": "常驻 host 模式已开启，但账户未解锁或调度器未就绪，后台任务当前暂停。",
       "hosting-degraded": "常驻 host 模式已开启，但防休眠未生效或正处于安全恢复模式，请前往桌面设置查看。",
       "standing-by": "常驻 host 模式已开启，但当前由你正在使用的 host 运行任务。",

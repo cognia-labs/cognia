@@ -1,0 +1,18 @@
+{
+  "status": "not_ready",
+  "checks": {
+    "acceptingWrites": true,
+    "bootstrapped": true,
+    "brain": true,
+    "configRevision": true,
+    "draining": false,
+    "failedRequiredRuntimes": ["connector-runtime"],
+    "gateway": true,
+    "headlessContract": true,
+    "personBrains": true,
+    "requiredRuntimes": false,
+    "restartingRequiredRuntimes": [],
+    "sidecar": true,
+    "storage": true
+  }
+}

@@ -335,9 +335,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
-    # The brain flushes its durability journal and the sidecar finishes the
-    # in-flight turn on SIGTERM. Compose's 10 s default cut both short.
-    stop_grace_period: 120s
+    # On SIGTERM the server drains requests for up to 240 s, then stops its
+    # brains and services: 295 s in all. No overlay sets its own.
+    stop_grace_period: 300s
     restart: unless-stopped
 
   caddy:

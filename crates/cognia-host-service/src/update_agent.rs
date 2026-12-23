@@ -71,6 +71,12 @@ pub struct UpdateRequest {
     pub current_version: String,
     /// The release the host found; the agent refuses if it finds another.
     pub expect_version: String,
+    /// The image digest the host found for it, which is what its owner
+    /// confirmed: a version signed again with another digest is another
+    /// candidate. The agent is updated apart from the server, so a server
+    /// that does not send it is still served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_artifact: Option<String>,
 }
 
 /// The agent's answer.
@@ -99,6 +105,10 @@ pub enum AgentResponse {
 /// not attached, or does not say the release workflow built it from the
 /// release's commit (ADR-0265 §2).
 pub const REFUSAL_CODES: [&str; 2] = ["provenance_missing", "provenance_mismatch"];
+
+/// A refusal the host itself acts on: what is rolling is no longer the
+/// release and digest it named, so it looks again before anyone asks anew.
+pub const CANDIDATE_CHANGED: &str = "candidate_changed";
 
 /// Where the agent is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,13 +244,27 @@ mod tests {
                 manual: true,
                 current_version: "1.4.0".into(),
                 expect_version: "1.5.0".into(),
+                expect_artifact: Some("sha256:bb".into()),
             }))
             .unwrap(),
             serde_json::json!({
                 "op": "prepare", "channel": "beta", "bucket": 17, "manual": true,
                 "currentVersion": "1.4.0", "expectVersion": "1.5.0",
+                "expectArtifact": "sha256:bb",
             })
         );
+        // A server from before the digest was sent is still understood.
+        assert!(matches!(
+            serde_json::from_value(serde_json::json!({
+                "op": "prepare", "channel": "beta", "bucket": 17, "manual": true,
+                "currentVersion": "1.4.0", "expectVersion": "1.5.0",
+            }))
+            .unwrap(),
+            AgentRequest::Prepare(UpdateRequest {
+                expect_artifact: None,
+                ..
+            })
+        ));
         assert_eq!(
             serde_json::to_value(AgentRequest::Activate(AttemptRef {
                 attempt_id: "a1".into()
@@ -374,6 +398,7 @@ mod tests {
                 manual: false,
                 current_version: "1.4.0".into(),
                 expect_version: "1.5.0".into(),
+                expect_artifact: None,
             }),
         ] {
             let error = call(&tmp.path().join("agent.sock"), &request, Duration::ZERO)
@@ -418,6 +443,7 @@ mod tests {
                 manual: false,
                 current_version: "1.4.0".into(),
                 expect_version: "1.5.0".into(),
+                expect_artifact: None,
             }),
             Duration::from_secs(5),
         )

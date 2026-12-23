@@ -130,6 +130,46 @@ describe("bootstrapHeadlessRuntimes", () => {
     expect(stopped).toEqual(["sturdy"])
   })
 
+  it("a teardown that hangs costs its share of the budget, not the others' turn", async () => {
+    jest.useFakeTimers()
+    try {
+      const stopped: string[] = []
+      const teardowns: Record<string, () => void | Promise<void>> = {
+        "saves-last": () => void stopped.push("saves-last"),
+        hangs: () => new Promise(() => undefined),
+        "takes-3s": async () => {
+          await new Promise((resolve) => setTimeout(resolve, 3_000))
+          stopped.push("takes-3s")
+        },
+      }
+      for (const [name, teardown] of Object.entries(teardowns)) {
+        registerHeadlessRuntime({
+          name,
+          criticality: "optional",
+          hosts: ["brain"],
+          start: () => teardown,
+        })
+      }
+      const context = ctx()
+      context.log = jest.fn()
+      const result = await bootstrapHeadlessRuntimes(context)
+      const from = performance.now()
+      let doneAfter = Infinity
+      void result.stop(15_000).then(() => {
+        doneAfter = performance.now() - from
+      })
+      await jest.advanceTimersByTimeAsync(15_000)
+      expect(stopped).toEqual(["takes-3s", "saves-last"])
+      expect(doneAfter).toBeLessThan(15_000)
+      expect(context.log).toHaveBeenCalledWith(
+        "warn",
+        expect.stringContaining("left behind: hangs")
+      )
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it("runtimes without a teardown still count as started", async () => {
     registerHeadlessRuntime({
       name: "fire-and-forget",

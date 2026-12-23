@@ -2,8 +2,8 @@
 //!
 //! 1. **Prepare**, while the host keeps taking writes: check the signed
 //!    catalog for the host's channel and platform, then the Worker's rollout
-//!    gate ([`check_host_release`]). The host only says which version it
-//!    expects; a different answer is a refusal. Confirm the operator's Compose
+//!    gate ([`check_host_release`]). The host only says which version and
+//!    digest it expects; a different answer is a refusal. Confirm the operator's Compose
 //!    files take the server image from `COGNIA_SERVER_IMAGE` and would
 //!    recreate the server with the ports, mounts and environment it runs with
 //!    now, check that the image's build provenance names the release workflow
@@ -27,9 +27,12 @@ use std::time::Duration;
 
 use cognia_host_service::install_home::{UpdateOutcome, UpdateResult};
 use cognia_host_service::update_agent::{
-    AcceptedUpdate, AgentPhase, AgentRequest, AgentResponse, AgentStatus, AgentTrial, UpdateRequest,
+    AcceptedUpdate, AgentPhase, AgentRequest, AgentResponse, AgentStatus, AgentTrial,
+    UpdateRequest, CANDIDATE_CHANGED,
 };
-use cognia_update_catalog::client::{check_host_release, HostCheck, TrustFile, UpdateNetwork};
+use cognia_update_catalog::client::{
+    check_host_release, digest_matches, HostCheck, TrustFile, UpdateNetwork,
+};
 use cognia_update_catalog::RootPayload;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -385,16 +388,31 @@ impl HostUpdateAgent {
         .await?
         .ok_or("no release is rolling for this host")?;
         if release.version != request.expect_version {
-            return Err(format!(
-                "the deploy agent finds {} rolling, not {}",
-                release.version, request.expect_version
-            )
-            .into());
+            return Err(Refusal {
+                error: format!(
+                    "the deploy agent finds {} rolling, not {}",
+                    release.version, request.expect_version
+                ),
+                code: Some(CANDIDATE_CHANGED),
+            });
         }
         let image = release
             .artifact
             .image_reference()
             .ok_or("the release is not a server image")?;
+        if request
+            .expect_artifact
+            .as_deref()
+            .is_some_and(|expected| !digest_matches(Some(expected), &release.artifact))
+        {
+            return Err(Refusal {
+                error: format!(
+                    "the deploy agent finds another image for {} than the one confirmed",
+                    release.version
+                ),
+                code: Some(CANDIDATE_CHANGED),
+            });
+        }
         if at.runs(&image) {
             return Err(format!("this host already runs {}", release.version).into());
         }
@@ -1175,6 +1193,7 @@ pub(crate) mod tests {
             manual: true,
             current_version: "1.4.0".into(),
             expect_version: expect.into(),
+            expect_artifact: None,
         }
     }
 
@@ -1217,6 +1236,25 @@ pub(crate) mod tests {
         assert_eq!(status.image.as_deref(), Some(digest_ref('b').as_str()));
         assert!(status.trial.is_none());
         assert_eq!(status.last_outcome.unwrap().result, UpdateResult::Installed);
+    }
+
+    /// H08: the digest the owner confirmed is part of what the agent agrees
+    /// to; the same version under another digest needs a new confirmation.
+    #[tokio::test(start_paused = true)]
+    async fn an_image_other_than_the_one_confirmed_is_refused_before_it_is_pulled() {
+        let h = harness();
+        let mut asked = request("1.5.0");
+        asked.expect_artifact = Some(format!("sha256:{}", "c".repeat(64)));
+        let refusal = h.agent.prepare_coded(&asked).await.unwrap_err();
+        assert_eq!(refusal.code, Some(CANDIDATE_CHANGED));
+        assert!(h.compose.pulls.lock().is_empty());
+
+        asked.expect_artifact = Some(format!("sha256:{}", "b".repeat(64)));
+        let prepared = h.agent.prepare_update(&asked).await.unwrap();
+        assert_eq!(prepared.image, digest_ref('b'));
+
+        let refusal = h.agent.prepare_coded(&request("1.6.0")).await.unwrap_err();
+        assert_eq!(refusal.code, Some(CANDIDATE_CHANGED));
     }
 
     fn runtime_failures(names: &[&str], otherwise_ready: bool) -> Readiness {

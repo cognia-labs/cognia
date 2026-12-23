@@ -72,6 +72,8 @@ pub struct InspectionView {
     pub glibc: Option<String>,
     pub free_bytes: Option<u64>,
     pub existing: Option<ExistingView>,
+    /// Why the installed Host could not report its state (support detail).
+    pub status_error: Option<String>,
     /// The version a repair reinstalls (the installed one); `None` when
     /// nothing on the machine names it, so a repair takes the newest.
     pub repair_version: Option<String>,
@@ -84,7 +86,8 @@ pub struct InspectionView {
 #[serde(rename_all = "camelCase")]
 pub struct ExistingView {
     pub installed: bool,
-    pub running: bool,
+    /// `None` when the machine's service manager would not say.
+    pub running: Option<bool>,
     pub version: Option<String>,
     pub ready: Option<bool>,
     pub master_key_present: bool,
@@ -413,6 +416,7 @@ fn view(inspection: &Inspection) -> InspectionView {
                 .as_ref()
                 .is_some_and(|readiness| readiness.is_degraded()),
         }),
+        status_error: inspection.status_error.clone(),
         repair_version: inspection
             .repair_version(PlanKind::Repair)
             .map(str::to_owned),

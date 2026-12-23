@@ -290,20 +290,34 @@ function MachineFacts({ inspection }: { inspection: InspectionView }) {
       ) : null}
       <DeviceFactRow label={t("facts.existing")}>
         <span data-testid="host-install-existing">
-          {existing === null || !existing.installed
-            ? t("existing.none")
-            : t(
-                !existing.running
-                  ? "existing.stopped"
-                  : existing.ready === false
-                    ? "existing.notReady"
-                    : existing.mode === "safe" || existing.mode === "minimal"
-                      ? "existing.safeMode"
-                      : existing.degraded || existing.replaysHeld
-                        ? "existing.degraded"
-                        : "existing.running",
-                { version: existing.version ?? t("existing.versionUnknown") }
-              )}
+          {existing === null && !inspection.offers.includes("fresh")
+            ? t("existing.broken", {
+                version: inspection.repairVersion ?? t("existing.versionUnknown"),
+              })
+            : existing === null || !existing.installed
+              ? t("existing.none")
+              : t(
+                  existing.running === false
+                    ? "existing.stopped"
+                    : existing.running === null && existing.ready !== true
+                      ? "existing.stateUnknown"
+                      : existing.ready === false
+                        ? "existing.notReady"
+                        : existing.mode === "safe" || existing.mode === "minimal"
+                          ? "existing.safeMode"
+                          : existing.degraded || existing.replaysHeld
+                            ? "existing.degraded"
+                            : "existing.running",
+                  { version: existing.version ?? t("existing.versionUnknown") }
+                )}
+          {inspection.statusError ? (
+            <span
+              className="block break-words text-[11px] font-normal text-muted-foreground"
+              data-testid="host-install-existing-error"
+            >
+              {inspection.statusError}
+            </span>
+          ) : null}
           {existing?.installed && existing.replaysHeld ? (
             <span
               className="block text-[11px] font-normal text-amber-600 dark:text-amber-400"

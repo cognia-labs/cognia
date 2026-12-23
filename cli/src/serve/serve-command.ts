@@ -83,6 +83,21 @@ import {
   type HeldPluginSubject,
 } from "./startup-recovery"
 
+/** How long the Host waits for this brain to stop before killing it, in ms. */
+const STOP_GRACE_ENV = "COGNIA_BRAIN_STOP_GRACE_MS"
+
+/**
+ * How long stopping the runtimes may take: the rest of the Host's grace is for
+ * closing the store, so a slow teardown never gets the process killed before
+ * what the others wrote is closed. Without a Host waiting there is no limit.
+ */
+export function runtimeStopBudget(env: {
+  COGNIA_BRAIN_STOP_GRACE_MS?: string
+}): number | undefined {
+  const grace = Number(env[STOP_GRACE_ENV])
+  return grace > 0 ? grace * 0.75 : undefined
+}
+
 export interface ServeDeps {
   out: OutputSink
   env?: NodeJS.ProcessEnv
@@ -140,7 +155,9 @@ export function projectWorkerPlacement(worker: RemoteWorkerDescriptor) {
       ? "task_workspace_unavailable"
       : worker.manifest.workspaceBindingRefs.length === 0
         ? "workspace_missing"
-        : undefined
+        : worker.draining
+          ? "worker_draining"
+          : undefined
   return {
     hostRef: worker.hostRef,
     usedSlots: worker.activeTurns,
@@ -635,7 +652,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   liveSchedulerRunCount = () => 0
   stopBootGate()
   uninstallRuntimeControl()
-  await runtimes.stop()
+  await runtimes.stop(runtimeStopBudget(env))
   // A stopping person brain forgets its partition key base (ADR-0253 §6).
   if (personBrain) clearPartitionArtifactKeyBase()
   collabReader?.stop()

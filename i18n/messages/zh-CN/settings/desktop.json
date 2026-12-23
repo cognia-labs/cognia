@@ -135,6 +135,7 @@
     "toggle": "切换常驻 host 模式",
     "status": {
       "hosting": "正在托管：这台电脑运行你的常驻任务。",
+      "hosting-starting": "正在启动：常驻 host 模式已开启，后台任务调度器尚未就绪。",
       "hosting-blocked": "托管受阻：常驻 host 模式已开启，但后台执行面尚未就绪。",
       "hosting-degraded": "正在托管（已降级）：后台任务在受限条件下运行。",
       "standing-by": "待命：你正在使用另一台 host，期间由它运行任务。",
@@ -150,6 +151,24 @@
     "closeLocked": "常驻 host 模式下，关闭按钮固定为最小化到托盘。",
     "enabledToast": "这台电脑现在是常驻 host。",
     "disabledToast": "常驻 host 模式已关闭。",
-    "failed": "无法更改常驻 host 模式：{error}"
+    "failed": "无法更改常驻 host 模式：{error}",
+    "coverage": {
+      "executor": {
+        "this-computer": "常驻工作在这台电脑上运行。",
+        "remote-host": "常驻工作在你正在控制的 Host 上运行，不依赖这台电脑开机。",
+        "nobody": "目前没有任何设备在运行常驻工作。"
+      },
+      "situation": {
+        "idle": "电脑闲置",
+        "screen-locked": "屏幕锁定",
+        "window-closed": "关闭 Cognia 窗口",
+        "lid-closed": "电脑睡眠或合上笔记本盖子",
+        "app-quit": "退出 Cognia",
+        "signed-out": "注销系统账号或关机"
+      },
+      "keepsRunning": "继续运行",
+      "stops": "停止",
+      "aroundTheClock": "需要全天候运行的工作，请在一台持续开机的机器上安装 Host。"
+    }
   }
 }

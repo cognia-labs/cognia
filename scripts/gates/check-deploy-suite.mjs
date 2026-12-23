@@ -56,6 +56,11 @@
  *      from each catch-all ipBlock. An ipBlock does not match pods or nodes
  *      on Cilium, so a CIDR-only replacement cut cognia-server off from the
  *      pods it runs; the example once shipped in `guardrails.yaml` did that.
+ *  10. The container runtime waits as long for cognia-server to stop as the
+ *      server may take: the base compose file and the Kubernetes manifest
+ *      give it SERVER_STOP_GRACE_SECONDS, and no compose overlay sets its own.
+ *      The base file once gave 120 s against a 240 s request drain, which only
+ *      the production overlay corrected.
  *
  * What is NOT checked, and why: that the images build, that compose brings
  * the stack up, or that two instances actually coexist. Those are runtime
@@ -640,6 +645,39 @@ export function checkPluginArtifactConsumers({ dockerignore, dockerfiles, compos
   return problems
 }
 
+/** cognia-server's whole shutdown (`run_serve` in crates/cognia-server/src/main.rs) ends at 295 s. */
+export const SERVER_STOP_GRACE_SECONDS = 300
+export const K8S_SERVER = "deploy/k8s/base/cognia-server.yaml"
+export const COMPOSE_DIR = "deploy/compose"
+
+/** Each compose file overlays the base one, or names its services with `extends`. */
+export function checkServerStopGrace({ composeOverlays, baseText, k8sText }) {
+  const problems = []
+  const grace = parseYaml(baseText)?.services?.["cognia-server"]?.stop_grace_period
+  if (grace !== `${SERVER_STOP_GRACE_SECONDS}s`)
+    problems.push(
+      `${COMPOSE_BASE}: cognia-server stop_grace_period is ${grace ?? "unset"}, not ${SERVER_STOP_GRACE_SECONDS}s. Docker kills the server while it still drains requests and closes its brain's store.`
+    )
+  for (const [rel, text] of Object.entries(composeOverlays)) {
+    // Compose's own tags (`!reset`, `!override`) are not YAML ones.
+    const services = parseYaml(text, { logLevel: "silent" })?.services ?? {}
+    for (const [name, service] of Object.entries(services))
+      if (name.startsWith("cognia-server") && service?.stop_grace_period !== undefined)
+        problems.push(
+          `${rel}: service "${name}" sets its own stop_grace_period; ${COMPOSE_BASE} owns it.`
+        )
+  }
+  const server = parseAllDocuments(k8sText)
+    .map((document) => document.toJS())
+    .find((resource) => resource?.kind === "StatefulSet")
+  const seconds = server?.spec?.template?.spec?.terminationGracePeriodSeconds
+  if (seconds !== SERVER_STOP_GRACE_SECONDS)
+    problems.push(
+      `${K8S_SERVER}: terminationGracePeriodSeconds is ${seconds ?? "unset"}, not ${SERVER_STOP_GRACE_SECONDS}.`
+    )
+  return problems
+}
+
 export function runChecks(inputs) {
   return [
     ...checkRustBases({ dockerfiles: inputs.rustDockerfiles, channel: inputs.channel }),
@@ -678,6 +716,11 @@ export function runChecks(inputs) {
     ...checkEgressDenyMetadata({
       guardrailsText: inputs.egressGuardrails,
       componentText: inputs.egressDenyMetadataComponent,
+    }),
+    ...checkServerStopGrace({
+      composeOverlays: inputs.composeOverlays,
+      baseText: inputs.composeFiles[COMPOSE_BASE],
+      k8sText: inputs.k8sServer,
     }),
   ]
 }
@@ -728,6 +771,12 @@ export function loadRepoInputs() {
     workspaceWriterEntrypoints: Object.fromEntries(
       SHARED_WORKSPACE_ENTRYPOINTS.map((rel) => [rel, read(rel)])
     ),
+    composeOverlays: Object.fromEntries(
+      readdirSync(join(REPO_ROOT, COMPOSE_DIR))
+        .filter((f) => /\.ya?ml$/.test(f) && `${COMPOSE_DIR}/${f}` !== COMPOSE_BASE)
+        .map((f) => [`${COMPOSE_DIR}/${f}`, read(`${COMPOSE_DIR}/${f}`)])
+    ),
+    k8sServer: read(K8S_SERVER),
     egressGuardrails: read(EGRESS_GUARDRAILS),
     egressDenyMetadataComponent: read(EGRESS_DENY_METADATA_COMPONENT),
     imagesWorkflow: read(IMAGES_WORKFLOW),

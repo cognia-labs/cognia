@@ -8,6 +8,7 @@
 pub mod brain;
 /// A production deployment starts only on digest-pinned images.
 pub mod deployment_images;
+pub mod host_launch;
 /// `cognia-server recovery` and the server's recovery socket (ADR-0260 §7).
 pub mod recovery_admin;
 pub mod tenant_lease;

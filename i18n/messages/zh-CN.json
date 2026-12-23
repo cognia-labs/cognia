@@ -18597,6 +18597,7 @@
         "notInBuild": "此构建暂未提供通过 SSH 安装 Cognia Host。"
       },
       "existing": {
+        "broken": "{version}，已安装但无法正常工作",
         "degraded": "{version}，运行中（已降级）",
         "noMasterKey": "它的数据密钥缺失，数据无法读取。",
         "none": "未安装",
@@ -18605,6 +18606,7 @@
         "replaysHeldCount": "已有 {count} 项重放任务被挂起，需解除安全模式后恢复。",
         "running": "{version}，运行中",
         "safeMode": "{version}，安全模式运行中",
+        "stateUnknown": "{version}，服务管理器未能确认是否在运行",
         "stopped": "{version}，已停止",
         "versionUnknown": "版本未知"
       },
@@ -49887,8 +49889,10 @@
     "workflowTriggerRegistrationFailedWith": "注册失败：{error}",
     "workflowTriggerRegistrationStates": {
       "failed": "注册失败",
+      "paired-host": "由已配对的主机运行",
       "registered": "已注册",
       "skipped": "已跳过",
+      "unhosted": "不会运行：当前没有可执行的主机，请打开桌面应用或配对主机",
       "unregistered": "未注册"
     },
     "workflowTriggerState": "状态",
@@ -56850,6 +56854,7 @@
           "hosting": "这台电脑保持唤醒，在你离开时运行 bot 和定时任务。",
           "hosting-blocked": "常驻 host 模式已开启，但账户未解锁或调度器未就绪，后台任务当前暂停。",
           "hosting-degraded": "常驻 host 模式已开启，但防休眠未生效或正处于安全恢复模式，请前往桌面设置查看。",
+          "hosting-starting": "常驻 host 模式已开启，调度器启动后即开始运行后台任务。",
           "off": "在桌面设置中开启常驻 host 模式，即可在你离开时继续运行任务。",
           "standing-by": "常驻 host 模式已开启，但当前由你正在使用的 host 运行任务。"
         },
@@ -56857,6 +56862,7 @@
           "hosting": "正在托管",
           "hosting-blocked": "已受阻",
           "hosting-degraded": "已降级",
+          "hosting-starting": "正在启动",
           "off": "已关闭",
           "standing-by": "待命"
         },
@@ -58549,6 +58555,24 @@
           "wakeAssertionUnavailableDetail": "防休眠请求失败（{error}）：空闲时电脑仍可能进入休眠。"
         },
         "closeLocked": "常驻 host 模式下，关闭按钮固定为最小化到托盘。",
+        "coverage": {
+          "aroundTheClock": "需要全天候运行的工作，请在一台持续开机的机器上安装 Host。",
+          "executor": {
+            "nobody": "目前没有任何设备在运行常驻工作。",
+            "remote-host": "常驻工作在你正在控制的 Host 上运行，不依赖这台电脑开机。",
+            "this-computer": "常驻工作在这台电脑上运行。"
+          },
+          "keepsRunning": "继续运行",
+          "situation": {
+            "app-quit": "退出 Cognia",
+            "idle": "电脑闲置",
+            "lid-closed": "电脑睡眠或合上笔记本盖子",
+            "screen-locked": "屏幕锁定",
+            "signed-out": "注销系统账号或关机",
+            "window-closed": "关闭 Cognia 窗口"
+          },
+          "stops": "停止"
+        },
         "description": "让这台电脑在你离开时继续运行你的 bot、连接器和定时任务。",
         "details": "阻止电脑空闲休眠（合上笔记本盖子仍会休眠），登录时在后台启动 Cognia，并让关闭按钮最小化到托盘。从托盘选择退出仍会退出应用。",
         "disabledToast": "常驻 host 模式已关闭。",
@@ -58558,6 +58582,7 @@
           "hosting": "正在托管：这台电脑运行你的常驻任务。",
           "hosting-blocked": "托管受阻：常驻 host 模式已开启，但后台执行面尚未就绪。",
           "hosting-degraded": "正在托管（已降级）：后台任务在受限条件下运行。",
+          "hosting-starting": "正在启动：常驻 host 模式已开启，后台任务调度器尚未就绪。",
           "off": "已关闭：bot 和定时任务仅在 Cognia 打开时运行。",
           "standing-by": "待命：你正在使用另一台 host，期间由它运行任务。"
         },
@@ -80999,7 +81024,8 @@
     "validation": {
       "blockedRunTitle": "请先修复校验问题再运行",
       "blockedSaveTitle": "工作流已保存，但仍有 {count} 个未解决的问题",
-      "cronExpr": "请使用五字段 cron 表达式（分 时 日 月 周）",
+      "cronExpr": "请使用五字段 cron 表达式（分 时 日 月 周），或在最前面加上秒的六字段表达式",
+      "cronTimezone": "请使用 IANA 时区名称，例如 Asia/Shanghai",
       "headerName": "请输入请求头名称：字母、数字和短划线，不能包含空格",
       "invalid": "无效值",
       "invalidFormat": "格式无效",

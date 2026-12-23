@@ -1146,6 +1146,8 @@
       "none": "Not installed",
       "running": "{version}, running",
       "stopped": "{version}, stopped",
+      "stateUnknown": "{version}, the service manager did not say whether it runs",
+      "broken": "{version}, installed but not working",
       "notReady": "{version}, running but not ready",
       "safeMode": "{version}, running in safe mode",
       "degraded": "{version}, running (degraded)",

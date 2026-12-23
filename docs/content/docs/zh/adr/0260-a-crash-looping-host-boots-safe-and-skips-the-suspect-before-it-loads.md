@@ -88,7 +88,7 @@ JavaScript 从不直接写这个文件。桌面端通过 `recovery_boot_get` 读
 
 十分钟内两次不健康启动，下一次拉起就遵循策略：有嫌疑则跳过一次，无嫌疑则以安全启动拉起 Brain。安全启动的 Brain 也不健康，并且在窗口内再次用完预算时，监督器像今天停住被拒绝的 Brain 一样把它停住；距上次很久之后的单次安全启动崩溃则开始新的窗口。`cognia-server` 保持存活，作为最小诊断入口。
 
-服务管理器只兜底 `cognia-server` 自身：systemd 单元加 `StartLimitIntervalSec=600` 和 `StartLimitBurst=5`，launchd plist 加 `ThrottleInterval=10`。Compose 的 `restart: unless-stopped` 和 Kubernetes 探针不变；容器内的进程内预算相同。
+服务管理器只兜底 `cognia-server` 自身：systemd 单元加 `StartLimitIntervalSec=600` 和 `StartLimitBurst=9`（服务自身五次，加上一次失败的自更新占用的四次），launchd plist 加 `ThrottleInterval=10`。Compose 的 `restart: unless-stopped` 和 Kubernetes 探针不变；容器内的进程内预算相同。
 
 桌面端沿用现有预算：十分钟内两次异常启动进入安全壳；渲染器五分钟内自动重载一次，看门狗心跳 15 秒。
 

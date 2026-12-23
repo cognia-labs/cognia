@@ -48,7 +48,8 @@ export interface OpenedView {
 
 export interface ExistingView {
   installed: boolean
-  running: boolean
+  /** `null` when the machine's service manager would not say. */
+  running: boolean | null
   version: string | null
   ready: boolean | null
   masterKeyPresent: boolean
@@ -72,6 +73,8 @@ export interface InspectionView {
   glibc: string | null
   freeBytes: number | null
   existing: ExistingView | null
+  /** Why the installed Host could not report its state: English support detail. */
+  statusError: string | null
   /** The version a repair reinstalls; `null` when nothing names it, so a repair takes the newest. */
   repairVersion: string | null
   offers: PlanKind[]

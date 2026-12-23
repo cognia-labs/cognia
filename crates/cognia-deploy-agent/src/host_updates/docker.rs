@@ -850,14 +850,13 @@ mod tests {
         ));
     }
 
+    /// `/readyz` of a server whose connected brain lacks a required runtime,
+    /// held to what the server answers by `cognia-companion`'s `healthz` test.
     fn required_failure() -> Value {
-        json!({ "status": "not_ready", "checks": {
-            "draining": false, "acceptingWrites": true, "storage": true,
-            "brain": true, "sidecar": true, "gateway": true,
-            "configRevision": true, "headlessContract": true, "bootstrapped": true,
-            "requiredRuntimes": false, "failedRequiredRuntimes": ["connector-runtime"],
-            "restartingRequiredRuntimes": []
-        }})
+        serde_json::from_str(include_str!(
+            "../../fixtures/readyz-failed-required-runtime.json"
+        ))
+        .unwrap()
     }
 
     #[test]

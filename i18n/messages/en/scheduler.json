@@ -1240,7 +1240,9 @@
     "registered": "Registered",
     "unregistered": "Unregistered",
     "skipped": "Skipped",
-    "failed": "Failed"
+    "failed": "Failed",
+    "paired-host": "The paired Host runs it",
+    "unhosted": "Not running: no Host here can run it. Open the desktop app or pair a Host"
   },
   "workflowTriggerMissedRuns": "Recent missed slots",
   "workflowTriggerMissedSummary": "{missed} missed ({replayed} replayed, {skipped} skipped) · {when}",

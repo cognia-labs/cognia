@@ -16,6 +16,7 @@ import {
   checkInstanceScoping,
   checkNodeBases,
   checkRustBases,
+  checkServerStopGrace,
   checkSharedWorkspaceUid,
   checkWorkflowPnpmPins,
   composeDefault,
@@ -41,6 +42,7 @@ services:
     ports:
       - "\${COGNIA_BIND_ADDRESS:-0.0.0.0}:\${SIGNALING_PORT:-7892}:7892"
   cognia-server:
+    stop_grace_period: 300s
     image: \${COGNIA_SERVER_IMAGE:-ghcr.io/owner/cognia-server:latest-full}
     build:
       context: ../../
@@ -203,6 +205,9 @@ const GOOD_INPUTS = {
   egressGuardrails: GOOD_GUARDRAILS,
   egressDenyMetadataComponent: GOOD_EGRESS_COMPONENT,
   workspaceWriterEntrypoints: GOOD_WORKSPACE_WRITERS.entrypoints,
+  composeOverlays: {},
+  k8sServer:
+    "kind: StatefulSet\nspec:\n  template:\n    spec:\n      terminationGracePeriodSeconds: 300\n",
   workflows: {
     "a.yml": "jobs:\n  x:\n    steps:\n      - uses: pnpm/action-setup@v6\n",
     "b.yml":
@@ -742,4 +747,32 @@ test("the component fails when the base policy it replaces is gone", () => {
   })
   assert.equal(problems.length, 1)
   assert.match(problems[0], /guardrails\.yaml: no `default-egress` Egress policy/)
+})
+
+test("cognia-server gets the time its shutdown takes, from the base file only", () => {
+  const inputs = loadRepoInputs()
+  const good = {
+    composeOverlays: inputs.composeOverlays,
+    baseText: inputs.composeFiles[COMPOSE_BASE],
+    k8sText: inputs.k8sServer,
+  }
+  assert.deepEqual(checkServerStopGrace(good), [])
+
+  const short = checkServerStopGrace({
+    ...good,
+    baseText: "services:\n  cognia-server:\n    stop_grace_period: 120s\n",
+    k8sText: good.k8sText.replace(/terminationGracePeriodSeconds: 300/, ""),
+  })
+  assert.equal(short.length, 2)
+  assert.match(short[0], /is 120s, not 300s/)
+  assert.match(short[1], /is unset, not 300/)
+
+  const overlaid = checkServerStopGrace({
+    ...good,
+    composeOverlays: {
+      "x.yaml": "services:\n  caddy: !reset null\n  cognia-server:\n    stop_grace_period: 60s\n",
+    },
+  })
+  assert.equal(overlaid.length, 1)
+  assert.match(overlaid[0], /sets its own/)
 })

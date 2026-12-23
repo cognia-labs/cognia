@@ -97,7 +97,6 @@ services:
     pids_limit: 1024
     cpus: 4.0
     mem_limit: 8g
-    stop_grace_period: 300s
     healthcheck:
       test: [CMD, curl, -kfsS, https://localhost:27890/readyz]
       interval: 15s

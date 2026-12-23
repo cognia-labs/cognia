@@ -11,11 +11,12 @@
 //!    one both wait until nothing would be cut off ([`super::idle`]).
 //! 3. **Swap.** Download the archive, stage it beside the running version
 //!    (checked against the catalog's sha256, version, platform and contract),
-//!    pause writes, mark the update pending, repoint `current`, and restart.
+//!    pause writes, mark the update pending, and restart. `current` keeps
+//!    naming the proven version, which starts the new one.
 //! 4. **Prove it.** The new process boots as a trial and commits once its
-//!    brain is accepted and stays so; a refused brain, a missed deadline or
-//!    repeated crashes roll `current` back ([`HostUpdater::supervise_trial`],
-//!    `InstallHome::boot`).
+//!    brain is accepted and stays so, which moves `current` to it; a refused
+//!    brain, a missed deadline or repeated crashes end the trial
+//!    ([`HostUpdater::supervise_trial`], `InstallHome::launch`).
 //!
 //! A Compose host runs no swap of its own. Its deploy agent
 //! (`cognia-deploy-agent host-updates`) checks the catalog again and pulls the
@@ -38,7 +39,7 @@ use cognia_host_service::install_home::{
 use cognia_host_service::server::HostLayout;
 use cognia_host_service::update_agent::{
     self as agent_wire, AcceptedUpdate, AgentPhase, AgentRequest, AgentResponse, AgentStatus,
-    AttemptRef, UpdateRequest, REFUSAL_CODES,
+    AttemptRef, UpdateRequest, CANDIDATE_CHANGED, REFUSAL_CODES,
 };
 use cognia_update_catalog::client::{check_host_release, HostCheck};
 use cognia_update_catalog::{HostArtifact, HostRelease, RootPayload, VulnerabilityScan};
@@ -58,6 +59,9 @@ pub const TRIAL_SETTLE: Duration = Duration::from_secs(30);
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// The first automatic check, after the host has settled.
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(2 * 60);
+/// The longest wait before a due check is looked at again: a timer stands
+/// still while the machine sleeps, the clock a check is due by does not.
+const CHECK_WAKE: Duration = Duration::from_secs(15 * 60);
 /// Between idle checks while an update waits.
 pub const IDLE_POLL: Duration = Duration::from_secs(60);
 /// A status question to the deploy agent.
@@ -417,7 +421,7 @@ struct Inner {
     install_requested: Option<bool>,
     /// User-confirmed `(expected_version, expected_artifact)` from `request_install_checked` (HU-04).
     expected_install: Option<(String, Option<String>)>,
-    /// True when boot or trial rollback failed and requires supervision/repair (HU-15).
+    /// A trial's rollback failed: the install needs repair (HU-15).
     rollback_failed: bool,
     waiting_for: Option<IdleReport>,
     /// A version already staged on disk, so waiting does not re-download.
@@ -490,12 +494,28 @@ impl HostUpdater {
         }
     }
 
-    pub fn settings(&self) -> HostUpdateSettings {
+    pub fn settings(&self) -> Result<HostUpdateSettings, String> {
         self.store.load()
     }
 
+    fn auto_update(&self) -> bool {
+        self.store.load().is_ok_and(|settings| settings.auto_update)
+    }
+
+    /// Whether the owner moved the host off `channel` since an operation read
+    /// it; what that operation found is then not this host's any more. Asked
+    /// with `inner` locked: [`Self::configure`] saves before it takes the lock.
+    fn left_channel(&self, channel: &str) -> bool {
+        self.store
+            .load()
+            .is_ok_and(|settings| settings.channel != channel)
+    }
+
     pub fn status(&self) -> HostUpdateStatus {
-        let settings = self.store.load();
+        let (settings, settings_error) = match self.store.load() {
+            Ok(settings) => (Some(settings), None),
+            Err(error) => (None, Some(error)),
+        };
         let inner = self.inner.lock();
         let (install, unmanaged_reason) = match &self.install.kind {
             InstallKind::Native(_) => ("native", None),
@@ -534,9 +554,13 @@ impl HostUpdater {
             unmanaged_reason,
             current_version: self.install.version.clone(),
             target: self.install.target.clone(),
-            channel: settings.channel,
-            auto_update: settings.auto_update,
-            channel_set_by: settings.channel_set_by,
+            channel: settings
+                .as_ref()
+                .map_or_else(|| "stable".to_owned(), |settings| settings.channel.clone()),
+            auto_update: settings
+                .as_ref()
+                .is_some_and(|settings| settings.auto_update),
+            channel_set_by: settings.and_then(|settings| settings.channel_set_by),
             phase,
             available: inner.available.as_ref().map(|release| AvailableRelease {
                 version: release.version.clone(),
@@ -562,6 +586,7 @@ impl HostUpdater {
             last_error: inner
                 .last_error
                 .clone()
+                .or(settings_error)
                 .or_else(|| inner.agent_error.clone())
                 .or_else(|| agent.and_then(|agent| agent.last_error.clone())),
             last_outcome: self
@@ -622,7 +647,7 @@ impl HostUpdater {
         auto_update: Option<bool>,
         set_by: Option<&str>,
     ) -> Result<HostUpdateStatus, String> {
-        let mut settings = self.store.load();
+        let mut settings = self.store.load()?;
         let mut channel_changed = false;
         if let Some(raw) = channel {
             let channel = normalize_channel(raw)
@@ -655,6 +680,9 @@ impl HostUpdater {
             inner.install_requested = None;
             inner.expected_install = None;
             inner.waiting_for = None;
+            if inner.phase == Some(UpdatePhase::WaitingForIdle) {
+                inner.phase = None;
+            }
             inner.next_check_at = self.now();
         }
         self.wake.notify_one();
@@ -694,7 +722,7 @@ impl HostUpdater {
     /// always is; an automatic one only while it is queued and automatic
     /// updates stay on. Asked again right before anything switches.
     fn still_wanted(&self, manual: bool) -> bool {
-        self.inner.lock().install_requested.is_some() && (manual || self.store.load().auto_update)
+        self.inner.lock().install_requested.is_some() && (manual || self.auto_update())
     }
 
     /// Stop an install that is no longer wanted before it switches.
@@ -702,20 +730,24 @@ impl HostUpdater {
         let mut inner = self.inner.lock();
         inner.phase = None;
         inner.waiting_for = None;
-        log::info!(
-            "host update: automatic updates were turned off; the queued install is withdrawn"
-        );
+        log::info!("host update: the queued install is no longer wanted; it is withdrawn");
         Ok(())
     }
 
     /// Look for a release this host may install now.
     pub async fn check(&self, manual: bool) -> Result<HostUpdateStatus, String> {
         self.refresh_agent().await;
+        let settings = self.store.load()?;
         let guard = self.begin(UpdatePhase::Checking)?;
-        let result = self.check_inner(manual).await;
+        let result = self.look_up(&settings, manual).await;
         {
             let mut inner = self.inner.lock();
             inner.phase = None;
+            if self.left_channel(&settings.channel) {
+                drop(inner);
+                drop(guard);
+                return Ok(self.status());
+            }
             inner.last_checked_at = Some(self.now());
             match &result {
                 Ok(available) => {
@@ -741,8 +773,12 @@ impl HostUpdater {
         result.map(|_| self.status())
     }
 
-    async fn check_inner(&self, manual: bool) -> Result<Option<HostRelease>, String> {
-        let settings = self.store.load();
+    /// What the catalog signs and the Worker rolls for `settings` now.
+    async fn look_up(
+        &self,
+        settings: &HostUpdateSettings,
+        manual: bool,
+    ) -> Result<Option<HostRelease>, String> {
         let target = self
             .install
             .target
@@ -757,7 +793,7 @@ impl HostUpdater {
             root,
             &self.store.trust(),
             &HostCheck {
-                channel: settings.channel,
+                channel: settings.channel.clone(),
                 target,
                 current_version: self.install.version.clone(),
                 bucket: settings.rollout_bucket,
@@ -768,14 +804,40 @@ impl HostUpdater {
         .await
     }
 
-    /// Record a boot-time rollback failure so the host stays visibly supervised
-    /// in a maintenance/rolling-back state rather than running unsupervised (HU-15).
-    pub fn record_boot_rollback_failure(&self, pending: Option<PendingUpdate>, error: String) {
+    /// Ask once more, right before a switch: the release may have waited hours
+    /// for idle, and its rollout may have been paused or replaced meanwhile.
+    /// `false` ends this attempt with the updater already saying where it is.
+    async fn still_offered(&self, release: &HostRelease, manual: bool) -> Result<bool, String> {
+        let settings = self.store.load()?;
+        let offered = self.look_up(&settings, manual).await?;
         let mut inner = self.inner.lock();
-        inner.rollback_failed = true;
-        inner.trial = pending;
-        inner.phase = Some(UpdatePhase::RollingBack);
-        inner.last_error = Some(error);
+        if self.left_channel(&settings.channel) {
+            inner.phase = None;
+            return Ok(false);
+        }
+        if offered.as_ref().is_some_and(|offered| {
+            offered.version == release.version
+                && release_artifact_id(offered) == release_artifact_id(release)
+        }) {
+            return Ok(true);
+        }
+        log::info!(
+            "host update: {} is no longer offered to this host; not installing it",
+            release.version
+        );
+        inner.phase = None;
+        // An automatic install goes on with what replaced it, on a later tick.
+        if offered.is_none() {
+            inner.install_requested = None;
+        }
+        inner.available = offered;
+        if manual {
+            return Err(format!(
+                "candidate_changed: {} is no longer offered to this host",
+                release.version
+            ));
+        }
+        Ok(false)
     }
 
     /// Install a specific user-confirmed version (and optional artifact digest)
@@ -962,7 +1024,7 @@ impl HostUpdater {
         }
         let guard = self.begin(UpdatePhase::Downloading)?;
         self.inner.lock().waiting_for = None;
-        let settings = self.store.load();
+        let settings = self.store.load()?;
         let prepared = match agent
             .0
             .ask(AgentRequest::Prepare(UpdateRequest {
@@ -971,12 +1033,19 @@ impl HostUpdater {
                 manual,
                 current_version: self.install.version.clone(),
                 expect_version: release.version.clone(),
+                expect_artifact: Some(release_artifact_id(release)),
             }))
             .await
         {
             Ok(AgentResponse::Prepared(prepared)) => prepared,
             Ok(AgentResponse::Refused { error, code }) => {
                 let message = format!("the deploy agent refused: {error}");
+                if code.as_deref() == Some(CANDIDATE_CHANGED) {
+                    // What this host found is out of date: the next request
+                    // looks again, and its owner confirms what that finds.
+                    self.inner.lock().available = None;
+                    return Err(format!("candidate_changed: {message}"));
+                }
                 // Only a code the device knows is kept: the status it
                 // reports is a closed contract.
                 self.inner.lock().refusal = code
@@ -997,6 +1066,18 @@ impl HostUpdater {
         if !self.still_wanted(manual) {
             cancel_attempt(agent, &prepared.attempt_id).await;
             return self.withdrawn();
+        }
+        // The pull may have taken half an hour since the agent checked.
+        match self.still_offered(release, manual).await {
+            Ok(true) => {}
+            Ok(false) => {
+                cancel_attempt(agent, &prepared.attempt_id).await;
+                return Ok(());
+            }
+            Err(error) => {
+                cancel_attempt(agent, &prepared.attempt_id).await;
+                return Err(error);
+            }
         }
         self.inner.lock().phase = Some(UpdatePhase::Installing);
         let writes = match self.deps.writes.pause().await {
@@ -1190,6 +1271,9 @@ impl HostUpdater {
             inner.phase = Some(UpdatePhase::WaitingForIdle);
             return Ok(());
         }
+        if !self.still_offered(release, manual).await? {
+            return Ok(());
+        }
         let writes = self.deps.writes.pause().await?;
         let refreshed = self.deps.idle.refresh_before_switch().await;
         let report = self.deps.idle.report(self.now());
@@ -1249,39 +1333,59 @@ impl HostUpdater {
         loop {
             self.refresh_agent().await;
             let now = self.now();
-            let settings = self.store.load();
             let due = {
-                let inner = self.inner.lock();
-                settings.auto_update && inner.trial.is_none() && !inner.rollback_failed && now >= inner.next_check_at
+                let mut inner = self.inner.lock();
+                let due = self.checks_itself(&inner) && now >= inner.next_check_at;
+                if due {
+                    // Before the check: a channel changed while it runs asks
+                    // for another one right after it.
+                    let jitter = rand::random::<u64>() % (30 * 60 * 1000);
+                    inner.next_check_at = now + CHECK_INTERVAL.as_millis() as i64 + jitter as i64;
+                }
+                due
             };
             if due {
                 match self.check(false).await {
-                    Ok(status) if status.available.is_some() => {
+                    Ok(_) => {
                         let mut inner = self.inner.lock();
-                        inner.install_requested.get_or_insert(false);
+                        if inner.available.is_some() {
+                            inner.install_requested.get_or_insert(false);
+                        }
                     }
-                    Ok(_) => {}
                     Err(error) => log::info!("host update: check failed: {error}"),
                 }
-                let jitter = rand::random::<u64>() % (30 * 60 * 1000);
-                self.inner.lock().next_check_at =
-                    self.now() + CHECK_INTERVAL.as_millis() as i64 + jitter as i64;
             }
             self.tick().await;
-            let wait = {
-                let inner = self.inner.lock();
-                if inner.install_requested.is_some() || inner.activation_deadline.is_some() {
-                    IDLE_POLL
-                } else {
-                    let until = (inner.next_check_at - self.now()).max(1_000) as u64;
-                    Duration::from_millis(until.min(15 * 60 * 1000))
-                }
-            };
-            tokio::select! {
-                () = tokio::time::sleep(wait) => {}
-                () = self.wake.notified() => {}
+            match self.next_wake() {
+                Some(wait) => tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = self.wake.notified() => {}
+                },
+                None => self.wake.notified().await,
             }
         }
+    }
+
+    /// Whether this host looks for updates on its own now.
+    fn checks_itself(&self, inner: &Inner) -> bool {
+        self.auto_update() && inner.trial.is_none() && !inner.rollback_failed
+    }
+
+    /// How long until the background loop has something to do, or `None` when
+    /// only a request, a settings change or the end of a trial gives it work
+    /// (each wakes it).
+    fn next_wake(&self) -> Option<Duration> {
+        let inner = self.inner.lock();
+        if inner.install_requested.is_some()
+            || inner.activation_deadline.is_some()
+            || self.store.load().is_err()
+        {
+            return Some(IDLE_POLL);
+        }
+        self.checks_itself(&inner).then(|| {
+            let until = u64::try_from(inner.next_check_at - self.now()).unwrap_or(0);
+            Duration::from_millis(until).min(CHECK_WAKE)
+        })
     }
 
     /// Prove a new version (this process): commit once its brain has stayed
@@ -1337,6 +1441,7 @@ impl HostUpdater {
         match outcome {
             Ok(Some(outcome)) => {
                 self.inner.lock().trial = None;
+                self.wake.notify_one();
                 if result.is_err() {
                     log::error!(
                         "host update: {} rolled back to {}: {}",
@@ -1375,6 +1480,7 @@ impl HostUpdater {
                         inner.last_error = Some(error.clone());
                     } else {
                         inner.trial = None;
+                        self.wake.notify_one();
                     }
                 }
                 // Only restart when `current` clearly resolved to another version;
@@ -1464,11 +1570,20 @@ mod tests {
         archive: Mutex<Option<PathBuf>>,
         rollout_queries: Mutex<Vec<RolloutQuery>>,
         downloads: AtomicUsize,
+        /// Runs while a catalog answer is on its way.
+        on_catalog: Mutex<Option<Hook>>,
+        /// Runs once an archive has arrived.
+        on_download: Mutex<Option<Hook>>,
     }
+
+    type Hook = Box<dyn Fn() + Send + Sync>;
 
     #[async_trait]
     impl UpdateNetwork for FakeNetwork {
         async fn catalog(&self, _channel: &str) -> Result<Option<Value>, String> {
+            if let Some(hook) = self.on_catalog.lock().as_ref() {
+                hook();
+            }
             Ok(self.catalog.lock().clone())
         }
 
@@ -1480,9 +1595,11 @@ mod tests {
         async fn download(&self, _url: &str, destination: &Path, _max: u64) -> Result<(), String> {
             self.downloads.fetch_add(1, Ordering::SeqCst);
             let source = self.archive.lock().clone().ok_or("no archive")?;
-            std::fs::copy(source, destination)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+            std::fs::copy(source, destination).map_err(|error| error.to_string())?;
+            if let Some(hook) = self.on_download.lock().as_ref() {
+                hook();
+            }
+            Ok(())
         }
     }
 
@@ -1709,7 +1826,241 @@ mod tests {
         assert_eq!(status.channel_set_by.as_deref(), Some("owner-phone"));
         assert!(status.available.is_none());
         // Settings outlive the process.
-        assert_eq!(h.updater.settings().channel, "beta");
+        assert_eq!(h.updater.settings().unwrap().channel, "beta");
+    }
+
+    fn publish(network: &FakeNetwork, channel: &str, artifact_sha: &str, version: u64) {
+        *network.catalog.lock() = Some(sign_bundle(
+            host_release_entries(
+                "1.5.0",
+                channel,
+                TARGET,
+                json!({ "url": "https://example.test/host.tar.gz", "sha256": artifact_sha }),
+            ),
+            version,
+            chrono::DateTime::from_timestamp_millis(BASE_MS).unwrap(),
+        ));
+    }
+
+    /// H07: a beta answer that arrives after the owner moved the host to
+    /// stable is neither offered nor queued, and stable is asked right away.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_for_a_channel_the_host_left_is_dropped() {
+        let h = harness();
+        h.updater.configure(Some("beta"), None, None).unwrap();
+        publish(&h.network, "beta", &h.archive_sha, 1);
+        let updater = Arc::downgrade(&h.updater);
+        *h.network.on_catalog.lock() = Some(Box::new(move || {
+            if let Some(updater) = updater.upgrade() {
+                updater.configure(Some("stable"), None, None).unwrap();
+            }
+        }));
+        let status = h.updater.check(true).await.unwrap();
+        assert_eq!(status.channel, "stable");
+        assert!(status.available.is_none(), "beta is not offered on stable");
+        assert_eq!(status.last_checked_at, None, "stable was never asked");
+
+        // The background loop asks the new channel at once, not in six hours.
+        h.updater.configure(Some("beta"), None, None).unwrap();
+        let updater = Arc::downgrade(&h.updater);
+        let moved = AtomicUsize::new(0);
+        *h.network.on_catalog.lock() = Some(Box::new(move || {
+            if moved.fetch_add(1, Ordering::SeqCst) == 0 {
+                if let Some(updater) = updater.upgrade() {
+                    updater.configure(Some("stable"), None, None).unwrap();
+                }
+            }
+        }));
+        h.network.rollout_queries.lock().clear();
+        let task = tokio::spawn(Arc::clone(&h.updater).run());
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        task.abort();
+        assert!(!h.updater.status().install_requested);
+        assert_eq!(h.home.pending(), None);
+        assert!(h.updater.status().last_checked_at.is_some());
+    }
+
+    /// H04: with automatic updates off nothing is due, so the loop sleeps
+    /// until something changes; turning them on checks at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_host_with_updates_off_sleeps_until_they_are_turned_on() {
+        let h = compose_harness();
+        h.updater.configure(None, Some(false), None).unwrap();
+        let task = tokio::spawn(Arc::clone(&h.updater).run());
+        tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+        let asked = h.agent.asked.lock().len();
+        assert!(asked <= 2, "the agent was asked {asked} times in a day");
+        assert!(h.network.rollout_queries.lock().is_empty());
+
+        h.idle.set(vec![IdleReport { jobs: 1, ..quiet() }]);
+        h.updater.configure(None, Some(true), None).unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(h.network.rollout_queries.lock().len(), 1);
+        assert!(h.updater.status().install_requested);
+        task.abort();
+    }
+
+    /// H04: a host whose version is on trial has no check to wait for either,
+    /// and resumes checking once the trial commits.
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_trial_wakes_the_background_loop() {
+        let h = harness();
+        let pending = switched(&h);
+        h.updater.inner.lock().trial = Some(pending.clone());
+        assert_eq!(h.updater.next_wake(), None);
+        let task = tokio::spawn(Arc::clone(&h.updater).run());
+        tokio::time::sleep(super::FIRST_CHECK_DELAY).await;
+        assert!(h.network.rollout_queries.lock().is_empty());
+        Arc::clone(&h.updater)
+            .supervise_trial(
+                h.home.clone(),
+                pending,
+                Arc::new(FixedHealth(TrialSignal::Healthy)),
+                Duration::from_secs(1),
+                Duration::from_secs(5),
+            )
+            .await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!h.network.rollout_queries.lock().is_empty());
+        task.abort();
+    }
+
+    /// H06: a release that waited for idle is asked about again before it is
+    /// switched to: its rollout may have been paused meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_release_whose_rollout_paused_is_not_installed() {
+        for manual in [false, true] {
+            let h = harness();
+            h.idle.set(vec![IdleReport { jobs: 1, ..quiet() }]);
+            h.updater.check(manual).await.unwrap();
+            h.updater.inner.lock().install_requested = Some(manual);
+            h.updater.tick().await;
+            assert_eq!(h.updater.status().phase, UpdatePhase::WaitingForIdle);
+
+            *h.network.rollout.lock() = None;
+            h.idle.set(vec![quiet()]);
+            h.updater.tick().await;
+            assert_eq!(h.home.pending(), None);
+            assert_eq!(h.restarts.load(Ordering::SeqCst), 0);
+            assert_eq!(h.writes.0.load(Ordering::SeqCst), 0, "writes never paused");
+            let status = h.updater.status();
+            assert!(!status.install_requested);
+            assert!(status.available.is_none());
+            assert_eq!(status.phase, UpdatePhase::Idle);
+            assert_eq!(
+                status
+                    .last_error
+                    .is_some_and(|error| error.contains("candidate_changed")),
+                manual,
+                "only the owner who asked is told"
+            );
+        }
+    }
+
+    /// H06: the same for a pause that lands while the archive downloads.
+    #[tokio::test(start_paused = true)]
+    async fn a_rollout_paused_during_the_download_is_not_installed() {
+        let h = harness();
+        h.updater.request_install().await.unwrap();
+        let network = Arc::downgrade(&h.network);
+        *h.network.on_download.lock() = Some(Box::new(move || {
+            if let Some(network) = network.upgrade() {
+                *network.rollout.lock() = None;
+            }
+        }));
+        h.updater.tick().await;
+        assert_eq!(h.network.downloads.load(Ordering::SeqCst), 1);
+        assert_eq!(h.home.pending(), None);
+        assert_eq!(h.restarts.load(Ordering::SeqCst), 0);
+    }
+
+    /// H06 on Compose: the pull can take as long as any wait for idle.
+    #[tokio::test(start_paused = true)]
+    async fn a_rollout_paused_during_the_pull_is_not_activated() {
+        let h = compose_harness();
+        h.updater.request_install().await.unwrap();
+        let network = Arc::downgrade(&h.network);
+        *h.agent.on_prepare.lock() = Some(Box::new(move || {
+            if let Some(network) = network.upgrade() {
+                *network.rollout.lock() = None;
+            }
+        }));
+        h.updater.tick().await;
+        assert!(h.agent.activates().is_empty());
+        assert_eq!(h.agent.cancels().len(), 1);
+        assert_eq!(h.writes.held(), 0);
+        assert!(h
+            .updater
+            .status()
+            .last_error
+            .unwrap()
+            .contains("candidate_changed"));
+    }
+
+    /// H08: an agent that finds another image than the one confirmed makes the
+    /// host forget what it found, so the owner is asked about the new one.
+    #[tokio::test(start_paused = true)]
+    async fn an_image_the_agent_no_longer_finds_must_be_confirmed_again() {
+        let h = compose_harness();
+        h.updater.check(true).await.unwrap();
+        let confirmed = format!("sha256:{}", "b".repeat(64));
+        h.updater
+            .request_install_checked("1.5.0", Some(&confirmed))
+            .await
+            .unwrap();
+        *h.agent.prepare_answer.lock() = Ok(AgentResponse::Refused {
+            error: "another image".into(),
+            code: Some(super::CANDIDATE_CHANGED.into()),
+        });
+        h.updater.tick().await;
+        let status = h.updater.status();
+        assert!(status.available.is_none());
+        assert!(!status.install_requested);
+        assert!(status.last_error.unwrap().contains("candidate_changed"));
+        assert_eq!(status.last_error_code, None);
+
+        let replaced = format!("sha256:{}", "c".repeat(64));
+        *h.network.catalog.lock() = Some(sign_bundle(
+            host_release_entries(
+                "1.5.0",
+                "stable",
+                IMAGE_TARGET,
+                json!({ "image": "ghcr.io/x/cognia-server", "digest": replaced }),
+            ),
+            2,
+            chrono::DateTime::from_timestamp_millis(BASE_MS).unwrap(),
+        ));
+        h.network.rollout.lock().as_mut().unwrap().digest = Some(replaced.clone());
+        assert!(h
+            .updater
+            .request_install_checked("1.5.0", Some(&confirmed))
+            .await
+            .unwrap_err()
+            .contains("candidate_changed"));
+        let offered = h.updater.status().available.unwrap();
+        assert_eq!(offered.artifact_id, Some(replaced));
+    }
+
+    /// H12: unreadable settings are reported and turn nothing on.
+    #[tokio::test]
+    async fn unreadable_settings_hold_automatic_updates_and_say_why() {
+        let h = harness();
+        let file = h
+            ._tmp
+            .path()
+            .join("data")
+            .join("updates")
+            .join("host-update.json");
+        std::fs::create_dir_all(&file).unwrap();
+        let status = h.updater.status();
+        assert!(!status.auto_update);
+        assert!(status.last_error.unwrap().contains("could not be read"));
+        assert!(h.updater.configure(None, Some(true), None).is_err());
+        assert!(h.updater.check(true).await.is_err());
+        // Nothing announces that the disk recovered, so it is looked at again.
+        assert_eq!(h.updater.next_wake(), Some(super::IDLE_POLL));
+        std::fs::remove_dir(&file).unwrap();
+        assert!(h.updater.status().auto_update);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1734,7 +2085,8 @@ mod tests {
         assert_eq!(h.updater.status().last_error, None);
         assert_eq!(h.network.downloads.load(Ordering::SeqCst), 1);
         assert_eq!(h.writes.0.load(Ordering::SeqCst), 1);
-        assert_eq!(h.home.current_version().as_deref(), Some("1.5.0"));
+        // The version it runs now stays `current` until the new one is proven.
+        assert_eq!(h.home.current_version().as_deref(), Some("1.4.0"));
         let pending = h.home.pending().unwrap();
         assert_eq!(
             (pending.from.as_str(), pending.to.as_str()),
@@ -1757,7 +2109,6 @@ mod tests {
         *h.idle.1.lock() = Ok(vec!["connector-runtime".into()]);
         h.updater.request_install().await.unwrap();
         h.updater.tick().await;
-        assert_eq!(h.home.current_version().as_deref(), Some("1.5.0"));
         assert_eq!(
             h.home.pending().unwrap().baseline_failed_required_runtimes,
             vec!["connector-runtime"]
@@ -1808,7 +2159,6 @@ mod tests {
         manual.idle.set(vec![no_brain]);
         manual.updater.request_install().await.unwrap();
         manual.updater.tick().await;
-        assert_eq!(manual.home.current_version().as_deref(), Some("1.5.0"));
         assert!(manual
             .home
             .pending()
@@ -1858,7 +2208,7 @@ mod tests {
         h.idle.set(vec![quiet()]);
         h.updater.tick().await;
         assert_eq!(h.network.downloads.load(Ordering::SeqCst), 1);
-        assert_eq!(h.home.current_version().as_deref(), Some("1.5.0"));
+        assert_eq!(h.home.pending().unwrap().to, "1.5.0");
         assert_eq!(h.restarts.load(Ordering::SeqCst), 1);
     }
 
@@ -1966,6 +2316,9 @@ mod tests {
     async fn a_native_rollback_that_fails_is_not_reported_as_rolled_back() {
         let h = harness();
         let pending = switched(&h);
+        // A commit cut short left `current` on the new version, and the old one
+        // is gone.
+        h.home.point_current_at("1.5.0").unwrap();
         std::fs::remove_dir_all(h.home.version_dir("1.4.0")).unwrap();
         let outcome = Arc::clone(&h.updater)
             .supervise_trial(
@@ -1983,7 +2336,15 @@ mod tests {
             h.home.pending().is_some(),
             "the marker stays for the next boot"
         );
-        assert_eq!(h.restarts.load(Ordering::SeqCst), 1);
+        // Neither a check nor a request starts anything over it.
+        assert_eq!(h.updater.status().phase, UpdatePhase::RollingBack);
+        for refused in [
+            h.updater.check(true).await,
+            h.updater.request_install().await,
+        ] {
+            assert!(refused.unwrap_err().contains("rollback did not finish"));
+        }
+        assert_eq!(h.updater.status().phase, UpdatePhase::RollingBack);
     }
 
     fn runtime_health(failed: &[&str]) -> crate::ws_bridge::BrainRuntimeHealth {
@@ -2233,7 +2594,7 @@ mod tests {
         asked: Mutex<Vec<AgentRequest>>,
         writes: Mutex<Option<Arc<FakeWrites>>>,
         held_at: Mutex<Vec<usize>>,
-        on_prepare: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+        on_prepare: Mutex<Option<Hook>>,
         /// Where the agent is once an `activate` reached it, answered or not.
         phase_after_activate: Mutex<Option<AgentPhase>>,
     }
@@ -2336,6 +2697,7 @@ mod tests {
         _tmp: tempfile::TempDir,
         agent: Arc<FakeAgent>,
         idle: Arc<FakeIdle>,
+        network: Arc<FakeNetwork>,
         writes: Arc<FakeWrites>,
         restarts: Arc<AtomicUsize>,
         updater: Arc<HostUpdater>,
@@ -2379,7 +2741,7 @@ mod tests {
             },
             Some(root()),
             HostUpdaterDeps {
-                network,
+                network: network.clone(),
                 idle: idle.clone(),
                 writes: writes.clone(),
                 restart: Arc::new(move || {
@@ -2392,6 +2754,7 @@ mod tests {
             _tmp: tmp,
             agent,
             idle,
+            network,
             writes,
             restarts,
             updater,
@@ -2420,7 +2783,11 @@ mod tests {
             ),
             ("1.4.0", "1.5.0", "stable", true)
         );
-        assert_eq!(request.bucket, h.updater.settings().rollout_bucket);
+        assert_eq!(request.bucket, h.updater.settings().unwrap().rollout_bucket);
+        assert_eq!(
+            request.expect_artifact.as_deref(),
+            Some(format!("sha256:{}", "b".repeat(64)).as_str())
+        );
         assert_eq!(
             h.agent.activates(),
             vec![AgentRequest::Activate(AttemptRef {
@@ -2785,22 +3152,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn boot_rollback_failure_keeps_supervision_and_blocks_new_updates() {
-        let h = harness();
-        h.updater
-            .record_boot_rollback_failure(None, "previous version dir missing".into());
-        let status = h.updater.status();
-        assert_eq!(status.phase, UpdatePhase::RollingBack);
-        assert!(status
-            .last_error
-            .as_deref()
-            .unwrap_or("")
-            .contains("previous version dir missing"));
-        let err = h.updater.request_install().await.unwrap_err();
-        assert!(err.contains("rollback did not finish"), "{err}");
-    }
-
-    #[tokio::test]
     async fn waiting_for_idle_refuses_to_install_if_available_drifts_past_confirmed_version() {
         let h = harness();
         h.idle.set(vec![IdleReport {
@@ -2830,7 +3181,7 @@ mod tests {
         }
         h.idle.set(vec![quiet()]);
         h.updater.tick().await;
-        assert_eq!(h.home.current_version().as_deref(), Some("1.4.0"));
+        assert_eq!(h.home.pending(), None);
         assert!(!h.updater.status().install_requested);
         assert!(h
             .updater
@@ -2839,22 +3190,6 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("candidate_changed"));
-    }
-
-    #[tokio::test]
-    async fn check_cannot_clear_rollback_failed_maintenance_when_trial_is_none() {
-        let h = harness();
-        h.updater
-            .record_boot_rollback_failure(None, "previous version dir missing".into());
-        let err = h.updater.check(true).await.unwrap_err();
-        assert!(err.contains("rollback did not finish"), "{err}");
-        let status = h.updater.status();
-        assert_eq!(status.phase, UpdatePhase::RollingBack);
-        assert!(status
-            .last_error
-            .as_deref()
-            .unwrap_or("")
-            .contains("previous version dir missing"));
     }
 
     #[tokio::test]

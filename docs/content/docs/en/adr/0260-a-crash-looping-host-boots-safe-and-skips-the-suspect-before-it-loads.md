@@ -88,7 +88,7 @@ A Brain start is unhealthy when any of these happens:
 
 Two unhealthy starts within ten minutes make the next spawn follow the policy: a suspect is skipped once, and with no suspect the Brain starts in safe boot. If a safe-boot Brain is also unhealthy and the budget is spent again within the window, the supervisor parks it the way it parks a refused Brain today; a single safe-boot crash long after the last one starts a new window instead. `cognia-server` stays up as the minimal diagnostic surface.
 
-The service manager catches only `cognia-server` itself: systemd units get `StartLimitIntervalSec=600` and `StartLimitBurst=5`, launchd plists get `ThrottleInterval=10`. Compose's `restart: unless-stopped` and the Kubernetes probes stay as they are; the in-process budget is the same inside a container.
+The service manager catches only `cognia-server` itself: systemd units get `StartLimitIntervalSec=600` and `StartLimitBurst=9` (five starts of the service's own, plus the four a failed self-update takes), launchd plists get `ThrottleInterval=10`. Compose's `restart: unless-stopped` and the Kubernetes probes stay as they are; the in-process budget is the same inside a container.
 
 On the desktop, the existing budgets stand: two unhealthy starts in ten minutes for the safe shell, and one automatic renderer reload in five minutes with a 15-second watchdog heartbeat.
 

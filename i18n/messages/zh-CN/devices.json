@@ -1146,6 +1146,8 @@
       "none": "未安装",
       "running": "{version}，运行中",
       "stopped": "{version}，已停止",
+      "stateUnknown": "{version}，服务管理器未能确认是否在运行",
+      "broken": "{version}，已安装但无法正常工作",
       "notReady": "{version}，运行中但未就绪",
       "safeMode": "{version}，安全模式运行中",
       "degraded": "{version}，运行中（已降级）",

@@ -58,6 +58,7 @@ function inspection(id: string, offers: InspectionView["offers"]): InspectionVie
     glibc: "2.35",
     freeBytes: 10_000_000_000,
     existing: null,
+    statusError: null,
     repairVersion: null,
     offers,
     notices: [],

@@ -910,7 +910,7 @@ async fn run_service_command(
     command: &ServiceCommand,
     local_account_id: Option<String>,
 ) -> Result<(), String> {
-    use cognia_host_service::{server, InstallerContext, ServicePlatform, SystemIo};
+    use cognia_host_service::{server, InstallerContext, ManagerState, ServicePlatform, SystemIo};
     let ctx = InstallerContext::current().map_err(|e| e.to_string())?;
     let platform = ServicePlatform::current().map_err(|e| e.to_string())?;
     match command {
@@ -1049,22 +1049,64 @@ async fn run_service_command(
                 } else {
                     "not installed"
                 },
-                if status.running {
-                    "running"
-                } else {
-                    "not running"
+                match &status.manager {
+                    ManagerState::Active => "running".to_owned(),
+                    ManagerState::Stopped => "not running".to_owned(),
+                    ManagerState::Unknown(why) => format!("unknown whether it runs ({why})"),
                 }
             );
             println!(
                 "Readiness:  {}",
                 describe(&probe_own_readiness(&data_dir, *port).await)
             );
+            for line in describe_history(&data_dir, chrono::Utc::now().timestamp_millis()) {
+                println!("{line}");
+            }
             Ok(())
         }
     }
 }
 
+use cognia_host_service::run_history::{self, RunEnd, RunRecorder};
 use cognia_host_service::server::Readiness;
+
+/// The last update and the recent runs of the server `data_dir` belongs to, for
+/// `service status`. `--json` has the same facts.
+fn describe_history(data_dir: &Path, now_ms: i64) -> Vec<String> {
+    /// Older runs are in `--json`.
+    const SHOWN: usize = 5;
+    let home = cognia_host_service::install_home::InstallHome::in_data_dir(data_dir);
+    let mut lines = Vec::new();
+    if let Some(update) = home.last_outcome() {
+        use cognia_host_service::install_home::UpdateResult;
+        lines.push(format!(
+            "Last update: {} -> {}, {}{}",
+            update.from,
+            update.to,
+            match update.result {
+                UpdateResult::Installed => "installed",
+                UpdateResult::RolledBack => "rolled back",
+                UpdateResult::RollbackFailed => "failed, and rolling back failed too",
+            },
+            update
+                .reason
+                .map(|reason| format!(": {reason}"))
+                .unwrap_or_default(),
+        ));
+    }
+    let running = cognia_host_service::server::read_serve_marker(data_dir);
+    let running = running.as_ref().map(|marker| marker.boot_id.as_str());
+    let runs = run_history::recent_runs(data_dir);
+    if !runs.is_empty() {
+        lines.push("Recent runs:".to_owned());
+        lines.extend(
+            runs.iter()
+                .take(SHOWN)
+                .map(|run| format!("  {}", run_history::describe(run, running, now_ms))),
+        );
+    }
+    lines
+}
 
 /// Readiness of the server `data_dir` runs: probed on `port`, else on the
 /// port that server recorded, and counted only when the answer comes from it
@@ -1300,6 +1342,7 @@ impl log::Log for StderrLogger {
                     *STDERR_COLOR.get().unwrap_or(&false),
                 )
             );
+            cognia_terminal::terminal_host_service::bound_owned_terminal_host_log();
             // Mirror `log::*` records into `cognia-structured.log` under the
             // shared per-target level filter + rotation + redaction writer.
             cognia_observability::logging::tracing_setup::record_log_record(record);
@@ -1400,6 +1443,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let cli = Cli::parse();
+    if matches!(cli.command, CliCommand::Serve { .. }) {
+        // Before anything that can fail or change state: a version on trial
+        // may not get through its own start (ADR-0224).
+        cognia_server::host_launch::settle_version(service_managed());
+    }
 
     if let CliCommand::DesktopHost {
         endpoint,
@@ -2767,6 +2815,12 @@ fn agent_session_store_path(data_dir: &Path) -> PathBuf {
     data_dir.join("cognia").join("agent-sessions.sqlite")
 }
 
+/// Whether a service manager starts this process again when it exits.
+fn service_managed() -> bool {
+    std::env::var(cognia_companion::host_update::SERVICE_MANAGED_ENV)
+        .is_ok_and(|value| value == "1")
+}
+
 /// How this host is installed, for its updater (ADR-0224).
 fn detect_host_install() -> cognia_companion::host_update::HostInstall {
     use cognia_companion::host_update;
@@ -2777,77 +2831,22 @@ fn detect_host_install() -> cognia_companion::host_update::HostInstall {
         .map(PathBuf::from);
     host_update::HostInstall::detect(&host_update::DetectInput {
         current_exe: exe.as_deref(),
-        service_managed: std::env::var(host_update::SERVICE_MANAGED_ENV)
-            .is_ok_and(|value| value == "1"),
+        service_managed: service_managed(),
         image_target: image_target.as_deref(),
         update_agent_socket: agent_socket.as_deref(),
         compiled_version: env!("CARGO_PKG_VERSION"),
     })
 }
 
-/// Outcome of checking a native host's pending update marker at boot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum HostUpdateBootState {
-    Steady,
-    Trial(cognia_host_service::install_home::PendingUpdate),
-    /// Boot-time rollback or marker settlement failed; keep supervision visible
-    /// instead of treating the process as steady (HU-15).
-    RollbackFailed {
-        pending: Option<cognia_host_service::install_home::PendingUpdate>,
-        error: String,
-    },
-}
-
-/// A pending update decides, before anything starts, whether this process is
-/// a new version on trial or a failed one that must hand back to the old.
-fn boot_host_update(
+/// The update this process is on trial for, on a native host.
+fn own_trial(
     install: &cognia_companion::host_update::HostInstall,
-) -> Result<HostUpdateBootState, String> {
-    use cognia_companion::host_update::InstallKind;
-    use cognia_host_service::install_home::BootDecision;
-    let InstallKind::Native(home) = &install.kind else {
-        return Ok(HostUpdateBootState::Steady);
-    };
-    match home.boot(&install.version, chrono::Utc::now().timestamp_millis()) {
-        Ok(BootDecision::Steady) => Ok(HostUpdateBootState::Steady),
-        Ok(BootDecision::Trial(pending)) => {
-            log::info!(
-                "host update: {} → {} on trial (boot {})",
-                pending.from,
-                pending.to,
-                pending.boots
-            );
-            Ok(HostUpdateBootState::Trial(pending))
-        }
-        Ok(BootDecision::RolledBack(outcome)) => Err(format!(
-            "host update: {} was rolled back to {} ({}); restarting into it",
-            outcome.to,
-            outcome.from,
-            outcome.reason.unwrap_or_default()
-        )),
-        Err(error) => {
-            let pending = home.pending();
-            let current = home.current_version();
-            // If rollback already moved `current` away from this failing binary
-            // before outcome persistence failed, exit so the service manager
-            // boots the rolled-back version instead of serving the broken one
-            // (matches `supervise_trial` in cognia-companion, HU-15).
-            if let Some(target) = current
-                .as_deref()
-                .filter(|v| *v != install.version.as_str())
-            {
-                return Err(format!(
-                    "host update: boot recovery failed after repointing current to {target} ({error}); restarting into it"
-                ));
-            }
-            log::error!(
-                "host update: boot recovery failed ({error}); entering supervised rollback-failed state"
-            );
-            Ok(HostUpdateBootState::RollbackFailed {
-                pending,
-                error: error.to_string(),
-            })
-        }
+) -> Result<Option<cognia_host_service::install_home::PendingUpdate>, String> {
+    match &install.kind {
+        cognia_companion::host_update::InstallKind::Native(home) => home
+            .trial_of(&install.version)
+            .map_err(|error| format!("host update: {error}")),
+        _ => Ok(None),
     }
 }
 
@@ -2857,7 +2856,7 @@ fn boot_host_update(
 fn start_host_updater(
     data_dir: &Path,
     install: cognia_companion::host_update::HostInstall,
-    boot_state: HostUpdateBootState,
+    trial: Option<cognia_host_service::install_home::PendingUpdate>,
     restart: tokio::sync::watch::Sender<bool>,
 ) {
     use cognia_companion::host_update::{
@@ -2888,20 +2887,14 @@ fn start_host_updater(
         },
     );
     host_update::install(Arc::clone(&updater));
-    match (boot_state, home) {
-        (HostUpdateBootState::Trial(pending), Some(home)) => {
-            tokio::spawn(Arc::clone(&updater).supervise_trial(
-                home,
-                pending,
-                Arc::new(updater::LiveTrialHealth),
-                std::time::Duration::from_secs(2),
-                updater::TRIAL_SETTLE,
-            ));
-        }
-        (HostUpdateBootState::RollbackFailed { pending, error }, _) => {
-            updater.record_boot_rollback_failure(pending, error);
-        }
-        _ => {}
+    if let (Some(pending), Some(home)) = (trial, home) {
+        tokio::spawn(Arc::clone(&updater).supervise_trial(
+            home,
+            pending,
+            Arc::new(updater::LiveTrialHealth),
+            std::time::Duration::from_secs(2),
+            updater::TRIAL_SETTLE,
+        ));
     }
     tokio::spawn(updater.run());
 }
@@ -2925,6 +2918,31 @@ fn configured_exec_backend(
 }
 
 // Keep the validated boot context and existing independent Serve flags explicit.
+/// Keep `run_history` current until `ended` says how the run ends.
+async fn record_run(data_dir: PathBuf, mut ended: tokio::sync::oneshot::Receiver<RunEnd>) {
+    let now_ms = || chrono::Utc::now().timestamp_millis();
+    let mut recorder = RunRecorder::begin(
+        &data_dir,
+        cognia_companion::healthz::boot_id(),
+        env!("CARGO_PKG_VERSION"),
+        now_ms(),
+    );
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                recorder.observe(cognia_companion::healthz::work_blocker().as_deref(), now_ms());
+            }
+            end = &mut ended => {
+                // The sender is gone only when serving itself failed.
+                recorder.end(end.unwrap_or(RunEnd::Crashed), now_ms());
+                return;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_serve(
     store: &std::sync::Arc<SqliteAppStore>,
@@ -2941,7 +2959,6 @@ async fn run_serve(
     cognia_companion::person_partition::host_booted_at_ms();
     // A production stack runs only digest-pinned images.
     cognia_server::deployment_images::check_environment()?;
-    // ADR-0224: before anything starts, settle a pending update.
     cognia_external_agent::person_workspace::person_workspace_max_bytes()?; // P6d boot validation, even without a brain.
     let execution_setting = match std::env::var("COGNIA_EXECUTION") {
         Ok(value) => Some(value),
@@ -2953,7 +2970,7 @@ async fn run_serve(
     let execution =
         cognia_sandbox_pool::boot::ExecutionSetting::parse(execution_setting.as_deref())?;
     let host_install = detect_host_install();
-    let host_update_trial = boot_host_update(&host_install)?;
+    let host_update_trial = own_trial(&host_install)?;
     let (restart_for_update, mut restart_requested) = tokio::sync::watch::channel(false);
 
     // Config validation BEFORE anything is installed: a typo'd Lark base
@@ -3596,6 +3613,9 @@ async fn run_serve(
         host_update_trial,
         restart_for_update,
     );
+    // F03: what this run goes through, for `service status`.
+    let (end_run, run_ended) = tokio::sync::oneshot::channel();
+    let run_history = tokio::spawn(record_run(data_dir.clone(), run_ended));
     log::info!("press Ctrl-C (or send SIGTERM) to stop.");
 
     // Block until SIGINT / SIGTERM (Ctrl-C on Windows), or until the updater
@@ -3617,6 +3637,12 @@ async fn run_serve(
             "shutting down…"
         }
     );
+    let _ = end_run.send(if restarting {
+        RunEnd::RestartedForUpdate
+    } else {
+        RunEnd::Stopped
+    });
+    let _ = run_history.await;
     // Withdraw the advertisement first so no scanner offers a Host that is
     // already refusing connections.
     mdns.stop();
@@ -3740,6 +3766,32 @@ async fn run_serve(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn service_status_tells_the_last_update_and_how_recent_runs_went() {
+        use super::{describe_history, RunEnd, RunRecorder};
+        let dir = tempfile::tempdir().unwrap();
+        assert!(describe_history(dir.path(), 0).is_empty());
+
+        let mut run = RunRecorder::begin(dir.path(), "boot-a", "1.4.0", 0);
+        run.observe(None, 3_000);
+        run.end(RunEnd::Stopped, 60_000);
+        let install = dir.path().join("install");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(
+            install.join("last-update.json"),
+            r#"{"attemptId":"a","from":"1.3.0","to":"1.4.0","result":"rolled-back","reason":"it did not become healthy in time","atMs":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            describe_history(dir.path(), 90_000),
+            [
+                "Last update: 1.3.0 -> 1.4.0, rolled back: it did not become healthy in time",
+                "Recent runs:",
+                "  1.4.0 stopped after 1m00s, ready in 3s",
+            ]
+        );
+    }
+
+    #[test]
     fn p6d_person_workspace_quota_is_validated_before_runtime_installation() {
         assert!(
             cognia_external_agent::person_workspace::person_workspace_max_bytes_from(Some(
@@ -3859,10 +3911,10 @@ mod tests {
     }
 
     use super::{
-        agent_session_store_path, boot_host_update, browser_plane_base_url, color_enabled,
+        agent_session_store_path, browser_plane_base_url, color_enabled,
         encode_pair_invitation_payload, encode_running_pair_invitation, format_log_line,
         lark_entry, plugin_storage_dir, report_lark_env, resolve_server_log_level, run_devices_admin,
-        Cli, CliCommand, DevicesCommand, HostUpdateBootState, ProfilesCommand,
+        Cli, CliCommand, DevicesCommand, ProfilesCommand,
     };
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use clap::Parser;
@@ -5034,146 +5086,6 @@ mod tests {
             .unwrap());
 
         install_security_store(None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn boot_host_update_retains_rollback_failed_supervision_on_boot_error() {
-        use cognia_companion::host_update::{HostInstall, InstallKind};
-        use cognia_host_service::install_home::{ExpectedRelease, InstallHome, UpdateResult};
-        use cognia_host_service::test_support::{write_archive, write_install, TEST_CATALOG_HASH};
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let unpacked = tmp.path().join("unpacked");
-        write_install(&unpacked, "1.4.0", "linux-x64");
-        let home = InstallHome::in_data_dir(&tmp.path().join("data"));
-        home.adopt(&unpacked).unwrap();
-
-        let (archive, sha256) = write_archive(tmp.path(), "1.5.0", "linux-x64", |_| {});
-        home.stage_archive(
-            &archive,
-            &ExpectedRelease {
-                version: "1.5.0".into(),
-                target: "linux-x64".into(),
-                sha256,
-                contract_version: 3,
-                catalog_hash: TEST_CATALOG_HASH.into(),
-            },
-        )
-        .unwrap();
-        // Start a trial whose deadline is already in the past, then remove the
-        // previous version directory so rollback fails at boot (HU-15).
-        home.begin_switch("1.5.0", 1_000, 1, Vec::new()).unwrap();
-        std::fs::remove_dir_all(home.version_dir("1.4.0")).unwrap();
-
-        let install = HostInstall {
-            kind: InstallKind::Native(home.clone()),
-            version: "1.5.0".into(),
-            target: Some("linux-x64".into()),
-        };
-        let state = boot_host_update(&install).expect("boot should enter maintenance, not panic");
-        match state {
-            HostUpdateBootState::RollbackFailed { pending, error } => {
-                assert!(pending.is_some(), "pending marker must stay present");
-                assert!(!error.is_empty());
-            }
-            other => panic!("expected RollbackFailed, got {other:?}"),
-        }
-        assert_eq!(home.current_version().as_deref(), Some("1.5.0"));
-        assert_eq!(
-            home.last_outcome().unwrap().result,
-            UpdateResult::RollbackFailed
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn boot_host_update_restarts_into_old_version_when_repoint_succeeded_before_finish_failed() {
-        use cognia_companion::host_update::{HostInstall, InstallKind};
-        use cognia_host_service::install_home::{ExpectedRelease, InstallHome};
-        use cognia_host_service::test_support::{write_archive, write_install, TEST_CATALOG_HASH};
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let unpacked = tmp.path().join("unpacked");
-        write_install(&unpacked, "1.4.0", "linux-x64");
-        let home = InstallHome::in_data_dir(&tmp.path().join("data"));
-        home.adopt(&unpacked).unwrap();
-
-        let (archive, sha256) = write_archive(tmp.path(), "1.5.0", "linux-x64", |_| {});
-        home.stage_archive(
-            &archive,
-            &ExpectedRelease {
-                version: "1.5.0".into(),
-                target: "linux-x64".into(),
-                sha256,
-                contract_version: 3,
-                catalog_hash: TEST_CATALOG_HASH.into(),
-            },
-        )
-        .unwrap();
-        // Start an already-expired trial, then replace last-update.json with a
-        // directory so `point_current_at("1.4.0")` succeeds while `finish()`
-        // fails to persist the outcome (HU-15).
-        home.begin_switch("1.5.0", 1_000, 1, Vec::new()).unwrap();
-        let outcome_path = tmp
-            .path()
-            .join("data")
-            .join("install")
-            .join("last-update.json");
-        std::fs::create_dir_all(&outcome_path).unwrap();
-
-        let install = HostInstall {
-            kind: InstallKind::Native(home.clone()),
-            version: "1.5.0".into(),
-            target: Some("linux-x64".into()),
-        };
-        let err = boot_host_update(&install)
-            .expect_err("must exit to restart into 1.4.0 once current repointed");
-        assert!(err.contains("1.4.0"), "{err}");
-        assert_eq!(home.current_version().as_deref(), Some("1.4.0"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn boot_host_update_stays_in_rollback_failed_when_current_symlink_is_missing() {
-        use cognia_companion::host_update::{HostInstall, InstallKind};
-        use cognia_host_service::install_home::{ExpectedRelease, InstallHome};
-        use cognia_host_service::test_support::{write_archive, write_install, TEST_CATALOG_HASH};
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let unpacked = tmp.path().join("unpacked");
-        write_install(&unpacked, "1.4.0", "linux-x64");
-        let home = InstallHome::in_data_dir(&tmp.path().join("data"));
-        home.adopt(&unpacked).unwrap();
-
-        let (archive, sha256) = write_archive(tmp.path(), "1.5.0", "linux-x64", |_| {});
-        home.stage_archive(
-            &archive,
-            &ExpectedRelease {
-                version: "1.5.0".into(),
-                target: "linux-x64".into(),
-                sha256,
-                contract_version: 3,
-                catalog_hash: TEST_CATALOG_HASH.into(),
-            },
-        )
-        .unwrap();
-        home.begin_switch("1.5.0", 1_000, 60_000, Vec::new())
-            .unwrap();
-        // Remove both the previous version and the `current` symlink so
-        // `current_version()` resolves to `None` and repointing fails.
-        std::fs::remove_dir_all(home.version_dir("1.4.0")).unwrap();
-        std::fs::remove_file(tmp.path().join("data").join("install").join("current")).unwrap();
-
-        let install = HostInstall {
-            kind: InstallKind::Native(home.clone()),
-            version: "1.5.0".into(),
-            target: Some("linux-x64".into()),
-        };
-        let state = boot_host_update(&install)
-            .expect("missing current symlink must enter RollbackFailed instead of crash-looping");
-        assert!(matches!(state, HostUpdateBootState::RollbackFailed { .. }));
-        assert_eq!(home.current_version(), None);
     }
 
     #[test]

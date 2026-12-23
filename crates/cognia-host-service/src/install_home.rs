@@ -3,13 +3,17 @@
 //!
 //! A native host runs from `<data dir>/install/current`, a symlink to one of
 //! `<data dir>/install/versions/<version>`. The service definition names only
-//! `current`, so an update is: stage the new version beside the running one,
-//! write a pending-update marker, repoint `current` in one rename, and let the
-//! service manager restart the process. The new process starts as a *trial*:
-//! it commits once its server is ready and its brain accepted, or rolls
-//! `current` back to the version it came from. A trial that never gets that
-//! far (it crashes on every boot, or runs past its deadline) is rolled back at
-//! the next boot, before the server starts.
+//! `current`, and `current` always names a version that has proven itself. An
+//! update is: stage the new version beside the running one, write a
+//! pending-update marker and let the service manager restart the process. That
+//! start runs the proven binary, which counts the attempt and replaces itself
+//! with the new version ([`InstallHome::launch`]): the *trial*. The trial moves
+//! `current` to itself once its server is ready and its brain accepted, or
+//! drops the marker. One that never gets that far (it cannot be executed, dies
+//! at any point of its start, or runs past its deadline) is given up by the
+//! proven binary at a later start, which then simply keeps running: giving up
+//! needs nothing from the new version and no further start from the service
+//! manager.
 //!
 //! Everything a release is checked against comes from the signed catalog
 //! (`cognia-update-catalog`): the archive's sha256, and the version, platform
@@ -31,7 +35,7 @@ use crate::server::HostLayout;
 pub const INSTALL_HOME_DIR: &str = "install";
 /// The file every host install carries (`scripts/build/package-host-archive.mjs`).
 pub const MANIFEST_FILE: &str = "host-manifest.json";
-/// Boots a trial gets before it is judged failed: a version that cannot stay
+/// Starts a trial gets before it is judged failed: a version that cannot stay
 /// up long enough to be judged must not keep the host down.
 pub const MAX_TRIAL_BOOTS: u32 = 3;
 /// Largest archive a host unpacks (the real one is about 150 MiB).
@@ -41,6 +45,8 @@ pub const VERSIONS_DIR: &str = "versions";
 /// The link the service runs through: `<home>/current/bin/cognia-server`.
 pub const CURRENT_LINK: &str = "current";
 const PENDING_FILE: &str = "pending-update.json";
+/// Where a marker that cannot be read is kept for diagnosis.
+const UNREADABLE_PENDING_FILE: &str = "pending-update.unreadable.json";
 const OUTCOME_FILE: &str = "last-update.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -141,7 +147,7 @@ pub struct ExpectedRelease {
     pub catalog_hash: String,
 }
 
-/// An update between switching `current` and the new version proving itself.
+/// An update between its restart and the new version proving itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingUpdate {
@@ -151,7 +157,7 @@ pub struct PendingUpdate {
     pub started_at_ms: i64,
     /// The trial fails when it has not committed by then.
     pub deadline_ms: i64,
-    /// Boots of `to` so far.
+    /// Starts of `to` so far.
     #[serde(default)]
     pub boots: u32,
     /// Required runtime failures observed before replacing the old version.
@@ -183,17 +189,21 @@ pub struct UpdateOutcome {
     pub at_ms: i64,
 }
 
-/// What a booting process must do about a pending update.
+/// Which version a service start runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BootDecision {
-    /// No update in progress.
-    Steady,
-    /// This process is the new version on trial: run, and commit once healthy
-    /// or roll back by the deadline.
-    Trial(PendingUpdate),
-    /// The trial failed and `current` points back at the old version. Exit, so
-    /// the service manager starts it.
-    RolledBack(UpdateOutcome),
+pub enum Launch {
+    /// The one that is starting.
+    This,
+    /// Another installed one: replace this process with its server.
+    Version(String),
+}
+
+/// What [`InstallHome::launch`] settled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchDecision {
+    pub launch: Launch,
+    /// What the operator should find in the log.
+    pub note: Option<String>,
 }
 
 /// `<data dir>/install`.
@@ -215,6 +225,8 @@ pub struct AdoptedInstall<'a> {
     /// `(backup_path, destination_path)` when a same-version repair replaced
     /// an existing directory under `versions/<version>`.
     replaced_backup: Option<(PathBuf, PathBuf)>,
+    /// The marker of the self-update this install overrode.
+    superseded_update: Option<Vec<u8>>,
 }
 
 impl AdoptedInstall<'_> {
@@ -260,6 +272,11 @@ impl AdoptedInstall<'_> {
                         errors.push(format!("remove {}: {error}", link.display()));
                     }
                 }
+            }
+        }
+        if let Some(marker) = self.superseded_update.take() {
+            if let Err(error) = write_durably(&self.home.pending_path(), &marker) {
+                errors.push(format!("restore the pending update: {error}"));
             }
         }
         if errors.is_empty() {
@@ -432,22 +449,24 @@ impl InstallHome {
                 replaced_backup = Some((backup, destination));
             }
         }
-        if let Err(error) = self.point_current_at(&manifest.version) {
-            let mut adopted = AdoptedInstall {
-                home: self,
-                version: manifest.version,
-                previous_version,
-                replaced_backup,
-            };
-            let _ = adopted.rollback();
-            return Err(error);
-        }
-        Ok(AdoptedInstall {
+        let mut adopted = AdoptedInstall {
             home: self,
             version: manifest.version,
             previous_version,
             replaced_backup,
-        })
+            superseded_update: None,
+        };
+        // An operator's install overrides a self-update in progress: left in
+        // place, the marker would start that update's version instead.
+        let switched = self.take_pending_marker().and_then(|marker| {
+            adopted.superseded_update = marker;
+            self.point_current_at(&adopted.version)
+        });
+        if let Err(error) = switched {
+            let _ = adopted.rollback();
+            return Err(error);
+        }
+        Ok(adopted)
     }
 
     /// Move a complete, checked `staged` tree to `destination`. An existing
@@ -548,20 +567,56 @@ impl InstallHome {
         result
     }
 
+    fn pending_path(&self) -> PathBuf {
+        self.root.join(PENDING_FILE)
+    }
+
+    /// The update in progress, told apart from a marker that is there but
+    /// cannot be read.
+    pub fn read_pending(&self) -> Result<Option<PendingUpdate>, InstallHomeError> {
+        let path = self.pending_path();
+        let raw = match std::fs::read(&path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(format!("read {}", path.display()))(error)),
+        };
+        serde_json::from_slice(&raw).map(Some).map_err(|error| {
+            invalid(format!(
+                "{} is not a pending update: {error}",
+                path.display()
+            ))
+        })
+    }
+
+    /// The readable update in progress, for display. Whatever decides which
+    /// version runs uses [`Self::read_pending`].
     pub fn pending(&self) -> Option<PendingUpdate> {
-        read_json(&self.root.join(PENDING_FILE))
+        self.read_pending().ok().flatten()
+    }
+
+    /// Remove the marker, whatever it holds, and return its bytes.
+    fn take_pending_marker(&self) -> Result<Option<Vec<u8>>, InstallHomeError> {
+        let path = self.pending_path();
+        let raw = match std::fs::read(&path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(format!("read {}", path.display()))(error)),
+        };
+        std::fs::remove_file(&path).map_err(io_error(format!("remove {}", path.display())))?;
+        Ok(Some(raw))
     }
 
     pub fn last_outcome(&self) -> Option<UpdateOutcome> {
-        read_json(&self.root.join(OUTCOME_FILE))
+        let raw = std::fs::read(self.root.join(OUTCOME_FILE)).ok()?;
+        serde_json::from_slice(&raw).ok()
     }
 
     fn record(&self, outcome: &UpdateOutcome) -> Result<(), InstallHomeError> {
         write_json(&self.root.join(OUTCOME_FILE), outcome)
     }
 
-    /// Switch to a staged version: mark the update pending, then repoint
-    /// `current`. The caller exits next so the service manager restarts on it.
+    /// Mark a staged version as the one to try. The caller exits next; the
+    /// service manager's restart then starts the trial ([`Self::launch`]).
     pub fn begin_switch(
         &self,
         to: &str,
@@ -587,84 +642,144 @@ impl InstallHome {
             boots: 0,
             baseline_failed_required_runtimes,
         };
-        write_json(&self.root.join(PENDING_FILE), &pending)?;
-        if let Err(error) = self.point_current_at(to) {
-            let _ = std::fs::remove_file(self.root.join(PENDING_FILE));
-            return Err(error);
-        }
+        write_json(&self.pending_path(), &pending)?;
         Ok(pending)
     }
 
-    /// Decide, at boot, what a pending update means for this process.
-    pub fn boot(
-        &self,
-        running_version: &str,
-        now_ms: i64,
-    ) -> Result<BootDecision, InstallHomeError> {
-        let Some(mut pending) = self.pending() else {
-            return Ok(BootDecision::Steady);
+    /// Decide which version this service start runs, and account for it before
+    /// that version gets to run. `running` is the version directory this
+    /// process was started from. A caller that cannot start the returned
+    /// version calls [`Self::roll_back`] and carries on.
+    pub fn launch(&self, running: &str, now_ms: i64) -> LaunchDecision {
+        let this = |note: Option<String>| LaunchDecision {
+            launch: Launch::This,
+            note,
         };
-        if self.current_version().as_deref() != Some(pending.to.as_str())
-            || running_version != pending.to
-        {
-            // Point `current` back to `pending.from` BEFORE recording `RolledBack`
-            // and clearing `pending.json` (HU-16). If repointing fails, record
-            // `RollbackFailed` and keep `pending.json` so the next boot does not
-            // mistake an unrolled-back target for `Steady`.
-            if self.current_version().as_deref() != Some(pending.from.as_str()) {
-                if let Err(error) = self.point_current_at(&pending.from) {
-                    let _ = self.record_rollback_failed(
-                        &pending,
-                        format!("{} did not start; rollback failed: {error}", pending.to),
-                        now_ms,
-                    );
-                    return Err(error);
-                }
+        let mut pending = match self.read_pending() {
+            Ok(None) => return this(None),
+            Ok(Some(pending)) => pending,
+            // `current` never names an unproven version, so running it is
+            // right even when the marker cannot say what was on trial.
+            Err(error) => {
+                let kept = self.root.join(UNREADABLE_PENDING_FILE);
+                let kept = match std::fs::rename(self.pending_path(), &kept) {
+                    Ok(()) => format!("it was kept as {}", kept.display()),
+                    Err(rename) => format!("it could not be set aside: {rename}"),
+                };
+                return this(Some(format!(
+                    "the pending update cannot be read ({error}); {kept}; running {running}"
+                )));
             }
-            let outcome = self.finish(
-                &pending,
-                UpdateResult::RolledBack,
-                Some(format!("{} did not start", pending.to)),
-                now_ms,
-            )?;
-            if running_version != pending.from {
-                return Ok(BootDecision::RolledBack(outcome));
-            }
-            return Ok(BootDecision::Steady);
+        };
+        let current = self.current_version();
+        if self.installed_already(&pending) {
+            // The commit was cut short after its outcome was on record: the
+            // version is proven, only its marker is left.
+            let note = std::fs::remove_file(self.pending_path())
+                .err()
+                .map(|error| format!("{} is installed, but its marker stays: {error}", pending.to));
+            return match current {
+                Some(current) if current != running => LaunchDecision {
+                    launch: Launch::Version(current),
+                    note,
+                },
+                _ => this(note),
+            };
+        }
+        if running == pending.to && current.as_deref() != Some(running) {
+            // The trial itself: the start that launched it counted it.
+            return this(None);
         }
         pending.boots += 1;
-        if pending.boots > MAX_TRIAL_BOOTS || now_ms > pending.deadline_ms {
-            let reason = if now_ms > pending.deadline_ms {
-                "it did not become healthy in time"
+        let failed = if now_ms > pending.deadline_ms {
+            Some("it did not become healthy in time")
+        } else if pending.boots > MAX_TRIAL_BOOTS {
+            Some("it kept exiting before it became healthy")
+        } else {
+            None
+        };
+        let (target, note) = match failed {
+            Some(reason) => match self.roll_back_pending(&pending, reason, now_ms) {
+                Ok(_) => (
+                    pending.from.as_str(),
+                    format!(
+                        "{} was given up for {} ({reason})",
+                        pending.to, pending.from
+                    ),
+                ),
+                Err(error) => {
+                    return this(Some(format!(
+                        "{} failed ({reason}), and recording that failed too: {error}",
+                        pending.to
+                    )))
+                }
+            },
+            None => match write_json(&self.pending_path(), &pending) {
+                Ok(()) => (
+                    pending.to.as_str(),
+                    format!(
+                        "{} -> {} on trial (start {} of {MAX_TRIAL_BOOTS})",
+                        pending.from, pending.to, pending.boots
+                    ),
+                ),
+                // An attempt that cannot be counted is not made: it could
+                // repeat for ever.
+                Err(error) => {
+                    return this(Some(format!(
+                        "{} was not tried, the attempt could not be counted: {error}",
+                        pending.to
+                    )))
+                }
+            },
+        };
+        LaunchDecision {
+            launch: if target == running {
+                Launch::This
             } else {
-                "it kept exiting before it became healthy"
-            };
-            return self
-                .roll_back_pending(&pending, reason, now_ms)
-                .map(BootDecision::RolledBack);
+                Launch::Version(target.to_owned())
+            },
+            note: Some(note),
         }
-        write_json(&self.root.join(PENDING_FILE), &pending)?;
-        Ok(BootDecision::Trial(pending))
     }
 
-    /// The trial is healthy: keep it, and keep its predecessor for a later
-    /// rollback; anything older is removed.
+    /// Whether this very attempt was already recorded as installed.
+    fn installed_already(&self, pending: &PendingUpdate) -> bool {
+        self.current_version().as_deref() == Some(pending.to.as_str())
+            && self.last_outcome().is_some_and(|outcome| {
+                outcome.attempt_id == pending.attempt_id
+                    && outcome.result == UpdateResult::Installed
+            })
+    }
+
+    /// The update `running` is on trial for. A marker that cannot be read is
+    /// an error only for a version `current` does not vouch for.
+    pub fn trial_of(&self, running: &str) -> Result<Option<PendingUpdate>, InstallHomeError> {
+        match self.read_pending() {
+            Ok(pending) => Ok(pending.filter(|pending| pending.to == running)),
+            Err(_) if self.current_version().as_deref() == Some(running) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The trial is healthy: `current` names it from now on. Its predecessor
+    /// is kept; anything older is removed.
     pub fn commit(&self, now_ms: i64) -> Result<Option<UpdateOutcome>, InstallHomeError> {
-        let Some(pending) = self.pending() else {
+        let Some(pending) = self.read_pending()? else {
             return Ok(None);
         };
+        self.point_current_at(&pending.to)?;
         let outcome = self.finish(&pending, UpdateResult::Installed, None, now_ms)?;
         self.prune(&[pending.to.as_str(), pending.from.as_str()]);
         Ok(Some(outcome))
     }
 
-    /// The trial failed: point `current` back at the version it came from.
+    /// The trial failed: the version it came from stays the one that runs.
     pub fn roll_back(
         &self,
         reason: &str,
         now_ms: i64,
     ) -> Result<Option<UpdateOutcome>, InstallHomeError> {
-        let Some(pending) = self.pending() else {
+        let Some(pending) = self.read_pending()? else {
             return Ok(None);
         };
         self.roll_back_pending(&pending, reason, now_ms).map(Some)
@@ -676,7 +791,17 @@ impl InstallHome {
         reason: &str,
         now_ms: i64,
     ) -> Result<UpdateOutcome, InstallHomeError> {
-        if let Err(error) = self.point_current_at(&pending.from) {
+        // `current` names the new version only when a commit was cut short, or
+        // when a release that switched it up front started this update.
+        let unproven = self
+            .current_version()
+            .is_none_or(|current| current == pending.to);
+        let restored = if unproven {
+            self.point_current_at(&pending.from)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = restored {
             let _ = self.record_rollback_failed(
                 pending,
                 format!("{reason}; rollback failed: {error}"),
@@ -726,7 +851,7 @@ impl InstallHome {
             at_ms: now_ms,
         };
         self.record(&outcome)?;
-        let path = self.root.join(PENDING_FILE);
+        let path = self.pending_path();
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -751,25 +876,30 @@ impl InstallHome {
     }
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), InstallHomeError> {
+    let body = serde_json::to_vec_pretty(value).map_err(|error| invalid(error.to_string()))?;
+    write_durably(path, &body)
 }
 
-/// Write through a temp file and a rename, so a crash leaves the old file or
-/// the new one, never half of either.
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), InstallHomeError> {
+/// Write through a synced temp file and a rename, so a crash or a power loss
+/// leaves the old file or the new one, never half of either.
+fn write_durably(path: &Path, body: &[u8]) -> Result<(), InstallHomeError> {
+    use std::io::Write as _;
     let parent = path
         .parent()
         .ok_or_else(|| invalid(format!("{} has no parent", path.display())))?;
     std::fs::create_dir_all(parent).map_err(io_error(format!("create {}", parent.display())))?;
     let temp = parent.join(format!(".{}.tmp", rand::random::<u64>()));
-    let body = serde_json::to_vec_pretty(value).map_err(|error| invalid(error.to_string()))?;
-    std::fs::write(&temp, body).map_err(io_error(format!("write {}", temp.display())))?;
-    if let Err(err) = std::fs::rename(&temp, path) {
+    let written = std::fs::File::create(&temp)
+        .and_then(|mut file| {
+            file.write_all(body)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path));
+    written.map_err(|error| {
         let _ = std::fs::remove_file(&temp);
-        return Err(io_error(format!("write {}", path.display()))(err));
-    }
-    Ok(())
+        io_error(format!("write {}", path.display()))(error)
+    })
 }
 
 #[cfg(unix)]
@@ -1066,6 +1196,25 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_version_whose_marker_stayed_is_not_tried_again_or_rolled_back() {
+        let (tmp, home) = adopted();
+        let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
+        home.stage_archive(&archive, &expected(VERSION_B, sha))
+            .unwrap();
+        home.begin_switch(VERSION_B, 1_000, 60_000, Vec::new())
+            .unwrap();
+        let marker = std::fs::read(home.pending_path()).unwrap();
+        let outcome = home.commit(3_000).unwrap();
+        std::fs::write(home.pending_path(), marker).unwrap();
+
+        // Long past the trial's deadline.
+        assert_eq!(home.launch(VERSION_B, 900_000).launch, Launch::This);
+        assert_eq!(home.pending(), None);
+        assert_eq!(home.current_version().as_deref(), Some(VERSION_B));
+        assert_eq!(home.last_outcome(), outcome);
+    }
+
+    #[test]
     fn a_healthy_trial_commits_and_keeps_one_version_to_roll_back_to() {
         let (tmp, home) = adopted();
         let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
@@ -1080,12 +1229,17 @@ mod tests {
             (pending.from.as_str(), pending.to.as_str()),
             (VERSION_A, VERSION_B)
         );
-        assert_eq!(home.current_version().as_deref(), Some(VERSION_B));
+        // `current` keeps naming the proven version until the new one is.
+        assert_eq!(home.current_version().as_deref(), Some(VERSION_A));
 
-        // The new binary boots on trial.
-        let BootDecision::Trial(trial) = home.boot(VERSION_B, 2_000).unwrap() else {
-            panic!("expected a trial");
-        };
+        assert_eq!(
+            home.launch(VERSION_A, 2_000).launch,
+            Launch::Version(VERSION_B.into())
+        );
+        // The trial does not count itself a second time.
+        assert_eq!(home.launch(VERSION_B, 2_000).launch, Launch::This);
+        let trial = home.trial_of(VERSION_B).unwrap().expect("on trial");
+        assert_eq!(home.trial_of(VERSION_A).unwrap(), None);
         assert_eq!(trial.boots, 1);
         assert_eq!(
             trial.baseline_failed_required_runtimes,
@@ -1100,7 +1254,14 @@ mod tests {
         assert_eq!(home.pending(), None);
         assert_eq!(home.last_outcome(), Some(outcome));
         assert_eq!(home.installed_versions(), vec![VERSION_A, VERSION_B]);
-        assert_eq!(home.boot(VERSION_B, 4_000).unwrap(), BootDecision::Steady);
+        assert_eq!(home.current_version().as_deref(), Some(VERSION_B));
+        assert_eq!(
+            home.launch(VERSION_B, 4_000),
+            LaunchDecision {
+                launch: Launch::This,
+                note: None
+            }
+        );
     }
 
     #[test]
@@ -1133,50 +1294,132 @@ mod tests {
         assert!(home.version_dir(VERSION_B).is_dir());
     }
 
-    #[test]
-    fn a_trial_that_keeps_crashing_or_overruns_is_rolled_back_at_boot() {
+    /// A home with `VERSION_B` staged and its update begun.
+    fn updating() -> (tempfile::TempDir, InstallHome) {
         let (tmp, home) = adopted();
         let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
         home.stage_archive(&archive, &expected(VERSION_B, sha))
             .unwrap();
-
         home.begin_switch(VERSION_B, 1_000, 60_000, Vec::new())
             .unwrap();
-        for boot in 1..=MAX_TRIAL_BOOTS {
-            assert!(
-                matches!(home.boot(VERSION_B, 2_000).unwrap(), BootDecision::Trial(p) if p.boots == boot)
-            );
-        }
-        let BootDecision::RolledBack(outcome) = home.boot(VERSION_B, 2_000).unwrap() else {
-            panic!("expected a rollback");
-        };
-        assert!(outcome.reason.unwrap().contains("kept exiting"));
-        assert_eq!(home.current_version().as_deref(), Some(VERSION_A));
-
-        home.begin_switch(VERSION_B, 10_000, 60_000, Vec::new())
-            .unwrap();
-        let BootDecision::RolledBack(outcome) = home.boot(VERSION_B, 80_000).unwrap() else {
-            panic!("expected a rollback");
-        };
-        assert!(outcome.reason.unwrap().contains("in time"));
+        (tmp, home)
     }
 
+    /// H01/H09: nothing here needs the new version to run, and the start that
+    /// gives it up is the one the proven version runs in.
     #[test]
-    fn the_old_version_booting_with_a_marker_reports_the_attempt_and_stays() {
-        let (tmp, home) = adopted();
-        let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
-        home.stage_archive(&archive, &expected(VERSION_B, sha))
-            .unwrap();
-        home.begin_switch(VERSION_B, 1_000, 60_000, Vec::new())
-            .unwrap();
-        // The old binary came up instead of the new one.
-        assert_eq!(home.boot(VERSION_A, 2_000).unwrap(), BootDecision::Steady);
-        assert_eq!(home.current_version().as_deref(), Some(VERSION_A));
+    fn a_trial_that_never_reports_back_is_given_up_by_the_proven_version() {
+        let (_tmp, home) = updating();
+        for boot in 1..=MAX_TRIAL_BOOTS {
+            assert_eq!(
+                home.launch(VERSION_A, 2_000).launch,
+                Launch::Version(VERSION_B.into())
+            );
+            assert_eq!(home.pending().unwrap().boots, boot);
+            assert_eq!(home.current_version().as_deref(), Some(VERSION_A));
+        }
+        let given_up = home.launch(VERSION_A, 2_000);
+        assert_eq!(given_up.launch, Launch::This);
+        assert!(given_up.note.unwrap().contains("kept exiting"));
         assert_eq!(
             home.last_outcome().unwrap().result,
             UpdateResult::RolledBack
         );
         assert_eq!(home.pending(), None);
+        assert_eq!(home.current_version().as_deref(), Some(VERSION_A));
+
+        home.begin_switch(VERSION_B, 10_000, 60_000, Vec::new())
+            .unwrap();
+        assert_eq!(home.launch(VERSION_A, 80_000).launch, Launch::This);
+        assert!(home
+            .last_outcome()
+            .unwrap()
+            .reason
+            .unwrap()
+            .contains("in time"));
+    }
+
+    /// `current` already names the version on trial: a release that switched
+    /// it up front started the update, or a commit was cut short.
+    #[test]
+    fn an_update_that_already_moved_current_is_counted_and_moved_back() {
+        let (_tmp, home) = updating();
+        home.point_current_at(VERSION_B).unwrap();
+        for boot in 1..=MAX_TRIAL_BOOTS {
+            assert_eq!(home.launch(VERSION_B, 2_000).launch, Launch::This);
+            assert_eq!(home.trial_of(VERSION_B).unwrap().unwrap().boots, boot);
+        }
+        assert_eq!(
+            home.launch(VERSION_B, 2_000).launch,
+            Launch::Version(VERSION_A.into())
+        );
+        assert_eq!(home.current_version().as_deref(), Some(VERSION_A));
+        assert_eq!(home.pending(), None);
+    }
+
+    /// H05: a truncated marker neither approves the new version nor loses the
+    /// evidence.
+    #[test]
+    fn an_unreadable_marker_runs_the_proven_version_and_is_kept() {
+        let (_tmp, home) = updating();
+        let whole = std::fs::read(home.pending_path()).unwrap();
+        let torn = &whole[..whole.len() / 2];
+        std::fs::write(home.pending_path(), torn).unwrap();
+
+        assert!(home.read_pending().is_err());
+        // The version on trial can neither commit nor carry on.
+        assert!(home.commit(2_000).is_err());
+        assert!(home.trial_of(VERSION_B).is_err());
+        assert_eq!(home.current_version().as_deref(), Some(VERSION_A));
+
+        let decision = home.launch(VERSION_A, 2_000);
+        assert_eq!(decision.launch, Launch::This);
+        assert!(decision.note.unwrap().contains("cannot be read"));
+        assert_eq!(
+            std::fs::read(home.root().join(UNREADABLE_PENDING_FILE)).unwrap(),
+            torn
+        );
+        assert_eq!(home.read_pending().unwrap(), None);
+        // A new update can start.
+        home.begin_switch(VERSION_B, 3_000, 60_000, Vec::new())
+            .unwrap();
+    }
+
+    /// An attempt that cannot be counted could repeat for ever.
+    #[cfg(unix)]
+    #[test]
+    fn an_attempt_that_cannot_be_counted_is_not_made() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_tmp, home) = updating();
+        let lock = |mode| {
+            std::fs::set_permissions(home.root(), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        lock(0o555);
+        let probe = std::fs::write(home.root().join("probe"), "x");
+        let decision = home.launch(VERSION_A, 2_000);
+        lock(0o755);
+        if probe.is_ok() {
+            // Running as root: permissions cannot inject the failure.
+            return;
+        }
+        assert_eq!(decision.launch, Launch::This);
+        assert!(decision.note.unwrap().contains("could not be counted"));
+    }
+
+    /// An operator's install wins over a self-update in progress, and puts it
+    /// back when the install itself is rolled back.
+    #[test]
+    fn an_operator_install_supersedes_a_pending_update() {
+        let (tmp, home) = updating();
+        let pending = home.pending();
+        let repair = tmp.path().join("repair");
+        write_install(&repair, VERSION_A);
+        home.adopt_transaction(&repair).unwrap().rollback().unwrap();
+        assert_eq!(home.pending(), pending);
+
+        home.adopt(&repair).unwrap();
+        assert_eq!(home.pending(), None);
+        assert_eq!(home.launch(VERSION_A, 2_000).launch, Launch::This);
     }
 
     #[test]
@@ -1189,62 +1432,20 @@ mod tests {
     }
 
     #[test]
-    fn failed_repoint_on_unexpected_binary_never_records_rolled_back_or_clears_pending() {
-        let (tmp, home) = adopted();
-        let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
-        home.stage_archive(&archive, &expected(VERSION_B, sha))
-            .unwrap();
-        home.begin_switch(VERSION_B, 1_000, 60_000, Vec::new())
-            .unwrap();
-        // Remove previous version so pointing `current` back to VERSION_A fails (HU-16).
+    fn a_rollback_that_cannot_be_done_keeps_the_update_on_record() {
+        let (_tmp, home) = updating();
+        home.point_current_at(VERSION_B).unwrap();
         std::fs::remove_dir_all(home.version_dir(VERSION_A)).unwrap();
 
-        assert!(home.boot(VERSION_A, 2_000).is_err());
+        let decision = home.launch(VERSION_B, 80_000);
+        assert_eq!(decision.launch, Launch::This);
+        assert!(decision.note.unwrap().contains("failed too"));
         assert_eq!(home.current_version().as_deref(), Some(VERSION_B));
-        assert!(home.pending().is_some());
         assert_eq!(
             home.last_outcome().unwrap().result,
             UpdateResult::RollbackFailed
         );
-
-        // Next boot on VERSION_B must NOT treat the update as Steady.
-        assert!(matches!(
-            home.boot(VERSION_B, 3_000).unwrap(),
-            BootDecision::Trial(_)
-        ));
-    }
-
-    #[test]
-    fn failed_rollback_on_expired_trial_records_rollback_failed_and_keeps_pending() {
-        let (tmp, home) = adopted();
-        let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
-        home.stage_archive(&archive, &expected(VERSION_B, sha))
-            .unwrap();
-        home.begin_switch(VERSION_B, 1_000, 60_000, Vec::new())
-            .unwrap();
-        std::fs::remove_dir_all(home.version_dir(VERSION_A)).unwrap();
-
-        assert!(home.boot(VERSION_B, 80_000).is_err());
-        assert_eq!(home.current_version().as_deref(), Some(VERSION_B));
-        assert!(home.pending().is_some());
-        assert_eq!(
-            home.last_outcome().unwrap().result,
-            UpdateResult::RollbackFailed
-        );
-    }
-
-    #[test]
-    fn running_new_binary_after_current_repointed_to_old_forces_rollback_restart() {
-        let (tmp, home) = adopted();
-        let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
-        home.stage_archive(&archive, &expected(VERSION_B, sha))
-            .unwrap();
-        home.begin_switch(VERSION_B, 1_000, 60_000, Vec::new())
-            .unwrap();
-        // Disk pointer already returned to VERSION_A, but process booted VERSION_B.
-        home.point_current_at(VERSION_A).unwrap();
-        let decision = home.boot(VERSION_B, 2_000).unwrap();
-        assert!(matches!(decision, BootDecision::RolledBack(o) if o.result == UpdateResult::RolledBack));
-        assert_eq!(home.pending(), None);
+        // Still on trial, so the server keeps it under supervision.
+        assert!(home.trial_of(VERSION_B).unwrap().is_some());
     }
 }

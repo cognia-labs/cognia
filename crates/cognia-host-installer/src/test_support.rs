@@ -486,6 +486,14 @@ pub fn linux_host() -> Arc<FakeShell> {
                 Some(bytes) => output(0, &String::from_utf8_lossy(bytes)),
                 None => output(1, ""),
             }),
+            [INSTALLED, "service", "status", ..] if machine.state.contains_key("broken") => {
+                Some(RemoteOutcome::Completed(ExecOutput {
+                    exit_code: Some(126),
+                    stdout: String::new(),
+                    stderr: "cannot execute binary file".into(),
+                    truncated: false,
+                }))
+            }
             [INSTALLED, "service", "status", ..] => {
                 let polls: u32 = machine
                     .state
@@ -516,6 +524,11 @@ pub fn linux_host() -> Arc<FakeShell> {
                 // This data dir's server still runs another version.
                 if let Some(serving) = machine.state.get("serving") {
                     status["readiness"]["version"] = serving.as_str().into();
+                }
+                if machine.state.contains_key("parked") && installed.is_some() {
+                    status["readiness"]["ready"] = false.into();
+                    status["readiness"]["brainParked"] =
+                        "the server stopped restarting its brain (safeBootFailed)".into();
                 }
                 if let Some(held) = machine.state.get("safe_mode_held_replays") {
                     let count = held.parse::<u64>().unwrap_or(0);

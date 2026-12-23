@@ -283,12 +283,12 @@ the signed release catalog, and when a release is out for it:
    the new version; **Update now** still installs, judging the new version on its own.
    Turning automatic updates off withdraws an automatic update that was waiting.
 2. **Swaps its server and brain together.** The new version is downloaded, checked
-   against the signed catalog, unpacked beside the running one, and switched in; the
-   service starts it.
+   against the signed catalog and unpacked beside the running one; after a restart it runs
+   on trial while the old one stays installed as the version to go back to.
 3. **Proves the new version or goes back.** The new version must come up and accept its
    own brain within ten minutes; a version that is first ready after that goes back too.
-   If it does not, or it keeps exiting, the host switches back to the version it came
-   from and reports why. Going back counts only once the old version runs and is ready
+   If it does not, cannot be started at all, or keeps exiting, the host goes on with the
+   version it came from and reports why. Going back counts only once the old version runs and is ready
    again; until then **Host updates** says the update could not be rolled back, and the
    host keeps retrying.
 
@@ -478,6 +478,16 @@ crash or power cut loses nothing that was already committed. A host that ran an 
 build is imported from its previous snapshot store on first start; the old store is
 left untouched as a fallback.
 
+## Find out why the host was away
+
+`cognia-server service status` answers for the past as well as for now. Below the
+current state it lists how the last update ended and the recent runs: how long
+each took to be ready, when it could not take work and why (its background
+process disconnected, stopped being restarted, or lacked a required service), and
+whether it was stopped, restarted for an update, or died without a shutdown.
+`--json` has the last 20 runs. The record holds times, versions and reason codes
+only.
+
 ## Recover from a crash loop
 
 A plugin that crashes the host, or work that crashes it each time it resumes, must not
@@ -504,8 +514,8 @@ connected. Then:
 4. **A brain that keeps failing in safe boot too** is parked: the server stops restarting it
    and keeps answering, so you can still reach it and fix the policy.
 
-The OS service also limits restarts of the server itself: a systemd unit allows five
-restarts in ten minutes (`StartLimitIntervalSec=600`, `StartLimitBurst=5`), and a
+The OS service also limits restarts of the server itself: a systemd unit allows nine
+starts in ten minutes (`StartLimitIntervalSec=600`, `StartLimitBurst=9`), and a
 LaunchDaemon or LaunchAgent waits at least ten seconds between them (`ThrottleInterval`).
 
 A [desktop you leave running](#a-desktop-you-leave-running) follows the same plugin rules.

@@ -1240,7 +1240,9 @@
     "registered": "已注册",
     "unregistered": "未注册",
     "skipped": "已跳过",
-    "failed": "注册失败"
+    "failed": "注册失败",
+    "paired-host": "由已配对的主机运行",
+    "unhosted": "不会运行：当前没有可执行的主机，请打开桌面应用或配对主机"
   },
   "workflowTriggerMissedRuns": "最近漏跑记录",
   "workflowTriggerMissedSummary": "共漏跑 {missed} 次（已补跑 {replayed} 次，已跳过 {skipped} 次）· {when}",

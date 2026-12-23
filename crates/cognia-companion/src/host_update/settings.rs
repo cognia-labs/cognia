@@ -8,8 +8,10 @@
 //! (`lib/updates/rollout.ts`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use cognia_update_catalog::client::TrustFile;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 /// `<data dir>/updates`.
@@ -54,39 +56,58 @@ impl HostUpdateSettings {
     }
 }
 
-/// Reads and writes the settings and trust files.
+/// Reads and writes the settings and trust files. This process is the only
+/// writer, so the settings are read from disk once and kept.
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
     dir: PathBuf,
+    known: Arc<Mutex<Option<HostUpdateSettings>>>,
 }
 
 impl SettingsStore {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             dir: data_dir.join(UPDATES_DIR),
+            known: Arc::default(),
         }
     }
 
-    /// The saved settings, or fresh ones saved now so the bucket stays put.
-    pub fn load(&self) -> HostUpdateSettings {
-        let saved: Option<HostUpdateSettings> =
-            read_json(&self.dir.join(SETTINGS_FILE)).filter(|settings: &HostUpdateSettings| {
-                normalize_channel(&settings.channel).is_some() && settings.rollout_bucket < 10_000
-            });
-        match saved {
-            Some(settings) => settings,
-            None => {
-                let fresh = HostUpdateSettings::fresh();
-                if let Err(error) = self.save(&fresh) {
-                    log::warn!("host update: could not save fresh settings: {error}");
-                }
-                fresh
-            }
+    /// The saved settings. A first start, and a file that holds no usable
+    /// settings, get fresh ones, saved now so the bucket stays put. A file
+    /// that cannot be read is an error: it may say automatic updates are off,
+    /// so it is neither replaced nor guessed at.
+    pub fn load(&self) -> Result<HostUpdateSettings, String> {
+        let mut known = self.known.lock();
+        if let Some(settings) = known.as_ref() {
+            return Ok(settings.clone());
         }
+        let path = self.dir.join(SETTINGS_FILE);
+        let saved = match std::fs::read(&path) {
+            Ok(raw) => serde_json::from_slice(&raw)
+                .ok()
+                .filter(|settings: &HostUpdateSettings| {
+                    normalize_channel(&settings.channel).is_some()
+                        && settings.rollout_bucket < 10_000
+                }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("the update settings could not be read: {error}")),
+        };
+        let settings = saved.unwrap_or_else(|| {
+            let fresh = HostUpdateSettings::fresh();
+            if let Err(error) = write_json(&path, &fresh) {
+                log::warn!("host update: could not save fresh settings: {error}");
+            }
+            fresh
+        });
+        *known = Some(settings.clone());
+        Ok(settings)
     }
 
     pub fn save(&self, settings: &HostUpdateSettings) -> Result<(), String> {
-        write_json(&self.dir.join(SETTINGS_FILE), settings)
+        let mut known = self.known.lock();
+        write_json(&self.dir.join(SETTINGS_FILE), settings)?;
+        *known = Some(settings.clone());
+        Ok(())
     }
 
     /// Where this host keeps the trust state it verifies catalogs with.
@@ -95,17 +116,19 @@ impl SettingsStore {
     }
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
-}
-
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let parent = path.parent().ok_or("settings path has no parent")?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let temp = parent.join(format!(".{}.tmp", rand::random::<u64>()));
     let body = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-    std::fs::write(&temp, body).map_err(|error| error.to_string())?;
-    std::fs::rename(&temp, path).map_err(|error| error.to_string())
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    // Synced before the rename: a power cut must not leave an empty file,
+    // which reads as damaged and loses the owner's choice.
+    std::io::Write::write_all(&mut temp, &body)
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|error| error.to_string())?;
+    temp.persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error.to_string())
 }
 
 #[cfg(test)]
@@ -116,11 +139,12 @@ mod tests {
     fn a_host_starts_on_stable_with_updates_on_and_keeps_its_bucket() {
         let tmp = tempfile::tempdir().unwrap();
         let store = SettingsStore::new(tmp.path());
-        let first = store.load();
+        let first = store.load().unwrap();
         assert_eq!(first.channel, "stable");
         assert!(first.auto_update);
         assert!(first.rollout_bucket < 10_000);
-        assert_eq!(store.load(), first, "the bucket is drawn once");
+        let restarted = SettingsStore::new(tmp.path());
+        assert_eq!(restarted.load().unwrap(), first, "the bucket is drawn once");
     }
 
     #[test]
@@ -141,6 +165,34 @@ mod tests {
             r#"{"channel":"canary","autoUpdate":false,"rolloutBucket":5}"#,
         )
         .unwrap();
-        assert_eq!(store.load().channel, "stable");
+        assert_eq!(store.load().unwrap().channel, "stable");
+    }
+
+    /// H12: a settings file that cannot be read right now keeps what its owner
+    /// chose; once readable again it says so.
+    #[test]
+    fn unreadable_settings_are_neither_replaced_nor_guessed_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut chosen = SettingsStore::new(tmp.path()).load().unwrap();
+        chosen.auto_update = false;
+        chosen.rollout_bucket = 4_321;
+        SettingsStore::new(tmp.path()).save(&chosen).unwrap();
+
+        // A directory in its place is an IO error for every user, root too.
+        let file = tmp.path().join(UPDATES_DIR).join(SETTINGS_FILE);
+        let aside = tmp.path().join("aside.json");
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let store = SettingsStore::new(tmp.path());
+        assert!(store.load().unwrap_err().contains("could not be read"));
+        assert!(file.is_dir(), "nothing replaced it");
+
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        assert_eq!(store.load().unwrap(), chosen);
+        // Known from here on: a later failure cannot turn updates back on.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(store.load().unwrap(), chosen);
     }
 }

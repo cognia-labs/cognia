@@ -764,6 +764,126 @@ async fn a_broken_install_is_found_by_its_service_definition() {
     assert_eq!(inspection.repair_version(PlanKind::Repair), None);
 }
 
+/// H10: a binary that is there and cannot report still leaves a repair, on
+/// the evidence of the definition or the link, and says what went wrong.
+#[tokio::test]
+async fn an_install_whose_binary_cannot_report_can_still_be_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shell, _) = installed_host().await;
+    {
+        let mut machine = shell.machine.lock();
+        machine
+            .state
+            .insert("current".into(), "versions/1.4.0".into());
+        machine.state.insert("broken".into(), String::new());
+    }
+    let session = Session::new(shell.as_ref(), &NoObserver).with_deadlines(fast());
+    let inspection = session.inspect().await.unwrap();
+    assert_eq!(inspection.existing, None);
+    assert!(inspection
+        .status_error
+        .as_deref()
+        .unwrap()
+        .contains("cannot execute binary file"));
+    assert_eq!(inspection.offers, vec![PlanKind::Repair]);
+    assert_eq!(inspection.repair_version(PlanKind::Repair), Some("1.4.0"));
+
+    // The repair replaces the broken binary.
+    shell.machine.lock().state.remove("broken");
+    let consent = Consent::grant(&inspection, PlanKind::Repair).unwrap();
+    session
+        .install(
+            &inspection,
+            &consent,
+            &local_archive(dir.path()),
+            &InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    // A broken binary that no definition and no link accounts for.
+    let shell = linux_host();
+    {
+        let mut machine = shell.machine.lock();
+        machine.files.insert(INSTALLED.into(), b"?".to_vec());
+        machine.state.insert("broken".into(), String::new());
+    }
+    assert!(matches!(
+        Session::new(shell.as_ref(), &NoObserver).inspect().await,
+        Err(InstallError::Failed {
+            stage: StageName::Plan,
+            ..
+        })
+    ));
+}
+
+/// H16: a parked brain ends the wait at the first answer that says so.
+#[tokio::test]
+async fn a_parked_brain_ends_the_wait_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = linux_host();
+    shell
+        .machine
+        .lock()
+        .state
+        .insert("parked".into(), String::new());
+    let session = Session::new(shell.as_ref(), &NoObserver).with_deadlines(Deadlines {
+        ready: Duration::from_secs(3600),
+        ready_poll: Duration::from_secs(3600),
+        ..Deadlines::default()
+    });
+    let inspection = session.inspect().await.unwrap();
+    let consent = Consent::grant(&inspection, PlanKind::Fresh).unwrap();
+    let archive = local_archive(dir.path());
+    let options = InstallOptions::default();
+    let installing = session.install(&inspection, &consent, &archive, &options);
+    let error = tokio::time::timeout(Duration::from_secs(10), installing)
+        .await
+        .expect("no poll is waited for")
+        .unwrap_err();
+    assert!(
+        matches!(&error, InstallError::Failed { stage: StageName::Service, detail } if detail.contains("safeBootFailed")),
+        "{error:?}"
+    );
+}
+
+/// H18: the caller outwaits the drain the service manager allows, for the
+/// install and the uninstall alike.
+#[tokio::test]
+async fn service_commands_outwait_the_supervised_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = linux_host();
+    let session = Session::new(shell.as_ref(), &NoObserver).with_deadlines(fast());
+    let inspection = session.inspect().await.unwrap();
+    let consent = Consent::grant(&inspection, PlanKind::Fresh).unwrap();
+    session
+        .install(
+            &inspection,
+            &consent,
+            &local_archive(dir.path()),
+            &InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    let inspection = session.inspect().await.unwrap();
+    let consent = Consent::grant(&inspection, PlanKind::Uninstall).unwrap();
+    session.uninstall(&inspection, &consent).await.unwrap();
+
+    let stop = Duration::from_secs(cognia_host_service::server::SERVER_STOP_TIMEOUT_SECS);
+    for verb in ["install", "uninstall"] {
+        let waited: Vec<Duration> = shell
+            .log
+            .lock()
+            .iter()
+            .filter(|request| request.argv.get(1).is_some_and(|arg| arg == "service"))
+            .filter(|request| request.argv.get(2).is_some_and(|arg| arg == verb))
+            .map(|request| request.wait)
+            .collect();
+        assert_eq!(waited.len(), 1, "{verb}");
+        assert!(waited[0] > stop, "{verb}: {waited:?}");
+    }
+}
+
 /// A definition the installer cannot read is not guessed around.
 #[tokio::test]
 async fn an_unreadable_service_definition_stops_the_inspection() {

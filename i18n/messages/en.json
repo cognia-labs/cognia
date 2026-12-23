@@ -18597,6 +18597,7 @@
         "notInBuild": "Installing a Cognia Host over SSH is not in this build yet."
       },
       "existing": {
+        "broken": "{version}, installed but not working",
         "degraded": "{version}, running (degraded)",
         "noMasterKey": "Its data key is missing, so its data cannot be read.",
         "none": "Not installed",
@@ -18605,6 +18606,7 @@
         "replaysHeldCount": "{count} boot replay(s) held until recovery is cleared.",
         "running": "{version}, running",
         "safeMode": "{version}, running in safe mode",
+        "stateUnknown": "{version}, the service manager did not say whether it runs",
         "stopped": "{version}, stopped",
         "versionUnknown": "unknown version"
       },
@@ -49887,8 +49889,10 @@
     "workflowTriggerRegistrationFailedWith": "Failed: {error}",
     "workflowTriggerRegistrationStates": {
       "failed": "Failed",
+      "paired-host": "The paired Host runs it",
       "registered": "Registered",
       "skipped": "Skipped",
+      "unhosted": "Not running: no Host here can run it. Open the desktop app or pair a Host",
       "unregistered": "Unregistered"
     },
     "workflowTriggerState": "State",
@@ -56850,6 +56854,7 @@
           "hosting": "This computer stays awake and runs bots and scheduled tasks while you are away.",
           "hosting-blocked": "Host mode is enabled, but background work is paused until the account is unlocked and the scheduler is ready.",
           "hosting-degraded": "Host mode is enabled, but sleep prevention failed or recovery safe mode is holding replays. Check Desktop settings.",
+          "hosting-starting": "Host mode is on. Background work begins once the scheduler has started.",
           "off": "Turn on always-on host mode in Desktop settings to keep work running while you are away.",
           "standing-by": "Host mode is on, but the host you are driving runs the work right now."
         },
@@ -56857,6 +56862,7 @@
           "hosting": "Hosting",
           "hosting-blocked": "Blocked",
           "hosting-degraded": "Degraded",
+          "hosting-starting": "Starting",
           "off": "Off",
           "standing-by": "Standing by"
         },
@@ -58549,6 +58555,24 @@
           "wakeAssertionUnavailableDetail": "Sleep prevention failed ({error}): this computer may sleep while idle."
         },
         "closeLocked": "Always-on host mode keeps this on Minimize to tray.",
+        "coverage": {
+          "aroundTheClock": "For work that must run around the clock, install a Host on a machine that stays on.",
+          "executor": {
+            "nobody": "Nothing is running always-on work right now.",
+            "remote-host": "Always-on work runs on the Host you are driving. It does not depend on this computer staying on.",
+            "this-computer": "Always-on work runs on this computer."
+          },
+          "keepsRunning": "Keeps running",
+          "situation": {
+            "app-quit": "Cognia quit",
+            "idle": "Left idle",
+            "lid-closed": "Asleep, or laptop lid closed",
+            "screen-locked": "Screen locked",
+            "signed-out": "Signed out of the computer, or shut down",
+            "window-closed": "Cognia window closed"
+          },
+          "stops": "Stops"
+        },
         "description": "Make this computer the machine your bots, connectors and scheduled tasks run on while you are away.",
         "details": "Keeps the computer from sleeping while idle (closing a laptop lid still puts it to sleep), starts Cognia hidden when you sign in, and makes the close button minimize to the tray. Quit from the tray still exits.",
         "disabledToast": "Always-on host mode is off.",
@@ -58558,6 +58582,7 @@
           "hosting": "Hosting: this computer runs your always-on work.",
           "hosting-blocked": "Blocked: host mode is on, but background work cannot run yet.",
           "hosting-degraded": "Hosting (degraded): background work is running with limitations.",
+          "hosting-starting": "Starting: host mode is on, and the background scheduler has not reported in yet.",
           "off": "Off: bots and scheduled tasks run only while Cognia is open.",
           "standing-by": "Standing by: you are driving another host, which runs the work while you do."
         },
@@ -80999,7 +81024,8 @@
     "validation": {
       "blockedRunTitle": "Fix validation issues before running",
       "blockedSaveTitle": "Workflow saved with {count, plural, one {# unresolved issue} other {# unresolved issues}}",
-      "cronExpr": "Use a 5-field cron expression (minute hour day month weekday)",
+      "cronExpr": "Use a 5-field cron expression (minute hour day month weekday), or 6 fields with seconds first",
+      "cronTimezone": "Use an IANA timezone name, such as Asia/Shanghai",
       "headerName": "Use a header name: letters, digits, and dashes, with no spaces",
       "invalid": "Invalid value",
       "invalidFormat": "Invalid format",
