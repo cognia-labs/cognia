@@ -2,29 +2,26 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { useStorageBreakdown } from "./use-storage-breakdown"
 import { appendBackupHistory } from "@/lib/db/backup-history"
-import { StorageManager, type StorageStats } from "@/lib/storage"
+import { StorageManager, gradeStorageHealth, type StorageStats } from "@/lib/storage"
 
 const restoreDb = setupDbTestFixture()
 beforeEach(restoreDb)
 
 describe("useStorageBreakdown", () => {
-  it("walks once and derives health from that exact snapshot on mount and refresh", async () => {
+  it("measures once per read and grades exactly what it read", async () => {
     const read = jest.spyOn(StorageManager, "getStats")
-    const health = jest.spyOn(StorageManager, "getHealth")
     const { result, unmount } = renderHook(() => useStorageBreakdown())
     try {
       await waitFor(() => expect(result.current.isLoading).toBe(false))
-      expect(read).toHaveBeenCalledTimes(1)
-      expect(health).toHaveBeenLastCalledWith(result.current.stats)
+      expect(read.mock.calls).toEqual([[undefined]])
+      expect(result.current.health).toEqual(gradeStorageHealth(result.current.stats!.total))
       read.mockClear()
-      health.mockClear()
       await act(async () => result.current.refresh())
-      expect(read).toHaveBeenCalledTimes(1)
-      expect(health).toHaveBeenLastCalledWith(result.current.stats)
+      // Asking for a refresh is asking for new numbers, not for the cache.
+      expect(read.mock.calls).toEqual([[{ force: true }]])
     } finally {
       unmount()
       read.mockRestore()
-      health.mockRestore()
     }
   })
 
@@ -60,9 +57,7 @@ describe("useStorageBreakdown", () => {
     // interval test focused on polling so a busy runner cannot overlap walks
     // across every table faster than IndexedDB can finish them.
     const stats = await StorageManager.getStats()
-    const health = await StorageManager.getHealth()
     const getStats = jest.spyOn(StorageManager, "getStats").mockResolvedValue(stats)
-    const getHealth = jest.spyOn(StorageManager, "getHealth").mockResolvedValue(health)
     const { result, unmount } = renderHook(() => useStorageBreakdown({ refreshInterval: 50 }))
     try {
       await waitFor(() => expect(result.current.isLoading).toBe(false))
@@ -76,10 +71,11 @@ describe("useStorageBreakdown", () => {
         const bucket = result.current.stats!.byCategory.find((c) => c.category === "backupHistory")
         expect(bucket?.itemCount).toBe(1)
       })
+      // Polling shares the cache with every other reader.
+      expect(getStats).not.toHaveBeenCalledWith({ force: true })
     } finally {
       unmount()
       getStats.mockRestore()
-      getHealth.mockRestore()
     }
   })
 
@@ -140,7 +136,7 @@ describe("useStorageBreakdown", () => {
     }
   })
 
-  it("preserves completion-order updates for overlapping refreshes", async () => {
+  it("never lets an older read replace a newer one", async () => {
     const { result, unmount } = renderHook(() => useStorageBreakdown())
     await waitFor(() => expect(result.current.isLoading).toBe(false))
     const initial = result.current.stats!
@@ -171,7 +167,7 @@ describe("useStorageBreakdown", () => {
         finishOlder(older)
         await firstRefresh
       })
-      expect(result.current.stats).toBe(older)
+      expect(result.current.stats).toBe(newer)
     } finally {
       unmount()
       read.mockRestore()
@@ -181,9 +177,7 @@ describe("useStorageBreakdown", () => {
 
 it("skips periodic table scans while the page is hidden", async () => {
   const stats = await StorageManager.getStats()
-  const health = await StorageManager.getHealth(stats)
   const read = jest.spyOn(StorageManager, "getStats").mockResolvedValue(stats)
-  const healthSpy = jest.spyOn(StorageManager, "getHealth").mockResolvedValue(health)
   const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
   jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   const { result, unmount } = renderHook(() => useStorageBreakdown({ refreshInterval: 1000 }))
@@ -204,7 +198,6 @@ it("skips periodic table scans while the page is hidden", async () => {
     unmount()
     jest.useRealTimers()
     read.mockRestore()
-    healthSpy.mockRestore()
     visibility.mockRestore()
   }
 })

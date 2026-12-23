@@ -2,7 +2,6 @@ import "fake-indexeddb/auto"
 import Dexie from "dexie"
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { NextIntlClientProvider } from "next-intl"
 import { StorageCleanupDialog } from "./storage-cleanup-dialog"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
@@ -35,44 +34,39 @@ beforeAll(async () => {
 beforeEach(fixture.restore)
 afterAll(fixture.dispose)
 
-const messages = {
-  settings: {
-    data: {
-      cleanup: {
-        title: "Storage cleanup",
-        desc: "Free up space.",
-        button: "Cleanup",
-        tabs: { quick: "Quick", custom: "Custom", deep: "Deep" },
-        quickDesc: "Safe & fast.",
-        customDesc: "Pick categories.",
-        deepDesc: "Aggressive.",
-        deepWarning: "Removes data older than 7 days.",
-        runQuick: "Run quick cleanup",
-        runDeep: "Run deep cleanup",
-        preview: "Preview",
-        confirm: "Confirm cleanup",
-        complete: "Cleanup complete!",
-        freedSpace: "Freed space",
-        deletedItems: "Deleted items",
-        errors: "{count} errors occurred",
-        willBeFreed: "will be freed",
-        itemsWillBeDeleted: "{count} items will be deleted",
-        back: "Back",
-        done: "Done",
-      },
-    },
-  },
-  common: { done: "Done" },
-}
-
 function renderDialog() {
   const onComplete = jest.fn()
   const utils = render(
-    <NextIntlClientProvider locale="en" messages={messages}>
-      <StorageCleanupDialog formatBytes={(n) => `${n} B`} onCleanupComplete={onComplete} />
-    </NextIntlClientProvider>
+    <StorageCleanupDialog formatBytes={(n) => `${n} B`} onCleanupComplete={onComplete} />
   )
   return { ...utils, onComplete }
+}
+
+/**
+ * Hold the preview at the page of rows it is reading. `reached` resolves once
+ * it got there, so a test never releases a read that has not started.
+ */
+function holdFirstPage() {
+  const table = getDb().tables.find((entry) => entry.name === "backupHistory")!
+  const limit = table.limit.bind(table)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let arrive!: () => void
+  const reached = new Promise<void>((resolve) => {
+    arrive = resolve
+  })
+  const spy = jest.spyOn(table, "limit").mockImplementationOnce((size) => {
+    const page = limit(size)
+    const toArray = page.toArray.bind(page)
+    page.toArray = (() => {
+      arrive()
+      return Dexie.Promise.resolve(gate).then(() => toArray())
+    }) as typeof page.toArray
+    return page
+  })
+  return { release, reached, spy }
 }
 
 describe("StorageCleanupDialog", () => {
@@ -80,9 +74,7 @@ describe("StorageCleanupDialog", () => {
     renderDialog()
     fireEvent.click(screen.getByRole("button", { name: /cleanup/i }))
     expect(screen.getByRole("dialog")).toBeInTheDocument()
-    // Global jest mock pulls translations from `i18n/messages/en.json`, where
-    // the quick-cleanup blurb reads "Clears transient buckets ... Safe and fast.".
-    expect(screen.getByText(/safe and fast/i)).toBeInTheDocument()
+    expect(screen.getByText(/nothing you created is removed/i)).toBeInTheDocument()
   })
 
   it("renders the three cleanup-mode tabs", () => {
@@ -99,10 +91,12 @@ describe("StorageCleanupDialog", () => {
     renderDialog()
     await user.click(screen.getByRole("button", { name: /cleanup/i }))
     const dialog = await screen.findByRole("dialog")
-    expect(within(dialog).getByText(/safe and fast/i)).toBeInTheDocument()
+    expect(within(dialog).getByText(/nothing you created is removed/i)).toBeInTheDocument()
     // userEvent simulates real pointer events that radix Tabs requires.
     await user.click(within(dialog).getByRole("tab", { name: /custom/i }))
-    expect(await within(dialog).findByText(/pick which categories/i)).toBeInTheDocument()
+    expect(
+      await within(dialog).findByText(/preview before anything is removed/i)
+    ).toBeInTheDocument()
   })
 })
 
@@ -112,7 +106,7 @@ it("keeps phone margins and makes long cleanup panels vertically scrollable", ()
   expect(screen.getByRole("dialog")).toHaveClass("max-h-[85vh]", "overflow-y-auto", "sm:max-w-lg")
 })
 
-it("disables empty Custom cleanup and preview without deleting data", async () => {
+it("previews nothing without a selection, and offers no way around the preview", async () => {
   const db = getDb()
   await db.sessions.put({ id: "keep-session" } as never)
   await db.messages.put({ id: "keep-message", sessionId: "keep-session" } as never)
@@ -121,7 +115,7 @@ it("disables empty Custom cleanup and preview without deleting data", async () =
   await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
   const dialog = within(screen.getByRole("dialog"))
   await user.click(dialog.getByRole("tab", { name: /custom/i }))
-  expect(dialog.getByRole("button", { name: /^cleanup$/i })).toBeDisabled()
+  expect(dialog.queryByRole("button", { name: /^cleanup$/i })).toBeNull()
   expect(dialog.getByRole("button", { name: /^preview$/i })).toBeDisabled()
   expect(await db.sessions.get("keep-session")).toBeDefined()
   expect(await db.messages.get("keep-message")).toBeDefined()
@@ -142,8 +136,11 @@ it("renders Host-managed categories as inert labelled controls", async () => {
     await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
     const dialog = within(screen.getByRole("dialog"))
     await user.click(dialog.getByRole("tab", { name: /custom/i }))
-    expect(dialog.getByRole("checkbox", { name: /^Conversations/ })).toBeDisabled()
-    expect(dialog.getByText("Managed by the Host")).toBeInTheDocument()
+    const conversations = dialog.getByRole("checkbox", { name: /^Conversations/ })
+    expect(conversations).toBeDisabled()
+    expect(
+      within(conversations.parentElement!).getByText("Managed by the Host")
+    ).toBeInTheDocument()
     expect(dialog.getByRole("checkbox", { name: /^Backup history$/ })).toBeEnabled()
   } finally {
     jest.mocked(getCleanupCategoryAvailability).mockImplementation(actual)
@@ -177,15 +174,7 @@ it("freezes the selection during preview and confirms its exact categories", asy
   const db = getDb()
   await db.backupHistory.put({ id: "preview-history", completedAt: 1 } as never)
   await db.sessions.put({ id: "unselected-session" } as never)
-  const table = db.tables.find((entry) => entry.name === "backupHistory")!
-  const read = table.toArray.bind(table)
-  let release!: () => void
-  const gate = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const spy = jest
-    .spyOn(table, "toArray")
-    .mockImplementationOnce(() => Dexie.Promise.resolve(gate).then(() => read()))
+  const { release, reached, spy } = holdFirstPage()
   const user = userEvent.setup()
   renderDialog()
   await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
@@ -193,6 +182,7 @@ it("freezes the selection during preview and confirms its exact categories", asy
   await user.click(dialog.getByRole("tab", { name: /custom/i }))
   await user.click(dialog.getByRole("checkbox", { name: /^backup history$/i }))
   await user.click(dialog.getByRole("button", { name: /^preview$/i }))
+  await reached
   expect(dialog.getByRole("checkbox", { name: /^conversations/i })).toBeDisabled()
   await user.click(dialog.getByRole("checkbox", { name: /^conversations/i }))
   await act(async () => release())
@@ -204,15 +194,8 @@ it("freezes the selection during preview and confirms its exact categories", asy
 })
 
 it("discards a preview response after closing and changing selection", async () => {
-  const db = getDb()
-  const table = db.tables.find((entry) => entry.name === "backupHistory")!
-  let release!: () => void
-  const spy = jest.spyOn(table, "toArray").mockImplementationOnce(
-    () =>
-      new Dexie.Promise<never[]>((resolve) => {
-        release = () => resolve([])
-      })
-  )
+  await getDb().backupHistory.put({ id: "still-here", completedAt: 1 } as never)
+  const { release, reached, spy } = holdFirstPage()
   const user = userEvent.setup()
   renderDialog()
   await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
@@ -220,12 +203,49 @@ it("discards a preview response after closing and changing selection", async () 
   await user.click(dialog.getByRole("tab", { name: /custom/i }))
   await user.click(dialog.getByRole("checkbox", { name: /^backup history$/i }))
   await user.click(dialog.getByRole("button", { name: /^preview$/i }))
+  await reached
   await user.keyboard("{Escape}")
   await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
   await act(async () => release())
   dialog = within(screen.getByRole("dialog"))
   expect(dialog.queryByRole("button", { name: /^confirm cleanup$/i })).toBeNull()
   expect(dialog.getByRole("tab", { name: /custom/i })).toBeInTheDocument()
+  expect(await getDb().backupHistory.get("still-here")).toBeDefined()
+  spy.mockRestore()
+})
+
+it("deletes only what the preview counted", async () => {
+  const db = getDb()
+  await db.backupHistory.put({ id: "previewed", completedAt: 1 } as never)
+  const user = userEvent.setup()
+  renderDialog()
+  await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
+  const dialog = within(screen.getByRole("dialog"))
+  await user.click(dialog.getByRole("tab", { name: /custom/i }))
+  await user.click(dialog.getByRole("checkbox", { name: /^backup history$/i }))
+  await user.click(dialog.getByRole("button", { name: /^preview$/i }))
+  const confirm = await dialog.findByRole("button", { name: /^confirm cleanup$/i })
+  expect(dialog.getByText(/The backup files stay/)).toBeInTheDocument()
+  await db.backupHistory.put({ id: "added-later", completedAt: 2 } as never)
+  await user.click(confirm)
+  await dialog.findByText("Cleanup complete!")
+  expect(await db.backupHistory.toCollection().primaryKeys()).toEqual(["added-later"])
+})
+
+it("does not present a failed preview's counts as deleted rows", async () => {
+  const table = getDb().tables.find((entry) => entry.name === "backupHistory")!
+  const spy = jest.spyOn(table, "limit").mockImplementationOnce(() => {
+    throw new Error("unreadable")
+  })
+  const user = userEvent.setup()
+  renderDialog()
+  await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
+  const dialog = within(screen.getByRole("dialog"))
+  await user.click(dialog.getByRole("tab", { name: /custom/i }))
+  await user.click(dialog.getByRole("checkbox", { name: /^backup history$/i }))
+  await user.click(dialog.getByRole("button", { name: /^preview$/i }))
+  expect(await dialog.findByRole("alert")).toHaveTextContent("Cleanup could not be completed.")
+  expect(dialog.getByText("Deleted items").parentElement).toHaveTextContent("0")
   spy.mockRestore()
 })
 
@@ -240,7 +260,8 @@ it("renders a failure after a rejected delete, without a completion message", as
   const dialog = within(screen.getByRole("dialog"))
   await user.click(dialog.getByRole("tab", { name: /custom/i }))
   await user.click(dialog.getByRole("checkbox", { name: /^backup history$/i }))
-  await user.click(dialog.getByRole("button", { name: /^cleanup$/i }))
+  await user.click(dialog.getByRole("button", { name: /^preview$/i }))
+  await user.click(await dialog.findByRole("button", { name: /^confirm cleanup$/i }))
   expect(await dialog.findByRole("alert")).toHaveTextContent("Cleanup could not be completed.")
   expect(dialog.queryByText("Cleanup complete!")).toBeNull()
   expect(await db.backupHistory.get("failed-delete")).toBeDefined()
@@ -283,7 +304,7 @@ it("refuses the old Custom confirmation after switching the runtime target", asy
     expect(await getDb().backupHistory.get("target-b-history")).toBeDefined()
     expect(dialog.queryByRole("button", { name: /^confirm cleanup$/i })).toBeNull()
     await user.click(dialog.getByRole("tab", { name: /custom/i }))
-    expect(dialog.getByRole("button", { name: /^cleanup$/i })).toBeDisabled()
+    expect(dialog.getByRole("button", { name: /^preview$/i })).toBeDisabled()
   } finally {
     unmount()
     await getDb().delete()

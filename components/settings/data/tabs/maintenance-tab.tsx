@@ -34,9 +34,12 @@ import {
 import {
   clearAll,
   clearTables,
-  retryClearAllFailures,
-  type ClearAllFailureKind,
+  dismissUnfinishedReset,
+  readUnfinishedReset,
+  retryUnfinishedReset,
   type ClearableTable,
+  type ResetCleanupStep,
+  type ResetRecord,
 } from "@/lib/data/clear"
 import { useSettingsStore } from "@/stores/settings"
 import { toast } from "sonner"
@@ -69,16 +72,25 @@ import type {
   WorkspaceMaintenanceResult,
 } from "@/lib/task-workspace/types"
 
-const CLEAR_TARGETS: { value: ClearableTable | "all"; label: string }[] = [
-  { value: "sessions", label: "Conversations + messages" },
-  { value: "characters", label: "Characters (built-ins re-seed)" },
-  { value: "skills", label: "Skills (built-ins re-seed)" },
-  { value: "teams", label: "Teams (built-ins re-seed)" },
-  { value: "promptPresets", label: "System prompt presets" },
-  { value: "mcpServers", label: "MCP servers" },
-  { value: "settings", label: "App settings (resets to defaults)" },
-  { value: "all", label: "Everything (entire database)" },
+const CLEAR_TARGETS: readonly (ClearableTable | "all")[] = [
+  "sessions",
+  "characters",
+  "skills",
+  "teams",
+  "promptPresets",
+  "mcpServers",
+  "settings",
+  "all",
 ]
+
+/** Message key naming each thing a reset removes outside the database. */
+const CLEANUP_STEP_LABELS: Record<ResetCleanupStep, string> = {
+  providerSecrets: "clearAllProviderSecrets",
+  mcpSecrets: "clearAllMcpSecrets",
+  browserPreview: "clearAllBrowserPreview",
+  passwordVault: "clearAllPasswordVault",
+  appData: "clearAllAppData",
+}
 
 export function MaintenanceTab() {
   return (
@@ -483,29 +495,46 @@ function ClearBlock() {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [retrying, setRetrying] = useState(false)
-  const [partialFailures, setPartialFailures] = useState<ClearAllFailureKind[]>([])
+  const [unfinished, setUnfinished] = useState<ResetRecord | null>(null)
+  // The page still runs against the database a full reset just deleted.
+  const [needsReload, setNeedsReload] = useState(false)
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useEffect(
-    () => () => {
-      if (reloadTimerRef.current) {
-        clearTimeout(reloadTimerRef.current)
-        reloadTimerRef.current = null
-      }
-    },
-    []
-  )
+  const cancelReload = useCallback(() => {
+    if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current)
+    reloadTimerRef.current = null
+  }, [])
+  const scheduleReload = () => {
+    reloadTimerRef.current = setTimeout(() => window.location.reload(), 250)
+  }
 
-  const labelFailures = (failures: readonly ClearAllFailureKind[]) =>
-    failures
-      .map((failure) => {
-        if (failure === "providerSecrets") return t("clearAllProviderSecrets")
-        if (failure === "mcpSecrets") return t("clearAllMcpSecrets")
-        if (failure === "browserPreview") return t("clearAllBrowserPreview")
-        if (failure === "passwordVault") return t("clearAllPasswordVault")
-        return t("clearAllAppData")
+  useEffect(() => cancelReload, [cancelReload])
+
+  // A reset that was cut short, or left something behind, before this visit.
+  useEffect(() => {
+    let cancelled = false
+    void Promise.resolve()
+      .then(readUnfinishedReset)
+      .then((record) => {
+        if (!cancelled) setUnfinished(record)
       })
-      .join(", ")
+      .catch((error: unknown) => log.warn("unfinished_reset_unreadable", { error: String(error) }))
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const labelSteps = (steps: readonly ResetCleanupStep[]) =>
+    steps.map((step) => t(CLEANUP_STEP_LABELS[step])).join(", ")
+
+  // Each confirmation starts empty: what was typed or switched on for another
+  // target must not arm this one.
+  const changeOpen = (next: boolean) => {
+    if (busy) return
+    setConfirm("")
+    setIncludePasswordVault(false)
+    setOpen(next)
+  }
 
   const run = async () => {
     setBusy(true)
@@ -516,24 +545,25 @@ function ClearBlock() {
           ? await clearAll({ includePasswordVault: true })
           : await clearAll()
         log.warn("clear_all_completed")
-        if (reloadTimerRef.current) {
-          clearTimeout(reloadTimerRef.current)
-          reloadTimerRef.current = null
-        }
+        cancelReload()
         if (result.cleanupFailures.length > 0) {
-          const items = labelFailures(result.cleanupFailures)
-          toast.warning(t("clearAllPartial", { items }), { duration: 5000 })
-          setPartialFailures(result.cleanupFailures)
+          setNeedsReload(true)
+          toast.warning(t("clearAllPartial", { items: labelSteps(result.cleanupFailures) }), {
+            duration: 5000,
+          })
         } else {
-          setPartialFailures([])
           toast.success(t("clearAllSuccess"))
-          reloadTimerRef.current = setTimeout(() => window.location.reload(), 250)
+          scheduleReload()
         }
       } else {
         log.info("clear_table_initiated", { table: target })
-        await clearTables([target])
+        const { cleanupFailures } = await clearTables([target])
         log.info("clear_table_completed", { table: target })
-        toast.success(t("clearSuccess"))
+        if (cleanupFailures.length > 0)
+          toast.warning(t("clearPartial", { items: labelSteps(cleanupFailures) }), {
+            duration: 5000,
+          })
+        else toast.success(t("clearSuccess"))
       }
       setOpen(false)
       setConfirm("")
@@ -541,9 +571,34 @@ function ClearBlock() {
       log.error("clear_failed", err, { target })
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
+      setUnfinished(readUnfinishedReset())
       setBusy(false)
     }
   }
+
+  const retry = async () => {
+    cancelReload()
+    setRetrying(true)
+    try {
+      const remaining = await retryUnfinishedReset()
+      setUnfinished(readUnfinishedReset())
+      if (remaining.length > 0) {
+        toast.warning(t("clearLeftovers", { items: labelSteps(remaining) }), { duration: 5000 })
+      } else if (needsReload) {
+        toast.success(t("clearAllRetryResolved"))
+        scheduleReload()
+      } else {
+        toast.success(t("clearRetryResolved"))
+      }
+    } catch (err) {
+      log.error("clear_retry_failed", err)
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRetrying(false)
+    }
+  }
+
+  const targetLabel = t(`clearTargets.${target}`)
 
   return (
     <Card className="space-y-3 border-destructive/50 p-4">
@@ -555,21 +610,23 @@ function ClearBlock() {
 
       <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
         <div className="space-y-1">
-          <Label className="text-[11px]">{t("clearTargetLabel")}</Label>
+          <Label className="text-[11px]" htmlFor="clear-target">
+            {t("clearTargetLabel")}
+          </Label>
           <Select value={target} onValueChange={(v) => setTarget(v as ClearableTable | "all")}>
-            <SelectTrigger>
+            <SelectTrigger id="clear-target">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {CLEAR_TARGETS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
+              {CLEAR_TARGETS.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {t(`clearTargets.${value}`)}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </div>
-        <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialog open={open} onOpenChange={changeOpen}>
           <AlertDialogTrigger asChild>
             <Button variant="destructive" size="sm">
               {t("clearButton")}
@@ -578,8 +635,8 @@ function ClearBlock() {
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle className="flex items-center gap-2">
-                <ShieldAlertIcon className="size-4 text-destructive" />
-                {t("clearConfirmTitle")}
+                <ShieldAlertIcon className="size-4 shrink-0 text-destructive" />
+                {t("clearConfirmTitle", { target: targetLabel })}
               </AlertDialogTitle>
               <AlertDialogDescription>{t("clearConfirmBody")}</AlertDialogDescription>
             </AlertDialogHeader>
@@ -604,8 +661,11 @@ function ClearBlock() {
               </Surface>
             )}
             <div className="space-y-1">
-              <Label className="text-xs">{t("typeToConfirm")}</Label>
+              <Label className="text-xs" htmlFor="clear-confirm">
+                {t("typeToConfirm")}
+              </Label>
               <Input
+                id="clear-confirm"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
                 // i18n-exempt: type-to-confirm token must match the required literal input
@@ -614,7 +674,7 @@ function ClearBlock() {
               />
             </div>
             <AlertDialogFooter>
-              <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+              <AlertDialogCancel disabled={busy}>{t("cancel")}</AlertDialogCancel>
               <AlertDialogAction
                 disabled={confirm !== "DELETE" || busy}
                 onClick={(e) => {
@@ -629,49 +689,51 @@ function ClearBlock() {
           </AlertDialogContent>
         </AlertDialog>
       </div>
-      {partialFailures.length > 0 && (
+      {unfinished && (
         <Surface
           role="alert"
-          data-testid="clear-all-partial-failures"
+          data-testid="unfinished-reset"
           className="flex flex-col gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs"
         >
           <p className="text-destructive">
-            {t("clearAllPartial", { items: labelFailures(partialFailures) })}
+            {unfinished.interrupted
+              ? t("clearInterrupted")
+              : t("clearLeftovers", { items: labelSteps(unfinished.steps) })}
           </p>
+          {!unfinished.interrupted &&
+            !needsReload &&
+            unfinished.steps.some((s) => s === "browserPreview" || s === "passwordVault") && (
+              <p className="text-muted-foreground">{t("clearRetryScope")}</p>
+            )}
           <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={retrying}
-              data-testid="clear-all-retry-button"
-              onClick={async () => {
-                if (reloadTimerRef.current) {
-                  clearTimeout(reloadTimerRef.current)
-                  reloadTimerRef.current = null
-                }
-                setRetrying(true)
-                try {
-                  const remaining = await retryClearAllFailures(partialFailures)
-                  if (remaining.length === 0) {
-                    setPartialFailures([])
-                    toast.success(t("clearAllRetryResolved"))
-                    reloadTimerRef.current = setTimeout(() => window.location.reload(), 250)
-                  } else {
-                    setPartialFailures(remaining)
-                    toast.warning(t("clearAllPartial", { items: labelFailures(remaining) }), {
-                      duration: 5000,
-                    })
-                  }
-                } finally {
-                  setRetrying(false)
-                }
-              }}
-            >
-              {t("clearAllRetryButton")}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => window.location.reload()}>
-              {t("clearAllReloadNow")}
-            </Button>
+            {!unfinished.interrupted && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={retrying || busy}
+                data-testid="clear-all-retry-button"
+                onClick={() => void retry()}
+              >
+                {t("clearAllRetryButton")}
+              </Button>
+            )}
+            {needsReload ? (
+              <Button size="sm" variant="ghost" onClick={() => window.location.reload()}>
+                {t("clearAllReloadNow")}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={retrying || busy}
+                onClick={() => {
+                  dismissUnfinishedReset()
+                  setUnfinished(null)
+                }}
+              >
+                {t("clearDismiss")}
+              </Button>
+            )}
           </div>
         </Surface>
       )}

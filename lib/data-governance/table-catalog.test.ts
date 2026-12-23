@@ -249,6 +249,7 @@ describe("DataTableCatalog", () => {
       "runtimeEvents",
       "actionReviewReceipts",
       "agentTraces",
+      "behaviorEvents",
       "evalArtifacts",
       "evalOnline",
       "workSubmissions",
@@ -333,6 +334,69 @@ describe("DataTableCatalog", () => {
     })
   })
 
+  it("leaves a table out of quick cleanup when nothing refills it", () => {
+    // Each of these reads as intact after a quick cleanup: the source stays
+    // "ready", the sync cursor stays put, the server or panel stays open.
+    for (const name of [
+      "a2uiSurfaces",
+      "githubIssueMirror",
+      "knowledgeBaseChunks",
+      "mcpServerSummaries",
+      "projectChunks",
+      "twinChunks",
+    ] as const) {
+      expect(policyForTable(name)?.cleanupPolicy).toBe("protected")
+    }
+  })
+
+  // The cleanup dialog tells the user what each mode removes. A table that joins
+  // or leaves a list may make `storage.cleanup.quickDesc` or `deepDesc` untrue in
+  // both locales, so read them before updating this test.
+  it("lists exactly what the cleanup dialog says a quick and a deep cleanup remove", () => {
+    const tables = (policy: string) =>
+      DATA_TABLE_CATALOG.filter((entry) => entry.cleanupPolicy === policy)
+        .map((entry) => entry.name)
+        .sort()
+    expect(tables("quick")).toEqual([
+      "chatSearchState",
+      "chatSearchText",
+      "chatTranscriptIndexState",
+      "collabIssues",
+      "collabOrgWorkspaces",
+      "collabPlans",
+      "collabRuns",
+      "libraryTextSegments",
+      "mcpCapabilityCache",
+      "modelsDevCatalog",
+      "openVsxCache",
+      "openrouterCatalog",
+      "providerCatalogAliases",
+      "providerCatalogModels",
+      "providerCatalogOfferings",
+      "providerCatalogProviders",
+      "providerCatalogRevisions",
+      "providerCatalogState",
+      "providerConnectionInventory",
+      "providerOperationSnapshots",
+      "remoteControlRunStatus",
+      "vscodeExtensionRuntime",
+    ])
+    expect(tables("deep")).toEqual([
+      "agentTraces",
+      "automationAuditLog",
+      "backupHistory",
+      "connectorAudit",
+      "gatewayRequestLog",
+      "inboxTelemetryEvents",
+      "integrationAudit",
+      "mcpAuditLog",
+      "pluginAuditLog",
+      "pluginTelemetry",
+      "remoteControlAudit",
+      "unattendedExecAudit",
+    ])
+  })
+
   it("keeps the governance ledger device-local, protected, and out of companion sync", () => {
     for (const name of [
       "governanceConflicts",
@@ -380,7 +444,7 @@ describe("DataTableCatalog", () => {
       role: "cache",
       sensitivity: "confidential",
       backupPolicy: { mode: "derived" },
-      cleanupPolicy: "quick",
+      cleanupPolicy: "protected",
     })
     // v174 execution bridge: the issue side owns the engine binding, so a run
     // is authoritative user history, swept only by the `deleteIssue` cascade.

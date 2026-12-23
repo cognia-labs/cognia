@@ -18,8 +18,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { useStorageBreakdown } from "@/hooks/storage/use-storage-breakdown"
-import { useStorageCleanup } from "@/hooks/storage/use-storage-cleanup"
-import type { StorageCategory, StorageHealth, StorageStats } from "@/lib/storage"
+import type { StorageHealth, StorageStats } from "@/lib/storage"
 import {
   isStoragePersisted,
   requestPersistentStorage,
@@ -47,20 +46,17 @@ export interface StorageOverview {
   isLoading: boolean
   /** True while a manual `refresh()` is in flight (previous data stays up). */
   refreshing: boolean
-  /** True while a cleanup / clear / persistence request is running. */
+  /** True while a refresh or a persistence request is running. */
   isBusy: boolean
   refresh: () => Promise<void>
   requestPersistence: () => Promise<PersistenceStatus>
-  clearCategory: (category: StorageCategory) => Promise<number>
   formatBytes: (bytes: number) => string
 }
 
 export function useStorageOverview(options: UseStorageOverviewOptions = {}): StorageOverview {
   const { fetcher, persistedChecker, requester } = options
   const breakdown = useStorageBreakdown()
-  const cleanup = useStorageCleanup()
   const refreshBreakdown = breakdown.refresh
-  const clearCategoryRaw = cleanup.clearCategory
 
   const [usage, setUsage] = useState<StorageUsage | null>(null)
   const [persisted, setPersisted] = useState<boolean | null>(null)
@@ -130,15 +126,6 @@ export function useStorageOverview(options: UseStorageOverviewOptions = {}): Sto
     }
   }, [])
 
-  const clearCategory = useCallback(
-    async (category: StorageCategory) => {
-      const cleared = await clearCategoryRaw(category)
-      await refresh()
-      return cleared
-    },
-    [clearCategoryRaw, refresh]
-  )
-
   return {
     usage,
     stats: breakdown.stats,
@@ -146,10 +133,9 @@ export function useStorageOverview(options: UseStorageOverviewOptions = {}): Sto
     persisted,
     isLoading: usageLoading || (breakdown.isLoading && !breakdown.stats),
     refreshing,
-    isBusy: refreshing || requesting || cleanup.isRunning,
+    isBusy: refreshing || requesting,
     refresh,
     requestPersistence,
-    clearCategory,
     formatBytes: breakdown.formatBytes,
   }
 }

@@ -457,33 +457,37 @@ pub async fn vector_import_collection(
 pub async fn vector_get_store_size(state: State<'_, VectorState>) -> Result<u64, String> {
     blocking_native("vector_get_store_size", state.inner(), move |state| {
         debug!("vector_get_store_size");
-        // When the store failed to initialise (web mode shouldn't reach this,
-        // but other startup failures may), report 0 instead of erroring so the
-        // storage breakdown can still render.
-        let store = match state.store() {
-            Ok(s) => s,
-            Err(_) => {
-                info!("vector_get_store_size: store unavailable, reporting 0");
-                return Ok(0);
-            }
-        };
-        let path = store.path().to_path_buf();
-        drop(store);
-        let mut total: u64 = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        // sqlite WAL/SHM siblings hold pending writes; include them so the
-        // figure matches what an `ls -la` of the cognia data dir would show.
-        for ext in ["-wal", "-shm"] {
-            let mut sibling = path.as_os_str().to_owned();
-            sibling.push(ext);
-            let sibling_path = std::path::PathBuf::from(sibling);
-            if let Ok(meta) = std::fs::metadata(&sibling_path) {
-                total += meta.len();
-            }
-        }
+        let total = store_size(state)?;
         info!("vector_get_store_size ok: {} bytes", total);
         Ok(total)
     })
     .await
+}
+
+/// Bytes the store takes on disk. A store that cannot be opened or read is an
+/// error, never 0: the storage page shows 0 as "nothing here".
+fn store_size(state: &VectorState) -> Result<u64, String> {
+    let path = state
+        .store()
+        .map_err(|e| {
+            error!("vector_get_store_size failed: {}", e);
+            e.to_string()
+        })?
+        .path()
+        .to_path_buf();
+    let mut total = std::fs::metadata(&path)
+        .map_err(|e| format!("vector store size unavailable: {e}"))?
+        .len();
+    // sqlite WAL/SHM siblings hold pending writes; include them so the
+    // figure matches what an `ls -la` of the cognia data dir would show.
+    for ext in ["-wal", "-shm"] {
+        let mut sibling = path.as_os_str().to_owned();
+        sibling.push(ext);
+        if let Ok(meta) = std::fs::metadata(std::path::PathBuf::from(sibling)) {
+            total += meta.len();
+        }
+    }
+    Ok(total)
 }
 
 // ============================================================================
@@ -739,7 +743,7 @@ mod tests {
     //! `Result<T, VectorError>` → `Result<T, String>` mapping.
 
     use super::super::{VectorState, VectorStore};
-    use super::blocking_native;
+    use super::{blocking_native, store_size};
     use tempfile::tempdir;
 
     #[tokio::test(flavor = "current_thread")]
@@ -918,26 +922,26 @@ mod tests {
     }
 
     #[test]
-    fn get_store_size_reports_nonzero_after_init() {
-        // `VectorState::new` is lazy — the sqlite file is only created on the
-        // first `store()` call (see `VectorState::ensure`). Trigger that open
-        // before inspecting the file, mirroring how the commands resolve the
-        // store. After init the file exists with a header + migrations
-        // applied, so its size must be > 0.
+    fn store_size_counts_the_database_and_its_wal_files() {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("v.sqlite");
         let state = VectorState::new(Some(path.clone()));
         assert!(state.store().is_ok(), "store should open on first access");
-        let bytes = std::fs::metadata(&path).expect("metadata").len();
-        assert!(bytes > 0, "fresh store should have a non-empty sqlite file");
+        let on_disk: u64 = ["", "-wal", "-shm"]
+            .iter()
+            .filter_map(|ext| std::fs::metadata(format!("{}{ext}", path.display())).ok())
+            .map(|meta| meta.len())
+            .sum();
+        assert!(
+            on_disk > 0,
+            "fresh store should have a non-empty sqlite file"
+        );
+        assert_eq!(store_size(&state), Ok(on_disk));
     }
 
     #[test]
-    fn get_store_size_returns_zero_when_state_unavailable() {
-        // Mirrors the `state.store()` guard inside vector_get_store_size:
-        // an uninitialised state should resolve to 0 rather than panic.
-        let state = VectorState::new(None);
-        assert!(state.store().is_err());
+    fn store_size_is_an_error_when_the_store_is_unavailable() {
+        assert!(store_size(&VectorState::new(None)).is_err());
     }
 
     #[test]

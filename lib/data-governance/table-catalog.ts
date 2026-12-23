@@ -1118,9 +1118,11 @@ const PROJECTION_TABLES = new Set<CoreTableName>([
 // Cleanup is deliberately more conservative than role inference. A table may
 // be a cache/queue/audit without being safe for a generic storage action (for
 // example sync cursors, user-created recordings, and pending work). Only rows
-// whose owning module has declared them rebuildable or disposable belong here.
+// whose owning module refills them on its own once they are gone belong here.
+// Retrieval chunks do not: their source keeps reading "ready" and nothing
+// re-indexes it. `githubIssueMirror` does not: its sync cursor survives, so an
+// incremental pull never brings the issues back.
 const QUICK_CLEANUP_TABLES = new Set<CoreTableName>([
-  "a2uiSurfaces",
   "chatSearchState",
   "chatSearchText",
   "chatTranscriptIndexState",
@@ -1128,15 +1130,11 @@ const QUICK_CLEANUP_TABLES = new Set<CoreTableName>([
   "collabOrgWorkspaces",
   "collabPlans",
   "collabRuns",
-  "githubIssueMirror",
-  "knowledgeBaseChunks",
   "libraryTextSegments",
   "modelsDevCatalog",
   "mcpCapabilityCache",
-  "mcpServerSummaries",
   "openVsxCache",
   "openrouterCatalog",
-  "projectChunks",
   "providerCatalogAliases",
   "providerCatalogModels",
   "providerCatalogOfferings",
@@ -1146,7 +1144,6 @@ const QUICK_CLEANUP_TABLES = new Set<CoreTableName>([
   "providerConnectionInventory",
   "providerOperationSnapshots",
   "remoteControlRunStatus",
-  "twinChunks",
   "vscodeExtensionRuntime",
 ])
 

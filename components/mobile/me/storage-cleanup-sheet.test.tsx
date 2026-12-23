@@ -21,9 +21,14 @@ jest.mock("@/lib/storage", () => ({
 }))
 
 const toastSuccess = jest.fn()
+const toastWarning = jest.fn()
 const toastError = jest.fn()
 jest.mock("sonner", () => ({
-  toast: { success: (...a: unknown[]) => toastSuccess(...a), error: (...a: unknown[]) => toastError(...a) },
+  toast: {
+    success: (...a: unknown[]) => toastSuccess(...a),
+    warning: (...a: unknown[]) => toastWarning(...a),
+    error: (...a: unknown[]) => toastError(...a),
+  },
 }))
 
 beforeEach(() => {
@@ -31,6 +36,7 @@ beforeEach(() => {
   deep.mockClear().mockResolvedValue(result)
   cleanup.isRunning = false
   toastSuccess.mockClear()
+  toastWarning.mockClear()
   toastError.mockClear()
 })
 
@@ -62,6 +68,24 @@ describe("<StorageCleanupSheet />", () => {
     expect(screen.getByTestId("storage-cleanup-quick")).toBeDisabled()
     expect(screen.getByTestId("storage-cleanup-deep")).toBeDisabled()
   })
+
+  it.each([
+    { deletedItems: 3, toast: toastWarning, refreshed: 1 },
+    { deletedItems: 0, toast: toastError, refreshed: 0 },
+  ])(
+    "stays open and does not claim success when $deletedItems rows went before an error",
+    async ({ deletedItems, toast, refreshed }) => {
+      quick.mockResolvedValue({ ...result, deletedItems, errors: ["system/a: locked"] })
+      const onOpenChange = jest.fn()
+      const onCleaned = jest.fn()
+      render(<StorageCleanupSheet open onOpenChange={onOpenChange} onCleaned={onCleaned} />)
+      await userEvent.setup().click(screen.getByTestId("storage-cleanup-quick"))
+      await waitFor(() => expect(toast).toHaveBeenCalledTimes(1))
+      expect(toastSuccess).not.toHaveBeenCalled()
+      expect(onCleaned).toHaveBeenCalledTimes(refreshed)
+      expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    }
+  )
 
   it("toasts an error when cleanup throws", async () => {
     quick.mockRejectedValue(new Error("boom"))

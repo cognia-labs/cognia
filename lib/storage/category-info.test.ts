@@ -1,9 +1,4 @@
-import {
-  CATEGORY_INFO,
-  TABLE_TO_CATEGORY,
-  categoryForTable,
-  defaultDisplayName,
-} from "./category-info"
+import { CATEGORY_INFO, TABLE_TO_CATEGORY, categoryForTable } from "./category-info"
 import type { StorageCategory } from "./types"
 
 describe("CATEGORY_INFO", () => {
@@ -86,14 +81,5 @@ describe("categoryForTable", () => {
   })
   it("falls back to 'other' for unknown tables", () => {
     expect(categoryForTable("not-real-table")).toBe("other")
-  })
-})
-
-describe("defaultDisplayName", () => {
-  it("looks up the human-readable name for each category", () => {
-    expect(defaultDisplayName("settings")).toBe("Settings")
-    expect(defaultDisplayName("session")).toBe("Sessions")
-    expect(defaultDisplayName("chat")).toBe("Messages")
-    expect(defaultDisplayName("other")).toBe("Other")
   })
 })

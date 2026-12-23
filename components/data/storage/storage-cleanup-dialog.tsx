@@ -1,10 +1,9 @@
 "use client"
 
-// 3-tab cleanup dialog: Quick / Custom (preview-then-confirm) / Deep. Adapted
-// from D:\Project\Cognia\components\settings\data\storage-cleanup-dialog.tsx
-// — the tab UI and confirm/result flow are direct ports; the categories list
-// is filtered through `selectableCategories` from `lib/storage` so users only
-// see buckets that are safe to clear.
+// 3-tab cleanup dialog: Quick / Custom / Deep. Custom always shows a preview
+// and deletes exactly the rows it listed; Quick and Deep only touch the
+// governed cache and log tables. Categories come from `selectableCategories`
+// in `lib/storage`, so users only see buckets that are safe to clear.
 
 import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -57,8 +56,6 @@ export function StorageCleanupDialog({
   const t = useTranslations("settings.data.cleanup")
   const categoryLabel = useTranslations("settings.data.breakdown.categories")
   const request = useRef(0)
-  const [previewCategories, setPreviewCategories] = useState<StorageCategory[]>([])
-  const [previewTarget, setPreviewTarget] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<StorageCategory[]>([])
   const [previewResult, setPreviewResult] = useState<CleanupResult | null>(null)
@@ -66,12 +63,14 @@ export function StorageCleanupDialog({
   const [step, setStep] = useState<"select" | "preview" | "result">("select")
 
   const { cleanup, preview, quick, deep, targetKey, isRunning } = useStorageCleanup()
-  const invalidPreview =
-    previewTarget !== null && (!targetKey || !previewTarget || previewTarget !== targetKey)
+  const plan = previewResult?.plan
+  const invalidPreview = plan !== undefined && plan.targetKey !== targetKey
   const currentStep = invalidPreview && step === "preview" ? "select" : step
   const currentSelected = invalidPreview ? [] : selected
 
   const categories = selectableCategories()
+    .map((category) => ({ category, availability: getCleanupCategoryAvailability(category) }))
+    .filter(({ availability }) => availability !== "protected")
 
   const toggle = (cat: StorageCategory) => {
     setSelected((prev) => {
@@ -80,7 +79,6 @@ export function StorageCleanupDialog({
     })
     if (invalidPreview) {
       setPreviewResult(null)
-      setPreviewTarget(null)
       setStep("select")
     }
   }
@@ -91,8 +89,6 @@ export function StorageCleanupDialog({
     const snapshotTarget = getCleanupTargetKey()
     if (!snapshotTarget) return
     const id = ++request.current
-    setPreviewCategories(snapshot)
-    setPreviewTarget(snapshotTarget)
     log.info("cleanup-start", { mode: "preview", categories: snapshot })
     try {
       const result = await preview({
@@ -106,8 +102,9 @@ export function StorageCleanupDialog({
         errors: result.errors,
       })
       if (id !== request.current || snapshotTarget !== getCleanupTargetKey()) return
-      if (result.errors.length > 0) {
-        setCleanupResult(result)
+      if (!result.plan) {
+        // Nothing was deleted: a preview's counts must not read as a result.
+        setCleanupResult({ ...result, deletedItems: 0, freedSpace: 0 })
         setStep("result")
       } else {
         setPreviewResult(result)
@@ -123,26 +120,17 @@ export function StorageCleanupDialog({
   }
 
   const onCleanup = async () => {
-    const currentTarget = getCleanupTargetKey()
-    if (
-      !currentTarget ||
-      (step === "preview" && (!previewTarget || previewTarget !== currentTarget))
-    ) {
+    if (!plan || isRunning) return
+    if (plan.targetKey !== getCleanupTargetKey()) {
       setPreviewResult(null)
-      setPreviewTarget(null)
       setSelected([])
       setStep("select")
       return
     }
-    const snapshot = [...(step === "preview" ? previewCategories : currentSelected)]
-    if (snapshot.length === 0 || isRunning) return
     const id = ++request.current
-    log.info("cleanup-start", { mode: "custom", categories: selected })
+    log.info("cleanup-start", { mode: "custom", categories: plan.categories })
     try {
-      const result = await cleanup({
-        categories: snapshot,
-        targetKey: step === "preview" ? previewTarget! : currentTarget,
-      })
+      const result = await cleanup({ plan })
       log.info("cleanup-done", {
         mode: "custom",
         freedSpace: result.freedSpace,
@@ -206,8 +194,6 @@ export function StorageCleanupDialog({
     setStep("select")
     setPreviewResult(null)
     setCleanupResult(null)
-    setPreviewCategories([])
-    setPreviewTarget(null)
     setSelected([])
   }
 
@@ -260,15 +246,14 @@ export function StorageCleanupDialog({
               <p className="text-xs text-muted-foreground">{t("customDesc")}</p>
               <ScrollArea className="h-48 rounded-md border p-2">
                 <div className="space-y-2">
-                  {categories.map((category) => {
-                    const availability = getCleanupCategoryAvailability(category)
+                  {categories.map(({ category, availability }) => {
                     const managed = availability === "host-managed"
                     return (
                       <div key={category} className="flex items-center space-x-2">
                         <Checkbox
                           id={category}
                           checked={currentSelected.includes(category)}
-                          disabled={isRunning || managed || availability === "protected"}
+                          disabled={isRunning || managed}
                           onCheckedChange={() => toggle(category)}
                         />
                         <Label htmlFor={category} className="cursor-pointer text-xs font-normal">
@@ -284,29 +269,18 @@ export function StorageCleanupDialog({
                   })}
                 </div>
               </ScrollArea>
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  onClick={() => void onPreview()}
-                  disabled={isRunning || currentSelected.length === 0}
-                  className="flex-1"
-                >
+              <Button
+                onClick={() => void onPreview()}
+                disabled={isRunning || currentSelected.length === 0}
+                className="w-full"
+              >
+                {isRunning ? (
+                  <Loader2Icon className="mr-2 size-4 animate-spin" />
+                ) : (
                   <EyeIcon className="mr-2 size-4" />
-                  {t("preview")}
-                </Button>
-                <Button
-                  onClick={() => void onCleanup()}
-                  disabled={isRunning || currentSelected.length === 0}
-                  className="flex-1"
-                >
-                  {isRunning ? (
-                    <Loader2Icon className="mr-2 size-4 animate-spin" />
-                  ) : (
-                    <SparklesIcon className="mr-2 size-4" />
-                  )}
-                  {t("button")}
-                </Button>
-              </div>
+                )}
+                {t("preview")}
+              </Button>
             </TabsContent>
 
             <TabsContent value="deep" className="space-y-3 pt-3">
@@ -341,13 +315,18 @@ export function StorageCleanupDialog({
             <div className="text-xs text-muted-foreground">
               {t("itemsWillBeDeleted", { count: previewResult.deletedItems })}
             </div>
-            <ScrollArea className="h-32 rounded-md border p-2">
+            <ScrollArea className="h-40 rounded-md border p-2">
               {previewResult.details.map((detail) => (
-                <div key={detail.category} className="flex justify-between py-1 text-xs">
-                  <span>{categoryLabel(detail.category)}</span>
-                  <Badge variant="outline" className="text-[10px]">
-                    {detail.deletedItems}
-                  </Badge>
+                <div key={detail.category} className="py-1 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-medium">{categoryLabel(detail.category)}</span>
+                    <Badge variant="outline" className="text-[10px]">
+                      {detail.deletedItems}
+                    </Badge>
+                  </div>
+                  <p className="text-muted-foreground">
+                    {t(`consequences.${detail.category}` as never)}
+                  </p>
                 </div>
               ))}
             </ScrollArea>
@@ -363,7 +342,10 @@ export function StorageCleanupDialog({
               >
                 {t("back")}
               </Button>
-              <Button onClick={() => void onCleanup()} disabled={isRunning}>
+              <Button
+                onClick={() => void onCleanup()}
+                disabled={isRunning || previewResult.deletedItems === 0}
+              >
                 {isRunning ? (
                   <Loader2Icon className="mr-2 size-4 animate-spin" />
                 ) : (

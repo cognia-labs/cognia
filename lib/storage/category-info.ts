@@ -172,7 +172,3 @@ export function tablesForCategory(
 ): string[] {
   return tableNamesForCategory(category, runtimeTableNames)
 }
-
-export function defaultDisplayName(category: StorageCategory): string {
-  return CATEGORY_INFO[category].defaultName
-}

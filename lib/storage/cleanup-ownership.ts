@@ -1,6 +1,8 @@
 // Persisted row ownership is separate from target selection: the desktop's
 // base DB keeps Host mirrors after disconnect. Preview and deletion share this
 // policy, including the guard used by the canonical session cascade.
+import Dexie from "dexie"
+
 import type { CogniaDB } from "@/lib/db/schema"
 import { surfaceBindingKey } from "@/lib/db/surface-binding-key"
 import { companionSyncTablesForSources } from "@/lib/data-governance/table-catalog"
@@ -27,6 +29,22 @@ const SESSION_OWNED_SYNC_SOURCES = new Set([
   "executionRunBindings",
 ])
 
+/**
+ * Rows that are part of a row in another table, by child table. Deleting them on
+ * their own leaves the parent reading as intact, so the parent's delete owns
+ * them and nothing offers them separately.
+ */
+const PARENT_TABLES: Readonly<Record<string, string>> = {
+  skillResources: "skills",
+  mcpServerSummaries: "mcpServers",
+  // Pending removals from other agents' configs, written by a server delete.
+  mcpSyncJobs: "mcpServers",
+}
+
+export function cleanupParentTable(name: string): string | undefined {
+  return PARENT_TABLES[name]
+}
+
 export function cleanupSourceIsAllowed(name: string, kind: CleanupOwnership["kind"]): boolean {
   if (kind === "local") return true
   if (companionSyncTablesForSources([name]).length === 0) return true
@@ -46,7 +64,6 @@ const OWNERSHIP_LINK_KEYS = [
 ] as const
 
 const DIRECT_SESSION_LINK_KEYS = ["sessionId", "senderSessionId", "receiverSessionId"] as const
-const INDIRECT_OWNER_LINK_KEYS = ["goalId", "planId", "loopId", "runId"] as const
 const MESSAGE_OWNERSHIP_PAGE_SIZE = 500
 
 export function tableNeedsRowOwnership(tableName: string, rows: readonly unknown[]): boolean {
@@ -68,50 +85,227 @@ export function tableNeedsRowOwnership(tableName: string, rows: readonly unknown
   return false
 }
 
-export function extractCandidateSessionScope(
-  tableName: string,
+export interface CleanupRowOwnership {
+  allows(table: string, row: unknown): boolean
+}
+
+/** Rows one cleanup page is about to delete. */
+export interface CleanupOwnershipCandidates {
+  table: string
   rows: readonly unknown[]
-): ReadonlySet<string> | undefined {
-  if (rows.length === 0) return new Set()
+}
+
+/**
+ * What earlier pages of one run found when they read a conversation's messages
+ * for Host markers. A page re-reads them only once a newer message arrived.
+ */
+export type HostedMessageScans = Map<string, { newest: string | undefined; hosted: boolean }>
+
+export interface ReadCleanupRowOwnershipOptions {
+  /**
+   * Answer for these rows only, reading just the conversations and owners they
+   * link to. `allows` then refuses a row that links to any other conversation.
+   */
+  candidates?: CleanupOwnershipCandidates
+  messageScans?: HostedMessageScans
+}
+
+type SessionRow = Parameters<CogniaDB["sessions"]["put"]>[0]
+interface OwnerRow {
+  id: string
+  sessionId?: string
+}
+
+function linkedIds(rows: readonly unknown[], keys: readonly string[]): Set<string> {
   const ids = new Set<string>()
-  for (const value of rows) {
-    if (!value || typeof value !== "object") return undefined
-    const record = value as Record<string, unknown>
-    if (tableName === "sessions") {
-      if (typeof record.id === "string" && record.id.length > 0) ids.add(record.id)
-      continue
-    }
-    for (const key of INDIRECT_OWNER_LINK_KEYS) {
-      if (typeof record[key] === "string" && record[key].length > 0) return undefined
-    }
-    for (const key of DIRECT_SESSION_LINK_KEYS) {
-      const link = record[key]
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue
+    for (const key of keys) {
+      const link = (row as Record<string, unknown>)[key]
       if (typeof link === "string" && link.length > 0) ids.add(link)
     }
   }
   return ids
 }
 
-export interface CleanupRowOwnership {
-  allows(table: string, row: unknown): boolean
+/** The conversation a side chat is bound to, when the row carries the canonical key. */
+function sideChatOwner(row: SessionRow): string | undefined {
+  const key = row.surfaceBindingKey
+  if (!key?.startsWith("session:")) return undefined
+  try {
+    const sessionId = decodeURIComponent(key.slice("session:".length))
+    return surfaceBindingKey({ kind: "session", sessionId }) === key ? sessionId : undefined
+  } catch {
+    return undefined
+  }
 }
 
-export interface ReadCleanupRowOwnershipOptions {
-  /**
-   * When revalidating a specific set of candidate sessions inside a cleanup
-   * write transaction, only scan messages belonging to unprotected sessions in
-   * their connected lineage component instead of scanning every message in the
-   * database.
-   */
-  scopeSessionIds?: ReadonlySet<string>
+function attachedOwner(row: SessionRow): string | undefined {
+  return row.parentSessionId &&
+    row.attachedChild?.parentSessionId === row.parentSessionId &&
+    row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
+    ? row.parentSessionId
+    : undefined
+}
+
+/** Every conversation connected to `seeds` by parent, attachment or side-chat links. */
+async function readSessionLineage(
+  db: CogniaDB,
+  seeds: ReadonlySet<string>
+): Promise<{ sessions: SessionRow[]; visited: Set<string> }> {
+  const visited = new Set(seeds)
+  const rows = new Map<string, SessionRow>()
+  let frontier = [...seeds]
+  while (frontier.length > 0) {
+    const found = [
+      ...(await db.sessions.bulkGet(frontier)),
+      ...(await db.sessions.where("parentSessionId").anyOf(frontier).toArray()),
+      ...(await db.sessions
+        .where("surfaceBindingKey")
+        .anyOf(frontier.map((sessionId) => surfaceBindingKey({ kind: "session", sessionId })))
+        .toArray()),
+    ]
+    frontier = []
+    for (const row of found) {
+      if (!row || rows.has(row.id)) continue
+      rows.set(row.id, row)
+      for (const id of [row.id, row.parentSessionId, sideChatOwner(row)]) {
+        if (!id || visited.has(id)) continue
+        visited.add(id)
+        frontier.push(id)
+      }
+    }
+  }
+  return { sessions: [...rows.values()], visited }
+}
+
+/** Protect whatever a protected conversation owns, and the parents that could delete it. */
+function propagateProtection(sessions: readonly SessionRow[], protectedSessions: Set<string>) {
+  const neighbors = new Map<string, string[]>()
+  const addEdge = (from: string | undefined, to: string | undefined) => {
+    if (!from || !to) return
+    const list = neighbors.get(from)
+    if (list) list.push(to)
+    else neighbors.set(from, [to])
+  }
+  for (const row of sessions) {
+    addEdge(attachedOwner(row), row.id)
+    addEdge(sideChatOwner(row), row.id)
+    addEdge(row.id, row.parentSessionId)
+    addEdge(row.id, sideChatOwner(row))
+  }
+  const queue = [...protectedSessions]
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const target of neighbors.get(queue[i]!) ?? []) {
+      if (protectedSessions.has(target)) continue
+      protectedSessions.add(target)
+      queue.push(target)
+    }
+  }
+}
+
+/** Read one page of encrypted bodies at a time, stopping at the first Host marker. */
+async function hasHostedMessage(
+  db: CogniaDB,
+  sessionId: string,
+  scans?: HostedMessageScans
+): Promise<boolean> {
+  const newest = scans
+    ? (
+        await db.messages
+          .where("[sessionId+createdAt]")
+          .between([sessionId, Dexie.minKey], [sessionId, Dexie.maxKey])
+          .reverse()
+          .limit(1)
+          .primaryKeys()
+      )[0]
+    : undefined
+  const known = scans?.get(sessionId)
+  if (known && known.newest === newest) return known.hosted
+  let hosted = false
+  // By `sessionId` alone: messages written without `createdAt` count too.
+  const keys = await db.messages.where("sessionId").equals(sessionId).primaryKeys()
+  for (let offset = 0; !hosted && offset < keys.length; offset += MESSAGE_OWNERSHIP_PAGE_SIZE) {
+    const rows = await db.messages.bulkGet(keys.slice(offset, offset + MESSAGE_OWNERSHIP_PAGE_SIZE))
+    hosted = rows.some((row) => row?.metadata?.hostState)
+  }
+  scans?.set(sessionId, { newest, hosted })
+  return hosted
+}
+
+async function readAllHostedSessions(db: CogniaDB): Promise<Set<string>> {
+  const hosted = new Set<string>()
+  let after: string | undefined
+  for (;;) {
+    // `toArray()` pages rather than `each()`: an encrypted database decrypts a
+    // page in parallel instead of spinning a serial cursor.
+    const page = await (
+      after === undefined ? db.messages.orderBy("id") : db.messages.where("id").above(after)
+    )
+      .limit(MESSAGE_OWNERSHIP_PAGE_SIZE)
+      .toArray()
+    for (const row of page) if (row.metadata?.hostState) hosted.add(row.sessionId)
+    if (page.length < MESSAGE_OWNERSHIP_PAGE_SIZE) return hosted
+    after = page[page.length - 1]!.id
+  }
+}
+
+/** The goal, plan, loop and run rows whose conversation decides a linked row. */
+async function readOwnerRows(db: CogniaDB, candidates?: CleanupOwnershipCandidates) {
+  // Read sequentially: encrypted cursors in a shared transaction must not hold
+  // each other open while awaiting decryption.
+  const read = async (
+    table: {
+      toArray(): PromiseLike<OwnerRow[]>
+      bulkGet(ids: string[]): PromiseLike<(OwnerRow | undefined)[]>
+    },
+    key: string
+  ): Promise<OwnerRow[]> => {
+    if (!candidates) return table.toArray()
+    const ids = [...linkedIds(candidates.rows, [key])]
+    return ids.length > 0 ? (await table.bulkGet(ids)).filter((row) => row !== undefined) : []
+  }
+  return {
+    goals: await read(db.chatGoals, "goalId"),
+    plans: await read(db.agentPlans, "planId"),
+    loops: await read(db.loops, "loopId"),
+    runs: await read(db.executionRuns, "runId"),
+  }
+}
+
+async function candidateSessionIds(
+  db: CogniaDB,
+  candidates: CleanupOwnershipCandidates,
+  owners: readonly OwnerRow[]
+): Promise<Set<string>> {
+  if (candidates.table !== "sessions")
+    return new Set([
+      ...linkedIds(candidates.rows, DIRECT_SESSION_LINK_KEYS),
+      ...linkedIds(owners, ["sessionId"]),
+    ])
+  const ids = linkedIds(candidates.rows, ["id"])
+  // A session delete also drops its peer messages, unless the other end is protected.
+  const peers = await db.sessionPeerMessages
+    .where("senderSessionId")
+    .anyOf([...ids])
+    .or("receiverSessionId")
+    .anyOf([...ids])
+    .toArray()
+  return new Set([...ids, ...linkedIds(peers, ["senderSessionId", "receiverSessionId"])])
 }
 
 export async function readCleanupRowOwnership(
   db: CogniaDB,
-  options: ReadCleanupRowOwnershipOptions = {}
+  { candidates, messageScans }: ReadCleanupRowOwnershipOptions = {}
 ): Promise<CleanupRowOwnership> {
-  const sessions = await db.sessions.toArray()
-  const channels = await db.hostStateChannels.toArray()
+  const { goals, plans, loops, runs } = await readOwnerRows(db, candidates)
+  const lineage = candidates
+    ? await readSessionLineage(
+        db,
+        await candidateSessionIds(db, candidates, [...goals, ...plans, ...loops, ...runs])
+      )
+    : undefined
+  const sessions = lineage?.sessions ?? (await db.sessions.toArray())
   const protectedSessions = new Set(
     sessions
       .filter((row) => row.programmaticCreator === "host-state" || row.deliverySourceHosts?.length)
@@ -119,171 +313,47 @@ export async function readCleanupRowOwnership(
   )
   // persistConfirmedState marks newly created sessions, but retains an existing
   // row's creator. Its persisted channel binding covers those updates as well.
-  for (const { state } of channels) {
+  for (const { state } of await db.hostStateChannels.toArray()) {
     if (state.kind === "session") protectedSessions.add(state.sessionId)
     else for (const summary of state.sessions) protectedSessions.add(summary.sessionId)
   }
-  const bindingOwners = new Map(
-    [...new Set([...sessions.map((row) => row.id), ...protectedSessions])].map((id) => [
-      surfaceBindingKey({ kind: "session", sessionId: id }),
-      id,
-    ])
-  )
-  // Build O(N) directed/undirected adjacency maps once rather than re-scanning
-  // all `sessions` in nested `do { for ... } while (expanded)` loops.
-  const propagateProtected = () => {
-    const neighbors = new Map<string, string[]>()
-    const addEdge = (from: string | undefined, to: string | undefined) => {
-      if (!from || !to) return
-      const list = neighbors.get(from)
-      if (list) list.push(to)
-      else neighbors.set(from, [to])
-    }
-    for (const row of sessions) {
-      const sideChatOwner = bindingOwners.get(row.surfaceBindingKey ?? "")
-      const attachedOwner =
-        row.parentSessionId &&
-        row.attachedChild?.parentSessionId === row.parentSessionId &&
-        row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
-          ? row.parentSessionId
-          : undefined
-      // If attachedOwner or sideChatOwner is protected -> row is protected
-      addEdge(attachedOwner, row.id)
-      addEdge(sideChatOwner, row.id)
-      // If row is protected -> parentSessionId & sideChatOwner are protected
-      addEdge(row.id, row.parentSessionId)
-      addEdge(row.id, sideChatOwner)
-    }
-    const queue = [...protectedSessions]
-    for (let i = 0; i < queue.length; i += 1) {
-      const next = neighbors.get(queue[i]!)
-      if (!next) continue
-      for (const target of next) {
-        if (!protectedSessions.has(target)) {
-          protectedSessions.add(target)
-          queue.push(target)
-        }
-      }
-    }
-  }
-
-  propagateProtected()
+  propagateProtection(sessions, protectedSessions)
 
   // materializeOptimisticMessages also persists metadata.hostState. Retain
   // that provenance if its channel or session creator is no longer present.
-  // Use batched `toArray()` queries instead of `messages.each()` so encrypted
-  // databases decrypt pages in parallel rather than spinning a serial cursor.
-  if (options.scopeSessionIds !== undefined) {
-    const component = new Set(options.scopeSessionIds)
-    const undirected = new Map<string, string[]>()
-    const linkBoth = (a: string | undefined, b: string | undefined) => {
-      if (!a || !b) return
-      let la = undirected.get(a)
-      if (!la) {
-        la = []
-        undirected.set(a, la)
-      }
-      la.push(b)
-      let lb = undirected.get(b)
-      if (!lb) {
-        lb = []
-        undirected.set(b, lb)
-      }
-      lb.push(a)
-    }
-    for (const row of sessions) {
-      const sideChatOwner = bindingOwners.get(row.surfaceBindingKey ?? "")
-      const attachedOwner =
-        row.parentSessionId &&
-        row.attachedChild?.parentSessionId === row.parentSessionId &&
-        row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
-          ? row.parentSessionId
-          : undefined
-      linkBoth(row.id, row.parentSessionId)
-      linkBoth(row.id, sideChatOwner)
-      linkBoth(row.id, attachedOwner)
-    }
-    const queue = [...component]
-    for (let i = 0; i < queue.length; i += 1) {
-      const next = undirected.get(queue[i]!)
-      if (!next) continue
-      for (const target of next) {
-        if (!component.has(target)) {
-          component.add(target)
-          queue.push(target)
-        }
-      }
-    }
-    for (const sessionId of component) {
+  if (lineage) {
+    for (const sessionId of lineage.visited) {
       if (protectedSessions.has(sessionId)) continue
-      // Include legacy messages without createdAt. Only materialize one
-      // page of encrypted bodies at a time, stopping at the first Host marker.
-      const keys = await db.messages.where("sessionId").equals(sessionId).primaryKeys()
-      for (let offset = 0; offset < keys.length; offset += MESSAGE_OWNERSHIP_PAGE_SIZE) {
-        const rows = await db.messages.bulkGet(
-          keys.slice(offset, offset + MESSAGE_OWNERSHIP_PAGE_SIZE)
-        )
-        if (rows.some((row) => row?.metadata?.hostState)) {
-          protectedSessions.add(sessionId)
-          break
-        }
-      }
+      if (await hasHostedMessage(db, sessionId, messageScans)) protectedSessions.add(sessionId)
     }
   } else {
-    let after: string | undefined
-    for (;;) {
-      const page = await (
-        after === undefined ? db.messages.orderBy("id") : db.messages.where("id").above(after)
-      )
-        .limit(MESSAGE_OWNERSHIP_PAGE_SIZE)
-        .toArray()
-      if (page.length === 0) break
-      for (const row of page) {
-        if (row.metadata?.hostState) protectedSessions.add(row.sessionId)
-      }
-      after = page[page.length - 1].id
-      if (page.length < MESSAGE_OWNERSHIP_PAGE_SIZE) break
-    }
+    for (const sessionId of await readAllHostedSessions(db)) protectedSessions.add(sessionId)
   }
+  propagateProtection(sessions, protectedSessions)
 
-  for (const id of protectedSessions) {
-    bindingOwners.set(surfaceBindingKey({ kind: "session", sessionId: id }), id)
-  }
-  propagateProtected()
   const localSessions = new Set(
     sessions.filter((row) => !protectedSessions.has(row.id)).map((row) => row.id)
   )
-  // Read sequentially: encrypted cursors in a shared transaction must not hold
-  // each other open while awaiting decryption.
-  const goals = await db.chatGoals.toArray()
-  const plans = await db.agentPlans.toArray()
-  const loops = await db.loops.toArray()
-  const runs = await db.executionRuns.toArray()
-  const protectedGoals = new Set(
-    goals.filter((row) => protectedSessions.has(row.sessionId)).map((row) => row.id)
-  )
-  const protectedPlans = new Set(
-    plans.filter((row) => protectedSessions.has(row.sessionId)).map((row) => row.id)
-  )
-  const protectedLoops = new Set(
-    loops.filter((row) => protectedSessions.has(row.sessionId)).map((row) => row.id)
-  )
-  const protectedRuns = new Set(
-    runs.filter((row) => protectedSessions.has(row.sessionId ?? "")).map((row) => row.id)
-  )
+  const protectedOwners = (rows: readonly OwnerRow[]) =>
+    new Set(rows.filter((row) => protectedSessions.has(row.sessionId ?? "")).map((row) => row.id))
+  const protectedGoals = protectedOwners(goals)
+  const protectedPlans = protectedOwners(plans)
+  const protectedLoops = protectedOwners(loops)
+  const protectedRuns = protectedOwners(runs)
   const localRuns = new Set(
     runs.filter((row) => localSessions.has(row.sessionId ?? "")).map((row) => row.id)
   )
+  const protects = (sessionId: string) =>
+    protectedSessions.has(sessionId) ||
+    (sessionId !== "" && lineage !== undefined && !lineage.visited.has(sessionId))
   return {
     allows(table, value) {
       if (!value || typeof value !== "object") return false
       const row = value as Record<string, unknown>
       const id = (key: string) => (typeof row[key] === "string" ? (row[key] as string) : "")
-      if (table === "sessions") return !protectedSessions.has(id("id"))
+      if (table === "sessions") return !protects(id("id"))
       if (
-        protectedSessions.has(id("sessionId")) ||
-        protectedSessions.has(id("senderSessionId")) ||
-        protectedSessions.has(id("receiverSessionId")) ||
+        DIRECT_SESSION_LINK_KEYS.some((key) => protects(id(key))) ||
         protectedGoals.has(id("goalId")) ||
         protectedPlans.has(id("planId")) ||
         protectedLoops.has(id("loopId")) ||

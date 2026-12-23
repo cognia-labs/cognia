@@ -2,8 +2,8 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { surfaceBindingKey } from "@/lib/db/surface-binding-key"
 import {
+  cleanupParentTable,
   cleanupSourceIsAllowed,
-  extractCandidateSessionScope,
   readCleanupRowOwnership,
   tableNeedsRowOwnership,
 } from "./cleanup-ownership"
@@ -24,6 +24,10 @@ it("protects native sync sources without session provenance", () => {
     expect(cleanupSourceIsAllowed(source, "unknown")).toBe(false)
   }
   expect(cleanupSourceIsAllowed("backupHistory", "unknown")).toBe(true)
+  // A child row is never offered apart from the parent that shows it.
+  expect(cleanupParentTable("skillResources")).toBe("skills")
+  expect(cleanupParentTable("mcpServerSummaries")).toBe("mcpServers")
+  expect(cleanupParentTable("mcpServers")).toBeUndefined()
 })
 
 it("protects persisted mirror cascades and any parent that could delete or reparent them", async () => {
@@ -115,8 +119,6 @@ it("skips row-ownership locking for non-session tables and scopes message scans 
   expect(tableNeedsRowOwnership("connectorAudit", [{ id: "ca_1", at: 1 }])).toBe(false)
   expect(tableNeedsRowOwnership("messages", [{ id: "m1", sessionId: "s1" }])).toBe(true)
   expect(tableNeedsRowOwnership("agentTraces", [{ id: "t1", sessionId: "s1" }])).toBe(true)
-  expect(extractCandidateSessionScope("sessions", [{ id: "s1" }])).toEqual(new Set(["s1"]))
-  expect(extractCandidateSessionScope("chatGoalEvents", [{ goalId: "g1" }])).toBeUndefined()
 
   const db = getDb()
   await db.sessions.bulkPut([{ id: "local" }, { id: "other" }] as never)
@@ -126,7 +128,9 @@ it("skips row-ownership locking for non-session tables and scopes message scans 
   ] as never)
   const eachSpy = jest.spyOn(db.messages, "each")
   try {
-    const scoped = await readCleanupRowOwnership(db, { scopeSessionIds: new Set(["local"]) })
+    const scoped = await readCleanupRowOwnership(db, {
+      candidates: { table: "sessions", rows: [{ id: "local" }] },
+    })
     expect(eachSpy).not.toHaveBeenCalled()
     expect(scoped.allows("sessions", { id: "local" })).toBe(true)
 
@@ -152,7 +156,9 @@ it("checks the last page of a long session before allowing its removal", async (
   )
   const read = jest.spyOn(db.messages, "bulkGet")
   try {
-    const scoped = await readCleanupRowOwnership(db, { scopeSessionIds: new Set(["large"]) })
+    const scoped = await readCleanupRowOwnership(db, {
+      candidates: { table: "sessions", rows: [{ id: "large" }] },
+    })
     expect(scoped.allows("sessions", { id: "large" })).toBe(false)
     expect(read.mock.calls.map(([keys]) => keys.length)).toEqual([500, 1])
   } finally {
@@ -177,4 +183,101 @@ it("finds a protected session's side chat by the data layer's persisted binding 
   expect(ownership.allows("sessions", { id: hostId })).toBe(false)
   expect(ownership.allows("sessions", { id: "bound-aside" })).toBe(false)
   expect(ownership.allows("sessions", { id: "unencoded-aside" })).toBe(true)
+})
+
+describe("ownership for one page of candidates", () => {
+  async function seedLineages() {
+    const db = getDb()
+    await db.sessions.bulkPut([
+      { id: "local" },
+      { id: "host", programmaticCreator: "host-state" },
+      { id: "local-parent" },
+      { id: "host-child", programmaticCreator: "host-state", parentSessionId: "local-parent" },
+      { id: "aside", surfaceBindingKey: "session:host" },
+      ...Array.from({ length: 20 }, (_, i) => ({ id: `unrelated-${i}` })),
+    ] as never)
+    await db.sessionPeerMessages.bulkPut([
+      { id: "p-host", senderSessionId: "local", receiverSessionId: "host" },
+      { id: "p-local", senderSessionId: "local", receiverSessionId: "unrelated-0" },
+    ] as never)
+    await db.chatGoals.bulkPut([
+      { id: "g-host", sessionId: "host" },
+      { id: "g-local", sessionId: "local" },
+    ] as never)
+    await db.executionRuns.put({ id: "r-local", sessionId: "local" } as never)
+    return db
+  }
+
+  it("answers like a full read without loading unrelated conversations", async () => {
+    const db = await seedLineages()
+    const whole = [db.sessions, db.chatGoals, db.agentPlans, db.loops, db.executionRuns].map(
+      (table) => jest.spyOn(table, "toArray")
+    )
+    try {
+      const pages: Array<[string, Array<Record<string, unknown>>]> = [
+        ["sessions", ["local", "local-parent", "aside"].map((id) => ({ id }))],
+        ["sessionPeerMessages", (await db.sessionPeerMessages.toArray()) as never],
+        ["chatGoalEvents", [{ goalId: "g-host" }, { goalId: "g-local" }, { goalId: "gone" }]],
+        ["executionRunBindings", [{ runId: "r-local" }, { runId: "gone" }]],
+        ["messages", [{ sessionId: "local" }, { sessionId: "missing" }]],
+      ]
+      const scoped: boolean[][] = []
+      for (const [table, rows] of pages) {
+        const ownership = await readCleanupRowOwnership(db, { candidates: { table, rows } })
+        scoped.push(rows.map((row) => ownership.allows(table, row)))
+      }
+      for (const read of whole) expect(read).not.toHaveBeenCalled()
+      const full = await readCleanupRowOwnership(db)
+      expect(scoped).toEqual(
+        pages.map(([table, rows]) => rows.map((row) => full.allows(table, row)))
+      )
+      expect(scoped[0]).toEqual([true, false, false])
+      expect(scoped[1]).toEqual([false, true])
+    } finally {
+      for (const read of whole) read.mockRestore()
+    }
+  })
+
+  it("refuses a row that links outside the conversations it read", async () => {
+    const db = await seedLineages()
+    const ownership = await readCleanupRowOwnership(db, {
+      candidates: { table: "sessions", rows: [{ id: "unrelated-1" }] },
+    })
+    expect(ownership.allows("chatDrafts", { sessionId: "unrelated-1" })).toBe(true)
+    expect(ownership.allows("chatDrafts", { sessionId: "host" })).toBe(false)
+    expect(ownership.allows("sessions", { id: "unrelated-2" })).toBe(false)
+  })
+
+  it("re-reads a conversation's messages only after a newer one arrives", async () => {
+    const db = getDb()
+    await db.sessions.put({ id: "s" } as never)
+    await db.messages.bulkPut([
+      { id: "m1", sessionId: "s", createdAt: 1, parts: [] },
+      { id: "m2", sessionId: "s", createdAt: 2, parts: [] },
+    ] as never)
+    const bodies = jest.spyOn(db.messages, "bulkGet")
+    try {
+      const messageScans = new Map()
+      const read = () =>
+        readCleanupRowOwnership(db, {
+          candidates: { table: "messages", rows: [{ sessionId: "s" }] },
+          messageScans,
+        })
+      expect((await read()).allows("messages", { sessionId: "s" })).toBe(true)
+      await db.messages.delete("m1")
+      expect((await read()).allows("messages", { sessionId: "s" })).toBe(true)
+      expect(bodies).toHaveBeenCalledTimes(1)
+      await db.messages.put({
+        id: "m3",
+        sessionId: "s",
+        createdAt: 3,
+        parts: [],
+        metadata: { hostState: { optimistic: true } },
+      } as never)
+      expect((await read()).allows("messages", { sessionId: "s" })).toBe(false)
+      expect(bodies).toHaveBeenCalledTimes(2)
+    } finally {
+      bodies.mockRestore()
+    }
+  })
 })

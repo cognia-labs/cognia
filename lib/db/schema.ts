@@ -447,7 +447,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 285
+export const CURRENT_SCHEMA_VERSION = 286
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1232,8 +1232,8 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // v267 — hot-path compound indexes, HostState action queue/retention indexes,
   // Account Sync outbox quarantine state index, and monotonic `[syncRevision+id]`
   // indexes on core tables overlapping Account Sync and Companion Sync.
-  // v277 — sum declared sizes from keys without reading attachment blobs.
-  messageMedia: "&hash, createdAt, lastUsedAt, byteSize, originalByteSize",
+  // v277, v286 — sum declared sizes from keys without reading attachment blobs.
+  messageMedia: "&hash, createdAt, lastUsedAt, byteSize, originalByteSize, thumbByteSize",
   // Page concurrent deletions independently and order run edits by local revision.
   syncTombstones:
     "[table+id], table, deletedAt, [table+deletedAt], [table+deletedAt+id], [table+syncRevision+id]",

@@ -239,8 +239,7 @@
     },
     "clearCategory": "清理此类别",
     "cleared": "{count, plural, =0 {未清理任何条目} =1 {已清理 1 条} other {已清理 # 条}}",
-    "confirmDescription": "清理“{category}”中的 {count} 项数据？此操作无法撤销。",
-    "confirmTitle": "清理此存储类别？",
+    "confirmTitle": "清除“{category}”？",
     "hostManaged": "由 Host 管理",
     "hostManagedLocalOnly": "Host 数据由 Host 管理，清理仅影响本地数据。",
     "incomplete": "无法统计大小",
@@ -249,7 +248,10 @@
     "other": "其他",
     "refresh": "刷新",
     "title": "存储分布",
-    "viewDetails": "查看详情"
+    "viewDetails": "查看详情",
+    "approximate": "≈ {size}",
+    "approximateHint": "带 ≈ 的大小根据部分记录估算。",
+    "confirmCount": "将删除 {count} 条记录（约 {size}），无法撤销。"
   },
   "cancel": "取消",
   "cleanup": {
@@ -257,20 +259,20 @@
     "button": "清理",
     "complete": "清理完成！",
     "confirm": "确认清理",
-    "customDesc": "选择要清理的类别。",
-    "deepDesc": "删除临时数据以及超过 7 天的审计记录和备份历史，保留普通对话消息。",
-    "deepWarning": "保留普通对话消息；已删除的记录无法恢复。",
+    "customDesc": "选择要删除的内容。删除前会先显示预览。",
+    "deepDesc": "在快速清理的基础上，再删除 7 天前的运行追踪、审计日志和备份历史。对话和备份文件会保留。",
+    "deepWarning": "删除的日志和历史无法恢复。",
     "deletedItems": "已删除条目",
-    "desc": "清理过期或临时数据来释放空间，不会影响你的对话内容。",
+    "desc": "移除缓存和旧日志，或选择要删除的内容。",
     "done": "完成",
     "errors": "{count, plural, =1 {发生 1 个错误} other {发生 # 个错误}}",
     "failed": "清理未能完成。",
-    "freedSpace": "已释放空间",
+    "freedSpace": "已删除数据（估算）",
     "hostManaged": "由 Host 管理",
     "hostManagedLocalOnly": "Host 数据由 Host 管理，清理仅影响本地数据。",
     "itemsWillBeDeleted": "{count, plural, =1 {将删除 1 条} other {将删除 # 条}}",
     "preview": "预览",
-    "quickDesc": "清理临时数据（TTS 密钥、系统、其他）。安全且快速。",
+    "quickDesc": "移除搜索索引、模型目录等缓存。Cognia 会重新生成或下载它们，因此下次搜索或刷新模型会慢一些。不会删除你创建的内容。",
     "runDeep": "执行深度清理",
     "runQuick": "执行快速清理",
     "tabs": {
@@ -280,7 +282,23 @@
     },
     "targetChanged": "存储目标已变更，请重新预览后再清理。",
     "title": "存储清理",
-    "willBeFreed": "将被释放"
+    "willBeFreed": "数据将被删除（估算）",
+    "nothingToClean": "这里没有可清理的内容。",
+    "partial": "已删除 {count} 条记录，但有一部分未能删除。请重试。",
+    "consequences": {
+      "session": "删除对话及其消息、草稿、目标和计划。你保存到“文件”的内容会保留。",
+      "chat": "删除所有对话中的消息和图片。对话本身会保留，但内容为空。",
+      "skill": "删除你添加的技能及其文件。内置技能会保留。",
+      "team": "删除你创建的群聊。内置群聊会保留。",
+      "mcp": "删除 MCP 服务器、已存储的凭据，以及 Cognia 添加到其他 Agent 中的对应条目。",
+      "preset": "删除你添加的提示词预设，以及你对内置提示词的修改。",
+      "canvas": "删除画布文档及其版本和评论。",
+      "workspaceApproval": "清除已记住的工作区授权。下次会再次询问。",
+      "ttsKey": "删除已保存的语音合成密钥。需要重新填写。",
+      "backupHistory": "删除过往备份的记录。备份文件会保留。",
+      "system": "删除搜索索引和模型目录。Cognia 会重新生成或下载它们。",
+      "other": "删除其他功能的缓存和旧日志。"
+    }
   },
   "credentialInventory": {
     "categories": {
@@ -330,10 +348,10 @@
     "updatedAt": "更新时间：{time}"
   },
   "clearAllSuccess": "已清空全部数据。正在重新载入…",
-  "clearAllPartial": "数据库已重置；未能移除：{items}。正在重新载入…",
+  "clearAllPartial": "数据库已重置，但这些内容未能移除：{items}。",
   "clearAllBrowserPreview": "浏览器 Cookie 和偏好设置",
   "clearAllAppData": "AppData 和生成文件",
-  "clearAllMcpSecrets": "Web MCP 凭据",
+  "clearAllMcpSecrets": "MCP 服务器凭据",
   "clearAllPasswordVault": "本机浏览器密码库",
   "clearAllPasswordVaultLabel": "同时清空本机浏览器密码库",
   "clearAllPasswordVaultHint": "本机密码库为设备级共享存储，默认不勾选以保留已保存的网站密码。",
@@ -345,8 +363,8 @@
   "clearButton": "清空…",
   "clearConfirmAction": "永久删除",
   "clearConfirmBody": "此操作不可撤销。请在下方输入 DELETE 进行确认。",
-  "clearConfirmTitle": "确认永久删除？",
-  "clearHint": "彻底从此设备删除选中的数据。内置角色 / 技能 / 群聊会自动重新种子。",
+  "clearConfirmTitle": "永久删除“{target}”？",
+  "clearHint": "从此设备永久删除选中的数据。内置的角色、技能、群聊和预设会恢复为初始内容。",
   "clearSuccess": "已清空。",
   "clearTargetLabel": "目标",
   "clearTitle": "清空数据",
@@ -610,16 +628,26 @@
     "critical": "严重",
     "healthy": "健康",
     "issues": "问题",
-    "potentialSavings": "可释放空间",
     "recommendations": "建议",
     "title": "健康状态",
     "unknown": "未知",
     "used": "已使用",
-    "warning": "警告"
+    "warning": "警告",
+    "issue": {
+      "warning": "存储空间已用 {percent}%。",
+      "critical": "存储空间已用 {percent}%。"
+    },
+    "advice": {
+      "warning": "请清理不再需要的内容。",
+      "critical": "请立即释放空间，否则新数据可能无法保存。"
+    },
+    "recommendation": "清理“{category}”",
+    "recommendationDetail": "{count} 条记录 · {size}"
   },
   "importButton": "选择文件…",
   "importHint": "读取此前导出的 JSON 文件并合并进本地数据。内置角色 / 技能 / 群聊永远不会被覆盖。",
   "importSuccess": "已导入。",
+  "restoreTargetChanged": "选择备份后，当前账号或目标已切换，请重新选择。",
   "importTitle": "导入",
   "includeApiKey": "包含 API 密钥",
   "includeApiKeyHint": "明文嵌入 Anthropic API 密钥，仅用于可信任的备份。",
@@ -929,6 +957,7 @@
       "unknown": "未知"
     },
     "reasons": {
+      "settings-unavailable": "无法读取设置",
       "configured-off": "设置为保留",
       "prune-failed": "清理未完成",
       "file-delete-failed": "文件删除未完成",
@@ -942,6 +971,12 @@
       "files": "文件"
     },
     "targets": {
+      "runtimeEvents": "运行时事件",
+      "actionReviewReceipts": "操作审查回执",
+      "behaviorEvents": "使用行为事件",
+      "hostStateActions": "已完成的主机操作",
+      "messageMediaOrphans": "不再使用的聊天图片",
+      "settings": "保留设置",
       "agentTraces": "Agent 追踪",
       "evalArtifacts": "评估产物",
       "evalOnline": "在线评估",
@@ -999,5 +1034,21 @@
     "importing": "正在导入备份…"
   },
   "applyingProgress": "正在恢复备份…（已处理 {count} 条记录）",
-  "partialRestoreWarning": "失败前已有部分分段写入数据库。改用「跳过已有」重试可保留已提交记录并补齐剩余内容。"
+  "partialRestoreWarning": "失败前已有部分分段写入数据库。改用「跳过已有」重试可保留已提交记录并补齐剩余内容。",
+  "clearDismiss": "忽略",
+  "clearInterrupted": "上次全部清空没有完成，部分数据可能已经删除。请再次清空全部数据以完成。",
+  "clearLeftovers": "仍未移除：{items}。",
+  "clearPartial": "已清空，但这些内容未能移除：{items}。",
+  "clearRetryResolved": "剩余内容已移除。",
+  "clearRetryScope": "重试会移除其中现有的全部内容，包括重置之后登录的网站。",
+  "clearTargets": {
+    "sessions": "对话和消息",
+    "characters": "角色",
+    "skills": "技能及其文件",
+    "teams": "群聊",
+    "promptPresets": "系统提示词预设",
+    "mcpServers": "MCP 服务器",
+    "settings": "应用设置",
+    "all": "此账号的全部数据"
+  }
 }

@@ -1,4 +1,6 @@
-import { collectOrphanedMedia, parseMediaRef } from "./message-media"
+import Dexie from "dexie"
+
+import { isMediaClaimed, MEDIA_CLAIM_GRACE_MS, parseMediaRef } from "./message-media"
 import { getDb } from "./schema"
 import type { SessionAsset } from "./session-assets"
 import { uniqueIndexKeys } from "./unique-keys"
@@ -137,38 +139,81 @@ export async function isMessageMediaReferencedBySession(
   )
 }
 
+/** Keys held at once by a full sweep, and the most rows one transaction deletes. */
+const MEDIA_SWEEP_PAGE = 200
+
+/**
+ * Delete stored media nothing references and no one still claims
+ * (`isMediaClaimed`). With `candidates` it looks at those hashes only, without
+ * it sweeps the whole store.
+ */
 export async function collectUnreferencedMessageMedia(
   candidates?: Iterable<string>,
   options?: { graceMs?: number; now?: number; db?: ReturnType<typeof getDb> }
 ): Promise<number> {
   const db = options?.db ?? getDb()
-  if (candidates) {
-    const hashes = [
-      ...new Set(Array.from(candidates, (candidate) => parseMediaRef(candidate) ?? candidate)),
-    ]
-    if (hashes.length === 0) return 0
-    const { graceMs = 60_000, now = Date.now() } = options ?? {}
+  const { graceMs = MEDIA_CLAIM_GRACE_MS, now = Date.now() } = options ?? {}
+  if (!candidates) return sweepUnreferencedMessageMedia(db, now - Math.max(0, graceMs))
+  const hashes = [
+    ...new Set(Array.from(candidates, (candidate) => parseMediaRef(candidate) ?? candidate)),
+  ]
+  if (hashes.length === 0) return 0
 
-    return db.transaction("rw", db.messageMediaRefs, db.messageMedia, async () => {
-      // Keep the reference check and deletion atomic while reading only candidate blobs.
-      const referencedHashes = new Set(
+  return db.transaction("rw", db.messageMediaRefs, db.messageMedia, async () => {
+    // Keep the reference check and deletion atomic while reading only candidate blobs.
+    const referencedHashes = new Set(
+      await uniqueIndexKeys(db.messageMediaRefs.where("hash").anyOf(hashes))
+    )
+    const rows = await db.messageMedia.bulkGet(hashes.filter((hash) => !referencedHashes.has(hash)))
+    const doomed = rows.flatMap((row) =>
+      row && !isMediaClaimed(row, { graceMs, now }) ? [row.hash] : []
+    )
+    if (doomed.length > 0) await db.messageMedia.bulkDelete(doomed)
+    return doomed.length
+  })
+}
+
+/**
+ * Walk the store oldest claim first, by index keys only: no blob is read, and
+ * one page of keys is all it holds. Each page checks its references and
+ * deletes inside one transaction, so a reference committed meanwhile wins.
+ */
+async function sweepUnreferencedMessageMedia(
+  db: ReturnType<typeof getDb>,
+  cutoff: number
+): Promise<number> {
+  let removed = 0
+  let from: unknown = Dexie.minKey
+  // Rows at `from` that an earlier page already kept.
+  let kept = 0
+  for (;;) {
+    const page = await db.transaction("rw", db.messageMedia, db.messageMediaRefs, async () => {
+      const expired = () =>
+        db.messageMedia
+          .where("lastUsedAt")
+          .between(from, cutoff, true, true)
+          .offset(kept)
+          .limit(MEDIA_SWEEP_PAGE)
+      const claims = (await expired().keys()) as number[]
+      const hashes = await expired().primaryKeys()
+      if (hashes.length === 0) return null
+      const referenced = new Set(
         await uniqueIndexKeys(db.messageMediaRefs.where("hash").anyOf(hashes))
       )
-      const rows = await db.messageMedia.bulkGet(
-        hashes.filter((hash) => !referencedHashes.has(hash))
-      )
-      const doomed: string[] = []
-      for (const row of rows) {
-        if (!row || now - row.createdAt < graceMs) continue
-        doomed.push(row.hash)
-      }
+      const doomed = hashes.filter((hash) => !referenced.has(hash))
       if (doomed.length > 0) await db.messageMedia.bulkDelete(doomed)
-      return doomed.length
+      const last = claims[claims.length - 1]!
+      return {
+        last,
+        size: hashes.length,
+        removed: doomed.length,
+        keptAtLast: hashes.filter((hash, i) => claims[i] === last && referenced.has(hash)).length,
+      }
     })
+    if (!page) return removed
+    removed += page.removed
+    if (page.size < MEDIA_SWEEP_PAGE) return removed
+    kept = page.last === from ? kept + page.keptAtLast : page.keptAtLast
+    from = page.last
   }
-  const referencedHashes = await uniqueIndexKeys(db.messageMediaRefs.orderBy("hash"))
-  return collectOrphanedMedia(
-    [...referencedHashes].map((hash) => `cognia-media:${String(hash)}`),
-    options
-  )
 }

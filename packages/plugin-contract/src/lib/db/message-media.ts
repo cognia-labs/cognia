@@ -16,6 +16,8 @@ export interface MessageMediaRow {
   thumbBlob?: Blob
   thumbWidth?: number
   thumbHeight?: number
+  /** Size of `thumbBlob`, 0 without one. Absent on rows stored before it was recorded. */
+  thumbByteSize?: number
   /**
    * The user's original upload, kept only so "download" returns what they
    * gave us. Never rendered, never sent to a model. Absent for agent

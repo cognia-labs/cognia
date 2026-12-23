@@ -2,16 +2,28 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { StorageHealthDisplay } from "./storage-health-display"
-import type { StorageHealth } from "@/lib/storage"
 
 const formatBytes = (n: number) => `${(n / (1024 * 1024)).toFixed(1)} MB`
 
-// Pure props — status badge + issues + recommendations. `health: null` renders
-// nothing.
+// Pure props — status badge, advice when the origin fills up, and the largest
+// categories this device may clean. `health: null` renders nothing.
 const meta = {
   title: "Data/StorageHealthDisplay",
   component: StorageHealthDisplay,
-  args: { formatBytes, onActionClick: fn() },
+  args: {
+    formatBytes,
+    onCleanCategory: fn(),
+    categories: [
+      {
+        category: "backupHistory",
+        displayName: "Backup history",
+        itemCount: 4200,
+        totalSize: 12 * 1024 * 1024,
+        sources: ["backupHistory"],
+        estimated: true,
+      },
+    ],
+  },
   parameters: { layout: "padded" },
   decorators: [
     (Story) => (
@@ -26,53 +38,15 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Healthy: Story = {
-  args: {
-    health: { status: "healthy", usagePercent: 18.4, issues: [], recommendations: [] },
-  },
+  args: { health: { status: "healthy", usagePercent: 18.4 } },
 }
 
 export const Warning: Story = {
-  args: {
-    health: {
-      status: "warning",
-      usagePercent: 82.1,
-      issues: [
-        {
-          severity: "medium",
-          message: "Storage is 82.1% full",
-          suggestedAction: "Clear old chat history to free space.",
-        },
-      ],
-      recommendations: [
-        {
-          action: "Clear chat history",
-          description: "Remove messages older than 90 days.",
-          category: "chat",
-          estimatedSavings: 4 * 1024 * 1024,
-        },
-      ],
-    } satisfies StorageHealth,
-  },
+  args: { health: { status: "warning", usagePercent: 82.1 } },
 }
 
 export const Critical: Story = {
-  args: {
-    health: {
-      status: "critical",
-      usagePercent: 96.7,
-      issues: [
-        { severity: "high", message: "Storage is 96.7% full", suggestedAction: "Free space now." },
-      ],
-      recommendations: [
-        {
-          action: "Clear chat history",
-          description: "Remove messages older than 30 days.",
-          category: "chat",
-          estimatedSavings: 12 * 1024 * 1024,
-        },
-      ],
-    } satisfies StorageHealth,
-  },
+  args: { health: { status: "critical", usagePercent: 96.7 } },
 }
 
 export const Hidden: Story = {

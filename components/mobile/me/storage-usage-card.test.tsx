@@ -32,7 +32,7 @@ function makeStats(): StorageStats {
   }
 }
 
-const healthy: StorageHealth = { status: "healthy", usagePercent: 10, issues: [], recommendations: [] }
+const healthy: StorageHealth = { status: "healthy", usagePercent: 10 }
 
 function renderCard(over: Partial<StorageUsageCardProps> = {}) {
   const props: StorageUsageCardProps = {
@@ -97,7 +97,7 @@ describe("<StorageUsageCard />", () => {
   it("labels an unknown quota as unknown rather than healthy", () => {
     renderCard({
       usage: { totalBytes: null, quotaBytes: null, backupBytes: 0, backups: [] },
-      health: { status: "unknown", usagePercent: 0, issues: [], recommendations: [] },
+      health: { status: "unknown", usagePercent: 0 },
     })
     const badge = screen.getByTestId("storage-health-badge")
     expect(badge).toHaveTextContent("Unknown")

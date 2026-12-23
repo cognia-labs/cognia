@@ -151,20 +151,28 @@ export async function mcpOAuthAuthenticate(
   })
 }
 
+/** Every key a server's tokens may be stored under: its partition, then older ones. */
+export async function mcpOAuthCredentialKeys(
+  serverId: string,
+  legacyName?: string,
+  server?: McpServerDescriptor
+): Promise<string[]> {
+  const credentialKey = server
+    ? (await resolveMcpOAuthCredentialPartition(serverId, server)).credentialKey
+    : serverId
+  return [...new Set([credentialKey, serverId, ...(legacyName ? [legacyName] : [])])]
+}
+
+export async function clearMcpOAuthKey(credentialKey: string): Promise<void> {
+  await transport.call("mcp_oauth_clear", { serverName: credentialKey })
+}
+
 /** Clear a server's stored tokens (`/mcp logout` equivalent). */
 export async function mcpOAuthClear(
   serverId: string,
   legacyName?: string,
   server?: McpServerDescriptor
 ): Promise<void> {
-  const credentialKey = server
-    ? (await resolveMcpOAuthCredentialPartition(serverId, server)).credentialKey
-    : serverId
-  await transport.call("mcp_oauth_clear", { serverName: credentialKey })
-  if (credentialKey !== serverId) {
-    await transport.call("mcp_oauth_clear", { serverName: serverId })
-  }
-  if (legacyName && legacyName !== serverId) {
-    await transport.call("mcp_oauth_clear", { serverName: legacyName })
-  }
+  for (const key of await mcpOAuthCredentialKeys(serverId, legacyName, server))
+    await clearMcpOAuthKey(key)
 }

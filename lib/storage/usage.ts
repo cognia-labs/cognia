@@ -7,9 +7,9 @@
  *   • `navigator.storage.estimate()` for the Dexie + cache total
  *     ("usage" / "quota"). Available on all modern browsers / Capacitor
  *     WebViews; unavailable on jsdom + older Tauri webviews.
- *   • Sum of `BackupHistoryRow.sizeBytes` across local backup history,
- *     so the user sees how much disk they have dedicated to encrypted
- *     exports (file-size is recorded at append time).
+ *   • Sum of `BackupHistoryRow.sizeBytes` across local backup history: what
+ *     the recorded backups measured when they were written. It does not check
+ *     that the files still exist.
  *
  * Never throws — every backend is allowed to fail independently and we
  * report `null` for missing dimensions so the UI can render an explicit
@@ -23,7 +23,7 @@ export interface StorageUsage {
   totalBytes: number | null
   /** Quota the browser is willing to grant us. */
   quotaBytes: number | null
-  /** Aggregate size of all backup files on disk we know about. */
+  /** Size the recorded backups had when written. `null`: the history could not be read. */
   backupBytes: number | null
   /** Newest-first list of backup rows that contributed to `backupBytes`. */
   backups: BackupHistoryRow[]

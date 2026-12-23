@@ -42,39 +42,44 @@ export interface PluginDatabaseDiscoveryDeps {
   listDatabaseNames?: () => Promise<string[]>
   databaseExists?: (databaseName: string) => Promise<boolean>
   openProbe?: (databaseName: string) => Dexie
+  /**
+   * Throw {@link PluginDatabaseDiscoveryError} when neither route could be
+   * read, instead of returning an empty list. Set it wherever "no plugin
+   * databases" would be reported as "nothing left to delete".
+   */
+  requireVerified?: boolean
 }
 
 export interface PluginDatabaseDeletionDeps extends PluginDatabaseDiscoveryDeps {
   deleteDatabase?: (databaseName: string) => Promise<void>
+  /** Throw unless every plugin database was found and is really gone. */
   verifyDeleted?: boolean
 }
 
-async function defaultListDatabaseNames(): Promise<string[]> {
-  try {
-    return await Dexie.getDatabaseNames()
-  } catch {
-    return []
+/** Neither the browser's database list nor the main database's directory could be read. */
+export class PluginDatabaseDiscoveryError extends Error {
+  constructor(databaseName: string) {
+    super(`The plugin databases of ${databaseName} could not be listed.`)
+    this.name = "PluginDatabaseDiscoveryError"
   }
 }
 
 /**
- * Best-effort, schema-less probe of `mainDatabaseName`'s `pluginDexieMeta`
- * directory table. Never instantiates `CogniaDB` or attaches encryption
- * middleware, and silently returns `[]` if `mainDatabaseName` is absent,
- * corrupt, refused by `storage-layout.ts`, or locked.
+ * Schema-less probe of `mainDatabaseName`'s `pluginDexieMeta` directory table.
+ * Never instantiates `CogniaDB` or attaches encryption middleware. Resolves
+ * `undefined` when the directory could not be read: the main database is
+ * absent, corrupt, refused by `storage-layout.ts`, or locked.
  */
 async function probeDirectoryPluginDbNames(
   mainDatabaseName: string,
   deps: PluginDatabaseDiscoveryDeps
-): Promise<string[]> {
+): Promise<string[] | undefined> {
   const exists = deps.databaseExists ?? ((name) => Dexie.exists(name))
-  let present = false
   try {
-    present = await exists(mainDatabaseName)
+    if (!(await exists(mainDatabaseName))) return undefined
   } catch {
-    return []
+    return undefined
   }
-  if (!present) return []
 
   const probe = deps.openProbe ? deps.openProbe(mainDatabaseName) : new Dexie(mainDatabaseName)
   try {
@@ -95,7 +100,7 @@ async function probeDirectoryPluginDbNames(
     }
     return names
   } catch {
-    return []
+    return undefined
   } finally {
     try {
       probe.close()
@@ -110,35 +115,43 @@ async function probeDirectoryPluginDbNames(
  * dual discovery:
  *  1. `listDatabaseNames()` (defaulting to `Dexie.getDatabaseNames()`), filtered
  *     by `isPluginDatabaseOf(name, mainDatabaseName)`; AND
- *  2. Best-effort schema-less probe of `mainDatabaseName`'s `pluginDexieMeta`
- *     directory (fallback when `indexedDB.databases()` is unavailable or
- *     incomplete on WKWebView/Safari).
+ *  2. Schema-less probe of `mainDatabaseName`'s `pluginDexieMeta` directory
+ *     (fallback when `indexedDB.databases()` is unavailable or incomplete on
+ *     WKWebView/Safari).
+ *
+ * Either route alone is enough. See `requireVerified` for neither.
  */
 export async function listPluginDatabaseNamesForMain(
   mainDatabaseName: string,
   deps: PluginDatabaseDiscoveryDeps = {}
 ): Promise<string[]> {
   if (!mainDatabaseName) return []
-  const listNames = deps.listDatabaseNames ?? defaultListDatabaseNames
+  const listNames = deps.listDatabaseNames ?? (() => Dexie.getDatabaseNames())
   const [fromFactory, fromDirectory] = await Promise.all([
-    listNames()
+    Promise.resolve()
+      .then(listNames)
       .then((names) => names.filter((name) => isPluginDatabaseOf(name, mainDatabaseName)))
-      .catch(() => [] as string[]),
+      .catch(() => undefined),
     probeDirectoryPluginDbNames(mainDatabaseName, deps),
   ])
-  return [...new Set([...fromFactory, ...fromDirectory])].sort()
+  if (deps.requireVerified && !fromFactory && !fromDirectory)
+    throw new PluginDatabaseDiscoveryError(mainDatabaseName)
+  return [...new Set([...(fromFactory ?? []), ...(fromDirectory ?? [])])].sort()
 }
 
 /**
  * Close live handles and delete every per-plugin sibling IndexedDB owned by
- * `mainDatabaseName`. When `verifyDeleted` is true, throws if any deleted DB
- * still reports `databaseExists(name) === true`.
+ * `mainDatabaseName`. When `verifyDeleted` is true, throws if they could not be
+ * listed or if any deleted DB still reports `databaseExists(name) === true`.
  */
 export async function deletePluginDatabasesForMain(
   mainDatabaseName: string,
   deps: PluginDatabaseDeletionDeps = {}
 ): Promise<string[]> {
-  const names = await listPluginDatabaseNamesForMain(mainDatabaseName, deps)
+  const names = await listPluginDatabaseNamesForMain(mainDatabaseName, {
+    ...deps,
+    requireVerified: deps.requireVerified ?? deps.verifyDeleted,
+  })
   const deleteDb = deps.deleteDatabase ?? ((name) => Dexie.delete(name))
   const exists = deps.databaseExists ?? ((name) => Dexie.exists(name))
 

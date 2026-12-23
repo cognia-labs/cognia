@@ -9,19 +9,15 @@ import type { EmbeddingModelConfig } from "./embedding"
 import { vectorCloudInvoke, type CloudProvider, type FilterOpWire, type FilterWire } from "./invoke"
 
 /**
- * Read the on-disk size (bytes) of the native sqlite-vec store, including
- * its WAL/SHM siblings. Returns 0 when not running inside Tauri or when the
- * native store failed to initialise — never throws, since the storage
- * breakdown panel is purely informational.
+ * Read the on-disk size (bytes) of the native sqlite-vec store, including its
+ * WAL/SHM siblings. Resolves `null` where there is no native store (outside
+ * Tauri) and rejects when it exists but could not be read, so a caller can
+ * tell "nothing there" from "unknown".
  */
-export async function getNativeVectorStoreSize(): Promise<number> {
-  if (!isTauri()) return 0
-  try {
-    const { invoke } = await import("@tauri-apps/api/core")
-    return await invoke<number>("vector_get_store_size", {})
-  } catch {
-    return 0
-  }
+export async function getNativeVectorStoreSize(): Promise<number | null> {
+  if (!isTauri()) return null
+  const { invoke } = await import("@tauri-apps/api/core")
+  return invoke<number>("vector_get_store_size", {})
 }
 
 // Opening or inspecting a store needs no embedder. Keep provider loading

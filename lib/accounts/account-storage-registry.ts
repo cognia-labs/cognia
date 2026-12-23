@@ -78,6 +78,7 @@ export function purgeAccountStorageLifecycles(localAccountId: string): void {
     `cognia-agent-teams:${localAccountId}:`,
     `cognia-project-editor-sessions:${localAccountId}:`,
     `cognia:plugin:account-storage:${encodeURIComponent(localAccountId)}:`,
+    `cognia-reset-pending:${localAccountId}:`,
   ]
   const legacyExactKeys = new Set([
     "cognia.globalSearch.recentQueries",

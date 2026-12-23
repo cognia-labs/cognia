@@ -16,6 +16,14 @@ jest.mock("@/components/mobile/me/storage-cleanup-sheet", () => ({
     ) : null,
 }))
 
+const categoryCleanup = { request: jest.fn(async () => {}), isRunning: false, pending: null }
+const useCategoryCleanup = jest.fn((_onCleaned: () => void) => categoryCleanup)
+jest.mock("@/components/data/storage/category-cleanup", () => ({
+  canCleanCategory: () => true,
+  useCategoryCleanup: (onCleaned: () => void) => useCategoryCleanup(onCleaned),
+  CategoryCleanupDialog: () => <div data-testid="category-cleanup-dialog" />,
+}))
+
 const MB = 1024 * 1024
 const overview: Overview = {
   usage: {
@@ -44,14 +52,13 @@ const overview: Overview = {
     indexedDB: { used: 10 * MB },
     generatedAt: 0,
   },
-  health: { status: "healthy", usagePercent: 10, issues: [], recommendations: [] },
+  health: { status: "healthy", usagePercent: 10 },
   persisted: true,
   isLoading: false,
   refreshing: false,
   isBusy: false,
   refresh: jest.fn(async () => {}),
   requestPersistence: jest.fn(async () => "persisted" as const),
-  clearCategory: jest.fn(async () => 1),
   formatBytes: (b: number) => `${b}B`,
 }
 jest.mock("@/hooks/storage/use-storage-overview", () => ({
@@ -61,6 +68,13 @@ jest.mock("@/hooks/storage/use-storage-overview", () => ({
 beforeEach(() => {
   ;(overview.refresh as jest.Mock).mockClear()
   overview.isBusy = false
+  overview.usage!.backupBytes = 3 * MB
+  categoryCleanup.isRunning = false
+  categoryCleanup.request.mockClear()
+  Object.assign(
+    jest.requireActual("@/i18n/messages/en.json").mobile.me.storage,
+    jest.requireActual("@/i18n/messages/en/mobile/me.json").storage
+  )
 })
 
 describe("<StorageOverview />", () => {
@@ -76,12 +90,35 @@ describe("<StorageOverview />", () => {
     expect(screen.getByTestId("storage-usage-card").parentElement).toHaveClass("@2xl:col-span-2")
   })
 
-  it("links to /me/backup with the on-disk backup total instead of a second file list", () => {
+  it("links to /me/backup with what the backup history recorded", () => {
     render(<StorageOverview />)
     const row = screen.getByTestId("storage-backups-row")
     expect(row).toHaveAttribute("href", "/me/backup")
-    expect(row).toHaveTextContent("1 file · 3.0 MB")
+    expect(row).toHaveTextContent("1 recent backup recorded · 3.0 MB")
     expect(screen.queryByText("cognia.zip")).toBeNull()
+  })
+
+  it("does not turn an unreadable backup history into zero backups", () => {
+    overview.usage!.backupBytes = null
+    render(<StorageOverview />)
+    expect(screen.getByTestId("storage-backups-row")).toHaveTextContent(
+      "Backup history could not be read"
+    )
+  })
+
+  it("previews a category through the shared flow and refreshes after it", () => {
+    render(<StorageOverview />)
+    fireEvent.click(screen.getByTestId("storage-clear-chat"))
+    expect(categoryCleanup.request).toHaveBeenCalledWith("chat")
+    expect(useCategoryCleanup).toHaveBeenLastCalledWith(overview.refresh)
+    expect(screen.getByTestId("category-cleanup-dialog")).toBeInTheDocument()
+  })
+
+  it("holds the other actions while a category is being cleaned", () => {
+    categoryCleanup.isRunning = true
+    render(<StorageOverview />)
+    expect(screen.getByTestId("storage-clear-chat")).toBeDisabled()
+    expect(screen.getByTestId("storage-cleanup-cta").tagName).not.toBe("BUTTON")
   })
 
   it("opens the cleanup sheet from the manage row and refreshes after a clean", async () => {

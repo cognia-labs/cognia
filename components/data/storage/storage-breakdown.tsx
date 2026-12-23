@@ -14,6 +14,7 @@ import { Progress } from "@/components/ui/progress"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
+import { canCleanCategory } from "@/components/data/storage/category-cleanup"
 import { getCleanupCategoryAvailability } from "@/lib/storage"
 import type { StorageCategory, StorageCategoryInfo } from "@/lib/storage"
 import { CATEGORY_COLORS, CATEGORY_ICONS, OTHER_SEGMENT_COLOR } from "./storage-category-visuals"
@@ -55,6 +56,11 @@ export function StorageBreakdown({
     indexedCategories.reduce((s, c) => s + c.totalSize, 0)
   )
 
+  const sizeOf = (cat: StorageCategoryInfo) =>
+    cat.estimated
+      ? t("approximate", { size: formatBytes(cat.totalSize) })
+      : formatBytes(cat.totalSize)
+
   if (sortedCategories.length === 0) {
     return (
       <div className={cn("py-4 text-center text-sm text-muted-foreground", className)}>
@@ -90,7 +96,7 @@ export function StorageBreakdown({
                   <TooltipContent>
                     <p className="font-medium">{t(`categories.${cat.category}`)}</p>
                     <p className="text-xs text-muted-foreground">
-                      {formatBytes(cat.totalSize)} ({percentage.toFixed(1)}%)
+                      {sizeOf(cat)} ({percentage.toFixed(1)}%)
                     </p>
                   </TooltipContent>
                 </Tooltip>
@@ -168,7 +174,7 @@ export function StorageBreakdown({
                         t("incomplete")
                       ) : (
                         <>
-                          {formatBytes(cat.totalSize)} · {cat.itemCount}
+                          {sizeOf(cat)} · {cat.itemCount}
                         </>
                       )}
                     </span>
@@ -187,7 +193,7 @@ export function StorageBreakdown({
                 {onClearCategory &&
                   !cat.incomplete &&
                   cat.totalSize > 0 &&
-                  (availability === "cleanable" || availability === "local-only") && (
+                  canCleanCategory(cat.category, cat.sources) && (
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Button
@@ -207,6 +213,9 @@ export function StorageBreakdown({
               </div>
             )
           })}
+          {sortedCategories.some((cat) => cat.estimated) && (
+            <p className="text-[11px] text-muted-foreground">{t("approximateHint")}</p>
+          )}
         </CollapsibleContent>
       </Collapsible>
     </div>

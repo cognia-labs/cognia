@@ -238,28 +238,6 @@ describe("useStorageCleanup", () => {
     expect(await getDb().backupHistory.count()).toBe(1)
   })
 
-  it("clearCategory returns the deleted count", async () => {
-    await appendBackupHistory({
-      completedAt: 1,
-      type: "manual",
-      success: true,
-      encryption: "none",
-    })
-    await appendBackupHistory({
-      completedAt: 2,
-      type: "manual",
-      success: true,
-      encryption: "none",
-    })
-
-    const { result } = renderHook(() => useStorageCleanup())
-    let n = 0
-    await act(async () => {
-      n = await result.current.clearCategory("backupHistory")
-    })
-    expect(n).toBe(2)
-  })
-
   it("quick + deep cleanups complete without error", async () => {
     const { result } = renderHook(() => useStorageCleanup())
     await act(async () => {

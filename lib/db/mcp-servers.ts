@@ -17,12 +17,13 @@ import type {
 import { CLAUDE_CODE_AGENT } from "@/lib/mcp/config-adapters/claude-code"
 import { MCP_AGENT_ADAPTERS } from "@/lib/mcp/config-adapters"
 import {
+  activeMcpCredentialAccount,
   adoptForeignMcpSecretRefs,
-  deleteMcpCredentials,
   externalizeMcpSecrets,
   hasMcpSecretRefs,
   resolveMcpSecrets,
 } from "@/lib/mcp/credentials"
+import type { McpStoredCredentials } from "@/lib/mcp/stored-credentials"
 import {
   assertUniqueMcpNamespace,
   assertMcpWireConfig,
@@ -358,50 +359,95 @@ export async function projectMcpSummaryTools(
   await db.mcpServerSummaries.put(toMcpServerSummary(server, toolNames))
 }
 
-export async function deleteMcpServer(id: string): Promise<void> {
-  // Capture the deleted row's name + apps so the sync for those agents drops
-  // the server out of their files (otherwise the entry would survive — after
-  // delete, the name is no longer in `managedNames`, so the next project()
-  // wouldn't know to remove it).
-  const db = getDb()
-  const prev = await db.mcpServers.get(id)
-  if (!prev) return
-  await db.transaction(
-    "rw",
+/** The stores {@link deleteMcpServersInTransaction} writes. */
+export function mcpServerDeletionTables(db: ReturnType<typeof getDb>) {
+  return [
     db.mcpServers,
     db.mcpServerSummaries,
     db.mcpSyncJobs,
     db.mcpCapabilityCache,
     db.syncTombstones,
-    async () => {
-      await db.mcpServers.delete(id)
-      await db.mcpServerSummaries.delete(id)
-      // The summary is what paired clients mirror as `mcpServers`.
-      await recordTombstones("mcpServers", [id])
-      await db.mcpCapabilityCache.where("serverId").equals(id).delete()
-      // M01: Only emit a delete tombstone to agents where Cognia actually
-      // projected this server (enabled + trusted/legacy); never delete a user's
-      // manually configured same-named server when deleting an untargeted or
-      // pending registry entry.
-      await enqueueSyncJobsForTransition(prev.appsEnabled, prev.revision ?? 1, prev, null)
-    }
-  )
-  await releaseMcpServerLeases(id)
-  // Best-effort cleanup of OS keyring SecretRef entries & OAuth tokens so
-  // deleted servers do not leave orphaned secrets behind.
-  await deleteMcpCredentials(prev).catch(() => undefined)
-  if (prev.transport !== "stdio") {
-    try {
-      const { mcpOAuthClear } = await import("@/lib/mcp/oauth-tauri")
-      await mcpOAuthClear(prev.id, prev.name, {
-        transport: prev.transport,
-        config: prev.config as Record<string, unknown>,
-      })
-    } catch {
-      // Non-Tauri / test / no stored OAuth token.
-    }
+  ]
+}
+
+/** The account deleted rows belonged to; another may be active by the time they are finished. */
+export interface McpServerDeletion {
+  accountId: string
+}
+
+/**
+ * Delete servers with everything derived from them. Runs in the caller's
+ * transaction over {@link mcpServerDeletionTables}; once it commits, pass the
+ * same rows and the result to {@link finishMcpServerDeletion}.
+ */
+export async function deleteMcpServersInTransaction(
+  db: ReturnType<typeof getDb>,
+  servers: readonly McpServer[]
+): Promise<McpServerDeletion> {
+  const deletion: McpServerDeletion = { accountId: activeMcpCredentialAccount() }
+  if (servers.length === 0) return deletion
+  const ids = servers.map((server) => server.id)
+  // The summary is what paired clients mirror as `mcpServers`.
+  await recordTombstones("mcpServers", ids)
+  await db.mcpServers.bulkDelete(ids)
+  await db.mcpServerSummaries.bulkDelete(ids)
+  await db.mcpCapabilityCache.where("serverId").anyOf(ids).delete()
+  // The job names the deleted server because the next projection no longer
+  // knows it. Only agents Cognia actually projected it to get one: a server the
+  // user configured there by hand under the same name is not ours to remove.
+  for (const server of servers) {
+    await enqueueSyncJobsForTransition(server.appsEnabled, server.revision ?? 1, server, null, db)
+  }
+  return deletion
+}
+
+/** What {@link finishMcpServerDeletion} could not remove. */
+export interface McpDeletionLeftovers {
+  servers: McpServer[]
+  credentials: McpStoredCredentials
+}
+
+/**
+ * Release what deleted servers held outside the database: gateway leases,
+ * keyring secrets, OAuth tokens and their entries in other agents' configs.
+ */
+export async function finishMcpServerDeletion(
+  servers: readonly McpServer[],
+  { accountId }: McpServerDeletion
+): Promise<McpDeletionLeftovers> {
+  const left: McpDeletionLeftovers = {
+    servers: [],
+    credentials: { secretRefs: [], oauthKeys: [] },
+  }
+  if (servers.length === 0) return left
+  const {
+    eraseMcpStoredCredentials,
+    hasMcpStoredCredentials,
+    listMcpStoredCredentials,
+    mergeMcpStoredCredentials,
+  } = await import("@/lib/mcp/stored-credentials")
+  for (const server of servers) {
+    await releaseMcpServerLeases(server.id)
+    const remaining = await eraseMcpStoredCredentials(
+      await listMcpStoredCredentials([server]),
+      accountId
+    )
+    if (!hasMcpStoredCredentials(remaining)) continue
+    left.servers.push(server)
+    left.credentials = mergeMcpStoredCredentials(left.credentials, remaining)
+    loggers.store.warn("deleted MCP server left credentials behind", { serverId: server.id })
   }
   wakeSyncCoordinator()
+  return left
+}
+
+export async function deleteMcpServer(id: string): Promise<void> {
+  const db = getDb()
+  const deleted = await db.transaction("rw", mcpServerDeletionTables(db), async () => {
+    const server = await db.mcpServers.get(id)
+    return server && { server, deletion: await deleteMcpServersInTransaction(db, [server]) }
+  })
+  if (deleted) await finishMcpServerDeletion([deleted.server], deleted.deletion)
 }
 
 const WRITABLE_AGENT_IDS = new Set(
@@ -434,9 +480,9 @@ async function enqueueOneSyncJob(
   agentId: AgentId,
   desiredRevision: number,
   tombstones: ReadonlyArray<string>,
-  clearTombstones: ReadonlyArray<string> = []
+  clearTombstones: ReadonlyArray<string> = [],
+  db: ReturnType<typeof getDb> = getDb()
 ): Promise<void> {
-  const db = getDb()
   const now = Date.now()
   const prior = (await db.mcpSyncJobs.get(agentId)) as
     | (import("@cognia/agent-config-types").McpSyncJob & {
@@ -468,7 +514,8 @@ async function enqueueSyncJobsForTransition(
   apps: McpServer["appsEnabled"],
   desiredRevision: number,
   prev: McpServer | null,
-  next: McpServer | null
+  next: McpServer | null,
+  db?: ReturnType<typeof getDb>
 ): Promise<void> {
   if (!apps) return
   // Use exact trimmed key equality (not case-insensitive) because JSON/TOML
@@ -482,7 +529,7 @@ async function enqueueSyncJobsForTransition(
     const willBeProjected = isProjectedForAgent(next, agentId)
     const tombstones = prev && wasProjected && (renamed || !willBeProjected) ? [prev.name] : []
     const clearTombstones = next && willBeProjected ? [next.name] : []
-    await enqueueOneSyncJob(agentId, desiredRevision, tombstones, clearTombstones)
+    await enqueueOneSyncJob(agentId, desiredRevision, tombstones, clearTombstones, db)
   }
 }
 

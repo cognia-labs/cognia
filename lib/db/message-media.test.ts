@@ -1,17 +1,17 @@
 // Coverage for the content-addressed chat-media store: reference parsing,
-// hash-keyed dedupe, batch reads, byte accounting and orphan collection. Uses
+// hash-keyed dedupe, batch reads and the claim window. Uses
 // fake-indexeddb so the real Dexie query path runs in memory.
 
 import {
   MEDIA_REF_PREFIX,
-  collectOrphanedMedia,
+  claimMessageMedia,
   deleteMessageMedia,
   getManyMessageMedia,
   getMessageMedia,
   hasMessageMedia,
+  isMediaClaimed,
   isMediaRef,
   mediaRef,
-  messageMediaByteTotal,
   parseMediaRef,
   putMessageMedia,
   type MessageMediaRow,
@@ -103,12 +103,17 @@ describe("putMessageMedia", () => {
     expect(row?.originalMediaType).toBe("image/png")
   })
 
-  it("refreshes lastUsedAt on a re-store so a live image is not collectable", async () => {
+  it("claims the bytes on every store, however old the caller's row is", async () => {
+    await getDb().messageMedia.put(makeRow({ hash: "touch", lastUsedAt: 1_000 }))
+    const before = Date.now()
     await putMessageMedia(makeRow({ hash: "touch", lastUsedAt: 1_000 }))
-    await putMessageMedia(makeRow({ hash: "touch", lastUsedAt: 5_000 }))
+    await putMessageMedia(makeRow({ hash: "imported", createdAt: 1, lastUsedAt: 1 }))
 
-    const row = await getDb().messageMedia.get("touch")
-    expect(row?.lastUsedAt).toBe(5_000)
+    for (const hash of ["touch", "imported"]) {
+      const row = await getDb().messageMedia.get(hash)
+      expect(row?.lastUsedAt).toBeGreaterThanOrEqual(before)
+      expect(isMediaClaimed(row!)).toBe(true)
+    }
   })
 
   it("upgrades a remote thumbnail cache entry when canonical bytes arrive", async () => {
@@ -126,8 +131,21 @@ describe("putMessageMedia", () => {
     )
 
     const row = await getDb().messageMedia.get("remote")
-    expect(row).toMatchObject({ canonicalAvailable: true, byteSize: 100, lastUsedAt: 2_000 })
+    expect(row).toMatchObject({ canonicalAvailable: true, byteSize: 100 })
     expect(row?.thumbBlob).toBeDefined()
+  })
+
+  it("records the size of the thumbnail it stores, and 0 without one", async () => {
+    await putMessageMedia(makeRow({ hash: "plain" }))
+    await putMessageMedia(
+      makeRow({ hash: "preview", thumbBlob: new Blob(["thumb"]), thumbByteSize: 999 })
+    )
+    await putMessageMedia(
+      makeRow({ hash: "plain", canonicalAvailable: false, blob: new Blob(["remote"]) })
+    )
+
+    expect((await getDb().messageMedia.get("preview"))?.thumbByteSize).toBe(5)
+    expect((await getDb().messageMedia.get("plain"))?.thumbByteSize).toBe(6)
   })
 })
 
@@ -144,13 +162,15 @@ describe("reads", () => {
     expect(await hasMessageMedia("missing")).toBe(false)
   })
 
-  it("touches lastUsedAt on read", async () => {
-    await putMessageMedia(makeRow({ hash: "h3", lastUsedAt: 1 }))
+  it("claims on request but never on a plain read", async () => {
+    await getDb().messageMedia.put(makeRow({ hash: "h3", lastUsedAt: 1 }))
 
     await getMessageMedia("h3")
+    expect((await getDb().messageMedia.get("h3"))!.lastUsedAt).toBe(1)
 
-    const row = await getDb().messageMedia.get("h3")
-    expect(row!.lastUsedAt).toBeGreaterThan(1)
+    expect((await claimMessageMedia("h3"))?.hash).toBe("h3")
+    expect(isMediaClaimed((await getDb().messageMedia.get("h3"))!)).toBe(true)
+    await expect(claimMessageMedia("gone")).resolves.toBeUndefined()
   })
 
   it("batch-reads several references and skips the missing ones", async () => {
@@ -177,59 +197,12 @@ describe("reads", () => {
   })
 })
 
-describe("messageMediaByteTotal", () => {
-  it("is zero for an empty store", async () => {
-    expect(await messageMediaByteTotal()).toBe(0)
-  })
-
-  it("counts canonical and original bytes together", async () => {
-    await putMessageMedia(makeRow({ hash: "x", byteSize: 100 }))
-    await putMessageMedia(makeRow({ hash: "y", byteSize: 200, originalByteSize: 900 }))
-
-    expect(await messageMediaByteTotal()).toBe(1200)
-  })
-})
-
-describe("collectOrphanedMedia", () => {
-  it("deletes only what nothing references", async () => {
-    await putMessageMedia(makeRow({ hash: "live", createdAt: 0 }))
-    await putMessageMedia(makeRow({ hash: "dead", createdAt: 0 }))
-
-    const removed = await collectOrphanedMedia([mediaRef("live")], { now: 1_000_000 })
-
-    expect(removed).toBe(1)
-    expect(await hasMessageMedia("live")).toBe(true)
-    expect(await hasMessageMedia("dead")).toBe(false)
-  })
-
-  it("spares media younger than the grace window", async () => {
-    // Media is written just before the message that references it is
-    // persisted. Collecting inside that window would delete a live image.
-    await putMessageMedia(makeRow({ hash: "fresh", createdAt: 990_000 }))
-
-    const removed = await collectOrphanedMedia([], { now: 1_000_000, graceMs: 60_000 })
-
-    expect(removed).toBe(0)
-    expect(await hasMessageMedia("fresh")).toBe(true)
-  })
-
-  it("collects once the grace window has passed", async () => {
-    await putMessageMedia(makeRow({ hash: "stale", createdAt: 900_000 }))
-
-    expect(await collectOrphanedMedia([], { now: 1_000_000, graceMs: 60_000 })).toBe(1)
-  })
-
-  it("ignores live entries that are not references", async () => {
-    await putMessageMedia(makeRow({ hash: "orphan", createdAt: 0 }))
-
-    // A legacy `data:` URL in the live set must not be read as protecting
-    // some hash — it protects nothing.
-    const removed = await collectOrphanedMedia(["data:image/png;base64,AAAA"], { now: 1_000_000 })
-
-    expect(removed).toBe(1)
-  })
-
-  it("does nothing when there is nothing to collect", async () => {
-    expect(await collectOrphanedMedia([], { now: 1_000_000 })).toBe(0)
+describe("isMediaClaimed", () => {
+  it("counts from the last claim, not from the first upload", () => {
+    const now = 1_000_000
+    expect(isMediaClaimed({ createdAt: now, lastUsedAt: now }, { now })).toBe(true)
+    expect(isMediaClaimed({ createdAt: 0, lastUsedAt: now - 59_999 }, { now })).toBe(true)
+    expect(isMediaClaimed({ createdAt: 0, lastUsedAt: now - 60_000 }, { now })).toBe(false)
+    expect(isMediaClaimed({ createdAt: now, lastUsedAt: now }, { now, graceMs: 0 })).toBe(false)
   })
 })

@@ -39,7 +39,7 @@ import { pruneBehaviorEvents } from "@/lib/db/behavior-events"
 import { getBehaviorTelemetrySettings } from "@/lib/telemetry/events/settings"
 import { getDb } from "@/lib/db/schema"
 import { hostStateActionHasPendingWork } from "@/lib/db/host-state-actions"
-import { uniqueIndexKeys } from "@/lib/db/unique-keys"
+import { collectUnreferencedMessageMedia } from "@/lib/db/message-media-refs"
 import { pruneSessionUsageOlderThan } from "@/lib/db/session-usage"
 import { pruneProviderCostOlderThan } from "@/lib/db/provider-cost-daily"
 import { resolvePreferences } from "@/lib/notifications/preferences"
@@ -83,6 +83,38 @@ export interface RetentionOutcome {
 
 function completed(removed: number): RetentionOutcome {
   return { removed, status: removed > 0 ? "completed" : "completed-no-work" }
+}
+
+/**
+ * Remove the generated-video files no row accounts for: a dropped database's, an
+ * orphan whose removal failed, a crash's staging copy. Reports a failure rather
+ * than throwing it.
+ */
+export async function pruneUnownedVideoFiles(): Promise<Omit<RetentionResult, "stages">> {
+  const report = { failed: 0, unknown: 0, skipped: false, removed: 0 }
+  try {
+    const { sweepVideoAppData } = await import("@/lib/ai/media/video-jobs/app-data-sweep")
+    const files = await sweepVideoAppData(undefined, report)
+    const removed = files.databaseDirectories + files.orphanVideos + files.staleStagingCopies
+    return {
+      id: "files",
+      ...completed(removed),
+      ...(report.skipped
+        ? ({ status: "off", reason: "unsupported-host" } as const)
+        : report.failed
+          ? ({ status: "partial", reason: "file-delete-failed", failed: report.failed } as const)
+          : report.unknown
+            ? ({ status: "unknown", reason: "file-metadata-unknown" } as const)
+            : {}),
+    }
+  } catch {
+    return {
+      id: "files",
+      removed: report.removed,
+      status: report.removed ? "partial" : "failed",
+      reason: "prune-failed",
+    }
+  }
 }
 
 /** The tables the sweeper manages. Extensible — add a `{ id, prune }` entry to
@@ -179,10 +211,6 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
         removeAppDataFile,
         rowReport
       )
-      // Then the video files no row accounts for: a dropped database's, an
-      // orphan whose removal failed, a crash's staging copy. A file sweep that
-      // fails must not report the row prune as failed.
-      const { sweepVideoAppData } = await import("@/lib/ai/media/video-jobs/app-data-sweep")
       const stages: NonNullable<RetentionOutcome["stages"]> = [
         {
           id: "rows",
@@ -196,33 +224,8 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
             : {}),
         },
       ]
-      const fileReport = { failed: 0, unknown: 0, skipped: false, removed: 0 }
-      try {
-        const files = await sweepVideoAppData(undefined, fileReport)
-        const removed = files.databaseDirectories + files.orphanVideos + files.staleStagingCopies
-        stages.push({
-          id: "files",
-          ...completed(removed),
-          ...(fileReport.skipped
-            ? ({ status: "off", reason: "unsupported-host" } as const)
-            : fileReport.failed
-              ? ({
-                  status: "partial",
-                  reason: "file-delete-failed",
-                  failed: fileReport.failed,
-                } as const)
-              : fileReport.unknown
-                ? ({ status: "unknown", reason: "file-metadata-unknown" } as const)
-                : {}),
-        })
-      } catch {
-        stages.push({
-          id: "files",
-          removed: fileReport.removed,
-          status: fileReport.removed ? "partial" : "failed",
-          reason: "prune-failed",
-        })
-      }
+      // A file sweep that fails must not report the row prune as failed.
+      stages.push(await pruneUnownedVideoFiles())
       const removed = stages.reduce((total, stage) => total + stage.removed, 0)
       const incomplete = stages.find((stage) =>
         ["partial", "failed", "unknown"].includes(stage.status)
@@ -358,8 +361,6 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   },
 }
 
-const RUNTIME_EVENTS_CHUNK = 200
-
 /**
  * Prune expired rows across the 6 high-growth runtime event tables using
  * indexed range queries and catalog-declared TTLs. Exported for unit tests.
@@ -425,41 +426,6 @@ export async function pruneSettledHostStateActions(now: number = Date.now()): Pr
     .below(cutoff)
     .filter((row) => !hostStateActionHasPendingWork(row))
     .delete()
-}
-
-/**
- * Periodic key-only orphan GC for `messageMedia`. Uses index keys only so no
- * image Blobs are read into memory, and re-verifies `messageMediaRefs` inside
- * a short read-write transaction per chunk to avoid racing concurrent uploads.
- */
-export async function pruneOrphanedMessageMedia(
-  now: number = Date.now(),
-  graceMs: number = 60_000
-): Promise<number> {
-  const db = getDb()
-  const cutoff = now - Math.max(0, graceMs)
-  const [referencedHashes, candidateHashes] = await Promise.all([
-    uniqueIndexKeys(db.messageMediaRefs.orderBy("hash")),
-    db.messageMedia.where("createdAt").below(cutoff).primaryKeys(),
-  ])
-  const referenced = new Set(referencedHashes as string[])
-  const orphans = (candidateHashes as string[]).filter((hash) => !referenced.has(hash))
-  if (orphans.length === 0) return 0
-
-  let removed = 0
-  for (let i = 0; i < orphans.length; i += RUNTIME_EVENTS_CHUNK) {
-    const chunk = orphans.slice(i, i + RUNTIME_EVENTS_CHUNK)
-    removed += await db.transaction("rw", db.messageMedia, db.messageMediaRefs, async () => {
-      const live = new Set(
-        (await uniqueIndexKeys(db.messageMediaRefs.where("hash").anyOf(chunk))) as string[]
-      )
-      const doomed = chunk.filter((hash) => !live.has(hash))
-      if (doomed.length === 0) return 0
-      await db.messageMedia.bulkDelete(doomed)
-      return doomed.length
-    })
-  }
-  return removed
 }
 
 /** The inbox's retention window, which the delivery ledger shares. */
@@ -580,7 +546,7 @@ async function sweepOnce(): Promise<void> {
   }
   if (getDb() !== db) return
   try {
-    const removed = await pruneOrphanedMessageMedia()
+    const removed = await collectUnreferencedMessageMedia()
     results.push({ id: "messageMediaOrphans", ...completed(removed) })
   } catch {
     results.push({

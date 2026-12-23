@@ -8,8 +8,6 @@ import type {
   StorageCategoryInfo,
   StorageHealth,
   StorageHealthStatus,
-  StorageIssue,
-  StorageRecommendation,
   StorageStats,
 } from "./types"
 import { CATEGORY_INFO } from "./category-info"
@@ -72,24 +70,11 @@ describe("lib/storage/types", () => {
     expect(stats.localStorage.used + stats.indexedDB.used).toBe(stats.total.used)
   })
 
-  it("StorageHealth carries status, issues, and recommendations", () => {
+  it("StorageHealth carries the grade and the share of the quota it came from", () => {
     const statuses: StorageHealthStatus[] = ["healthy", "warning", "critical"]
     expect(statuses).toHaveLength(3)
-    const issue: StorageIssue = { severity: "high", message: "near quota" }
-    const rec: StorageRecommendation = {
-      action: "clear-cache",
-      description: "Clear cached TTS audio",
-      category: "ttsKey",
-      estimatedSavings: 1024,
-    }
-    const health: StorageHealth = {
-      status: "warning",
-      usagePercent: 88,
-      issues: [issue],
-      recommendations: [rec],
-    }
-    expect(health.issues[0]?.severity).toBe("high")
-    expect(health.recommendations[0]?.estimatedSavings).toBe(1024)
+    const health: StorageHealth = { status: "warning", usagePercent: 88 }
+    expect(health.usagePercent).toBe(88)
   })
 
   it("Cleanup contract: detail + result + options", () => {
@@ -122,16 +107,6 @@ describe("lib/storage/types", () => {
     expect(proj.mirroredDomains).toHaveLength(2)
     expect(proj.recovery).toBeNull()
   })
-})
-
-it("supports an explicitly unknown storage health status", () => {
-  const health: StorageHealth = {
-    status: "unknown",
-    usagePercent: 0,
-    issues: [],
-    recommendations: [],
-  }
-  expect(health.status).toBe("unknown")
 })
 
 it("names Host-managed cleanup availability explicitly", () => {

@@ -34,7 +34,7 @@ describe("vector package barrel", () => {
 
   it("allows informational size queries before host bootstrap", async () => {
     resetVectorRuntimeAdaptersForTesting()
-    await expect(getNativeVectorStoreSize()).resolves.toBe(0)
+    await expect(getNativeVectorStoreSize()).resolves.toBeNull()
     expect(mockInvoke).not.toHaveBeenCalled()
   })
 
@@ -50,14 +50,17 @@ describe("vector package barrel", () => {
     expect(getSupportedVectorStoreProviders()).toContain("native")
   })
 
-  it("returns zero size outside Tauri and invokes native size inside Tauri", async () => {
+  it("has no size outside Tauri, and tells a failed read from an empty store inside it", async () => {
     mockIsTauri.mockReturnValue(false)
-    await expect(getNativeVectorStoreSize()).resolves.toBe(0)
+    await expect(getNativeVectorStoreSize()).resolves.toBeNull()
     expect(mockInvoke).not.toHaveBeenCalled()
 
     mockIsTauri.mockReturnValue(true)
     mockInvoke.mockResolvedValue(4096)
     await expect(getNativeVectorStoreSize()).resolves.toBe(4096)
     expect(mockInvoke).toHaveBeenCalledWith("vector_get_store_size", {})
+
+    mockInvoke.mockRejectedValue(new Error("vector store unavailable"))
+    await expect(getNativeVectorStoreSize()).rejects.toThrow("vector store unavailable")
   })
 })

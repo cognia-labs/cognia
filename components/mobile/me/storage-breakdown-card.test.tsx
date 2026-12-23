@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { StorageBreakdownCard, type StorageBreakdownCardProps } from "./storage-breakdown-card"
@@ -10,10 +10,10 @@ import type { StorageHealth, StorageStats } from "@/lib/storage"
 // next-intl is mocked globally in jest.setup (loads real en messages), so
 // category labels resolve through settings.data.breakdown.categories.*.
 
-const toastSuccess = jest.fn()
-const toastError = jest.fn()
-jest.mock("sonner", () => ({
-  toast: { success: (...a: unknown[]) => toastSuccess(...a), error: (...a: unknown[]) => toastError(...a) },
+// What this device may clean is `lib/storage`'s decision, tested there.
+let cleanable = ["chat", "skill"]
+jest.mock("@/components/data/storage/category-cleanup", () => ({
+  canCleanCategory: (category: string) => cleanable.includes(category),
 }))
 
 function makeStats(overrides: Partial<StorageStats> = {}): StorageStats {
@@ -31,7 +31,7 @@ function makeStats(overrides: Partial<StorageStats> = {}): StorageStats {
   }
 }
 
-const healthy: StorageHealth = { status: "healthy", usagePercent: 10, issues: [], recommendations: [] }
+const healthy: StorageHealth = { status: "healthy", usagePercent: 10 }
 
 function renderCard(over: Partial<StorageBreakdownCardProps> = {}) {
   const props: StorageBreakdownCardProps = {
@@ -39,15 +39,21 @@ function renderCard(over: Partial<StorageBreakdownCardProps> = {}) {
     health: healthy,
     isLoading: false,
     formatBytes: (b: number) => `${b}B`,
-    onClearCategory: jest.fn(async () => 5),
+    onClearCategory: jest.fn(),
     ...over,
   }
   return { ...render(<StorageBreakdownCard {...props} />), props }
 }
 
 beforeEach(() => {
-  toastSuccess.mockClear()
-  toastError.mockClear()
+  cleanable = ["chat", "skill"]
+})
+
+beforeAll(() => {
+  Object.assign(
+    jest.requireActual("@/i18n/messages/en.json").settings.data,
+    jest.requireActual("@/i18n/messages/en/settings/data.json")
+  )
 })
 
 describe("<StorageBreakdownCard />", () => {
@@ -91,32 +97,28 @@ describe("<StorageBreakdownCard />", () => {
     expect(screen.getByText(/10% of your quota used/)).toBeInTheDocument()
   })
 
-  it("confirms before clearing, then reports the cleared count", async () => {
-    const onClearCategory = jest.fn(async () => 5)
-    renderCard({ onClearCategory })
-    const user = userEvent.setup()
-    await user.click(screen.getByTestId("storage-clear-chat"))
-    expect(onClearCategory).not.toHaveBeenCalled()
-    await user.click(await screen.findByTestId("storage-clear-confirm"))
-    await waitFor(() => expect(onClearCategory).toHaveBeenCalledWith("chat"))
-    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("5 rows cleared."))
+  it("hands a category to the shared cleanup flow", async () => {
+    const { props } = renderCard()
+    await userEvent.setup().click(screen.getByTestId("storage-clear-chat"))
+    expect(props.onClearCategory).toHaveBeenCalledWith("chat")
   })
 
-  it("cancelling the dialog clears nothing", async () => {
-    const onClearCategory = jest.fn(async () => 0)
-    renderCard({ onClearCategory })
-    const user = userEvent.setup()
-    await user.click(screen.getByTestId("storage-clear-skill"))
-    await user.click(await screen.findByRole("button", { name: "Cancel" }))
-    expect(onClearCategory).not.toHaveBeenCalled()
+  it("offers no cleanup for a category this device may not clean", () => {
+    cleanable = ["skill"]
+    renderCard()
+    expect(screen.queryByTestId("storage-clear-chat")).toBeNull()
+    expect(screen.getByTestId("storage-clear-skill")).toBeEnabled()
   })
 
-  it("surfaces a clear failure as an error toast", async () => {
-    renderCard({ onClearCategory: async () => { throw new Error("locked") } })
-    const user = userEvent.setup()
-    await user.click(screen.getByTestId("storage-clear-chat"))
-    await user.click(await screen.findByTestId("storage-clear-confirm"))
-    await waitFor(() => expect(toastError).toHaveBeenCalledWith("locked"))
+  it("marks an extrapolated size as approximate", () => {
+    renderCard({
+      stats: makeStats({
+        byCategory: [
+          { category: "chat", displayName: "", itemCount: 90, totalSize: 600, sources: [], estimated: true },
+        ],
+      }),
+    })
+    expect(screen.getByTestId("storage-category-chat")).toHaveTextContent("90 items · ≈ 600B")
   })
 
   it("disables the clear buttons while the owner is busy", () => {

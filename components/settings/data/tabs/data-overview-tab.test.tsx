@@ -1,31 +1,32 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
-import { render, screen, within } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
 import { DataOverviewTab } from "./data-overview-tab"
 import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { toast } from "sonner"
 import type { StorageStats } from "@/lib/storage"
-import { getCleanupTargetKey } from "@/lib/storage"
-import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
-import {
-  setActiveRuntimeTargetContext,
-  clearActiveRuntimeTargetContext,
-} from "@/lib/runtime/runtime-target-context"
-jest.mock("@/lib/storage", () => {
-  const actual = jest.requireActual("@/lib/storage")
-  return { ...actual, getCleanupTargetKey: jest.fn(actual.getCleanupTargetKey) }
-})
+
 let mockStats: StorageStats | null = null
-const mockCleanup = jest.fn()
-const mockPreview = jest.fn()
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+const mockRefresh = jest.fn()
+const mockCleanup = { request: jest.fn(async () => {}), isRunning: false }
+const mockUseCategoryCleanup = jest.fn((_onCleaned: () => void) => mockCleanup)
+jest.mock("@/components/data/storage/category-cleanup", () => ({
+  canCleanCategory: () => true,
+  useCategoryCleanup: (onCleaned: () => void) => mockUseCategoryCleanup(onCleaned),
+  CategoryCleanupDialog: () => <div data-testid="category-cleanup-dialog" />,
+}))
+jest.mock("@/components/data/storage/storage-health-display", () => ({
+  StorageHealthDisplay: ({ onCleanCategory }: { onCleanCategory: (category: string) => void }) => (
+    <button type="button" onClick={() => onCleanCategory("canvas")}>
+      suggested
+    </button>
+  ),
+}))
 
 let mockSnapshot: unknown = null
 jest.mock("@/lib/storage/retention", () => ({ getStorageRetentionSnapshot: () => mockSnapshot }))
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, values?: { count?: number }) =>
-    key === "breakdown.cleared" ? `${key}:${values?.count}` : key,
+  useTranslations: () => (key: string) => key,
 }))
 jest.mock("@/hooks/data/use-backup-history", () => ({
   useBackupHistory: () => [],
@@ -38,14 +39,8 @@ jest.mock("@/hooks/storage", () => ({
     stats: mockStats,
     health: null,
     isLoading: false,
-    refresh: jest.fn(),
+    refresh: mockRefresh,
     formatBytes: String,
-  }),
-  useStorageCleanup: () => ({
-    cleanup: mockCleanup,
-    preview: mockPreview,
-    targetKey: getCleanupTargetKey(),
-    isRunning: false,
   }),
 }))
 jest.mock("@/components/data/shared/storage-usage-display", () => ({
@@ -91,7 +86,7 @@ it("renders failed and partial stages in passive details without error content",
   expect(screen.queryByRole("alert")).not.toBeInTheDocument()
 })
 
-async function openCategoryConfirmation() {
+it("cleans a category from the breakdown or a suggestion through the shared flow", async () => {
   mockStats = {
     total: { used: 100, quota: 1000, usagePercent: 10 },
     indexedDB: { used: 100 },
@@ -107,78 +102,17 @@ async function openCategoryConfirmation() {
       },
     ],
   }
-  mockPreview.mockResolvedValue({ deletedItems: 1, freedSpace: 100, details: [], errors: [] })
   const user = userEvent.setup()
   render(
     <TooltipProvider>
       <DataOverviewTab />
     </TooltipProvider>
   )
+  expect(mockUseCategoryCleanup).toHaveBeenLastCalledWith(mockRefresh)
+  expect(screen.getByTestId("category-cleanup-dialog")).toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: "viewDetails" }))
   await user.click(screen.getByRole("button", { name: "clearCategory" }))
-  return { user, dialog: within(await screen.findByRole("alertdialog")) }
-}
-
-it("requires explicit confirmation and cancellation preserves the category", async () => {
-  const { user, dialog } = await openCategoryConfirmation()
-  expect(mockCleanup).not.toHaveBeenCalled()
-  await user.click(dialog.getByRole("button", { name: "cancel" }))
-  expect(mockCleanup).not.toHaveBeenCalled()
+  expect(mockCleanup.request).toHaveBeenLastCalledWith("backupHistory")
+  await user.click(screen.getByRole("button", { name: "suggested" }))
+  expect(mockCleanup.request).toHaveBeenLastCalledWith("canvas")
 })
-
-it("refuses the old Overview confirmation after switching the runtime target", async () => {
-  const { user, dialog } = await openCategoryConfirmation()
-  activateAccountDatabase("storage-preview", "target-b")
-  setActiveRuntimeTargetContext("storage-preview", "target-b")
-  try {
-    await getDb().backupHistory.put({ id: "target-b-history", completedAt: 1 } as never)
-    await user.click(dialog.getByRole("button", { name: "cleanup.confirm" }))
-    expect(mockCleanup).not.toHaveBeenCalled()
-    expect(await getDb().backupHistory.get("target-b-history")).toBeDefined()
-    expect(toast.error).toHaveBeenCalledWith("cleanup.targetChanged")
-  } finally {
-    await getDb().delete()
-    clearAccountDatabaseSelection()
-    clearActiveRuntimeTargetContext()
-  }
-})
-
-it("requires a fresh Overview preview when the confirmation target is unknown", async () => {
-  const { user, dialog } = await openCategoryConfirmation()
-  jest.mocked(getCleanupTargetKey).mockReturnValue("")
-  try {
-    await user.click(dialog.getByRole("button", { name: "cleanup.confirm" }))
-    expect(mockCleanup).not.toHaveBeenCalled()
-    expect(toast.error).toHaveBeenCalledWith("cleanup.targetChanged")
-  } finally {
-    jest
-      .mocked(getCleanupTargetKey)
-      .mockImplementation(jest.requireActual("@/lib/storage").getCleanupTargetKey)
-  }
-})
-
-it.each([
-  { deletedItems: 1, errors: ["delete failed"] },
-  { deletedItems: 0, errors: ["delete failed"] },
-])("reports cleanup errors as failure: %j", async (result) => {
-  mockCleanup.mockResolvedValue({ ...result, freedSpace: 0, details: [] })
-  const { user, dialog } = await openCategoryConfirmation()
-  await user.click(dialog.getByRole("button", { name: "cleanup.confirm" }))
-  expect(mockCleanup).toHaveBeenCalledWith({
-    categories: ["backupHistory"],
-    targetKey: getCleanupTargetKey(),
-  })
-  expect(toast.error).toHaveBeenCalledWith("cleanup.failed")
-  expect(toast.success).not.toHaveBeenCalled()
-})
-
-it.each([0, 1])(
-  "reports success with the actual count of %i deleted rows",
-  async (deletedItems) => {
-    mockCleanup.mockResolvedValue({ deletedItems, freedSpace: 100, details: [], errors: [] })
-    const { user, dialog } = await openCategoryConfirmation()
-    await user.click(dialog.getByRole("button", { name: "cleanup.confirm" }))
-    expect(toast.success).toHaveBeenCalledWith(`breakdown.cleared:${deletedItems}`)
-    expect(toast.error).not.toHaveBeenCalled()
-  }
-)

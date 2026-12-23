@@ -239,14 +239,14 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
     .join("")
 }
 
-/** Describe an already-stored hash without re-reading its blob payloads. */
+/** Claim an already-stored hash for this ingest and describe it. */
 async function describeStored(
   hash: string,
   assertScope: () => void
 ): Promise<IngestedMedia | null> {
-  const { getMessageMedia } = await import("@/lib/db/message-media")
+  const { claimMessageMedia } = await import("@/lib/db/message-media")
   assertScope()
-  const row = await getMessageMedia(hash)
+  const row = await claimMessageMedia(hash)
   assertScope()
   // Never short-circuit on a non-canonical stub: let `putMessageMedia` upgrade
   // it with real canonical bytes so materialization and Thread Handoff succeed.

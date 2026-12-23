@@ -323,6 +323,7 @@ export async function deleteRuntimeTargetDatabases(
           mainNames.map((main) =>
             listPluginDatabaseNamesForMain(main, {
               listDatabaseNames: io.listDatabaseNames,
+              requireVerified: true,
             })
           )
         )

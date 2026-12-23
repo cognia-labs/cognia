@@ -6,6 +6,7 @@ import {
   closeRegisteredPluginDatabase,
   deletePluginDatabasesForMain,
   listPluginDatabaseNamesForMain,
+  PluginDatabaseDiscoveryError,
   registerPluginDatabaseCloser,
 } from "./plugin-databases"
 
@@ -106,6 +107,53 @@ describe("lib/db/plugin-databases", () => {
         verifyDeleted: true,
       })
     ).rejects.toThrow(`Plugin database ${p1} could not be deleted.`)
+  })
+
+  describe("when a discovery route fails", () => {
+    const unlisted = {
+      listDatabaseNames: async () => {
+        throw new Error("indexedDB.databases is unavailable")
+      },
+    }
+
+    it("refuses to report nothing to delete when neither route answers", async () => {
+      const main = uniqueMain("unverified")
+      const deleteDatabase = jest.fn(async () => undefined)
+      await expect(
+        deletePluginDatabasesForMain(main, { ...unlisted, deleteDatabase, verifyDeleted: true })
+      ).rejects.toThrow(PluginDatabaseDiscoveryError)
+      expect(deleteDatabase).not.toHaveBeenCalled()
+      // Measuring and best-effort callers still get a list.
+      expect(await listPluginDatabaseNamesForMain(main, unlisted)).toEqual([])
+    })
+
+    it("is satisfied by the main database's directory alone", async () => {
+      const main = uniqueMain("directory-only")
+      const plugin = pluginDatabaseName(main, "sre-agent")
+      const directory = new Dexie(main)
+      directory.version(1).stores({ pluginDexieMeta: "&pluginId, appliedAt" })
+      await directory
+        .table("pluginDexieMeta")
+        .put({ pluginId: "sre-agent", dbName: plugin, appliedAt: 1 })
+      directory.close()
+      try {
+        expect(
+          await deletePluginDatabasesForMain(main, { ...unlisted, verifyDeleted: true })
+        ).toEqual([plugin])
+      } finally {
+        await Dexie.delete(main)
+      }
+    })
+
+    it("is satisfied by an empty database list alone", async () => {
+      const main = uniqueMain("list-only")
+      expect(
+        await deletePluginDatabasesForMain(main, {
+          listDatabaseNames: async () => [],
+          verifyDeleted: true,
+        })
+      ).toEqual([])
+    })
   })
 
   it("isolates closer errors during broadcast", () => {

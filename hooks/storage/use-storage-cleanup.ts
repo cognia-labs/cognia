@@ -8,13 +8,12 @@ import { useCallback, useState, useSyncExternalStore } from "react"
 import { subscribeCleanupTarget } from "@/lib/storage/cleanup-target"
 import {
   cleanupCategories,
-  clearCategory,
   deepCleanup,
   previewCleanup,
   quickCleanup,
   getCleanupTargetKey,
 } from "@/lib/storage"
-import type { CleanupOptions, CleanupResult, StorageCategory } from "@/lib/storage"
+import type { CleanupOptions, CleanupResult } from "@/lib/storage"
 
 export interface UseStorageCleanupReturn {
   /** Render-safe routing identity; empty during prerender or when unknown. */
@@ -23,7 +22,6 @@ export interface UseStorageCleanupReturn {
   preview: (opts?: CleanupOptions) => Promise<CleanupResult>
   quick: () => Promise<CleanupResult>
   deep: () => Promise<CleanupResult>
-  clearCategory: (category: StorageCategory) => Promise<number>
   isRunning: boolean
 }
 
@@ -53,10 +51,6 @@ export function useStorageCleanup(): UseStorageCleanupReturn {
   const preview = useCallback((opts?: CleanupOptions) => wrap(() => previewCleanup(opts)), [wrap])
   const quick = useCallback(() => wrap(() => quickCleanup()), [wrap])
   const deep = useCallback(() => wrap(() => deepCleanup()), [wrap])
-  const clearCategoryFn = useCallback(
-    (category: StorageCategory) => wrap(() => clearCategory(category)),
-    [wrap]
-  )
 
   return {
     targetKey,
@@ -64,7 +58,6 @@ export function useStorageCleanup(): UseStorageCleanupReturn {
     preview,
     quick,
     deep,
-    clearCategory: clearCategoryFn,
     isRunning,
   }
 }

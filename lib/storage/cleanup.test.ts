@@ -1,10 +1,10 @@
 import {
   cleanupCategories,
-  clearCategory,
   deepCleanup,
   previewCleanup,
   quickCleanup,
   selectableCategories,
+  suggestCleanup,
   getCleanupCategoryAvailability,
   getCleanupTargetKey,
   __TESTING__,
@@ -117,17 +117,32 @@ describe("base-account row ownership", () => {
         sessionId: "new-mirror",
         parts: [],
       } as never)
-      const table = db.tables.find((entry) => entry.name === tableName)!
-      const firstPage = table.limit(500)
-      jest.spyOn(table, "limit").mockReturnValueOnce(firstPage)
-      const original = firstPage.toArray.bind(firstPage)
-      const read = jest.spyOn(firstPage, "toArray")
-      // Change ownership after the candidate scan, before deletion revalidates it.
-      read.mockImplementationOnce(() =>
-        original().then((rows) =>
-          db.sessions.update("new-mirror", { programmaticCreator: "host-state" }).then(() => rows)
-        )
-      )
+      const turnIntoMirror = () =>
+        db.sessions.update("new-mirror", { programmaticCreator: "host-state" })
+      // Change ownership after the page's candidates were read, before the
+      // deletion revalidates them: while a session's cascade is counted, or
+      // right before the message page's transaction opens.
+      const drafts = db.tables.find((entry) => entry.name === "chatDrafts")!
+      const where = drafts.where.bind(drafts) as unknown as (index: string) => {
+        anyOf(ids: string[]): { each(visit: (row: unknown) => void): Promise<void> }
+      }
+      const transaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>
+      const read =
+        tableName === "sessions"
+          ? jest.spyOn(drafts, "where").mockImplementationOnce(((index: string) => ({
+              anyOf: (ids: string[]) => ({
+                each: async (visit: (row: unknown) => void) => {
+                  await turnIntoMirror()
+                  await where(index).anyOf(ids).each(visit)
+                },
+              }),
+            })) as never)
+          : jest
+              .spyOn(db as unknown as { transaction: typeof transaction }, "transaction")
+              .mockImplementationOnce(async (...args) => {
+                await turnIntoMirror()
+                return transaction(...args)
+              })
       try {
         const result = await cleanupCategories({
           categories: [tableName === "sessions" ? "session" : "chat"],
@@ -447,7 +462,6 @@ describe("paired mirror cleanup policy", () => {
     }
     await quickCleanup()
     await deepCleanup()
-    expect(await clearCategory("session")).toBe(0)
     expect(read).not.toHaveBeenCalled()
     read.mockRestore()
     expect(await db.sessions.get("host-session")).toBeDefined()
@@ -613,14 +627,6 @@ describe("cleanupCategories", () => {
     // still catching regressions that skip the explicit ones.
     expect(result.deletedItems).toBeGreaterThanOrEqual(2)
     expect(await getDb().backupHistory.count()).toBe(0)
-  })
-})
-
-describe("clearCategory", () => {
-  it("returns the count of rows deleted", async () => {
-    await seedHistory(4)
-    const deleted = await clearCategory("backupHistory")
-    expect(deleted).toBe(4)
   })
 })
 
@@ -905,9 +911,8 @@ describe("row size estimation", () => {
   })
 })
 
-describe("cleanup ownership and target fences", () => {
-  const accountId = "storage-cascade"
-  const targetId = "web-standalone"
+/** A local target: every table, protocol sources included, belongs to this device. */
+function useLocalTarget(accountId: string, targetId: string) {
   let registry: RuntimeTargetRegistry
   beforeEach(async () => {
     registry = new RuntimeTargetRegistry()
@@ -927,6 +932,12 @@ describe("cleanup ownership and target fences", () => {
     await registry.deleteAccountTargets(accountId)
     registry.close()
   })
+}
+
+describe("cleanup ownership and target fences", () => {
+  const accountId = "storage-cascade"
+  const targetId = "web-standalone"
+  useLocalTarget(accountId, targetId)
   it.each([["session"], ["session", "chat"], ["chat", "session"]] as const)(
     "previews the same session cascade including attached descendants: %j",
     async (...categories) => {
@@ -1172,7 +1183,8 @@ describe("cleanup ownership and target fences", () => {
     ])
     await db.mediaGenerationJobs.bulkPut([
       { id: "independent" },
-      { id: "session-job", sessionId: "conversation" },
+      { id: "session-job", sessionId: "conversation", settledAt: 1 },
+      { id: "running-job", sessionId: "conversation" },
     ] as never)
     const preview = await previewCleanup({ categories: ["chat"] })
     const result = await cleanupCategories({ categories: ["chat"] })
@@ -1191,6 +1203,7 @@ describe("cleanup ownership and target fences", () => {
     expect(await db.messageMediaRefs.get(["message", "chat"])).toBeUndefined()
     expect(await db.mediaGenerationJobs.get("independent")).toBeDefined()
     expect(await db.mediaGenerationJobs.get("session-job")).toBeUndefined()
+    expect(await db.mediaGenerationJobs.get("running-job")).toBeDefined()
     expect(await db.syncTombstones.get(["messages", "message"])).toBeDefined()
   })
 
@@ -1231,5 +1244,142 @@ describe("cleanup ownership and target fences", () => {
     } as never)
     expect((await deepCleanup()).errors).toEqual([])
     expect(await db.messages.get("old-message")).toBeDefined()
+  })
+})
+
+describe("suggestCleanup", () => {
+  const entry = (category: string, megabytes: number, sources: string[]) =>
+    ({
+      category,
+      displayName: "",
+      itemCount: 1,
+      totalSize: megabytes * 1024 * 1024,
+      sources,
+    }) as never
+  it("names only large categories the user can clean up here, largest first", () => {
+    expect(
+      suggestCleanup([
+        entry("backupHistory", 6, ["backupHistory"]),
+        entry("artifact", 90, ["artifacts"]),
+        entry("settings", 80, ["settings"]),
+        // Host rows on this target: conversations cannot be cleaned from here.
+        entry("session", 70, ["sessions"]),
+        entry("ttsKey", 1, ["tts_provider_keys"]),
+        entry("canvas", 9, ["canvasDocuments"]),
+      ]).map((suggestion) => suggestion.category)
+    ).toEqual(["canvas", "backupHistory"])
+  })
+})
+
+describe("cleanup follows each table's own deletion", () => {
+  useLocalTarget("storage-domain-deletion", "web-standalone")
+  const server = (id: string, enabled = true) =>
+    ({
+      id,
+      name: id,
+      transport: "stdio",
+      config: { command: "npx" },
+      enabled,
+      appsEnabled: { codex: true },
+      createdAt: 1,
+      updatedAt: 1,
+    }) as never
+
+  it("keeps built-in skills with their files and removes the rest with theirs", async () => {
+    const db = getDb()
+    await db.skills.bulkPut([
+      { id: "built-in", name: "built-in", isBuiltIn: true },
+      { id: "mine", name: "mine", isBuiltIn: false },
+    ] as never)
+    await db.skillResources.bulkPut([
+      { id: "r-built-in", skillId: "built-in", name: "a.md" },
+      { id: "r-mine", skillId: "mine", name: "b.md" },
+    ] as never)
+    const preview = await previewCleanup({ categories: ["skill"] })
+    expect(await db.skills.get("mine")).toBeDefined()
+    const result = await cleanupCategories({ categories: ["skill"] })
+    expect(result.errors).toEqual([])
+    // The skill and its file count together, in the preview and in the result.
+    expect(preview.deletedItems).toBe(result.deletedItems)
+    expect(result.deletedItems).toBe(2)
+    expect(await db.skills.get("built-in")).toBeDefined()
+    expect(await db.skillResources.get("r-built-in")).toBeDefined()
+    expect(await db.skillResources.get("r-mine")).toBeUndefined()
+    expect(await db.syncTombstones.get(["skills", "mine"])).toBeDefined()
+  })
+
+  it("never offers a child table while its parent stays", () => {
+    for (const child of ["skillResources", "mcpServerSummaries", "mcpSyncJobs"])
+      for (const policies of [undefined, new Set(["quick", "deep"] as const)])
+        for (const category of ["skill", "mcp", "other"] as const)
+          expect(
+            __TESTING__.cleanupTableNames(category, [child], policies as never, "local")
+          ).toEqual([])
+  })
+
+  it("removes an MCP server's summary and queues its removal from other apps", async () => {
+    const db = getDb()
+    await db.mcpServers.put(server("mine"))
+    await db.mcpServerSummaries.put({ id: "mine", name: "mine" } as never)
+    await db.mcpCapabilityCache.put({ id: "c", serverId: "mine", fetchedAt: 1 } as never)
+    await quickCleanup()
+    expect(await db.mcpServerSummaries.get("mine")).toBeDefined()
+    const result = await cleanupCategories({ categories: ["mcp"] })
+    expect(result.errors).toEqual([])
+    expect(await db.mcpServers.count()).toBe(0)
+    expect(await db.mcpServerSummaries.count()).toBe(0)
+    expect(await db.syncTombstones.get(["mcpServers", "mine"])).toBeDefined()
+    expect(await db.mcpSyncJobs.toArray()).toEqual([
+      expect.objectContaining({ id: "codex", status: "pending", tombstones: ["mine"] }),
+    ])
+  })
+})
+
+describe("a confirmed preview", () => {
+  useLocalTarget("storage-confirmed-preview", "web-standalone")
+  it("deletes only the rows it counted", async () => {
+    await seedHistory(2)
+    const { plan } = await previewCleanup({ categories: ["backupHistory"] })
+    expect(plan?.members.size).toBe(2)
+    await seedHistory(1, Date.now() + 60_000)
+    const result = await cleanupCategories({ plan })
+    expect(result).toMatchObject({ deletedItems: 2, errors: [] })
+    expect(await getDb().backupHistory.count()).toBe(1)
+  })
+
+  it("keeps a message that arrived after the preview and its conversation", async () => {
+    const db = getDb()
+    await db.sessions.put({ id: "s", createdAt: 1, updatedAt: 1 } as never)
+    await db.messages.put({ id: "old", sessionId: "s", createdAt: 1, parts: [] } as never)
+    const { plan } = await previewCleanup({ categories: ["chat"] })
+    await db.messages.put({ id: "new", sessionId: "s", createdAt: 2, parts: [] } as never)
+    expect((await cleanupCategories({ plan })).errors).toEqual([])
+    expect(await db.messages.toCollection().primaryKeys()).toEqual(["new"])
+  })
+
+  it("keeps its age limit when it runs", async () => {
+    const now = Date.now()
+    await seedHistory(1, now)
+    await seedHistory(1, now - 10 * 86_400_000)
+    const { plan } = await previewCleanup({
+      categories: ["backupHistory"],
+      olderThan: now - 5 * 86_400_000,
+    })
+    expect((await cleanupCategories({ plan })).deletedItems).toBe(1)
+    expect(await getDb().backupHistory.count()).toBe(1)
+  })
+
+  it("has no plan when a table could not be read", async () => {
+    const table = getDb().tables.find((entry) => entry.name === "backupHistory")!
+    const fail = jest.spyOn(table, "limit").mockImplementation(() => {
+      throw new Error("read failed")
+    })
+    try {
+      const result = await previewCleanup({ categories: ["backupHistory"] })
+      expect(result.errors).toEqual([expect.stringContaining("read failed")])
+      expect(result.plan).toBeUndefined()
+    } finally {
+      fail.mockRestore()
+    }
   })
 })

@@ -7,9 +7,24 @@ import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { clearAllCredentials } from "@/lib/browser/passwords"
 import { clearBrowserPreviewData } from "@/lib/browser/preview-data"
 import type { McpServer } from "@cognia/agent-config-types"
-import { deleteMcpCredentials, purgeWebMcpCredentialsForAccount } from "@/lib/mcp/credentials"
+import { purgeWebMcpCredentialsForAccount } from "@/lib/mcp/credentials"
+import {
+  eraseMcpStoredCredentials,
+  hasMcpStoredCredentials,
+  listMcpStoredCredentials,
+  mergeMcpStoredCredentials,
+  withoutMcpStoredCredentials,
+  type McpStoredCredentials,
+} from "@/lib/mcp/stored-credentials"
+import { isCapacitor } from "@/lib/platform/detect"
 import { isTauri } from "@/lib/tauri"
-import { getDb } from "@/lib/db/schema"
+import {
+  deleteMcpServersInTransaction,
+  finishMcpServerDeletion,
+  mcpServerDeletionTables,
+} from "@/lib/db/mcp-servers"
+import { getDb, type CogniaDB } from "@/lib/db/schema"
+import { seedBuiltIns, SEED_STATE_MARKER_ID } from "@/lib/db/seed"
 import { clearTemporarySessionAssets } from "@/lib/db/session-assets"
 import { prepareBulkDeleteSessions } from "@/lib/db/sessions"
 import { clearDraft } from "@/lib/db/chat-drafts"
@@ -25,9 +40,24 @@ import {
 } from "@/lib/storage/cleanup-ownership"
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import { fusionDatabaseName } from "@/lib/router-fusion/gate/database-name"
-import { deletePluginDatabasesForMain } from "@/lib/db/plugin-databases"
+import {
+  deletePluginDatabasesForMain,
+  listPluginDatabaseNamesForMain,
+} from "@/lib/db/plugin-databases"
 import { recordTombstones } from "@/lib/db/tombstones"
 import { purgeDatabaseAppData } from "@/lib/tauri/account-app-data"
+import {
+  forgetProviderSecretsForDatabases,
+  PROVIDER_SECRETS_REF_FIELD,
+} from "@/lib/settings/provider-secret-store"
+import {
+  dropResetRecord,
+  readResetRecord,
+  writeResetRecord,
+  type ResetCleanupStep,
+  type ResetRecord,
+  type ResetTarget,
+} from "./reset-journal"
 import { loggers } from "@cognia/logging"
 import {
   BEHAVIOR_TELEMETRY_STORAGE_KEY,
@@ -53,19 +83,31 @@ function clearLocalTelemetryState(): void {
     // Best effort: runtime state is already disabled.
   }
 }
-import { forgetProviderSecretsForDatabases } from "@/lib/settings/provider-secret-store"
+
+export type { ResetCleanupStep, ResetRecord } from "./reset-journal"
 
 export type ClearableTable =
   "sessions" | "characters" | "skills" | "teams" | "promptPresets" | "mcpServers" | "settings"
 
+/** Tables whose built-in rows come back from the app's own catalogs. */
+const SEEDED_TABLES: readonly ClearableTable[] = ["characters", "skills", "teams", "promptPresets"]
+
+export interface ClearTablesResult {
+  /** What the cleared rows kept outside the database and could not be removed. */
+  cleanupFailures: ResetCleanupStep[]
+}
+
 /**
  * Clear the named tables. Sessions also clear their associated messages,
- * draft/unread state and derived transcript/media indexes. Built-in
- * characters/skills/teams will be re-seeded automatically on next read.
+ * draft/unread state and derived transcript/media indexes; skills clear their
+ * files. Built-in characters, skills, teams and presets are seeded again
+ * before this resolves.
  */
-export async function clearTables(names: ClearableTable[]): Promise<void> {
-  if (names.length === 0) return
+export async function clearTables(names: ClearableTable[]): Promise<ClearTablesResult> {
+  if (names.length === 0) return { cleanupFailures: [] }
   const db = getDb()
+  // Everything below belongs to this account, whichever one is active later.
+  const localAccountId = getActiveAccountId()
   const wantsSessions = names.includes("sessions")
   const targetKey = getRuntimeTargetScopeKey()
   const assertActive = () => {
@@ -74,7 +116,7 @@ export async function clearTables(names: ClearableTable[]): Promise<void> {
   }
   const draftSessionIds = new Set<string>()
   const orphanCandidates = new Set<string>()
-  let mcpServersToPurge: McpServer[] = []
+  let deletedMcpServers: McpServer[] = []
   // These are the legacy reset's orphan tables, not a second session cascade.
   const orphanTables = [
     db.messages,
@@ -129,13 +171,13 @@ export async function clearTables(names: ClearableTable[]): Promise<void> {
           : []),
         db.characters,
         db.skills,
+        db.skillResources,
         db.teams,
         db.promptPresets,
-        db.mcpServers,
-        db.mcpServerSummaries,
-        db.mcpCapabilityCache,
+        ...mcpServerDeletionTables(db),
         db.settings,
         db.syncTombstones,
+        db.table("storageLayout"),
       ],
       async (transaction) => {
         assertActive()
@@ -151,6 +193,8 @@ export async function clearTables(names: ClearableTable[]): Promise<void> {
           // Host provenance still protects orphan rows through the same guard.
           const messageIds = await db.messages.filter(isOrphan).primaryKeys()
           const stateIds = await db.sessionState.filter(isOrphan).primaryKeys()
+          await recordTombstones("messages", messageIds)
+          await recordTombstones("sessionState", stateIds)
           for (const id of await db.chatDrafts.filter(isOrphan).primaryKeys())
             draftSessionIds.add(id)
           const videoSessionIds = new Set<string>()
@@ -179,36 +223,37 @@ export async function clearTables(names: ClearableTable[]): Promise<void> {
             await table.filter(isOrphan).delete()
           }
           await db.mediaGenerationJobs.where("sessionId").above("").filter(isOrphan).delete()
-          const at = Date.now()
-          await recordTombstones("messages", messageIds, at)
-          await recordTombstones("sessionState", stateIds, at)
         }
         // Paired clients learn about a clear only through tombstones. Built-ins
         // are re-seeded on the Host and a paired client keeps its own, so only
         // user-authored rows are tombstoned: a built-in id in `deleted_ids`
-        // would delete the client's seeded copy.
+        // would delete the client's seeded copy. Dropping the marker with the
+        // rows is what makes the next seed run instead of skipping.
+        if (names.some((name) => SEEDED_TABLES.includes(name)))
+          await db.table("storageLayout").delete(SEED_STATE_MARKER_ID)
         const clearedAt = Date.now()
         if (names.includes("characters")) {
           const ids = await db.characters.filter((row) => !row.isBuiltIn).primaryKeys()
-          await db.characters.clear()
           await recordTombstones("characters", ids as string[], clearedAt)
+          await db.characters.clear()
         }
         if (names.includes("skills")) {
           const ids = await db.skills.filter((row) => !row.isBuiltIn).primaryKeys()
-          await db.skills.clear()
           await recordTombstones("skills", ids as string[], clearedAt)
+          await db.skills.clear()
+          await db.skillResources.clear()
         }
         if (names.includes("teams")) await db.teams.clear()
         if (names.includes("promptPresets")) await db.promptPresets.clear()
         if (names.includes("mcpServers")) {
+          deletedMcpServers = await db.mcpServers.toArray()
+          await deleteMcpServersInTransaction(db, deletedMcpServers)
           // The summaries are what a paired client mirrors (`mcpServers` on the
-          // wire), so they go with the servers rather than outliving them.
-          mcpServersToPurge = await db.mcpServers.toArray()
-          const ids = await db.mcpServerSummaries.toCollection().primaryKeys()
-          await db.mcpServers.clear()
+          // wire), so one whose server is already gone goes too.
+          const orphans = await db.mcpServerSummaries.toCollection().primaryKeys()
+          await recordTombstones("mcpServers", orphans as string[], clearedAt)
           await db.mcpServerSummaries.clear()
           await db.mcpCapabilityCache.clear()
-          await recordTombstones("mcpServers", ids as string[], clearedAt)
         }
         if (names.includes("settings")) await db.settings.clear()
         assertActive()
@@ -219,31 +264,35 @@ export async function clearTables(names: ClearableTable[]): Promise<void> {
     throw error
   }
   await deletion?.finish(true)
-  assertActive()
+  // Named by the database and account captured above, so this still finishes
+  // when another account became active while the rows were being deleted.
+  const cleanupFailures: ResetCleanupStep[] = []
+  let mcpLeft: McpStoredCredentials = { secretRefs: [], oauthKeys: [] }
   // ADR-0256: clearing the settings row also clears its provider credentials
   // and withdraws local telemetry consent / transport storage (audit F01 sibling).
   if (names.includes("settings")) {
     clearLocalTelemetryState()
-    await forgetProviderSecretsForDatabases([db.name])
+    const { failed } = await forgetProviderSecretsForDatabases([db.name])
+    if (failed.length > 0) cleanupFailures.push("providerSecrets")
   }
-  if (names.includes("mcpServers")) {
-    for (const server of mcpServersToPurge) {
-      if (!server?.config || typeof server.config !== "object") continue
-      try {
-        await deleteMcpCredentials(server)
-      } catch (error) {
-        loggers.store.warn("cleared mcp server credential cleanup failed", {
-          serverId: server.id,
-          error: String(error),
-        })
-      }
-    }
+  if (deletedMcpServers.length > 0) {
+    const left = await finishMcpServerDeletion(deletedMcpServers, { accountId: localAccountId })
+    mcpLeft = left.credentials
+    if (left.servers.length > 0) cleanupFailures.push("mcpSecrets")
+  }
+  if (cleanupFailures.length > 0) {
+    loggers.store.warn("clear data: stored credentials could not all be removed", {
+      steps: cleanupFailures,
+    })
+    oweCleanup({ databaseName: db.name, localAccountId }, cleanupFailures, mcpLeft)
+  }
+  assertActive()
+  if (names.some((name) => SEEDED_TABLES.includes(name))) {
     try {
-      await purgeWebMcpCredentialsForAccount(getActiveAccountId())
+      await seedBuiltIns()
     } catch (error) {
-      loggers.store.warn("cleared web mcp credential cleanup failed", {
-        error: String(error),
-      })
+      // The marker is gone, so the next start seeds them.
+      loggers.store.warn("cleared built-ins could not be restored yet", { error: String(error) })
     }
   }
   if (wantsSessions)
@@ -272,32 +321,26 @@ export async function clearTables(names: ClearableTable[]): Promise<void> {
       loggers.store.warn("cleared session media cleanup failed", { error: String(error) })
     }
   }
+  return { cleanupFailures }
 }
 
-/**
- * Drop the entire database. The page must reload afterwards so Dexie can
- * re-open and re-run the seed step. The Router + Fusion ledger beside it only
- * describes the sessions just dropped, so it goes too; deleting a database that
- * was never created (Router + Fusion never switched on) is a no-op.
- *
- * The built-in browser keeps its preferences and its cookies outside the
- * database, so those are cleared here as well — otherwise a reset device stays
- * signed in to every site the preview visited, imported sign-ins included.
- * That part is best-effort: a cookie store that cannot be reached must not
- * leave the user's data half-deleted, so it is logged rather than thrown.
- *
- * Both deletions are verified, like every other path that deletes a main
- * database and its ledger (account removal, runtime-target removal, the
- * refused-layout reset): a delete that silently did nothing must not be
- * reported to the user as "all data cleared".
- *
- * The videos this database's workflow jobs generated, and any composer
- * staging copy, are files under AppData in the database's own directory; they
- * go too. Also best-effort: a file held open is removed by the retention sweep
- * once no job row accounts for it.
- */
-export type ClearAllFailureKind =
-  "providerSecrets" | "mcpSecrets" | "browserPreview" | "passwordVault" | "appData"
+const noMcpCredentials = (): McpStoredCredentials => ({ secretRefs: [], oauthKeys: [] })
+
+/** Add steps to what the database already owes from an earlier run. */
+function oweCleanup(
+  target: ResetTarget,
+  steps: readonly ResetCleanupStep[],
+  mcp: McpStoredCredentials
+): void {
+  const earlier = readResetRecord(target)
+  const unlisted = earlier?.steps.includes("mcpSecrets") && earlier.mcp === null
+  writeResetRecord({
+    ...target,
+    interrupted: earlier?.interrupted ?? false,
+    steps: [...new Set([...(earlier?.steps ?? []), ...steps])],
+    mcp: unlisted ? null : mergeMcpStoredCredentials(earlier?.mcp ?? noMcpCredentials(), mcp),
+  })
+}
 
 export interface ClearAllOptions {
   /** Also clear the device-scoped desktop browser password vault. */
@@ -308,157 +351,188 @@ export interface ClearAllOptions {
 
 export interface ClearAllResult {
   databaseReset: true
-  cleanupFailures: ClearAllFailureKind[]
+  cleanupFailures: ResetCleanupStep[]
 }
 
-export interface RetryClearAllOptions {
-  databaseName?: string
-  localAccountId?: string
-  clearPasswordVault?: () => Promise<unknown>
+/** What the live database uses now, so a late cleanup leaves it alone. */
+interface LiveCredentials {
+  providerSecrets: boolean
+  mcp: McpStoredCredentials
 }
 
-let lastClearAllContext: {
-  databaseName: string
-  localAccountId: string
-  mcpServers: McpServer[]
-} | null = null
-
-async function runExternalCleanupSteps(
-  steps: readonly ClearAllFailureKind[],
-  context: {
-    databaseName: string
-    localAccountId: string
-    mcpServers?: readonly McpServer[]
-    clearPasswordVault?: () => Promise<unknown>
+async function readLiveCredentials(db: CogniaDB): Promise<LiveCredentials> {
+  const settings = (await db.settings.get("singleton")) as unknown as
+    Record<string, unknown> | undefined
+  return {
+    providerSecrets: settings?.[PROVIDER_SECRETS_REF_FIELD] !== undefined,
+    mcp: await listMcpStoredCredentials(await db.mcpServers.toArray()),
   }
-): Promise<ClearAllFailureKind[]> {
-  const failures: ClearAllFailureKind[] = []
-  for (const step of steps) {
-    if (step === "providerSecrets") {
-      try {
-        const { failed } = await forgetProviderSecretsForDatabases([context.databaseName])
-        if (failed.length > 0) {
-          failures.push("providerSecrets")
-          loggers.store.warn("clear all: provider credentials could not all be removed", {
-            databases: failed,
-          })
-        }
-      } catch (error) {
-        failures.push("providerSecrets")
-        loggers.store.warn("clear all: provider credentials could not be removed", {
-          error: String(error),
-        })
-      }
-    } else if (step === "mcpSecrets") {
-      let hadMcpError = false
-      for (const server of context.mcpServers ?? []) {
-        if (!server?.config || typeof server.config !== "object") continue
-        try {
-          await deleteMcpCredentials(server)
-        } catch (error) {
-          hadMcpError = true
-          loggers.store.warn("clear all: MCP server credentials could not all be removed", {
-            serverId: server.id,
-            error: String(error),
-          })
-        }
-      }
-      try {
-        await purgeWebMcpCredentialsForAccount(context.localAccountId)
-      } catch (error) {
-        hadMcpError = true
-        loggers.store.warn("clear all: web MCP credentials could not all be removed", {
-          error: String(error),
-        })
-      }
-      if (hadMcpError) failures.push("mcpSecrets")
-    } else if (step === "browserPreview") {
-      try {
-        await clearBrowserPreviewData()
-      } catch (error) {
-        failures.push("browserPreview")
-        loggers.store.warn("clear all: browser preview data was not cleared", {
-          error: String(error),
-        })
-      }
-    } else if (step === "passwordVault") {
-      try {
-        if (context.clearPasswordVault) {
-          await context.clearPasswordVault()
-        } else if (isTauri()) {
-          await clearAllCredentials()
-        }
-      } catch (error) {
-        failures.push("passwordVault")
-        loggers.store.warn("clear all: browser password vault could not be cleared", {
-          error: String(error),
-        })
-      }
-    } else if (step === "appData") {
-      try {
-        await purgeDatabaseAppData(context.localAccountId, context.databaseName)
-      } catch (error) {
-        failures.push("appData")
-        loggers.store.warn("clear all: generated video files were not all removed", {
-          error: String(error),
-        })
-      }
+}
+
+/**
+ * Remove an MCP credential set. Without a list, Web can still drop everything
+ * the account stored; a native keyring cannot be enumerated.
+ */
+async function removeMcpCredentials(
+  mcp: McpStoredCredentials | null,
+  localAccountId: string,
+  live: McpStoredCredentials
+): Promise<McpStoredCredentials | null> {
+  if (mcp) return eraseMcpStoredCredentials(withoutMcpStoredCredentials(mcp, live), localAccountId)
+  if (isTauri() || isCapacitor() || hasMcpStoredCredentials(live)) return null
+  await purgeWebMcpCredentialsForAccount(localAccountId)
+  return noMcpCredentials()
+}
+
+/**
+ * Run the record's steps, writing down after each one what is still owed.
+ * Returns the steps that failed.
+ */
+async function runCleanupSteps(
+  record: ResetRecord,
+  options: {
+    /** Set when the database may have been in use since the reset. */
+    live?: LiveCredentials
+    clearPasswordVault?: () => Promise<unknown>
+  } = {}
+): Promise<ResetCleanupStep[]> {
+  const { databaseName, localAccountId } = record
+  const live = options.live ?? { providerSecrets: false, mcp: noMcpCredentials() }
+  const owed = { ...record, steps: [...record.steps] }
+  const run: Record<ResetCleanupStep, () => Promise<void>> = {
+    async providerSecrets() {
+      // The database was set up again and its new credentials replaced the old
+      // ones in the same entry: there is nothing left to remove.
+      if (live.providerSecrets) return
+      const { failed } = await forgetProviderSecretsForDatabases([databaseName])
+      if (failed.length > 0) throw new Error("The secret store refused the deletion")
+    },
+    async mcpSecrets() {
+      owed.mcp = await removeMcpCredentials(record.mcp, localAccountId, live.mcp)
+      if (!owed.mcp || hasMcpStoredCredentials(owed.mcp))
+        throw new Error("Some MCP credentials could not be removed")
+    },
+    async browserPreview() {
+      await clearBrowserPreviewData()
+    },
+    async passwordVault() {
+      if (options.clearPasswordVault) await options.clearPasswordVault()
+      else if (isTauri()) await clearAllCredentials()
+    },
+    async appData() {
+      if (!options.live) return purgeDatabaseAppData(localAccountId, databaseName)
+      // The database may exist again: remove only the files no row accounts for.
+      const { pruneUnownedVideoFiles } = await import("@/lib/storage/retention")
+      const { status } = await pruneUnownedVideoFiles()
+      if (status === "partial" || status === "failed")
+        throw new Error("Some files are still in use")
+    },
+  }
+  const failures: ResetCleanupStep[] = []
+  for (const step of record.steps) {
+    try {
+      await run[step]()
+      owed.steps = owed.steps.filter((entry) => entry !== step)
+    } catch (error) {
+      failures.push(step)
+      loggers.store.warn("clear data: a cleanup step failed", { step, error: String(error) })
     }
+    writeResetRecord(owed)
   }
   return failures
 }
 
-/** Retry only the external cleanup steps that failed during `clearAll`. */
-export async function retryClearAllFailures(
-  failures: readonly ClearAllFailureKind[],
-  options: RetryClearAllOptions = {}
-): Promise<ClearAllFailureKind[]> {
-  const databaseName = options.databaseName ?? lastClearAllContext?.databaseName ?? getDb().name
-  const localAccountId =
-    options.localAccountId ?? lastClearAllContext?.localAccountId ?? getActiveAccountId()
-  return runExternalCleanupSteps(failures, {
-    databaseName,
-    localAccountId,
-    mcpServers: lastClearAllContext?.mcpServers ?? [],
-    clearPasswordVault: options.clearPasswordVault,
-  })
+const activeResetTarget = (db: CogniaDB = getDb()): ResetTarget => ({
+  databaseName: db.name,
+  localAccountId: getActiveAccountId(),
+})
+
+/** What an earlier reset of the active database left unfinished, if anything. */
+export function readUnfinishedReset(): ResetRecord | null {
+  return readResetRecord(activeResetTarget())
 }
 
+/** Stop reporting it. Whatever is left behind stays where it is. */
+export function dismissUnfinishedReset(): void {
+  dropResetRecord(activeResetTarget())
+}
+
+/**
+ * Try the unfinished steps again and return the ones that still fail. The
+ * database may have been in use since the reset, so what it stores now is kept.
+ */
+export async function retryUnfinishedReset(
+  options: { clearPasswordVault?: () => Promise<unknown> } = {}
+): Promise<ResetCleanupStep[]> {
+  const db = getDb()
+  const record = readResetRecord(activeResetTarget(db))
+  if (!record) return []
+  // Before the page reloads the database does not exist yet, so nothing is live.
+  const live = (await Dexie.exists(db.name)) ? await readLiveCredentials(db) : undefined
+  return runCleanupSteps(record, { live, clearPasswordVault: options.clearPasswordVault })
+}
+
+/**
+ * Drop the entire database. The page must reload afterwards so Dexie can
+ * re-open and re-run the seed step.
+ *
+ * Its satellites go first: the per-plugin databases, which the main database's
+ * directory helps to find, and the Router + Fusion ledger, which only describes
+ * its sessions (deleting one that was never created is a no-op). Every deletion
+ * is verified, like every other path that deletes a main database: one that
+ * silently did nothing must not be reported as "all data cleared". A failure
+ * here leaves the main database in place, and running the reset again finishes.
+ *
+ * What the database kept elsewhere goes next: its provider and MCP credentials
+ * (ADR-0256), the built-in browser's preferences and cookies (otherwise a reset
+ * device stays signed in to every site the preview visited) and its files under
+ * AppData. A step that fails is recorded and returned, never thrown: the data
+ * is already gone. A file held open is removed by the retention sweep once no
+ * job row accounts for it.
+ */
 export async function clearAll(options: ClearAllOptions = {}): Promise<ClearAllResult> {
   const db = getDb()
+  const target = activeResetTarget(db)
   const mainName = db.name
-  const localAccountId = getActiveAccountId()
-  const mcpServers = await db.mcpServers.toArray().catch(() => [] as McpServer[])
-  lastClearAllContext = { databaseName: mainName, localAccountId, mcpServers }
-  const fusionName = fusionDatabaseName(mainName)
-  // Delete per-plugin sibling DBs BEFORE deleting `mainName` so the best-effort
-  // directory probe can still discover them if `indexedDB.databases()` is limited.
+  let mcp: McpStoredCredentials | null = null
+  try {
+    mcp = await listMcpStoredCredentials(await db.mcpServers.toArray())
+  } catch (error) {
+    loggers.store.warn("clear all: MCP credentials could not be listed", { error: String(error) })
+  }
+  // Fails before anything is deleted when the plugin databases cannot be found.
+  await listPluginDatabaseNamesForMain(mainName, { requireVerified: true })
+
+  const earlier = readResetRecord(target)
+  const steps = new Set<ResetCleanupStep>(["providerSecrets", "mcpSecrets", "browserPreview"])
+  if (options.includePasswordVault || earlier?.steps.includes("passwordVault"))
+    steps.add("passwordVault")
+  steps.add("appData")
+  const record: ResetRecord = {
+    ...target,
+    interrupted: true,
+    steps: [...steps],
+    mcp: mcp && mergeMcpStoredCredentials(mcp, earlier?.mcp ?? noMcpCredentials()),
+  }
+  writeResetRecord(record)
   await deletePluginDatabasesForMain(mainName, { verifyDeleted: true })
-  await db.delete()
+  const fusionName = fusionDatabaseName(mainName)
+  for (const [name, remove] of [
+    [fusionName, () => Dexie.delete(fusionName)],
+    [mainName, () => db.delete()],
+  ] as const) {
+    await remove()
+    if (await Dexie.exists(name))
+      throw new Error(`Clear all data could not verify the deletion of ${name}`)
+  }
+  record.interrupted = false
+  writeResetRecord(record)
   clearLocalTelemetryState()
   clearTemporarySessionAssets()
-  await Dexie.delete(fusionName)
-
-  // ADR-0256 + F5: remove provider/search/skills and MCP secrets tied to
-  // the deleted account database before verifying database removal.
-  const preVerifyFailures = await runExternalCleanupSteps(["providerSecrets", "mcpSecrets"], {
-    databaseName: mainName,
-    localAccountId,
-    mcpServers,
-  })
-  for (const name of [mainName, fusionName]) {
-    if (await Dexie.exists(name)) {
-      throw new Error(`Clear all data could not verify the deletion of ${name}`)
-    }
+  return {
+    databaseReset: true,
+    cleanupFailures: await runCleanupSteps(record, {
+      clearPasswordVault: options.clearPasswordVault,
+    }),
   }
-  const postVerifySteps: ClearAllFailureKind[] = ["browserPreview"]
-  if (options.includePasswordVault) postVerifySteps.push("passwordVault")
-  postVerifySteps.push("appData")
-  const postVerifyFailures = await runExternalCleanupSteps(postVerifySteps, {
-    databaseName: mainName,
-    localAccountId,
-    clearPasswordVault: options.clearPasswordVault,
-  })
-  const cleanupFailures = [...preVerifyFailures, ...postVerifyFailures]
-  return { databaseReset: true, cleanupFailures }
 }

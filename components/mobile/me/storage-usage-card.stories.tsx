@@ -33,7 +33,7 @@ const stats: StorageStats = {
   generatedAt: Date.now(),
 }
 
-const healthy: StorageHealth = { status: "healthy", usagePercent: 8.8, issues: [], recommendations: [] }
+const healthy: StorageHealth = { status: "healthy", usagePercent: 8.8 }
 
 const meta = {
   title: "Mobile/Me/StorageUsageCard",
@@ -70,7 +70,7 @@ export const NotPersisted: Story = {
 export const NearlyFull: Story = {
   args: {
     usage: { ...usage, totalBytes: 1900 * MB },
-    health: { status: "critical", usagePercent: 92.8, issues: [], recommendations: [] },
+    health: { status: "critical", usagePercent: 92.8 },
   },
 }
 

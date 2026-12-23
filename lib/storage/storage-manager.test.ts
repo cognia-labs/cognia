@@ -3,9 +3,17 @@ jest.mock("@cognia/vector/embedding", () => {
   throw new Error("Measuring vector storage must not load embedding providers")
 })
 
+const vectorSize = jest.fn(async (): Promise<number | null> => null)
+jest.mock("@cognia/vector/store", () => ({ getNativeVectorStoreSize: () => vectorSize() }))
+
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
-import { StorageManager, __TESTING__ } from "./storage-manager"
+import {
+  StorageManager,
+  __TESTING__,
+  gradeStorageHealth,
+  invalidateStorageStatsCache,
+} from "./storage-manager"
 import { appendBackupHistory } from "@/lib/db/backup-history"
 import { getDb } from "@/lib/db/schema"
 
@@ -45,13 +53,6 @@ describe("StorageManager.getStats", () => {
     expect(stats.localStorage.used).toBe(0)
   })
 
-  it("clearAllCogniaData zeroes every category", async () => {
-    await StorageManager.clearAllCogniaData()
-    const stats = await StorageManager.getStats()
-    expect(stats.byCategory.every((cat) => cat.itemCount === 0)).toBe(true)
-    expect(stats.indexedDB.used).toBe(0)
-  })
-
   it("counts rows and bytes for tables under their mapped category", async () => {
     await appendBackupHistory({
       completedAt: 1,
@@ -75,102 +76,23 @@ describe("StorageManager.getStats", () => {
 })
 
 describe("StorageManager.getHealth", () => {
-  it("derives health from a supplied snapshot without another database walk", async () => {
-    const stats = await StorageManager.getStats()
-    const read = jest
-      .spyOn(StorageManager, "getStats")
-      .mockRejectedValue(new Error("unexpected read"))
+  it("grades the quota without walking the database", async () => {
+    const count = jest.spyOn(getDb().tables[0]!, "count")
     try {
-      await expect(StorageManager.getHealth(stats)).resolves.toEqual(
-        __TESTING__.computeHealth(stats)
-      )
-      expect(read).not.toHaveBeenCalled()
+      expect(await StorageManager.getHealth()).toEqual({ status: "unknown", usagePercent: 0 })
+      expect(count).not.toHaveBeenCalled()
     } finally {
-      read.mockRestore()
+      count.mockRestore()
     }
   })
 
-  it("still reads fresh stats for standalone health calls", async () => {
-    const stats = await StorageManager.getStats()
-    const read = jest.spyOn(StorageManager, "getStats").mockResolvedValue(stats)
-    try {
-      await expect(StorageManager.getHealth()).resolves.toEqual(__TESTING__.computeHealth(stats))
-      expect(read).toHaveBeenCalledTimes(1)
-    } finally {
-      read.mockRestore()
-    }
-  })
-
-  it("returns unknown when quota is unavailable", async () => {
-    const health = await StorageManager.getHealth()
-    expect(health.status).toBe("unknown")
-    expect(health.issues).toEqual([])
-  })
-
-  it("flags warning between 75% and 90%", () => {
-    const health = __TESTING__.computeHealth({
-      total: { used: 800, quota: 1000, usagePercent: 80 },
-      byCategory: [],
-      localStorage: { used: 0 },
-      indexedDB: { used: 800 },
-      generatedAt: 0,
-    })
-    expect(health.status).toBe("warning")
-    expect(health.issues[0].severity).toBe("medium")
-  })
-
-  it("flags critical at or over 90%", () => {
-    const health = __TESTING__.computeHealth({
-      total: { used: 950, quota: 1000, usagePercent: 95 },
-      byCategory: [],
-      localStorage: { used: 0 },
-      indexedDB: { used: 950 },
-      generatedAt: 0,
-    })
-    expect(health.status).toBe("critical")
-    expect(health.issues[0].severity).toBe("high")
-  })
-
-  it("recommends cleanup for non-system categories over 5MB", () => {
-    const health = __TESTING__.computeHealth({
-      total: { used: 0, quota: 0, usagePercent: 0 },
-      byCategory: [
-        {
-          category: "chat",
-          displayName: "Messages",
-          itemCount: 100,
-          totalSize: 8 * 1024 * 1024,
-          sources: ["messages"],
-        },
-        {
-          category: "settings",
-          displayName: "Settings",
-          itemCount: 1,
-          totalSize: 10 * 1024 * 1024,
-          sources: ["settings"],
-        },
-      ],
-      localStorage: { used: 0 },
-      indexedDB: { used: 0 },
-      generatedAt: 0,
-    })
-    expect(health.recommendations).toHaveLength(1)
-    expect(health.recommendations[0].category).toBe("chat")
-    expect(health.recommendations[0].estimatedSavings).toBe(Math.floor(8 * 1024 * 1024 * 0.5))
-  })
-})
-
-describe("StorageManager.clearAllCogniaData", () => {
-  it("empties every Dexie table", async () => {
-    await appendBackupHistory({
-      completedAt: 1,
-      type: "manual",
-      success: true,
-      encryption: "none",
-    })
-    await StorageManager.clearAllCogniaData()
-    const stats = await StorageManager.getStats()
-    expect(stats.byCategory.every((c) => c.itemCount === 0)).toBe(true)
+  it.each([
+    [0, 0, "unknown"],
+    [1000, 74.9, "healthy"],
+    [1000, 75, "warning"],
+    [1000, 90, "critical"],
+  ] as const)("quota %s at %s%% is %s", (quota, usagePercent, status) => {
+    expect(gradeStorageHealth({ used: 1, quota, usagePercent })).toEqual({ status, usagePercent })
   })
 })
 
@@ -404,12 +326,26 @@ describe("sampling and TTL cache", () => {
         createdAt: i,
         byteSize: i < 32 ? 1024 : 1048576,
         originalByteSize: i === 29 ? 123456 : undefined,
+        thumbByteSize: i % 2 ? 300 : 0,
       })) as never
     )
     const stats = await StorageManager.getStats({ force: true })
-    expect(stats.byCategory.find((c) => c.category === "chat")?.totalSize).toBe(
-      32 * (1024 + 1048576) + 123456
-    )
+    const chat = stats.byCategory.find((c) => c.category === "chat")
+    expect(chat?.totalSize).toBe(32 * (1024 + 1048576) + 123456 + 32 * 300)
+    expect(chat?.estimated).toBeFalsy()
+  })
+
+  it("estimates the thumbnails of media stored before they were sized", async () => {
+    await getDb().messageMedia.bulkPut([
+      { hash: "a", createdAt: 1, byteSize: 1000, thumbByteSize: 400 },
+      { hash: "b", createdAt: 2, byteSize: 1000, thumbByteSize: 200 },
+      { hash: "c", createdAt: 3, byteSize: 1000 },
+    ] as never)
+    const stats = await StorageManager.getStats({ force: true })
+    expect(stats.byCategory.find((c) => c.category === "chat")).toMatchObject({
+      totalSize: 3000 + 600 + 300,
+      estimated: true,
+    })
   })
 
   it("retains item counts for media missing declared sizes", async () => {
@@ -439,6 +375,9 @@ describe("sampling and TTL cache", () => {
     const chatBucket = stats.byCategory.find((c) => c.category === "chat")
     expect(chatBucket?.itemCount).toBeGreaterThanOrEqual(60)
     expect(chatBucket?.totalSize).toBeGreaterThanOrEqual(60 * 200)
+    expect(chatBucket?.estimated).toBe(true)
+    // Read in full, so its size is not an extrapolation.
+    expect(stats.byCategory.find((c) => c.category === "backupHistory")?.estimated).toBeUndefined()
     expect(limitSpy).toHaveBeenCalledWith(__TESTING__.STATS_SAMPLE_LIMIT / 2)
     expect(toArraySpy).not.toHaveBeenCalled()
     limitSpy.mockRestore()
@@ -466,18 +405,75 @@ describe("sampling and TTL cache", () => {
   })
 })
 
-describe("clearAllCogniaData table-clear failures (storage-manager.ts:180-181)", () => {
-  it("continues when one table.clear() rejects mid-transaction", async () => {
-    const db = getDb()
-    const table = db.tables.find((t) => t.name === "backupHistory")
-    if (!table) throw new Error("backupHistory table missing")
-    const spy = jest
-      .spyOn(table, "clear")
-      .mockRejectedValueOnce(new Error("simulated clear failure"))
+describe("snapshot freshness", () => {
+  const backups = async (options?: { force?: boolean }) => {
+    const stats = await StorageManager.getStats(options)
+    return {
+      count: stats.byCategory.find((c) => c.category === "backupHistory")!.itemCount,
+      generatedAt: stats.generatedAt,
+    }
+  }
+  const addBackup = () =>
+    appendBackupHistory({ completedAt: 1, type: "manual", success: true, encryption: "none" })
 
-    // Should swallow the per-table failure and still resolve.
-    await expect(StorageManager.clearAllCogniaData()).resolves.toBeUndefined()
-    spy.mockRestore()
+  it("dates a cached answer by when it was measured, and a forced one by now", async () => {
+    const now = jest.spyOn(Date, "now").mockReturnValue(1_000)
+    try {
+      expect(await backups()).toEqual({ count: 0, generatedAt: 1_000 })
+      await addBackup()
+      now.mockReturnValue(2_000)
+      expect(await backups()).toEqual({ count: 0, generatedAt: 1_000 })
+      expect(await backups({ force: true })).toEqual({ count: 1, generatedAt: 2_000 })
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it("does not cache a walk that a cleanup overtook", async () => {
+    const table = getDb().tables.find((entry) => entry.name === "backupHistory")!
+    const count = table.count.bind(table)
+    const spy = jest.spyOn(table, "count").mockImplementationOnce((async () => {
+      const before = await count()
+      await addBackup()
+      invalidateStorageStatsCache()
+      return before
+    }) as never)
+    try {
+      expect((await backups()).count).toBe(0)
+      expect((await backups()).count).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("answers from the snapshot it started with when the cache is dropped meanwhile", async () => {
+    await backups()
+    const pending = backups()
+    invalidateStorageStatsCache()
+    await expect(pending).resolves.toMatchObject({ count: 0 })
+  })
+})
+
+describe("the native vector store", () => {
+  const vector = async () =>
+    (await StorageManager.getStats({ force: true })).byCategory.find(
+      (c) => c.category === "vector"
+    )!
+
+  it("adds its file size outside the IndexedDB total", async () => {
+    vectorSize.mockResolvedValueOnce(4096)
+    const stats = await StorageManager.getStats({ force: true })
+    const bucket = stats.byCategory.find((c) => c.category === "vector")!
+    expect(bucket).toMatchObject({ totalSize: 4096, sources: ["vectors.sqlite"] })
+    expect(stats.indexedDB.used).toBe(
+      stats.byCategory.reduce((sum, c) => sum + c.totalSize, 0) - 4096
+    )
+  })
+
+  it("tells an unreadable store from one that is not there", async () => {
+    vectorSize.mockRejectedValueOnce(new Error("store failed to open"))
+    expect((await vector()).incomplete).toBe(true)
+    expect((await vector()).incomplete).toBeUndefined()
   })
 })
 
@@ -531,4 +527,8 @@ it("counts nested Blob, ArrayBuffer and typed-array bytes", () => {
       nested: [new Blob([new Uint8Array(4096)]), new ArrayBuffer(2048), new Uint16Array(512)],
     })
   ).toBeGreaterThanOrEqual(7168)
+})
+
+it("measures text in UTF-8, not in UTF-16 code units", () => {
+  expect(__TESTING__.estimateRowSize({ t: "中文" })).toBe('{"t":""}'.length + 6)
 })

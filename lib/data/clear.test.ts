@@ -15,27 +15,56 @@ import { LIBRARY_OWNER_PREFIX, LIBRARY_REF_SESSION_ID } from "@/lib/db/message-m
 import { clearBrowserPreviewData } from "@/lib/browser/preview-data"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { purgeDatabaseAppData } from "@/lib/tauri/account-app-data"
-import { clearTables, clearAll, retryClearAllFailures } from "./clear"
+import {
+  clearAll,
+  clearTables,
+  dismissUnfinishedReset,
+  readUnfinishedReset,
+  retryUnfinishedReset,
+} from "./clear"
+import { readResetRecord } from "./reset-journal"
 import { saveSettings } from "@/lib/db/settings"
-import { deleteMcpCredentials, purgeWebMcpCredentialsForAccount } from "@/lib/mcp/credentials"
+import { invalidateBuiltInSeedState, seedBuiltIns } from "@/lib/db/seed"
+import { PluginDatabaseDiscoveryError } from "@/lib/db/plugin-databases"
+import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
+import { purgeWebMcpCredentialsForAccount } from "@/lib/mcp/credentials"
 import {
   __resetProviderSecretStoreForTesting,
   __setProviderSecretBackendForTesting,
 } from "@/lib/settings/provider-secret-store"
 
-jest.mock("@/lib/mcp/credentials", () => {
-  const actual = jest.requireActual("@/lib/mcp/credentials")
-  return {
-    ...actual,
-    deleteMcpCredentials: jest.fn((...args: unknown[]) => actual.deleteMcpCredentials(...args)),
-    purgeWebMcpCredentialsForAccount: jest.fn((...args: unknown[]) =>
-      actual.purgeWebMcpCredentialsForAccount(...args)
-    ),
-  }
+const secretStores = new Map<string, Map<string, string>>()
+const secretsOf = (accountId: string) => {
+  if (!secretStores.has(accountId)) secretStores.set(accountId, new Map())
+  return secretStores.get(accountId)!
+}
+const deleteSecret = jest.fn((accountId: string, ref: string) => {
+  secretsOf(accountId).delete(ref)
+})
+jest.mock("@/lib/mcp/credentials", () => ({
+  ...jest.requireActual("@/lib/mcp/credentials"),
+  createMcpCredentialStore: (accountId?: string) => ({
+    delete: async (ref: string) => deleteSecret(accountId ?? "unpinned", ref),
+  }),
+  purgeWebMcpCredentialsForAccount: jest.fn(async () => 0),
+}))
+jest.mock("@/lib/accounts/active-account-id", () => ({
+  ...jest.requireActual("@/lib/accounts/active-account-id"),
+  getActiveAccountId: jest.fn(
+    jest.requireActual("@/lib/accounts/active-account-id").getActiveAccountId
+  ),
+}))
+jest.mock("@/lib/db/seed", () => {
+  const actual = jest.requireActual("@/lib/db/seed")
+  return { ...actual, seedBuiltIns: jest.fn(actual.seedBuiltIns) }
 })
 jest.mock("@/lib/browser/preview-data", () => ({ clearBrowserPreviewData: jest.fn() }))
 const clearPreview = clearBrowserPreviewData as jest.Mock
 jest.mock("@/lib/tauri/account-app-data", () => ({ purgeDatabaseAppData: jest.fn() }))
+const sweepAppData = jest.fn(async (..._args: unknown[]) => ({}))
+jest.mock("@/lib/ai/media/video-jobs/app-data-sweep", () => ({
+  sweepVideoAppData: (...args: unknown[]) => sweepAppData(...args),
+}))
 const purgeAppData = purgeDatabaseAppData as jest.Mock
 
 const fixture = createRecreatedDbTestFixture({ seeded: false })
@@ -45,6 +74,11 @@ beforeEach(async () => {
   clearTemporarySessionAssets()
   clearPreview.mockReset().mockResolvedValue({ cookiesRemoved: 0 })
   purgeAppData.mockReset().mockResolvedValue(undefined)
+  secretStores.clear()
+  deleteSecret.mockReset().mockImplementation((accountId, ref) => {
+    secretsOf(accountId).delete(ref)
+  })
+  dismissUnfinishedReset()
 })
 afterAll(fixture.dispose)
 
@@ -267,7 +301,7 @@ describe("clearTables", () => {
             .toArray()
         )
       }
-      await expect(clearTables(["sessions"])).resolves.toBeUndefined()
+      await expect(clearTables(["sessions"])).resolves.toEqual({ cleanupFailures: [] })
       expect(await getSessionAsset("b", "host-memory-only")).toBeDefined()
       expect(await db.sessions.get("a")).toBeUndefined()
       if (provenance !== "missing-session") expect(await db.sessions.get("b")).toBeDefined()
@@ -446,14 +480,18 @@ describe("clearTables", () => {
     ] as const
     for (const name of names) await db.table(name).put({ id: "configured" })
     await clearTables([...names])
-    for (const name of names) expect(await db.table(name).count()).toBe(0)
+    for (const name of names) expect(await db.table(name).get("configured")).toBeUndefined()
     expect(await db.sessions.count()).toBe(2)
     expect(await db.messageMediaRefs.count()).toBe(2)
     expect(await db.messageMedia.get("shared")).toBeDefined()
     // Sessions were not selected, so none of theirs; the cleared user-authored
-    // character and skill are tombstoned so paired clients drop them too.
+    // rows are tombstoned so paired clients drop them too.
     const tombstones = (await db.syncTombstones.toArray()).map((row) => `${row.table}:${row.id}`)
-    expect(tombstones.sort()).toEqual(["characters:configured", "skills:configured"])
+    expect(tombstones.sort()).toEqual([
+      "characters:configured",
+      "mcpServers:configured",
+      "skills:configured",
+    ])
   })
 
   it("tombstones only user-authored characters and skills, never built-ins", async () => {
@@ -510,7 +548,7 @@ describe("clearTables", () => {
     await db.characters.put({ id: "character" } as never)
     await db.skills.put({ id: "skill" } as never)
     await clearTables(["characters"])
-    expect(await db.characters.count()).toBe(0)
+    expect(await db.characters.get("character")).toBeUndefined()
     expect(await db.skills.get("skill")).toBeDefined()
   })
 
@@ -522,7 +560,7 @@ describe("clearTables", () => {
       .mockRejectedValueOnce(new Error("closed"))
     const warn = jest.spyOn(loggers.store, "warn").mockImplementation(() => {})
     try {
-      await expect(clearTables(["sessions"])).resolves.toBeUndefined()
+      await expect(clearTables(["sessions"])).resolves.toEqual({ cleanupFailures: [] })
       expect(await db.sessions.count()).toBe(0)
       expect(await db.chatDrafts.count()).toBe(0)
       expect(warn).toHaveBeenCalledWith("session draft cleanup failed", {
@@ -544,7 +582,7 @@ describe("clearTables", () => {
     const warn = jest.spyOn(loggers.store, "warn").mockImplementation(() => {})
     db.messageMedia.hook("deleting", failDelete)
     try {
-      await expect(clearTables(["sessions"])).resolves.toBeUndefined()
+      await expect(clearTables(["sessions"])).resolves.toEqual({ cleanupFailures: [] })
       expect(warn).toHaveBeenCalledWith("session media cleanup failed", {
         error: "Error: media unavailable",
         sessionIds: ["a", "b"],
@@ -605,12 +643,16 @@ describe("clearAll", () => {
     const exists = jest
       .spyOn(Dexie, "exists")
       .mockImplementation(async (name) => name === fusionName)
+    const remove = jest.spyOn(getDb(), "delete")
     try {
       await expect(clearAll()).rejects.toThrow(
         `Clear all data could not verify the deletion of ${fusionName}`
       )
-      expect(exists).toHaveBeenCalledWith(getDb().name)
+      // The main database is still there, so running the reset again finishes.
+      expect(remove).not.toHaveBeenCalled()
+      expect(readUnfinishedReset()).toMatchObject({ interrupted: true })
     } finally {
+      remove.mockRestore()
       exists.mockRestore()
     }
   })
@@ -633,6 +675,17 @@ describe("clearAll", () => {
     expect(purgeAppData).toHaveBeenCalledWith(getActiveAccountId(), name)
   })
 
+  it("sweeps leftover files by row once the database is in use again", async () => {
+    purgeAppData.mockReset().mockRejectedValueOnce(new Error("file in use"))
+    await clearAll()
+    await fixture.restore()
+    await getDb().settings.count()
+    expect(await retryUnfinishedReset()).toEqual([])
+    // Purging the directory again would take the new database's files with it.
+    expect(purgeAppData).toHaveBeenCalledTimes(1)
+    expect(sweepAppData).toHaveBeenCalledTimes(1)
+  })
+
   it("reports a verified database reset separately from files held open", async () => {
     purgeAppData.mockReset().mockRejectedValue(new Error("file in use"))
     const warn = jest.spyOn(loggers.store, "warn").mockImplementation(() => undefined)
@@ -641,10 +694,10 @@ describe("clearAll", () => {
         databaseReset: true,
         cleanupFailures: ["appData"],
       })
-      expect(warn).toHaveBeenCalledWith(
-        "clear all: generated video files were not all removed",
-        expect.anything()
-      )
+      expect(warn).toHaveBeenCalledWith("clear data: a cleanup step failed", {
+        step: "appData",
+        error: "Error: file in use",
+      })
     } finally {
       warn.mockRestore()
     }
@@ -670,7 +723,6 @@ describe("clearAll", () => {
   it("reports provider secret deletion failures in cleanupFailures (F5)", async () => {
     const { __resetProviderSecretStoreForTesting, __setProviderSecretBackendForTesting } =
       await import("@/lib/settings/provider-secret-store")
-    const mainName = getDb().name
     __setProviderSecretBackendForTesting({
       save: async () => undefined,
       load: async () => null,
@@ -684,10 +736,10 @@ describe("clearAll", () => {
         databaseReset: true,
         cleanupFailures: ["providerSecrets"],
       })
-      expect(warn).toHaveBeenCalledWith(
-        "clear all: provider credentials could not all be removed",
-        { databases: [mainName] }
-      )
+      expect(readUnfinishedReset()).toMatchObject({
+        interrupted: false,
+        steps: ["providerSecrets"],
+      })
     } finally {
       __resetProviderSecretStoreForTesting()
       warn.mockRestore()
@@ -798,67 +850,222 @@ describe("provider credentials (ADR-0256)", () => {
   })
 
   it("surfaces passwordVault failure and allows retrying failed cleanup steps (F5)", async () => {
-    let attempts = 0
-    const result = await clearAll({
-      includePasswordVault: true,
-      clearPasswordVault: async () => {
-        attempts += 1
-        if (attempts === 1) throw new Error("vault locked")
-      },
-    })
-    expect(result.cleanupFailures).toContain("passwordVault")
+    const clearPasswordVault = jest
+      .fn(async () => undefined)
+      .mockRejectedValueOnce(new Error("vault locked"))
+    const result = await clearAll({ includePasswordVault: true, clearPasswordVault })
+    expect(result.cleanupFailures).toEqual(["passwordVault"])
 
-    const remaining = await retryClearAllFailures(result.cleanupFailures, {
-      clearPasswordVault: async () => {
-        attempts += 1
-      },
-    })
-    expect(remaining).toEqual([])
-    expect(attempts).toBe(2)
+    expect(await retryUnfinishedReset({ clearPasswordVault })).toEqual([])
+    expect(clearPasswordVault).toHaveBeenCalledTimes(2)
+    expect(readUnfinishedReset()).toBeNull()
   })
 
-  it("cleans up MCP server credentials when clearing mcpServers table or all data (F5)", async () => {
+  it("reports credentials the settings reset could not remove, and retries them", async () => {
+    await saveSettings({ apiKey: "sk-synthetic" }, { mirrorToHost: false })
+    let locked = true
+    __setProviderSecretBackendForTesting({
+      save: async (k, v) => void values.set(k, v),
+      load: async (k) => values.get(k) ?? null,
+      delete: async (k) => {
+        if (locked) throw new Error("secret store locked")
+        values.delete(k)
+      },
+    })
+    const name = getDb().name
+    expect(await clearTables(["settings"])).toEqual({ cleanupFailures: ["providerSecrets"] })
+    expect(await getDb().settings.count()).toBe(0)
+    expect(await retryUnfinishedReset()).toEqual(["providerSecrets"])
+    locked = false
+    expect(await retryUnfinishedReset()).toEqual([])
+    expect(values.has(name)).toBe(false)
+  })
+
+  it("never removes credentials saved after the reset it is retrying", async () => {
+    await saveSettings({ apiKey: "sk-old" }, { mirrorToHost: false })
+    let locked = true
+    __setProviderSecretBackendForTesting({
+      save: async (k, v) => void values.set(k, v),
+      load: async (k) => values.get(k) ?? null,
+      delete: async (k) => {
+        if (locked) throw new Error("secret store locked")
+        values.delete(k)
+      },
+    })
+    await clearTables(["settings"])
+    await saveSettings({ apiKey: "sk-new" }, { mirrorToHost: false })
+    locked = false
+    expect(await retryUnfinishedReset()).toEqual([])
+    expect(values.get(getDb().name)).toContain("sk-new")
+    expect(values.get(getDb().name)).not.toContain("sk-old")
+  })
+})
+
+describe("built-in catalogs", () => {
+  it("come back in the same step, without what the user added", async () => {
     const db = getDb()
-    const server = {
-      id: "srv-1",
-      name: "Secure MCP",
+    await invalidateBuiltInSeedState(db)
+    await seedBuiltIns()
+    const tables = ["characters", "skills", "teams", "promptPresets"] as const
+    const before = await Promise.all(tables.map((name) => db.table(name).count()))
+    expect(before.every((count) => count > 0)).toBe(true)
+    for (const name of tables) await db.table(name).put({ id: "mine", name: "mine", slug: "mine" })
+    await db.skillResources.put({ id: "file", skillId: "mine", name: "a.md" } as never)
+
+    await clearTables([...tables])
+
+    expect(await Promise.all(tables.map((name) => db.table(name).count()))).toEqual(before)
+    for (const name of tables) expect(await db.table(name).get("mine")).toBeUndefined()
+    expect(await db.skillResources.count()).toBe(0)
+  }, 30_000)
+
+  it("are seeded by the next start when seeding right away fails", async () => {
+    const db = getDb()
+    await db.table("storageLayout").put({ id: "builtin-seed-v1", fingerprint: "seeded" })
+    await db.characters.put({ id: "mine" } as never)
+    jest.mocked(seedBuiltIns).mockRejectedValueOnce(new Error("offline"))
+    const warn = jest.spyOn(loggers.store, "warn").mockImplementation(() => undefined)
+    try {
+      await expect(clearTables(["characters"])).resolves.toEqual({ cleanupFailures: [] })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(await db.characters.count()).toBe(0)
+    expect(await db.table("storageLayout").get("builtin-seed-v1")).toBeUndefined()
+  })
+})
+
+describe("MCP credentials", () => {
+  const REF = "mcp/srv-1/env/API_TOKEN"
+  const server = (id = "srv-1") =>
+    ({
+      id,
+      name: `Secure ${id}`,
       transport: "stdio",
       enabled: true,
-      config: {
-        command: "node",
-        args: ["server.js"],
-        env: { API_TOKEN: { secretRef: "mcp/srv-1/env/API_TOKEN" } },
-      },
+      appsEnabled: { codex: true },
+      config: { command: "node", env: { API_TOKEN: { secretRef: `mcp/${id}/env/API_TOKEN` } } },
       createdAt: 1,
       updatedAt: 1,
-    }
-    const actualMcp = jest.requireActual("@/lib/mcp/credentials")
-    const delMock = jest.mocked(deleteMcpCredentials).mockResolvedValue(1)
-    const purgeMock = jest.mocked(purgeWebMcpCredentialsForAccount).mockResolvedValue(1)
-    try {
-      delMock.mockClear()
-      purgeMock.mockClear()
-      await db.mcpServers.put(server as never)
-      await clearTables(["mcpServers"])
-      expect(await db.mcpServers.count()).toBe(0)
-      expect(delMock).toHaveBeenCalledWith(expect.objectContaining({ id: "srv-1" }))
-      expect(purgeMock).toHaveBeenCalledWith(getActiveAccountId())
+    }) as never
 
-      delMock.mockClear()
-      purgeMock.mockClear()
-      await db.mcpServers.put(server as never)
-      delMock.mockRejectedValueOnce(new Error("keyring unavailable"))
-      const warn = jest.spyOn(loggers.store, "warn").mockImplementation(() => undefined)
-      try {
-        const res = await clearAll()
-        expect(res.cleanupFailures).toContain("mcpSecrets")
-        expect(delMock).toHaveBeenCalledWith(expect.objectContaining({ id: "srv-1" }))
-      } finally {
-        warn.mockRestore()
-      }
-    } finally {
-      delMock.mockImplementation((...args) => actualMcp.deleteMcpCredentials(...args))
-      purgeMock.mockImplementation((...args) => actualMcp.purgeWebMcpCredentialsForAccount(...args))
+  it("go with the servers, and only theirs", async () => {
+    const account = getActiveAccountId()
+    secretsOf(account).set(REF, "token").set("mcp/another-target/env/KEY", "token")
+    await getDb().mcpServers.put(server())
+    expect(await clearTables(["mcpServers"])).toEqual({ cleanupFailures: [] })
+    expect([...secretsOf(account).keys()]).toEqual(["mcp/another-target/env/KEY"])
+    // Agents Cognia projected the server to are told to drop it.
+    expect(await getDb().mcpSyncJobs.get("codex")).toMatchObject({ tombstones: ["Secure srv-1"] })
+  })
+
+  it("are removed for the account the reset started in, even if another becomes active", async () => {
+    const account = getActiveAccountId()
+    for (const id of [account, "someone-else"]) secretsOf(id).set(REF, "token")
+    const db = getDb()
+    await db.mcpServers.put(server())
+    const switchAccount = () => {
+      jest.mocked(getActiveAccountId).mockReturnValue("someone-else")
     }
+    db.mcpServers.hook("deleting", switchAccount)
+    try {
+      await clearTables(["mcpServers"])
+    } finally {
+      db.mcpServers.hook("deleting").unsubscribe(switchAccount)
+      jest.mocked(getActiveAccountId).mockReset().mockReturnValue(account)
+    }
+    expect(secretsOf(account).size).toBe(0)
+    expect(secretsOf("someone-else").has(REF)).toBe(true)
+  })
+
+  it("left behind are named without their values and can be retried", async () => {
+    const account = getActiveAccountId()
+    secretsOf(account).set(REF, "token")
+    await getDb().mcpServers.put(server())
+    deleteSecret.mockImplementationOnce(() => {
+      throw new Error("keyring unavailable")
+    })
+    expect((await clearAll()).cleanupFailures).toEqual(["mcpSecrets"])
+    expect(readUnfinishedReset()).toEqual({
+      databaseName: getDb().name,
+      localAccountId: account,
+      interrupted: false,
+      steps: ["mcpSecrets"],
+      mcp: { secretRefs: [REF], oauthKeys: [] },
+    })
+    expect(await retryUnfinishedReset()).toEqual([])
+    expect(secretsOf(account).size).toBe(0)
+    expect(readUnfinishedReset()).toBeNull()
+  })
+
+  it("used again since the reset are kept by a late retry", async () => {
+    const account = getActiveAccountId()
+    const other = "mcp/srv-2/env/API_TOKEN"
+    secretsOf(account).set(REF, "restored").set(other, "stale")
+    await getDb().mcpServers.bulkPut([server(), server("srv-2")])
+    deleteSecret.mockImplementation(() => {
+      throw new Error("keyring unavailable")
+    })
+    await clearTables(["mcpServers"])
+    await getDb().mcpServers.put(server())
+    deleteSecret.mockImplementation((id, ref) => void secretsOf(id).delete(ref))
+    expect(await retryUnfinishedReset()).toEqual([])
+    expect([...secretsOf(account).keys()]).toEqual([REF])
+  })
+
+  it("that could not be listed are a failure, not an empty list", async () => {
+    const db = getDb()
+    jest.spyOn(db.mcpServers, "toArray").mockRejectedValueOnce(new Error("corrupt"))
+    jest.mocked(purgeWebMcpCredentialsForAccount).mockRejectedValueOnce(new Error("blocked"))
+    expect((await clearAll()).cleanupFailures).toEqual(["mcpSecrets"])
+    expect(readUnfinishedReset()?.mcp).toBeNull()
+    // On the Web everything the account stored can still be dropped without a list.
+    expect(await retryUnfinishedReset()).toEqual([])
+    expect(purgeWebMcpCredentialsForAccount).toHaveBeenLastCalledWith(getActiveAccountId())
+  })
+})
+
+describe("a reset that stops halfway", () => {
+  it("deletes nothing when the plugin databases cannot be found", async () => {
+    const names = jest.spyOn(Dexie, "getDatabaseNames").mockRejectedValue(new Error("unavailable"))
+    const exists = jest.spyOn(Dexie, "exists").mockRejectedValue(new Error("unavailable"))
+    const remove = jest.spyOn(getDb(), "delete")
+    try {
+      await expect(clearAll()).rejects.toThrow(PluginDatabaseDiscoveryError)
+      expect(remove).not.toHaveBeenCalled()
+      expect(readUnfinishedReset()).toBeNull()
+    } finally {
+      for (const spy of [names, exists, remove]) spy.mockRestore()
+    }
+  })
+
+  it("is reported until it is run again", async () => {
+    const db = getDb()
+    const plugin = pluginDatabaseName(db.name, "sre-agent")
+    const pluginDb = new Dexie(plugin)
+    pluginDb.version(1).stores({ rows: "&id" })
+    await pluginDb.open()
+    pluginDb.close()
+    const remove = jest.spyOn(db, "delete").mockRejectedValueOnce(new Error("blocked"))
+    try {
+      await expect(clearAll()).rejects.toThrow("blocked")
+      expect(await Dexie.exists(plugin)).toBe(false)
+      const target = { databaseName: db.name, localAccountId: getActiveAccountId() }
+      expect(readResetRecord(target)).toMatchObject({ interrupted: true })
+      // Outside data still belongs to the database that is left.
+      expect(clearPreview).not.toHaveBeenCalled()
+      await expect(clearAll()).resolves.toMatchObject({ cleanupFailures: [] })
+      expect(readResetRecord(target)).toBeNull()
+    } finally {
+      remove.mockRestore()
+    }
+  })
+
+  it("can be dismissed", async () => {
+    clearPreview.mockRejectedValueOnce(new Error("no webview"))
+    await clearAll()
+    expect(readUnfinishedReset()?.steps).toEqual(["browserPreview"])
+    dismissUnfinishedReset()
+    expect(readUnfinishedReset()).toBeNull()
   })
 })

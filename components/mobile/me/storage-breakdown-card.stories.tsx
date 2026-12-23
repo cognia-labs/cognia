@@ -26,7 +26,7 @@ const stats: StorageStats = {
   generatedAt: Date.now(),
 }
 
-const healthy: StorageHealth = { status: "healthy", usagePercent: 8.8, issues: [], recommendations: [] }
+const healthy: StorageHealth = { status: "healthy", usagePercent: 8.8 }
 
 const meta = {
   title: "Mobile/Me/StorageBreakdownCard",

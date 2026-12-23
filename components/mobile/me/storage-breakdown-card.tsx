@@ -2,32 +2,19 @@
 
 /**
  * Per-category rows for `/me/storage`: what is using space, how much of the
- * used total that is, and a one-tap clear per category.
+ * used total that is, and a cleanup button where this device may clean it.
  *
  * Rows use the `Item` primitives with the category's icon tile from
  * `storage-category-visuals.ts`, so a segment in the hero bar and a row
  * here share a colour. Data comes in through props from
- * `useStorageOverview`; the confirm dialog stays here because it is the
- * only place a destructive per-category action is taken. All health copy
- * is derived from `health.status` — the lib's `health.issues[].message`
- * strings are hard-coded English and must NOT be rendered.
+ * `useStorageOverview`; the preview, the question and the outcome are the
+ * shared `category-cleanup` flow, which the page mounts.
  */
 
-import { Fragment, useMemo, useState } from "react"
+import { Fragment, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { Trash2Icon } from "lucide-react"
-import { toast } from "sonner"
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Item,
@@ -40,6 +27,7 @@ import {
 } from "@/components/ui/item"
 import { Skeleton } from "@/components/ui/skeleton"
 import { MeSection } from "@/components/mobile/me/me-section"
+import { canCleanCategory } from "@/components/data/storage/category-cleanup"
 import { categoryColor, categoryIcon } from "@/components/data/storage/storage-category-visuals"
 import type { StorageCategory, StorageHealth, StorageStats } from "@/lib/storage"
 import { cn } from "@/lib/utils"
@@ -51,8 +39,8 @@ export interface StorageBreakdownCardProps {
   /** Disables the clear buttons (a cleanup or refresh is running). */
   disabled?: boolean
   formatBytes: (bytes: number) => string
-  /** Clears one category and resolves with the number of rows removed. */
-  onClearCategory: (category: StorageCategory) => Promise<number>
+  /** Starts one category's cleanup: preview, then confirm. */
+  onClearCategory: (category: StorageCategory) => void
 }
 
 export function StorageBreakdownCard({
@@ -66,7 +54,6 @@ export function StorageBreakdownCard({
   const t = useTranslations("mobile.me.storage")
   const tBreakdown = useTranslations("settings.data.breakdown")
   const tCat = useTranslations("settings.data.breakdown.categories")
-  const [pending, setPending] = useState<StorageCategory | null>(null)
 
   const rows = useMemo(
     () =>
@@ -78,18 +65,6 @@ export function StorageBreakdownCard({
   )
   const incomplete = rows.some(row=>row.incomplete)
   const used = rows.reduce((sum, c) => sum + c.totalSize, 0)
-
-  const confirmClear = async () => {
-    if (!pending) return
-    const category = pending
-    setPending(null)
-    try {
-      const cleared = await onClearCategory(category)
-      toast.success(t("clearedToast", { count: cleared }))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }
 
   if (isLoading && !stats) {
     return (
@@ -139,7 +114,7 @@ export function StorageBreakdownCard({
                 <ItemContent className="min-w-0">
                   <ItemTitle className="text-sm">{label}</ItemTitle>
                   <ItemDescription className="text-xs tabular-nums">
-                    {cat.incomplete ? tBreakdown("incomplete") : <>{t("breakdownItems", { count: cat.itemCount })} · {formatBytes(cat.totalSize)}</>}
+                    {cat.incomplete ? tBreakdown("incomplete") : <>{t("breakdownItems", { count: cat.itemCount })} · {cat.estimated ? tBreakdown("approximate", { size: formatBytes(cat.totalSize) }) : formatBytes(cat.totalSize)}</>}
                   </ItemDescription>
                 </ItemContent>
                 <ItemActions className="shrink-0 gap-1">
@@ -149,44 +124,26 @@ export function StorageBreakdownCard({
                   >
                     {t("breakdownShare", { percent: share })}
                   </span>}
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="touch-target size-8 shrink-0 text-muted-foreground"
-                    disabled={disabled || cat.incomplete}
-                    aria-label={t("clearCategory", { category: label })}
-                    data-testid={`storage-clear-${cat.category}`}
-                    onClick={() => setPending(cat.category)}
-                  >
-                    <Trash2Icon className="size-4" aria-hidden="true" />
-                  </Button>
+                  {canCleanCategory(cat.category, cat.sources) ? (
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="touch-target size-8 shrink-0 text-muted-foreground"
+                      disabled={disabled || cat.incomplete}
+                      aria-label={t("clearCategory", { category: label })}
+                      data-testid={`storage-clear-${cat.category}`}
+                      onClick={() => onClearCategory(cat.category)}
+                    >
+                      <Trash2Icon className="size-4" aria-hidden="true" />
+                    </Button>
+                  ) : null}
                 </ItemActions>
               </Item>
             </Fragment>
           )
         })
       )}
-
-      <AlertDialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("clearConfirmTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("clearConfirmBody", { category: pending ? tCat(pending) : "" })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("clearConfirmCancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => void confirmClear()}
-              data-testid="storage-clear-confirm"
-            >
-              {t("clearConfirmAction")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </MeSection>
   )
 }

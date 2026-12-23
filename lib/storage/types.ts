@@ -41,11 +41,13 @@ export interface StorageCategoryInfo {
   displayName: string
   /** Number of rows aggregated across the underlying tables. */
   itemCount: number
-  /** Estimated bytes summed across rows: a row's own `totalBytes` when it
-   *  declares one (binaries JSON cannot see), else `JSON.stringify` length. */
+  /** Bytes summed across rows: a row's own `totalBytes` when it declares one
+   *  (binaries JSON cannot see), else its JSON as UTF-8. */
   totalSize: number
   /** Names of the underlying Dexie tables (for tooltips / debug). */
   sources: string[]
+  /** Extrapolated from a sample of rows: show it as approximate. */
+  estimated?: boolean
   /** At least one source could not be measured. */
   incomplete?: boolean
 }
@@ -70,33 +72,16 @@ export interface StorageStats {
    *  that scope quota to IDB; we surface it separately so the overview can
    *  display a dedicated tile. */
   indexedDB: { used: number }
-  /** Generated-at timestamp, epoch ms. */
+  /** When the breakdown was measured, epoch ms. Older than the read on a cache hit. */
   generatedAt: number
 }
 
 export type StorageHealthStatus = "unknown" | "healthy" | "warning" | "critical"
 
-export interface StorageIssue {
-  severity: "low" | "medium" | "high"
-  message: string
-  suggestedAction?: string
-}
-
-export interface StorageRecommendation {
-  action: string
-  description: string
-  /** Category to clear / hint label for the actionable button. */
-  category?: StorageCategory
-  /** Bytes the user could free if they take this action. */
-  estimatedSavings: number
-}
-
 export interface StorageHealth {
   status: StorageHealthStatus
   /** `total.used / total.quota * 100` — convenience copy from stats. */
   usagePercent: number
-  issues: StorageIssue[]
-  recommendations: StorageRecommendation[]
 }
 
 export interface CleanupDetail {
@@ -116,9 +101,22 @@ export interface CleanupResult {
   details: CleanupDetail[]
   /** Errors collected during the run; empty when clean. */
   errors: string[]
+  /** A clean preview's counted rows. Pass it back to delete exactly those. */
+  plan?: CleanupPlan
+}
+
+/** A preview the user can confirm: its target, its selection and its rows. */
+export interface CleanupPlan {
+  readonly targetKey: string
+  readonly categories: readonly StorageCategory[]
+  readonly olderThan?: number
+  /** Encoded `[table, primary key]` of every counted row. */
+  readonly members: ReadonlySet<string>
 }
 
 export interface CleanupOptions {
+  /** Execute a confirmed preview. Its own target, categories and age apply. */
+  plan?: CleanupPlan
   /** Preview target binding. A different runtime scope or DB activation refuses deletion. */
   targetKey?: string
   /** Restrict cleanup to these categories. Undefined = defaults; empty = none. */

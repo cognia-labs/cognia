@@ -4,7 +4,6 @@ jest.mock("@/lib/automation/managed-desktop-result-deletion", () => ({
 }))
 import {
   getStorageRetentionSnapshot,
-  pruneOrphanedMessageMedia,
   pruneRetainedTables,
   pruneRuntimeEventTables,
   pruneSettledHostStateActions,
@@ -19,6 +18,8 @@ import { saveSettings, getSettings, DEFAULTS } from "@/lib/db/settings"
 import { DEFAULT_OCR_SETTINGS } from "@cognia/plugin-contract/types/ocr/index"
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "@/types/notifications"
 import { localDayString } from "@/lib/db/provider-cost-daily"
+import en from "@/i18n/messages/en.json"
+import zh from "@/i18n/messages/zh-CN.json"
 
 // Wrap getSettings so one test can force the read to reject; every other call
 // falls through to the real implementation (which reads the saved row).
@@ -68,6 +69,21 @@ function span(id: string, startTime: number, traceId = `trace-${id}`) {
 }
 
 afterAll(dbFixture.dispose)
+
+it("has a name in both locales for every result the data settings page lists", () => {
+  // The page builds these keys from the result, so the i18n gate cannot see them.
+  // The last three are results the sweep adds beside the governed targets.
+  const ids = [
+    ...RETENTION_TARGETS.map((target) => target.id),
+    "messageMediaOrphans",
+    "sessionSideChats",
+    "settings",
+  ]
+  for (const messages of [en, zh]) {
+    const names: Record<string, string> = messages.settings.data.retentionHealth.targets
+    expect(ids.filter((id) => !names[id])).toEqual([])
+  }
+})
 
 describe("pruneRetainedTables", () => {
   it("short-circuits without touching targets for days <= 0", async () => {
@@ -328,42 +344,6 @@ describe("pruneRetainedTables", () => {
       "pending-old",
       "retiring-old",
       "settled-fresh",
-    ])
-  })
-
-  it("prunes orphaned messageMedia past the grace window without touching referenced or recent blobs", async () => {
-    const db = getDb()
-    const now = 10 * MS_PER_DAY
-    await db.messageMedia.bulkPut([
-      {
-        hash: "h-orphan-old",
-        createdAt: now - 120_000,
-        lastUsedAt: now - 120_000,
-        byteSize: 10,
-      } as never,
-      {
-        hash: "h-orphan-grace",
-        createdAt: now - 10_000,
-        lastUsedAt: now - 10_000,
-        byteSize: 10,
-      } as never,
-      {
-        hash: "h-referenced",
-        createdAt: now - 120_000,
-        lastUsedAt: now - 120_000,
-        byteSize: 10,
-      } as never,
-    ])
-    await db.messageMediaRefs.put({
-      messageId: "m1",
-      sessionId: "s1",
-      hash: "h-referenced",
-    } as never)
-
-    expect(await pruneOrphanedMessageMedia(now, 60_000)).toBe(1)
-    expect((await db.messageMedia.toArray()).map((r) => r.hash).sort()).toEqual([
-      "h-orphan-grace",
-      "h-referenced",
     ])
   })
 

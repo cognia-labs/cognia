@@ -2,9 +2,17 @@
  * @jest-environment jsdom
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { isTauri } from "@/lib/tauri"
 import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
-import { clearAll, retryClearAllFailures } from "@/lib/data/clear"
+import {
+  clearAll,
+  clearTables,
+  dismissUnfinishedReset,
+  readUnfinishedReset,
+  retryUnfinishedReset,
+  type ResetCleanupStep,
+} from "@/lib/data/clear"
 
 let mockLocale = "en"
 jest.mock("next-intl", () => ({
@@ -45,10 +53,16 @@ jest.mock("@/hooks/storage", () => ({
 jest.mock("@/components/data/storage/storage-cleanup-dialog", () => ({
   StorageCleanupDialog: ({ trigger }: { trigger: React.ReactNode }) => <>{trigger}</>,
 }))
+jest.mock("@/lib/tauri", () => ({
+  ...jest.requireActual("@/lib/tauri"),
+  isTauri: jest.fn(() => false),
+}))
 jest.mock("@/lib/data/clear", () => ({
   clearAll: jest.fn(),
   clearTables: jest.fn(),
-  retryClearAllFailures: jest.fn(),
+  dismissUnfinishedReset: jest.fn(),
+  readUnfinishedReset: jest.fn(() => null),
+  retryUnfinishedReset: jest.fn(),
 }))
 const mockTrackEvent = jest.fn().mockResolvedValue(true)
 jest.mock("@/lib/telemetry/events/track-event", () => ({
@@ -95,8 +109,12 @@ import { MaintenanceTab } from "./maintenance-tab"
 
 beforeEach(() => {
   mockLocale = "en"
+  jest.mocked(isTauri).mockReset().mockReturnValue(false)
   jest.mocked(clearAll).mockReset()
-  jest.mocked(retryClearAllFailures).mockReset()
+  jest.mocked(clearTables).mockReset().mockResolvedValue({ cleanupFailures: [] })
+  jest.mocked(readUnfinishedReset).mockReset().mockReturnValue(null)
+  jest.mocked(retryUnfinishedReset).mockReset()
+  jest.mocked(dismissUnfinishedReset).mockReset()
   jest.mocked(toast.success).mockClear()
   jest.mocked(toast.warning).mockClear()
   jest.mocked(toast.error).mockClear()
@@ -121,6 +139,21 @@ beforeEach(() => {
   mockHostRuntime = true
 })
 
+/** What an unfinished reset leaves recorded for the next read. */
+const owe = (steps: readonly ResetCleanupStep[], interrupted = false) =>
+  jest.mocked(readUnfinishedReset).mockReturnValue({
+    databaseName: "db",
+    localAccountId: "acct",
+    interrupted,
+    steps: [...steps],
+    mcp: null,
+  })
+const resetLeaving = (steps: readonly ResetCleanupStep[]) => async () => {
+  if (steps.length > 0) owe(steps)
+  return { databaseReset: true as const, cleanupFailures: [...steps] }
+}
+const EVERYTHING = { en: "Everything in this account", "zh-CN": "此账号的全部数据" }
+
 describe("<MaintenanceTab /> reset outcome", () => {
   it.each([
     ["en", ["browserPreview"], "browser cookies and preferences"],
@@ -137,13 +170,13 @@ describe("<MaintenanceTab /> reset outcome", () => {
   ] as const)("shows the %s outcome for %j", async (locale, failures, items) => {
     mockLocale = locale
     jest.useFakeTimers()
-    jest.mocked(clearAll).mockResolvedValue({ databaseReset: true, cleanupFailures: [...failures] })
+    jest.mocked(clearAll).mockImplementation(resetLeaving(failures))
     const timer = jest.spyOn(globalThis, "setTimeout")
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     try {
       render(<MaintenanceTab />)
       await user.click(screen.getByRole("combobox"))
-      await user.click(screen.getByRole("option", { name: "Everything (entire database)" }))
+      await user.click(screen.getByRole("option", { name: EVERYTHING[locale] }))
       await user.click(screen.getByRole("button", { name: locale === "en" ? "Clear…" : "清空…" }))
       const dialog = screen.getByRole("alertdialog")
       await user.type(within(dialog).getByRole("textbox"), "DELETE")
@@ -156,17 +189,17 @@ describe("<MaintenanceTab /> reset outcome", () => {
       if (failures.length) {
         expect(toast.warning).toHaveBeenCalledWith(
           locale === "en"
-            ? `Database reset; ${items} could not be removed. Reloading…`
-            : `数据库已重置；未能移除：${items}。正在重新载入…`,
+            ? `Database reset, but these could not be removed: ${items}.`
+            : `数据库已重置，但这些内容未能移除：${items}。`,
           { duration: 5000 }
         )
         expect(toast.success).not.toHaveBeenCalled()
-        expect(await screen.findByTestId("clear-all-partial-failures")).toBeInTheDocument()
+        expect(await screen.findByTestId("unfinished-reset")).toBeInTheDocument()
         expect(timer.mock.calls.some(([fn]) => String(fn).includes("reload"))).toBe(false)
       } else {
         expect(toast.success).toHaveBeenCalledWith("All data cleared. Reloading…")
         expect(toast.warning).not.toHaveBeenCalled()
-        expect(screen.queryByTestId("clear-all-partial-failures")).not.toBeInTheDocument()
+        expect(screen.queryByTestId("unfinished-reset")).not.toBeInTheDocument()
         const reloadTimerIndex = timer.mock.calls.findIndex(
           ([fn, ms]) => ms === 250 && String(fn).includes("reload")
         )
@@ -182,11 +215,11 @@ describe("<MaintenanceTab /> reset outcome", () => {
   it("keeps partial cleanup retry UI open without auto-reloading, then reloads once retry resolves (F5)", async () => {
     mockLocale = "en"
     jest.useFakeTimers()
-    jest.mocked(clearAll).mockResolvedValue({
-      databaseReset: true,
-      cleanupFailures: ["providerSecrets", "passwordVault"],
+    jest.mocked(clearAll).mockImplementation(resetLeaving(["providerSecrets", "passwordVault"]))
+    jest.mocked(retryUnfinishedReset).mockImplementation(async () => {
+      jest.mocked(readUnfinishedReset).mockReturnValue(null)
+      return []
     })
-    jest.mocked(retryClearAllFailures).mockResolvedValue([])
     const timer = jest.spyOn(globalThis, "setTimeout")
     // jsdom locks `window.location.reload` and reports a virtual-console error
     // when invoked; spying on `console.error` catches any unexpected reload call.
@@ -195,14 +228,14 @@ describe("<MaintenanceTab /> reset outcome", () => {
     try {
       render(<MaintenanceTab />)
       await user.click(screen.getByRole("combobox"))
-      await user.click(screen.getByRole("option", { name: "Everything (entire database)" }))
+      await user.click(screen.getByRole("option", { name: EVERYTHING.en }))
       await user.click(screen.getByRole("button", { name: "Clear…" }))
       const dialog = screen.getByRole("alertdialog")
       await user.type(within(dialog).getByRole("textbox"), "DELETE")
       await user.click(within(dialog).getByRole("button", { name: "Permanently delete" }))
 
       const retryBtn = await screen.findByTestId("clear-all-retry-button")
-      expect(screen.getByTestId("clear-all-partial-failures")).toBeInTheDocument()
+      expect(screen.getByTestId("unfinished-reset")).toBeInTheDocument()
       expect(timer.mock.calls.some(([fn]) => String(fn).includes("reload"))).toBe(false)
 
       // Advancing past the old 5s timeout must not force a reload or dismiss retry UI.
@@ -211,14 +244,14 @@ describe("<MaintenanceTab /> reset outcome", () => {
         jest.advanceTimersByTime(10_000)
       })
       expect(consoleError).not.toHaveBeenCalled()
-      expect(screen.getByTestId("clear-all-partial-failures")).toBeInTheDocument()
+      expect(screen.getByTestId("unfinished-reset")).toBeInTheDocument()
       expect(screen.getByTestId("clear-all-retry-button")).toBeInTheDocument()
 
       timer.mockClear()
       await user.click(retryBtn)
       await waitFor(() => {
-        expect(retryClearAllFailures).toHaveBeenCalledWith(["providerSecrets", "passwordVault"])
-        expect(screen.queryByTestId("clear-all-partial-failures")).not.toBeInTheDocument()
+        expect(retryUnfinishedReset).toHaveBeenCalledTimes(1)
+        expect(screen.queryByTestId("unfinished-reset")).not.toBeInTheDocument()
       })
       expect(toast.success).toHaveBeenCalledWith("Remaining items cleared. Reloading…")
 
@@ -255,7 +288,7 @@ describe("<MaintenanceTab /> reset outcome", () => {
     try {
       const { unmount } = render(<MaintenanceTab />)
       await user.click(screen.getByRole("combobox"))
-      await user.click(screen.getByRole("option", { name: "Everything (entire database)" }))
+      await user.click(screen.getByRole("option", { name: EVERYTHING.en }))
       await user.click(screen.getByRole("button", { name: "Clear…" }))
       const dialog = screen.getByRole("alertdialog")
       await user.type(within(dialog).getByRole("textbox"), "DELETE")
@@ -290,8 +323,8 @@ describe("<MaintenanceTab /> reset outcome", () => {
     jest.useFakeTimers()
     jest
       .mocked(clearAll)
-      .mockResolvedValueOnce({ databaseReset: true, cleanupFailures: [] })
-      .mockResolvedValueOnce({ databaseReset: true, cleanupFailures: ["providerSecrets"] })
+      .mockImplementationOnce(resetLeaving([]))
+      .mockImplementationOnce(resetLeaving(["providerSecrets"]))
     const timer = jest.spyOn(globalThis, "setTimeout")
     const clearSpy = jest.spyOn(globalThis, "clearTimeout")
     const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
@@ -299,7 +332,7 @@ describe("<MaintenanceTab /> reset outcome", () => {
     try {
       render(<MaintenanceTab />)
       await user.click(screen.getByRole("combobox"))
-      await user.click(screen.getByRole("option", { name: "Everything (entire database)" }))
+      await user.click(screen.getByRole("option", { name: EVERYTHING.en }))
 
       await user.click(screen.getByRole("button", { name: "Clear…" }))
       let dialog = screen.getByRole("alertdialog")
@@ -333,13 +366,99 @@ describe("<MaintenanceTab /> reset outcome", () => {
         jest.advanceTimersByTime(10_000)
       })
       expect(consoleError).not.toHaveBeenCalled()
-      expect(screen.getByTestId("clear-all-partial-failures")).toBeInTheDocument()
+      expect(screen.getByTestId("unfinished-reset")).toBeInTheDocument()
     } finally {
       timer.mockRestore()
       clearSpy.mockRestore()
       consoleError.mockRestore()
       jest.useRealTimers()
     }
+  })
+})
+
+describe("<MaintenanceTab /> clear confirmation", () => {
+  it("starts empty for each target and names it", async () => {
+    jest.mocked(isTauri).mockReturnValue(true)
+    const user = userEvent.setup()
+    render(<MaintenanceTab />)
+    await user.click(screen.getByRole("combobox"))
+    await user.click(screen.getByRole("option", { name: EVERYTHING.en }))
+    await user.click(screen.getByRole("button", { name: "Clear…" }))
+    let dialog = screen.getByRole("alertdialog")
+    await user.type(within(dialog).getByRole("textbox"), "DELETE")
+    await user.click(within(dialog).getByRole("switch"))
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+
+    await user.click(screen.getByRole("button", { name: "Clear…" }))
+    dialog = screen.getByRole("alertdialog", {
+      name: "Permanently delete “Everything in this account”?",
+    })
+    expect(within(dialog).getByRole("textbox")).toHaveValue("")
+    expect(within(dialog).getByRole("switch")).not.toBeChecked()
+    expect(within(dialog).getByRole("button", { name: "Permanently delete" })).toBeDisabled()
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+
+    await user.click(screen.getByRole("combobox"))
+    await user.click(screen.getByRole("option", { name: "MCP servers" }))
+    await user.click(screen.getByRole("button", { name: "Clear…" }))
+    dialog = screen.getByRole("alertdialog", { name: "Permanently delete “MCP servers”?" })
+    expect(within(dialog).getByRole("button", { name: "Permanently delete" })).toBeDisabled()
+    expect(clearAll).not.toHaveBeenCalled()
+  })
+
+  it("says what a cleared table left outside the database, and removes it on retry", async () => {
+    jest.mocked(clearTables).mockImplementation(async () => {
+      owe(["mcpSecrets"])
+      return { cleanupFailures: ["mcpSecrets"] }
+    })
+    jest
+      .mocked(retryUnfinishedReset)
+      .mockResolvedValueOnce(["mcpSecrets"])
+      .mockImplementationOnce(async () => {
+        jest.mocked(readUnfinishedReset).mockReturnValue(null)
+        return []
+      })
+    const user = userEvent.setup()
+    render(<MaintenanceTab />)
+    await user.click(screen.getByRole("combobox"))
+    await user.click(screen.getByRole("option", { name: "MCP servers" }))
+    await user.click(screen.getByRole("button", { name: "Clear…" }))
+    const dialog = screen.getByRole("alertdialog")
+    await user.type(within(dialog).getByRole("textbox"), "DELETE")
+    await user.click(within(dialog).getByRole("button", { name: "Permanently delete" }))
+    expect(await screen.findByTestId("unfinished-reset")).toHaveTextContent(
+      "Still to be removed: MCP server credentials."
+    )
+    expect(toast.success).not.toHaveBeenCalled()
+    // The database is still in use here, so there is nothing to reload for.
+    expect(screen.queryByRole("button", { name: "Reload now" })).not.toBeInTheDocument()
+    await user.click(screen.getByTestId("clear-all-retry-button"))
+    expect(screen.getByTestId("unfinished-reset")).toBeInTheDocument()
+    await user.click(screen.getByTestId("clear-all-retry-button"))
+    await waitFor(() => expect(screen.queryByTestId("unfinished-reset")).not.toBeInTheDocument())
+    expect(toast.success).toHaveBeenCalledWith("Remaining items removed.")
+  })
+
+  it("shows what an earlier visit left, until it is dismissed", async () => {
+    owe(["browserPreview"])
+    const user = userEvent.setup()
+    render(<MaintenanceTab />)
+    const notice = await screen.findByTestId("unfinished-reset")
+    expect(notice).toHaveTextContent("Still to be removed: browser cookies and preferences.")
+    expect(notice).toHaveTextContent("including sites you signed in to since the reset")
+    await user.click(within(notice).getByRole("button", { name: "Dismiss" }))
+    expect(dismissUnfinishedReset).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId("unfinished-reset")).not.toBeInTheDocument()
+  })
+
+  it("asks to run a reset that was cut short again instead of finishing it alone", async () => {
+    owe(["providerSecrets"], true)
+    render(<MaintenanceTab />)
+    expect(await screen.findByTestId("unfinished-reset")).toHaveTextContent(
+      "The last full reset stopped before it finished"
+    )
+    expect(screen.queryByTestId("clear-all-retry-button")).not.toBeInTheDocument()
+    expect(retryUnfinishedReset).not.toHaveBeenCalled()
   })
 })
 

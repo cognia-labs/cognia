@@ -6,8 +6,8 @@
  * we surface the two safe one-tap presets as a bottom sheet and reuse the same
  * `useStorageCleanup` helpers, so there is a single cleanup implementation.
  *
- *   - Quick → `quickCleanup()`  (TTS caches + transient buckets, always safe)
- *   - Deep  → `deepCleanup()`   (also drops messages / backups older than 7d)
+ *   - Quick → `quickCleanup()`  (caches Cognia rebuilds or downloads again)
+ *   - Deep  → `deepCleanup()`   (also logs and backup history older than 7d)
  */
 
 import { useTranslations } from "next-intl"
@@ -29,7 +29,7 @@ import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
 export interface StorageCleanupSheetProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Notified after a successful cleanup so the page can refresh its stats. */
+  /** Notified after rows were deleted so the page can refresh its stats. */
   onCleaned?: () => void
 }
 
@@ -43,9 +43,14 @@ export function StorageCleanupSheet({ open, onOpenChange, onCleaned }: StorageCl
   const run = async (mode: "quick" | "deep") => {
     try {
       const result = mode === "quick" ? await quick() : await deep()
-      toast.success(t("cleanupFreedToast", { freed: StorageManager.formatBytes(result.freedSpace) }))
-      onCleaned?.()
-      onOpenChange(false)
+      const freed = StorageManager.formatBytes(result.freedSpace)
+      const complete = result.errors.length === 0
+      if (complete) toast.success(t("cleanupFreedToast", { freed }))
+      else if (result.deletedItems > 0) toast.warning(t("cleanupPartialToast", { freed }))
+      else toast.error(t("cleanupFailedToast"))
+      if (complete || result.deletedItems > 0) onCleaned?.()
+      // Left open after a problem, so trying again is one tap away.
+      if (complete) onOpenChange(false)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     }

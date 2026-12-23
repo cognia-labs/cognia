@@ -18,12 +18,6 @@ jest.mock("@/hooks/storage/use-storage-breakdown", () => ({
   useStorageBreakdown: () => breakdown,
 }))
 
-const clearCategory = jest.fn(async () => 3)
-const cleanup = { clearCategory, isRunning: false }
-jest.mock("@/hooks/storage/use-storage-cleanup", () => ({
-  useStorageCleanup: () => cleanup,
-}))
-
 const usage = { totalBytes: 100, quotaBytes: 1000, backupBytes: 0, backups: [] }
 
 beforeEach(() => {
@@ -31,8 +25,6 @@ beforeEach(() => {
   breakdown.health = null
   breakdown.isLoading = true
   breakdown.refresh.mockClear()
-  clearCategory.mockClear()
-  cleanup.isRunning = false
 })
 
 describe("useStorageOverview", () => {
@@ -96,32 +88,5 @@ describe("useStorageOverview", () => {
       await result.current.requestPersistence()
     })
     expect(result.current.persisted).toBe(false)
-  })
-
-  it("clearCategory() clears through the cleanup hook, then refreshes everything", async () => {
-    const fetcher = jest.fn(async () => usage)
-    breakdown.isLoading = false
-    const { result } = renderHook(() =>
-      useStorageOverview({ fetcher, persistedChecker: async () => true })
-    )
-    await waitFor(() => expect(result.current.isLoading).toBe(false))
-    let cleared = 0
-    await act(async () => {
-      cleared = await result.current.clearCategory("chat")
-    })
-    expect(cleared).toBe(3)
-    expect(clearCategory).toHaveBeenCalledWith("chat")
-    expect(breakdown.refresh).toHaveBeenCalledTimes(1)
-    expect(fetcher).toHaveBeenCalledTimes(2)
-  })
-
-  it("reports busy while a cleanup runs", async () => {
-    cleanup.isRunning = true
-    breakdown.isLoading = false
-    const { result } = renderHook(() =>
-      useStorageOverview({ fetcher: async () => usage, persistedChecker: async () => true })
-    )
-    await waitFor(() => expect(result.current.isLoading).toBe(false))
-    expect(result.current.isBusy).toBe(true)
   })
 })

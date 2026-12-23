@@ -70,8 +70,7 @@ describe("reference queries and collection", () => {
   })
 
   it("deletes only old media with no remaining reference", async () => {
-    await putMessageMedia(media("live"))
-    await putMessageMedia(media("dead"))
+    await getDb().messageMedia.bulkPut([media("live"), media("dead")])
     await getDb().messageMediaRefs.put({ messageId: "m1", sessionId: "s1", hash: "live" })
 
     await expect(
@@ -170,6 +169,47 @@ describe("reference queries and collection", () => {
     await expect(collectUnreferencedMessageMedia(undefined, { now: 1_000_000 })).resolves.toBe(1)
     expect(await db.messageMedia.get("live")).toBeDefined()
     expect(await db.messageMedia.get("fresh")).toBeDefined()
+  })
+})
+
+describe("claims and the full sweep", () => {
+  it("spares old bytes that were just stored again", async () => {
+    const db = getDb()
+    await db.messageMedia.bulkPut([media("reused"), media("abandoned")])
+    // The composer re-adds an image the store already holds, before the message
+    // that references it is saved.
+    await putMessageMedia(media("reused"))
+
+    await expect(collectUnreferencedMessageMedia(["reused", "abandoned"])).resolves.toBe(1)
+    expect(await db.messageMedia.get("reused")).toBeDefined()
+    await expect(collectUnreferencedMessageMedia()).resolves.toBe(0)
+    expect(await db.messageMedia.get("reused")).toBeDefined()
+  })
+
+  it("sweeps page by page without skipping or keeping the wrong rows", async () => {
+    const db = getDb()
+    // More rows than one page share a claim time, and more follow it.
+    const rows = Array.from({ length: 450 }, (_, i) =>
+      media(`h${String(i).padStart(3, "0")}`, i < 420 ? 5 : 6 + i)
+    )
+    await db.messageMedia.bulkPut([...rows, media("claimed", 990_000)])
+    const live = rows.filter((_, i) => i % 3 === 0).map((row) => row.hash)
+    await db.messageMediaRefs.bulkPut(
+      live.map((hash) => ({ messageId: `m-${hash}`, sessionId: "s1", hash }))
+    )
+    const bodies = [
+      jest.spyOn(db.messageMedia, "each"),
+      jest.spyOn(db.messageMedia, "bulkGet"),
+      jest.spyOn(db.messageMedia, "toArray"),
+    ]
+    const deletes = jest.spyOn(db.messageMedia, "bulkDelete")
+
+    await expect(collectUnreferencedMessageMedia(undefined, { now: 1_000_000 })).resolves.toBe(
+      rows.length - live.length
+    )
+    for (const read of bodies) expect(read).not.toHaveBeenCalled()
+    for (const [hashes] of deletes.mock.calls) expect(hashes.length).toBeLessThanOrEqual(200)
+    expect(await db.messageMedia.toCollection().primaryKeys()).toEqual([...live, "claimed"].sort())
   })
 })
 

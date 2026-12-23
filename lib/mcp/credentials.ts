@@ -39,9 +39,9 @@ function sensitiveArgumentValueIndexes(args: unknown[]): Set<number> {
   return indexes
 }
 
-function createWebMcpCredentialStore(): KeyringStore {
+function createWebMcpCredentialStore(accountId?: string): KeyringStore {
   if (typeof indexedDB !== "undefined" && Boolean(globalThis.crypto?.subtle)) {
-    const localAccountId = () => getActiveAccountId()
+    const localAccountId = () => accountId ?? getActiveAccountId()
     const scopedName = (keyId: string) => `mcp-account:${localAccountId()}:${keyId}`
     const backing = createWebProviderSecretStore(undefined, {
       vaultPrefix: `keyring:${MCP_CREDENTIAL_NAMESPACE}:`,
@@ -62,6 +62,9 @@ function createWebMcpCredentialStore(): KeyringStore {
   }
   return createKeyringStore(MCP_CREDENTIAL_NAMESPACE)
 }
+
+/** The account whose credentials an MCP server saved now belongs to. */
+export const activeMcpCredentialAccount = (): string => getActiveAccountId()
 
 /**
  * Remove every Web-persisted MCP credential belonging to `localAccountId`.
@@ -84,11 +87,16 @@ export async function purgeWebMcpCredentialsForAccount(localAccountId: string): 
   })
 }
 
-export function createMcpCredentialStore(): KeyringStore {
+/**
+ * The store behind MCP credentials. `accountId` pins the Web store to one
+ * account; without it every call follows whichever account is active then, so
+ * work that outlives an await must pass the account it started with.
+ */
+export function createMcpCredentialStore(accountId?: string): KeyringStore {
   if (isTauri() || isHeadlessHost() || (typeof isCapacitor === "function" && isCapacitor())) {
     return createKeyringStore(MCP_CREDENTIAL_NAMESPACE)
   }
-  return createWebMcpCredentialStore()
+  return createWebMcpCredentialStore(accountId)
 }
 
 export function isMcpSecretRef(value: unknown): value is McpSecretRef {
@@ -372,20 +380,25 @@ export async function resolveMcpSecrets(
 }
 
 /**
- * Erase the keyring values a server owns before terminal deletion.
+ * The keyring entries a server owns.
  *
- * Only references under the server's own `mcp/<id>/` namespace are erased: a
+ * Only references under the server's own `mcp/<id>/` namespace count: a
  * reference into another server's namespace (a row stored before
  * {@link adoptForeignMcpSecretRefs} existed) belongs to that server, and
  * deleting this row must never take its credential with it.
  */
+export function ownMcpSecretRefs(server: McpServer): string[] {
+  return redactMcpServerForExport(server).references.filter((reference) =>
+    isOwnMcpSecretRef(server.id, { secretRef: reference })
+  )
+}
+
+/** Erase the keyring values a server owns ({@link ownMcpSecretRefs}). */
 export async function deleteMcpCredentials(
   server: McpServer,
   store: KeyringStore = createMcpCredentialStore()
 ): Promise<number> {
-  const references = redactMcpServerForExport(server).references.filter((reference) =>
-    isOwnMcpSecretRef(server.id, { secretRef: reference })
-  )
+  const references = ownMcpSecretRefs(server)
   await Promise.all(references.map((reference) => store.delete(reference)))
   return references.length
 }

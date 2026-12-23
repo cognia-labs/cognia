@@ -22,6 +22,24 @@ export type { MessageMediaRow } from "@cognia/plugin-contract/lib/db/message-med
 /** Prefix that marks a media reference inside a message part. */
 export const MEDIA_REF_PREFIX = "cognia-media:"
 
+/**
+ * How long bytes stay claimed after they were last stored. An image is written slightly before the message that references it, so collecting inside
+ * this window would delete a live image.
+ */
+export const MEDIA_CLAIM_GRACE_MS = 60_000
+
+/**
+ * Whether unreferenced bytes may still be about to gain their reference.
+ * Measured from `lastUsedAt`, not `createdAt`: re-adding bytes the store
+ * already holds claims them again.
+ */
+export function isMediaClaimed(
+  row: Pick<MessageMediaRow, "createdAt" | "lastUsedAt">,
+  { graceMs = MEDIA_CLAIM_GRACE_MS, now = Date.now() }: { graceMs?: number; now?: number } = {}
+): boolean {
+  return now - Math.max(row.createdAt, row.lastUsedAt) < graceMs
+}
+
 /** `cognia-media:<hash>` for a hash, the canonical reference form. */
 export function mediaRef(hash: string): string {
   return `${MEDIA_REF_PREFIX}${hash}`
@@ -45,11 +63,15 @@ export function isMediaRef(value: string | undefined | null): boolean {
  * megabytes of Blob for no reason, and would clobber an `originalBlob` that an
  * earlier upload contributed and a later agent screenshot of the same frame
  * knows nothing about. Returns the reference either way.
+ *
+ * Every call claims the bytes from now (`isMediaClaimed`), whatever timestamp
+ * the caller carries: an imported row keeps the age it had on its old device.
  */
 export async function putMessageMedia(
   row: MessageMediaRow,
   db: CogniaDB = getDb()
 ): Promise<string> {
+  const lastUsedAt = Math.max(row.lastUsedAt, Date.now())
   await db.transaction("rw", db.messageMedia, async () => {
     const existing = await db.messageMedia.get(row.hash)
     if (existing) {
@@ -61,38 +83,43 @@ export async function putMessageMedia(
           blob: row.blob,
           byteSize: row.byteSize,
           canonicalAvailable: true,
-          lastUsedAt: row.lastUsedAt,
+          lastUsedAt,
         })
       } else if (row.canonicalAvailable === false && existing.thumbBlob === undefined) {
+        const thumbBlob = row.thumbBlob ?? row.blob
         await db.messageMedia.update(row.hash, {
-          thumbBlob: row.thumbBlob ?? row.blob,
+          thumbBlob,
+          thumbByteSize: thumbBlob.size,
           thumbWidth: row.thumbWidth ?? row.width,
           thumbHeight: row.thumbHeight ?? row.height,
-          lastUsedAt: row.lastUsedAt,
+          lastUsedAt,
         })
       } else {
-        await db.messageMedia.update(row.hash, { lastUsedAt: row.lastUsedAt })
+        await db.messageMedia.update(row.hash, { lastUsedAt })
       }
       return
     }
-    await db.messageMedia.add(row)
+    await db.messageMedia.add({ ...row, thumbByteSize: row.thumbBlob?.size ?? 0, lastUsedAt })
   })
   return mediaRef(row.hash)
 }
 
-/** Row for a hash or `cognia-media:` reference, touching `lastUsedAt`. */
+/**
+ * Row for a hash or `cognia-media:` reference. A read is not a claim: bytes
+ * viewed a moment ago must still go when their conversation is deleted.
+ */
 export async function getMessageMedia(refOrHash: string): Promise<MessageMediaRow | undefined> {
-  const hash = parseMediaRef(refOrHash) ?? refOrHash
+  return getDb().messageMedia.get(parseMediaRef(refOrHash) ?? refOrHash)
+}
+
+/** Read stored bytes and claim them for a reference that is about to be written. */
+export async function claimMessageMedia(hash: string): Promise<MessageMediaRow | undefined> {
   const db = getDb()
-  const row = await db.messageMedia.get(hash)
-  if (!row) return undefined
-  // Best-effort: a read must not fail because the touch did.
-  try {
-    await db.messageMedia.update(hash, { lastUsedAt: Date.now() })
-  } catch {
-    // Ignore — `lastUsedAt` only informs eviction.
-  }
-  return row
+  return db.transaction("rw", db.messageMedia, async () => {
+    const row = await db.messageMedia.get(hash)
+    if (row) await db.messageMedia.update(hash, { lastUsedAt: Date.now() })
+    return row
+  })
 }
 
 /** Rows for several references in one pass. Missing hashes are skipped. */
@@ -112,43 +139,4 @@ export async function hasMessageMedia(refOrHash: string): Promise<boolean> {
 export async function deleteMessageMedia(refOrHash: string): Promise<void> {
   const hash = parseMediaRef(refOrHash) ?? refOrHash
   await getDb().messageMedia.delete(hash)
-}
-
-/** Total bytes held by the store — surfaced in storage settings. */
-export async function messageMediaByteTotal(): Promise<number> {
-  let total = 0
-  await getDb().messageMedia.each((row) => {
-    total += row.byteSize + (row.originalByteSize ?? 0)
-  })
-  return total
-}
-
-/**
- * Delete stored media no message references any more.
- *
- * `liveRefs` must be every reference reachable from any persisted message —
- * the caller collects it, because only it knows which sessions exist. Rows
- * newer than `graceMs` are spared regardless: an image is written to this
- * store slightly before the message that references it is persisted, and
- * collecting in that window would delete a live image.
- */
-export async function collectOrphanedMedia(
-  liveRefs: Iterable<string>,
-  { graceMs = 60_000, now = Date.now() }: { graceMs?: number; now?: number } = {}
-): Promise<number> {
-  const live = new Set<string>()
-  for (const ref of liveRefs) {
-    const hash = parseMediaRef(ref)
-    if (hash) live.add(hash)
-  }
-
-  const db = getDb()
-  const doomed: string[] = []
-  await db.messageMedia.each((row) => {
-    if (live.has(row.hash)) return
-    if (now - row.createdAt < graceMs) return
-    doomed.push(row.hash)
-  })
-  if (doomed.length > 0) await db.messageMedia.bulkDelete(doomed)
-  return doomed.length
 }

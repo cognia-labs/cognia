@@ -1,36 +1,24 @@
 // Aggregates per-table row counts + bounded-sample size estimates into a
-// `StorageStats` payload, surfaces health rules ("you're over 90% — clean up"),
-// and provides a cross-table wipe used by the Maintenance tab's "Delete all
-// data" button.
+// `StorageStats` payload, and grades how full the origin is.
 //
 // `buildBreakdown()` counts every table first and skips empty stores without
 // opening a cursor or touching WebCrypto. Media uses size index keys only. Other non-empty tables sample at most
 // `STATS_SAMPLE_LIMIT` rows via bounded `table.limit(N).toArray()` (parallel
 // decryption instead of serial `.each()` cursor spin) and extrapolate to the
-// full row count. Breakdown results are cached in memory for 60s per active
-// database and invalidated on cleanup, wipe, restore, or database switch.
+// full row count, which is an estimate: rows between the sampled ends may be
+// larger or smaller. Breakdown results are cached in memory for 60s per active
+// database and invalidated on cleanup, restore, or database switch.
 
 import Dexie from "dexie"
 import { activeDatabaseName, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
-import {
-  deletePluginDatabasesForMain,
-  listPluginDatabaseNamesForMain,
-} from "@/lib/db/plugin-databases"
-import { invalidateBuiltInSeedState } from "@/lib/db/seed"
+import { listPluginDatabaseNamesForMain } from "@/lib/db/plugin-databases"
 import { getNativeVectorStoreSize } from "@cognia/vector/store"
-import {
-  categoryForTable,
-  CATEGORY_INFO,
-  defaultDisplayName,
-  tablesForCategory,
-} from "./category-info"
+import { categoryForTable, CATEGORY_INFO, tablesForCategory } from "./category-info"
 import type {
   StorageCategory,
   StorageCategoryInfo,
   StorageHealth,
-  StorageIssue,
   StorageQuotaSnapshot,
-  StorageRecommendation,
   StorageStats,
 } from "./types"
 
@@ -39,19 +27,21 @@ const HEALTH_CRITICAL_PERCENT = 90
 const STATS_SAMPLE_LIMIT = 32
 const STATS_CACHE_TTL_MS = 60_000
 
-interface CachedBreakdownSnapshot {
+interface BreakdownSnapshot {
   databaseName: string
-  expiresAt: number
+  measuredAt: number
   byCategory: StorageCategoryInfo[]
   indexedDBBytes: number
-  vectorBytes: number
 }
 
-let cachedBreakdown: CachedBreakdownSnapshot | null = null
+let cachedBreakdown: BreakdownSnapshot | null = null
+/** Moves on every invalidation, so a walk that started before it is not cached. */
+let cacheGeneration = 0
 
-/** Clear the cached Dexie breakdown snapshot (called after cleanup, wipe, or restore). */
+/** Clear the cached Dexie breakdown snapshot (called after cleanup or restore). */
 export function invalidateStorageStatsCache(): void {
   cachedBreakdown = null
+  cacheGeneration += 1
 }
 
 onActiveDatabaseChange(() => {
@@ -102,6 +92,9 @@ function readLocalStorageBytes(): number {
   return total
 }
 
+const utf8 = new TextEncoder()
+
+/** Bytes a row takes, close enough to compare tables: its JSON as UTF-8 plus its binaries. */
 export function estimateRowSize(row: unknown): number {
   // A row that declares its own footprint is telling the truth about bytes
   // JSON cannot see. `JSON.stringify` turns a Blob into `{}`, so a 25 MiB
@@ -135,18 +128,27 @@ export function estimateRowSize(row: unknown): number {
       }
       return value
     })
-    return (json?.length ?? 0) + binaryBytes
+    return (json ? utf8.encode(json).length : 0) + binaryBytes
   } catch {
     return 0
   }
 }
 
+interface TableFootprint {
+  count: number
+  bytes: number
+  /** Extrapolated from a sample. */
+  estimated?: boolean
+  /** Part of the table could not be measured. */
+  incomplete?: boolean
+}
+
 async function estimateTableFootprint(
   table: ReturnType<typeof getDb>["tables"][number]
-): Promise<{ count: number; bytes: number; incomplete?: boolean }> {
+): Promise<TableFootprint> {
   if (table.name === "messageMedia") {
-    // Original bytes are optional. Both indexes are maintained by IndexedDB,
-    // so measuring large attachments never deserializes their blobs.
+    // IndexedDB maintains these indexes, so measuring large attachments never
+    // deserializes their blobs. Original bytes are optional.
     return table.db.transaction("r", table, async () => {
       const count = await table.count()
       if (!count) return { count, bytes: 0 }
@@ -159,7 +161,17 @@ async function estimateTableFootprint(
       await table.orderBy("originalByteSize").eachKey((key) => {
         bytes += Number(key)
       })
-      return { count, bytes, incomplete: measured !== count }
+      // Rows stored before thumbnails were sized take the average of the others.
+      let thumbBytes = 0
+      let thumbsMeasured = 0
+      await table.orderBy("thumbByteSize").eachKey((key) => {
+        thumbBytes += Number(key)
+        thumbsMeasured++
+      })
+      const unsized = count - thumbsMeasured
+      bytes += thumbBytes
+      if (unsized && thumbsMeasured) bytes += Math.round((thumbBytes / thumbsMeasured) * unsized)
+      return { count, bytes, incomplete: measured !== count, estimated: unsized > 0 }
     })
   }
   const count = await table.count()
@@ -176,9 +188,20 @@ async function estimateTableFootprint(
   for (const row of sample) {
     sampleBytes += estimateRowSize(row)
   }
-  const bytes =
-    count <= sample.length ? sampleBytes : Math.round((sampleBytes / sample.length) * count)
-  return { count, bytes }
+  if (count <= sample.length) return { count, bytes: sampleBytes }
+  return {
+    count,
+    bytes: Math.round((sampleBytes / sample.length) * count),
+    estimated: true,
+  }
+}
+
+function addFootprint(bucket: StorageCategoryInfo, table: string, footprint: TableFootprint) {
+  bucket.itemCount += footprint.count
+  bucket.totalSize += footprint.bytes
+  if (footprint.estimated) bucket.estimated = true
+  if (footprint.incomplete) bucket.incomplete = true
+  if (!bucket.sources.includes(table)) bucket.sources.push(table)
 }
 
 async function buildBreakdown(): Promise<StorageCategoryInfo[]> {
@@ -204,15 +227,9 @@ async function buildBreakdown(): Promise<StorageCategoryInfo[]> {
     if (!bucket) continue
 
     try {
-      const footprint = await estimateTableFootprint(table)
-      if (footprint.incomplete) bucket.incomplete = true
-      bucket.itemCount += footprint.count
-      bucket.totalSize += footprint.bytes
+      addFootprint(bucket, table.name, await estimateTableFootprint(table))
     } catch {
-      bucket.incomplete = true
-    }
-    if (!bucket.sources.includes(table.name)) {
-      bucket.sources.push(table.name)
+      addFootprint(bucket, table.name, { count: 0, bytes: 0, incomplete: true })
     }
   }
 
@@ -234,13 +251,7 @@ async function buildBreakdown(): Promise<StorageCategoryInfo[]> {
             table.name !== "pluginDataSnapshotRows"
           )
             continue
-          const footprint = await estimateTableFootprint(table)
-          if (footprint.incomplete) otherBucket.incomplete = true
-          otherBucket.itemCount += footprint.count
-          otherBucket.totalSize += footprint.bytes
-          if (!otherBucket.sources.includes(table.name)) {
-            otherBucket.sources.push(table.name)
-          }
+          addFootprint(otherBucket, table.name, await estimateTableFootprint(table))
         }
       } catch {
         otherBucket.incomplete = true
@@ -254,50 +265,54 @@ async function buildBreakdown(): Promise<StorageCategoryInfo[]> {
     }
   }
 
+  await measureVectorStore(buckets.get("vector"))
   return Array.from(buckets.values()).sort((a, b) => b.totalSize - a.totalSize)
 }
 
-function computeHealth(stats: StorageStats): StorageHealth {
-  const issues: StorageIssue[] = []
-  const recommendations: StorageRecommendation[] = []
-  const usagePercent = stats.total.usagePercent
-
-  let status: StorageHealth["status"] = stats.total.quota > 0 ? "healthy" : "unknown"
-  if (status !== "unknown" && usagePercent >= HEALTH_CRITICAL_PERCENT) {
-    status = "critical"
-    issues.push({
-      severity: "high",
-      message: `Storage is ${usagePercent.toFixed(1)}% full`,
-      suggestedAction: "Clear unused data or export and remove old conversations.",
-    })
-  } else if (status !== "unknown" && usagePercent >= HEALTH_WARNING_PERCENT) {
-    status = "warning"
-    issues.push({
-      severity: "medium",
-      message: `Storage is ${usagePercent.toFixed(1)}% full`,
-      suggestedAction: "Consider cleaning up older items soon.",
-    })
+/** The native vector store is a sqlite file in the app data directory, not in IndexedDB. */
+async function measureVectorStore(bucket: StorageCategoryInfo | undefined): Promise<void> {
+  if (!bucket) return
+  try {
+    const bytes = await getNativeVectorStoreSize()
+    if (!bytes) return
+    bucket.totalSize = bytes
+    bucket.itemCount = 1
+    bucket.sources = ["vectors.sqlite"]
+  } catch {
+    bucket.incomplete = true
   }
+}
 
-  // Recommend cleanup for the top non-system category over 5 MB.
-  for (const cat of stats.byCategory) {
-    if (cat.category === "settings" || cat.category === "system") continue
-    if (cat.totalSize < 5 * 1024 * 1024) continue
-    recommendations.push({
-      action: `Clean up ${defaultDisplayName(cat.category).toLowerCase()}`,
-      description: `${cat.itemCount} rows, ${formatBytes(cat.totalSize)}.`,
-      category: cat.category,
-      estimatedSavings: Math.floor(cat.totalSize * 0.5),
-    })
-    if (recommendations.length >= 3) break
-  }
-
-  return { status, usagePercent, issues, recommendations }
+/** Grade how full the origin is. Wording and next steps are the UI's. */
+export function gradeStorageHealth({ quota, usagePercent }: StorageQuotaSnapshot): StorageHealth {
+  if (quota <= 0) return { status: "unknown", usagePercent }
+  if (usagePercent >= HEALTH_CRITICAL_PERCENT) return { status: "critical", usagePercent }
+  if (usagePercent >= HEALTH_WARNING_PERCENT) return { status: "warning", usagePercent }
+  return { status: "healthy", usagePercent }
 }
 
 export interface StorageStatsOptions {
   /** Bypass the 60s in-memory Dexie breakdown cache. */
   force?: boolean
+}
+
+async function measureBreakdown(databaseName: string): Promise<BreakdownSnapshot> {
+  const generation = cacheGeneration
+  const measuredAt = Date.now()
+  const byCategory = await buildBreakdown()
+  const snapshot: BreakdownSnapshot = {
+    databaseName,
+    measuredAt,
+    byCategory,
+    indexedDBBytes: byCategory.reduce(
+      (sum, bucket) => (bucket.category === "vector" ? sum : sum + bucket.totalSize),
+      0
+    ),
+  }
+  // A cleanup or a database switch during the walk already made it stale.
+  if (generation === cacheGeneration && activeDatabaseName() === databaseName)
+    cachedBreakdown = snapshot
+  return snapshot
 }
 
 export class StorageManagerImpl {
@@ -308,91 +323,29 @@ export class StorageManagerImpl {
   }
 
   async getStats(options: StorageStatsOptions = {}): Promise<StorageStats> {
-    const now = Date.now()
-    const dbName = activeDatabaseName()
-    const useCache =
+    const databaseName = activeDatabaseName()
+    const cached = cachedBreakdown
+    const fresh =
       !options.force &&
-      cachedBreakdown !== null &&
-      cachedBreakdown.databaseName === dbName &&
-      now < cachedBreakdown.expiresAt
-
-    let byCategory: StorageCategoryInfo[]
-    let indexedDBBytes: number
-    let total: StorageQuotaSnapshot
-
-    if (useCache && cachedBreakdown) {
-      total = await readQuota()
-      byCategory = cloneCategories(cachedBreakdown.byCategory)
-      indexedDBBytes = cachedBreakdown.indexedDBBytes
-    } else {
-      let vectorBytes: number
-      ;[total, byCategory, vectorBytes] = await Promise.all([
-        readQuota(),
-        buildBreakdown(),
-        getNativeVectorStoreSize(),
-      ])
-      // IDB usage excludes the native vector store — it lives in a separate
-      // sqlite file in the Tauri data dir, not inside IndexedDB.
-      indexedDBBytes = byCategory.reduce<number>((sum, cat) => sum + cat.totalSize, 0)
-
-      if (vectorBytes > 0) {
-        const vectorBucket = byCategory.find((c) => c.category === "vector")
-        if (vectorBucket) {
-          vectorBucket.totalSize = vectorBytes
-          vectorBucket.itemCount = 1
-          vectorBucket.sources = ["vectors.sqlite"]
-        } else {
-          byCategory.push({
-            category: "vector",
-            displayName: defaultDisplayName("vector"),
-            itemCount: 1,
-            totalSize: vectorBytes,
-            sources: ["vectors.sqlite"],
-          })
-        }
-        byCategory.sort((a, b) => b.totalSize - a.totalSize)
-      }
-
-      if (activeDatabaseName() === dbName) {
-        cachedBreakdown = {
-          databaseName: dbName,
-          expiresAt: Date.now() + STATS_CACHE_TTL_MS,
-          byCategory: cloneCategories(byCategory),
-          indexedDBBytes,
-          vectorBytes,
-        }
-      }
-    }
-
-    const localStorageBytes = readLocalStorageBytes()
-
+      cached !== null &&
+      cached.databaseName === databaseName &&
+      Date.now() < cached.measuredAt + STATS_CACHE_TTL_MS
+    const [total, snapshot] = await Promise.all([
+      readQuota(),
+      fresh ? cached : measureBreakdown(databaseName),
+    ])
     return {
       total,
-      byCategory,
-      localStorage: { used: localStorageBytes },
-      indexedDB: { used: indexedDBBytes },
-      generatedAt: Date.now(),
+      byCategory: cloneCategories(snapshot.byCategory),
+      localStorage: { used: readLocalStorageBytes() },
+      indexedDB: { used: snapshot.indexedDBBytes },
+      generatedAt: snapshot.measuredAt,
     }
   }
 
-  async getHealth(stats?: StorageStats): Promise<StorageHealth> {
-    return computeHealth(stats ?? (await this.getStats()))
-  }
-
-  async clearAllCogniaData(): Promise<void> {
-    const db = getDb()
-    await db.transaction("rw", db.tables, async () => {
-      for (const table of db.tables) {
-        try {
-          await table.clear()
-        } catch {
-          // Continue with the remaining tables.
-        }
-      }
-    })
-    await deletePluginDatabasesForMain(db.name)
-    invalidateStorageStatsCache()
-    await invalidateBuiltInSeedState(db)
+  /** Reads the quota only, so it is cheap enough for startup. */
+  async getHealth(): Promise<StorageHealth> {
+    return gradeStorageHealth(await readQuota())
   }
 }
 
@@ -405,7 +358,6 @@ export const __TESTING__ = {
   STATS_CACHE_TTL_MS,
   formatBytes,
   readLocalStorageBytes,
-  computeHealth,
   estimateRowSize,
   invalidateStorageStatsCache,
 }

@@ -3,14 +3,13 @@
 // Storage status + backup history. Renders top-down:
 //   1. Reminder banner (driven by useBackupReminder)
 //   2. StorageUsageDisplay — live counts + IDB quota bar
-//   3. StorageBreakdown — visual stacked bar with per-category clear buttons
+//   3. StorageBreakdown — visual stacked bar with per-category cleanup buttons
 //   4. 2-col grid: StorageHealthDisplay + LocalPersistenceVisibilityPanel
 //   5. Last successful backup card
 //   6. Backup history table
 
-import { useCallback, useEffect, useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
-import { createLogger } from "@cognia/logging"
 import { Card } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
@@ -31,7 +30,6 @@ import {
   RefreshCwIcon,
   XCircleIcon,
 } from "lucide-react"
-import { toast } from "sonner"
 import {
   useBackupHistory,
   useLatestSuccessfulBackup,
@@ -41,26 +39,16 @@ import {
 } from "@/hooks/data/use-backup-history"
 import { StorageUsageDisplay } from "@/components/data/shared/storage-usage-display"
 import { ReminderBanner } from "@/components/data/import/reminder-banner"
+import {
+  CategoryCleanupDialog,
+  useCategoryCleanup,
+} from "@/components/data/storage/category-cleanup"
 import { StorageBreakdown } from "@/components/data/storage/storage-breakdown"
 import { StorageHealthDisplay } from "@/components/data/storage/storage-health-display"
 import { LocalPersistenceVisibilityPanel } from "@/components/data/storage/local-persistence-visibility-panel"
 import { CredentialInventoryCard } from "@/components/settings/data/credential-inventory-card"
-import { useStorageBreakdown, useStorageCleanup } from "@/hooks/storage"
-import { getCleanupTargetKey, getCleanupCategoryAvailability } from "@/lib/storage"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
-import type { CleanupResult, StorageCategory } from "@/lib/storage"
+import { useStorageBreakdown } from "@/hooks/storage"
 import type { RetentionSnapshot } from "@/lib/storage/retention"
-
-const log = createLogger("settings.data.overview")
 
 export function DataOverviewTab() {
   const t = useTranslations("settings.data")
@@ -70,12 +58,7 @@ export function DataOverviewTab() {
   const { stats, health, isLoading, refresh, formatBytes } = useStorageBreakdown({
     refreshInterval: 30_000,
   })
-  const { cleanup, preview, targetKey, isRunning: isClearing } = useStorageCleanup()
-  const [pendingClear, setPendingClear] = useState<{
-    category: StorageCategory
-    preview: CleanupResult
-    targetKey: string
-  } | null>(null)
+  const categoryCleanup = useCategoryCleanup(refresh)
   const [retention, setRetention] = useState<RetentionSnapshot | null>(null)
   useEffect(() => {
     let active = true
@@ -91,80 +74,9 @@ export function DataOverviewTab() {
     }
   }, [stats])
 
-  const handleClearCategory = useCallback(
-    async (category: StorageCategory) => {
-      const availability = getCleanupCategoryAvailability(category)
-      if (availability !== "cleanable" && availability !== "local-only") return
-      const previewTarget = getCleanupTargetKey()
-      if (!previewTarget) {
-        toast.error(t("cleanup.targetChanged"))
-        return
-      }
-      try {
-        const result = await preview({ categories: [category], targetKey: previewTarget })
-        if (getCleanupTargetKey() !== previewTarget) return
-        if (result.errors.length) {
-          toast.error(t("cleanup.failed"))
-          return
-        }
-        setPendingClear({ category, preview: result, targetKey: previewTarget })
-      } catch (err) {
-        log.error("clear_category_preview_failed", err, { category })
-        toast.error(t("cleanup.failed"))
-      }
-    },
-    [preview, t]
-  )
-
-  const confirmClearCategory = async () => {
-    if (!pendingClear) return
-    const { category } = pendingClear
-    setPendingClear(null)
-    const currentTarget = getCleanupTargetKey()
-    if (!currentTarget || !pendingClear.targetKey || pendingClear.targetKey !== currentTarget) {
-      toast.error(t("cleanup.targetChanged"))
-      return
-    }
-    try {
-      const result = await cleanup({ categories: [category], targetKey: pendingClear.targetKey })
-      if (result.errors.length > 0) {
-        toast.error(t("cleanup.failed"))
-      } else {
-        toast.success(t("breakdown.cleared", { count: result.deletedItems }))
-      }
-      await refresh()
-    } catch (err) {
-      log.error("clear_category_failed", err, { category })
-      toast.error(t("cleanup.failed"))
-    }
-  }
-
   return (
     <div className="space-y-6">
-      <AlertDialog
-        open={Boolean(targetKey) && pendingClear !== null && pendingClear.targetKey === targetKey}
-        onOpenChange={(open) => {
-          if (!open && !isClearing) setPendingClear(null)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("breakdown.confirmTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("breakdown.confirmDescription", {
-                category: pendingClear ? t(`breakdown.categories.${pendingClear.category}`) : "",
-                count: pendingClear?.preview.deletedItems ?? 0,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isClearing}>{t("cancel")}</AlertDialogCancel>
-            <AlertDialogAction disabled={isClearing} onClick={() => void confirmClearCategory()}>
-              {t("cleanup.confirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <CategoryCleanupDialog cleanup={categoryCleanup} />
       <ReminderBanner />
       <StorageUsageDisplay />
 
@@ -194,8 +106,8 @@ export function DataOverviewTab() {
             categories={stats.byCategory}
             totalSize={stats.indexedDB.used}
             formatBytes={formatBytes}
-            onClearCategory={handleClearCategory}
-            isClearing={isClearing}
+            onClearCategory={(category) => void categoryCleanup.request(category)}
+            isClearing={categoryCleanup.isRunning}
           />
         )}
       </Card>
@@ -206,7 +118,13 @@ export function DataOverviewTab() {
             <ActivityIcon className="size-4 text-muted-foreground" />
             <Label className="text-sm">{t("health.title")}</Label>
           </div>
-          <StorageHealthDisplay health={health} formatBytes={formatBytes} />
+          <StorageHealthDisplay
+            health={health}
+            categories={stats?.byCategory ?? []}
+            formatBytes={formatBytes}
+            onCleanCategory={(category) => void categoryCleanup.request(category)}
+            disabled={categoryCleanup.isRunning}
+          />
         </Card>
 
         <Card className="p-4">

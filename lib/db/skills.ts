@@ -9,7 +9,6 @@ import {
   type WorkspaceCapabilityScope,
 } from "./workspace-capabilities"
 import {
-  deleteResourcesForSkill,
   listResourcesForSkill,
   replaceResourcesForSkill,
   type SkillResourceDraft,
@@ -240,6 +239,26 @@ export async function updateSkill(
   })
 }
 
+/**
+ * Delete skills with the resource files they own and tombstone them. Runs in
+ * the caller's transaction, which must include `skills`, `skillResources` and
+ * `syncTombstones`.
+ */
+export async function deleteSkillsInTransaction(
+  db: ReturnType<typeof getDb>,
+  ids: readonly string[]
+): Promise<void> {
+  if (ids.length === 0) return
+  // Paired clients mirror `skills` and learn about a delete only from this
+  // tombstone, so without it the skill stays listed on every paired phone.
+  await recordTombstones("skills", [...ids])
+  await db.skillResources
+    .where("skillId")
+    .anyOf([...ids])
+    .delete()
+  await db.skills.bulkDelete([...ids])
+}
+
 export async function deleteSkill(id: string): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.skills, db.skillResources, db.syncTombstones, async () => {
@@ -247,11 +266,7 @@ export async function deleteSkill(id: string): Promise<void> {
     if (existing?.isBuiltIn) {
       throw new Error("Built-in skills cannot be deleted. Duplicate first.")
     }
-    await deleteResourcesForSkill(id)
-    await db.skills.delete(id)
-    // Paired clients mirror `skills` and learn about a delete only from this
-    // tombstone, so without it the skill stays listed on every paired phone.
-    await recordTombstones("skills", [id])
+    await deleteSkillsInTransaction(db, [id])
   })
 }
 

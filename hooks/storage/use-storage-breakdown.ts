@@ -5,8 +5,8 @@
 // this one walks every Dexie table once to compute the size breakdown that
 // the visual bar / health-status cards consume.
 
-import { useCallback, useEffect, useRef, useState } from "react"
-import { StorageManager } from "@/lib/storage"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { StorageManager, gradeStorageHealth } from "@/lib/storage"
 import type { StorageHealth, StorageStats } from "@/lib/storage"
 
 export interface UseStorageBreakdownOptions {
@@ -19,6 +19,7 @@ export interface UseStorageBreakdownReturn {
   health: StorageHealth | null
   isLoading: boolean
   error: Error | null
+  /** Measure again. Polling, unlike this, may answer from the shared cache. */
   refresh: () => Promise<void>
   formatBytes: (bytes: number) => string
 }
@@ -28,63 +29,52 @@ export function useStorageBreakdown(
 ): UseStorageBreakdownReturn {
   const { refreshInterval = 0 } = options
   const [stats, setStats] = useState<StorageStats | null>(null)
-  const [health, setHealth] = useState<StorageHealth | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  // Reads overlap (mount, polling, a manual refresh): only the latest one
+  // started may publish, so a slow old walk never replaces a newer one.
+  const latest = useRef(0)
 
-  // Manual / interval refresh — does NOT flip `isLoading`. We only carry
-  // `isLoading=true` while the *initial* mount-time fetch is in flight; on
-  // subsequent refreshes the previous data stays visible underneath.
-  const refresh = useCallback(async () => {
-    try {
-      const nextStats = await StorageManager.getStats()
-      const nextHealth = await StorageManager.getHealth(nextStats)
-      setStats(nextStats)
-      setHealth(nextHealth)
-      setError(null)
-    } catch (err) {
-      setError(err instanceof Error ? err : new Error(String(err)))
-    }
-  }, [])
-
-  // Initial fetch. Structured as a promise chain (not async/await)
-  // because the React Compiler's `set-state-in-effect` lint rule flags
-  // synchronous `setState` calls inside an effect body — the same pattern
-  // used by `hooks/data/use-storage-stats.ts` for its quota fetch.
-  useEffect(() => {
-    let cancelled = false
-    StorageManager.getStats()
-      .then(async (nextStats) => ({
-        nextStats,
-        nextHealth: await StorageManager.getHealth(nextStats),
-      }))
-      .then(({ nextStats, nextHealth }) => {
-        if (cancelled) return
-        setStats(nextStats)
-        setHealth(nextHealth)
+  const read = useCallback((options?: { force: boolean }): Promise<void> => {
+    const id = ++latest.current
+    return StorageManager.getStats(options)
+      .then((next) => {
+        if (id !== latest.current) return
+        setStats(next)
+        setError(null)
         setIsLoading(false)
       })
       .catch((err: unknown) => {
-        if (cancelled) return
+        if (id !== latest.current) return
         setError(err instanceof Error ? err : new Error(String(err)))
         setIsLoading(false)
       })
-    return () => {
-      cancelled = true
-    }
   }, [])
+
+  // `isLoading` covers only the first read: later ones keep the previous data
+  // on screen underneath.
+  const refresh = useCallback(() => read({ force: true }), [read])
+
+  useEffect(() => {
+    void read()
+    return () => {
+      latest.current += 1
+    }
+  }, [read])
 
   useEffect(() => {
     if (refreshInterval <= 0) return
     intervalRef.current = setInterval(() => {
-      if (document.visibilityState === "visible") void refresh()
+      if (document.visibilityState === "visible") void read()
     }, refreshInterval)
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current)
       intervalRef.current = null
     }
-  }, [refreshInterval, refresh])
+  }, [refreshInterval, read])
+
+  const health = useMemo(() => (stats ? gradeStorageHealth(stats.total) : null), [stats])
 
   return {
     stats,

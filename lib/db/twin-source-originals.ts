@@ -89,6 +89,7 @@ export async function holdTwinSourceOriginal(
       hash: original.mediaKey,
       blob,
       byteSize: blob.size,
+      thumbByteSize: 0,
       mediaType: original.mediaType,
       width: 0,
       height: 0,

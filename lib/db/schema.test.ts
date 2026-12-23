@@ -13,7 +13,11 @@ import {
   __resetAccountContentCipherForTesting,
 } from "@/lib/accounts/content-cipher"
 import { createEncryptedContentMiddleware } from "./encrypted-content-middleware"
-import { ensureSessionListReady, readVerifiedSessionListRows } from "./session-list"
+import {
+  ensureSessionListReady,
+  readVerifiedSessionListRows,
+  SESSION_LIST_READY_VERSION,
+} from "./session-list"
 
 import {
   CogniaDB,
@@ -102,6 +106,12 @@ it("keeps hook reads inside each write and queues independent reads behind it", 
   } finally {
     await db.delete()
   }
+})
+
+it("v286 sizes every stored form of a chat image from an index", () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(286)
+  for (const index of ["byteSize", "originalByteSize", "thumbByteSize"])
+    expect(CURRENT_SCHEMA.messageMedia?.split(", ")).toContain(index)
 })
 
 it("indexes sync deletions by stable page key and runs by revision", () => {
@@ -1096,7 +1106,7 @@ schemaIt(
       })
       expect(await upgraded.table("storageLayout").get("session-list-v241")).toEqual({
         id: "session-list-v241",
-        version: 2,
+        version: SESSION_LIST_READY_VERSION,
       })
       upgraded.close()
       const rawAfter = new Dexie(name)
@@ -5968,7 +5978,7 @@ schemaIt("v242 rebuilds stale v241 projection before the v243 source index", asy
     expect((await readVerifiedSessionListRows(upgraded))?.[0].title).toBe("Authoritative")
     expect(await upgraded.table("storageLayout").get("session-list-v241")).toEqual({
       id: "session-list-v241",
-      version: 2,
+      version: SESSION_LIST_READY_VERSION,
     })
   } finally {
     await upgraded.delete()
