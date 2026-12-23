@@ -26,7 +26,7 @@ import {
 } from "@cognia/provider-core/providers/catalog-repository"
 import { withNamedLock } from "@/lib/locks/named-lock"
 
-import { getDb, type CogniaDB } from "./schema"
+import { captureDatabaseScope, getDb, withDbReopenRetry, type CogniaDB } from "./schema"
 
 export interface ProviderCatalogRevisionRow extends CatalogRevision {
   status: "staged" | "active" | "previous"
@@ -103,7 +103,26 @@ function withoutRevision<T extends { revisionId: string }>(document: T): Omit<T,
  * works through a transaction that size before any write queued behind it, so
  * writing one whole stalled every other write in the app for over a second.
  */
-const CATALOG_WRITE_BATCH = 500
+const CATALOG_WRITE_BATCH = 100
+
+/**
+ * Pause after each batch. Without it the next batch is queued at once, and work
+ * made of many small writes, such as starting the plugins, waits for one batch
+ * per write and ends no sooner than the catalog does.
+ */
+const CATALOG_WRITE_PAUSE_MS = 15
+
+async function inBatches<T>(
+  items: readonly T[],
+  write: (batch: T[]) => Promise<unknown>
+): Promise<void> {
+  for (let at = 0; at < items.length; at += CATALOG_WRITE_BATCH) {
+    await write(items.slice(at, at + CATALOG_WRITE_BATCH))
+    // A hidden window's timers fire once a second or less, and nobody waits on it.
+    if (globalThis.document?.visibilityState === "hidden") continue
+    await new Promise((resume) => setTimeout(resume, CATALOG_WRITE_PAUSE_MS))
+  }
+}
 
 type CatalogDocumentRow =
   | ProviderCatalogProviderRow
@@ -121,23 +140,38 @@ function documentTables(db: CogniaDB) {
   }
 }
 
+/** Run one step against the open database. */
+type CatalogStep = <T>(step: (db: CogniaDB) => Promise<T>) => Promise<T>
+
 /**
  * Batched writes give up the single transaction that used to keep two windows
  * apart, so a revision is staged, switched or pruned under one lock.
+ *
+ * They also span seconds, and registering plugin tables closes and reopens the
+ * shared connection meanwhile. Each step takes a fresh handle and runs again if
+ * its connection went away; a switched or locked account ends the work instead.
  */
-function withCatalogLock<T>(db: CogniaDB, task: () => Promise<T>): Promise<T> {
-  return withNamedLock(`cognia:provider-catalog:${db.name}`, task, {
+function withCatalogLock<T>(task: (run: CatalogStep) => Promise<T>): Promise<T> {
+  const scope = captureDatabaseScope()
+  const run: CatalogStep = (step) =>
+    withDbReopenRetry(async () => {
+      scope.assertActive()
+      return step(getDb())
+    })
+  return withNamedLock(`cognia:provider-catalog:${scope.databaseName}`, () => task(run), {
     allowInProcess: true,
     waitMs: 30_000,
   })
 }
 
-async function deleteRevisionDocuments(db: CogniaDB, revisionId: string): Promise<void> {
-  for (const table of Object.values(documentTables(db))) {
-    const keys = await table.where("revisionId").equals(revisionId).primaryKeys()
-    for (let at = 0; at < keys.length; at += CATALOG_WRITE_BATCH) {
-      await table.bulkDelete(keys.slice(at, at + CATALOG_WRITE_BATCH))
-    }
+const DOCUMENT_KINDS = ["providers", "models", "offerings", "aliases"] as const
+
+async function deleteRevisionDocuments(run: CatalogStep, revisionId: string): Promise<void> {
+  for (const kind of DOCUMENT_KINDS) {
+    const keys = await run((db) =>
+      documentTables(db)[kind].where("revisionId").equals(revisionId).primaryKeys()
+    )
+    await inBatches(keys, (batch) => run((db) => documentTables(db)[kind].bulkDelete(batch)))
   }
 }
 
@@ -155,54 +189,53 @@ export async function stageCatalogRevision(snapshot: CatalogSnapshot): Promise<v
     throw new Error("catalog revision integrity must be verified before staging")
   }
 
-  // One handle throughout: an account switch must not split a revision over two databases.
-  const db = getDb()
   const value = parsed.value
   const revisionId = value.revision.id
-  const tables = documentTables(db)
-  const kinds = ["providers", "models", "offerings", "aliases"] as const
-  await withCatalogLock(db, async () => {
-    await deleteRevisionDocuments(db, revisionId)
-    for (const kind of kinds) {
+  await withCatalogLock(async (run) => {
+    await deleteRevisionDocuments(run, revisionId)
+    for (const kind of DOCUMENT_KINDS) {
       const documents: readonly Omit<CatalogDocumentRow, "revisionId">[] = value[kind]
-      for (let at = 0; at < documents.length; at += CATALOG_WRITE_BATCH) {
-        await tables[kind].bulkPut(
-          documents
-            .slice(at, at + CATALOG_WRITE_BATCH)
-            .map((document) => ({ ...document, revisionId }) as CatalogDocumentRow)
+      await inBatches(documents, (batch) =>
+        run((db) =>
+          documentTables(db)[kind].bulkPut(
+            batch.map((document) => ({ ...document, revisionId }) as CatalogDocumentRow)
+          )
         )
-      }
+      )
     }
-    await db.transaction(
-      "rw",
-      [...Object.values(tables), db.providerCatalogRevisions, db.providerCatalogState],
-      async () => {
-        for (const kind of kinds) {
-          const written = await tables[kind].where("revisionId").equals(revisionId).count()
-          if (written !== value[kind].length) {
-            throw new Error(
-              `catalog revision "${revisionId}" is incomplete: ${written} of ${value[kind].length} ${kind}`
-            )
+    await run((db) => {
+      const tables = documentTables(db)
+      return db.transaction(
+        "rw",
+        [...Object.values(tables), db.providerCatalogRevisions, db.providerCatalogState],
+        async () => {
+          for (const kind of DOCUMENT_KINDS) {
+            const written = await tables[kind].where("revisionId").equals(revisionId).count()
+            if (written !== value[kind].length) {
+              throw new Error(
+                `catalog revision "${revisionId}" is incomplete: ${written} of ${value[kind].length} ${kind}`
+              )
+            }
           }
+          await db.providerCatalogRevisions.put({
+            ...value.revision,
+            status: "staged",
+            providerCount: value.providers.length,
+            modelCount: value.models.length,
+            offeringCount: value.offerings.length,
+            aliasCount: value.aliases.length,
+          })
+          const state = (await db.providerCatalogState.get(CATALOG_STATE_ID)) ?? {
+            id: CATALOG_STATE_ID,
+            stagedRevisionIds: [],
+          }
+          await db.providerCatalogState.put({
+            ...state,
+            stagedRevisionIds: [...new Set([...state.stagedRevisionIds, revisionId])].sort(),
+          })
         }
-        await db.providerCatalogRevisions.put({
-          ...value.revision,
-          status: "staged",
-          providerCount: value.providers.length,
-          modelCount: value.models.length,
-          offeringCount: value.offerings.length,
-          aliasCount: value.aliases.length,
-        })
-        const state = (await db.providerCatalogState.get(CATALOG_STATE_ID)) ?? {
-          id: CATALOG_STATE_ID,
-          stagedRevisionIds: [],
-        }
-        await db.providerCatalogState.put({
-          ...state,
-          stagedRevisionIds: [...new Set([...state.stagedRevisionIds, revisionId])].sort(),
-        })
-      }
-    )
+      )
+    })
   })
 }
 
@@ -212,51 +245,54 @@ export async function stageCatalogRevision(snapshot: CatalogSnapshot): Promise<v
  * dropped revisions' documents go with {@link pruneCatalogDocuments}.
  */
 export async function activateCatalogRevision(revisionId: string): Promise<void> {
-  const db = getDb()
-  await withCatalogLock(db, () =>
-    db.transaction("rw", [db.providerCatalogRevisions, db.providerCatalogState], async () => {
-      const next = await db.providerCatalogRevisions.get(revisionId)
-      if (!next || next.status !== "staged" || next.integrity !== "verified") {
-        throw new Error(`catalog revision "${revisionId}" is not verified and staged`)
-      }
-      const state = (await db.providerCatalogState.get(CATALOG_STATE_ID)) ?? {
-        id: CATALOG_STATE_ID,
-        stagedRevisionIds: [],
-      }
-      const previousRevisionId = state.activeRevisionId
-      if (previousRevisionId) {
-        await db.providerCatalogRevisions.update(previousRevisionId, { status: "previous" })
-      }
-      await db.providerCatalogRevisions.update(revisionId, { status: "active" })
+  await withCatalogLock((run) =>
+    run((db) =>
+      db.transaction("rw", [db.providerCatalogRevisions, db.providerCatalogState], async () => {
+        const next = await db.providerCatalogRevisions.get(revisionId)
+        if (!next || next.status !== "staged" || next.integrity !== "verified") {
+          throw new Error(`catalog revision "${revisionId}" is not verified and staged`)
+        }
+        const state = (await db.providerCatalogState.get(CATALOG_STATE_ID)) ?? {
+          id: CATALOG_STATE_ID,
+          stagedRevisionIds: [],
+        }
+        const previousRevisionId = state.activeRevisionId
+        if (previousRevisionId) {
+          await db.providerCatalogRevisions.update(previousRevisionId, { status: "previous" })
+        }
+        await db.providerCatalogRevisions.update(revisionId, { status: "active" })
 
-      const retained = new Set([revisionId, previousRevisionId].filter(Boolean))
-      const obsolete = (await db.providerCatalogRevisions.toArray())
-        .map((revision) => revision.id)
-        .filter((id) => !retained.has(id))
-      await db.providerCatalogRevisions.bulkDelete(obsolete)
+        const retained = new Set([revisionId, previousRevisionId].filter(Boolean))
+        const obsolete = (await db.providerCatalogRevisions.toArray())
+          .map((revision) => revision.id)
+          .filter((id) => !retained.has(id))
+        await db.providerCatalogRevisions.bulkDelete(obsolete)
 
-      await db.providerCatalogState.put({
-        id: CATALOG_STATE_ID,
-        activeRevisionId: revisionId,
-        previousRevisionId,
-        stagedRevisionIds: [],
+        await db.providerCatalogState.put({
+          id: CATALOG_STATE_ID,
+          activeRevisionId: revisionId,
+          previousRevisionId,
+          stagedRevisionIds: [],
+        })
       })
-    })
+    )
   )
 }
 
 /** Delete the documents no revision row names: dropped revisions and interrupted writes. */
 export async function pruneCatalogDocuments(): Promise<void> {
-  const db = getDb()
-  await withCatalogLock(db, async () => {
-    const known = new Set(await db.providerCatalogRevisions.toCollection().primaryKeys())
-    const orphaned = new Set<string>()
-    for (const table of Object.values(documentTables(db))) {
-      for (const id of await table.orderBy("revisionId").uniqueKeys()) {
-        if (!known.has(id as string)) orphaned.add(id as string)
+  await withCatalogLock(async (run) => {
+    const orphaned = await run(async (db) => {
+      const known = new Set(await db.providerCatalogRevisions.toCollection().primaryKeys())
+      const ids = new Set<string>()
+      for (const table of Object.values(documentTables(db))) {
+        for (const id of await table.orderBy("revisionId").uniqueKeys()) {
+          if (!known.has(id as string)) ids.add(id as string)
+        }
       }
-    }
-    for (const id of orphaned) await deleteRevisionDocuments(db, id)
+      return ids
+    })
+    for (const id of orphaned) await deleteRevisionDocuments(run, id)
   })
 }
 

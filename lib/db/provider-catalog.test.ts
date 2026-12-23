@@ -14,7 +14,12 @@ import {
   putOperationSnapshots,
   stageCatalogRevision,
 } from "./provider-catalog"
-import { getDb } from "./schema"
+import {
+  activateAccountDatabase,
+  captureDatabaseScope,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
 function snapshot(id: string, modelId = "openai:gpt-test"): CatalogSnapshot {
@@ -131,10 +136,10 @@ describe("provider catalog revisions", () => {
 })
 
 describe("large revisions", () => {
-  /** 1,200 models, each with one offering: more than two write batches of either. */
+  /** 250 models, each with one offering: three write batches of either. */
   function largeSnapshot(id: string): CatalogSnapshot {
     const base = snapshot(id)
-    const ids = Array.from({ length: 1200 }, (_, index) => `openai:m${index}`)
+    const ids = Array.from({ length: 250 }, (_, index) => `openai:m${index}`)
     return {
       ...base,
       models: ids.map((modelId) => ({ ...base.models[0], id: modelId, name: modelId })),
@@ -169,7 +174,7 @@ describe("large revisions", () => {
     await staging
 
     expect(order).toEqual(["other write", "staged"])
-    expect(await documentCount("big")).toBe(1200)
+    expect(await documentCount("big")).toBe(250)
   })
 
   it("never writes or deletes more than one batch at a time", async () => {
@@ -183,11 +188,69 @@ describe("large revisions", () => {
     }
 
     expect(puts.mock.calls.map(([rows]) => rows.length)).toEqual(
-      Array.from({ length: 3 }, () => [500, 500, 200]).flat()
+      Array.from({ length: 3 }, () => [100, 100, 50]).flat()
     )
-    expect(deletes.mock.calls.map(([keys]) => keys.length)).toEqual([500, 500, 200])
+    expect(deletes.mock.calls.map(([keys]) => keys.length)).toEqual([100, 100, 50])
     expect(await documentCount("r1")).toBe(0)
-    expect(await documentCount("r2")).toBe(1200)
+    expect(await documentCount("r2")).toBe(250)
+  })
+
+  it("pauses between batches, except in a hidden window whose timers barely run", async () => {
+    const visibility = jest.fn(() => "visible")
+    const original = Object.getOwnPropertyDescriptor(globalThis, "document")
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: {
+        get visibilityState() {
+          return visibility()
+        },
+      },
+    })
+    const timers = jest.spyOn(globalThis, "setTimeout")
+    const pauses = () => timers.mock.calls.filter(([, delay]) => delay === 15).length
+    try {
+      await stageCatalogRevision(largeSnapshot("seen"))
+      // One provider batch, three of models, three of offerings.
+      expect(pauses()).toBe(7)
+
+      timers.mockClear()
+      visibility.mockReturnValue("hidden")
+      await stageCatalogRevision(largeSnapshot("unseen"))
+      expect(pauses()).toBe(0)
+      expect(await documentCount("unseen")).toBe(250)
+    } finally {
+      if (original) Object.defineProperty(globalThis, "document", original)
+      else Reflect.deleteProperty(globalThis, "document")
+    }
+  })
+
+  it("finishes when the shared connection is closed and reopened halfway", async () => {
+    const db = getDb()
+    const staging = stageCatalogRevision(largeSnapshot("bumped"))
+    while ((await documentCount("bumped")) === 0) await new Promise((next) => setTimeout(next, 0))
+    // What registering a plugin's tables does to every write in flight.
+    db.close()
+    await new Promise((next) => setTimeout(next, 30))
+    await db.open()
+    await staging
+
+    expect(await documentCount("bumped")).toBe(250)
+    expect((await getCatalogState())?.stagedRevisionIds).toContain("bumped")
+  })
+
+  it("stops when another account is opened halfway, and writes nothing there", async () => {
+    const staging = stageCatalogRevision(largeSnapshot("mine"))
+    while ((await documentCount("mine")) === 0) await new Promise((next) => setTimeout(next, 0))
+    const scope = captureDatabaseScope()
+    activateAccountDatabase("acct_catalog_other")
+    try {
+      await expect(staging).rejects.toMatchObject({ name: "DatabaseScopeChangedError" })
+      expect(scope.isActive()).toBe(false)
+      expect(await documentCount("mine")).toBe(0)
+    } finally {
+      await getDb().delete()
+      clearAccountDatabaseSelection()
+    }
   })
 
   it("keeps the active catalog when a write stops halfway, and clears what it left", async () => {
@@ -199,7 +262,7 @@ describe("large revisions", () => {
     jest.spyOn(offerings, "bulkPut").mockRejectedValueOnce(new Error("disk full"))
     await expect(repository.stageRevision(largeSnapshot("torn"))).rejects.toThrow("disk full")
 
-    expect(await documentCount("torn")).toBe(1200)
+    expect(await documentCount("torn")).toBe(250)
     expect((await getCatalogState())?.stagedRevisionIds).toEqual([])
     expect(await getActiveCatalogSnapshot()).toEqual(snapshot("good"))
 
@@ -214,7 +277,7 @@ describe("large revisions", () => {
     jest.spyOn(models, "bulkPut").mockResolvedValueOnce([] as never)
 
     await expect(stageCatalogRevision(largeSnapshot("short"))).rejects.toThrow(
-      'catalog revision "short" is incomplete: 700 of 1200 models'
+      'catalog revision "short" is incomplete: 150 of 250 models'
     )
     expect(await getDb().providerCatalogRevisions.get("short")).toBeUndefined()
   })
