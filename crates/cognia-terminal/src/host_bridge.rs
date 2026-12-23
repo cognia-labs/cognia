@@ -1313,16 +1313,20 @@ where
         }
         TerminalHostServiceAction::Configure { settings: updated } => {
             let client = &client;
-            apply_terminal_host_settings(updated.clone(), |config| async move {
-                client
-                    .request_json(
-                        FrameKind::Hello,
-                        Uuid::nil(),
-                        &serde_json::json!({ "config": config }),
-                    )
-                    .await
-                    .map(|_| ())
-            })
+            apply_terminal_host_settings(
+                Arc::new(MachineStore),
+                updated.clone(),
+                |config| async move {
+                    client
+                        .request_json(
+                            FrameKind::Hello,
+                            Uuid::nil(),
+                            &serde_json::json!({ "config": config }),
+                        )
+                        .await
+                        .map(|_| ())
+                },
+            )
             .await?;
             settings = updated;
             None

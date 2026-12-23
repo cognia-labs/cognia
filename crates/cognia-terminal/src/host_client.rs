@@ -10,6 +10,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -672,11 +673,39 @@ pub async fn terminal_host_remote_list(
         .map_err(|error| format!("terminal session list is invalid: {error}"))
 }
 
+/// Where the host's settings live on this machine: the settings file and the
+/// login registration. A seam, so tests never touch the user's own.
+pub(crate) trait TerminalHostStore: Send + Sync + 'static {
+    fn load(&self) -> Result<TerminalHostSettings, String>;
+    fn save(&self, settings: &TerminalHostSettings) -> Result<(), String>;
+    fn is_registered(&self) -> Result<bool, String>;
+    fn set_registered(&self, enabled: bool, endpoint: &str) -> Result<(), String>;
+}
+
+pub(crate) struct MachineStore;
+
+impl TerminalHostStore for MachineStore {
+    fn load(&self) -> Result<TerminalHostSettings, String> {
+        load_terminal_host_settings()
+    }
+    fn save(&self, settings: &TerminalHostSettings) -> Result<(), String> {
+        save_terminal_host_settings(settings)
+    }
+    fn is_registered(&self) -> Result<bool, String> {
+        login_service::is_registered()
+    }
+    fn set_registered(&self, enabled: bool, endpoint: &str) -> Result<(), String> {
+        login_service::set_registered(enabled, endpoint)
+    }
+}
+
 /// The stored settings, with the login registration as the OS has it: another
 /// tool may have changed it since, and the switch must not claim otherwise.
-fn effective_terminal_host_settings() -> Result<TerminalHostSettings, String> {
-    let mut settings = load_terminal_host_settings()?;
-    match login_service::is_registered() {
+fn effective_terminal_host_settings(
+    store: &dyn TerminalHostStore,
+) -> Result<TerminalHostSettings, String> {
+    let mut settings = store.load()?;
+    match store.is_registered() {
         Ok(registered) => settings.start_at_login = registered,
         Err(error) => log::warn!("terminal login service could not be read: {error}"),
     }
@@ -690,7 +719,7 @@ fn effective_terminal_host_settings() -> Result<TerminalHostSettings, String> {
 /// `cognia-server`, for the local command and for a paired client.
 pub async fn read_terminal_host_status() -> Result<TerminalHostStatus, String> {
     let endpoint = default_terminal_host_endpoint();
-    let settings = tokio::task::spawn_blocking(effective_terminal_host_settings)
+    let settings = tokio::task::spawn_blocking(|| effective_terminal_host_settings(&MachineStore))
         .await
         .map_err(|error| format!("terminal host settings task failed: {error}"))??;
     Ok(TerminalHostStatus {
@@ -704,6 +733,7 @@ pub async fn read_terminal_host_status() -> Result<TerminalHostStatus, String> {
 /// Apply `updated` to the running host through `push`, to this machine's login
 /// registration and to the settings file, or leave all three as they were.
 pub(crate) async fn apply_terminal_host_settings<F>(
+    store: Arc<dyn TerminalHostStore>,
     updated: TerminalHostSettings,
     mut push: impl FnMut(TerminalHostConfig) -> F,
 ) -> Result<(), String>
@@ -711,16 +741,19 @@ where
     F: Future<Output = Result<(), String>>,
 {
     let config = updated.host_config()?;
-    let previous = tokio::task::spawn_blocking(effective_terminal_host_settings)
-        .await
-        .map_err(|error| format!("terminal host settings task failed: {error}"))??;
+    let previous = tokio::task::spawn_blocking({
+        let store = store.clone();
+        move || effective_terminal_host_settings(store.as_ref())
+    })
+    .await
+    .map_err(|error| format!("terminal host settings task failed: {error}"))??;
     let previous_config = previous.host_config()?;
     push(config).await?;
     let stored = tokio::task::spawn_blocking(move || {
         let endpoint = default_terminal_host_endpoint();
-        login_service::set_registered(updated.start_at_login, &endpoint)?;
-        save_terminal_host_settings(&updated).inspect_err(|_| {
-            if let Err(error) = login_service::set_registered(previous.start_at_login, &endpoint) {
+        store.set_registered(updated.start_at_login, &endpoint)?;
+        store.save(&updated).inspect_err(|_| {
+            if let Err(error) = store.set_registered(previous.start_at_login, &endpoint) {
                 log::warn!("terminal login service could not be restored: {error}");
             }
         })
@@ -752,9 +785,17 @@ pub async fn terminal_host_remote_configure(
         ClientIdentity::local("companion-rpc:configure"),
     )
     .await?;
+    configure_over_host_stream(stream, Arc::new(MachineStore), updated).await
+}
+
+async fn configure_over_host_stream(
+    stream: BoxedTerminalHostIo,
+    store: Arc<dyn TerminalHostStore>,
+    updated: TerminalHostSettings,
+) -> Result<TerminalHostStatus, String> {
     let connection = tokio::sync::Mutex::new((stream, 0u64));
     let connection = &connection;
-    apply_terminal_host_settings(updated.clone(), |config| async move {
+    apply_terminal_host_settings(store, updated.clone(), |config| async move {
         let payload = serde_json::to_vec(&serde_json::json!({ "config": config }))
             .map_err(|error| error.to_string())?;
         let mut connection = connection.lock().await;
@@ -929,6 +970,132 @@ fn dev_workspace_root() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+
+    /// This machine's settings and login registration, for a test: nothing
+    /// here reaches the user's own.
+    #[derive(Default)]
+    struct FakeStore {
+        settings: parking_lot::Mutex<TerminalHostSettings>,
+        registered: std::sync::atomic::AtomicBool,
+        fail_save: bool,
+        fail_register: bool,
+    }
+
+    impl TerminalHostStore for FakeStore {
+        fn load(&self) -> Result<TerminalHostSettings, String> {
+            Ok(self.settings.lock().clone())
+        }
+        fn save(&self, settings: &TerminalHostSettings) -> Result<(), String> {
+            if self.fail_save {
+                return Err("disk full".into());
+            }
+            *self.settings.lock() = settings.clone();
+            Ok(())
+        }
+        fn is_registered(&self) -> Result<bool, String> {
+            Ok(self.registered.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        fn set_registered(&self, enabled: bool, _endpoint: &str) -> Result<(), String> {
+            if self.fail_register {
+                return Err("service manager refused".into());
+            }
+            self.registered
+                .store(enabled, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// What a paired administrator's switch does: the configure RPC's answer
+    /// and every config the running host was sent, in order.
+    async fn configure_remotely(
+        store: &Arc<FakeStore>,
+        updated: TerminalHostSettings,
+    ) -> (Result<TerminalHostStatus, String>, Vec<TerminalHostConfig>) {
+        let (client, mut host) = tokio::io::duplex(65536);
+        let running_host = tokio::spawn(async move {
+            let mut configs = Vec::new();
+            while let Ok(Some(frame)) = read_frame(&mut host).await {
+                assert_eq!(frame.kind, FrameKind::Hello);
+                let mut payload: serde_json::Value =
+                    serde_json::from_slice(&frame.payload).unwrap();
+                configs.push(serde_json::from_value(payload["config"].take()).unwrap());
+                write_frame(
+                    &mut host,
+                    &TerminalFrame::command(
+                        FrameKind::Ack,
+                        Uuid::nil(),
+                        frame.sequence,
+                        b"{}".to_vec(),
+                    ),
+                )
+                .await
+                .unwrap();
+            }
+            configs
+        });
+        let answer = configure_over_host_stream(Box::pin(client), store.clone(), updated).await;
+        (answer, running_host.await.unwrap())
+    }
+
+    fn at_login_with_remote_access() -> TerminalHostSettings {
+        TerminalHostSettings {
+            start_at_login: true,
+            allow_remote_access: true,
+            ..TerminalHostSettings::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_remote_switch_registers_the_login_start_and_saves_it() {
+        let store = Arc::new(FakeStore::default());
+        let updated = at_login_with_remote_access();
+        let (answer, configs) = configure_remotely(&store, updated.clone()).await;
+        assert!(answer.unwrap().settings.start_at_login);
+        assert_eq!(configs.len(), 1);
+        assert_eq!(store.is_registered(), Ok(true));
+        assert_eq!(*store.settings.lock(), updated);
+
+        let (answer, _) = configure_remotely(&store, TerminalHostSettings::default()).await;
+        answer.unwrap();
+        assert_eq!(store.is_registered(), Ok(false));
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_registration_puts_the_running_host_back() {
+        let store = Arc::new(FakeStore {
+            fail_register: true,
+            ..FakeStore::default()
+        });
+        let (answer, configs) = configure_remotely(&store, at_login_with_remote_access()).await;
+        assert_eq!(answer.unwrap_err(), "service manager refused");
+        let sent: Vec<_> = configs
+            .iter()
+            .map(|config| serde_json::to_value(config).unwrap())
+            .collect();
+        let of = |settings: TerminalHostSettings| {
+            serde_json::to_value(settings.host_config().unwrap()).unwrap()
+        };
+        assert_eq!(
+            sent,
+            [
+                of(at_login_with_remote_access()),
+                of(TerminalHostSettings::default())
+            ]
+        );
+        assert_eq!(*store.settings.lock(), TerminalHostSettings::default());
+    }
+
+    #[tokio::test]
+    async fn settings_that_cannot_be_saved_leave_no_login_registration() {
+        let store = Arc::new(FakeStore {
+            fail_save: true,
+            ..FakeStore::default()
+        });
+        let (answer, configs) = configure_remotely(&store, at_login_with_remote_access()).await;
+        assert_eq!(answer.unwrap_err(), "disk full");
+        assert_eq!(store.is_registered(), Ok(false));
+        assert_eq!(configs.len(), 2, "the host got its old settings back");
+    }
 
     #[tokio::test]
     async fn old_host_keeps_existing_sessions_and_refuses_unresolvable_remote_spawns() {
