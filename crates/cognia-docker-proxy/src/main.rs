@@ -17,7 +17,10 @@ async fn main() -> Result<(), String> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-    let config = ProxyConfig::from_lookup(|key| std::env::var(key).ok())?;
+    run(ProxyConfig::from_lookup(|key| std::env::var(key).ok())?).await
+}
+
+async fn run(config: ProxyConfig) -> Result<(), String> {
     let proxy = Proxy::with_max_concurrent(
         config.role.clone(),
         config.upstream.clone(),
@@ -94,5 +97,45 @@ async fn main() -> Result<(), String> {
                 });
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The socket is the door to the Docker daemon: whoever is not on the list
+    /// is hung up on before a byte is read.
+    #[tokio::test]
+    async fn a_caller_that_is_not_listed_is_hung_up_on() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("docker.sock");
+        let listen = format!("unix://{}", socket.display());
+        // Nobody runs under it, and neither does this test.
+        let stranger = (u32::MAX - 7).to_string();
+        let config = ProxyConfig::from_lookup(|key| match key {
+            "COGNIA_DOCKER_PROXY_LISTEN" => Some(listen.clone()),
+            "COGNIA_DOCKER_PROXY_ALLOWED_UIDS" => Some(stranger.clone()),
+            "COGNIA_DEPLOYMENT_ID" => Some("org-a".into()),
+            "COGNIA_WORKSPACES_VOLUME" => Some("org-a_workspaces".into()),
+            _ => None,
+        })
+        .unwrap();
+        let serving = tokio::spawn(run(config));
+        let mut stream = loop {
+            match tokio::net::UnixStream::connect(&socket).await {
+                Ok(stream) => break stream,
+                Err(_) if !serving.is_finished() => tokio::task::yield_now().await,
+                Err(error) => panic!("{error}: {:?}", serving.await),
+            }
+        };
+        let _ = stream
+            .write_all(b"GET /_ping HTTP/1.1\r\nhost: d\r\n\r\n")
+            .await;
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer).await;
+        serving.abort();
+        assert_eq!(answer, b"");
     }
 }

@@ -4,6 +4,17 @@
 #[cfg(unix)]
 #[tokio::main]
 async fn main() -> Result<(), String> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+    run(|key| std::env::var(key).ok()).await
+}
+
+#[cfg(unix)]
+async fn run(lookup: impl Fn(&str) -> Option<String>) -> Result<(), String> {
     use std::sync::Arc;
 
     use cognia_desktop_gateway::config::{self, Config};
@@ -13,16 +24,10 @@ async fn main() -> Result<(), String> {
     use cognia_desktop_gateway::outbound::{self, Allowance};
     use cognia_host_service::local_socket;
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
     config::refuse_forwarding(std::fs::read_to_string(config::IP_FORWARD).ok().as_deref())?;
-    let config = Config::from_lookup(|key| std::env::var(key).ok())?;
+    let config = Config::from_lookup(&lookup)?;
     // An organization behind its own proxy names it with HTTPS_PROXY.
-    cognia_exec_sandbox::net_proxy::install_upstream_policy(None, |key| std::env::var(key).ok())?;
+    cognia_exec_sandbox::net_proxy::install_upstream_policy(None, &lookup)?;
     let state = |e: std::io::Error| format!("{}: {e}", config.state_dir.display());
     std::fs::create_dir_all(&config.state_dir).map_err(state)?;
     let store = DomainStore::new(&config.state_dir);
@@ -57,4 +62,26 @@ async fn main() -> Result<(), String> {
 #[cfg(not(unix))]
 fn main() -> Result<(), String> {
     Err("cognia-desktop-gateway needs Unix sockets".into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    /// A list that cannot be read must stop the start: answering with none
+    /// allowed would hide the damage, and desktops would seem to work.
+    #[tokio::test]
+    async fn an_unreadable_domain_list_stops_the_start() {
+        let state = tempfile::tempdir().unwrap();
+        std::fs::write(state.path().join("domains.json"), "{").unwrap();
+        let socket = state.path().join("control.sock");
+        let started = super::run(|key| match key {
+            "COGNIA_DESKTOP_GATEWAY_LISTEN" => Some("127.0.0.1:0".into()),
+            "COGNIA_DESKTOP_GATEWAY_SOCKET" => Some(socket.display().to_string()),
+            "COGNIA_DESKTOP_GATEWAY_ALLOWED_UIDS" => Some("10001".into()),
+            "COGNIA_DESKTOP_GATEWAY_STATE_DIR" => Some(state.path().display().to_string()),
+            "COGNIA_DESKTOP_SUBNET" => Some("10.213.0.0/16".into()),
+            _ => None,
+        });
+        assert!(started.await.is_err());
+        assert!(!socket.exists());
+    }
 }

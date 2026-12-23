@@ -85,4 +85,19 @@ mod linux {
         );
         socket::serve(listener, config.allowed_uids, service).await
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::lock;
+
+        /// Two services on one directory would each hand out the same disk.
+        #[test]
+        fn one_process_at_a_time_holds_the_disks() {
+            let dir = tempfile::tempdir().unwrap();
+            let held = lock(dir.path()).unwrap();
+            assert!(lock(dir.path()).unwrap_err().contains("in use"));
+            drop(held);
+            lock(dir.path()).unwrap();
+        }
+    }
 }
