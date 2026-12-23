@@ -86,6 +86,7 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
   private _processing = false
   private _hadWrite = false
   private _touchedAutoInc = false
+  private _staging = false
 
   constructor(
     storeNames: string[],
@@ -302,6 +303,10 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
     try {
       // Staging writes side files, so it needs the same ownership as the row.
       this._engine.assertWritable()
+      if (!this._staging) {
+        this._staging = true
+        this._engine.beginStaging()
+      }
       staged = await item.preStage!()
     } catch (err) {
       stageFailed = true
@@ -507,6 +512,7 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
       }
     } catch (error) {
       if (conn && this.mode !== "readonly") this._rollback()
+      this._endStaging()
       this.error = toDomException(error)
       this.db._onTransactionFinished(this, null)
       const abortEv = new SqliteEvent("abort", { bubbles: true, cancelable: false })
@@ -515,6 +521,7 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
       return
     }
 
+    this._endStaging()
     const committedStores = this.mode === "readonly" ? null : this._mutatedStores
     this.db._onTransactionFinished(this, committedStores)
     const completeEv = new SqliteEvent("complete", { bubbles: false, cancelable: false })
@@ -535,6 +542,13 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
     this._abortWithError(null)
   }
 
+  /** The rows that refer to staged side files are committed, or never will be. */
+  private _endStaging(): void {
+    if (!this._staging) return
+    this._staging = false
+    this._engine.endStaging()
+  }
+
   private _rollback(): void {
     this._engine.rollbackWrite(this.mode === "versionchange" || this._touchedAutoInc)
   }
@@ -553,6 +567,7 @@ export class SqliteIDBTransaction extends SqliteEventTarget implements StoreTran
         this._rollback()
       }
     }
+    this._endStaging()
 
     // Cancel all remaining pending requests with AbortError.
     const pending = this._requests.splice(0)

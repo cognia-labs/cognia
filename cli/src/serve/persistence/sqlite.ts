@@ -22,14 +22,31 @@ import { DurabilityFault } from "./types"
 
 export { sqliteDir, sqliteFile }
 
-export function listAuxiliarySqliteFiles(root: string): string[] {
+function listStoreDirectory(root: string, includes: (entry: string) => boolean): string[] {
   const dir = sqliteDir(root)
   if (!fs.existsSync(dir)) return []
   return fs
     .readdirSync(dir)
-    .filter((entry) => entry.startsWith("db-") && entry.endsWith(".sqlite"))
+    .filter(includes)
     .sort()
     .map((entry) => path.join(dir, entry))
+}
+
+export function listAuxiliarySqliteFiles(root: string): string[] {
+  return listStoreDirectory(root, (entry) => entry.startsWith("db-") && entry.endsWith(".sqlite"))
+}
+
+/**
+ * Everything beside the primary store that may be a database, whatever its
+ * name: `stores` are the files the engine treats as one, and `staged` those an
+ * interrupted upgrade left unfinished.
+ */
+export function listSiblingDatabases(root: string): { stores: string[]; staged: string[] } {
+  const primary = path.basename(sqliteFile(root))
+  return {
+    stores: listStoreDirectory(root, (name) => name.endsWith(".sqlite") && name !== primary),
+    staged: listStoreDirectory(root, (name) => name.endsWith(".sqlite.migrating")),
+  }
 }
 
 const SQLITE_FILE_SUFFIXES = ["", "-wal", "-journal"]

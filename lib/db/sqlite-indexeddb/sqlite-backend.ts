@@ -19,14 +19,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { DatabaseSync, type StatementSync, type SQLInputValue } from "node:sqlite"
 
-import {
-  acquireWriterLease,
-  BINARY_PRUNE_GRACE_MS,
-  binaryDir,
-  pruneBinaries,
-  verifyBinarySync,
-  WriterBusyError,
-} from "./binary-store"
+import { BinaryCollector } from "./binary-collector"
+import { acquireWriterLease, binaryDir, verifyBinarySync, WriterBusyError } from "./binary-store"
 import { ConstraintError, DataError } from "./errors"
 import {
   canInjectKey,
@@ -39,20 +33,14 @@ import {
   type SqliteIDBKeyRange,
   valueToKey,
 } from "./key-codec"
-import {
-  collectBinaryRefsFromValue,
-  decodeStoredValue,
-  type PreparedValue,
-  VALUE_CODEC_ENVELOPE,
-} from "./value-codec"
+import { openReadOnlySqlite, SQLITE_IDB_SCHEMA_FORMAT } from "./sqlite-file"
+import { collectBinaryRefsFromValue, decodeStoredValue, type PreparedValue } from "./value-codec"
 
 const MAX_KEY_GENERATOR = 9007199254740992 // 2^53 (W3C IndexedDB §4.2)
 const DEFAULT_IDLE_READERS = 4
 const DEFAULT_CACHE_KIB = 16_000
 const DEFAULT_READER_CACHE_KIB = 4_000
 const DEFAULT_CHECKPOINT_EVERY_COMMITS = 500
-
-export const SQLITE_IDB_SCHEMA_FORMAT = "sqlite-idb-v1" as const
 
 const SCHEMA_DDL = `
 CREATE TABLE IF NOT EXISTS idb_meta (
@@ -209,10 +197,10 @@ export interface SqliteEngineOptions {
   maxIdleReaders?: number
   /** Acquire exclusive `.sqlite-writer.sqlite` kernel lease when `binaryRoot` is set. */
   acquireLease?: boolean
-  /** Run periodic WAL passive checkpoint every N commits (0 disables). */
+  /** Checkpoint the WAL and schedule a side-file sweep every N commits (0 disables). */
   checkpointEveryCommits?: number
-  /** A sibling may still be reading rows that disappeared from the latest commit. */
-  hasSiblingReaders?: () => boolean
+  /** Shared by the engines of one `binaryRoot`; an engine without one collects for itself. */
+  binaryCollector?: BinaryCollector
   /**
    * Throws when this process may no longer write the store. Checked before a
    * write transaction opens and again before it commits, so a table reference
@@ -296,11 +284,13 @@ export class SqliteDbEngine {
   private readonly readerCacheKiB: number
   private readonly maxIdleReaders: number
   private readonly checkpointEveryCommits: number
-  private readonly hasSiblingReaders?: () => boolean
+  private readonly binaryCollector?: BinaryCollector
 
   private readonly writer: ManagedConnection
   private readonly idleReaders: ManagedConnection[] = []
   private activeReaders = 0
+  private stagingTransactions = 0
+  private writeOpen = false
   private closed = false
   private releaseLease: (() => void) | null = null
   private commitSeq = 0
@@ -319,7 +309,14 @@ export class SqliteDbEngine {
     this.readerCacheKiB = opts.readerCacheKiB ?? DEFAULT_READER_CACHE_KIB
     this.maxIdleReaders = Math.max(0, opts.maxIdleReaders ?? DEFAULT_IDLE_READERS)
     this.checkpointEveryCommits = opts.checkpointEveryCommits ?? DEFAULT_CHECKPOINT_EVERY_COMMITS
-    this.hasSiblingReaders = opts.hasSiblingReaders
+    if (this.mode === "disk" && this.binaryWriteRoot) {
+      this.binaryCollector =
+        opts.binaryCollector ??
+        new BinaryCollector({
+          root: this.binaryWriteRoot,
+          mayRemove: () => !this.needsBinaries() && this.isWritable(),
+        })
+    }
 
     if (this.mode === "disk") {
       if (!this.filePath) {
@@ -402,6 +399,23 @@ export class SqliteDbEngine {
 
   activeReaderCount(): number {
     return this.activeReaders
+  }
+
+  /** A transaction is about to stage side files; `endStaging` once its rows are settled. */
+  beginStaging(): void {
+    this.stagingTransactions += 1
+  }
+
+  endStaging(): void {
+    this.stagingTransactions -= 1
+  }
+
+  /**
+   * Whether side files no committed row refers to are still in use: by a reader
+   * of an earlier commit, or by a transaction that staged them.
+   */
+  needsBinaries(): boolean {
+    return this.activeReaders > 0 || this.stagingTransactions > 0
   }
 
   /** Reload all database, store, and index metadata from SQLite (<1 ms). */
@@ -607,6 +621,7 @@ export class SqliteDbEngine {
     if (this.closed) throw new Error("SqliteDbEngine is closed.")
     this.assertWritable()
     this.writer.db.exec("BEGIN IMMEDIATE")
+    this.writeOpen = true
     return this.writer
   }
 
@@ -620,16 +635,19 @@ export class SqliteDbEngine {
         .run(String(sequence))
     }
     this.writer.db.exec("COMMIT")
+    this.writeOpen = false
     this.commitSeq = sequence
     if (this.mode === "disk" && this.checkpointEveryCommits > 0) {
       this.commitsSinceMaintain += 1
       if (this.commitsSinceMaintain >= this.checkpointEveryCommits) {
         this.commitsSinceMaintain = 0
         try {
-          this.maintain()
+          this.maintain(false)
         } catch {
           // Upkeep failure does not compromise already-committed durability.
         }
+        // The sweep reads every row in the worst case; the commit must not wait for it.
+        if (this.filePath) this.binaryCollector?.schedule(this.filePath)
       }
     }
     return this.commitSeq
@@ -641,6 +659,7 @@ export class SqliteDbEngine {
     } catch {
       // Already rolled back by SQLite.
     }
+    this.writeOpen = false
     if (reloadMeta) this.reloadMetadata()
   }
 
@@ -1496,10 +1515,15 @@ export class SqliteDbEngine {
 
   // ── Upkeep, Verification & Shutdown ────────────────────────────────────────
 
+  /** Checkpoint the WAL and, with `collectBinaries`, remove unreferenced side files now. */
   maintain(collectBinaries = true): MaintenanceResult {
     if (this.closed || this.mode !== "disk" || !this.isWritable()) {
       return { busy: false, logFrames: 0, checkpointedFrames: 0, prunedBinaries: [] }
     }
+    const prunedBinaries =
+      collectBinaries && this.filePath ? (this.binaryCollector?.collect(this.filePath) ?? []) : []
+    // SQLite refuses a checkpoint on a connection with an open transaction.
+    if (this.writeOpen) return { busy: true, logFrames: 0, checkpointedFrames: 0, prunedBinaries }
     // Use TRUNCATE only when no readers hold WAL read-marks; otherwise PASSIVE.
     const mode = this.activeReaders === 0 ? "TRUNCATE" : "PASSIVE"
     const res = this.writer.prepare(`PRAGMA wal_checkpoint(${mode})`).get() as {
@@ -1507,68 +1531,18 @@ export class SqliteDbEngine {
       log: number
       checkpointed: number
     }
-    const checkpoint = {
+    return {
       busy: res.busy !== 0,
       logFrames: Number(res.log ?? 0),
       checkpointedFrames: Number(res.checkpointed ?? 0),
+      prunedBinaries,
     }
-    const prunedBinaries = collectBinaries ? this.pruneUnreferencedBinaries() : []
-    return { ...checkpoint, prunedBinaries }
-  }
-
-  private pruneUnreferencedBinaries(): string[] {
-    if (this.replica || !this.binaryRoot || !this.filePath?.endsWith(".sqlite")) return []
-    if (this.activeReaders > 0 || this.hasSiblingReaders?.()) return []
-    // A migration stages a new store beside the canonical one with the same
-    // binaryRoot. Only the canonical SQLite directory can authorize deletion.
-    const sqliteDir = path.resolve(this.binaryRoot, "sqlite")
-    const currentFile = path.resolve(this.filePath)
-    if (path.dirname(currentFile) !== sqliteDir) return []
-    const dir = binaryDir(this.binaryRoot)
-    const now = Date.now()
-    if (
-      !fs.existsSync(dir) ||
-      !fs.readdirSync(dir).some((name) => {
-        const stat = fs.statSync(path.join(dir, name), { throwIfNoEntry: false })
-        return stat && now - stat.mtimeMs >= BINARY_PRUNE_GRACE_MS
-      })
-    ) {
-      return []
-    }
-    const refs = new Set<string>()
-    // All databases share binary/<sha256>, including plugins and FusionDB
-    // that have not yet been opened since the last restart.
-    try {
-      const files = fs.readdirSync(sqliteDir)
-      if (!files.includes(path.basename(currentFile))) return []
-      for (const name of files) {
-        if (name.endsWith(".sqlite.migrating")) return []
-        if (!name.endsWith(".sqlite")) continue
-        const file = path.join(sqliteDir, name)
-        const db = file === currentFile ? this.writer.db : openReadOnlySqlite(file)
-        try {
-          const format = db.prepare("SELECT value FROM idb_meta WHERE key = 'format'").get()
-          if (format?.value !== SQLITE_IDB_SCHEMA_FORMAT) return []
-          const rows = db.prepare(
-            `SELECT value FROM idb_records WHERE value_codec = ${VALUE_CODEC_ENVELOPE}`
-          )
-          for (const row of rows.iterate()) {
-            collectBinaryRefsFromValue(row.value as Uint8Array, VALUE_CODEC_ENVELOPE, refs)
-          }
-        } finally {
-          if (db !== this.writer.db) db.close()
-        }
-      }
-    } catch {
-      // A missing, busy or unreadable sibling makes the keep set incomplete.
-      return []
-    }
-    return pruneBinaries(this.binaryRoot, refs, now)
   }
 
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.binaryCollector?.cancel()
     for (const reader of this.idleReaders) {
       try {
         reader.db.close()
@@ -1603,22 +1577,8 @@ export interface SqliteIdbVerifyResult {
   binaryRefCount: number
 }
 
-function openReadOnlySqlite(filePath: string): DatabaseSync {
-  let db: DatabaseSync | undefined
-  try {
-    db = new DatabaseSync(filePath, { readOnly: true })
-    // Probe one lightweight pragma so Bun's lazy WAL-shm error (errcode 14) surfaces here.
-    db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get()
-    return db
-  } catch (error) {
-    db?.close()
-    const code = (error as { errcode?: number }).errcode
-    if (code === 14 && !fs.existsSync(`${filePath}-wal`)) {
-      return new DatabaseSync(`file:${encodeURI(filePath)}?immutable=1`, { readOnly: true })
-    }
-    throw error
-  }
-}
+/** A damaged store names this many side files; the count covers the rest. */
+const REPORTED_BINARY_FAULTS = 20
 
 /** What a verification failure is about. `indexes` is derived from `records` and holds no data. */
 export type SqliteIdbCheck = "physical" | "records" | "binaries" | "indexes"
@@ -1640,7 +1600,8 @@ export class SqliteIdbVerifyError extends Error {
  * entry against the record it was derived from. SQLite itself only checks that
  * its own B-trees agree, so an IndexedDB index can miss rows in a sound file.
  *
- * @throws {SqliteIdbVerifyError} `indexes` only when everything else is sound.
+ * @throws {SqliteIdbVerifyError} `indexes` only when everything else is sound;
+ * `binaries` names every missing or damaged side file with a store that needs it.
  */
 export function verifySqliteIdbFile(filePath: string, binaryRoot?: string): SqliteIdbVerifyResult {
   let check: SqliteIdbCheck = "physical"
@@ -1683,10 +1644,21 @@ export function verifySqliteIdbFile(filePath: string, binaryRoot?: string): Sqli
       )
       .all() as Array<{ name: string; version: number; store_count: number }>
 
+    const storeNames = new Map(
+      (
+        db
+          .prepare(
+            "SELECT s.id, d.name || '.' || s.name AS label FROM idb_object_stores s " +
+              "JOIN idb_databases d ON d.id = s.database_id"
+          )
+          .all() as Array<{ id: number; label: string }>
+      ).map((row) => [row.id, row.label])
+    )
     const indexes = new IndexEntryVerifier(db)
     check = "records"
     let recordCount = 0
     const verifiedBinaries = new Set<string>()
+    const damagedBinaries = new Map<string, string>()
     for (const row of db
       .prepare("SELECT row_id, object_store_id, key, value, value_codec FROM idb_records")
       .iterate() as Iterable<{
@@ -1699,16 +1671,34 @@ export function verifySqliteIdbFile(filePath: string, binaryRoot?: string): Sqli
       recordCount += 1
       decodeIdbKey(row.key)
       if (binaryRoot) {
+        let readable = true
         for (const ref of collectBinaryRefsFromValue(row.value, row.value_codec, new Set())) {
-          if (verifiedBinaries.has(ref)) continue
-          check = "binaries"
-          const file = path.join(binaryDir(binaryRoot), ref)
-          verifyBinarySync(binaryRoot, ref, fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0)
-          verifiedBinaries.add(ref)
-          check = "records"
+          if (!verifiedBinaries.has(ref) && !damagedBinaries.has(ref)) {
+            try {
+              const file = path.join(binaryDir(binaryRoot), ref)
+              const size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0
+              verifyBinarySync(binaryRoot, ref, size)
+              verifiedBinaries.add(ref)
+            } catch (error) {
+              const store = storeNames.get(row.object_store_id) ?? "unknown store"
+              damagedBinaries.set(
+                ref,
+                `${store}: ${error instanceof Error ? error.message : String(error)}`
+              )
+            }
+          }
+          if (damagedBinaries.has(ref)) readable = false
         }
+        // The value cannot be decoded, and its index entries depend on it.
+        if (!readable) continue
       }
       indexes.add(row, decodeStoredValue(row.value, row.value_codec, binaryRoot))
+    }
+    if (damagedBinaries.size > 0) {
+      check = "binaries"
+      const named = [...damagedBinaries.values()].slice(0, REPORTED_BINARY_FAULTS)
+      const rest = damagedBinaries.size - named.length
+      throw new Error(named.join("; ") + (rest > 0 ? `; and ${rest} more` : ""))
     }
     check = "indexes"
     indexes.assertConsistent()

@@ -10,6 +10,7 @@ import path from "node:path"
 
 import { isPluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 
+import { BinaryCollector } from "./binary-collector"
 import {
   AbortError,
   SqliteEvent,
@@ -33,6 +34,7 @@ import {
   type MaintenanceResult,
   type SqliteEngineOptions,
 } from "./sqlite-backend"
+import { readDatabaseInfo } from "./sqlite-file"
 
 const MAX_SAFE_IDB_VERSION = Number.MAX_SAFE_INTEGER // 2^53 - 1
 
@@ -116,11 +118,31 @@ export class SqliteIDBFactory implements IDBFactory {
   private readonly coordinators = new Map<string, DatabaseCoordinator>()
   private readonly opQueues = new Map<string, Promise<void>>()
   private readonly committedListeners = new Set<CommittedStoresListener>()
+  private readonly binaryCollector?: BinaryCollector
   private primaryOwnerName: string | null = null
   private closed = false
 
   constructor(options: SqliteIDBFactoryOptions = { mode: "memory" }) {
     this.options = options
+    if (options.mode === "disk" && options.binaryRoot && !options.replica) {
+      this.binaryCollector = new BinaryCollector({
+        root: options.binaryRoot,
+        mayRemove: () => this.mayRemoveBinaries(),
+      })
+    }
+  }
+
+  /** The databases share the side files, so all of them have to be done with one. */
+  private mayRemoveBinaries(): boolean {
+    for (const engine of this.engines.values()) {
+      if (!engine.isClosed() && engine.mode === "disk" && engine.needsBinaries()) return false
+    }
+    try {
+      this.options.assertWritable?.()
+      return !this.closed
+    } catch {
+      return false
+    }
   }
 
   onCommittedStores(listener: CommittedStoresListener): () => void {
@@ -188,14 +210,12 @@ export class SqliteIDBFactory implements IDBFactory {
       acquireLease: resolved.isPrimary && Boolean(this.options.acquirePrimaryLease),
       checkpointEveryCommits: this.options.checkpointEveryCommits,
       ...(resolved.mode === "disk"
-        ? { assertWritable: this.options.assertWritable, replica: this.options.replica }
+        ? {
+            assertWritable: this.options.assertWritable,
+            replica: this.options.replica,
+            binaryCollector: this.binaryCollector,
+          }
         : {}),
-      hasSiblingReaders: () => {
-        for (const sibling of this.engines.values()) {
-          if (sibling.mode === "disk" && sibling.activeReaderCount() > 0) return true
-        }
-        return false
-      },
     })
     this.engines.set(dbName, engine)
     return engine
@@ -239,45 +259,28 @@ export class SqliteIDBFactory implements IDBFactory {
 
   async databases(): Promise<IDBDatabaseInfo[]> {
     const found = new Map<string, number>()
-
-    // 1. Live in-process coordinators / engines
+    const openFiles = new Set<string>()
     for (const [name, engine] of this.engines) {
       if (engine.isClosed()) continue
-      const meta = engine.getDatabaseMeta(name)
-      if (meta && meta.version > 0) found.set(name, meta.version)
+      if (engine.filePath) openFiles.add(path.basename(engine.filePath))
+      for (const info of engine.listDatabases()) {
+        if (info.version > 0 && (engine.filePath || info.name === name)) {
+          found.set(info.name, info.version)
+        }
+      }
     }
 
-    // 2. Discover unopened disk SQLite files in sqliteDir (e.g. cold boot probe)
-    if (
-      this.options.mode === "disk" &&
-      this.options.sqliteDir &&
-      fs.existsSync(this.options.sqliteDir)
-    ) {
-      const { DatabaseSync } = await import("node:sqlite")
-      for (const entry of fs.readdirSync(this.options.sqliteDir)) {
-        if (!entry.endsWith(".sqlite")) continue
-        const full = path.join(this.options.sqliteDir, entry)
-        let db: InstanceType<typeof DatabaseSync> | undefined
+    // Databases nobody opened since the start exist only as files.
+    const { mode, sqliteDir } = this.options
+    if (mode === "disk" && sqliteDir && fs.existsSync(sqliteDir)) {
+      for (const entry of fs.readdirSync(sqliteDir)) {
+        if (!entry.endsWith(".sqlite") || openFiles.has(entry)) continue
         try {
-          db = new DatabaseSync(full, { readOnly: true })
-          const hasTable = db
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idb_databases'")
-            .get()
-          if (!hasTable) continue
-          const rows = db
-            .prepare("SELECT name, version FROM idb_databases WHERE version > 0")
-            .all() as Array<{ name: string; version: number }>
-          for (const r of rows) {
-            if (!found.has(String(r.name))) found.set(String(r.name), Number(r.version))
+          for (const { name, version } of readDatabaseInfo(path.join(sqliteDir, entry))) {
+            if (!found.has(name)) found.set(name, version)
           }
         } catch {
-          // Ignore unreadable or non-IDB files.
-        } finally {
-          try {
-            db?.close()
-          } catch {
-            // ignore
-          }
+          // Unreadable, or not a SQLite file.
         }
       }
     }
@@ -571,6 +574,8 @@ export class SqliteIDBFactory implements IDBFactory {
   private removeDatabaseStorage(dbName: string): void {
     const engine = this.engines.get(dbName)
     if (this.options.mode === "disk") this.options.assertWritable?.()
+    // Windows cannot remove a file the sweep still reads.
+    this.binaryCollector?.cancel()
     if (engine && !engine.isClosed()) {
       const filePath = engine.filePath
       const isPrimary = this.primaryOwnerName === dbName
@@ -639,13 +644,18 @@ export class SqliteIDBFactory implements IDBFactory {
     return undefined
   }
 
-  maintainAll(): MaintenanceResult[] {
+  /**
+   * Checkpoint every open store and remove unreferenced side files: before
+   * returning, or with `"background"` in later tasks that report nothing.
+   */
+  maintainAll(sweep: "now" | "background" = "now"): MaintenanceResult[] {
     const results: MaintenanceResult[] = []
     for (const engine of this.engines.values()) {
-      if (!engine.isClosed() && engine.mode === "disk") {
-        // One sweep covers every SQLite file sharing this factory's binary root.
-        results.push(engine.maintain(results.length === 0))
-      }
+      if (engine.isClosed() || !engine.filePath) continue
+      // One sweep covers every SQLite file sharing this factory's binary root.
+      const first = results.length === 0
+      results.push(engine.maintain(first && sweep === "now"))
+      if (first && sweep === "background") this.binaryCollector?.schedule(engine.filePath)
     }
     return results
   }
@@ -669,6 +679,7 @@ export class SqliteIDBFactory implements IDBFactory {
   closeAll(): void {
     if (this.closed) return
     this.closed = true
+    this.binaryCollector?.cancel()
     for (const coordinator of this.coordinators.values()) {
       for (const conn of [...coordinator.connections]) {
         conn._forceClose()

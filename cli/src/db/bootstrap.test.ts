@@ -7,6 +7,7 @@ import path from "node:path"
 
 import Dexie from "dexie"
 import { isValidDexieSchemaString, prepareBuiltinPluginSchema } from "./bootstrap"
+import { pruneBinaries } from "@/lib/db/sqlite-indexeddb"
 import { getRecentErrorLogs } from "@/packages/logging/src/recent-errors"
 
 import {
@@ -2664,6 +2665,27 @@ describe("the on-disk store while another process owns it", () => {
 
     await follower.dispose()
     expect(replicas()).toEqual([])
+  })
+
+  it("keeps the attachments a follower's copy refers to until the follower is gone", async () => {
+    const sqliteRoot = path.join(home, "sqlite-db")
+    const bytes = new Uint8Array(24 * 1024).fill(3)
+    const owner = await ensureCliDb({ home })
+    await (await memories()).put({ id: "file", attachment: new Blob([bytes]) })
+    await owner.dispose()
+    await resetDatabases()
+    takeOverLock()
+    const follower = await ensureCliDb({ home })
+
+    // The owner deleted the row long ago and collects what nothing refers to.
+    const [ref] = fs.readdirSync(path.join(sqliteRoot, "binary"))
+    fs.utimesSync(path.join(sqliteRoot, "binary", ref), 1, 1)
+    expect(pruneBinaries(sqliteRoot, new Set())).toEqual([])
+    const row = (await (await memories()).get("file")) as { attachment: Blob }
+    expect(new Uint8Array(await row.attachment.arrayBuffer())).toEqual(bytes)
+
+    await follower.dispose()
+    expect(pruneBinaries(sqliteRoot, new Set())).toEqual([ref])
   })
 
   it("refuses /remember in a follower instead of saving into its copy", async () => {

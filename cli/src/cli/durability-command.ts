@@ -101,6 +101,9 @@ async function runVerify(root: string, out: OutputSink, json: boolean): Promise<
   out.write(
     `sqlite:          ${status.sqlitePresent ? `present (sequence ${status.sqliteSequence ?? "-"})` : "absent"}\n`
   )
+  for (const { file, reason } of status.unscanned) {
+    out.write(`not checked:     ${file} (${reason})\n`)
+  }
   for (const fault of status.faults) {
     out.error(
       `fault ${fault.code}${fault.sequence === null ? "" : ` @${fault.sequence}`}: ${fault.message}\n`

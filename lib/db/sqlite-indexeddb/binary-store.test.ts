@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -6,8 +7,10 @@ import {
   acquireWriterLease,
   binaryDir,
   hasLiveWriter,
+  holdBinaries,
   pruneBinaries,
   readBinarySync,
+  removeBinaries,
   retainBinaryAsync,
   writeBinaryAsync,
   writeBinarySync,
@@ -95,5 +98,39 @@ describe("sqlite-indexeddb binary-store", () => {
     expect(pruneBinaries(root, new Set([refA]), Date.now() + 10_000, 0)).toEqual([refB])
     expect(fs.existsSync(path.join(binaryDir(root), refA))).toBe(true)
     expect(fs.existsSync(path.join(binaryDir(root), refB))).toBe(false)
+  })
+
+  it("removes only the named files whose grace period is over", () => {
+    const refs = [1, 2, 3].map((fill) => writeBinarySync(root, new Uint8Array([fill])))
+    for (const ref of refs.slice(0, 2)) fs.utimesSync(path.join(binaryDir(root), ref), 1, 1)
+    expect(removeBinaries(root, [refs[0], refs[2], "0".repeat(64)])).toEqual([refs[0]])
+    expect(fs.readdirSync(binaryDir(root)).sort()).toEqual([refs[1], refs[2]].sort())
+  })
+
+  it("removes nothing until the last holder lets go", () => {
+    const ref = writeBinarySync(root, new Uint8Array([1]))
+    fs.utimesSync(path.join(binaryDir(root), ref), 1, 1)
+    const first = holdBinaries(root)
+    const second = holdBinaries(root)
+    expect(pruneBinaries(root, new Set())).toEqual([])
+    first()
+    first()
+    expect(pruneBinaries(root, new Set())).toEqual([])
+    second()
+    expect(pruneBinaries(root, new Set())).toEqual([ref])
+  })
+
+  it("shows its hold to other processes", () => {
+    const script =
+      'const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);' +
+      'try { db.exec("BEGIN EXCLUSIVE"); console.log("free") } catch (e) { console.log(e.errcode) }'
+    const attempt = () =>
+      spawnSync(process.execPath, ["-e", script, path.join(root, ".binary-readers.lock")], {
+        encoding: "utf8",
+      }).stdout.trim()
+    const release = holdBinaries(root)
+    expect(attempt()).toBe("5")
+    release()
+    expect(attempt()).toBe("free")
   })
 })

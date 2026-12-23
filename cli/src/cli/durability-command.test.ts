@@ -176,6 +176,7 @@ describe("durability verify", () => {
           { file: "store.sqlite", sequence: 1, recordCount: 1, binaryRefCount: 0, fault: null },
         ],
         faults: [],
+        unscanned: [],
       },
     ])
     expect(treeBytes(root)).toEqual(before)

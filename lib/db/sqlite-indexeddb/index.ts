@@ -24,6 +24,7 @@ export {
   BINARY_PRUNE_GRACE_MS,
   binaryDir,
   hasLiveWriter,
+  holdBinaries,
   INLINE_BINARY_LIMIT,
   pruneBinaries,
   readBinarySync,
@@ -65,9 +66,10 @@ export {
   type IdbValidKey,
 } from "./key-codec"
 
+export { SQLITE_IDB_SCHEMA_FORMAT } from "./sqlite-file"
+
 export {
   compactSqliteIdbFile,
-  SQLITE_IDB_SCHEMA_FORMAT,
   SqliteDbEngine,
   SqliteIdbVerifyError,
   verifySqliteIdbFile,

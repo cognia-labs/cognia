@@ -26,7 +26,7 @@ import {
   detectStoreFormat,
   LEGACY_V5_ROWS_TABLE,
 } from "./legacy-sqlite-v5-migration"
-import { copyStableSqliteFiles, listAuxiliarySqliteFiles } from "./sqlite"
+import { copyStableSqliteFiles, listSiblingDatabases } from "./sqlite"
 import { DURABILITY_BACKEND, DurabilityFault, type DurabilityBackendId } from "./types"
 
 export interface DurabilityFaultRecord {
@@ -56,6 +56,8 @@ export interface DurabilityStatus {
   stores: DurabilityStoreStatus[]
   /** Failures of the root and of every store in `stores`. */
   faults: DurabilityFaultRecord[]
+  /** Files in `<root>/sqlite` this inspection did not read, and why. */
+  unscanned: Array<{ file: string; reason: string }>
 }
 
 function describeFault(error: unknown): DurabilityFaultRecord {
@@ -193,7 +195,19 @@ function verifyLegacySqliteV5Stream(copyFile: string, binaryRoot: string): numbe
   }
 }
 
+/** Inspect one store, or throw what is wrong with it. */
 function inspectStore(root: string, file: string): Omit<DurabilityStoreStatus, "fault"> {
+  try {
+    return inspectStoreCopy(root, file)
+  } catch (error) {
+    // A Host that is running may have deleted the row, and later its side file,
+    // after the copy was made. A file that is really lost fails again.
+    if (!(error instanceof SqliteIdbVerifyError) || error.check !== "binaries") throw error
+    return inspectStoreCopy(root, file)
+  }
+}
+
+function inspectStoreCopy(root: string, file: string): Omit<DurabilityStoreStatus, "fault"> {
   return withStableCopy(file, (copyFile) => {
     const format = detectStoreFormat(copyFile)
     if (format === "sqlite-idb-v1") {
@@ -234,6 +248,7 @@ export async function verifyDurability(root: string): Promise<DurabilityStatus> 
     sqliteSequence: null,
     stores: [],
     faults: [],
+    unscanned: [],
   }
   let files: string[]
   try {
@@ -243,7 +258,12 @@ export async function verifyDurability(root: string): Promise<DurabilityStatus> 
     if (!status.sqlitePresent) {
       throw new DurabilityFault("store-corrupt", `no SQLite store at ${primary}`)
     }
-    files = [primary, ...listAuxiliarySqliteFiles(root)]
+    const { stores, staged } = listSiblingDatabases(root)
+    files = [primary, ...stores]
+    status.unscanned = staged.map((file) => ({
+      file: path.basename(file),
+      reason: "unfinished copy of an interrupted store upgrade",
+    }))
   } catch (error) {
     status.faults.push(describeFault(error))
     return status

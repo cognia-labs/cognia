@@ -107,6 +107,39 @@ describe("sqlite-indexeddb idb-factory", () => {
     }
   })
 
+  it("lists unopened databases without leaving files and asks open ones directly", async () => {
+    const options = { mode: "disk", sqliteDir: path.join(root, "sqlite") } as const
+    const names = ["CogniaDB", "CogniaDB-router-fusion-v1"]
+    const open = (factory: SqliteIDBFactory, name: string) =>
+      new Promise<void>((resolve, reject) => {
+        const request = factory.open(name, 3)
+        request.onsuccess = () => resolve()
+        request.onerror = () => reject(request.error)
+      })
+    const seed = new SqliteIDBFactory(options)
+    for (const name of names) await open(seed, name)
+    seed.closeAll()
+    fs.writeFileSync(path.join(options.sqliteDir, "db-broken.sqlite"), "not a database")
+    const files = fs.readdirSync(options.sqliteDir)
+
+    const factory = new SqliteIDBFactory(options)
+    const byName = (list: IDBDatabaseInfo[]) => list.map((info) => info.name).sort()
+    try {
+      expect(byName(await factory.databases())).toEqual(names)
+      expect(fs.readdirSync(options.sqliteDir)).toEqual(files)
+
+      await open(factory, "CogniaDB")
+      const stat = jest.spyOn(fs, "statSync")
+      expect(byName(await factory.databases())).toEqual(names)
+      const probed = stat.mock.calls.map(([file]) => path.basename(String(file)))
+      expect(probed.filter((name) => name.endsWith(".sqlite-wal"))).toHaveLength(2)
+      expect(probed).not.toContain("store.sqlite-wal")
+    } finally {
+      jest.restoreAllMocks()
+      factory.closeAll()
+    }
+  })
+
   it("supports rebindable proxy switching from memory to disk", async () => {
     const proxy = createRebindableIdbFactory(new SqliteIDBFactory({ mode: "memory" }))
     const disk = new SqliteIDBFactory({
@@ -191,7 +224,11 @@ describe("sqlite-indexeddb idb-factory", () => {
       })
     type FileRow = { id: string; blob: Blob }
 
-    it("stores a held Blob again after its row was deleted and its file collected", async () => {
+    it.each([
+      ["the same database", "CogniaDB", (blob: Blob) => blob],
+      ["a sibling database", "CogniaDB-router-fusion-v1", (blob: Blob) => blob],
+      ["a copy of it", "CogniaDB", (blob: Blob) => new File([blob], "copy.bin")],
+    ])("stores a held Blob again after its file was collected: %s", async (_, target, reuse) => {
       const options = {
         mode: "disk",
         sqliteDir: path.join(root, "sqlite"),
@@ -208,20 +245,21 @@ describe("sqlite-indexeddb idb-factory", () => {
           fs.utimesSync(path.join(binaryDir(root), name), 1, 1)
         }
         expect(factory.maintainAll().flatMap((result) => result.prunedBinaries)).toHaveLength(1)
-        await run(db, "readwrite", (store) => store.put({ id: "b", blob: held.blob }))
+        const destination = target === "CogniaDB" ? db : await openFiles(factory, target)
+        await run(destination, "readwrite", (store) =>
+          store.put({ id: "b", blob: reuse(held.blob) })
+        )
+        expect(verifySqliteIdbFile(factory.getEngine(target)!.filePath!, root)).toMatchObject({
+          recordCount: 1,
+          binaryRefCount: 1,
+        })
       } finally {
         factory.closeAll()
       }
 
-      expect(verifySqliteIdbFile(path.join(options.sqliteDir, "store.sqlite"), root)).toMatchObject(
-        {
-          recordCount: 1,
-          binaryRefCount: 1,
-        }
-      )
       const reopened = new SqliteIDBFactory(options)
       try {
-        const db = await openFiles(reopened)
+        const db = await openFiles(reopened, target)
         const row = (await run(db, "readonly", (store) => store.get("b"))) as FileRow
         expect(new Uint8Array(await row.blob.arrayBuffer())).toEqual(bytes)
       } finally {

@@ -311,11 +311,104 @@ export function verifyBinarySync(root: string, reference: string, byteLength: nu
   readBinarySync(root, reference, byteLength)
 }
 
+/** Shared kernel lock of the processes that read side files through a copy of the store. */
+const BINARY_READERS_FILE = ".binary-readers.lock"
+
 /**
- * Remove side files (and abandoned `.tmp-` staging files) that `keep` does not
- * reference and whose mtime is older than `graceMs`. Fenced with `.backup-writer.sqlite`
- * so Host backups never lose a referenced binary mid-copy.
+ * Keep every side file in place for a process that is about to copy the store
+ * and read rows from the copy: the owner cannot see which files such a copy
+ * still needs. Take it before copying. The kernel drops it with the process.
  */
+export function holdBinaries(root: string): () => void {
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 })
+  const file = path.join(root, BINARY_READERS_FILE)
+  const db = new DatabaseSync(file)
+  try {
+    if (process.platform !== "win32") fs.chmodSync(file, 0o600)
+    // A read inside a transaction holds SQLite's SHARED lock until it ends.
+    // The timeout outlasts a removal that is already in progress.
+    db.exec("PRAGMA busy_timeout = 5000; BEGIN;")
+    db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get()
+  } catch (error) {
+    db.close()
+    throw error
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    db.close()
+  }
+}
+
+/** Shut out `holdBinaries` while files are removed; null while someone holds them. */
+function excludeBinaryHolders(root: string): (() => void) | null {
+  const file = path.join(root, BINARY_READERS_FILE)
+  // Whoever creates it from here on copies the store after this removal.
+  if (!fs.existsSync(file)) return () => {}
+  const db = new DatabaseSync(file)
+  try {
+    db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;")
+  } catch (error) {
+    db.close()
+    const code = (error as { errcode?: number }).errcode
+    if (code === 5 || code === 6) return null
+    throw error
+  }
+  return () => db.close()
+}
+
+/** Whether `name` in `binary/` is a side file or an abandoned staging file. */
+export function isCollectableBinary(name: string): boolean {
+  return SHA256_HEX.test(name) || name.startsWith(".tmp-")
+}
+
+/** Whether nothing wrote or retained the file during the last `graceMs`. */
+export function isBinaryAged(
+  root: string,
+  name: string,
+  now: number,
+  graceMs: number = BINARY_PRUNE_GRACE_MS
+): boolean {
+  const stat = fs.statSync(path.join(binaryDir(root), name), { throwIfNoEntry: false })
+  return stat !== undefined && now - stat.mtimeMs >= graceMs
+}
+
+/**
+ * Remove the files in `names` whose grace period is over, and return them.
+ * Removes nothing while a Host backup copies the store (`.backup-writer.sqlite`)
+ * or a follower reads a copy of it (`holdBinaries`).
+ */
+export function removeBinaries(
+  root: string,
+  names: Iterable<string>,
+  now: number = Date.now(),
+  graceMs: number = BINARY_PRUNE_GRACE_MS
+): string[] {
+  const releases: Array<() => void> = []
+  try {
+    const releaseHolders = excludeBinaryHolders(root)
+    if (!releaseHolders) return []
+    releases.push(releaseHolders)
+    releases.push(acquireWriterLease(root, "backup"))
+    releases.push(acquireWriterLease(root, "binary", { shared: true }))
+    const removed: string[] = []
+    for (const name of names) {
+      if (!isBinaryAged(root, name, now, graceMs)) continue
+      fs.rmSync(path.join(binaryDir(root), name), { force: true })
+      removed.push(name)
+    }
+    if (removed.length > 0) syncDirectorySync(binaryDir(root))
+    return removed.sort()
+  } catch (error) {
+    if (error instanceof WriterBusyError) return []
+    throw error
+  } finally {
+    for (const release of releases.reverse()) release()
+  }
+}
+
+/** Remove every side and staging file that `keep` does not list; see `removeBinaries`. */
 export function pruneBinaries(
   root: string,
   keep: ReadonlySet<string>,
@@ -324,38 +417,11 @@ export function pruneBinaries(
 ): string[] {
   const dir = binaryDir(root)
   if (!fs.existsSync(dir)) return []
-  let releaseBackup: () => void
-  try {
-    releaseBackup = acquireWriterLease(root, "backup")
-  } catch (error) {
-    if (error instanceof WriterBusyError) return []
-    throw error
-  }
-  try {
-    let releaseBinary: () => void
-    try {
-      releaseBinary = acquireWriterLease(root, "binary", { shared: true })
-    } catch (error) {
-      if (error instanceof WriterBusyError) return []
-      throw error
-    }
-    try {
-      const removed: string[] = []
-      for (const name of fs.readdirSync(dir)) {
-        if (keep.has(name)) continue
-        if (!SHA256_HEX.test(name) && !name.startsWith(".tmp-")) continue
-        const file = path.join(dir, name)
-        const stat = fs.statSync(file, { throwIfNoEntry: false })
-        if (!stat || now - stat.mtimeMs < graceMs) continue
-        fs.rmSync(file, { force: true })
-        removed.push(name)
-      }
-      if (removed.length > 0) syncDirectorySync(dir)
-      return removed.sort()
-    } finally {
-      releaseBinary()
-    }
-  } finally {
-    releaseBackup()
-  }
+  const names = fs.readdirSync(dir)
+  return removeBinaries(
+    root,
+    names.filter((name) => isCollectableBinary(name) && !keep.has(name)),
+    now,
+    graceMs
+  )
 }

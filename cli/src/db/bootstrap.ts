@@ -19,6 +19,7 @@ import { DatabaseSync } from "node:sqlite"
 import { fusionDatabaseName } from "@/lib/router-fusion/gate/database-name"
 import { getDb, recreateActiveDatabaseForSchemaUpgrade, whenSeeded } from "@/lib/db/schema"
 import {
+  holdBinaries,
   installSqliteIndexedDb,
   ReadOnlyError,
   verifySqliteIdbFile,
@@ -1109,6 +1110,7 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
   const sqliteStorePath = cliSqliteFile(home)
   let diskFactory: SqliteIDBFactory | null = null
   let replicaDirectory: string | null = null
+  let releaseReplicaBinaries: (() => void) | null = null
 
   // ── Single-writer store lock (production table store only) ────────────────
   // Injected-seam stores keep their historical lock-free behaviour. A process
@@ -1238,6 +1240,8 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
 
   function removeReplica(): void {
     process.removeListener("exit", removeReplica)
+    releaseReplicaBinaries?.()
+    releaseReplicaBinaries = null
     if (!replicaDirectory) return
     fs.rmSync(replicaDirectory, { recursive: true, force: true })
     replicaDirectory = null
@@ -1250,6 +1254,10 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     replicaDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cli-ro-"))
     const directory = path.join(replicaDirectory, "sqlite")
     fs.mkdirSync(directory)
+    if (!fs.existsSync(sqliteDirectory)) return directory
+    // The copies refer to the owner's side files, which it may delete with
+    // their rows. No transaction spans two databases, so each is copied alone.
+    releaseReplicaBinaries = holdBinaries(sqliteRoot)
     for (const source of [sqliteStorePath, ...listAuxiliarySqliteFiles(sqliteRoot)]) {
       if (fs.existsSync(source)) {
         copyLiveSqliteFile(source, path.join(directory, path.basename(source)))
@@ -1559,8 +1567,9 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
         return
       }
       // Every Dexie transaction is already durably committed in SQLite WAL;
-      // checkpoint cleanly on explicit flush.
-      diskFactory?.maintainAll()
+      // checkpoint cleanly on explicit flush. Callers wait for this, not for
+      // the search for unreferenced side files.
+      diskFactory?.maintainAll("background")
       return
     }
     if (useTableStore && mode !== "writer") {
