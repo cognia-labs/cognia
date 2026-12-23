@@ -29,24 +29,20 @@ Cognia 的各个检索领域（工作区知识、Agent 知识库、[员工数字
 
   </Tab>
   <Tab value="Pinecone">
-    托管云，搭建最快。在 `VectorStoreConfig` 里填 `pineconeApiKey` + `pineconeIndexName` +
-    `pineconeNamespace`。
+    托管云，搭建最快。在「设置 → 检索」里填 API key 和索引名（namespace 可选）。
     **注意**：延迟以地域为主 —— 选最靠近用户的区域。
   </Tab>
   <Tab value="Qdrant">
-    可自托管或托管。过滤能力丰富（payload filter）。`VectorStoreConfig.qdrantUrl` +
-    `qdrantApiKey` + `qdrantCollectionName`。希望数据留在自有基础设施时是好选择。
+    可自托管或托管。过滤能力丰富（payload filter）。希望数据留在自有基础设施时是好选择。
   </Tab>
   <Tab value="Weaviate">
-    模块化，自带混合搜索。`weaviateUrl` + `weaviateApiKey`。基础设施开销较重。
+    模块化，自带混合搜索。基础设施开销较重。
   </Tab>
   <Tab value="Chroma">
-    最轻的云端选项。支持嵌入模式与 server 模式（`chromaMode: "embedded" | "server"`，server 走
-    `chromaServerUrl`）。适合原型；企业特性较后期。
+    最轻的云端选项。适合原型；企业特性较后期。
   </Tab>
   <Tab value="Milvus">
-    超大规模（百万到十亿级）首选。`milvusAddress` + `milvusToken`，或 username/password；可选
-    SSL 与 collection 名。搭建最重。仅在 sqlite-vec / 更小后端不够用时再考虑。
+    超大规模（百万到十亿级）首选。搭建最重。仅在 sqlite-vec / 更小后端不够用时再考虑。
   </Tab>
 </Tabs>
 
