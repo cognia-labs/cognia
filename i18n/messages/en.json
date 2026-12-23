@@ -34198,6 +34198,7 @@
         "heroPercent": "{percent}% used",
         "heroUnknownQuota": "Measured from the local database — this shell does not report a quota.",
         "heroUsedOf": "of {quota}",
+        "legendOverhead": "Caches, logs and indexes",
         "legendRest": "Everything else",
         "manageDescription": "Free up space or review what has been backed up.",
         "manageTitle": "Manage",

@@ -1,5 +1,11 @@
 /** @jest-environment jsdom */
-import { computeUsageSegments, formatBytes, getStorageUsage, REST_SEGMENT } from "./usage"
+import {
+  computeUsageSegments,
+  formatBytes,
+  getStorageUsage,
+  OVERHEAD_SEGMENT,
+  REST_SEGMENT,
+} from "./usage"
 import type { BackupHistoryRow } from "@/lib/db/backup-history"
 
 function row(sizeBytes: number | undefined, completedAt = Date.now()): BackupHistoryRow {
@@ -82,7 +88,7 @@ describe("formatBytes", () => {
 })
 
 describe("computeUsageSegments", () => {
-  it("scales category shares into the filled part of the quota track", () => {
+  it("gives each category its measured part of the used space and the remainder its own segment", () => {
     const out = computeUsageSegments({
       totalBytes: 250,
       quotaBytes: 1000,
@@ -93,11 +99,25 @@ describe("computeUsageSegments", () => {
     })
     expect(out.quotaKnown).toBe(true)
     expect(out.fillPercent).toBe(25)
-    expect(out.segments.map((s) => s.category)).toEqual(["chat", "skill"])
-    expect(out.segments[0]!.sharePercent).toBe(60)
-    // 60% of the 25%-wide filled part.
-    expect(out.segments[0]!.widthPercent).toBeCloseTo(15)
-    expect(out.segments[1]!.widthPercent).toBeCloseTo(10)
+    expect(out.segments.map((s) => s.category)).toEqual(["chat", "skill", OVERHEAD_SEGMENT])
+    expect(out.segments.map((s) => s.sharePercent)).toEqual([24, 16, 60])
+    // Of the 1000-byte track.
+    expect(out.segments.map((s) => s.widthPercent)).toEqual([6, 4, 15])
+  })
+
+  it("shares the filled part among the categories when they measure more than the estimate", () => {
+    const out = computeUsageSegments({
+      totalBytes: 50,
+      quotaBytes: 100,
+      categories: [
+        { category: "vector", totalSize: 60 },
+        { category: "chat", totalSize: 40 },
+      ],
+    })
+    expect(out.segments.map((s) => [s.category, s.sharePercent, s.widthPercent])).toEqual([
+      ["vector", 60, 30],
+      ["chat", 40, 20],
+    ])
   })
 
   it("uses the whole track when the quota is unknown", () => {

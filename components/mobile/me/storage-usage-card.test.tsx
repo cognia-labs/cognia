@@ -75,13 +75,14 @@ describe("<StorageUsageCard />", () => {
     renderCard()
     const chat = screen.getByTestId("storage-usage-segment-chat")
     const skill = screen.getByTestId("storage-usage-segment-skill")
-    // 60% and 40% of the 25%-wide fill.
-    expect(chat.style.width).toBe("15%")
-    expect(skill.style.width).toBe("10%")
+    // Of the 100 MB track: what each measured, then what no category accounts for.
+    expect(chat.style.width).toBe("6%")
+    expect(skill.style.width).toBe("4%")
+    expect(screen.getByTestId("storage-usage-segment-overhead").style.width).toBe("15%")
     expect(screen.queryByTestId("storage-usage-segment-vector")).toBeNull()
     const legend = screen.getByTestId("storage-usage-legend")
-    expect(legend).toHaveTextContent("Messages")
-    expect(legend).toHaveTextContent("60%")
+    expect(legend).toHaveTextContent("Messages24%")
+    expect(legend).toHaveTextContent("Caches, logs and indexes60%")
     expect(legend).toHaveTextContent("Skills")
   })
 

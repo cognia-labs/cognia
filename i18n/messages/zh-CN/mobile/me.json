@@ -290,6 +290,7 @@
     "heroPercent": "已用 {percent}%",
     "heroUnknownQuota": "按本地数据库测算，当前壳层未报告配额。",
     "heroUsedOf": "共 {quota}",
+    "legendOverhead": "缓存、日志与索引",
     "legendRest": "其余类别",
     "manageDescription": "释放空间，或查看已备份的内容。",
     "manageTitle": "管理",

@@ -89,11 +89,14 @@ export interface UsageSegmentSource {
 
 /** Category id of the merged tail segment. */
 export const REST_SEGMENT = "rest"
+/** Used space no category accounts for: caches, logs and index pages. */
+export const OVERHEAD_SEGMENT = "overhead"
 
 export interface UsageSegment {
   /**
-   * A `StorageCategory`, or `"rest"` for the merged tail. Not `"other"`:
-   * that is a real category, and reusing it collided keys in the legend.
+   * A `StorageCategory`, `"rest"` for the merged tail or `"overhead"`. Not
+   * `"other"`: that is a real category, and reusing it collided keys in the
+   * legend.
    */
   category: string
   /** Bytes this segment stands for. */
@@ -127,10 +130,9 @@ export interface ComputeUsageSegmentsInput {
  * origin is.
  *
  * The track is the quota. The filled part is `totalBytes / quotaBytes`.
- * Inside the filled part, categories share the width in proportion to their
- * Dexie size — the origin estimate includes caches the walk cannot see, so
- * the category sizes are scaled to the filled width rather than drawn raw.
- * Without a quota the whole track is the used space and segments sum to 100.
+ * Inside it every category takes the part of `totalBytes` it measured, and
+ * what the walk cannot see is its own segment, so no category is credited with
+ * space it does not hold. Without a quota the track is the measured space.
  */
 export function computeUsageSegments(input: ComputeUsageSegmentsInput): UsageSegments {
   const maxSegments = input.maxSegments ?? 5
@@ -146,17 +148,22 @@ export function computeUsageSegments(input: ComputeUsageSegmentsInput): UsageSeg
     .filter((c) => c.totalSize > 0)
     .slice()
     .sort((a, b) => b.totalSize - a.totalSize)
-  const used = sorted.reduce((s, c) => s + c.totalSize, 0)
+  const measured = sorted.reduce((s, c) => s + c.totalSize, 0)
 
-  if (used <= 0) {
+  if (measured <= 0) {
     return { fillPercent, quotaKnown, segments: [] }
   }
+  // Native stores live outside the origin, so the walk can exceed the estimate.
+  const used = quotaKnown ? Math.max(input.totalBytes ?? 0, measured) : measured
 
   const head = sorted.slice(0, maxSegments)
   const tail = sorted.slice(maxSegments)
   const tailBytes = tail.reduce((s, c) => s + c.totalSize, 0)
-  const sources: UsageSegmentSource[] =
-    tailBytes > 0 ? [...head, { category: REST_SEGMENT, totalSize: tailBytes }] : head
+  const sources: UsageSegmentSource[] = [
+    ...head,
+    { category: REST_SEGMENT, totalSize: tailBytes },
+    { category: OVERHEAD_SEGMENT, totalSize: used - measured },
+  ].filter((source) => source.totalSize > 0)
 
   const segments = sources.map((c) => {
     const share = (c.totalSize / used) * 100

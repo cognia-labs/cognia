@@ -31,6 +31,7 @@ import {
 import type { StorageCategory, StorageHealth, StorageHealthStatus, StorageStats } from "@/lib/storage"
 import type { PersistenceStatus } from "@/lib/storage/persistence-request"
 import {
+  OVERHEAD_SEGMENT,
   REST_SEGMENT,
   computeUsageSegments,
   formatBytes,
@@ -43,6 +44,12 @@ export const STORAGE_HEALTH_BADGE: Record<StorageHealthStatus, string> = {
   healthy: "border-transparent bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
   warning: "border-transparent bg-amber-500/15 text-amber-600 dark:text-amber-400",
   critical: "border-transparent bg-destructive/15 text-destructive",
+}
+
+function segmentColor(category: string): string {
+  if (category === REST_SEGMENT) return OTHER_SEGMENT_COLOR
+  if (category === OVERHEAD_SEGMENT) return "bg-muted-foreground/30"
+  return categoryColor(category as StorageCategory)
 }
 
 export interface StorageUsageCardProps {
@@ -111,8 +118,12 @@ export function StorageUsageCard({
   const showOverheadHint = overheadBytes >= 5 * 1024 * 1024
   const percent = Math.round(fillPercent)
   const status = health?.status ?? "healthy"
-  const categoryLabel = (category: string) =>
-    category === REST_SEGMENT ? t("legendRest") : tCat(category as StorageCategory)
+  const segmentLabel = (category: string) =>
+    category === REST_SEGMENT
+      ? t("legendRest")
+      : category === OVERHEAD_SEGMENT
+        ? t("legendOverhead")
+        : tCat(category as StorageCategory)
 
   return (
     <MeSection
@@ -183,9 +194,7 @@ export function StorageUsageCard({
                 key={segment.category}
                 className={cn(
                   "h-full transition-[width] duration-300",
-                  segment.category === REST_SEGMENT
-                    ? OTHER_SEGMENT_COLOR
-                    : categoryColor(segment.category as StorageCategory)
+                  segmentColor(segment.category)
                 )}
                 style={{ width: `${segment.widthPercent}%` }}
                 data-testid={`storage-usage-segment-${segment.category}`}
@@ -210,12 +219,10 @@ export function StorageUsageCard({
                   aria-hidden="true"
                   className={cn(
                     "size-2 shrink-0 rounded-full",
-                    segment.category === REST_SEGMENT
-                      ? OTHER_SEGMENT_COLOR
-                      : categoryColor(segment.category as StorageCategory)
+                    segmentColor(segment.category)
                   )}
                 />
-                <span className="truncate">{categoryLabel(segment.category)}</span>
+                <span className="truncate">{segmentLabel(segment.category)}</span>
                 <span className="shrink-0 tabular-nums text-muted-foreground">
                   {Math.round(segment.sharePercent)}%
                 </span>
