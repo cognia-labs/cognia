@@ -276,6 +276,32 @@ describe("reads", () => {
     expect(await listIssues()).toHaveLength(2)
   })
 
+  it("reads only the issues a status or an assignee names (P11)", async () => {
+    const make = (title: string, extra: object = {}) =>
+      createIssue({ projectId: "w1", issueProjectId: projectId, title, createdBy: HUMAN, ...extra })
+    for (let index = 0; index < 20; index++) await make(`noise ${index}`)
+    const running = await make("running", { status: "in_progress" })
+    const mine = await make("mine", { assignee: AGENT })
+    let read = 0
+    const count = (row: unknown) => {
+      read += 1
+      return row
+    }
+    getDb().issues.hook("reading", count as never)
+    const byStatus = await listIssues({ statuses: ["in_progress", "in_review"] })
+    const byAssignee = await listIssues({ assigneeKind: "agent", assigneeId: "a1" })
+    const both = await listIssues({
+      ...{ assigneeKind: "agent", assigneeId: "a1", statuses: ["in_progress"] },
+    } as never)
+    getDb()
+      .issues.hook("reading")
+      .unsubscribe(count as never)
+    expect(byStatus.map((row) => row.id)).toEqual([running.id])
+    expect(byAssignee.map((row) => row.id)).toEqual([mine.id])
+    expect(both).toEqual([])
+    expect(read).toBeLessThan(5)
+  })
+
   it("does not return another workspace's issues when both filters are given", async () => {
     await make()
     expect(await listIssues({ projectId: "w2", issueProjectId: projectId })).toEqual([])
