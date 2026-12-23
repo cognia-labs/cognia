@@ -62,6 +62,7 @@ import { makeConfiguredCliPluginToolHandle } from "../configured-plugin-tool-han
 import { bindCliSessionHostRuntime } from "../cli-host-runtime"
 import { clearSessionHostRuntime } from "@/lib/plugin/runtime/host-runtime"
 import type { AgentRpcService, AgentRpcServiceContext } from "./server"
+import { WORKER_DRAINING_CODE } from "@/packages/agent/src/protocol"
 import { AgentRpcHostError } from "./server"
 import { AssetStoreError, createAssetStore, type AssetStore } from "./asset-store"
 import { createTraceBridge, redactSpan, type TraceBridge } from "./trace-bridge"
@@ -74,6 +75,7 @@ import {
 import { currentTurnContext, runInTurnContext, type RpcTurnContext } from "./session-context"
 import {
   createDurableRpcStateStore,
+  createSessionCreateIndex,
   type DurableRpcStateStore,
   type DurableRpcSuspendedTurn,
 } from "./durable-state"
@@ -254,6 +256,7 @@ const MAX_TRACE_SUBSCRIPTIONS = 64
 const TRACE_SUBSCRIPTION_TTL_MS = 60 * 60_000
 const MAX_RETAINED_COMMAND_RESULTS = 1_024
 const AGENT_COMMAND_RECEIPT_SCOPE = ".agent-definition-command-receipts"
+const SESSION_CREATE_INDEX_SCOPE = ".session-create-commands"
 
 interface CompactionSnapshot {
   sessionId: string
@@ -377,6 +380,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
   const random = options.random ?? Math.random
   const sessions = new Map<string, HostedSession>()
   const durableState = createDurableRpcStateStore((sessionId) => store.paths(sessionId).dir)
+  const createIndex = createSessionCreateIndex(store.paths(SESSION_CREATE_INDEX_SCOPE).dir)
   const auditStore = createRpcAuditStore(options.home)
   const agentStore: AgentDefinitionStore =
     options.agentDefinitions ?? createAgentDefinitionStore({ home: options.home, now })
@@ -427,6 +431,8 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
   let configuredMcpServers: McpServer[] | null = null
   let closing = false
   let controlIsLost = false
+  let draining = false
+  let client: AgentRpcServiceContext | undefined
   const executorSubscriptions = new Map<string, Promise<() => void>>()
   const sidecarWorker = options.workerDispatch?.manifest.executionProfile?.runtimeAdapter
   const canSelfFence = sidecarWorker === "claude-agent-sdk" || sidecarWorker === "ai-sdk"
@@ -458,17 +464,22 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
     }
   }
 
+  async function releaseExecutorSubscription(sessionId: string): Promise<void> {
+    const subscription = executorSubscriptions.get(sessionId)
+    executorSubscriptions.delete(sessionId)
+    await subscription?.then(
+      (unsubscribe) => unsubscribe(),
+      () => undefined
+    )
+  }
+
   async function subscribeExecutors(session: HostedSession): Promise<void> {
     // A builtin session invokes subscribePluginTools only AFTER bootstrap has
     // installed its actual StdioTransport, and BEFORE sending start_session.
     // Keep this listener through boot.shutdown(), where disposal is emitted.
-    const previous = executorSubscriptions.get(session.id)
     if (session.executorObservation && !session.executorObservation.started)
       session.executorObservationFailed = true
-    await previous?.then(
-      (unsubscribe) => unsubscribe(),
-      () => undefined
-    )
+    await releaseExecutorSubscription(session.id)
     const observation = { started: false }
     session.executorObservation = observation
     const subscription = (options.subscribeExecutorEvents ?? onClaudeMessage)((payload) => {
@@ -539,6 +550,32 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
     for (const session of sessions.values()) {
       if (session.fence) dropAdmission(session, monotonicNow() >= session.fence.deadline)
     }
+  }
+
+  function stopAccepting(): void {
+    if (draining) return
+    draining = true
+    announceDraining()
+  }
+
+  function connected(context: AgentRpcServiceContext): void {
+    client = context
+    if (draining) announceDraining()
+  }
+
+  function announceDraining(): void {
+    // A client that misses this is refused with the same code.
+    void client
+      ?.emit("runtime/diagnostic", {
+        level: "info",
+        code: WORKER_DRAINING_CODE,
+        message: "worker is draining and takes no new work on this connection",
+      })
+      .catch(() => undefined)
+  }
+
+  function assertAcceptingWork(): void {
+    if (draining) throw structured(WORKER_DRAINING_CODE, "worker is draining and takes no new work")
   }
 
   function retireExecutor(session: HostedSession): Promise<void> {
@@ -1204,6 +1241,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
         const commandId = commandIdFrom(params)
         return result(
           await runCommand(session, method, { ...params, commandId }, async () => {
+            if (!session.busy) assertAcceptingWork()
             assertAdmission(session)
             if (session.busy) throw structured("session_busy", "a turn is already active")
             if (isRecord(params.fence)) {
@@ -1294,6 +1332,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
         return result(
           await runCommand(session, method, params, async (commandId) => {
             assertAdmission(session)
+            if (!session.busy) assertAcceptingWork()
             session.followUps.push({ input: lowerInput(params.input), context })
             if (!session.busy) void drainFollowUps(session)
             return receipt(commandId)
@@ -2000,6 +2039,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
     const handoff = params.handoff as HandoffEnvelope | undefined
     if (handoff && !isHandoffEnvelope(handoff))
       throw structured("usage_error", "Invalid worker handoff")
+    if (handoff) assertAcceptingWork()
     if (
       handoff?.execution.policy &&
       (!options.workerDispatch?.manifest.hardCapabilities.includes(
@@ -2042,6 +2082,8 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
     let transferredCapture = false
     try {
       if (closing) throw structured("runtime_error", "agent service is closing")
+      // Provisioning takes long enough for a drain to begin during it.
+      if (handoff) assertAcceptingWork()
       const config = lowerAgentDefinitionConfig(
         {
           ...base,
@@ -2137,6 +2179,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
         Array.isArray(params.tags) && params.tags.length > 0
           ? [...new Set((params.tags as string[]).map((tag) => tag.trim()))]
           : undefined
+      createIndex.record(commandKey, id)
       durableState.update(id, (state) => {
         if (normalizedTags) state.tags = normalizedTags
         if (agentBinding) state.agentBinding = agentBinding
@@ -2150,18 +2193,10 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
   }
 
   function findPersistedCreateResult(commandKey: string): Record<string, unknown> | undefined {
-    for (const summary of store.list()) {
-      const value = durableState.read(summary.sessionId).commandResults[commandKey]
-      if (
-        value &&
-        typeof value === "object" &&
-        !Array.isArray(value) &&
-        typeof (value as Record<string, unknown>).sessionId === "string"
-      ) {
-        return value as Record<string, unknown>
-      }
-    }
-    return undefined
+    const sessionId = createIndex.find(commandKey)
+    if (sessionId === undefined) return undefined
+    const value = durableState.read(sessionId).commandResults[commandKey]
+    return isRecord(value) && typeof value.sessionId === "string" ? value : undefined
   }
 
   async function runSession(
@@ -2514,6 +2549,8 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
     try {
       await session.lease.close()
     } finally {
+      // Disposal is emitted while the lease closes; nothing listens after it.
+      await releaseExecutorSubscription(session.id)
       await session.workspaceCaptureLease?.close().catch(() => undefined)
       session.workspaceCaptureLease = undefined
     }
@@ -2538,15 +2575,6 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
     }
     closing = true
     await Promise.all([...sessions.values()].map((session) => closeSession(session)))
-    await Promise.all(
-      [...executorSubscriptions.values()].map((subscription) =>
-        subscription.then(
-          (unsubscribe) => unsubscribe(),
-          () => undefined
-        )
-      )
-    )
-    executorSubscriptions.clear()
     if (registeredTools.size > 0 || registeredHooks.size > 0) {
       try {
         const { getPluginManager } = await import("@/lib/plugin/core/manager")
@@ -2748,6 +2776,8 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
     ...(options.workerDispatch ? { workerManifest: options.workerDispatch.manifest } : {}),
     handle,
     activeTurns: countActiveTurns,
+    stopAccepting,
+    connected,
     controlLost,
     admitWorkerTool,
     close,

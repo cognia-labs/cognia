@@ -58,6 +58,11 @@ pub struct BlobSlice {
     pub size: u64,
 }
 
+const OPEN_RUNS_QUERY: &str = "SELECT payload FROM task_runs
+     WHERE json_extract(payload,'$.state') IN ('running','settling')
+        OR run_id IN (SELECT run_id FROM task_run_executor_stops WHERE confirmed=0)
+     ORDER BY rowid";
+
 impl WorkspaceStore {
     /// Opens (or initializes) the task-workspace SQLite database and blob
     /// directory under `data_dir`.
@@ -91,6 +96,8 @@ impl WorkspaceStore {
                    FOREIGN KEY(task_id) REFERENCES task_workspaces(task_id) ON DELETE CASCADE
                  );
                  CREATE INDEX IF NOT EXISTS idx_task_runs_task ON task_runs(task_id);
+                 CREATE INDEX IF NOT EXISTS idx_task_runs_state
+                   ON task_runs(json_extract(payload,'$.state'));
                  CREATE TABLE IF NOT EXISTS task_run_executor_stops (
                    run_id TEXT PRIMARY KEY REFERENCES task_runs(run_id) ON DELETE CASCADE,
                    confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1))
@@ -1164,6 +1171,40 @@ impl WorkspaceStore {
         .collect()
     }
 
+    /// The tasks one session opened, oldest first like [`Self::list_tasks`].
+    pub fn list_session_tasks(&self, session_id: &str) -> Result<Vec<TaskWorkspace>, String> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT payload FROM task_workspaces WHERE session_id=?1 ORDER BY rowid")
+            .map_err(|error| format!("prepare session tasks: {error}"))?;
+        let rows = statement
+            .query_map([session_id], |row| row.get::<_, String>(0))
+            .map_err(|error| format!("query session tasks: {error}"))?;
+        rows.map(|row| {
+            let payload = row.map_err(|error| error.to_string())?;
+            serde_json::from_str(&payload).map_err(|error| error.to_string())
+        })
+        .collect()
+    }
+
+    /// Runs that still hold their directory: running, settling, or settled with
+    /// an in-app executor stop nobody has confirmed. Selected by index, because
+    /// every acquisition asks and settled history only grows.
+    pub(crate) fn list_open_runs(&self) -> Result<Vec<TaskRun>, String> {
+        let mut statement = self
+            .connection
+            .prepare(OPEN_RUNS_QUERY)
+            .map_err(|error| format!("prepare open runs: {error}"))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| format!("query open runs: {error}"))?;
+        rows.map(|row| {
+            let payload = row.map_err(|error| error.to_string())?;
+            serde_json::from_str(&payload).map_err(|error| error.to_string())
+        })
+        .collect()
+    }
+
     pub fn task_is_prunable(&self, task_id: &str) -> Result<bool, String> {
         let runs = self.list_runs(task_id)?;
         if runs
@@ -1267,35 +1308,17 @@ impl WorkspaceStore {
         except: Option<&str>,
     ) -> Result<Vec<TaskRun>, String> {
         let root = crate::sandbox_snapshot::canonical_lock_root(root)?;
-        let mut pending_query = self
-            .connection
-            .prepare("SELECT run_id FROM task_run_executor_stops WHERE confirmed=0")
-            .map_err(|error| format!("list pending executor stops: {error}"))?;
-        let pending = pending_query
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| error.to_string())?
-            .collect::<Result<HashSet<_>, _>>()
-            .map_err(|error| error.to_string())?;
         let mut found = Vec::new();
-        for task in self.list_tasks()? {
-            for run in self.list_runs(&task.task_id)? {
-                if Some(run.run_id.as_str()) == except {
-                    continue;
-                }
-                let active = matches!(run.state, RunState::Running | RunState::Settling);
-                let pending_stop = pending.contains(&run.run_id);
-                if !active && !pending_stop {
-                    continue;
-                }
-                // Managed data directories may themselves be symlinked. Use
-                // the same physical identity as capture admission, including
-                // roots whose last components have not been created yet.
-                if crate::sandbox_snapshot::intersects_lock_root(
-                    &root,
-                    Path::new(&run.execution_root),
-                )? {
-                    found.push(run);
-                }
+        for run in self.list_open_runs()? {
+            if Some(run.run_id.as_str()) == except {
+                continue;
+            }
+            // Managed data directories may themselves be symlinked. Use
+            // the same physical identity as capture admission, including
+            // roots whose last components have not been created yet.
+            if crate::sandbox_snapshot::intersects_lock_root(&root, Path::new(&run.execution_root))?
+            {
+                found.push(run);
             }
         }
         Ok(found)
@@ -3426,6 +3449,38 @@ mod tests {
         for root in [&real, &real.join("child"), &real.join("child/missing")] {
             assert_eq!(store.active_runs_intersecting(root, None).unwrap().len(), 1);
         }
+        // Settled history is neither read nor scanned to answer for a directory.
+        let mut settled = run.clone();
+        settled.run_id = "settled".into();
+        settled.state = RunState::Ready;
+        store.put_run(&settled, &serde_json::json!({})).unwrap();
+        let open_ids = |store: &WorkspaceStore| {
+            store
+                .list_open_runs()
+                .unwrap()
+                .into_iter()
+                .map(|run| run.run_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(open_ids(&store), ["run"]);
+        store.record_in_app_executor_stop("settled", true).unwrap();
+        assert_eq!(open_ids(&store), ["run", "settled"]);
+        store.record_in_app_executor_stop("settled", false).unwrap();
+        assert_eq!(open_ids(&store), ["run"]);
+        let plan = store
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {OPEN_RUNS_QUERY}"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().all(|step| !step.starts_with("SCAN task_runs")),
+            "{plan:?}"
+        );
+        assert_eq!(store.list_session_tasks("session").unwrap().len(), 1);
+        assert!(store.list_session_tasks("other").unwrap().is_empty());
         assert!(store
             .active_runs_intersecting(&real, Some("run"))
             .unwrap()

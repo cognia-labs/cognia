@@ -263,6 +263,7 @@ describe("remote AgentTeam worker selection", () => {
     ["workspace_missing", { manifest: { ...worker("x").manifest, workspaceBindingRefs: [] } }],
     ["sandbox_mismatch", { manifest: { ...worker("x").manifest, sandbox: { capabilities: [] } } }],
     ["capacity_exhausted", { activeTurns: 1 }],
+    ["worker_draining", { draining: true }],
   ])("reports %s without collapsing placement diagnostics", (reason, overrides) => {
     expect(evaluateRemoteWorkerPlacement(worker("device:test", overrides), requirements)).toEqual({
       ready: false,
@@ -285,6 +286,23 @@ describe("remote AgentTeam worker selection", () => {
         requiredSandboxCapabilities: [],
       })
     ).toEqual({ ready: true })
+  })
+
+  it("places new work beside a draining worker, and waits when it is the only one", () => {
+    const draining = worker("device:a", { draining: true })
+    expect(
+      selectRemoteWorker([draining, worker("device:b")], { mode: "auto" }, requirements).hostRef
+    ).toBe("device:b")
+    for (const target of [
+      { mode: "auto" } as const,
+      { mode: "pinned", hostRef: "device:a" } as const,
+    ])
+      expect(() => selectRemoteWorker([draining], target, requirements)).toThrow(
+        expect.objectContaining({
+          name: "RemoteWorkerWaitingError",
+          reason: "no_compatible_capacity",
+        })
+      )
   })
 
   it("keeps the remote runtime registry narrow and cleanup-safe", () => {

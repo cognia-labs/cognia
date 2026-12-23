@@ -4,13 +4,17 @@ import {
   RpcFrameSink,
   RpcStreamSource,
   type CogniaClient,
+  type CogniaSession,
   type RunOptions,
+  RpcError,
+  WORKER_DRAINING_CODE,
 } from "@cognia/agent"
 import type { StopProof } from "@cognia/agent-orchestration"
 import { hasNoLeakingPii, hasNoLeakingPiiDeep } from "@cognia/redact"
 
 import {
   evaluateRemoteWorkerPlacement,
+  RemoteWorkerWaitingError,
   type RemoteWorkerDescriptor,
   type RemoteWorkerOutcome,
   type RemoteWorkerRunInput,
@@ -35,6 +39,29 @@ interface WorkerConnection {
 
 /** How long a strict stop waits for the stopped turn's event tail to project. */
 export const STRICT_STOP_DRAIN_TIMEOUT_MS = 10_000
+
+/**
+ * How long a run without a lease waits for its session. Creating one provisions
+ * a worktree, which outlasts an ordinary request. A leased run waits as long as
+ * the lease allows the turn to be sent.
+ */
+const SESSION_CREATE_TIMEOUT_MS = 60_000
+
+/** A verified strict-stop receipt, and whether the turn's events all arrived. */
+interface ConfirmedStop {
+  proof: StopProof
+  drained: boolean
+}
+
+class WorkerDrainingError extends Error {}
+
+function isDrainRefusal(error: unknown): boolean {
+  return (
+    error instanceof WorkerDrainingError ||
+    (error instanceof RpcError &&
+      (error.data as { code?: unknown } | undefined)?.code === WORKER_DRAINING_CODE)
+  )
+}
 
 export class WorkerDetachedError extends Error {
   constructor(
@@ -125,6 +152,9 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
       host: { kind: "streams", readable, writable },
       requestTimeoutMs: 30_000,
       client: { name: "cognia-worker-pool" },
+      onDiagnostic: (diagnostic) => {
+        if (diagnostic.code === WORKER_DRAINING_CODE) this.markDraining(descriptor)
+      },
     })
     clientPromise.catch(() => {
       if (this.workers.get(input.connectionId)?.clientPromise === clientPromise)
@@ -161,6 +191,12 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
     this.notifyWorkersChanged()
   }
 
+  private markDraining(descriptor: RemoteWorkerDescriptor): void {
+    if (descriptor.draining) return
+    descriptor.draining = true
+    this.notifyWorkersChanged()
+  }
+
   listWorkers(): readonly RemoteWorkerDescriptor[] {
     return [...this.workers.values()].map(({ descriptor }) => ({
       ...descriptor,
@@ -189,7 +225,13 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
         throw new Error(`Worker capacity is exhausted: ${input.hostRef}`)
       if (input.placementRequirements) {
         const verdict = evaluateRemoteWorkerPlacement(
-          { ...worker.descriptor, activeTurns: worker.descriptor.activeTurns - (reserved ? 1 : 0) },
+          {
+            ...worker.descriptor,
+            activeTurns: worker.descriptor.activeTurns - (reserved ? 1 : 0),
+            // A turn the worker already runs keeps renewing while it drains;
+            // new work is refused below and by the worker itself.
+            draining: false,
+          },
           input.placementRequirements
         )
         if (!verdict.ready) throw new Error(`Worker placement changed: ${verdict.reason}`)
@@ -241,10 +283,37 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
     let finishTurn: ((clean: boolean) => void) | undefined
     let turnCompleted = false
     let dispatchEnded = false
+    let heldSession: CogniaSession | undefined
+    let turnRequested = false
+    let stopProof: StopProof | undefined
+    let stop:
+      ((commandId: string, completed?: boolean) => Promise<ConfirmedStop | undefined>) | undefined
+    /** Strict stops a control is still reading its answer from. */
+    const stops = new Set<Promise<unknown>>()
+    /** The outcome already released the session, or an operator still needs it. */
+    let sessionSettled = false
+    // A session nothing will recover would keep a slot of the client's session
+    // limit and, before its first turn, the workspace it was created with.
+    const release = async (): Promise<void> => {
+      sessionSettled = true
+      if (!heldSession) return
+      await Promise.all(stops)
+      try {
+        // Closing gives up the last chance to ask, so ask first.
+        const stopped =
+          turnRequested && !stopProof ? await stop?.(`${input.commandId}:disposal`) : undefined
+        if (stopped) await input.onDisposalProof?.(stopped.proof)
+      } finally {
+        // An operator may have asked meanwhile; its receipt needs the session too.
+        await Promise.all(stops)
+        await heldSession.close().catch(() => undefined)
+      }
+    }
     try {
       lifetime.throwIfAborted()
       const client = await live(worker.clientPromise)
       assertCompatible(true)
+      if (worker.descriptor.draining) throw new WorkerDrainingError()
       const fenceCapable =
         worker.descriptor.manifest.hardCapabilities.includes("worker-self-fence-v1") &&
         client.runtime.supports("worker-self-fence-v1")
@@ -254,11 +323,23 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
         worker.descriptor.manifest.hardCapabilities.includes("turn-interrupt-v1") &&
         client.runtime.supports("turn-interrupt-v1")
       const recoverySessionId = fenceCapable ? undefined : input.recoverySessionId
-      const session = await live(
-        recoverySessionId
-          ? client.sessions.open(recoverySessionId)
-          : client.sessions.create({ commandId: input.commandId, handoff: input.handoff })
-      )
+      // Not raced against `lifetime` here: the client owns a creation until it
+      // is answered, so it has to hear that this run stopped waiting.
+      const session = recoverySessionId
+        ? await live(client.sessions.open(recoverySessionId))
+        : await client.sessions
+            .create({
+              commandId: input.commandId,
+              handoff: input.handoff,
+              signal: lifetime,
+              timeoutMs: input.fence
+                ? this.remainingFence(input.fence).leaseTtlMs
+                : SESSION_CREATE_TIMEOUT_MS,
+            })
+            .catch((error: unknown) => {
+              throw lifetime.aborted ? lifetime.reason : error
+            })
+      heldSession = session
       lifetime.throwIfAborted()
       await live(Promise.resolve(input.onSession(session.id)))
       const turnEnded = new Promise<boolean>((resolve) => {
@@ -337,10 +418,10 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
       // A verified receipt is proof on its own; whether this turn's events
       // drained is reported beside it, because only a pause checkpoint needs
       // them and a cancelled turn must not erase a confirmed stop.
-      const stop = async (
+      const requestStop = async (
         commandId: string,
-        completed = false
-      ): Promise<{ proof: StopProof; drained: boolean } | undefined> => {
+        completed: boolean
+      ): Promise<ConfirmedStop | undefined> => {
         if (!interruptCapable || epoch === undefined) return undefined
         let onDetached: (() => void) | undefined
         try {
@@ -372,6 +453,7 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
           )
             return undefined
           const proof = { kind: "ack" as const, epoch, at: this.now() }
+          stopProof = proof
           const drained = await drainedThroughHead().catch(() => false)
           // A projection that never returns cannot be cancelled, so only a
           // drained consumer is awaited; an undrained one must not hold the proof.
@@ -384,6 +466,13 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
           if (onDetached) worker.detached.signal.removeEventListener("abort", onDetached)
         }
       }
+      const strictStop = (commandId: string, completed = false) => {
+        const stopping = requestStop(commandId, completed)
+        stops.add(stopping)
+        void stopping.finally(() => stops.delete(stopping))
+        return stopping
+      }
+      stop = strictStop
       await live(
         Promise.resolve(
           input.onControl({
@@ -422,7 +511,7 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
             },
             async pause(commandId) {
               if (interruptCapable) {
-                const stopped = await stop(commandId)
+                const stopped = await strictStop(commandId)
                 // An unprojected tail of events makes the checkpoint unsafe,
                 // but the confirmed stop is still this epoch's proof.
                 if (!stopped) return false
@@ -441,7 +530,7 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
                 await live(session.abort({ commandId }))
                 return undefined
               }
-              const proof = (await stop(commandId))?.proof
+              const proof = (await strictStop(commandId))?.proof
               if (proof) await live(session.close()).catch(() => undefined)
               return proof
             },
@@ -468,6 +557,7 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
       // Event projection (including its PII gate) is part of dispatch health.
       void consumeEvents.catch((error) => eventFailed.abort(error))
       let outcome: RemoteWorkerOutcome
+      turnRequested = true
       try {
         outcome = await live(
           session.run(input.prompt, {
@@ -486,24 +576,47 @@ export class WorkerRpcPool implements RemoteWorkerRuntime {
       const recoveryRequired = await live(session.state()).then(
         (state) => state.status === "recovery_required"
       )
+      if (recoveryRequired) sessionSettled = true
       const disposalProof =
         outcome.status === "completed" && !recoveryRequired
-          ? (await stop(`${input.commandId}:disposal`, true))?.proof
+          ? (await strictStop(`${input.commandId}:disposal`, true))?.proof
           : undefined
       if (disposalProof) await input.onDisposalProof?.(disposalProof)
       await drainEvents()
       finishTurn?.(outcome.status === "completed" && !recoveryRequired)
-      // Cleanup releases the SDK's session slot even on an old Worker. It is
-      // never disposal evidence; only the matching strict receipt is proof.
-      if (turnCompleted && !recoveryRequired) await live(session.close()).catch(() => undefined)
+      if (!recoveryRequired) {
+        // Cleanup releases the SDK's session slot even on an old Worker. It is
+        // never disposal evidence; only the matching strict receipt is proof.
+        if (turnCompleted) {
+          sessionSettled = true
+          await live(session.close()).catch(() => undefined)
+        } else await live(release())
+      }
       return {
         ...outcome,
         ...(recoveryRequired ? { recoveryRequired: true } : {}),
         ...(disposalProof ? { disposalProof } : {}),
       } satisfies RemoteWorkerOutcome
+    } catch (error) {
+      const refused = isDrainRefusal(error)
+      // The connection a draining worker drops had not been asked for a turn.
+      const abandoned =
+        worker.descriptor.draining && !turnRequested && worker.detached.signal.aborted
+      if (!refused && !abandoned) throw error
+      this.markDraining(worker.descriptor)
+      // Nothing started under this epoch, so the child may be placed again.
+      const epoch = input.dispatchEpoch ?? input.fence?.dispatchEpoch
+      if (epoch !== undefined) {
+        stopProof = { kind: "ack", epoch, at: this.now() }
+        await input.onDisposalProof?.(stopProof)
+      }
+      throw new RemoteWorkerWaitingError("no_compatible_capacity", input.hostRef, "worker_draining")
     } finally {
       dispatchEnded = true
       finishTurn?.(false)
+      // The run has already failed; confirming the stop can take the worker's
+      // whole grace period and must not hold that result back.
+      if (!sessionSettled) void release().catch(() => undefined)
       if (guardedSessionId) worker.sendGuards.delete(guardedSessionId)
       eventAbort?.abort()
       // A disconnected peer is allowed to have an unresponsive event iterator.

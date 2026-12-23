@@ -6,6 +6,7 @@ export {
   RPC_PROTOCOL_VERSION,
   SIDE_EFFECTING_METHODS,
   RpcValidationError,
+  WORKER_DRAINING_CODE,
   hostRequestSchemas,
   isJsonRpcNotification,
   isJsonRpcRequest,

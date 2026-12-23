@@ -308,6 +308,14 @@ export interface SessionCreateOptions {
    * session, which never follows a later `agent/update`.
    */
   agent?: { agentId: string; version?: number }
+  /**
+   * How long to wait for the host, and a way to stop waiting. Giving up never
+   * strands the session: if the host still finishes creating it, the client
+   * closes it. Creating again under the same `commandId` while the first
+   * creation is running joins it instead.
+   */
+  timeoutMs?: number
+  signal?: AbortSignal
 }
 
 /** The agent version a session was frozen at, if it was created from one. */

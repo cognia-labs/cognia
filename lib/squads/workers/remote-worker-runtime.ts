@@ -19,6 +19,8 @@ export interface RemoteWorkerDescriptor {
   activeTurns: number
   lastSeenAt: number
   manifest: AgentWorkerManifestV1
+  /** The worker finishes what it runs and takes nothing new until it reconnects. */
+  draining?: boolean
 }
 
 export interface RemoteWorkerRequirements {
@@ -40,6 +42,7 @@ export type RemoteWorkerPlacementReason =
   | "workspace_missing"
   | "sandbox_mismatch"
   | "capacity_exhausted"
+  | "worker_draining"
 
 export class RemoteWorkerWaitingError extends Error {
   constructor(
@@ -125,6 +128,7 @@ export function evaluateRemoteWorkerPlacement(
   ) {
     return { ready: false, reason: "sandbox_mismatch" }
   }
+  if (worker.draining) return { ready: false, reason: "worker_draining" }
   if (worker.activeTurns >= manifest.maxActiveTurns) {
     return { ready: false, reason: "capacity_exhausted" }
   }
@@ -222,9 +226,10 @@ export interface RemoteWorkerRunInput {
   /** Turn completion precedes disposal/cleanup; it does not acknowledge stop. */
   onTurnCompleted?(): void
   /**
-   * Called as soon as a completed turn's strict receipt is verified, before any
-   * later cleanup (event drain, close) can fail the run: the proof must reach
-   * the durable record even when the run itself then rejects.
+   * Called as soon as a turn's strict receipt is verified, before any later
+   * cleanup (event drain, close) can fail the run: the proof must reach the
+   * durable record even when the run itself then rejects. For a run that failed
+   * with its turn still open, the receipt arrives after the run has rejected.
    */
   onDisposalProof?(proof: import("@cognia/agent-orchestration").StopProof): Promise<void> | void
 }

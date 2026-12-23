@@ -8,7 +8,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::Duration,
@@ -56,6 +56,43 @@ const BRAIN_EVENT_OVERHEAD_BYTES: usize = 1024;
 const BRAIN_BACKPRESSURE_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_PROTOCOL_ERROR: u16 = 1002;
 const CLOSE_POLICY_VIOLATION: u16 = 1008;
+/// RFC 6455 registry "Service Restart": the peer is expected to reconnect.
+const CLOSE_SERVICE_RESTART: u16 = 1012;
+
+/// Why the Host retires a worker socket whose device is still authorized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerRetirement {
+    /// The same device opened a newer socket.
+    Replaced,
+    /// The brain holding this connection's Agent RPC session is gone. The
+    /// session cannot be initialized twice, so only a new socket can serve the
+    /// next brain.
+    BrainChanged,
+    /// An event or frame of the Agent RPC session was lost, which leaves its
+    /// request/response correlation broken for good.
+    FrameLost,
+}
+
+impl WorkerRetirement {
+    fn detach_reason(self) -> &'static str {
+        match self {
+            Self::Replaced => "replaced",
+            Self::BrainChanged => "brain_changed",
+            Self::FrameLost => "frame_lost",
+        }
+    }
+
+    fn close_frame(self) -> (u16, &'static str) {
+        match self {
+            Self::Replaced => (
+                CLOSE_POLICY_VIOLATION,
+                "replaced by a newer worker connection",
+            ),
+            Self::BrainChanged => (CLOSE_SERVICE_RESTART, "the Agent RPC brain changed"),
+            Self::FrameLost => (CLOSE_SERVICE_RESTART, "an Agent RPC frame was lost"),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct WorkerSocketQuery {
@@ -81,7 +118,23 @@ struct WorkerConnection {
     placement_reason: Option<String>,
     sender: mpsc::Sender<QueuedWorkerMessage>,
     queue_bytes: std::sync::Arc<Semaphore>,
-    shutdown: watch::Sender<bool>,
+    shutdown: watch::Sender<Option<WorkerRetirement>>,
+    /// Set by whoever announces this connection to a brain, so exactly one
+    /// brain ever starts an Agent RPC session on it.
+    announced: Arc<AtomicBool>,
+}
+
+impl WorkerConnection {
+    fn retire(&self, reason: WorkerRetirement) {
+        // The first reason wins: the socket is already closing for it.
+        self.shutdown.send_if_modified(|current| {
+            let first = current.is_none();
+            if first {
+                *current = Some(reason);
+            }
+            first
+        });
+    }
 }
 
 /// SQL is consulted only after an in-process auth mutation, or the 1 s tick
@@ -179,7 +232,8 @@ impl WorkerWriteFailure {
 }
 
 /// Poll the store only while a write is stalled, including external-process
-/// revocation. The outer socket loop cannot run its normal authorization tick.
+/// revocation. The outer socket loop cannot run its normal authorization tick,
+/// nor its idle check, so a peer that stopped reading is given up here.
 async fn monitor_worker_write(
     work: impl std::future::Future<Output = Result<(), WorkerWriteFailure>>,
     authorization: &WorkerAuthorization,
@@ -187,10 +241,17 @@ async fn monitor_worker_write(
     tokio::pin!(work);
     let mut revocation = interval(Duration::from_millis(250));
     revocation.tick().await;
+    let stalled = tokio::time::sleep(Duration::from_secs(IDLE_TIMEOUT_SECS));
+    tokio::pin!(stalled);
     loop {
         tokio::select! {
             biased;
             result = &mut work => return result,
+            () = &mut stalled => return Err(WorkerWriteFailure {
+                reason: "idle_timeout",
+                message: "worker stopped reading",
+                drop_transport: true,
+            }),
             _ = revocation.tick() => {
                 if let Err((reason, message)) = authorization.check(true) {
                     return Err(WorkerWriteFailure { reason, message, drop_transport: true });
@@ -355,24 +416,27 @@ pub(crate) fn send_to_worker(
     connection_id: &str,
     frame: String,
 ) -> Result<(), String> {
-    validate_agent_rpc_frame(&frame)?;
-    let (sender, queue_bytes, authorization) = WORKERS
+    let worker = WORKERS
         .read()
         .get(connection_id)
         .filter(|worker| worker.tenant_id == tenant_id)
-        .map(|worker| {
-            (
-                worker.sender.clone(),
-                std::sync::Arc::clone(&worker.queue_bytes),
-                Arc::clone(&worker.authorization),
-            )
-        })
+        .cloned()
         .ok_or_else(|| format!("worker connection is unavailable: {connection_id}"))?;
-    authorization
+    worker
+        .authorization
         .check(false)
         .map_err(|(reason, _)| reason.to_string())?;
-    let byte_permit = reserve_queue_bytes(queue_bytes, frame.len())?;
-    sender
+    // The brain drops the connection from its pool when a frame is refused. The
+    // worker cannot see that, so its socket has to end too or it would stay
+    // online and undispatchable.
+    queue_worker_frame(&worker, frame).inspect_err(|_| worker.retire(WorkerRetirement::FrameLost))
+}
+
+fn queue_worker_frame(worker: &WorkerConnection, frame: String) -> Result<(), String> {
+    validate_agent_rpc_frame(&frame)?;
+    let byte_permit = reserve_queue_bytes(Arc::clone(&worker.queue_bytes), frame.len())?;
+    worker
+        .sender
         .try_send(QueuedWorkerMessage {
             message: Message::Text(frame.into()),
             _byte_permit: byte_permit,
@@ -609,12 +673,14 @@ fn try_deliver_to_brain(tenant_id: &str, event: WorkerBrainEvent) -> BrainDelive
     deliver_to_socket_brain(tenant_id, event)
 }
 
-/// Re-announce every live worker to whichever brain just attached.
+/// Hand every live worker over to whichever brain just attached.
 ///
 /// This is a deliberate reset point: a brain that has just connected holds no
-/// Agent RPC session state, so the pool tears down and rebuilds each worker's
-/// client on re-attach. It is no longer gated on a *socket* brain existing —
-/// that gate is what made the desktop host silently inert.
+/// Agent RPC session state, and a worker's RPC server accepts `initialize`
+/// once. A connection an earlier brain already used is therefore retired, and
+/// the worker reconnects with a fresh session; one that was still waiting for
+/// a brain is announced as it is. It is not gated on a *socket* brain existing
+/// — that gate is what made the desktop host silently inert.
 pub(crate) fn announce_all_workers() {
     let Some(tenant_id) = attached_brain_tenant() else {
         return;
@@ -626,15 +692,24 @@ pub(crate) fn announce_all_workers() {
         .cloned()
         .collect::<Vec<_>>();
     for worker in workers {
-        if let BrainDelivery::Failed(reason) = try_deliver_to_brain(
+        if worker.announced.swap(true, Ordering::SeqCst) {
+            worker.retire(WorkerRetirement::BrainChanged);
+            continue;
+        }
+        match try_deliver_to_brain(
             &tenant_id,
             WorkerBrainEvent::WorkerAttach {
-                connection_id: worker.connection_id,
-                host_ref: worker.host_ref,
-                manifest: worker.manifest,
+                connection_id: worker.connection_id.clone(),
+                host_ref: worker.host_ref.clone(),
+                manifest: worker.manifest.clone(),
             },
         ) {
-            log::warn!("companion-api ws-worker: worker announce failed: {reason}");
+            BrainDelivery::Delivered => {}
+            BrainDelivery::NoBrain => worker.announced.store(false, Ordering::SeqCst),
+            BrainDelivery::Failed(reason) => {
+                log::warn!("companion-api ws-worker: worker announce failed: {reason}");
+                worker.retire(WorkerRetirement::FrameLost);
+            }
         }
     }
 }
@@ -815,7 +890,8 @@ async fn handle_worker_socket(
     let connection_id = uuid::Uuid::new_v4().to_string();
     let host_ref = derive_host_ref(&tenant_id, &device_id);
     let (sender, mut outgoing) = mpsc::channel(MAX_WORKER_QUEUE_FRAMES);
-    let (shutdown, mut shutdown_rx) = watch::channel(false);
+    let (shutdown, mut shutdown_rx) = watch::channel(None);
+    let announced = Arc::new(AtomicBool::new(false));
     let connection = WorkerConnection {
         connection_id: connection_id.clone(),
         tenant_id: tenant_id.clone(),
@@ -829,19 +905,28 @@ async fn handle_worker_socket(
         sender,
         queue_bytes: std::sync::Arc::new(Semaphore::new(MAX_WORKER_QUEUE_BYTES)),
         shutdown,
+        announced: Arc::clone(&announced),
     };
     install_worker(connection);
     publish_fleet_update(&state, &tenant_id);
-    if let BrainDelivery::Failed(reason) = deliver_to_brain(
-        &tenant_id,
-        WorkerBrainEvent::WorkerAttach {
-            connection_id: connection_id.clone(),
-            host_ref: host_ref.clone(),
-            manifest,
-        },
-    )
-    .await
-    {
+    // A brain attaching right now may have announced this connection already.
+    let attach = if announced.swap(true, Ordering::SeqCst) {
+        BrainDelivery::Delivered
+    } else {
+        deliver_to_brain(
+            &tenant_id,
+            WorkerBrainEvent::WorkerAttach {
+                connection_id: connection_id.clone(),
+                host_ref: host_ref.clone(),
+                manifest,
+            },
+        )
+        .await
+    };
+    if let BrainDelivery::NoBrain = attach {
+        announced.store(false, Ordering::SeqCst);
+    }
+    if let BrainDelivery::Failed(reason) = attach {
         // Same verdict as a refused frame, for a stronger reason: a brain that
         // never received the ATTACH does not know this connection exists, so it
         // can never dispatch to it. Serving on would leave the worker connected
@@ -986,9 +1071,16 @@ async fn handle_worker_socket(
                 }
             }
             changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() {
-                    detach_reason = "replaced";
-                    close_with(&mut socket, CLOSE_POLICY_VIOLATION, "replaced by a newer worker connection").await;
+                // A dropped sender means the registry no longer holds this
+                // connection, which only a newer socket for the device causes.
+                let retirement = match changed {
+                    Ok(()) => *shutdown_rx.borrow(),
+                    Err(_) => Some(WorkerRetirement::Replaced),
+                };
+                if let Some(retirement) = retirement {
+                    detach_reason = retirement.detach_reason();
+                    let (code, message) = retirement.close_frame();
+                    close_with(&mut socket, code, message).await;
                     break;
                 }
             }
@@ -1105,7 +1197,7 @@ fn install_worker(connection: WorkerConnection) {
     };
     if let Some(previous) = replaced {
         release_host_awake(&previous.host_ref);
-        let _ = previous.shutdown.send(true);
+        previous.retire(WorkerRetirement::Replaced);
     }
 }
 
@@ -1380,7 +1472,7 @@ mod tests {
         let connection_id = "connection-placement-projection";
         let host_ref = "device:placement-projection";
         let (sender, _receiver) = mpsc::channel(1);
-        let (shutdown, _shutdown_rx) = watch::channel(false);
+        let (shutdown, _shutdown_rx) = watch::channel(None);
         install_worker(WorkerConnection {
             connection_id: connection_id.to_string(),
             tenant_id: tenant_id.to_string(),
@@ -1399,6 +1491,7 @@ mod tests {
             sender,
             queue_bytes: std::sync::Arc::new(Semaphore::new(MAX_WORKER_QUEUE_BYTES)),
             shutdown,
+            announced: Arc::default(),
         });
 
         project_worker_load(
@@ -1592,6 +1685,108 @@ mod tests {
         assert!(desktop_sink_for(tenant_id).is_none());
     }
 
+    fn registered_worker(
+        tenant: &str,
+        device: &str,
+        connection_id: &str,
+        queue_bytes: usize,
+    ) -> (
+        watch::Receiver<Option<WorkerRetirement>>,
+        mpsc::Receiver<QueuedWorkerMessage>,
+    ) {
+        let (sender, frames) = mpsc::channel(4);
+        let (shutdown, retired) = watch::channel(None);
+        WORKERS.write().insert(
+            connection_id.to_string(),
+            WorkerConnection {
+                connection_id: connection_id.to_string(),
+                tenant_id: tenant.to_string(),
+                host_ref: derive_host_ref(tenant, device),
+                authorization: Arc::new(WorkerAuthorization::new(tenant, device)),
+                manifest: serde_json::json!({}),
+                last_seen_at: 1,
+                used_slots: 0,
+                placement_ready: None,
+                placement_reason: None,
+                sender,
+                queue_bytes: Arc::new(Semaphore::new(queue_bytes)),
+                shutdown,
+                announced: Arc::default(),
+            },
+        );
+        (retired, frames)
+    }
+
+    #[test]
+    fn the_next_brain_gets_waiting_workers_and_retires_ones_an_earlier_brain_used() {
+        let _guard = super::super::security_store::test_guard();
+        let tenant = "tenant-brain-change";
+        let attach_brain = || {
+            let attached = Arc::new(Mutex::new(Vec::new()));
+            let captured = Arc::clone(&attached);
+            attach_desktop_brain(
+                tenant.to_string(),
+                Box::new(move |envelope| {
+                    if let WorkerBrainEvent::WorkerAttach { connection_id, .. } = envelope.event {
+                        captured.lock().push(connection_id);
+                    }
+                    Ok(())
+                }),
+            )
+            .unwrap();
+            attached
+        };
+        let (first, _first_frames) =
+            registered_worker(tenant, "worker-1", "brain-change-1", MAX_WORKER_QUEUE_BYTES);
+
+        assert_eq!(*attach_brain().lock(), vec!["brain-change-1"]);
+        assert_eq!(*first.borrow(), None);
+
+        // The brain restarts. The first worker's RPC server has already been
+        // initialized; the second one connected while there was no brain.
+        DESKTOP_SINK.write().take();
+        let (second, _second_frames) =
+            registered_worker(tenant, "worker-2", "brain-change-2", MAX_WORKER_QUEUE_BYTES);
+        assert_eq!(*attach_brain().lock(), vec!["brain-change-2"]);
+        assert_eq!(*first.borrow(), Some(WorkerRetirement::BrainChanged));
+        assert_eq!(WorkerRetirement::BrainChanged.close_frame().0, 1012);
+        assert_eq!(*second.borrow(), None);
+
+        DESKTOP_SINK.write().take();
+        WORKERS.write().remove("brain-change-1");
+        WORKERS.write().remove("brain-change-2");
+    }
+
+    #[test]
+    fn a_brain_that_refuses_the_announcement_costs_the_worker_its_connection() {
+        let _guard = super::super::security_store::test_guard();
+        let tenant = "tenant-announce-refused";
+        let (retired, _frames) =
+            registered_worker(tenant, "worker", "announce-refused", MAX_WORKER_QUEUE_BYTES);
+        attach_desktop_brain(tenant.to_string(), Box::new(|_| Err("closed".into()))).unwrap();
+        assert_eq!(*retired.borrow(), Some(WorkerRetirement::FrameLost));
+        DESKTOP_SINK.write().take();
+        WORKERS.write().remove("announce-refused");
+    }
+
+    #[test]
+    fn a_frame_the_worker_queue_refuses_retires_the_connection() {
+        let _guard = super::super::security_store::test_guard();
+        let store = super::super::security_store::SecurityStore::in_memory().unwrap();
+        super::super::security_store::install_security_store(Some(Arc::clone(&store)));
+        let tenant = "tenant-frame-lost";
+        store
+            .ensure_service_principal(tenant, "worker", "worker", &["agent.worker"], 1)
+            .unwrap();
+        let (retired, _frames) = registered_worker(tenant, "worker", "frame-lost", 8);
+        send_to_worker(tenant, "frame-lost", "12345678".to_string()).unwrap();
+        assert_eq!(*retired.borrow(), None);
+        assert!(send_to_worker(tenant, "frame-lost", "9".to_string()).is_err());
+        assert_eq!(*retired.borrow(), Some(WorkerRetirement::FrameLost));
+        WORKERS.write().remove("frame-lost");
+        super::super::security_store::install_security_store(None);
+    }
+
     #[tokio::test]
     async fn revoke_regrant_retires_old_socket_and_notifies_the_brain() {
         let _guard = super::super::security_store::test_guard();
@@ -1607,7 +1802,7 @@ mod tests {
         let authorization = Arc::new(WorkerAuthorization::new(tenant, device));
         assert!(authorization.check(false).is_ok());
         let (sender, mut receiver) = mpsc::channel(4);
-        let (shutdown, _) = watch::channel(false);
+        let (shutdown, _) = watch::channel(None);
         WORKERS.write().insert(
             connection_id.to_string(),
             WorkerConnection {
@@ -1623,6 +1818,7 @@ mod tests {
                 sender,
                 queue_bytes: Arc::new(Semaphore::new(MAX_WORKER_QUEUE_BYTES)),
                 shutdown,
+                announced: Arc::default(),
             },
         );
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -1734,7 +1930,7 @@ mod tests {
             .unwrap();
         let authorization = Arc::new(WorkerAuthorization::new(tenant, device));
         let (sender, mut receiver) = mpsc::channel(4);
-        let (shutdown, _) = watch::channel(false);
+        let (shutdown, _) = watch::channel(None);
         let connection_id = "connection-worker-revocation";
         WORKERS.write().insert(
             connection_id.to_string(),
@@ -1751,6 +1947,7 @@ mod tests {
                 sender,
                 queue_bytes: Arc::new(Semaphore::new(MAX_WORKER_QUEUE_BYTES)),
                 shutdown,
+                announced: Arc::default(),
             },
         );
         // Prime a cached allow and enqueue while the grant still exists.
@@ -1797,6 +1994,25 @@ mod tests {
         assert!(written.lock().is_empty()); // This sink has no auto-queued control frames.
         assert!(receiver.try_recv().is_err());
         WORKERS.write().remove(connection_id);
+        super::super::security_store::install_security_store(None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_that_stops_reading_is_given_up_after_the_idle_time() {
+        let _guard = super::super::security_store::test_guard();
+        let store = super::super::security_store::SecurityStore::in_memory().unwrap();
+        super::super::security_store::install_security_store(Some(Arc::clone(&store)));
+        store
+            .ensure_service_principal("tenant-idle", "worker-idle", "Worker", &["agent.worker"], 1)
+            .unwrap();
+        let authorization = WorkerAuthorization::new("tenant-idle", "worker-idle");
+        let started = Instant::now();
+        let failure = monitor_worker_write(std::future::pending(), &authorization)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.reason, "idle_timeout");
+        assert!(failure.drop_transport);
+        assert_eq!(started.elapsed(), Duration::from_secs(IDLE_TIMEOUT_SECS));
         super::super::security_store::install_security_store(None);
     }
 

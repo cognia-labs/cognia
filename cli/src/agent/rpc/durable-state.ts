@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 
 import { isAgentSessionBinding, type AgentSessionBinding } from "@/packages/agent/src/types"
 import { isHandoffEnvelope, type HandoffEnvelope } from "@/packages/agent/src/handoff-envelope"
-import { writeAtomicFileSync } from "../../util/fs"
+import { readTextFileOrNull, writeAtomicFileSync } from "../../util/fs"
 
 export interface DurableRpcSessionState {
   workerHandoff?: HandoffEnvelope
@@ -123,6 +124,30 @@ export function createDurableRpcStateStore(
   }
 
   return { read, update }
+}
+
+/** Which session a creation command made, without opening every stored session. */
+export interface SessionCreateIndex {
+  find(commandKey: string): string | undefined
+  record(commandKey: string, sessionId: string): void
+}
+
+/**
+ * One small file per creation command, so hosts sharing a home never rewrite
+ * each other's entries. An entry only points at a session: the result, and
+ * whether the creation finished, is read from that session's own state, so an
+ * entry left behind by a deleted session finds nothing.
+ */
+export function createSessionCreateIndex(dir: string): SessionCreateIndex {
+  const filePath = (commandKey: string) =>
+    path.join(dir, createHash("sha256").update(commandKey).digest("hex"))
+  return {
+    find: (commandKey) => readTextFileOrNull(filePath(commandKey)) ?? undefined,
+    record(commandKey, sessionId) {
+      fs.mkdirSync(dir, { recursive: true })
+      writeAtomicFileSync(filePath(commandKey), sessionId, 0o600)
+    },
+  }
 }
 
 function emptyState(): DurableRpcSessionState {

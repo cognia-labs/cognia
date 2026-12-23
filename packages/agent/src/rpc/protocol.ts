@@ -227,6 +227,14 @@ export const HOST_NOTIFICATION_METHODS = [
 ] as const
 export type HostNotificationMethod = (typeof HOST_NOTIFICATION_METHODS)[number]
 
+/**
+ * A worker that takes no new work for the rest of this connection says so with
+ * this `runtime/diagnostic` code, and refuses work that crossed the signal with
+ * a `limit_exceeded` error whose `data.code` is the same. The refusal is the
+ * worker's own statement that the command started nothing.
+ */
+export const WORKER_DRAINING_CODE = "worker_draining"
+
 const nonEmptyString = v.pipe(v.string(), v.minLength(1))
 const optionalCommandId = v.optional(nonEmptyString)
 const dispatchEpoch = v.pipe(v.number(), v.integer(), v.minValue(1), v.safeInteger())

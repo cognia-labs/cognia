@@ -40,6 +40,7 @@ function createHostHarness(
           },
         }
       } else if (request.method === "session/create") {
+        await overrides.onRequest?.(request)
         result = { sessionId: "session-1", spec: { runtime: "built-in" } }
       } else if (request.method === "session/state" || request.method === "turn/wait") {
         result = { sessionId: "session-1", status: "idle", turnCount: 1 }
@@ -214,6 +215,47 @@ describe("createCogniaClient", () => {
     })
     await client.close()
     worker.close()
+  })
+
+  it("closes a session the host creates after the caller stopped waiting, unless a retry joined", async () => {
+    let answer!: () => void
+    const host = createHostHarness({
+      onRequest: (request) =>
+        request.method === "session/create"
+          ? new Promise<void>((resolve) => (answer = resolve))
+          : undefined,
+    })
+    const client = await createCogniaClient({ host: { kind: "streams", ...host.streams } })
+    const sent = (method: string) =>
+      host.requests.filter((request) => request.method === method).length
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 10))
+    try {
+      await expect(
+        client.sessions.create({ commandId: "slow", timeoutMs: 5 })
+      ).rejects.toMatchObject({ code: "timeout" })
+      const controller = new AbortController()
+      const cancelled = client.sessions.create({ commandId: "slow", signal: controller.signal })
+      controller.abort()
+      await expect(cancelled).rejects.toMatchObject({ code: "cancelled" })
+      const retried = client.sessions.create({ commandId: "slow" })
+      answer()
+      await expect(retried).resolves.toMatchObject({ id: "session-1" })
+      await settle()
+      expect([sent("session/create"), sent("session/close")]).toEqual([1, 0])
+      expect(host.requests.find((request) => request.method === "session/create")!.params).toEqual({
+        commandId: "slow",
+      })
+
+      await expect(client.sessions.create({ timeoutMs: 5 })).rejects.toMatchObject({
+        code: "timeout",
+      })
+      answer()
+      await settle()
+      expect([sent("session/create"), sent("session/close")]).toEqual([2, 1])
+    } finally {
+      await client.close()
+      host.close()
+    }
   })
 
   it("routes deduplicated session events to the async event stream", async () => {

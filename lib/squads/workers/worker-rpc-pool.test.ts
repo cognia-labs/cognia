@@ -9,7 +9,7 @@ import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agen
 
 import { selectRemoteWorker } from "./remote-worker-runtime"
 import { WorkerRpcPool, WorkerDetachedError } from "./worker-rpc-pool"
-import { createCogniaClient } from "@cognia/agent"
+import { createCogniaClient, RpcError } from "@cognia/agent"
 import { RPC_METHODS, RPC_PROTOCOL_VERSION } from "@cognia/agent/protocol"
 
 const manifest: AgentWorkerManifestV1 = {
@@ -614,6 +614,7 @@ describe("WorkerRpcPool stop evidence", () => {
       waitForIdle: jest.fn(),
     }
     let streams!: Extract<NonNullable<CogniaClientOptions["host"]>, { kind: "streams" }>
+    let onDiagnostic!: NonNullable<CogniaClientOptions["onDiagnostic"]>
     const sendFrame = jest.fn()
     const supports = jest.fn((capability: string) => capabilities.includes(capability))
     const create = jest.fn(async () => session)
@@ -624,6 +625,7 @@ describe("WorkerRpcPool stop evidence", () => {
       strictStopDrainTimeoutMs: 50,
       createClient: (async (options: CogniaClientOptions) => {
         streams = options.host as typeof streams
+        onDiagnostic = options.onDiagnostic!
         return { sessions: { create, open }, runtime: { supports }, close: jest.fn() }
       }) as never,
     })
@@ -671,6 +673,7 @@ describe("WorkerRpcPool stop evidence", () => {
       sendFrame,
       supports,
       streams: () => streams,
+      drain: () => onDiagnostic({ level: "info", code: "worker_draining", message: "draining" }),
       control: () => control,
       setNow: (value: number) => {
         now = value
@@ -679,6 +682,28 @@ describe("WorkerRpcPool stop evidence", () => {
       ready: () => new Promise<void>((resolve) => setImmediate(resolve)),
     }
   }
+
+  it("keeps renewing the lease of a turn its draining worker still runs", async () => {
+    const h = harness()
+    const running = h.pool.run({
+      ...h.input,
+      placementRequirements: {
+        spec: { ...executionSpec, runtimeAdapter: "ai-sdk" },
+        workspaceBindingRef: "repository:project:repo",
+        requiredSandboxCapabilities: [],
+      },
+    })
+    await h.ready()
+    h.drain()
+    expect(h.pool.listWorkers()[0]!.draining).toBe(true)
+    const write = (method: string, params: object) =>
+      h.streams().writable.write(`${JSON.stringify({ method, params })}\n`)
+    write("dispatch/renew", { sessionId: "fresh-session", leaseTtlMs: 1 })
+    await h.ready()
+    expect(h.sendFrame).toHaveBeenCalledTimes(1)
+    h.finish()
+    await expect(running).resolves.toMatchObject({ status: "completed" })
+  })
 
   it("computes the remaining run TTL when the client reads the fence to write its frame", async () => {
     const h = harness()
@@ -794,7 +819,13 @@ describe("WorkerRpcPool stop evidence", () => {
     })
     await h.ready()
     expect(h.open).not.toHaveBeenCalled()
-    expect(h.create).toHaveBeenCalledWith({ commandId: "turn-1", handoff: safeHandoff })
+    expect(h.create).toHaveBeenCalledWith({
+      commandId: "turn-1",
+      handoff: safeHandoff,
+      signal: expect.any(AbortSignal),
+      // What is left of the lease: a later turn could not be sent any more.
+      timeoutMs: 59_500,
+    })
     h.finish()
     await running
   })
@@ -1161,6 +1192,61 @@ describe("WorkerRpcPool stop evidence", () => {
     expect(onDisposalProof).toHaveBeenCalledWith({ kind: "ack", epoch: 7, at: expect.any(Number) })
   })
 
+  it("confirms the stop of a failed turn before closing its session", async () => {
+    const h = harness()
+    const order: string[] = []
+    h.session.close.mockImplementation(async () => void order.push("close"))
+    const onDisposalProof = jest.fn(async () => void order.push("proof"))
+    const running = h.pool.run({ ...h.input, onDisposalProof })
+    await h.ready()
+    h.finish("failed")
+    await expect(running).resolves.toEqual({ status: "failed", result: {} })
+    expect(onDisposalProof).toHaveBeenCalledWith({ kind: "ack", epoch: 7, at: 1_000 })
+    expect(order).toEqual(["proof", "close"])
+  })
+
+  it("keeps the session open until a pause that ended the turn has read its answer", async () => {
+    const h = harness()
+    const running = h.pool.run(h.input)
+    await h.ready()
+    let answer!: (page: { entries: never[]; headEventId: undefined }) => void
+    h.session.entries.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve as typeof answer))
+    )
+    const receipt = await h.session.abort()
+    h.session.abort.mockClear()
+    let stopped!: (value: typeof receipt) => void
+    h.session.abort.mockImplementationOnce(() => new Promise((resolve) => (stopped = resolve)))
+    const paused = h.control().pause("pause-1")
+    await h.ready()
+    h.finish("cancelled")
+    await h.ready()
+    stopped(receipt)
+    await h.ready()
+    expect(h.session.close).not.toHaveBeenCalled()
+    answer({ entries: [], headEventId: undefined })
+    await expect(paused).resolves.toEqual({ kind: "ack", epoch: 7, at: 1_000 })
+    await running
+    expect(h.session.close).toHaveBeenCalledTimes(1)
+    // The pause already holds this epoch's receipt; nothing asks twice.
+    expect(h.session.abort).toHaveBeenCalledTimes(1)
+  })
+
+  it("closes a session whose dispatch is refused before its first turn", async () => {
+    const h = harness()
+    await expect(
+      h.pool.run({
+        ...h.input,
+        onSession: () => {
+          throw new Error("epoch lost")
+        },
+      })
+    ).rejects.toThrow("epoch lost")
+    await h.ready()
+    expect(h.session.close).toHaveBeenCalledTimes(1)
+    expect(h.session.abort).not.toHaveBeenCalled()
+  })
+
   it("fails the dispatch when the event projection or its PII gate rejects", async () => {
     const h = harness()
     h.session.events.mockImplementation(async function* () {
@@ -1178,7 +1264,12 @@ describe("WorkerRpcPool stop evidence", () => {
 
 // Exercise the actual SDK/RpcPeer; only the remote service is scripted.
 function realRpcWorker(
-  options: { capable?: boolean; beforeReply?(method: string, count: number): void } = {}
+  options: {
+    capable?: boolean
+    beforeReply?(method: string, count: number): void
+    /** Override one answer; `null` leaves the request unanswered. */
+    answer?(method: string): unknown
+  } = {}
 ) {
   const requests: Array<{ id?: number; method: string; params: Record<string, unknown> }> = []
   let sequence = 0
@@ -1221,6 +1312,17 @@ function realRpcWorker(
       if (request.method === "turn/run") result = { status: "completed", result: { text: "done" } }
       if (request.method === "session/close") openSessions.delete(sessionId)
       options.beforeReply?.(request.method, entries)
+      const answer = options.answer?.(request.method)
+      if (answer === null) return
+      if (answer instanceof RpcError) {
+        if (request.method === "session/create") openSessions.clear()
+        const error = { code: answer.rpcCode, message: answer.message, data: answer.data }
+        queueMicrotask(() =>
+          pool.receive(connectionId, JSON.stringify({ jsonrpc: "2.0", id: request.id, error }))
+        )
+        return
+      }
+      if (answer !== undefined) result = answer
       queueMicrotask(() =>
         pool.receive(connectionId, JSON.stringify({ jsonrpc: "2.0", id: request.id, result }))
       )
@@ -1301,6 +1403,158 @@ describe("WorkerRpcPool transport regressions", () => {
       if (timer) clearTimeout(timer)
       h.pool.close()
       process.off("unhandledRejection", onUnhandled)
+    }
+  })
+
+  it("still dispatches after more failed runs than the session limit and keeps the recoverable one", async () => {
+    let state = "recovery_required"
+    const h = realRpcWorker({
+      answer(method) {
+        if (method === "turn/run") return { status: "failed", result: {} }
+        if (method === "session/state") return { sessionId: "any", status: state }
+        return undefined
+      },
+    })
+    try {
+      await expect(h.pool.run({ ...h.input, commandId: "recoverable" })).resolves.toMatchObject({
+        status: "failed",
+        recoveryRequired: true,
+      })
+      const [recoverable] = [...h.openSessions]
+      state = "idle"
+      for (let i = 0; i < 40; i++) {
+        const refused = i % 2 === 1
+        const run = h.pool.run({
+          ...h.input,
+          commandId: `turn-${i}`,
+          onSession: () => {
+            if (refused) throw new Error("dispatch refused")
+          },
+        })
+        if (refused) await expect(run).rejects.toThrow("dispatch refused")
+        else await expect(run).resolves.toEqual({ status: "failed", result: {} })
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect([...h.openSessions]).toEqual([recoverable])
+    } finally {
+      h.pool.close()
+    }
+  })
+
+  const drainSignal = JSON.stringify({
+    jsonrpc: "2.0",
+    method: "runtime/diagnostic",
+    params: { level: "info", code: "worker_draining", message: "draining" },
+  })
+
+  it.each(["session/create", "turn/run"])(
+    "re-places a dispatch whose %s crossed the drain signal, with proof that nothing ran",
+    async (refused) => {
+      const h = realRpcWorker({
+        answer: (method) =>
+          method === refused
+            ? new RpcError(-32014, "worker is draining", { code: "worker_draining" })
+            : undefined,
+      })
+      const onDisposalProof = jest.fn()
+      try {
+        await expect(
+          h.pool.run({ ...h.input, dispatchEpoch: 3, onDisposalProof })
+        ).rejects.toMatchObject({
+          name: "RemoteWorkerWaitingError",
+          reason: "no_compatible_capacity",
+          placementReason: "worker_draining",
+          hostRef: "device:real",
+        })
+        expect(onDisposalProof).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "ack", epoch: 3 })
+        )
+        expect(h.pool.listWorkers()[0]).toMatchObject({ draining: true, activeTurns: 0 })
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(h.openSessions.size).toBe(0)
+      } finally {
+        h.pool.close()
+      }
+    }
+  )
+
+  it("marks a worker draining on its signal, sends it nothing new and finishes its turn", async () => {
+    const h = realRpcWorker({
+      answer: (method) => (method === "turn/run" ? null : undefined),
+    })
+    try {
+      const running = h.pool.run(h.input)
+      while (!h.requests.some((request) => request.method === "turn/run"))
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      h.pool.receive("real-connection", drainSignal)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(h.pool.listWorkers()[0]).toMatchObject({ draining: true, activeTurns: 1 })
+      const turn = h.requests.find((request) => request.method === "turn/run")!
+      h.pool.receive(
+        "real-connection",
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: turn.id,
+          result: { status: "completed", result: { text: "done" } },
+        })
+      )
+      await expect(running).resolves.toMatchObject({ status: "completed" })
+
+      const creations = () =>
+        h.requests.filter((request) => request.method === "session/create").length
+      expect(creations()).toBe(1)
+      await expect(h.pool.run({ ...h.input, commandId: "next" })).rejects.toMatchObject({
+        name: "RemoteWorkerWaitingError",
+      })
+      expect(creations()).toBe(1)
+    } finally {
+      h.pool.close()
+    }
+  })
+
+  it("re-places a dispatch the draining worker disconnected before its turn", async () => {
+    const h = realRpcWorker({
+      answer: (method) => (method === "session/create" ? null : undefined),
+    })
+    try {
+      const run = h.pool.run({ ...h.input, dispatchEpoch: 3 })
+      const replaced = expect(run).rejects.toMatchObject({ name: "RemoteWorkerWaitingError" })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      h.pool.receive("real-connection", drainSignal)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      h.pool.detach("real-connection", "socket_closed")
+      await replaced
+    } finally {
+      h.pool.close()
+    }
+  })
+
+  it("closes a session the worker finishes creating after the run gave up", async () => {
+    const h = realRpcWorker({
+      answer: (method) => (method === "session/create" ? null : undefined),
+    })
+    const controller = new AbortController()
+    try {
+      const run = h.pool.run({ ...h.input, signal: controller.signal })
+      const failed = expect(run).rejects.toThrow("operator cancelled")
+      // Longer than the client's ordinary 10 ms request budget.
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      controller.abort(new Error("operator cancelled"))
+      await failed
+      const create = h.requests.find((request) => request.method === "session/create")!
+      h.pool.receive(
+        "real-connection",
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: create.id,
+          result: { sessionId: "real-session-1", spec: {} },
+        })
+      )
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(h.openSessions.size).toBe(0)
+      expect(h.requests.some((request) => request.method === "turn/run")).toBe(false)
+    } finally {
+      h.pool.close()
     }
   })
 

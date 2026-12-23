@@ -1014,6 +1014,77 @@ export async function createCogniaClient(options: CogniaClientOptions = {}): Pro
     }
   }
 
+  type CreatedSession = RpcMethodMap["session/create"]["result"]
+  /** Creations the host has not answered yet, with the callers still waiting. */
+  const creations = new Map<
+    string,
+    Set<{ resolve(created: CreatedSession): void; reject(error: unknown): void }>
+  >()
+
+  /**
+   * Ask the host for a session and own the answer. A creation can outlive the
+   * caller's patience and still take a session (and a worker's workspace) on
+   * the host, so the request itself is never abandoned: an answer nobody waits
+   * for any more is closed here.
+   */
+  function requestSession(
+    params: RpcMethodMap["session/create"]["params"] & { commandId: string },
+    timeoutMs: number,
+    signal?: AbortSignal
+  ): Promise<CreatedSession> {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new RpcError(RPC_ERROR_CODES.cancelled, "cancelled"))
+        return
+      }
+      const joined = creations.get(params.commandId)
+      const callers = joined ?? new Set()
+      const stopWaiting = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", onAbort)
+        callers.delete(caller)
+      }
+      const caller = {
+        resolve(created: CreatedSession) {
+          stopWaiting()
+          resolve(created)
+        },
+        reject(error: unknown) {
+          stopWaiting()
+          reject(error)
+        },
+      }
+      const onAbort = () => caller.reject(new RpcError(RPC_ERROR_CODES.cancelled, "cancelled"))
+      const timer = setTimeout(
+        () => caller.reject(new RpcError(RPC_ERROR_CODES.timeout, `timeout after ${timeoutMs}ms`)),
+        timeoutMs
+      )
+      signal?.addEventListener("abort", onAbort, { once: true })
+      callers.add(caller)
+      if (joined) return
+      creations.set(params.commandId, callers)
+      void connection.call("session/create", params).then(
+        (created) => {
+          creations.delete(params.commandId)
+          if (callers.size === 0) {
+            void connection
+              .call(
+                "session/close",
+                { sessionId: created.sessionId, commandId: randomUUID() },
+                { timeoutMs: requestTimeoutMs }
+              )
+              .catch(() => undefined)
+          }
+          for (const waiting of [...callers]) waiting.resolve(created)
+        },
+        (error: unknown) => {
+          creations.delete(params.commandId)
+          for (const waiting of [...callers]) waiting.reject(error)
+        }
+      )
+    })
+  }
+
   function materializeSession(
     sessionId: string,
     spec: ResolvedAgentExecutionSpec
@@ -1307,10 +1378,11 @@ export async function createCogniaClient(options: CogniaClientOptions = {}): Pro
         if (sessions.size >= ceiling) {
           throw new ProtocolLimitError("maxOpenSessions", ceiling, sessions.size + 1)
         }
-        const result = await connection.call(
-          "session/create",
-          { ...createOptions, commandId: createOptions.commandId ?? randomUUID() },
-          { timeoutMs: requestTimeoutMs }
+        const { signal, timeoutMs = requestTimeoutMs, ...params } = createOptions
+        const result = await requestSession(
+          { ...params, commandId: params.commandId ?? randomUUID() },
+          timeoutMs,
+          signal
         )
         return materializeSession(
           result.sessionId,

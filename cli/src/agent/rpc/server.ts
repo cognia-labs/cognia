@@ -5,6 +5,7 @@ import {
   RPC_ERROR_CODES,
   RPC_PROTOCOL_VERSION,
   RpcValidationError,
+  WORKER_DRAINING_CODE,
   isJsonRpcRequest,
   makeErrorResponse,
   makeNotification,
@@ -40,6 +41,13 @@ export interface AgentRpcService {
    * mid-run. Optional so a service that never runs turns need not implement it.
    */
   activeTurns?(): number
+  /**
+   * Take no new work for the rest of this connection and tell the client.
+   * Running turns, and everything that controls or reads them, carry on.
+   */
+  stopAccepting?(): void
+  /** The handshake finished, so the client can be sent notifications. */
+  connected?(context: AgentRpcServiceContext): void
   /** Worker transport loss only; generic RPC EOF continues to drain. */
   controlLost?(): void
   /** Node-side authority for WP2b's mandatory pre-execution host_rpc check. */
@@ -356,7 +364,9 @@ export function createAgentRpcServer(options: AgentRpcServerOptions): AgentRpcSe
         state = "ready"
       } catch {
         await close(new AgentRpcHostError(RPC_ERROR_CODES.protocolError, "invalid initialized"))
+        return
       }
+      options.service.connected?.(context)
       return
     }
     if (!isJsonRpcRequest(record)) {
@@ -553,6 +563,7 @@ function mapStructuredError(code: string | undefined): number {
     case "asset_not_found":
       return RPC_ERROR_CODES.assetNotFound
     case "asset_too_large":
+    case WORKER_DRAINING_CODE:
       return RPC_ERROR_CODES.limitExceeded
     case "config_error":
     case "usage_error":

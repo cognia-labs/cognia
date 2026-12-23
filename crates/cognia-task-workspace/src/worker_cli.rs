@@ -54,6 +54,10 @@ enum WorkerCommand {
         #[serde(default, rename = "allowSensitive")]
         allow_sensitive: bool,
     },
+    GetTask {
+        #[serde(rename = "taskId")]
+        task_id: String,
+    },
     ListTasks {
         #[serde(default, rename = "sessionId")]
         session_id: Option<String>,
@@ -223,6 +227,7 @@ fn dispatch_worker_request(
             path,
             allow_sensitive,
         } => serde_json::to_value(service.read_patch_diff(&run_id, &path, allow_sensitive)?),
+        WorkerCommand::GetTask { task_id } => serde_json::to_value(service.get_task(&task_id)?),
         WorkerCommand::ListTasks { session_id } => {
             serde_json::to_value(service.list_tasks(session_id.as_deref())?)
         }
@@ -337,6 +342,10 @@ pub fn run_worker_cli(args: &[String], input: &str, output: &mut impl Write) -> 
             serde_json::to_value(service.confirm_executor_stopped(run_id)?)
                 .map_err(|error| format!("serialize worker workspace result: {error}"))?
         }
+        "maintain" => serde_json::to_value(
+            service.run_workspace_maintenance(crate::WorkspaceMaintenanceRequest::default())?,
+        )
+        .map_err(|error| format!("serialize worker workspace result: {error}"))?,
         _ => return Err(format!("unknown worker workspace command: {command}")),
     };
     writeln!(output, "{value}").map_err(|error| format!("write result: {error}"))
@@ -458,6 +467,102 @@ mod tests {
             std::fs::read(workspace.path().join("story.txt")).unwrap(),
             b"before CLI turn\n"
         );
+    }
+
+    #[test]
+    fn a_retry_from_another_session_finds_its_task_and_can_cancel_the_run() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        std::fs::write(workspace.path().join("story.txt"), b"source\n").unwrap();
+        let begin = |id: &str, session: &str, run: &str| {
+            serde_json::json!({"id":id,"method":"begin","params":{"input":{
+                "taskId":"task","sessionId":session,"runId":run,"parentRunId":null,
+                "agentId":"agent","agentKind":"agent-team-worker",
+                "workspaceRoot":workspace.path().to_string_lossy()
+            }}})
+        };
+        let settle = |id: &str, run: &str, state: &str| {
+            serde_json::json!({"id":id,"method":"settle","params":{"runId":run,"finalState":state}})
+        };
+        let serve = |requests: Vec<Value>| {
+            let source = requests
+                .iter()
+                .map(|request| format!("{request}\n"))
+                .collect::<String>();
+            let mut output = Vec::new();
+            run_worker_server(
+                &args("serve", data.path(), &[]),
+                &mut std::io::Cursor::new(source),
+                &mut output,
+            )
+            .unwrap();
+            String::from_utf8(output)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        serve(vec![
+            begin("begin", "session-1", "run-1"),
+            settle("settle", "run-1", "ready"),
+        ]);
+        let task = |id: &str, task: &str| {
+            serde_json::json!({"id":id,"method":"getTask","params":{"taskId":task}})
+        };
+        let retried = serve(vec![
+            begin("begin", "session-2", "run-2"),
+            task("task", "task"),
+            task("missing", "nope"),
+            settle("settle", "run-2", "cancelled"),
+        ]);
+        assert!(
+            retried
+                .iter()
+                .all(|response| response.get("error").is_none()),
+            "{retried:?}"
+        );
+        assert_eq!(retried[1]["result"]["sessionId"], "session-1");
+        assert_eq!(
+            retried[1]["result"]["workspaceRoot"],
+            workspace.path().canonicalize().unwrap().to_string_lossy().as_ref()
+        );
+        assert_eq!(retried[2]["result"], Value::Null);
+        // Cancelled before EOF, the undelivered run holds nothing afterwards.
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+        let runs = service.list_runs("task").unwrap();
+        assert_eq!(runs[1].state, RunState::Cancelled);
+        assert!(!runs[1].executor_stop_unconfirmed);
+    }
+
+    #[test]
+    fn a_run_whose_helper_died_is_released_by_an_explicit_executor_stop() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        std::fs::write(workspace.path().join("story.txt"), b"source\n").unwrap();
+        let mut input = observed_request(workspace.path());
+        input["observeInPlace"] = Value::Bool(false);
+        {
+            let service =
+                TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+            service
+                .begin_worker_run(serde_json::from_value(input).unwrap(), None)
+                .unwrap();
+        }
+        let source = serde_json::json!({"id":"settle","method":"settle","params":{
+            "runId":"cli-run","finalState":"cancelled","executorStopped":true}});
+        let mut output = Vec::new();
+        run_worker_server(
+            &args("serve", data.path(), &[]),
+            &mut std::io::Cursor::new(format!("{source}\n")),
+            &mut output,
+        )
+        .unwrap();
+        let answer = serde_json::from_slice::<Value>(&output).unwrap();
+        assert!(answer.get("error").is_none(), "{answer}");
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+        let run = service.list_runs("cli-task").unwrap().remove(0);
+        assert_eq!(run.state, RunState::Failed);
+        assert!(!run.executor_stop_unconfirmed);
     }
 
     #[test]
@@ -706,6 +811,31 @@ mod tests {
         ];
         values.extend(extra.iter().map(|value| value.to_string()));
         values
+    }
+
+    #[test]
+    fn maintain_reports_what_it_reclaimed_and_leaves_bindings_alone() {
+        let data = TempDir::new().unwrap();
+        let repository = TempDir::new().unwrap();
+        git2::Repository::init(repository.path()).unwrap();
+        let repository_path = repository.path().to_string_lossy().into_owned();
+        let bind = args(
+            "bind",
+            data.path(),
+            &["--repository-ref", "repository:p:r", "--path", &repository_path],
+        );
+        run_worker_cli(&bind, "", &mut Vec::new()).unwrap();
+
+        let mut output = Vec::new();
+        run_worker_cli(&args("maintain", data.path(), &[]), "", &mut output).unwrap();
+        let report: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["reclaimedWorkspaceIds"], serde_json::json!([]));
+        assert_eq!(report["reclaimedBytes"], 0);
+
+        let mut listed = Vec::new();
+        run_worker_cli(&args("list", data.path(), &[]), "", &mut listed).unwrap();
+        let listed: Vec<crate::WorkspaceSourceBinding> = serde_json::from_slice(&listed).unwrap();
+        assert_eq!(listed.len(), 1);
     }
 
     #[test]

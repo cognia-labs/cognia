@@ -5200,25 +5200,12 @@ impl TaskWorkspaceService {
     }
 
     fn recover_incomplete_runs(&self) -> Result<(), String> {
-        let run_ids = {
-            let store = self.store.lock();
-            let mut run_ids = Vec::new();
-            for task in store.list_tasks()? {
-                run_ids.extend(
-                    store
-                        .list_runs(&task.task_id)?
-                        .into_iter()
-                        .filter(|run| {
-                            matches!(run.state, RunState::Running | RunState::Settling)
-                                && !run.executor_stop_unconfirmed
-                        })
-                        .map(|run| run.run_id),
-                );
-            }
-            run_ids
-        };
-        for run_id in run_ids {
-            self.recover_incomplete_run(&run_id)?;
+        let open = self.store.lock().list_open_runs()?;
+        for run in open.iter().filter(|run| {
+            matches!(run.state, RunState::Running | RunState::Settling)
+                && !run.executor_stop_unconfirmed
+        }) {
+            self.recover_incomplete_run(&run.run_id)?;
         }
         Ok(())
     }
@@ -5308,10 +5295,11 @@ impl TaskWorkspaceService {
     }
 
     pub fn list_tasks(&self, session_id: Option<&str>) -> Result<Vec<TaskWorkspace>, String> {
-        let mut tasks = self.store.lock().list_tasks()?;
-        if let Some(session_id) = session_id {
-            tasks.retain(|task| task.session_id == session_id);
-        }
+        let store = self.store.lock();
+        let mut tasks = match session_id {
+            Some(session_id) => store.list_session_tasks(session_id)?,
+            None => store.list_tasks()?,
+        };
         tasks.sort_by_key(|task| std::cmp::Reverse(task.created_at));
         Ok(tasks)
     }

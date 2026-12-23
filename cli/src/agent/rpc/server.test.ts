@@ -172,6 +172,74 @@ describe("createAgentRpcServer", () => {
     lines.close()
   })
 
+  it("lets the service notify the client once the handshake is over", async () => {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const messages: Array<Record<string, unknown>> = []
+    const lines = createInterface({ input: output, crlfDelay: Infinity })
+    lines.on("line", (line) => messages.push(JSON.parse(line)))
+    const connected = jest.fn((context: { emit: (...args: never[]) => Promise<void> }) => {
+      void (context.emit as (method: string, params: object) => Promise<void>)(
+        "runtime/diagnostic",
+        { level: "info", code: "worker_draining", message: "draining" }
+      )
+    })
+    const server = createAgentRpcServer({
+      input,
+      output,
+      diagnostic: new PassThrough(),
+      service: {
+        methods: ["session/create"],
+        capabilities: [],
+        connected: connected as never,
+        handle: jest.fn(async () => {
+          throw Object.assign(new Error("draining"), {
+            structuredError: { code: "worker_draining", message: "draining" },
+          })
+        }) as never,
+        close: jest.fn(async () => undefined),
+      },
+      hostVersion: "0.1.0",
+      runtimeVersion: "0.1.0",
+      instanceId: "host-1",
+    })
+    const serving = server.serve()
+    const send = (message: object) =>
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+    send({
+      id: 1,
+      method: "initialize",
+      params: {
+        client: { name: "test", version: "0.1.0" },
+        protocolVersions: [2],
+        capabilities: [],
+        limits: {},
+      },
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(connected).not.toHaveBeenCalled()
+    send({ method: "initialized", params: {} })
+    send({ id: 2, method: "session/create", params: {} })
+    input.end()
+    await serving
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(connected).toHaveBeenCalledTimes(1)
+    expect(messages.slice(1)).toEqual([
+      expect.objectContaining({
+        method: "runtime/diagnostic",
+        params: expect.objectContaining({ code: "worker_draining" }),
+      }),
+      expect.objectContaining({
+        id: 2,
+        error: expect.objectContaining({
+          code: -32014,
+          data: expect.objectContaining({ code: "worker_draining" }),
+        }),
+      }),
+    ])
+    lines.close()
+  })
+
   it("dispatches a pipelined request while a slow one is still running", async () => {
     // `turn/run` holds its service call for a whole turn; a serialized read
     // loop would make mid-turn methods (steer/abort/followUp/state) dead code.

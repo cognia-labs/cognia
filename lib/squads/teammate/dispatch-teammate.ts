@@ -2600,6 +2600,9 @@ export async function dispatchTeammate(
           await controlOperation?.catch(() => undefined)
           try {
             await activeDispatch.recordRemoteControlLoss(error)
+            // The worker started nothing under this lease, which only a
+            // checkpoint lets the next placement rely on.
+            if (error instanceof RemoteWorkerWaitingError) await activeDispatch.checkpointPause()
           } finally {
             await projectFleet(disposalConfirmed ? "ended" : "waiting-input")
           }

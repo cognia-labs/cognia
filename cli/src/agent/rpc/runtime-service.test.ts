@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { PassThrough } from "node:stream"
@@ -1095,6 +1095,79 @@ describe("createAgentRuntimeService", () => {
     await service.handle("session/create", { commandId: "provision-2", handoff }, context as never)
     await service.close()
     expect(captures[1].close).toHaveBeenCalledTimes(1)
+  })
+
+  it("drains: refuses new work with its reason and lets the running turn finish", async () => {
+    const handoff = {
+      envelopeVersion: 1 as const,
+      identity: { parentRunId: "parent", childRunId: "child", depth: 1, parentChain: ["parent"] },
+      task: { prompt: "Inspect" },
+      execution: { mode: "orchestrated" as const },
+      createdAt: new Date().toISOString(),
+    }
+    let nextId = 0
+    let finishTurn!: () => void
+    let provisioned: ((value: { cwd: string; capture: never }) => void) | undefined
+    const turn = emittingTurn(0)
+    const service = createAgentRuntimeService({
+      config: { ...DEFAULT_RESOLVED_CONFIG, cwd: home, model: "test-model" },
+      home,
+      runTurn: (async (params: UnifiedTurnParams) => {
+        await new Promise<void>((resolve) => (finishTurn = resolve))
+        return turn(params)
+      }) as never,
+      mintSessionId: () => `drain-${++nextId}`,
+      workerDispatch: {
+        manifest: { hardCapabilities: [] } as never,
+        resolveHandoffWorkspace: (_handoff, commandId) =>
+          commandId === "slow" ? new Promise((resolve) => (provisioned = resolve)) : { cwd: home },
+      },
+    })
+    const emit = jest.fn(async () => undefined)
+    const create = (commandId: string) =>
+      service.handle("session/create", { commandId, handoff }, context as never) as Promise<{
+        sessionId: string
+      }>
+    const run = (sessionId: string, commandId: string) =>
+      service.handle("turn/run", { sessionId, commandId, input: "go" }, context as never)
+    const refusal = { structuredError: { code: "worker_draining" } }
+
+    const busy = await create("busy")
+    const idle = await create("idle")
+    const running = run(busy.sessionId, "turn")
+    while (!finishTurn) await new Promise((resolve) => setTimeout(resolve, 0))
+    const provisioning = create("slow")
+    while (!provisioned) await new Promise((resolve) => setTimeout(resolve, 0))
+
+    // Asked before the handshake ends, the signal waits for the client.
+    service.stopAccepting!()
+    expect(emit).not.toHaveBeenCalled()
+    service.connected!({ emit, requestClient: jest.fn() } as never)
+    service.stopAccepting!()
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith(
+      "runtime/diagnostic",
+      expect.objectContaining({ code: "worker_draining" })
+    )
+
+    const close = jest.fn(async () => undefined)
+    provisioned({ cwd: home, capture: { close } as never })
+    await expect(provisioning).rejects.toMatchObject(refusal)
+    expect(close).toHaveBeenCalledTimes(1)
+    await expect(create("late")).rejects.toMatchObject(refusal)
+    await expect(run(idle.sessionId, "late-turn")).rejects.toMatchObject(refusal)
+    expect(service.activeTurns!()).toBe(1)
+    await expect(
+      service.handle("session/state", { sessionId: busy.sessionId }, context as never)
+    ).resolves.toMatchObject({ status: "running" })
+    await expect(
+      service.handle("session/entries", { sessionId: busy.sessionId }, context as never)
+    ).resolves.toBeDefined()
+    finishTurn()
+    await expect(running).resolves.toMatchObject({ status: "completed" })
+    expect(service.activeTurns!()).toBe(0)
+    await service.handle("session/close", { sessionId: busy.sessionId }, context as never)
+    await service.close()
   })
 
   it("closes a late provisioning lease when the RPC service shut down during acquisition", async () => {
@@ -3348,6 +3421,69 @@ describe("createAgentRuntimeService", () => {
     ).resolves.toMatchObject({ status: "completed" })
     expect(runTurn).toHaveBeenCalledTimes(1)
     await service.close()
+  })
+
+  it("drops a closed session's executor subscription while the connection lives on", async () => {
+    const subscriptions = new Set<number>()
+    let sequence = 0
+    const service = createAgentRuntimeService({
+      config: { ...DEFAULT_RESOLVED_CONFIG, cwd: home, model: "test" },
+      home,
+      runTurn: jest.fn(async (params: UnifiedTurnParams) => {
+        await params.subscribePluginTools?.()
+        throw new Error("turn failed")
+      }) as never,
+      mintSessionId: () => `session-${++sequence}`,
+      subscribeExecutorEvents: async () => {
+        const id = Math.random()
+        subscriptions.add(id)
+        return () => void subscriptions.delete(id)
+      },
+      subscribePluginTools: async () => () => undefined,
+      createLease: () => ({ close: async () => undefined, current: null, openKey: null }) as never,
+    })
+    for (let i = 0; i < 5; i++) {
+      const { sessionId } = (await service.handle("session/create", {}, context as never)) as {
+        sessionId: string
+      }
+      await expect(
+        service.handle("turn/run", { sessionId, input: "go" }, context as never)
+      ).rejects.toThrow("turn failed")
+      expect(subscriptions.size).toBe(1)
+      await service.handle("session/close", { sessionId }, context as never)
+      expect(subscriptions.size).toBe(0)
+    }
+    await service.close()
+  })
+
+  it("replays a creation after a restart without reading other sessions", async () => {
+    let sequence = 0
+    const mint = () => `session-${++sequence}`
+    const first = makeService(emittingTurn(0), mint)
+    for (let i = 0; i < 20; i++)
+      await first.handle("session/create", { commandId: `create-${i}` }, context as never)
+    await first.close()
+
+    const second = makeService(emittingTurn(0), mint)
+    const reads = jest.spyOn(fs, "readFileSync")
+    try {
+      const sessionFiles = () =>
+        reads.mock.calls.map(([file]) => String(file)).filter((file) => /session-\d+/.test(file))
+      await expect(
+        second.handle("session/create", { commandId: "create-7" }, context as never)
+      ).resolves.toMatchObject({ sessionId: "session-8", commandId: "create-7" })
+      expect(new Set(sessionFiles().map((file) => path.basename(path.dirname(file))))).toEqual(
+        new Set(["session-8"])
+      )
+      reads.mockClear()
+      await expect(
+        second.handle("session/create", { commandId: "new" }, context as never)
+      ).resolves.toMatchObject({ sessionId: "session-21" })
+      expect(sessionFiles().every((file) => file.includes("session-21"))).toBe(true)
+    } finally {
+      reads.mockRestore()
+    }
+    await second.close()
   })
 
   it("leaves an unbound session's turns unaffected by the preflight", async () => {

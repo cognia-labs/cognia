@@ -69,6 +69,7 @@ export {
   type ReplayPage,
   type ReplayReader,
 } from "./event-stream"
+export { WORKER_DRAINING_CODE } from "./rpc/protocol"
 export { DEFAULT_RECONNECT_POLICY, type ReconnectPolicy } from "./connection"
 export { createRunHandle, type AgentRunHandle, type RunEventOptions } from "./run-handle"
 export {

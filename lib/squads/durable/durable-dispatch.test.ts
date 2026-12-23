@@ -771,6 +771,29 @@ describe("durable dispatch bridge", () => {
     await expect(beginDurableDispatch(input)).resolves.toBeDefined()
   })
 
+  it("queues a child whose claimed worker proved it started nothing, ready to place again", async () => {
+    const { coordinator, input, dispatch } = await openDispatch("worker-draining", "read", false)
+    const claimed = await dispatch.claimRemoteLease({
+      childRunId: dispatch.childRunId,
+      leaseId: "refused-lease",
+      hostRef: "device:draining",
+      now: Date.now(),
+    })
+    const epoch = claimed!.dispatchEpoch!
+    await dispatch.recordRemoteDisposal({ kind: "ack", epoch, at: Date.now() })
+    await dispatch.recordRemoteControlLoss(new Error("worker is draining"))
+    await expect(dispatch.checkpointPause()).resolves.toBe(true)
+    await dispatch.wait("no_compatible_capacity", "device:draining")
+    expect(await coordinator.store.getChild(dispatch.childRunId)).toMatchObject({
+      status: "queued",
+      waitingReason: "no_compatible_capacity",
+      stop: { state: "confirmed" },
+    })
+    await expect(coordinator.assessTaskRecovery(input.runId, input.taskId)).resolves.toEqual({
+      eligible: true,
+    })
+  })
+
   it("does not treat a sidecar pause IPC reply as executor settlement", async () => {
     const { sidecarSessionControl } = await import("../teammate/child-controls")
     const { isStoredChildStopped } = await import("@cognia/agent-orchestration/coordinator")

@@ -1469,6 +1469,22 @@ describe("dispatchTeammate — remote durable worker", () => {
     )
   })
 
+  it("queues the child again when the chosen worker turns out to be draining", async () => {
+    const h = setupRemote()
+    const wait = jest.fn(async () => undefined)
+    Object.assign(h.dispatch, { wait })
+    const { RemoteWorkerWaitingError } = await import("../workers/remote-worker-runtime")
+    remoteRunMock.mockImplementationOnce(async (input: RemoteWorkerRunInput) => {
+      await input.onDisposalProof?.({ kind: "ack", epoch: 2, at: 1 })
+      throw new RemoteWorkerWaitingError("no_compatible_capacity", "device:wp3", "worker_draining")
+    })
+    await expect(h.run()).rejects.toMatchObject({ name: "RemoteWorkerWaitingError" })
+    expect(h.dispatch.recordRemoteDisposal).toHaveBeenCalledWith({ kind: "ack", epoch: 2, at: 1 })
+    expect(h.dispatch.checkpointPause).toHaveBeenCalledTimes(1)
+    expect(wait).toHaveBeenCalledWith("no_compatible_capacity", "device:wp3")
+    expect(h.dispatch.fail).not.toHaveBeenCalled()
+  })
+
   it.each(["db_lost", "db_failure", "worker_refusal", "detach"])(
     "aborts on %s and clears the working fleet projection",
     async (failure) => {
