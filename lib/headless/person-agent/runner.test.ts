@@ -11,6 +11,7 @@ import {
   gatewayRefusalIn,
   personAgentPrompt,
   PERSON_AGENT_IDLE_MS,
+  PERSON_AGENT_MAX_IDLE_PROCESSES,
   PERSON_AGENT_TICKET_SETTLE_POLL_MS,
   PERSON_AGENT_WORKSPACE,
   type PersonAgentManager,
@@ -1123,6 +1124,70 @@ describe("person agent runner stops a turn that has not started", () => {
     await drain()
     expect(h.settled).toEqual([{ actionId: "a1", outcome: "cancelled", errorCode: undefined }])
     busy.release("ok")
+  })
+})
+
+describe("person agent runner idle processes", () => {
+  const turnOf = (h: ReturnType<typeof harness>, session: string, actionId: string) =>
+    h.runner.startTurn(
+      request({ session: { id: session }, actionId, messageId: `message-${actionId}` })
+    )
+  const sessions = (count: number) => Array.from({ length: count }, (_, index) => `c${index + 1}`)
+  const liveOf = (h: ReturnType<typeof harness>, names: string[]) =>
+    names.filter((name) => h.runner.liveAgent(name))
+
+  it("gives up the longest-idle process for a conversation that needs one", async () => {
+    const h = harness()
+    const full = sessions(PERSON_AGENT_MAX_IDLE_PROCESSES)
+    for (const name of full) {
+      h.turns.push(replyTurn())
+      await turnOf(h, name, `first-${name}`)
+      await drain()
+    }
+    expect(liveOf(h, full)).toEqual(full)
+    // The oldest conversation is used again, so the second one idles longest.
+    h.turns.push(replyTurn())
+    await turnOf(h, "c1", "again-c1")
+    await drain()
+    h.turns.push(replyTurn())
+    await turnOf(h, "new", "first-new")
+    await drain()
+
+    expect(h.manager.removeAgent).toHaveBeenCalledTimes(1)
+    expect(h.runner.liveAgent("c2")).toBeUndefined()
+    expect(h.runner.liveAgent("c1")).toBeDefined()
+    expect(h.runner.liveAgent("new")).toBeDefined()
+    expect(h.settled.every((entry) => entry.outcome === "completed")).toBe(true)
+
+    // The conversation that gave its process up goes on in a new one.
+    h.turns.push(replyTurn())
+    await turnOf(h, "c2", "again-c2")
+    await drain()
+    expect(h.settled.at(-1)).toMatchObject({ actionId: "again-c2", outcome: "completed" })
+    expect(h.manager.executeStreaming).toHaveBeenLastCalledWith(
+      expect.any(String),
+      "hello",
+      expect.objectContaining({
+        context: { custom: { conversationHistory: "User: earlier\n\nAssistant: reply" } },
+      })
+    )
+  })
+
+  it("starts a turn while every process is busy, and keeps no more than the limit after", async () => {
+    const h = harness({ holdLast: true, turnLimit: PERSON_AGENT_MAX_IDLE_PROCESSES + 2 })
+    const names = sessions(PERSON_AGENT_MAX_IDLE_PROCESSES + 2)
+    const replies = names.map(() => replyTurn())
+    h.turns.push(...replies)
+    for (const name of names) await turnOf(h, name, `first-${name}`)
+    await flush()
+    expect(h.manager.executeStreaming).toHaveBeenCalledTimes(names.length)
+    expect(h.manager.removeAgent).not.toHaveBeenCalled()
+
+    for (const reply of replies) reply.release()
+    await drain()
+    await drain()
+    expect(h.settled).toHaveLength(names.length)
+    expect(liveOf(h, names)).toHaveLength(PERSON_AGENT_MAX_IDLE_PROCESSES)
   })
 })
 

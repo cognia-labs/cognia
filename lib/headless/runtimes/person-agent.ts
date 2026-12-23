@@ -30,7 +30,9 @@ registerHeadlessRuntime({
     )
     const stop = await installPersonAgents({
       transport,
-      manager: getExternalAgentManager(),
+      // The runner keeps the number of processes down by stopping idle ones.
+      // The manager's own limit would refuse a turn the broker had admitted.
+      manager: getExternalAgentManager({ maxConnections: Number.POSITIVE_INFINITY }),
       log: (level, message) => ctx.log(level, message),
     })
     return () => {

@@ -1,7 +1,8 @@
 const installPersonAgents = jest.fn(async () => async () => undefined)
 jest.mock("@/lib/headless/person-agent", () => ({ installPersonAgents }))
+const getExternalAgentManager = jest.fn((_config?: unknown) => ({ id: "manager" }))
 jest.mock("@/lib/ai/agent/external/manager", () => ({
-  getExternalAgentManager: () => ({ id: "manager" }),
+  getExternalAgentManager: (config?: unknown) => getExternalAgentManager(config),
 }))
 jest.mock("@/lib/tauri/transport-instance", () => ({ transport: { id: "transport" } }))
 
@@ -43,6 +44,11 @@ describe("person-agent runtime", () => {
         manager: { id: "manager" },
       })
     )
+    // The runner decides how many processes stay; the manager must not refuse
+    // a turn the brain's own ceiling admitted.
+    expect(getExternalAgentManager).toHaveBeenCalledWith({
+      maxConnections: Number.POSITIVE_INFINITY,
+    })
     expect(typeof stop).toBe("function")
   })
 })

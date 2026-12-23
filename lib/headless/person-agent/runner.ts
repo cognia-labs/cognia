@@ -30,7 +30,9 @@
  *
  * The process stays up between turns, so the agent keeps its own session and
  * workspace context, and is reaped after {@link PERSON_AGENT_IDLE_MS} idle, on
- * a model or agent change, and when the Host stops it. A fresh process for a
+ * a model or agent change, when the Host stops it, and when another
+ * conversation needs a process while {@link PERSON_AGENT_MAX_IDLE_PROCESSES}
+ * already exist (the longest-idle one goes first). A fresh process for a
  * conversation that already has history gets that history once, rendered as
  * text, because the previous process's native session went with its sandbox.
  */
@@ -59,6 +61,12 @@ import { buildCompletedRunMetadata } from "@/lib/chat/message-run-metadata"
 
 /** How long a member's agent process may sit idle before it is stopped. */
 export const PERSON_AGENT_IDLE_MS = 15 * 60_000
+/**
+ * How many processes one member may have before idle ones are stopped early.
+ * It never refuses a turn: the broker decides how many run at once, and more
+ * of those than this may have a process for as long as they run.
+ */
+export const PERSON_AGENT_MAX_IDLE_PROCESSES = 10
 /** Where the Host mounts the member's personal workspace inside the sandbox. */
 export const PERSON_AGENT_WORKSPACE = "/workspace"
 const PERSIST_INTERVAL_MS = 1_000
@@ -353,6 +361,7 @@ function leaseRequest(request: PersonAgentTurnRequest): ExecutionLeaseRequest {
 }
 
 export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgentRunner {
+  /** By conversation; one that goes idle moves to the end. */
   const live = new Map<string, LiveAgent>()
   const starting = new Map<string, Promise<LiveAgent>>()
   /** Settles when the session's last started or queued turn has settled. */
@@ -412,9 +421,18 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
     }
   }
 
+  /** Stop the longest-idle processes until `extra` more fit the limit, or none is idle. */
+  async function stopSurplusIdle(extra: number): Promise<void> {
+    const surplus = live.size + starting.size + extra - PERSON_AGENT_MAX_IDLE_PROCESSES
+    if (surplus <= 0) return
+    const idle = [...live].filter(([, agent]) => agent.idle !== undefined).slice(0, surplus)
+    await Promise.all(idle.map(([sessionId]) => close(sessionId)))
+  }
+
   async function launch(request: PersonAgentTurnRequest): Promise<LiveAgent> {
     const launchSpec = deps.launchFor(request.runtimeId)
     if (!launchSpec) throw new PersonAgentTurnError("org_agent_not_allowed", request.runtimeId)
+    await stopSurplusIdle(1)
     const agentId = `person-agent-${deps.newId()}`
     const lease = await deps.prepareLease({
       runtimeId: request.runtimeId,
@@ -550,6 +568,10 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
     agent.idle = deps.setTimer(() => {
       if (live.get(sessionId) === agent && !agent.turn) void close(sessionId)
     }, PERSON_AGENT_IDLE_MS)
+    if (live.get(sessionId) !== agent) return
+    live.delete(sessionId)
+    live.set(sessionId, agent)
+    void stopSurplusIdle(0)
   }
 
   async function runTurn(
