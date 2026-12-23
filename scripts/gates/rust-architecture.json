@@ -20,6 +20,7 @@
     "cognia-e2b": "platform",
     "cognia-remote-desktop": "platform",
     "cognia-desktop-guest": "platform",
+    "cognia-member-desktop": "platform",
     "cognia-jobs": "platform",
     "cognia-sidecar": "platform",
     "cognia-environment": "platform",

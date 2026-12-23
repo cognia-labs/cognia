@@ -298,6 +298,7 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/v1/orgs/{org_id}/run-grants", axum::routing::post(check_run_grant))
         .route("/internal/v1/orgs/{org_id}/execution/partition", axum::routing::post(check_partition))
         .route("/internal/v1/orgs/{org_id}/execution/{operation}", axum::routing::post(internal_execution))
+        .route("/internal/v1/orgs/{org_id}/member-desktops", axum::routing::post(member_desktops))
         .route(
             "/internal/v1/orgs/{org_id}/access/{user_id}",
             get(internal_org_access),
@@ -572,6 +573,20 @@ async fn internal_execution(
         return Err(Failure::CredentialScope);
     }
     Ok(Json(state.store.execution(&org, host, request, op == "release").await?))
+}
+
+/// The ledger of the member desktops a Host runs (ADR-0276).
+async fn member_desktops(
+    State(state): State<AppState>, headers: HeaderMap, Path(org): Path<String>,
+    Json(request): Json<crate::store::member_desktops::Request>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let host = headers.get("x-cognia-host-id").and_then(|v| v.to_str().ok()).ok_or(Failure::CredentialScope)?;
+    let hash = service_credential_hash(&state, &headers)?;
+    if crate::service_credentials::allows_host_credential(state.multi_tenant_host_credentials.as_deref(),
+        &hash, Some(&org), Some(host), "member_desktops.write", (state.now)()) != Some(true) {
+        return Err(Failure::CredentialScope);
+    }
+    Ok(Json(state.store.member_desktops(&org, host, request).await?))
 }
 
 async fn internal_workspace_access(

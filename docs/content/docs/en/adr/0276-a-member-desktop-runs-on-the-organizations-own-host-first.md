@@ -5,7 +5,7 @@ description: "Amends ADR-0272 and ADR-0233. The first provider for member deskto
 
 # ADR 0276 — A member desktop runs on the organization's own Host first
 
-**Status:** Accepted. Usage receipts, the volume service, the desktop gateway and the Docker proxy's desktop role are built; no provider uses them yet, so desktops stay off. Plan `docs/plans/2026-12-23-member-desktop-on-host.md`.
+**Status:** Accepted. Usage receipts, the volume service, the desktop gateway, the Docker proxy's desktop role, the engine that drives them and the organization's ledger are built; no provider joins them yet, so desktops stay off. Plan `docs/plans/2026-12-23-member-desktop-on-host.md`.
 **Date:** 2026-12-23
 **Amends:** [ADR-0272](./0272-multi-user-host-and-cloud-desktop-isolation) (what settles a desktop, who may provide one), [ADR-0233](./0233-a-managed-desktop-accepts-a-delivered-commit) (E2B stays the provider for personal managed desktops)
 

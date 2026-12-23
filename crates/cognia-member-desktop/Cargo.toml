@@ -1,0 +1,40 @@
+# ADR-0276. Runs member desktops on the organization's own Host: the network,
+# the encrypted disk and the gVisor container of each, made and removed in
+# steps a crash cannot leave half counted.
+[package]
+name = "cognia-member-desktop"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Runs member desktops on the organization's own Host: provision, freeze, connect and release, resumable at every step."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cognia_member_desktop"
+path = "src/lib.rs"
+
+[dependencies]
+# The one shape a desktop has, and the line framing of the Host's services.
+cognia-host-service = { path = "../cognia-host-service" }
+async-trait.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+hex.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+parking_lot.workspace = true
+rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

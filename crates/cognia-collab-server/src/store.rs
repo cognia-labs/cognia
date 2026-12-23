@@ -26,6 +26,7 @@ use cognia_tenant_auth::rls::SET_TENANT_SQL;
 pub mod access;
 pub mod directory;
 pub mod execution;
+pub mod member_desktops;
 pub mod resources;
 pub mod reviews;
 use cognia_tenant_auth::{OrgRole, WorkspaceRole};
@@ -1276,6 +1277,12 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
     /// A store without a persistent serialized ledger cannot admit a placement.
     async fn execution(&self, _org: &str, _host: &str, _request: execution::Request,
         _release: bool) -> Result<serde_json::Value, StoreError> {
+        Err(StoreError::Forbidden)
+    }
+
+    /// A store without a database keeps no ledger of desktops.
+    async fn member_desktops(&self, _org: &str, _host: &str, _request: member_desktops::Request)
+        -> Result<serde_json::Value, StoreError> {
         Err(StoreError::Forbidden)
     }
 
@@ -4615,6 +4622,9 @@ impl PgStore {
                 "../migrations/0040_member_desktop_settlement.sql"
             ))
             .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0041_member_desktop_ledger.sql"))
+            .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
             // operator-supplied text is interpolated as SQL syntax.
@@ -5305,6 +5315,11 @@ impl Store for PgStore {
     async fn execution(&self, org: &str, host: &str, request: execution::Request,
         release: bool) -> Result<serde_json::Value, StoreError> {
         execution::apply(self, org, host, request, release).await
+    }
+
+    async fn member_desktops(&self, org: &str, host: &str, request: member_desktops::Request)
+        -> Result<serde_json::Value, StoreError> {
+        member_desktops::apply(self, org, host, request).await
     }
 
     async fn ready(&self) -> Result<(), StoreError> {

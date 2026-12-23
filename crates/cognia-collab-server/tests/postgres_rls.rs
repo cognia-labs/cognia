@@ -1601,6 +1601,237 @@ async fn a_member_desktop_settles_only_with_its_own_kind_of_evidence() {
     database.cleanup().await;
 }
 
+/// Migration 0041 (ADR-0276): the ledger spends a consent once, keeps one
+/// desktop per member and two per Host, and moves an allocation only from the
+/// state its writer knows.
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance"]
+async fn the_member_desktop_ledger_holds_its_host_to_the_rules() {
+    use cognia_collab_server::{router, service_credentials::MultiTenantHostCredential, AppState};
+    use cognia_tenant_auth::{grant::GrantSigner, oidc::TestAuthenticator};
+    use serde_json::{json, Value};
+    use sha2::Digest as _;
+    let database = TestDatabase::create().await;
+    let store = std::sync::Arc::new(PgStore::connect_admin(&database.url, 4).await.unwrap());
+    let scope = bootstrap("ledger");
+    store.bootstrap_operator(&scope).await.unwrap();
+    let mut members = vec![scope.user_id.clone()];
+    for name in ["ledger_b", "ledger_c"] {
+        let mut peer = bootstrap(name);
+        peer.org_id = scope.org_id.clone();
+        peer.logto_organization_id = scope.logto_organization_id.clone();
+        peer.workspace_id = scope.workspace_id.clone();
+        store.bootstrap_operator(&peer).await.unwrap();
+        members.push(peer.user_id);
+    }
+    store
+        .set_org_member(
+            &scope.org_id,
+            &members[1],
+            cognia_tenant_auth::OrgRole::Member,
+            standing_context(&scope.user_id),
+        )
+        .await
+        .unwrap();
+    let credential = |secret: &str, verb: &str| MultiTenantHostCredential {
+        credential_sha256: hex::encode(sha2::Sha256::digest(secret.as_bytes())),
+        host_id: "h1".into(),
+        org_id: scope.org_id.clone(),
+        expires_at_ms: i64::MAX,
+        revoked: false,
+        allowed_verbs: vec![verb.into()],
+    };
+    let state = AppState::new(
+        store.clone(),
+        GrantSigner::new(&[9; 32]).unwrap(),
+        std::sync::Arc::new(TestAuthenticator),
+    )
+    .with_multi_tenant_host_credentials(Some(vec![
+        credential("ledger", "member_desktops.write"),
+        credential("other-verb", "partition.bind"),
+    ]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{address}/internal/v1/orgs/{}/member-desktops", scope.org_id);
+    let post = async |secret: &str, host: &str, body: &Value| {
+        let response = client
+            .post(&url)
+            .bearer_auth(secret)
+            .header("x-cognia-host-id", host)
+            .json(body)
+            .send()
+            .await
+            .unwrap();
+        (response.status().as_u16(), response.json::<Value>().await.unwrap_or(Value::Null))
+    };
+    let ask = async |body: Value| post("ledger", "h1", &body).await;
+    let refused = |answer: (u16, Value), code: &str| {
+        assert_eq!(answer.0, 409, "{answer:?}");
+        assert!(answer.1.to_string().contains(code), "{answer:?}");
+    };
+
+    let list = json!({ "operation": "list" });
+    assert_eq!(post("ledger", "h1", &list).await, (200, json!({ "allocations": [] })));
+    for (secret, host) in [("other-verb", "h1"), ("ledger", "h2"), ("unknown", "h1")] {
+        assert_ne!(post(secret, host, &list).await.0, 200, "{secret} {host}");
+    }
+
+    let now = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.unwrap().as_millis() as i64
+    };
+    let quote = |id: &str, owner: &str, lasts_ms: i64| {
+        json!({
+            "quoteId": id, "orgId": scope.org_id, "ownerId": owner, "hostId": "h1",
+            "providerAccountRef": "host:h1", "templateDigest": "sha256:x",
+            "settlement": "usage", "expiresAtMs": now() + lasts_ms,
+        })
+    };
+    let offer = |id: &str, owner: &str, lasts_ms: i64| {
+        json!({
+            "operation": "offer", "deviceId": "d", "providerConfigId": "host",
+            "quote": quote(id, owner, lasts_ms),
+        })
+    };
+    let named = |id: &str, owner: &str, device: &str| {
+        json!({ "ownerId": owner, "deviceId": device, "providerConfigId": "host", "quoteId": id })
+    };
+    let allocation = |id: &str, quote: &str, owner: &str| {
+        json!({
+            "allocationId": id, "orgId": scope.org_id, "ownerId": owner, "hostId": "h1",
+            "providerAccountRef": "host:h1", "providerInstanceId": null,
+            "templateDigest": "sha256:x", "dataGeneration": 1, "state": "reserved",
+            "quoteId": quote, "deadlineMs": now() + 60_000, "reservedCents": 0,
+            "currency": "USD", "settlement": "usage", "usage": null, "destroyReceipt": null,
+        })
+    };
+    let reserve = |quote: &str, owner: &str, authorization: &Value, row: &Value| {
+        json!({
+            "operation": "reserve", "offer": named(quote, owner, "d"),
+            "authorizationId": authorization, "allocation": row,
+        })
+    };
+    let confirmed = async |id: &str, owner: &str| {
+        let kept = ask(offer(id, owner, 60_000)).await;
+        assert_eq!(kept.0, 200, "{kept:?}");
+        let answer =
+            ask(json!({ "operation": "confirm", "offer": named(id, owner, "d") })).await;
+        assert_eq!(answer.0, 200, "{answer:?}");
+        answer.1["authorizationId"].clone()
+    };
+
+    // An offer lasts minutes, and a member who is not in the organization, or
+    // whose data lives on another Host, gets none.
+    refused(ask(offer("long", &members[0], 3_600_000)).await, "offer_invalid");
+    refused(ask(offer("late", &members[0], -1)).await, "offer_invalid");
+    assert_eq!(ask(offer("x", "usr_nobody", 60_000)).await.0, 403);
+
+    let a = &members[0];
+    let consent = confirmed("q1", a).await;
+    // Saying yes twice is one consent. Another device, or another member,
+    // does not say it.
+    assert_eq!(confirmed_again(&ask(json!({ "operation": "confirm", "offer": named("q1", a, "d") })).await), consent);
+    for other in [named("q1", a, "d2"), named("q1", &members[1], "d")] {
+        assert_eq!(ask(json!({ "operation": "confirm", "offer": other })).await.0, 404);
+    }
+    let approved = |authorization: &Value| {
+        json!({ "operation": "approved", "offer": named("q1", a, "d"), "authorizationId": authorization })
+    };
+    let read = ask(approved(&consent)).await;
+    assert_eq!(read.1["dataGeneration"], 1);
+    assert_eq!(read.1["quote"]["quoteId"], "q1");
+    refused(ask(approved(&json!("made-up"))).await, "consent_invalid");
+
+    // The allocation is for what was offered.
+    let mut other_image = allocation("a1", "q1", a);
+    other_image["templateDigest"] = json!("sha256:y");
+    refused(ask(reserve("q1", a, &consent, &other_image)).await, "offer_changed");
+    let mut other_generation = allocation("a1", "q1", a);
+    other_generation["dataGeneration"] = json!(2);
+    refused(ask(reserve("q1", a, &consent, &other_generation)).await, "offer_changed");
+    let row = allocation("a1", "q1", a);
+    // Twice at once, as after a lost answer: one reservation.
+    let request = reserve("q1", a, &consent, &row);
+    let (first, second) = tokio::join!(ask(request.clone()), ask(request.clone()));
+    assert_eq!((first.0, second.0), (200, 200), "{first:?} {second:?}");
+    assert_eq!(ask(list.clone()).await.1, json!({ "allocations": [row] }));
+    refused(
+        ask(reserve("q1", a, &consent, &allocation("a2", "q1", a))).await,
+        "consent_spent",
+    );
+    refused(ask(approved(&consent)).await, "consent_spent");
+    // One per member, two per Host.
+    let consent = confirmed("q2", a).await;
+    refused(
+        ask(reserve("q2", a, &consent, &allocation("a2", "q2", a))).await,
+        "member_desktop_cap_reached",
+    );
+    let consent = confirmed("q3", &members[1]).await;
+    let peer_row = allocation("b1", "q3", &members[1]);
+    assert_eq!(ask(reserve("q3", &members[1], &consent, &peer_row)).await.0, 200);
+    let consent = confirmed("q4", &members[2]).await;
+    refused(
+        ask(reserve("q4", &members[2], &consent, &allocation("c1", "q4", &members[2]))).await,
+        "host_undestroyed_desktop_cap_reached",
+    );
+
+    let persist = |prior: &str, row: &Value| {
+        json!({ "operation": "persist", "prior": prior, "allocation": row })
+    };
+    let moved = |state: &str| {
+        let mut row = row.clone();
+        row["state"] = json!(state);
+        row["providerInstanceId"] = json!("desktop-a1");
+        row
+    };
+    let active = moved("active");
+    // The second is the same write, whose answer was lost.
+    for _ in 0..2 {
+        assert_eq!(ask(persist("reserved", &active)).await.0, 200);
+    }
+    refused(ask(persist("reserved", &moved("paused"))).await, "state_changed");
+    let mut swapped = moved("paused");
+    swapped["providerInstanceId"] = json!("another");
+    refused(ask(persist("active", &swapped)).await, "state_changed");
+    let mut taken = moved("paused");
+    taken["ownerId"] = json!(members[1]);
+    refused(ask(persist("active", &taken)).await, "state_changed");
+
+    // A member who was suspended still has a desktop to remove.
+    store
+        .set_org_member_paused(&scope.org_id, &members[1], true, standing_context(a))
+        .await
+        .unwrap();
+    assert_eq!(ask(offer("q5", &members[1], 60_000)).await.0, 403);
+    let mut settled = peer_row.clone();
+    settled["state"] = json!("settled");
+    settled["providerInstanceId"] = json!("desktop-b1");
+    refused(ask(persist("reserved", &settled)).await, "evidence_refused");
+    settled["destroyReceipt"] = json!("r");
+    settled["usage"] = json!({ "receiptId": "r" });
+    assert_eq!(ask(persist("reserved", &settled)).await.0, 200);
+    refused(ask(persist("settled", &peer_row)).await, "state_changed");
+    assert_eq!(ask(list).await.1, json!({ "allocations": [active] }));
+    // Its place on the Host is free again.
+    let consent = confirmed("q6", &members[2]).await;
+    let last = allocation("c1", "q6", &members[2]);
+    assert_eq!(ask(reserve("q6", &members[2], &consent, &last)).await.0, 200);
+
+    server.abort();
+    let _ = server.await;
+    drop(client);
+    drop(store);
+    database.cleanup().await;
+}
+
+fn confirmed_again(answer: &(u16, serde_json::Value)) -> serde_json::Value {
+    assert_eq!(answer.0, 200, "{answer:?}");
+    answer.1["authorizationId"].clone()
+}
+
 fn bootstrap(suffix: &str) -> OperatorBootstrap {
     OperatorBootstrap {
         org_id: format!("org_{suffix}"),

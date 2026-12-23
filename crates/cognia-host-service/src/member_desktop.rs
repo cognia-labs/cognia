@@ -21,7 +21,7 @@ pub const DEPLOYMENT_LABEL: &str = "cognia.deployment";
 /// The volume id, which is also the desktop's.
 pub const DESKTOP_LABEL: &str = "cognia.desktop";
 
-const RUNTIME: &str = "runsc";
+pub const RUNTIME: &str = "runsc";
 /// The home directory in the desktop image; everything else is read-only or in
 /// memory.
 const HOME: &str = "/home/cua";
@@ -77,6 +77,11 @@ impl DesktopSubnet {
 
 fn hex_id(raw: &str, length: usize) -> bool {
     raw.len() == length && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A volume id, which is also a desktop's id: 32 lowercase hex digits.
+pub fn is_desktop_id(raw: &str) -> bool {
+    hex_id(raw, 32)
 }
 
 fn mask(prefix: u8) -> u32 {
@@ -151,12 +156,15 @@ impl DesktopShape {
         })
     }
 
+    /// How many networks the range holds.
+    pub fn subnets(&self) -> u32 {
+        1 << (SUBNET_PREFIX - self.range.1)
+    }
+
     /// The `index`th network of the range.
     pub fn subnet(&self, index: u32) -> Option<DesktopSubnet> {
-        let (base, prefix) = self.range;
-        let count = 1u64 << (SUBNET_PREFIX - prefix);
-        (u64::from(index) < count)
-            .then(|| DesktopSubnet(Ipv4Addr::from(u32::from(base) + index * 8)))
+        let (base, _) = self.range;
+        (index < self.subnets()).then(|| DesktopSubnet(Ipv4Addr::from(u32::from(base) + index * 8)))
     }
 
     /// The network holding `address`, when it lies in the range.
@@ -174,7 +182,7 @@ impl DesktopShape {
     /// The desktop a name belongs to.
     pub fn named<'a>(&self, name: &'a str) -> Option<&'a str> {
         name.strip_prefix(&self.name(""))
-            .filter(|id| hex_id(id, 32))
+            .filter(|id| is_desktop_id(id))
     }
 
     pub fn labels(&self, desktop: &str) -> Value {
@@ -192,7 +200,7 @@ impl DesktopShape {
             && label(DEPLOYMENT_LABEL) == Some(self.deployment.as_str()))
         .then(|| label(DESKTOP_LABEL))
         .flatten()
-        .filter(|id| hex_id(id, 32))
+        .filter(|id| is_desktop_id(id))
     }
 
     /// Where the volume service mounts a desktop's files.
@@ -308,6 +316,17 @@ impl DesktopShape {
             desktop,
         };
         (hex_id(&request.token, 64) && *body == self.container_body(&request)).then_some(request)
+    }
+
+    /// The secret a desktop's server expects, as `docker inspect` shows it. It
+    /// is kept nowhere else.
+    pub fn token_in(container: &Value) -> Option<&str> {
+        container
+            .pointer("/Config/Env")?
+            .as_array()?
+            .iter()
+            .find_map(|entry| entry.as_str()?.strip_prefix(TOKEN_VAR))
+            .filter(|token| hex_id(token, 64))
     }
 
     /// The desktop and subnet of a network create body of exactly this shape.
@@ -458,6 +477,17 @@ mod tests {
             let mut changed = body.clone();
             changed["IPAM"]["Config"][0]["Subnet"] = json!(cidr);
             assert_eq!(shape.read_network_body(&changed), None, "{cidr}");
+        }
+    }
+
+    #[test]
+    fn the_token_is_read_back_from_a_container() {
+        let body = shape().container_body(&request());
+        let inspected = json!({ "Config": { "Env": body["Env"] } });
+        assert_eq!(DesktopShape::token_in(&inspected), Some(&*request().token));
+        for env in [json!(null), json!([]), json!([format!("{TOKEN_VAR}short")])] {
+            let inspected = json!({ "Config": { "Env": env } });
+            assert_eq!(DesktopShape::token_in(&inspected), None);
         }
     }
 

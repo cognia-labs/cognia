@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Smoke for the services beside member desktops (ADR-0276): the encrypted
- * volumes, the desktop gateway and the desktop Docker proxy, started from the shipped compose overlay on
- * a real Docker daemon, with guests under gVisor.
+ * volumes, the desktop gateway and the desktop Docker proxy, started from the
+ * shipped compose overlay on a real Docker daemon, with guests under gVisor.
  *
  * It answers what unit tests cannot: whether a closed volume shows plaintext,
  * whether a full one takes space from the Host, and what a guest can reach.
@@ -14,6 +14,7 @@
  *   node scripts/smoke/member-desktop-services.mjs \
  *     --volumes-image <image> --gateway-image <image> \
  *     --docker-proxy-image <image> --desktop-image <repository@sha256:…> \
+ *     --engine <linux binary of cognia-member-desktop's example `lifecycle`> \
  *     [--runtime runsc] [--tool-image debian:bookworm-slim] \
  *     [--allowed-domain example.com]
  *
@@ -23,7 +24,7 @@
 
 import { execFile } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import process from "node:process"
 import { fileURLToPath } from "node:url"
@@ -40,12 +41,14 @@ const { values: options } = parseArgs({
     "gateway-image": { type: "string" },
     "docker-proxy-image": { type: "string" },
     "desktop-image": { type: "string" },
+    engine: { type: "string" },
     runtime: { type: "string", default: "runsc" },
     "tool-image": { type: "string", default: "debian:bookworm-slim" },
     "allowed-domain": { type: "string", default: "example.com" },
   },
 })
-for (const name of ["volumes-image", "gateway-image", "docker-proxy-image", "desktop-image"]) {
+const required = ["volumes-image", "gateway-image", "docker-proxy-image", "desktop-image", "engine"]
+for (const name of required) {
   if (options[name]) continue
   console.error(`--${name} is required`)
   process.exit(2)
@@ -187,14 +190,10 @@ async function checkVolumes() {
   const before = await free()
   const filled = await inside(
     "writer",
-    "cat /dev/zero > /home/desk/fill; stat -c %s /home/desk/fill"
+    "cat /dev/zero 2>&1 > /home/desk/fill; stat -c %s /home/desk/fill"
   )
   const after = await free()
-  check(
-    "a full volume reports it is full",
-    /No space left/i.test(filled + (await inside("writer", "echo x > /home/desk/more"))),
-    filled
-  )
+  check("a full volume reports it is full", /No space left/i.test(filled), filled)
   check("and takes nothing from the Host", before - after < 16 * 1024, { before, after })
   await inside("writer", "rm /home/desk/fill; sync")
 
@@ -578,6 +577,81 @@ async function checkDesktop() {
   check("its network is removed", gone.status === 204, gone)
 }
 
+/** The Host's own engine, over the three sockets, as `cognia-server`'s user. */
+async function checkEngine() {
+  copyFileSync(options.engine, join(scratch, "lifecycle"))
+  const sockets = {
+    COGNIA_MEMBER_VOLUMES_SOCKET: [`${run}_member_volumes_socket`, "service.sock"],
+    COGNIA_DESKTOP_GATEWAY_SOCKET: [`${run}_desktop_gateway_socket`, "control.sock"],
+    COGNIA_DESKTOP_DOCKER_SOCKET: [`${run}_desktop_docker_socket`, "docker.sock"],
+  }
+  const mounts = Object.entries(sockets).flatMap(([name, [volume, socket]]) => [
+    ...["-v", `${volume}:/run/${volume}`, "-e", `${name}=/run/${volume}/${socket}`],
+  ])
+  const settings = {
+    STATE_DIR: "/state",
+    COGNIA_DEPLOYMENT_ID: run,
+    COGNIA_DESKTOP_IMAGE: options["desktop-image"],
+    COGNIA_DESKTOP_SUBNET: "10.213.0.0/16",
+    COGNIA_DESKTOP_MEMORY_MIB: composeEnv.COGNIA_DESKTOP_MEMORY_MIB,
+    COGNIA_MEMBER_VOLUMES_DIR: hostDir,
+  }
+  const output = await docker([
+    ...["run", "--rm", "--network", "none", "--user", SERVER_UID],
+    ...["--tmpfs", "/state:mode=1777", ...mounts],
+    ...Object.entries(settings).flatMap(([name, value]) => ["-e", `${name}=${value}`]),
+    ...["-v", `${join(scratch, "lifecycle")}:/lifecycle:ro`, tool, "/lifecycle"],
+  ])
+  const steps = output.split("\n").map((line) => JSON.parse(line))
+  const digest = options["desktop-image"].split("@")[1]
+  const receipts = steps.filter(({ step }) => step === "released").map(({ receipt }) => receipt)
+  const every = (step, holds) =>
+    steps.filter((s) => s.step === step).length === 2 &&
+    steps.every((s) => s.step !== step || holds(s))
+  check(
+    "the engine makes a desktop",
+    every("provisioned", (s) => s.image === digest),
+    steps
+  )
+  check(
+    "a restarted Host finds the same one",
+    every("repeated", (s) => s.same),
+    steps
+  )
+  check(
+    "it connects to its server",
+    every("connected", (s) => / 200 /.test(s.answer)),
+    steps
+  )
+  check(
+    "it sees it frozen",
+    every("frozen", (s) => s.seen === "Frozen"),
+    steps
+  )
+  check(
+    "it accounts for what was used",
+    receipts.every(
+      (r) => r.endedAtMs > r.startedAtMs && r.pausedMs > 0 && r.diskMib === 64 && r.cpuMillis > 0
+    ),
+    receipts
+  )
+  check(
+    "one disk is kept, then destroyed when it is not to be kept",
+    receipts.map((r) => r.disk).join() === "closed,destroyed",
+    receipts
+  )
+  const left = await Promise.all([
+    docker(["ps", "-aq", "--filter", `name=cognia-${run}-desktop-`]),
+    docker(["network", "ls", "-q", "--filter", `name=cognia-${run}-desktop-`]),
+  ])
+  const { volumes } = await ask("volumes", { op: "list" })
+  check(
+    "it leaves no container, no network and no open disk",
+    left.join("") === "" && volumes.every((v) => v.state !== "open"),
+    { left, volumes }
+  )
+}
+
 async function cleanup() {
   const quiet = (promise) => promise.catch((error) => console.error(`cleanup: ${error.message}`))
   const names = await docker(["ps", "-aq", "--filter", `name=${run}-`])
@@ -615,6 +689,7 @@ try {
   await checkVolumes()
   await checkGateway()
   await checkDesktop()
+  await checkEngine()
 } catch (error) {
   failures.push(error.message)
   console.error(error.stderr || error)

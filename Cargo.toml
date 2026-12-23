@@ -178,6 +178,8 @@ members = [
   # the gateway that is the only neighbour of each desktop's network.
   "crates/cognia-member-volumes",
   "crates/cognia-desktop-gateway",
+  # ADR-0276 — runs member desktops on the organization's own Host.
+  "crates/cognia-member-desktop",
   # ADR-0149 — identity primitives (people, orgs, membership resolution,
   # tenant-scoped grants) shared by the app and by tenant-scoped services.
   "crates/cognia-tenant-auth",

@@ -1859,6 +1859,10 @@ and `COGNIA_ORG_MEMBER_DESKTOP_ENABLED` stays off until a Host has qualified.
   `.env.example`, and it can start, pause, stop and remove one. It offers no
   exec and no logs.
 
+The organization's collaboration server keeps the ledger of desktops. The Host's
+entry in `COLLAB_MULTI_TENANT_HOST_CREDENTIALS` needs the verb
+`member_desktops.write` for it.
+
 After `cognia-server rotate-master-key`, seal the disk keys again before the
 service starts with the new key. Until then no disk opens; nothing is lost.
 
@@ -1878,5 +1882,9 @@ To check a machine with gVisor and Docker 28 or newer:
 ```bash
 node scripts/smoke/member-desktop-services.mjs \
   --volumes-image <image> --gateway-image <image> \
-  --docker-proxy-image <image> --desktop-image <repository@sha256:…>
+  --docker-proxy-image <image> --desktop-image <repository@sha256:…> \
+  --engine <linux binary>
 ```
+
+The last one is
+`cargo build -p cognia-member-desktop --example lifecycle --target <arch>-unknown-linux-musl`.

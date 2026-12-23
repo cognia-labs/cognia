@@ -5,7 +5,7 @@ description: "修订 ADR-0272 和 ADR-0233。成员桌面的第一个提供方�
 
 # ADR 0276 — 成员桌面先运行在组织自己的 Host 上
 
-**状态：** 已接受。用量凭证、卷服务、桌面网关和 Docker 代理的桌面角色已完成；还没有提供方使用它们，桌面仍然关闭。计划见 `docs/plans/2026-12-23-member-desktop-on-host.md`。
+**状态：** 已接受。用量凭证、卷服务、桌面网关、Docker 代理的桌面角色、驱动它们的引擎和组织账本已完成；还没有提供方使用它们，桌面仍然关闭。计划见 `docs/plans/2026-12-23-member-desktop-on-host.md`。
 **日期：** 2026-12-23
 **修订：** [ADR-0272](./0272-multi-user-host-and-cloud-desktop-isolation)（什么能结清一台桌面、谁能提供桌面）、[ADR-0233](./0233-a-managed-desktop-accepts-a-delivered-commit)（E2B 仍是个人托管桌面的提供方）
 

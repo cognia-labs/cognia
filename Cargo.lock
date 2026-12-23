@@ -2944,6 +2944,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognia-member-desktop"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "cognia-host-service",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "parking_lot",
+ "rand 0.10.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "cognia-member-volumes"
 version = "0.1.0"
 dependencies = [

@@ -104,7 +104,7 @@ fn partition_key(org: &str, user: &str) -> String {
     format!("pb_{}", &key[..24])
 }
 
-async fn member_under_fence(
+pub(super) async fn member_under_fence(
     tx: &deadpool_postgres::Transaction<'_>,
     org: &str,
     owner: &str,
@@ -128,7 +128,7 @@ async fn member_under_fence(
     Ok(role)
 }
 
-async fn claim_partition(
+pub(super) async fn claim_partition(
     tx: &deadpool_postgres::Transaction<'_>,
     org: &str,
     owner: &str,
