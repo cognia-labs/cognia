@@ -530,7 +530,8 @@ async function checkDesktop() {
   const look = (script, user = "cua") =>
     docker(["exec", "-u", user, name, "sh", "-c", script]).catch((error) => String(error.stderr))
   const [kernel, home, root, programs] = await Promise.all([
-    look("dmesg | head -n 3"),
+    // Older gVisor names itself only in dmesg, which newer gVisor keeps for root.
+    look("cat /proc/version; dmesg 2>/dev/null | head -n 3"),
     look("echo kept > ~/kept && cat ~/kept"),
     look("touch /etc/x 2>&1; touch /opt/x 2>&1; true", "root"),
     look("ps ax -o args | grep -c '[c]hromium' ; ps ax -o args | grep -c '[X]vfb'"),
