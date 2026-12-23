@@ -28,6 +28,8 @@ export interface RunSingleNodeInput {
    * event log via `getLatestRunOutputs`).
    */
   latestOutputs?: Record<string, unknown>
+  /** Start inputs the nodes read as `$trigger.payload.<field>`. */
+  inputs?: Record<string, unknown>
   /** Pre-minted run id, so a caller can hand it back before the run ends. */
   runId?: string
   /** Who asked for the run (a paired phone's preview records its device). */
@@ -80,7 +82,7 @@ export async function runSingleNode(input: RunSingleNodeInput): Promise<RunWorkf
   const trigger: TriggerEvent = {
     workflowId: workflow.id,
     kind: "trigger.manual",
-    payload: {},
+    payload: input.inputs ?? {},
     originAt: Date.now(),
   }
 

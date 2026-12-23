@@ -43,7 +43,7 @@ import type { WorkflowHookRun } from "@cognia/plugin-contract/types/plugin/index
 import { generateWorkflowRunTitle } from "@/lib/workflow/runtime/run-title"
 import type {
   VisualWorkflow,
-  WorkflowEdge,
+  WorkflowNode,
   WorkflowRunDraftScope,
   WorkflowRunLease,
   WorkflowRunRow,
@@ -62,13 +62,15 @@ import {
   preflightCapabilities,
   remoteCapabilityUnion,
 } from "./capability-preflight"
-import { IdempotencyCache } from "./idempotency"
-import { createWorkflowGraphIndex, topoSort, type WorkflowGraphIndex } from "./topo-sort"
+import { IdempotencyCache, type StepRouting } from "./idempotency"
+import { createWorkflowGraphIndex, topoSort } from "./topo-sort"
 import { runStep, stepExecutionMetaOf } from "./step-executor"
 import { applyNodeRiskGate } from "./risk-gate"
 import { runLoopContainer } from "./loop-container"
-import { buildErrorOutput, resolveNodeFailure } from "./node-failure"
+import { withStartInputs } from "./start-inputs"
+import { buildErrorOutput, isErrorEdge, resolveNodeFailure } from "./node-failure"
 import { isJoinCancel, JoinCancelError, losingBranchScope } from "./branch-scope"
+import { createEdgeFlow } from "./edge-flow"
 import { getDefaultSecretResolver } from "./secret-resolver-keyring"
 import { recordMirrorPersistFailure } from "./trigger-registration-health"
 import { ackRunCompleted, persistRunState } from "./tauri-bridge"
@@ -291,6 +293,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     return { runId, status: "failed", error: { message, code: INVALID_WORKFLOW_CODE } }
   }
   const validated = validation.workflow as ValidatedVisualWorkflow
+  const stepTrigger = withStartInputs(trigger, validated as VisualWorkflow)
 
   // 2a. Ownership guards (ADR 0061 P4), repeated atomically at admission.
   //   - A terminal row (soft-cancelled from a companion, or already
@@ -1069,6 +1072,11 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   const topLevelForwardEdges = validated.edges.filter(
     (e) => !backEdgeIds.has(e.id) && !childNodeIds.has(e.source) && !childNodeIds.has(e.target)
   )
+  const edgeFlow = createEdgeFlow(
+    createWorkflowGraphIndex({ nodes: validated.nodes, edges: topLevelForwardEdges }),
+    skipped,
+    markSkipped
+  )
   const stepDeps = new Map<string, Set<string>>()
   for (const n of validated.nodes) {
     if (!childNodeIds.has(n.id)) stepDeps.set(n.id, new Set())
@@ -1113,9 +1121,11 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     if (!winner) continue
     for (const loser of deps) {
       if (loser === winner) continue
-      for (const id of losingBranchScope(topLevelForwardEdges, stepId, winner, loser)) {
-        if (!cache.has(id)) markSkipped(id)
-      }
+      const cancelled = [...losingBranchScope(topLevelForwardEdges, stepId, winner, loser)].filter(
+        (id) => !cache.has(id)
+      )
+      for (const id of cancelled) markSkipped(id)
+      edgeFlow.leave(cancelled)
     }
   }
 
@@ -1184,23 +1194,22 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // of the matching kind for backward compatibility with older producers.
   // When no root matches the event kind, preserve the legacy/manual behavior
   // and do not prune the graph (external callers historically used a cron
-  // envelope to run manual-only workflows).
+  // envelope to run manual-only workflows). A run bounded to part of the graph
+  // only considers the triggers inside it: "Run from here" below a cron trigger
+  // starts manually, and a manual trigger elsewhere must not empty it.
   const triggerNodes = validated.nodes.filter(
-    (node) => !childNodeIds.has(node.id) && node.type.startsWith("trigger.")
+    (node) =>
+      !childNodeIds.has(node.id) && !skipped.has(node.id) && node.type.startsWith("trigger.")
   )
-  const matchingTriggerNodes = triggerNodes.filter((node) => node.type === trigger.kind)
-  const activeTriggerIds = trigger.triggerId
-    ? new Set([trigger.triggerId])
-    : new Set(matchingTriggerNodes.map((node) => node.id))
-  if (trigger.triggerId || matchingTriggerNodes.length > 0) {
-    const inactiveTriggerNodes = triggerNodes.filter((node) => !activeTriggerIds.has(node.id))
-    for (const node of inactiveTriggerNodes) markSkipped(node.id)
-    for (const node of inactiveTriggerNodes) {
-      for (const edge of workflowGraph.outgoingEdgesByNode.get(node.id) ?? []) {
-        if (childNodeIds.has(edge.target) || backEdgeIds.has(edge.id)) continue
-        propagateSkip(workflowGraph, edge.target, skipped, markSkipped)
-      }
-    }
+  const activates = (node: WorkflowNode): boolean =>
+    trigger.triggerId ? node.id === trigger.triggerId : node.type === trigger.kind
+  const bounded = Boolean(scope.startStepId || scope.restrictToStepIds)
+  if (triggerNodes.some(activates) || (trigger.triggerId && !bounded)) {
+    const inactiveTriggerIds = triggerNodes
+      .filter((node) => !activates(node))
+      .map((node) => node.id)
+    for (const id of inactiveTriggerIds) markSkipped(id)
+    edgeFlow.leave(inactiveTriggerIds)
   }
 
   // Flush only newly-skipped steps. Sorting the small dirty set by topological
@@ -1218,20 +1227,20 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
 
   const inflight = new Map<string, Promise<void>>()
 
+  /** The step whose completion led the run into `stepId`, if one has. */
+  const arrivedAt = (stepId: string): string | undefined =>
+    edgeFlow.incoming(stepId).find((edge) => completed.has(edge.source) && edgeFlow.isLive(edge))
+      ?.source
+
   const isReady = (stepId: string): boolean => {
     if (completed.has(stepId) || skipped.has(stepId)) return false
     if (inflight.has(stepId)) return false
     if (firstFailure) return false
     const deps = stepDeps.get(stepId)
     if (!deps) return false
-    // "any"/"race" joins proceed on their FIRST completed dependency —
-    // late arrivals drain (any) or get cancelled (race) afterwards.
-    if (deps.size > 0 && joinPolicyOf(stepId)) {
-      for (const dep of deps) {
-        if (completed.has(dep)) return true
-      }
-      return false
-    }
+    // "any"/"race" joins proceed on their FIRST arriving branch — late
+    // arrivals drain (any) or get cancelled (race) afterwards.
+    if (joinPolicyOf(stepId) && arrivedAt(stepId) !== undefined) return true
     for (const dep of deps) {
       if (!completed.has(dep) && !skipped.has(dep)) return false
     }
@@ -1248,16 +1257,18 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   const cancelLosingBranches = (joinId: string): void => {
     const deps = stepDeps.get(joinId)
     if (!deps) return
-    const winner = [...deps].find((d) => completed.has(d))
+    const winner = arrivedAt(joinId)
     if (!winner) return
     for (const loser of deps) {
       if (loser === winner || completed.has(loser)) continue
-      const scope = losingBranchScope(topLevelForwardEdges, joinId, winner, loser)
-      for (const id of scope) {
-        if (completed.has(id)) continue
+      const cancelled = [...losingBranchScope(topLevelForwardEdges, joinId, winner, loser)].filter(
+        (id) => !completed.has(id)
+      )
+      for (const id of cancelled) {
         markSkipped(id)
         stepControllers.get(id)?.abort(new JoinCancelError(joinId))
       }
+      edgeFlow.leave(cancelled)
     }
   }
 
@@ -1268,10 +1279,9 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       return Promise.resolve()
     }
     if (node.data.disabled) {
-      // Disabled nodes should not block downstream — propagate skip.
-      propagateSkip(workflowGraph, stepId, skipped, (id) =>
-        markSkipped(id, id === stepId ? "Node is disabled" : undefined)
-      )
+      // A disabled node must not block the steps other nodes still feed.
+      markSkipped(stepId, "Node is disabled")
+      edgeFlow.leave([stepId])
       return Promise.resolve()
     }
 
@@ -1285,6 +1295,8 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       // on a resume. Branch / disabled skips never populate the cache, so they
       // still collapse to `undefined` here, preserving "run from here" semantics.
       if (skipped.has(sourceId) && !cache.has(sourceId)) continue
+      // A route not taken brings nothing along, though its step completed.
+      if (edgeFlow.isAbandoned(edge)) continue
       if (stepOutputs.has(sourceId)) {
         upstreamMap[sourceId] = stepOutputs.get(sourceId)
       } else if (cache.has(sourceId)) {
@@ -1292,12 +1304,14 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       }
     }
 
-    // Global `$nodes['id']` scope — outputs of everything completed so far
-    // (fresh this run OR hydrated from the resume cache). Best-effort: nodes
-    // not yet completed simply resolve to undefined in expressions.
+    // Global `$nodes['id']` scope, which `$node` also reads for ancestors that
+    // are not direct predecessors: everything completed so far (fresh this run
+    // OR hydrated from the resume cache), plus skipped steps with a seeded
+    // output, as in the upstream map above. Best-effort: nodes not yet
+    // completed simply resolve to undefined in expressions.
     const nodesScope: Record<string, unknown> = {}
-    for (const id of completed) {
-      if (skipped.has(id)) continue
+    for (const id of [...completed, ...skipped]) {
+      if (skipped.has(id) && !cache.has(id)) continue
       if (stepOutputs.has(id)) nodesScope[id] = stepOutputs.get(id)
       else if (cache.has(id)) nodesScope[id] = cache.get(id)
     }
@@ -1348,7 +1362,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
             ? await runLoopContainer({
                 workflow: validated as VisualWorkflow,
                 node,
-                trigger,
+                trigger: stepTrigger,
                 upstream: upstreamMap,
                 nodesOutputs: nodesScope,
                 runId,
@@ -1369,7 +1383,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
             : await runStep({
                 workflow: validated as VisualWorkflow,
                 node,
-                trigger,
+                trigger: stepTrigger,
                 upstream: upstreamMap,
                 nodesOutputs: nodesScope,
                 runId,
@@ -1399,16 +1413,10 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         if (node.type === "action.approval.request" && isApprovedDecision(result.decision)) {
           approvedApprovals.add(stepId)
         }
-        // A replayed handled failure routes exactly as it did when it happened.
-        if (result.route === "error") {
-          for (const edge of workflowGraph.outgoingEdgesByNode.get(stepId) ?? []) {
-            if (!isErrorEdge(edge)) propagateSkip(workflowGraph, edge.target, skipped, markSkipped)
-          }
-        } else if (result.route === "halt") {
-          for (const edge of workflowGraph.outgoingEdgesByNode.get(stepId) ?? []) {
-            propagateSkip(workflowGraph, edge.target, skipped, markSkipped)
-          }
-        }
+        // Skip the edges this completion does not follow before anything below
+        // awaits: the step already counts as completed, so another step
+        // settling meanwhile would schedule the branches not taken.
+        edgeFlow.complete(node, result)
         runRow = { ...runRow, lastCompletedStepId: stepId }
         await persistMirror({
           runId,
@@ -1435,26 +1443,12 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
           stepRun
         )
 
-        // Branch routing — if a node returned `decision`, mark non-chosen
-        // outgoing edges' targets as skipped. `sourceHandle` is the stable
-        // routing key (multi-output handles emit decisions as handle ids);
-        // `label` routes edges drawn from a single handle for nodes whose
-        // decision is a label (e.g. ai.classify). Handle must win — otherwise
-        // renaming an edge's label on a branch/switch would re-route the run.
         if (result.decision !== undefined) {
-          const decisions = Array.isArray(result.decision) ? result.decision : [result.decision]
-          const chosen = new Set(decisions)
-          const outgoingEdges = workflowGraph.outgoingEdgesByNode.get(stepId) ?? []
-          for (const edge of outgoingEdges) {
-            const routeKey = edge.sourceHandle ?? edge.label ?? "default"
-            if (!chosen.has(routeKey) && chosen.size > 0) {
-              propagateSkip(workflowGraph, edge.target, skipped, markSkipped)
-            }
-          }
           // A replayed decision was already recorded when it was first made.
           if (result.fromCache) return
+          const outgoingEdges = edgeFlow.outgoing(stepId)
           const chosenEdgeIds = outgoingEdges
-            .filter((edge) => chosen.has(edge.sourceHandle ?? edge.label ?? "default"))
+            .filter((edge) => !edgeFlow.isAbandoned(edge))
             .map((edge) => edge.id)
           const reasonCode =
             node.type === "flow.branch" || node.type === "flow.switch"
@@ -1533,7 +1527,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         }
         getPluginEventHooks().dispatchWorkflowNodeError(workflow.id, stepId, errorObj, hookRun())
         const policy = validated.settings.errorPolicy
-        const outgoing = workflowGraph.outgoingEdgesByNode.get(stepId) ?? []
+        const hasErrorEdge = edgeFlow.outgoing(stepId).some(isErrorEdge)
 
         // Per-node error handling (data.errorHandling.onError) wins over the
         // workflow-level policy. mode null → legacy behavior below.
@@ -1545,78 +1539,42 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         const nodeFailure = resolveNodeFailure(node)
         // The handled output belongs to the execution instance that failed.
         const failedExecution = stepExecutionMetaOf(errorObj)
+        // A handled failure changes which edges the run follows, so its route
+        // is written WITH its completion: a resume replays the route instead of
+        // re-executing the failed step or both paths.
+        const settleFailure = async (output: unknown, routing: StepRouting = {}) => {
+          if (routing.route !== "halt") stepOutputs.set(stepId, output)
+          cache.set(stepId, output, routing)
+          completed.add(stepId)
+          edgeFlow.complete(node, routing)
+          await logger.stepCompleted(stepId, output, failedExecution, routing)
+        }
         if (nodeFailure.mode === "continue") {
           // n8n semantics: downstream RUNS with an error-shaped output —
           // NOT the legacy workflow-level "continue" (which skips downstream).
-          const output = buildErrorOutput(errorObj)
-          stepOutputs.set(stepId, output)
-          cache.set(stepId, output)
-          completed.add(stepId)
-          await logger.stepCompleted(stepId, output, failedExecution)
-          return
+          return settleFailure(buildErrorOutput(errorObj))
         }
-        // Every handled failure below changes which edges the run follows, so
-        // its route is written WITH its completion: a resume replays the
-        // route instead of re-executing the failed step or both paths.
         if (nodeFailure.mode === "defaultValue") {
-          stepOutputs.set(stepId, nodeFailure.defaultValue)
-          cache.set(stepId, nodeFailure.defaultValue)
-          completed.add(stepId)
-          await logger.stepCompleted(stepId, nodeFailure.defaultValue, failedExecution)
-          return
+          return settleFailure(nodeFailure.defaultValue)
         }
-        if (nodeFailure.mode === "errorBranch") {
-          const errorEdges = outgoing.filter(isErrorEdge)
-          if (errorEdges.length > 0) {
-            const output = buildErrorOutput(errorObj)
-            stepOutputs.set(stepId, output)
-            cache.set(stepId, output, { route: "error" })
-            completed.add(stepId)
-            await logger.stepCompleted(stepId, output, failedExecution, { route: "error" })
-            for (const edge of outgoing) {
-              if (!isErrorEdge(edge)) {
-                propagateSkip(workflowGraph, edge.target, skipped, markSkipped)
-              }
-            }
-            return
-          }
-          // errorBranch chosen but no error edge drawn → fall through to the
-          // legacy policy so the failure is never silently swallowed.
+        // errorBranch chosen but no error edge drawn → fall through to the
+        // legacy policy so the failure is never silently swallowed.
+        if (nodeFailure.mode === "errorBranch" && hasErrorEdge) {
+          return settleFailure(buildErrorOutput(errorObj), { route: "error" })
         }
 
         // errorPolicy: "branch" — when the failed node has dedicated error
         // edges, treat the failure as handled: expose the error to the error
-        // branch, skip the success path, and keep the run alive.
-        if (policy === "branch") {
-          const errorEdges = outgoing.filter(isErrorEdge)
-          if (errorEdges.length > 0) {
-            const output = { failed: true, error: errorObj.message }
-            stepOutputs.set(stepId, output)
-            cache.set(stepId, output, { route: "error" })
-            completed.add(stepId)
-            await logger.stepCompleted(stepId, output, failedExecution, { route: "error" })
-            for (const edge of outgoing) {
-              if (!isErrorEdge(edge)) {
-                propagateSkip(workflowGraph, edge.target, skipped, markSkipped)
-              }
-            }
-            return
-          }
-          // No error edges configured → fall through to "stop" semantics.
+        // branch, skip the success path, and keep the run alive. Without
+        // error edges, fall through to "stop" semantics.
+        if (policy === "branch" && hasErrorEdge) {
+          return settleFailure({ failed: true, error: errorObj.message }, { route: "error" })
         }
 
-        // errorPolicy: "continue" — best-effort. Drop this node's downstream
-        // but keep independent branches running; the run finalizes normally
-        // (the step_failed event in the log records the failure).
-        if (policy === "continue") {
-          cache.set(stepId, undefined, { route: "halt" })
-          completed.add(stepId)
-          await logger.stepCompleted(stepId, undefined, failedExecution, { route: "halt" })
-          for (const edge of outgoing) {
-            propagateSkip(workflowGraph, edge.target, skipped, markSkipped)
-          }
-          return
-        }
+        // errorPolicy: "continue" — best-effort. Drop what only this node
+        // feeds but keep everything another branch reaches; the run finalizes
+        // normally (the step_failed event in the log records the failure).
+        if (policy === "continue") return settleFailure(undefined, { route: "halt" })
 
         // errorPolicy: "stop" (default) — abort the whole run so concurrent
         // siblings observing ac.signal cancel early. Subsequent throws after
@@ -1890,14 +1848,6 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   return { runId, status: "succeeded", output: finalOutput }
 }
 
-/**
- * An "error" edge carries the error branch under `errorPolicy: "branch"`.
- * Either the React Flow source handle id or the edge `data.kind` may mark it.
- */
-function isErrorEdge(edge: WorkflowEdge): boolean {
-  return edge.sourceHandle === "error" || edge.data?.kind === "error"
-}
-
 function draftScopeOf(input: RunWorkflowInput): WorkflowRunDraftScope {
   return {
     ...(input.startStepId ? { startStepId: input.startStepId } : {}),
@@ -1914,33 +1864,6 @@ function isEmptyScope(scope: WorkflowRunDraftScope): boolean {
 
 function isApprovedDecision(decision: string | string[] | undefined): boolean {
   return Array.isArray(decision) ? decision.includes("approved") : decision === "approved"
-}
-
-/**
- * Mark `nodeId` and every transitively-downstream node as skipped, unless
- * the downstream node has another live upstream path. The orchestrator
- * relies on this to skip whole branches after a flow.branch decision.
- */
-function propagateSkip(
-  graph: WorkflowGraphIndex,
-  startId: string,
-  skipped: Set<string>,
-  markSkipped: (stepId: string) => boolean
-): void {
-  const stack = [startId]
-  while (stack.length > 0) {
-    const id = stack.pop()!
-    if (skipped.has(id)) continue
-    // Don't skip if some other (non-skipped) parent still feeds this node.
-    const liveParents = (graph.incomingEdgesByNode.get(id) ?? [])
-      .map((e) => e.source)
-      .filter((p) => p !== startId && !skipped.has(p))
-    if (liveParents.length > 0 && id !== startId) continue
-    if (!markSkipped(id)) continue
-    for (const edge of graph.outgoingEdgesByNode.get(id) ?? []) {
-      stack.push(edge.target)
-    }
-  }
 }
 
 function computeTerminalNodes(

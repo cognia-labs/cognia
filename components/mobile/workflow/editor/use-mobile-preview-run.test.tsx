@@ -67,6 +67,8 @@ const started: EditorPreviewOutcome = {
   warningCount: 0,
 }
 
+const askInputs = jest.fn(async () => ({}))
+
 beforeEach(() => {
   startEditorPreviewRun.mockReset()
   push.mockReset()
@@ -77,11 +79,11 @@ describe("useMobilePreviewRun", () => {
   it("opens the run a full preview started", async () => {
     startEditorPreviewRun.mockResolvedValue(started)
     const store = createEditorStore(buildWorkflow())
-    const { result } = renderHook(() => useMobilePreviewRun(store))
+    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
 
     await act(() => result.current.run({ mode: "full" }))
 
-    expect(startEditorPreviewRun).toHaveBeenCalledWith(store, { mode: "full" })
+    expect(startEditorPreviewRun).toHaveBeenCalledWith(store, { mode: "full" }, { askInputs })
     expect(toast.success).toHaveBeenCalledWith("mobile.workflow.editor.previewStarted")
     expect(push).toHaveBeenCalledWith("/workflows/run?id=wf_phone&runId=run_1")
     expect(result.current.running).toBe(false)
@@ -92,26 +94,38 @@ describe("useMobilePreviewRun", () => {
   it("consumes the editor's run-from-here and run-only-this-node requests", async () => {
     startEditorPreviewRun.mockResolvedValue(started)
     const store = createEditorStore(buildWorkflow())
-    renderHook(() => useMobilePreviewRun(store))
+    renderHook(() => useMobilePreviewRun(store, { askInputs }))
 
     act(() => store.getState().requestRunFromStep("n_start"))
     await waitFor(() =>
-      expect(startEditorPreviewRun).toHaveBeenCalledWith(store, {
-        mode: "from-step",
-        stepId: "n_start",
-      })
+      expect(startEditorPreviewRun).toHaveBeenCalledWith(
+        store,
+        { mode: "from-step", stepId: "n_start" },
+        { askInputs }
+      )
     )
     expect(store.getState().requestedRunFromStepId).toBeNull()
 
     await waitFor(() => expect(push).toHaveBeenCalledTimes(1))
     act(() => store.getState().requestRunSingleStep("n_start"))
     await waitFor(() =>
-      expect(startEditorPreviewRun).toHaveBeenCalledWith(store, {
-        mode: "single-step",
-        stepId: "n_start",
-      })
+      expect(startEditorPreviewRun).toHaveBeenCalledWith(
+        store,
+        { mode: "single-step", stepId: "n_start" },
+        { askInputs }
+      )
     )
     expect(store.getState().requestedRunSingleStepId).toBeNull()
+  })
+
+  it("says nothing when the start input form was closed", async () => {
+    startEditorPreviewRun.mockResolvedValue({ status: "cancelled" })
+    const store = createEditorStore(buildWorkflow())
+    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
+    await act(() => result.current.run({ mode: "full" }))
+    expect(result.current.running).toBe(false)
+    expect(push).not.toHaveBeenCalled()
+    for (const fn of Object.values(toast)) expect(fn).not.toHaveBeenCalled()
   })
 
   it("does not start a second run while one is starting", async () => {
@@ -120,7 +134,7 @@ describe("useMobilePreviewRun", () => {
       () => new Promise<EditorPreviewOutcome>((resolve) => (finish = resolve))
     )
     const store = createEditorStore(buildWorkflow())
-    const { result } = renderHook(() => useMobilePreviewRun(store))
+    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
 
     let first: Promise<void> = Promise.resolve()
     act(() => {
@@ -140,7 +154,7 @@ describe("useMobilePreviewRun", () => {
     startEditorPreviewRun.mockResolvedValue({ status: "blocked", errorCount: 2, warningCount: 0 })
     const store = createEditorStore(buildWorkflow())
     const onBlocked = jest.fn()
-    const { result } = renderHook(() => useMobilePreviewRun(store, { onBlocked }))
+    const { result } = renderHook(() => useMobilePreviewRun(store, { onBlocked, askInputs }))
 
     await act(() => result.current.run({ mode: "full" }))
 
@@ -167,7 +181,7 @@ describe("useMobilePreviewRun", () => {
   ])("says why nothing ran (%o)", async (outcome, channel, text) => {
     startEditorPreviewRun.mockResolvedValue(outcome)
     const store = createEditorStore(buildWorkflow())
-    const { result } = renderHook(() => useMobilePreviewRun(store))
+    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
 
     await act(() => result.current.run({ mode: "full" }))
 
@@ -178,7 +192,7 @@ describe("useMobilePreviewRun", () => {
   it("warns about non-blocking diagnostics and reports a failure to start", async () => {
     startEditorPreviewRun.mockResolvedValueOnce({ ...started, warningCount: 3 })
     const store = createEditorStore(buildWorkflow())
-    const { result } = renderHook(() => useMobilePreviewRun(store))
+    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
     await act(() => result.current.run({ mode: "full" }))
     expect(toast.warning).toHaveBeenCalledWith('workflows.diagnostics.runWithWarnings:{"count":3}')
 

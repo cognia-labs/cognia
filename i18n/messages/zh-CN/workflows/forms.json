@@ -632,7 +632,7 @@
       "label": "角色"
     },
     "content": {
-      "hint": "支持 '{{ $node[''id''].out.field }}' 表达式。",
+      "hint": "支持 '{{ $node[''id''].field }}' 表达式。",
       "label": "消息内容",
       "placeholder": "Hello, '{{ $trigger.payload.userName }}'"
     },
@@ -652,7 +652,7 @@
       "label": "角色"
     },
     "patchJson": {
-      "hint": "要更新的字段。例如：'{ \"systemPrompt\": \"{{ $node.n_extract.out.text }}\" }'",
+      "hint": "要更新的字段。例如：'{ \"systemPrompt\": \"{{ $node[''n_extract''].extracted.prompt }}\" }'",
       "label": "Patch（JSON）"
     }
   },
@@ -682,7 +682,7 @@
     },
     "left": {
       "aria": "左操作数",
-      "placeholder": "'{{ $node[''n1''].out.value }}'"
+      "placeholder": "'{{ $node[''n1''].value }}'"
     },
     "operator": {
       "aria": "操作符"
@@ -1221,7 +1221,7 @@
         "label": "最低单评分器通过率"
       },
       "runId": {
-        "hint": "要判定的评估运行。可从上游运行评估节点接入 '{{ $node['…'].out.runIds[0] }}'。",
+        "hint": "要判定的评估运行。可从上游运行评估节点接入 '{{ $node[''…''].runIds[0] }}'。",
         "label": "运行 ID",
         "placeholder": "evrun_…"
       }
@@ -1734,10 +1734,10 @@
   },
   "manualTrigger": {
     "inputSchema": {
-      "hint": "声明运行载荷（$trigger.payload），用于把该工作流发布为可调用单元。",
+      "hint": "声明启动输入。无论从编辑器、API、应用还是其他工作流启动，节点都用 $trigger.payload.'<字段名>' 读取。",
       "label": "输入结构（可选）"
     },
-    "intro": "在编辑器中点击「运行」按钮时触发，无需额外配置。"
+    "intro": "手动启动或被调用时触发。声明了输入后，点击「运行」会先让你填写这些值。"
   },
   "mcpInvokeTool": {
     "argsJson": {
@@ -3151,7 +3151,7 @@
   },
   "transform": {
     "expression": {
-      "hint": "按操作类型不同。例如 map: 'x.field'；filter: 'x.value > 0'。",
+      "hint": "对列表的每一项求值，例如 '{{ $item.price }}'。映射返回该值，筛选保留结果为真的项，排序按该值比较，归约对该值求和。需要比较运算时请用代码节点。",
       "label": "表达式"
     },
     "operation": {

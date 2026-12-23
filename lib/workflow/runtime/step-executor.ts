@@ -19,7 +19,7 @@ import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/wor
 import { getExecutor } from "@/lib/workflow/nodes/registry"
 import { loadModuleWorkflowNodes } from "@/lib/workflow/nodes/module-nodes"
 import { retiredNodeKind } from "@/lib/workflow/nodes/retired-kinds"
-import { resolveDeep } from "./expression"
+import { resolveDeep, type ExpressionScope } from "./expression"
 import { IdempotencyCache } from "./idempotency"
 import type { RunLogger, StepEventMeta } from "./event-log"
 import { describeStepError, recordStepInputs } from "./step-event-payload"
@@ -29,6 +29,7 @@ import { isLeaseLostError } from "./run-lease"
 import { assertCircuitClosed, recordCircuitFailure, recordCircuitSuccess } from "./circuit-breaker"
 import { validateNodeParams } from "@/lib/workflow/nodes/validate-params"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
+import { keepItemExpressions, withItemScope } from "@/lib/workflow/nodes/shared/item-expressions"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
 
 export interface RunStepInput {
@@ -79,9 +80,9 @@ export interface RunStepInput {
   iterationMeta?: { loopId: string; iterationIndex: number }
   /**
    * Outputs of every node completed so far in this run — the
-   * `{{ $nodes['id'] }}` global expression scope. Direct predecessors remain
-   * the `upstream` map (`$node[...]`); this is the best-effort superset for
-   * non-adjacent reads. Optional so isolated callers stay unchanged.
+   * `{{ $nodes['id'] }}` global expression scope, which `$node[...]` also
+   * reads for ancestors that are not in the `upstream` map. Optional so
+   * isolated callers stay unchanged.
    */
   nodesOutputs?: Record<string, unknown>
 }
@@ -310,17 +311,22 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
   const upstream = input.extraUpstream
     ? { ...input.upstream, ...input.extraUpstream }
     : input.upstream
-  const resolvedParams = resolveDeep(node.data.params, {
+  const expressionScope: ExpressionScope = {
     upstream,
     trigger: input.trigger,
     staticData: input.staticData ?? {},
     params: node.data.params as Record<string, unknown>,
     variables: input.workflow.variables ?? {},
     ...(input.nodesOutputs ? { nodes: input.nodesOutputs } : {}),
-  })
+  }
+  const resolvedParams = resolveDeep(node.data.params, expressionScope)
   const resolvedParamRecord =
     resolvedParams && typeof resolvedParams === "object" && !Array.isArray(resolvedParams)
-      ? (resolvedParams as Record<string, unknown>)
+      ? keepItemExpressions(
+          node.type,
+          node.data.params as Record<string, unknown>,
+          resolvedParams as Record<string, unknown>
+        )
       : {}
   // Built-in Zod schemas describe the authored inspector payload. Validate
   // that payload before expression substitution: a valid expression string
@@ -338,7 +344,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
   }
   const recordedInputs = recordStepInputs(resolvedParamRecord)
 
-  const ctx: StepExecutionContext = {
+  const baseCtx: StepExecutionContext = {
     runId,
     workflowId: input.workflow.id,
     stepId: node.id,
@@ -360,6 +366,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     resolveSecret: (refId) => input.secretResolver.resolve(refId),
     ...(input.traceId ? { traceId: input.traceId } : {}),
   }
+  const ctx = withItemScope(node.type, baseCtx, expressionScope)
 
   if (reg.pluginId && input.executionBinding?.dependencyLock?.plugins) {
     const [{ getPlugin }, { assertWorkflowPluginDependencyLock, WorkflowPluginLockError }] =

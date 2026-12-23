@@ -17,7 +17,9 @@ import {
   type VisualWorkflow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+// Bump `UPDATED_AT` when the content changes, so existing installs reseed.
 const NOW = 1_730_000_000_000
+const UPDATED_AT = Date.UTC(2026, 11, 23)
 
 export function teamLifecycleReviewTemplate(): VisualWorkflow {
   return {
@@ -32,7 +34,7 @@ export function teamLifecycleReviewTemplate(): VisualWorkflow {
     isBuiltIn: true,
     complexity: "advanced",
     createdAt: NOW,
-    updatedAt: NOW,
+    updatedAt: UPDATED_AT,
     settings: DEFAULT_WORKFLOW_SETTINGS,
     viewport: { x: 0, y: 0, zoom: 1 },
     nodes: [
@@ -65,7 +67,7 @@ export function teamLifecycleReviewTemplate(): VisualWorkflow {
         data: {
           label: "Kickoff briefing",
           params: {
-            teamId: "{{ $node['n_compose'].out.teamId }}",
+            teamId: "{{ $node['n_compose'].teamId }}",
             content:
               "Kickoff: {{ $trigger.payload.objective }}\n\nDeliver a single consolidated result; flag blockers on this board.",
           },
@@ -79,7 +81,7 @@ export function teamLifecycleReviewTemplate(): VisualWorkflow {
         data: {
           label: "Run lifecycle",
           params: {
-            teamId: "{{ $node['n_compose'].out.teamId }}",
+            teamId: "{{ $node['n_compose'].teamId }}",
             goal: "{{ $trigger.payload.objective }}",
           },
         },
@@ -92,7 +94,7 @@ export function teamLifecycleReviewTemplate(): VisualWorkflow {
         data: {
           label: "Read result",
           params: {
-            teamId: "{{ $node['n_compose'].out.teamId }}",
+            teamId: "{{ $node['n_compose'].teamId }}",
             includeTasks: true,
             includeTeammates: false,
           },
@@ -116,7 +118,7 @@ export function teamLifecycleReviewTemplate(): VisualWorkflow {
             systemPrompt:
               "You verify factual and logical correctness. List concrete errors, or state 'PASS' if none.",
             userPrompt:
-              "Objective:\n{{ $trigger.payload.objective }}\n\nTeam result:\n{{ $node['n_status'].out.finalResult }}",
+              "Objective:\n{{ $trigger.payload.objective }}\n\nTeam result:\n{{ $node['n_status'].finalResult }}",
             temperature: 0.1,
           },
         },
@@ -132,7 +134,7 @@ export function teamLifecycleReviewTemplate(): VisualWorkflow {
             systemPrompt:
               "You verify completeness against the stated objective. List missing pieces, or state 'PASS' if none.",
             userPrompt:
-              "Objective:\n{{ $trigger.payload.objective }}\n\nTeam result:\n{{ $node['n_status'].out.finalResult }}",
+              "Objective:\n{{ $trigger.payload.objective }}\n\nTeam result:\n{{ $node['n_status'].finalResult }}",
             temperature: 0.1,
           },
         },
@@ -142,7 +144,7 @@ export function teamLifecycleReviewTemplate(): VisualWorkflow {
         type: "flow.join",
         typeVersion: 1,
         position: { x: 1820, y: 240 },
-        data: { label: "Both verdicts", params: { mode: "all" } },
+        data: { label: "Both verdicts", params: { joinPolicy: "all" } },
       },
       {
         id: "n_report",
@@ -153,13 +155,7 @@ export function teamLifecycleReviewTemplate(): VisualWorkflow {
           label: "Merged report",
           params: {
             template:
-              "## Team result ({{ status }})\n\n{{ result }}\n\n### Correctness review\n{{ correctness }}\n\n### Completeness review\n{{ completeness }}",
-            inputs: {
-              status: "{{ $node['n_run'].out.status }}",
-              result: "{{ $node['n_status'].out.finalResult }}",
-              correctness: "{{ $node['n_review_correct'].out.completion }}",
-              completeness: "{{ $node['n_review_complete'].out.completion }}",
-            },
+              "## Team result ({{ $node['n_run'].status }})\n\n{{ $node['n_status'].finalResult }}\n\n### Correctness review\n{{ $node['n_review_correct'].completion }}\n\n### Completeness review\n{{ $node['n_review_complete'].completion }}",
           },
         },
       },

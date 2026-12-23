@@ -7,9 +7,9 @@
  *
  *     buildNodeRef("n_a", ["items", 0, "id"]) === "{{ $node['n_a'].items[0].id }}"
  *
- * IMPORTANT: there is NO `.out` wrapper. The runtime stores a node's raw
- * executor output at `upstream[id]`, so accessors address that object directly.
- * (A historical `.out.` convention in some seeds/tests resolves to `undefined`.)
+ * Accessors address the node's raw executor output directly. The runtime still
+ * reads the `$node['id'].out.field` form of older saved workflows; nothing here
+ * should produce it.
  */
 
 export type PathSegment = string | number

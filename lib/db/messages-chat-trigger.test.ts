@@ -74,6 +74,14 @@ describe("persistMessages → trigger.chat.message", () => {
     const arg = dispatchTriggerMock.mock.calls[0][0] as { kind: string; workflowId: string }
     expect(arg.kind).toBe("trigger.chat.message")
     expect(arg.workflowId).toBe("wf_match")
+    expect(arg).toMatchObject({
+      payload: {
+        messageId: "m_user_1",
+        sessionId: session.id,
+        characterId: "char_x",
+        text: "hi",
+      },
+    })
   })
 
   it("does not refire when the message id already exists", async () => {

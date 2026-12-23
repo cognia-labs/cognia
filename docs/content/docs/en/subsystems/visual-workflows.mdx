@@ -139,7 +139,7 @@ Cross-boundary communication occurs only through Tauri events (`workflow:trigger
 | `lib/workflow/editor/auto-layout.ts`                 | elkjs `layered` algorithm (lazy-loaded)                                                              |
 | `lib/workflow/editor/react-flow-converter.ts`        | `VisualWorkflow` ↔ React Flow `nodes` / `edges` bidirectional conversion                             |
 | `lib/workflow/editor/connection-validator.ts`        | `isValidConnection` guard (rejects trigger as target, annotation edges, self-loops, duplicate edges) |
-| `lib/workflow/editor/expression-language.ts`         | CodeMirror 6 syntax highlighting (`{{ $node['x'].out.field }}`)                                      |
+| `lib/workflow/editor/expression-language.ts`         | CodeMirror 6 syntax highlighting (`{{ $node['x'].field }}`)                                          |
 | `lib/workflow/editor/expression-suggestions.ts`      | Context-aware autocomplete                                                                           |
 | `components/workflow/editor/canvas.tsx`              | React Flow shell + toolbar + empty state                                                             |
 | `components/workflow/editor/inspector-panel.tsx`     | Right inspector panel; dispatches to typed or schema-generated forms by kind                          |
@@ -230,7 +230,7 @@ stateDiagram-v2
   StepRunning --> StepRetrying: retryable error<br/>(exponential backoff + jitter)
   StepRetrying --> StepRunning: retry
   StepRetrying --> StepFailed: retries exhausted
-  StepRunning --> StepSkipped: upstream decided propagateSkip
+  StepRunning --> StepSkipped: no live connection leads to it
   StepRunning --> StepFailed: non-retryable error
   StepRunning --> Waiting: approval / risk / event waitpoint
   Waiting --> StepRunning: first terminal decision or matching event
@@ -277,11 +277,15 @@ Defined in `packages/plugin-contract/src/types/workflow/visual.ts:WorkflowSettin
 Any field marked "supports `{{ }}` expressions" accepts:
 
 ```text
-{{ $node['stepId'].out.fieldName }}     upstream node output
-{{ $trigger.payload.foo }}              trigger raw payload
+{{ $node['stepId'].fieldName }}         output of an earlier node
+{{ $trigger.payload.foo }}              field of the trigger payload, or a start input
 {{ $static.key }}                       workflow-level constant
 {{ $params.foo }}                       current node params
 ```
+
+Per-item params (`data.transform`, `data.aggregate`) and `flow.loop` bodies also accept `{{ $item.field }}`. Workflows saved with the older `$node['stepId'].out.fieldName` form keep running; write the direct form.
+
+A start input of `trigger.manual` is `{{ $trigger.payload.<field> }}` however the run starts: the editor, the library, IM, a paired device, a scheduled task, the HTTP API, MCP, an app, an agent tool or `flow.subworkflow`. Some starters hand the inputs over as the payload, others as `{ input, ... }`; `withStartInputs` (`lib/workflow/runtime/start-inputs.ts`) makes the two read alike when the run starts, and the run row keeps the payload as it was handed over. Workflows that read `$trigger.payload.input.<field>` keep running; write the direct form.
 
 Supports `.field` / `['key']` / `[index]` access; `expression.test.ts` covers the full pipeline: token / eval / resolveExpression / resolveDeep.
 

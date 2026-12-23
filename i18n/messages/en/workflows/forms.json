@@ -632,7 +632,7 @@
       "label": "Character"
     },
     "content": {
-      "hint": "Supports '{{ $node[''id''].out.field }}' expressions.",
+      "hint": "Supports '{{ $node[''id''].field }}' expressions.",
       "label": "Message content",
       "placeholder": "Hello, '{{ $trigger.payload.userName }}'"
     },
@@ -652,7 +652,7 @@
       "label": "Character"
     },
     "patchJson": {
-      "hint": "Fields to update. Example: '{ \"systemPrompt\": \"{{ $node.n_extract.out.text }}\" }'",
+      "hint": "Fields to update. Example: '{ \"systemPrompt\": \"{{ $node[''n_extract''].extracted.prompt }}\" }'",
       "label": "Patch (JSON)"
     }
   },
@@ -682,7 +682,7 @@
     },
     "left": {
       "aria": "Left operand",
-      "placeholder": "'{{ $node[''n1''].out.value }}'"
+      "placeholder": "'{{ $node[''n1''].value }}'"
     },
     "operator": {
       "aria": "Operator"
@@ -1221,7 +1221,7 @@
         "label": "Min per-scorer pass rate"
       },
       "runId": {
-        "hint": "Eval run to judge. Wire '{{ $node['…'].out.runIds[0] }}' from an upstream Run eval node.",
+        "hint": "Eval run to judge. Wire '{{ $node[''…''].runIds[0] }}' from an upstream Run eval node.",
         "label": "Run id",
         "placeholder": "evrun_…"
       }
@@ -1734,10 +1734,10 @@
   },
   "manualTrigger": {
     "inputSchema": {
-      "hint": "Declares the run payload ($trigger.payload) for publishing this workflow as a callable unit.",
+      "hint": "Declares the start inputs. Nodes read each one as $trigger.payload.'<field>', whether the run starts in the editor, from an API or app, or from another workflow.",
       "label": "Input schema (optional)"
     },
-    "intro": "Fires when you click the Run button in the editor. No additional configuration."
+    "intro": "Fires when you start the workflow yourself or call it. If you declare inputs, the Run button asks for their values first."
   },
   "mcpInvokeTool": {
     "argsJson": {
@@ -3151,7 +3151,7 @@
   },
   "transform": {
     "expression": {
-      "hint": "Per-operation expression. For map: 'x.field'. For filter: 'x.value > 0'.",
+      "hint": "Evaluated for each item, e.g. '{{ $item.price }}'. Map returns the value, filter keeps items where it is truthy, sort orders by it, reduce sums it. For comparisons, use a code node.",
       "label": "Expression"
     },
     "operation": {

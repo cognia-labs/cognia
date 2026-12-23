@@ -23,7 +23,13 @@ import { autoTeamObjectiveTemplate } from "./templates/auto-team-objective"
 import { teamDelegationHubTemplate } from "./templates/team-delegation-hub"
 import { teamLifecycleReviewTemplate } from "./templates/team-lifecycle-review"
 
-const NOW = 1_730_000_000_000 // Stable timestamp so re-seeds don't change row hashes.
+/**
+ * Stable timestamps, so re-seeds don't change row hashes. Bump `UPDATED_AT`
+ * when a template's content changes: the seed revision is built from it, and
+ * existing installs only reseed when the revision changes.
+ */
+const NOW = 1_730_000_000_000
+const UPDATED_AT = Date.UTC(2026, 11, 23)
 
 function template(
   partial: Pick<VisualWorkflow, "id" | "name" | "description" | "icon" | "tags" | "nodes" | "edges">
@@ -38,7 +44,7 @@ function template(
     isTemplate: true,
     isBuiltIn: true,
     createdAt: NOW,
-    updatedAt: NOW,
+    updatedAt: UPDATED_AT,
     nodes: partial.nodes,
     edges: partial.edges,
     settings: DEFAULT_WORKFLOW_SETTINGS,
@@ -85,7 +91,7 @@ function helloWorldTemplate(): VisualWorkflow {
           label: "Remember greeting",
           params: {
             variable: "lastGreeting",
-            value: "{{ $node['n_prompt'].out.completion }}",
+            value: "{{ $node['n_prompt'].completion }}",
           },
         },
       },
@@ -128,15 +134,25 @@ function httpDataPipelineTemplate(): VisualWorkflow {
         },
       },
       {
+        id: "n_rows",
+        type: "data.code",
+        typeVersion: 1,
+        position: { x: 600, y: 140 },
+        data: {
+          label: "Read rows",
+          params: { code: "return upstream.n_fetch.body" },
+        },
+      },
+      {
         id: "n_titles",
         type: "data.transform",
         typeVersion: 1,
-        position: { x: 600, y: 140 },
+        position: { x: 880, y: 140 },
         data: {
           label: "Pluck titles",
           params: {
             operation: "map",
-            expression: "{{ $node['$item'].title }}",
+            expression: "{{ $item.title }}",
           },
         },
       },
@@ -144,13 +160,13 @@ function httpDataPipelineTemplate(): VisualWorkflow {
         id: "n_summary",
         type: "ai.prompt",
         typeVersion: 2,
-        position: { x: 880, y: 140 },
+        position: { x: 1160, y: 140 },
         data: {
           label: "Summarize",
           params: {
             systemPrompt:
               "Summarize the user's list of headlines in 3 bullet points covering the dominant themes.",
-            userPrompt: "Headlines:\n{{ $node['n_titles'].out }}",
+            userPrompt: "Headlines:\n{{ $node['n_titles'] }}",
             temperature: 0.3,
           },
         },
@@ -158,8 +174,9 @@ function httpDataPipelineTemplate(): VisualWorkflow {
     ],
     edges: [
       { id: "e1", source: "n_start", target: "n_fetch" },
-      { id: "e2", source: "n_fetch", target: "n_titles" },
-      { id: "e3", source: "n_titles", target: "n_summary" },
+      { id: "e2", source: "n_fetch", target: "n_rows" },
+      { id: "e3", source: "n_rows", target: "n_titles" },
+      { id: "e4", source: "n_titles", target: "n_summary" },
     ],
   })
 }
@@ -207,7 +224,7 @@ function conditionalReplyTemplate(): VisualWorkflow {
               combinator: "all",
               conditions: [
                 {
-                  left: "{{ $node['n_classify'].out.completion }}",
+                  left: "{{ $node['n_classify'].completion }}",
                   operator: "contains",
                   right: "question",
                 },
@@ -270,8 +287,7 @@ function skillBundleTemplate(): VisualWorkflow {
         data: {
           label: "Bundle skills",
           params: {
-            // Comma-separated list of skill ids; empty by default so the
-            // template is runnable without setup.
+            // Comma-separated list of skill ids, for the user to fill in.
             skillIds: "",
           },
         },
@@ -285,7 +301,7 @@ function skillBundleTemplate(): VisualWorkflow {
           label: "Use skills",
           params: {
             systemPrompt:
-              "{{ $node['n_skills'].out.markdown }}\n\nFollow the skills above when answering.",
+              "{{ $node['n_skills'].markdown }}\n\nFollow the skills above when answering.",
             userPrompt: "Tell me what skills are available right now.",
             temperature: 0.5,
           },
@@ -316,7 +332,7 @@ function inboundTriageTemplate(): VisualWorkflow {
         type: "trigger.connector.inbound",
         typeVersion: 1,
         position: { x: 0, y: 80 },
-        data: { label: "Incoming message", params: {} },
+        data: { label: "Incoming message", params: { adapterId: "" } },
       },
       {
         id: "n_classify",
@@ -326,7 +342,7 @@ function inboundTriageTemplate(): VisualWorkflow {
         data: {
           label: "Classify",
           params: {
-            input: "{{ $trigger.payload.text }}",
+            input: "{{ $trigger.payload.plainText }}",
             labels: ["urgent", "normal", "spam"],
             labelsRaw: "urgent, normal, spam",
           },
@@ -348,7 +364,7 @@ function inboundTriageTemplate(): VisualWorkflow {
                   combinator: "all",
                   conditions: [
                     {
-                      left: "{{ $node['n_classify'].out.label }}",
+                      left: "{{ $node['n_classify'].label }}",
                       operator: "eq",
                       right: "urgent",
                     },
@@ -361,7 +377,7 @@ function inboundTriageTemplate(): VisualWorkflow {
                 when: {
                   combinator: "all",
                   conditions: [
-                    { left: "{{ $node['n_classify'].out.label }}", operator: "eq", right: "spam" },
+                    { left: "{{ $node['n_classify'].label }}", operator: "eq", right: "spam" },
                   ],
                 },
               },
@@ -378,7 +394,7 @@ function inboundTriageTemplate(): VisualWorkflow {
           label: "Draft urgent reply",
           params: {
             conversationKey: "{{ $trigger.payload.conversationKey }}",
-            sessionId: "{{ $trigger.payload.sessionId }}",
+            sessionId: "",
             content: "Urgent: forwarded to oncall.",
           },
         },
@@ -445,7 +461,7 @@ function dailyDigestTemplate(): VisualWorkflow {
           label: "Summarise",
           params: {
             systemPrompt: "Summarise this list as a 5-bullet morning digest.",
-            userPrompt: "{{ $node['n_http'].out.body }}",
+            userPrompt: "{{ $node['n_http'].body }}",
             temperature: 0.3,
           },
         },
@@ -460,7 +476,7 @@ function dailyDigestTemplate(): VisualWorkflow {
           params: {
             adapterId: "telegram_main",
             conversationKey: "ops",
-            content: "{{ $node['n_summary'].out.completion }}",
+            content: "{{ $node['n_summary'].completion }}",
           },
         },
       },
@@ -487,7 +503,7 @@ function ragFaqTemplate(): VisualWorkflow {
         type: "trigger.chat.message",
         typeVersion: 1,
         position: { x: 0, y: 80 },
-        data: { label: "On chat message", params: {} },
+        data: { label: "On chat message", params: { characterId: "" } },
       },
       {
         id: "n_rag",
@@ -513,7 +529,7 @@ function ragFaqTemplate(): VisualWorkflow {
           label: "Grounded answer",
           params: {
             systemPrompt:
-              "Answer using ONLY the context below. If you don't know, say so.\n\nCONTEXT:\n{{ $node['n_rag'].out.context }}",
+              "Answer using ONLY the context below. If you don't know, say so.\n\nCONTEXT:\n{{ $node['n_rag'].context }}",
             userPrompt: "{{ $trigger.payload.text }}",
             temperature: 0.2,
           },
@@ -529,7 +545,7 @@ function ragFaqTemplate(): VisualWorkflow {
           params: {
             characterId: "{{ $trigger.payload.characterId }}",
             sessionId: "{{ $trigger.payload.sessionId }}",
-            content: "{{ $node['n_answer'].out.completion }}",
+            content: "{{ $node['n_answer'].completion }}",
             role: "assistant",
           },
         },
@@ -584,7 +600,7 @@ function webhookEchoTemplate(): VisualWorkflow {
           label: "Respond",
           params: {
             status: 200,
-            body: "{{ $node['n_rewrite'].out.completion }}",
+            body: "{{ $node['n_rewrite'].completion }}",
             headersJson: '{ "Content-Type": "text/plain" }',
           },
         },
@@ -637,7 +653,7 @@ function loopOverItemsTemplate(): VisualWorkflow {
           label: "For each post",
           params: {
             mode: "forEach",
-            source: "{{ $node['n_fetch'].out.body }}",
+            source: "{{ $node['n_fetch'].body }}",
             output: "{{ $item.title }}",
             maxIterations: 100,
           },
@@ -651,8 +667,7 @@ function loopOverItemsTemplate(): VisualWorkflow {
         data: {
           label: "Render summary",
           params: {
-            template:
-              "Processed {{ $node['n_loop'].out.count }} items:\n{{ $node['n_loop'].out.items }}",
+            template: "Processed {{ $node['n_loop'].count }} items:\n{{ $node['n_loop'].items }}",
           },
         },
       },
@@ -698,7 +713,8 @@ function subworkflowOrchestratorTemplate(): VisualWorkflow {
         position: { x: 440, y: 40 },
         data: {
           label: "Sub A",
-          params: { workflowId: "wf_builtin_hello_world" },
+          params: { workflowId: "" },
+          notes: "Pick a published workflow.",
         },
       },
       {
@@ -708,7 +724,8 @@ function subworkflowOrchestratorTemplate(): VisualWorkflow {
         position: { x: 440, y: 200 },
         data: {
           label: "Sub B",
-          params: { workflowId: "wf_builtin_loop_over_items" },
+          params: { workflowId: "" },
+          notes: "Pick a published workflow.",
         },
       },
       {
@@ -730,7 +747,7 @@ function subworkflowOrchestratorTemplate(): VisualWorkflow {
           label: "Merge",
           params: {
             systemPrompt: "Combine the two upstream results into one short paragraph.",
-            userPrompt: "A: {{ $node['n_subA'].out }}\n\nB: {{ $node['n_subB'].out }}",
+            userPrompt: "A: {{ $node['n_subA'].output }}\n\nB: {{ $node['n_subB'].output }}",
           },
         },
       },

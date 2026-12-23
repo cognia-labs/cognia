@@ -1,0 +1,6 @@
+{
+  "cancel": "Cancel",
+  "description": "Values for the inputs the trigger declares. Nodes read them as $trigger.payload fields.",
+  "run": "Run",
+  "title": "Start inputs"
+}

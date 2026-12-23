@@ -104,7 +104,7 @@ export function EntityPicker({
           onChange={(e) => onChange(e.target.value)}
           aria-label={placeholder}
           placeholder={
-            /* i18n-exempt: example node-output template, not UI prose */ "{{ $node['id'].out.field }}"
+            /* i18n-exempt: example node-output template, not UI prose */ "{{ $node['id'].field }}"
           }
           className="font-mono"
         />

@@ -160,7 +160,7 @@ All host built-ins register at import (`built-ins.ts:1`), and the module side-ef
 | `flow.join` | L394 | Freezes `ctx.upstream` per `joinPolicy`. |
 | `flow.loop` | `runtime/loop-container.ts` | Container sub-canvas: `forEach` / `times` / `while` over its body nodes (`LOOP_HARD_CAP=100_000`). |
 | `flow.wait` | L534 | Duration only; event mode no-op. |
-| `flow.subworkflow` | L1213 | Recursive `runWorkflow` (`MAX_SUBWORKFLOW_DEPTH=10` L1212). |
+| `flow.subworkflow` | L1213 | Recursive `runWorkflow` (`MAX_SUBWORKFLOW_DEPTH=10` L1212). The child reads its `input` as `$trigger.payload.<field>`; depth is counted from the run lineage. |
 
 ```ts
 // lib/workflow/nodes/data/flow.ts — flow.branch
@@ -270,7 +270,7 @@ See ADR-0017 (<a href="../../adr/0017-workflow-plugin-extension-points">workflow
 - **Idempotency**: `ctx` / `runStep` keep a per-run output cache; `honorPinData` short-circuits (skips the executor) when a pin is present.
 - **Fail-open**: `ai.prompt` stub, `ai.embed` hash fallback, `retrieval.search` degraded domains, twin-injector base, `io.webhook.respond` deferred.
 - **Fail-closed / non-retryable**: `nonRetryable()` on missing required, `data.code`, terminal, subworkflow depth cap (10). `io.http` has an explicit retry case; `action.team.task.dispatch` is `retryable` so each retry re-claims a teammate.
-- **Resolved params**: `params` arrive already `resolveDeep`-expanded before `execute`. `flow.loop` body nodes see `$item` / `$loop` in scope on every iteration; the container's `output` expression maps each iteration to one entry of `items[]`. Long executors honor abort.
+- **Resolved params**: `params` arrive already `resolveDeep`-expanded before `execute`, except the per-item ones (`data.transform` `expression`, the `data.aggregate` key and number fields), which stay as authored and are evaluated once per item. `flow.loop` body nodes see `$item` / `$loop` in scope on every iteration; the container's `output` expression maps each iteration to one entry of `items[]`. Long executors honor abort.
 
 ## Related pages
 

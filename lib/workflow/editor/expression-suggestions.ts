@@ -2,10 +2,10 @@
  * Build autocomplete entries for the workflow expression editor.
  *
  * Sources:
- *   • `$node['<id>'].out.<field>`  — every other node in the graph; field
+ *   • `$node['<id>'].<field>`      — every other node in the graph; field
  *                                    list is best-effort (from the most
  *                                    recent successful run's output, falling
- *                                    back to a generic `out.*` placeholder).
+ *                                    back to a generic `<field>` placeholder).
  *   • `$trigger.payload.<field>`   — the trigger payload (workflow-level).
  *   • `$trigger.kind`              — string trigger kind.
  *   • `$static.<key>`              — workflow static-data variables.
@@ -120,8 +120,7 @@ export function buildExpressionSuggestions(opts: {
   }
 
   // Per-node outputs. The accessor addresses the node's raw output object
-  // directly (`upstream[id]`); there is NO `.out` wrapper — a historical
-  // `.out.` convention resolves to `undefined` at run time. See
+  // directly, without the `.out` level that older workflows write. See
   // `lib/workflow/editor/expr-ref.ts`.
   for (const node of opts.nodes) {
     if (opts.currentNodeId && node.id === opts.currentNodeId) continue
@@ -198,7 +197,8 @@ export function deriveExpressionScopeHints(opts: {
   const triggerOutput = opts.outputs?.[trigger.id]
   const payload =
     isRecord(triggerOutput) && "payload" in triggerOutput ? triggerOutput.payload : triggerOutput
-  for (const row of flattenSchema(payload, { maxDepth: 4, maxRows: 80 })) {
+  const shown = trigger.type === "trigger.manual" ? withoutRepeatedInputs(payload) : payload
+  for (const row of flattenSchema(shown, { maxDepth: 4, maxRows: 80 })) {
     payloadKeys.add(row.path)
   }
 
@@ -209,6 +209,17 @@ export function deriveExpressionScopeHints(opts: {
       payloadKeys: [...payloadKeys].sort(),
     },
   }
+}
+
+/**
+ * A run started with `{ input, ... }` holds every start input twice, as a field
+ * of the payload and under `input` (see `lib/workflow/runtime/start-inputs.ts`).
+ * Completion offers the first, which reads the same however a run starts.
+ */
+function withoutRepeatedInputs(payload: unknown): unknown {
+  if (!isRecord(payload) || !isRecord(payload.input)) return payload
+  const { input, ...fields } = payload
+  return Object.keys(input as object).every((key) => Object.hasOwn(fields, key)) ? fields : payload
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

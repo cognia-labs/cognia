@@ -383,7 +383,7 @@ describe("runWorkflow — end-to-end happy paths", () => {
           data: {
             label: "ai",
             params: {
-              userPrompt: "echo: {{ $node['n_set'].out.value }}",
+              userPrompt: "echo: {{ $node['n_set'].value }}",
               temperature: 0,
             },
           },
@@ -398,9 +398,7 @@ describe("runWorkflow — end-to-end happy paths", () => {
             params: {
               conditions: {
                 combinator: "all",
-                conditions: [
-                  { left: "{{ $node['n_prompt'].out.completion }}", operator: "truthy" },
-                ],
+                conditions: [{ left: "{{ $node['n_prompt'].completion }}", operator: "truthy" }],
               },
             },
           },
@@ -425,6 +423,12 @@ describe("runWorkflow — end-to-end happy paths", () => {
     const events = await listRunEvents(result.runId)
     const completed = events.filter((e) => e.type === "step_completed").map((e) => e.stepId)
     expect(completed).toEqual(["n_start", "n_set", "n_prompt", "n_branch"])
+
+    // Every downstream step received its predecessor's output.
+    const inputsOf = (stepId: string) =>
+      events.find((e) => e.type === "step_started" && e.stepId === stepId)?.payload
+    expect(inputsOf("n_prompt")).toMatchObject({ inputs: { userPrompt: "echo: hi" } })
+    expect(result.output).toEqual({ decision: "true", conditionCount: 1 })
   })
 
   it("uses the default keyring resolver so an ai.prompt credentialRef makes a real call (not a stub)", async () => {
@@ -2115,6 +2119,23 @@ describe("runWorkflow — per-node errorHandling", () => {
     expect(events.find((e) => e.type === "step_skipped" && e.stepId === "n_success")).toBeDefined()
   })
 
+  it('"errorBranch" leaves the error path alone when the step succeeds', async () => {
+    const wf = buildNodeFailWorkflow({
+      errorHandling: { onError: "errorBranch" },
+      withErrorEdge: true,
+    })
+    for (const node of wf.nodes) {
+      if (node.id === "n_fail") Object.assign(node, { type: "data.template" })
+      if (node.id === "n_fail") node.data.params = { template: "fine" }
+    }
+    const result = await runWorkflow({ workflow: wf, trigger })
+    expect(result.status).toBe("succeeded")
+    const events = await listRunEvents(result.runId)
+    const of = (type: string) => events.filter((e) => e.type === type).map((e) => e.stepId)
+    expect(of("step_completed")).toEqual(["n_start", "n_fail", "n_success"])
+    expect(of("step_skipped")).toEqual(["n_recover"])
+  })
+
   it('"errorBranch" without an error edge falls back to the workflow policy (stop)', async () => {
     const r = await runWorkflow({
       workflow: buildNodeFailWorkflow({ errorHandling: { onError: "errorBranch" } }),
@@ -2602,6 +2623,534 @@ describe("runWorkflow — workflow-completed chain fanout (ADR-0081)", () => {
 
     await flushFanout()
     expect(mockEmitCompletionFanout).not.toHaveBeenCalled()
+  })
+})
+
+describe("runWorkflow — references to earlier nodes", () => {
+  function templateNode(
+    id: string,
+    template: string,
+    parentId?: string
+  ): VisualWorkflow["nodes"][number] {
+    return {
+      id,
+      type: "data.template",
+      typeVersion: 1,
+      ...(parentId ? { parentId } : {}),
+      position: { x: 0, y: 0 },
+      data: { label: id, params: { template } },
+    }
+  }
+  const chain = (...ids: string[]): VisualWorkflow["edges"] =>
+    ids.slice(1).map((id, i) => ({ id: `${ids[i]}-${id}`, source: ids[i], target: id }))
+
+  it("resolves `$node` for an ancestor behind the direct predecessor, with or without `.out`", async () => {
+    const r = await runWorkflow({
+      workflow: buildWorkflow(
+        [
+          setNode("n_a", "from-a"),
+          setNode("n_b", "from-b"),
+          templateNode("n_c", "{{ $node['n_a'].value }}/{{ $node['n_a'].out.value }}"),
+        ],
+        chain("n_a", "n_b", "n_c")
+      ),
+      trigger,
+    })
+    expect(r.output).toEqual({ rendered: "from-a/from-a" })
+  })
+
+  it("resolves `$node` for a seeded ancestor the re-run skipped", async () => {
+    const r = await runWorkflow({
+      workflow: buildWorkflow(
+        [setNode("n_a", "a"), setNode("n_b", "b"), templateNode("n_c", "{{ $node['n_a'].value }}")],
+        chain("n_a", "n_b", "n_c")
+      ),
+      trigger,
+      startStepId: "n_c",
+      seedOutputs: { n_a: { value: "seeded-a" }, n_b: { value: "seeded-b" } },
+    })
+    expect(r.output).toEqual({ rendered: "seeded-a" })
+  })
+
+  it("leaves `$node` empty for a step that did not run", async () => {
+    const r = await runWorkflow({
+      workflow: buildWorkflow(
+        [
+          setNode("n_a", "a"),
+          { ...setNode("n_off", "off"), data: { ...setNode("n_off", "off").data, disabled: true } },
+          setNode("n_b", "b"),
+          templateNode("n_c", "[{{ $node['n_off'].value }}]"),
+        ],
+        chain("n_a", "n_b", "n_c")
+      ),
+      trigger,
+    })
+    expect(r.output).toEqual({ rendered: "[]" })
+  })
+
+  it("reaches earlier steps of the same iteration and of the workflow from a loop body", async () => {
+    const wf = buildWorkflow(
+      [
+        setNode("n_top", "top"),
+        setNode("n_mid", "mid"),
+        {
+          id: "n_loop",
+          type: "flow.loop",
+          typeVersion: 2,
+          position: { x: 0, y: 0 },
+          data: {
+            label: "loop",
+            params: {
+              mode: "times",
+              times: 2,
+              output: "{{ $node['n_last'].rendered }}+{{ $node['n_top'].value }}",
+            },
+          },
+        },
+        { ...setNode("n_first", "i{{ $loop.index }}"), parentId: "n_loop" },
+        { ...setNode("n_second", "x"), parentId: "n_loop" },
+        templateNode("n_last", "{{ $node['n_first'].value }}-{{ $node['n_top'].value }}", "n_loop"),
+      ],
+      [...chain("n_top", "n_mid", "n_loop"), ...chain("n_first", "n_second", "n_last")]
+    )
+    const r = await runWorkflow({ workflow: wf, trigger })
+    expect(r).toMatchObject({ output: { items: ["i0-top+top", "i1-top+top"] } })
+  })
+})
+
+describe("runWorkflow — routing by decision", () => {
+  const edge = (source: string, target: string, extra: object = {}) => ({
+    id: `${source}-${target}`,
+    source,
+    target,
+    ...extra,
+  })
+  const completedSteps = async (runId: string) =>
+    (await listRunEvents(runId)).filter((e) => e.type === "step_completed").map((e) => e.stepId)
+
+  it("continues along a plain edge out of a classifier, and picks among labeled ones", async () => {
+    createLlmClientMock.mockReturnValueOnce({
+      complete: async () => "urgent",
+      getUsageSnapshot: () => ({ inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
+    })
+    const r = await runWorkflow({
+      workflow: buildWorkflow(
+        [
+          {
+            id: "n_classify",
+            type: "ai.classify",
+            typeVersion: 1,
+            position: { x: 0, y: 0 },
+            data: {
+              label: "classify",
+              params: {
+                provider: "openai",
+                model: "gpt",
+                apiKey: "k",
+                input: "help!",
+                labelsRaw: "urgent, normal",
+              },
+            },
+          },
+          setNode("n_always", "{{ $node['n_classify'].label }}"),
+          setNode("n_urgent", "u"),
+          setNode("n_normal", "n"),
+        ],
+        [
+          edge("n_classify", "n_always"),
+          edge("n_classify", "n_urgent", { label: "urgent" }),
+          edge("n_classify", "n_normal", { label: "normal" }),
+        ]
+      ),
+      trigger,
+    })
+    expect(r.status).toBe("succeeded")
+    expect(await completedSteps(r.runId)).toEqual(["n_classify", "n_always", "n_urgent"])
+    expect(r.output).toMatchObject({ n_always: { value: "urgent" } })
+  })
+
+  it("never starts the branch not taken while the branch step's completion is being saved", async () => {
+    // `n_side` settles while `n_branch`'s completion waits on the mirror write.
+    let sideDone!: () => void
+    const side = new Promise<void>((resolve) => (sideDone = resolve))
+    const mirror = jest.mocked(persistRunState)
+    const original = mirror.getMockImplementation()
+    mirror.mockImplementation(async (row) => {
+      if (row.lastStepId === "n_side") setTimeout(sideDone, 20)
+      if (row.lastStepId === "n_branch") await side
+    })
+    try {
+      const wf = buildWorkflow(
+        [
+          {
+            id: "n_branch",
+            type: "flow.branch",
+            typeVersion: 2,
+            position: { x: 0, y: 0 },
+            data: {
+              label: "branch",
+              params: {
+                conditions: {
+                  combinator: "all",
+                  conditions: [{ left: "x", operator: "truthy" }],
+                },
+              },
+            },
+          },
+          setNode("n_side", "s"),
+          setNode("n_yes", "y"),
+          setNode("n_no", "n"),
+        ],
+        [
+          edge("n_branch", "n_yes", { sourceHandle: "true" }),
+          edge("n_branch", "n_no", { sourceHandle: "false" }),
+        ]
+      )
+      wf.settings.maxConcurrency = 4
+      const r = await runWorkflow({ workflow: wf, trigger })
+      expect(r.status).toBe("succeeded")
+      expect((await completedSteps(r.runId)).sort()).toEqual(["n_branch", "n_side", "n_yes"])
+    } finally {
+      mirror.mockImplementation(original!)
+    }
+  })
+})
+
+describe("runWorkflow — branches that rejoin", () => {
+  type Node = VisualWorkflow["nodes"][number]
+  const step = (
+    id: string,
+    type: WorkflowNodeKind,
+    params: Record<string, unknown> = {},
+    data: Partial<Node["data"]> = {}
+  ): Node => ({
+    id,
+    type,
+    typeVersion: type === "flow.branch" ? 2 : 1,
+    position: { x: 0, y: 0 },
+    data: { label: id, params, ...data },
+  })
+  const start = step("start", "trigger.manual")
+  const cron = step("cron", "trigger.cron", { cron: "0 9 * * *" })
+  const branch = (id: string, yes: boolean) =>
+    step(id, "flow.branch", {
+      conditions: { combinator: "all", conditions: [{ left: yes ? "x" : "", operator: "truthy" }] },
+    })
+  const code = (id: string, fails: boolean, data: Partial<Node["data"]> = {}) =>
+    step(id, "data.code", { code: fails ? "throw new Error('no')" : "return 1" }, data)
+  const onError = (mode: "errorBranch" | "continue" | "defaultValue") => ({
+    errorHandling: { onError: mode },
+  })
+  /** `"a>b"` is a plain edge, `"a>b:true"` leaves by the handle `true`. */
+  const edges = (...connections: string[]): VisualWorkflow["edges"] =>
+    connections.map((id) => {
+      const [path, sourceHandle] = id.split(":")
+      const [source, target] = path.split(">")
+      return { id, source, target, ...(sourceHandle ? { sourceHandle } : {}) }
+    })
+  const run = async (
+    nodes: Node[],
+    connections: string[],
+    options: Partial<Parameters<typeof runWorkflow>[0]> & {
+      settings?: Partial<VisualWorkflow["settings"]>
+    } = {}
+  ) => {
+    const { settings, ...scope } = options
+    const workflow = buildWorkflow(nodes, edges(...connections))
+    workflow.settings = {
+      ...workflow.settings,
+      retryDefaults: { attempts: 1, backoff: "fixed", baseMs: 0 },
+      ...settings,
+    }
+    const result = await runWorkflow({ workflow, trigger, ...scope })
+    expect({ status: result.status, error: result.error }).toEqual({ status: "succeeded" })
+    const steps = (type: string) => async () =>
+      (await listRunEvents(result.runId)).filter((e) => e.type === type).map((e) => e.stepId!)
+    return {
+      runId: result.runId,
+      output: result.output as Record<string, unknown>,
+      ran: (await steps("step_completed")()).sort(),
+      skipped: (await steps("step_skipped")()).sort(),
+    }
+  }
+
+  it.each([
+    ["the detour", true, ["after", "extra", "if", "merge", "start"], []],
+    ["the direct way", false, ["after", "if", "merge", "start"], ["extra"]],
+  ])("runs the step both ways lead to after taking %s", async (_way, yes, ran, skipped) => {
+    expect(
+      await run(
+        [start, branch("if", yes), setNode("extra", 1), setNode("merge", 2), setNode("after", 3)],
+        ["start>if", "if>extra:true", "extra>merge", "if>merge:false", "merge>after"]
+      )
+    ).toMatchObject({ ran, skipped })
+  })
+
+  it("does not count a branch step's untaken connection among what reached the merge", async () => {
+    const nodes = [
+      start,
+      branch("if", true),
+      setNode("extra", 1),
+      step("merge", "flow.join", { joinPolicy: "all" }),
+    ]
+    const { output } = await run(nodes, [
+      "start>if",
+      "if>extra:true",
+      "extra>merge",
+      "if>merge:false",
+    ])
+    expect(output).toMatchObject({ upstreamCount: 1 })
+    expect(Object.keys(output.gathered as object)).toEqual(["extra"])
+  })
+
+  it("runs a step several triggers lead to, whichever one fired", async () => {
+    const nodes = [start, cron, setNode("work", 1), setNode("after", 2)]
+    const connections = ["start>work", "cron>work", "work>after"]
+    expect(await run(nodes, connections)).toMatchObject({
+      ran: ["after", "start", "work"],
+      skipped: ["cron"],
+    })
+    expect(
+      await run(nodes, connections, { trigger: { ...trigger, kind: "trigger.cron" } })
+    ).toMatchObject({ ran: ["after", "cron", "work"], skipped: ["start"] })
+    expect(
+      await run(nodes, connections, { trigger: { ...trigger, triggerId: "cron" } })
+    ).toMatchObject({ ran: ["after", "cron", "work"], skipped: ["start"] })
+  })
+
+  it("still skips what only an idle trigger leads to", async () => {
+    expect(
+      await run(
+        [start, cron, setNode("work", 1), setNode("nightly", 2)],
+        ["start>work", "cron>nightly"]
+      )
+    ).toMatchObject({ ran: ["start", "work"], skipped: ["cron", "nightly"] })
+  })
+
+  it.each([
+    ["a step below another trigger", { startStepId: "nightly" }, ["after", "nightly"]],
+    ["another trigger", { startStepId: "cron" }, ["after", "cron", "nightly"]],
+    [
+      "only a step below another trigger",
+      { restrictToStepIds: ["nightly", "cron"] },
+      ["cron", "nightly"],
+    ],
+  ])("runs from %s although a manual run fires a different one", async (_from, scope, ran) => {
+    expect(
+      await run(
+        [start, cron, setNode("work", 1), setNode("nightly", 2), setNode("after", 3)],
+        ["start>work", "cron>nightly", "nightly>after"],
+        scope
+      )
+    ).toMatchObject({ ran })
+  })
+
+  it.each([
+    ["fails", true, ["fallback", "merge", "risky", "start"], []],
+    ["works", false, ["merge", "risky", "start"], ["fallback"]],
+  ])("rejoins an error branch when the step %s", async (_how, fails, ran, skipped) => {
+    expect(
+      await run(
+        [
+          start,
+          code("risky", fails, onError("errorBranch")),
+          setNode("fallback", 1),
+          setNode("merge", 2),
+        ],
+        ["start>risky", "risky>merge", "risky>fallback:error", "fallback>merge"]
+      )
+    ).toMatchObject({ ran, skipped })
+  })
+
+  it("keeps what another branch reaches when a failed step is dropped", async () => {
+    const { ran, skipped } = await run(
+      [
+        start,
+        code("bad", true),
+        code("good", false),
+        setNode("onlyBad", 1),
+        setNode("merge", 2),
+        setNode("shared", 3),
+      ],
+      [
+        "start>bad",
+        "start>good",
+        "bad>onlyBad",
+        "onlyBad>merge",
+        "good>merge",
+        "bad>shared",
+        "good>shared",
+      ],
+      { settings: { errorPolicy: "continue" } }
+    )
+    expect(ran).toEqual(["bad", "good", "merge", "shared", "start"])
+    expect(skipped).toEqual(["onlyBad"])
+  })
+
+  it.each(["any", "race"])("starts an %s join by the way the decision took", async (joinPolicy) => {
+    const nodes = (yes: boolean) => [
+      start,
+      branch("if", yes),
+      step("detour", "flow.wait", { durationMs: 20 }),
+      step("join", "flow.join", { joinPolicy }),
+    ]
+    const connections = ["start>if", "if>detour:true", "detour>join", "if>join:false"]
+    const detour = await run(nodes(true), connections)
+    expect(detour).toMatchObject({ ran: ["detour", "if", "join", "start"], skipped: [] })
+    expect(Object.keys(detour.output.gathered as object)).toEqual(["detour"])
+    expect(await run(nodes(false), connections)).toMatchObject({
+      ran: ["if", "join", "start"],
+      skipped: ["detour"],
+    })
+  })
+
+  it("runs from an any join although none of its branches did", async () => {
+    expect(
+      await run(
+        [start, setNode("a", 1), step("join", "flow.join", { joinPolicy: "any" })],
+        ["start>a", "a>join"],
+        { startStepId: "join" }
+      )
+    ).toMatchObject({ ran: ["join"], skipped: ["a", "start"] })
+  })
+
+  it("skips what only a cancelled race branch leads to", async () => {
+    const { ran, skipped } = await run(
+      [
+        start,
+        setNode("fast", 1),
+        step("slow", "flow.wait", { durationMs: 5_000 }),
+        step("join", "flow.join", { joinPolicy: "race" }),
+        setNode("slowOnly", 2),
+      ],
+      ["start>fast", "start>slow", "fast>join", "slow>join", "slow>slowOnly"],
+      { settings: { maxConcurrency: 4 } }
+    )
+    expect({ ran, skipped }).toEqual({
+      ran: ["fast", "join", "start"],
+      skipped: ["slow", "slowOnly"],
+    })
+  })
+
+  it("skips below a disabled step only what nothing else feeds", async () => {
+    expect(
+      await run(
+        [
+          start,
+          { ...setNode("off", 1), data: { ...setNode("off", 1).data, disabled: true } },
+          setNode("offOnly", 2),
+          setNode("on", 3),
+          setNode("merge", 4),
+        ],
+        ["start>off", "start>on", "off>offOnly", "offOnly>merge", "off>merge", "on>merge"]
+      )
+    ).toMatchObject({ ran: ["merge", "on", "start"], skipped: ["off", "offOnly"] })
+  })
+})
+
+describe("runWorkflow — per-item expressions", () => {
+  const rows = [
+    { title: "b", kind: "x", n: 2, keep: true },
+    { title: "a", kind: "y", n: 3, keep: false },
+    { title: "c", kind: "x", n: 5, keep: true },
+  ]
+  const dataNode = (
+    id: string,
+    type: WorkflowNodeKind,
+    params: Record<string, unknown>
+  ): VisualWorkflow["nodes"][number] => ({
+    id,
+    type,
+    typeVersion: 1,
+    position: { x: 0, y: 0 },
+    data: { label: id, params },
+  })
+  const runOnRows = async (type: WorkflowNodeKind, params: Record<string, unknown>) => {
+    const r = await runWorkflow({
+      workflow: buildWorkflow(
+        [
+          setNode("n_config", "suffix"),
+          dataNode("n_rows", "data.code", { code: "return trigger.payload.rows" }),
+          dataNode("n_op", type, params),
+        ],
+        [
+          { id: "e1", source: "n_config", target: "n_rows" },
+          { id: "e2", source: "n_rows", target: "n_op" },
+        ]
+      ),
+      trigger: { ...trigger, payload: { rows } },
+    })
+    expect(r.status).toBe("succeeded")
+    return r.output
+  }
+
+  it.each<[string, WorkflowNodeKind, Record<string, unknown>, unknown]>([
+    [
+      "map",
+      "data.transform",
+      { operation: "map", expression: "{{ $item.title }}" },
+      ["b", "a", "c"],
+    ],
+    [
+      "map with an earlier node's output",
+      "data.transform",
+      { operation: "map", expression: "{{ $item.title }}-{{ $node['n_config'].value }}" },
+      ["b-suffix", "a-suffix", "c-suffix"],
+    ],
+    [
+      "filter",
+      "data.transform",
+      { operation: "filter", expression: "$item.keep" },
+      [rows[0], rows[2]],
+    ],
+    [
+      "sort",
+      "data.transform",
+      { operation: "sort", expression: "{{ $item.title }}" },
+      [rows[1], rows[0], rows[2]],
+    ],
+    ["reduce", "data.transform", { operation: "reduce", expression: "{{ $item.n }}" }, 10],
+    [
+      "group-by",
+      "data.aggregate",
+      { operation: "group-by", keyExpression: "$item.kind" },
+      { x: [rows[0], rows[2]], y: [rows[1]] },
+    ],
+    [
+      "dedupe",
+      "data.aggregate",
+      { operation: "dedupe", keyExpression: "{{ $item.kind }}" },
+      [rows[0], rows[1]],
+    ],
+    [
+      "numeric",
+      "data.aggregate",
+      { operation: "numeric", numericOp: "max", numericField: "{{ $item.n }}" },
+      5,
+    ],
+  ])("%s evaluates its expression once per item", async (_name, type, params, expected) => {
+    expect(await runOnRows(type, params)).toEqual(expected)
+  })
+
+  it("a join's aggregate evaluates its key once per gathered branch", async () => {
+    const r = await runWorkflow({
+      workflow: buildWorkflow(
+        [
+          setNode("n_a", "same"),
+          setNode("n_b", "same"),
+          dataNode("n_join", "flow.join", {
+            joinPolicy: "all",
+            aggregate: { operation: "dedupe", keyExpression: "{{ $item.value }}" },
+          }),
+        ],
+        [
+          { id: "e1", source: "n_a", target: "n_join" },
+          { id: "e2", source: "n_b", target: "n_join" },
+        ]
+      ),
+      trigger,
+    })
+    expect((r.output as { aggregated: unknown[] }).aggregated).toHaveLength(1)
   })
 })
 

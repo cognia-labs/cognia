@@ -264,9 +264,9 @@ function template(partial): VisualWorkflow {
 | 模板 | 文件 | Id | 形态 |
 | --- | --- | --- | --- |
 | `githubIssueToPrTemplate` | github-issue-to-pr.ts:20-210 | `wf_builtin_github_issue_to_pr` | 11 节点（最长链）：`github.webhook(issues.labeled)` -> `ai.extract` -> `openPr(draft)` -> `desktop.screenshot` -> `mcp.invokeTool(test-runner)` -> `flow.branch` -> pass: `commentPr` -> `mergePr(squash)` -> `closeIssue` / fail: `commentPr` -> `flow.set` |
-| `httpRetryFallbackTemplate` | http-retry-fallback.ts:17-146 | `wf_builtin_http_retry_fallback` | 8 节点线性：`manual` -> `io.http` -> `flow.branch(status>=500)` -> `flow.wait(2000)` -> `io.http(retry)` -> `flow.branch` -> `ai.prompt` -> `connector.send` |
-| `inboxTriageTwinTemplate` | inbox-triage-twin.ts:18-191 | `wf_builtin_inbox_triage_twin` | 10 节点：`connector.inbound` -> `data.code(PII redaction, timeoutMs 2000)` -> `retrieval.search(twin, topK 5)` -> `ai.classify` -> `flow.switch(4 cases)` -> 3x `character.send` + 1x `team.task.dispatch` -> `flow.set` |
-| `parallelAnalystsTemplate` | parallel-analysts.ts:18-210 | `wf_builtin_parallel_analysts` | 12 节点：`manual` -> `data.transform` -> `flow.split` -> 4x `ai.prompt(correctness/security/performance/ux)` -> `flow.join(all)` -> `ai.classify(vote)` -> `data.template` -> `character.send` -> `flow.set` |
+| `httpRetryFallbackTemplate` | http-retry-fallback.ts | `wf_builtin_http_retry_fallback` | 8 节点，走错误分支：`manual` -> `io.http` -> 成功：`flow.set` / 出错：`flow.wait` -> `io.http(retry)` -> 成功：`flow.set` / 出错：`ai.prompt` -> `connector.send` |
+| `inboxTriageTwinTemplate` | inbox-triage-twin.ts | `wf_builtin_inbox_triage_twin` | 10 节点：`connector.inbound` -> `data.code(PII redaction)` -> `retrieval.search(twin)` -> `ai.classify` -> `flow.switch(4 cases)` -> 3x `character.send` + 1x `team.run` -> `flow.set` |
+| `parallelAnalystsTemplate` | parallel-analysts.ts | `wf_builtin_parallel_analysts` | 12 节点：`manual` -> `data.template` -> `flow.split` -> 4x `ai.prompt(correctness/security/performance/ux)` -> `flow.join(all)` -> `ai.classify(vote)` -> `data.code(format)` -> `character.send` -> `flow.set` |
 
 `buildGithubDeliveryTemplates()`（`lib/workflow/definition/seed-github.ts:453-464`）通过 `tmpl()` 工厂（`lib/workflow/definition/seed-github.ts:17-35`）构建其 8 个条目。
 

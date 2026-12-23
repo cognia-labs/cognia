@@ -75278,7 +75278,7 @@
           "label": "角色"
         },
         "content": {
-          "hint": "支持 '{{ $node[''id''].out.field }}' 表达式。",
+          "hint": "支持 '{{ $node[''id''].field }}' 表达式。",
           "label": "消息内容",
           "placeholder": "Hello, '{{ $trigger.payload.userName }}'"
         },
@@ -75298,7 +75298,7 @@
           "label": "角色"
         },
         "patchJson": {
-          "hint": "要更新的字段。例如：'{ \"systemPrompt\": \"{{ $node.n_extract.out.text }}\" }'",
+          "hint": "要更新的字段。例如：'{ \"systemPrompt\": \"{{ $node[''n_extract''].extracted.prompt }}\" }'",
           "label": "Patch（JSON）"
         }
       },
@@ -75328,7 +75328,7 @@
         },
         "left": {
           "aria": "左操作数",
-          "placeholder": "'{{ $node[''n1''].out.value }}'"
+          "placeholder": "'{{ $node[''n1''].value }}'"
         },
         "operator": {
           "aria": "操作符"
@@ -75867,7 +75867,7 @@
             "label": "最低单评分器通过率"
           },
           "runId": {
-            "hint": "要判定的评估运行。可从上游运行评估节点接入 '{{ $node['…'].out.runIds[0] }}'。",
+            "hint": "要判定的评估运行。可从上游运行评估节点接入 '{{ $node[''…''].runIds[0] }}'。",
             "label": "运行 ID",
             "placeholder": "evrun_…"
           }
@@ -76527,10 +76527,10 @@
       },
       "manualTrigger": {
         "inputSchema": {
-          "hint": "声明运行载荷（$trigger.payload），用于把该工作流发布为可调用单元。",
+          "hint": "声明启动输入。无论从编辑器、API、应用还是其他工作流启动，节点都用 $trigger.payload.'<字段名>' 读取。",
           "label": "输入结构（可选）"
         },
-        "intro": "在编辑器中点击「运行」按钮时触发，无需额外配置。"
+        "intro": "手动启动或被调用时触发。声明了输入后，点击「运行」会先让你填写这些值。"
       },
       "mcpInvokeTool": {
         "argsJson": {
@@ -78000,7 +78000,7 @@
       },
       "transform": {
         "expression": {
-          "hint": "按操作类型不同。例如 map: 'x.field'；filter: 'x.value > 0'。",
+          "hint": "对列表的每一项求值，例如 '{{ $item.price }}'。映射返回该值，筛选保留结果为真的项，排序按该值比较，归约对该值求和。需要比较运算时请用代码节点。",
           "label": "表达式"
         },
         "operation": {
@@ -78301,6 +78301,118 @@
         "name": "名称",
         "namePlaceholder": "未命名工作流",
         "title": "创建工作流"
+      },
+      "difyImport": {
+        "bindings": {
+          "chooseKnowledge": "选择知识库",
+          "chooseModel": "选择模型",
+          "chooseTool": "选择工具",
+          "description": "Dify 的模型、工具和知识库在 Cognia 中分别对应什么。",
+          "knowledge": "知识库",
+          "mcpServers": "MCP 服务器",
+          "model": "模型",
+          "noKnowledge": "还没有知识库，请先创建一个。",
+          "noTools": "没有可用的工具。请先启用带工具的插件或 MCP 服务器。",
+          "pluginTools": "插件工具",
+          "required": "待选择",
+          "title": "替代项",
+          "tool": "工具",
+          "toolHint": "参数会沿用 Dify 中的名称。如果所选工具的参数名不同，请在编辑器中修改。"
+        },
+        "blockers": {
+          "description": "请在 Dify 中修改以下内容，重新导出应用后再导入。",
+          "title": "无法导入"
+        },
+        "cancel": "取消",
+        "description": "查看 {file} 导入 Cognia 后的结果。点击导入之前不会保存任何内容。",
+        "import": "导入",
+        "importFailed": "导入 Dify 工作流失败",
+        "imported": "已导入“{name}”",
+        "importing": "正在导入…",
+        "issues": {
+          "assistantPrompt": "提示词中的 assistant 消息会并入用户消息一起发送",
+          "classifierEmpty": "分类器没有任何类别",
+          "conditionUnsupported": "条件 {operator} 在 Cognia 中没有对应项",
+          "defaultValueConflict": "text 和 json 的默认值不同，而 Cognia 的插件工具只返回一个结果",
+          "defaultValueShared": "Cognia 的插件工具只返回一个结果，因此 text 和 json 的默认值会读到同一个值",
+          "defaultValueUnsupported": "{field} 的默认值在 Cognia 中没有对应项",
+          "dependencyUnnamed": "有一项插件依赖缺少标识",
+          "edgeDangling": "有一条连线指向文件中不存在的步骤：{source} -> {target}",
+          "errorStrategyUnsupported": "该步骤的异常处理方式 {strategy} 在 Cognia 中没有对应项",
+          "errorTextDiffers": "{reference} 使用 Cognia 自己的错误名称和措辞，与 Dify 不同",
+          "extractReasonDiffers": "{reference} 只在无法读取模型回复时才有值，缺少参数时没有",
+          "failBranchOpen": "异常分支没有连接任何步骤。Dify 会在此结束该分支，Cognia 则会让整次运行失败",
+          "graphInvalid": "导入后的工作流无效：{detail}",
+          "hitsDiffer": "{reference} 会导入，但每条结果只有 content、title 和 score",
+          "httpAuthorization": "无法导入该请求的 API Key：Cognia 会在发送 HTTP 请求前移除密钥",
+          "httpBody": "请求体类型 {type} 在 Cognia 中没有对应项",
+          "httpBodyUnsent": "使用 {method} 时不会发送请求体",
+          "httpCertificate": "Cognia 始终校验服务器证书",
+          "httpCredential": "Cognia 会移除 HTTP 请求中的密钥，因此请求头 {name} 送达时可能没有值",
+          "httpEncoding": "查询参数或表单字段中的引用会原样填入，& 和 # 等字符不会被编码",
+          "httpHeaderName": "Cognia 不支持用引用填充请求头的名称",
+          "httpJson": "Dify 会修复无效的 JSON 请求体，例如填入的值含有引号或换行时。Cognia 会原样发送",
+          "httpMethod": "HTTP 方法 {method} 在 Cognia 中没有对应项",
+          "httpSecret": "请求中含有密钥或个人信息，Cognia 会在发送前将其移除",
+          "httpStatus": "响应状态码不在 200-299 时，Cognia 会判定该步骤失败，Dify 则会继续传递",
+          "httpTimeout": "请求的超时设置不会导入",
+          "humanInputEmpty": "人工输入步骤没有任何操作按钮",
+          "iterationSource": "迭代步骤没有可遍历的列表",
+          "jinjaUnsupported": "Jinja 模板只能导入普通变量，不支持过滤器、循环和条件",
+          "knowledgeEmpty": "在 Dify 中没有选择知识库",
+          "knowledgeFilters": "知识库检索的附件和元数据过滤在 Cognia 中没有对应项",
+          "knowledgeQuery": "知识库检索没有设置查询内容",
+          "knowledgeRerank": "知识库检索的重排序在 Cognia 中没有对应项",
+          "knowledgeSingle": "Dify 会让模型为每次查询挑选一个知识库，Cognia 则检索全部知识库",
+          "knowledgeUnresolved": "知识库 {dataset} 不可用",
+          "mcpTextDiffers": "{reference} 是 MCP 工具返回的第一段文本",
+          "memory": "对话记忆不会导入：模型看不到之前的消息",
+          "modelParameters": "以下模型参数没有对应项，不会导入：{names}",
+          "modelParametersFixed": "Cognia 始终以温度 0 运行该步骤。不会导入：{names}",
+          "modelUnnamed": "在 Dify 中没有选择模型",
+          "modelUnresolved": "未安装模型 {provider}/{model}",
+          "nodeInvalid": "有一个步骤缺少 id 或设置",
+          "nodeUnsupported": "Dify 节点类型 {type} 在 Cognia 中没有对应步骤",
+          "notWorkflowApp": "该文件不是 Dify 工作流或 Chatflow 的导出文件",
+          "noteSkipped": "画布上的便签不会导入",
+          "olderVersion": "Dify DSL {version} 早于 0.7.0，将按 0.7.0 读取",
+          "paramsInvalid": "Cognia 不接受这些设置：{detail}",
+          "pluginUnresolved": "未安装插件 {plugin}",
+          "referenceUnsupported": "Dify 引用 {reference} 在 Cognia 中没有对应项",
+          "scoreThreshold": "分数阈值不会导入：Cognia 使用不同的评分标准。结果数量会保留",
+          "secretVariable": "机密环境变量 {name} 的值写在了文件里，请在 Dify 中重新导出，不要包含机密",
+          "toolResultDiffers": "{reference} 是所选 Cognia 工具返回的内容，结构可能不同",
+          "toolUnresolved": "工具 {provider}/{tool} 不可用",
+          "usageDiffers": "{reference} 会以不同的名称导入：inputTokens、outputTokens 和 totalTokens",
+          "versionUnsupported": "Dify DSL {version} 比当前支持的 0.7.0 更新",
+          "vision": "视觉功能不会导入：模型收不到文件",
+          "workflowExists": "工作流 {id} 已存在",
+          "yamlUnreadable": "文件不是有效的 YAML：{detail}"
+        },
+        "mode": {
+          "chatflow": "Chatflow",
+          "workflow": "工作流"
+        },
+        "notes": {
+          "apiKey": "导入的模型步骤不含 API Key。请在编辑器中逐个填写，否则这些步骤不会调用模型。",
+          "masking": "导入的步骤在向外发送内容前，会遮盖 API Key 和个人信息。"
+        },
+        "remaining": "后面还有 {count} 个文件。",
+        "skip": "跳过此文件",
+        "status": {
+          "blocked": "有 {count} 个问题导致无法导入。",
+          "checking": "正在检查文件…",
+          "choose": "还需选择 {count} 个替代项。",
+          "ready": "可以导入。",
+          "unreadable": "无法检查该文件。"
+        },
+        "steps": "{count} 个步骤",
+        "title": "从 Dify 导入",
+        "usedBy": "使用步骤：{steps}",
+        "warnings": {
+          "description": "以下设置不会导入，或在 Cognia 中的行为不同。",
+          "title": "导入后会有差异"
+        }
       },
       "empty": {
         "clearFilters": "清空筛选",
@@ -80724,6 +80836,12 @@
       "pinsSummary": "已固定 {pins} 个节点 · 已脱敏 {redacted} 处",
       "runPreview": "试跑草稿",
       "source": "来源运行 {runId}（{version}）"
+    },
+    "runInputs": {
+      "cancel": "取消",
+      "description": "填写触发器声明的输入。节点以 $trigger.payload 的字段读取这些值。",
+      "run": "运行",
+      "title": "启动输入"
     },
     "runs": {
       "detail": {

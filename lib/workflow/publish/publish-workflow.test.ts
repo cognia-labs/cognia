@@ -4,12 +4,10 @@ import { createWorkflow, getWorkflow, updateWorkflow } from "@/lib/db/workflows"
 import {
   publishWorkflow,
   unpublishWorkflow,
-  derivePublishedInterface,
   toolNameForWorkflow,
   workflowSkillCanonicalId,
   WORKFLOW_RUNNER_TOOL_NAME,
 } from "./publish-workflow"
-import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const dbFixture = createDbTestFixture()
 
@@ -48,28 +46,6 @@ function nodesWithInterface() {
     },
   ]
 }
-
-describe("derivePublishedInterface", () => {
-  it("collects the input + output schemas from the canvas", () => {
-    const wf = { nodes: nodesWithInterface() } as unknown as VisualWorkflow
-    expect(derivePublishedInterface(wf)).toEqual({ inputSchema, outputSchema })
-  })
-
-  it("returns an empty interface when no schemas are declared", () => {
-    const wf = {
-      nodes: [
-        {
-          id: "n",
-          type: "trigger.manual",
-          typeVersion: 1,
-          position: { x: 0, y: 0 },
-          data: { label: "s", params: {} },
-        },
-      ],
-    } as unknown as VisualWorkflow
-    expect(derivePublishedInterface(wf)).toEqual({})
-  })
-})
 
 describe("toolNameForWorkflow", () => {
   it("slugs the name into a stable tool id", () => {

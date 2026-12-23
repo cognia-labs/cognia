@@ -42,6 +42,7 @@ import {
 
 import { SelectionToolbar } from "@/components/workflow/editor/selection-toolbar"
 import { DerivedWorkflowBanner } from "@/components/workflow/editor/derived-workflow-banner"
+import { useRunInputs } from "@/components/workflow/editor/run-inputs"
 import { Surface } from "@/components/surface/surface"
 
 import { MobileCanvas, type MobileCanvasMode, type WorkflowFlowInstance } from "./mobile-canvas"
@@ -81,7 +82,11 @@ function MobileEditorInner({ store, onReady }: { store: EditorStore; onReady?: (
   // Run, "Run from here", "Run only this node" and the Inspector's Run step:
   // all previews of the saved workflow, started here or on the paired Host.
   // Blocking diagnostics open the Workbench, whose Problems tab lists them.
-  const previewRun = useMobilePreviewRun(store, { onBlocked: () => setWorkbenchOpen(true) })
+  const runInputs = useRunInputs(store)
+  const previewRun = useMobilePreviewRun(store, {
+    onBlocked: () => setWorkbenchOpen(true),
+    askInputs: runInputs.ask,
+  })
   const selectedId = store((s) => s.selectedNodeIds[0] ?? null)
   const selectedEdgeId = store((s) => s.selectedEdgeIds[0] ?? null)
   const workflowId = store((s) => s.baseWorkflow.id)
@@ -441,6 +446,7 @@ function MobileEditorInner({ store, onReady }: { store: EditorStore; onReady?: (
         useStore={store}
         drawer={{ open: workbenchOpen, onOpenChange: setWorkbenchOpen }}
       />
+      {runInputs.dialog}
     </div>
   )
 }

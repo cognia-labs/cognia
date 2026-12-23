@@ -169086,6 +169086,11 @@ paths:
                 stepId:
                   type: string
                   minLength: 1
+                inputs:
+                  type: object
+                  additionalProperties: {}
+                  description: Start inputs, read by nodes as fields of $trigger.payload.
+                  example: {}
               additionalProperties: false
       responses:
         "200":

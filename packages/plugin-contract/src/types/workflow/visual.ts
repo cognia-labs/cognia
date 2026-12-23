@@ -1447,7 +1447,7 @@ export interface StepExecutionContext<TParams = Record<string, unknown>> {
   params: TParams
   /**
    * Outputs from upstream nodes, keyed by node id. The expression resolver
-   * uses this map to evaluate `{{ $node['n_id'].out.field }}` references.
+   * uses this map to evaluate `{{ $node['n_id'].field }}` references.
    */
   upstream: Record<string, unknown>
   /** Trigger payload (echoed from the run for trigger-aware nodes). */

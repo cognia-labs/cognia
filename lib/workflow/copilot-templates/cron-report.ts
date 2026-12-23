@@ -57,7 +57,6 @@ function buildGraph(slots: CopilotSlotValues): VisualWorkflow {
           params: {
             method: "GET",
             url: sourceUrl,
-            timeoutMs: 10_000,
           },
           authoredBy: "ai",
         },
@@ -72,7 +71,7 @@ function buildGraph(slots: CopilotSlotValues): VisualWorkflow {
           params: {
             systemPrompt:
               "Produce a 5-bullet morning digest from the user's payload. Lead with the highest-impact item; tag each bullet with a one-word topic.",
-            userPrompt: "{{ $node['n_fetch'].out.body }}",
+            userPrompt: "{{ $node['n_fetch'].body }}",
             temperature: 0.3,
           },
           authoredBy: "ai",
@@ -88,7 +87,7 @@ function buildGraph(slots: CopilotSlotValues): VisualWorkflow {
           params: {
             adapterId,
             conversationKey,
-            content: "{{ $node['n_summary'].out.completion }}",
+            content: "{{ $node['n_summary'].completion }}",
           },
           authoredBy: "ai",
         },

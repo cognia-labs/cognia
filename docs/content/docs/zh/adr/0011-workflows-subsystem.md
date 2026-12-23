@@ -94,7 +94,7 @@ cognia-next 拥有丰富的运行时实体——角色（Characters）、智能�
 
 - `lib/workflow/runtime/orchestrator.ts`——入口。校验 → 拓扑排序 → 逐步走完队列 → 路由分支 → 持久化每个事件。
 - `lib/workflow/runtime/topo-sort.ts`——Kahn 算法，并在 `flow.loop` / `flow.wait` 处做反向边检测（它们是显式的环入口；通用环仍会抛错）。
-- `lib/workflow/runtime/step-executor.ts`——处理 retry（指数 / 固定退避）、timeout（经 `AbortController`）、幂等（经 `IdempotencyCache`），以及表达式求解（`resolveDeep` 在执行器看到参数之前替换 `{{ $node['id'].out.field }}` 引用）。
+- `lib/workflow/runtime/step-executor.ts`——处理 retry（指数 / 固定退避）、timeout（经 `AbortController`）、幂等（经 `IdempotencyCache`），以及表达式求解（`resolveDeep` 在执行器看到参数之前替换 `{{ $node['id'].field }}` 引用）。
 - `lib/workflow/runtime/event-log.ts`——仅追加写入器，带批量 `bulkPut` 与一个一次性捕获 `runId` 的作用域化 `RunLogger`。
 - `lib/workflow/runtime/idempotency.ts`——Inngest 风格的 memoization。崩溃 + 重载后，从耐久的 Dexie 事件日志 hydrate，使恢复的运行不会重放任何内容。
 - `lib/workflow/runtime/expression.ts`——安全的表达式求解器（**非** `eval()`）；接受 `$node['id'] · $trigger · $static · $params`，以及 `.field` / `['key']` / `[index]` 访问符。

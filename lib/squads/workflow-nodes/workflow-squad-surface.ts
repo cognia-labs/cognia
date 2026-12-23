@@ -39,7 +39,11 @@ export async function workflowSquadSurface(
           ...(binding.sessionId ? { sessionId: binding.sessionId } : {}),
         }
       : undefined
-  const payload = ctx.trigger.payload as { chainDepth?: unknown } | undefined
+  // A manual start is never part of a chain; its payload holds the caller's inputs.
+  const payload =
+    ctx.trigger.kind === "trigger.manual"
+      ? undefined
+      : (ctx.trigger.payload as { chainDepth?: unknown } | undefined)
   const triggerChainDepth = typeof payload?.chainDepth === "number" ? payload.chainDepth : 0
   const knowledgeAccess = await (deps.resolveKnowledgeAccess ?? defaultResolveKnowledgeAccess)(ctx)
   return {

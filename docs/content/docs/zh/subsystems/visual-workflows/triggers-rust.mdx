@@ -17,11 +17,11 @@ Rust 负责「何时启动工作流」（cron 守护进程 + axum webhook 接收
 
 | 类别 | 触发方 | 路径与 file:line |
 | --- | --- | --- |
-| `trigger.manual` | 仅 TS | 编辑器 Preview/Test 可运行 draft；IM、CLI、MCP、API 与运维入口进入 Execution Authority；崩溃恢复以同一 run id 重入冻结快照。 |
+| `trigger.manual` | 仅 TS | 编辑器 Preview/Test 可运行 draft；IM、CLI、MCP、API 与运维入口进入 Execution Authority；崩溃恢复以同一 run id 重入冻结快照。无论从哪个入口启动，步骤都用 `$trigger.payload.<字段>` 读取启动输入；触发器声明了输入时，编辑器会在运行前先询问取值。 |
 | `trigger.cron` | Rust 守护进程 | `cron_daemon.rs` -> `workflow:trigger` -> `listenTriggerEvents` -> `dispatchTrigger` -> `executeDeployedWorkflow`。 |
 | `trigger.webhook`（+`trigger.github.webhook`） | Rust axum | `webhook_router.rs:292` `handle_webhook` -> HMAC `L404` -> `state.emitter.emit`（`kind:"trigger.webhook"`）-> `mod.rs:40` -> `workflow:trigger` -> `trigger-bridge.ts:43`。注册 `commands.rs:47` `state.webhook.upsert` |
 | `trigger.connector.inbound` | TS 钩子 | `ConnectorBus` -> `findMatchingWorkflows("trigger.connector.inbound")` -> `dispatchTrigger`。Rust 空操作 `commands.rs:83` |
-| `trigger.chat.message` | TS 钩子 | `lib/db/messages.ts` `findMatchingWorkflows("trigger.chat.message",{characterId,sessionId})` -> `dispatchTrigger`（懒加载导入以避免内存峰值）。Rust 空操作 |
+| `trigger.chat.message` | TS 钩子 | `lib/db/messages.ts` `findMatchingWorkflows("trigger.chat.message",{characterId,sessionId})` -> `dispatchTrigger`（懒加载导入以避免内存峰值）。载荷：`{ messageId, sessionId, characterId, text }`。Rust 空操作 |
 
 `trigger.goal.completed` 也被索引（`trigger-subscriptions.ts:32`），由 `lib/goal` 中的目标完成联动触发。
 

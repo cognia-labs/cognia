@@ -1160,6 +1160,21 @@ describe("dispatchCommand: workflow_preview_run", () => {
     })
   })
 
+  it("passes the start inputs on and refuses any that are not an object", async () => {
+    const request = { workflowId: "wf1", mode: "full", callerDeviceId: "dev-42" }
+    await dispatchCommand("workflow_preview_run", { ...request, inputs: { query: "V" } })
+    expect(startWorkflowPreviewRun).toHaveBeenCalledWith(
+      expect.objectContaining({ inputs: { query: "V" } })
+    )
+    jest.mocked(startWorkflowPreviewRun).mockClear()
+    for (const inputs of ["V", ["V"], null]) {
+      await expect(dispatchCommand("workflow_preview_run", { ...request, inputs })).rejects.toThrow(
+        /inputs must be an object/
+      )
+    }
+    expect(startWorkflowPreviewRun).not.toHaveBeenCalled()
+  })
+
   it("refuses a malformed request and a caller the RPC layer did not identify", async () => {
     await expect(
       dispatchCommand("workflow_preview_run", { mode: "full", callerDeviceId: "d" })

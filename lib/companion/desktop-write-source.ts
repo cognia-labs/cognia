@@ -2724,12 +2724,17 @@ async function workflowPreviewRun(payload: Record<string, unknown>): Promise<{ r
     throw new Error("workflow_preview_run.mode must be full, from-step or single-step")
   }
   const stepId = typeof payload.stepId === "string" && payload.stepId ? payload.stepId : undefined
+  const { inputs } = payload
+  if (inputs !== undefined && (!inputs || typeof inputs !== "object" || Array.isArray(inputs))) {
+    throw new Error("workflow_preview_run.inputs must be an object")
+  }
   const deviceId = callerDeviceIdFor("workflow_preview_run", payload)
   const { startWorkflowPreviewRun } = await import("@/lib/workflow/remote/host-commands")
   return startWorkflowPreviewRun({
     workflowId,
     mode,
     ...(stepId ? { stepId } : {}),
+    ...(inputs ? { inputs: inputs as Record<string, unknown> } : {}),
     triggeredBy: { source: "ui", deviceId },
   })
 }

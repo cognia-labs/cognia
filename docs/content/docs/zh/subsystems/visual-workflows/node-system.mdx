@@ -160,7 +160,7 @@ const LoopParams = z.object({
 | `flow.join` | L394 | 按 `joinPolicy` 冻结 `ctx.upstream`。 |
 | `flow.loop` | `runtime/loop-container.ts` | 容器子画布：对其内部节点执行 `forEach` / `times` / `while`（`LOOP_HARD_CAP=100_000`）。 |
 | `flow.wait` | L534 | 仅 duration；event 模式为 no-op。 |
-| `flow.subworkflow` | L1213 | 递归 `runWorkflow`（`MAX_SUBWORKFLOW_DEPTH=10` L1212）。 |
+| `flow.subworkflow` | L1213 | 递归 `runWorkflow`（`MAX_SUBWORKFLOW_DEPTH=10` L1212）。子工作流用 `$trigger.payload.<字段>` 读取其 `input`；深度按运行谱系计算。 |
 
 ```ts
 // lib/workflow/nodes/data/flow.ts — flow.branch
@@ -270,7 +270,7 @@ flowchart TD
 - **幂等**：`ctx` / `runStep` 维护逐 run 的输出缓存；存在 pin 时 `honorPinData` 短路（跳过执行器）。
 - **Fail-open**：`ai.prompt` 桩、`ai.embed` hash 回退、`retrieval.search` 的降级检索域、twin-injector base、`io.webhook.respond` 延迟。
 - **Fail-closed / 不可重试**：缺失必填项时 `nonRetryable()`、`data.code`、terminal、subworkflow 深度上限（10）。`io.http` 有显式重试分支；`action.team.task.dispatch` 可重试，故每次重试会重新认领一名 teammate。
-- **已解析参数**：`params` 在 `execute` 之前已经过 `resolveDeep` 展开。`flow.loop` 的内部节点在每次迭代中都能访问 `$item` / `$loop`；容器的 `output` 表达式把每次迭代映射为 `items[]` 中的一项。长执行器尊重 abort。
+- **已解析参数**：`params` 在 `execute` 之前已经过 `resolveDeep` 展开；逐项求值的参数（`data.transform` 的 `expression`、`data.aggregate` 的键和数值字段）除外，它们按原文保留，并对每一项求值一次。`flow.loop` 的内部节点在每次迭代中都能访问 `$item` / `$loop`；容器的 `output` 表达式把每次迭代映射为 `items[]` 中的一项。长执行器尊重 abort。
 
 ## 相关页面
 

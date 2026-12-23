@@ -2,6 +2,7 @@
 
 import { readFileText } from "@/lib/utils/common-helpers"
 import { useEffect, useMemo, useRef, useState } from "react"
+import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
@@ -64,6 +65,15 @@ import { WorkflowLibraryGrid } from "./workflow-library-grid"
 import { WorkflowLibraryList } from "./workflow-library-list"
 import { WorkflowLibraryEmpty } from "./workflow-library-empty"
 import { LibraryStatBar } from "./library-stat-bar"
+
+// Loaded with the first Dify file: it brings the importer and the model picker.
+const DifyImportDialog = dynamic(
+  () => import("./dify-import-dialog").then((module) => module.DifyImportDialog),
+  { ssr: false }
+)
+
+/** Dify exports its apps as YAML; Cognia's own workflow files are JSON. */
+const isDifyFile = (file: File): boolean => /\.ya?ml$/i.test(file.name)
 
 const RECENTLY_FAILED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 // Stable empty fallbacks so the `visible` memo isn't busted by a fresh
@@ -187,11 +197,24 @@ export function WorkflowLibrary() {
   // bundle) into the current folder. In-bundle parent→child workflow references
   // are remapped to the freshly allocated ids so imported workflows never point
   // at stale or source-account workflow ids (ADV-09).
-  const handleImportFiles = async (files: FileList) => {
+  // Dify files are queued for a dialog each, which reports before it writes.
+  const [difyFiles, setDifyFiles] = useState<{ id: string; file: File; folderId: string }[]>([])
+  const handleImportFiles = async (picked: FileList) => {
+    const dify = Array.from(picked).filter(isDifyFile)
+    const files = Array.from(picked).filter((file) => !isDifyFile(file))
+    if (dify.length > 0) {
+      const queued = dify.map((file) => ({
+        id: newWorkflowId(),
+        file,
+        folderId: currentFolderId,
+      }))
+      setDifyFiles((waiting) => [...waiting, ...queued])
+      if (files.length === 0) return
+    }
     let imported = 0
     let failed = 0
     const allParsed: ReturnType<typeof parseWorkflowsImport> = []
-    for (const file of Array.from(files)) {
+    for (const file of files) {
       try {
         const text = await readFileText(file)
         allParsed.push(...parseWorkflowsImport(text))
@@ -380,6 +403,15 @@ export function WorkflowLibrary() {
         parentFolderId={currentFolderId}
       />
       <WorkflowCreateFolderDialog />
+      {difyFiles[0] ? (
+        <DifyImportDialog
+          key={difyFiles[0].id}
+          file={difyFiles[0].file}
+          remaining={difyFiles.length - 1}
+          folderId={difyFiles[0].folderId}
+          onClose={() => setDifyFiles((waiting) => waiting.slice(1))}
+        />
+      ) : null}
       <WorkflowMoveToFolderDialog />
       <WorkflowDeleteDialog />
       <WorkflowBulkTagDialog />

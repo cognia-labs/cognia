@@ -6,10 +6,8 @@ description: Add or change a Cognia visual workflow node or trigger end to end. 
 # Adding a Workflow Node
 
 A node kind touches type, catalog, params schema, executor, inspector config,
-and i18n — in different files. Two registry tests (`executor-coverage` and
-`params-schemas`) exist precisely because steps here were missed before
-(`ocr.extract` shipped without its params-schemas entry; `pattern.*` kinds
-left gaps in node-config-registry).
+and i18n, in different files. Each step below names the test that fails when it
+is missed.
 
 ## Checklist (do every step; verify with the named test)
 
@@ -23,15 +21,19 @@ left gaps in node-config-registry).
 3. **Params schema** — `lib/workflow/nodes/params-schemas.ts`
    (`PARAMS_SCHEMAS`): REQUIRED for every kind; `params-schemas.test.ts`
    enforces the kind list. Validation runs through `validate-params.ts`.
-4. **Executor** — implement in the matching domain module under
-   `lib/workflow/nodes/` (e.g. `git.ts`, `ocr.ts`, `terminal.ts`) and
-   register it in `lib/workflow/nodes/registry.ts`. Verify:
-   `executor-coverage.test.ts` — it fails on any kind without an executor.
+4. **Executor** — implement it in the matching family folder under
+   `lib/workflow/nodes/` (e.g. `source-control/`, `data/`, `media/`) and call
+   `registerNodeExecutor` there. A new family file must also be imported from
+   `lib/workflow/nodes/built-ins/index.ts`, or nothing registers. A family owned
+   by a feature module is contributed through that module's `workflowNodes`
+   manifest entry instead (`lib/workflow/nodes/module-nodes.ts`). Verify:
+   `executor-coverage.test.ts`, which fails on any kind without an executor.
 5. **Inspector config** — add the form/schema mapping under
    `components/workflow/editor/inspector/` and the explicit entry in
-   `node-config-registry.tsx`. Verify with `node-config-registry.test.tsx`
-   (known to have pre-existing `pattern.*` gaps — don't add to them); every new
-   kind must resolve deliberately, including kinds that use the generic form.
+   `node-config-registry.tsx`. Verify with `node-config-registry.test.tsx`. Its
+   `INTENTIONAL_FALLBACKS` list holds the kinds only the synthesizer creates
+   (`pattern.*`, `action.team.task.review`). A kind the palette offers needs a
+   form and never belongs there.
 6. **i18n** — node label/description keys in the split sources for BOTH
    locales (`i18n/messages/{en,zh-CN}/**`), then run `pnpm i18n:build`; the
    aggregate `en.json` / `zh-CN.json` are generated. `lib/workflow/i18n/`
@@ -42,19 +44,37 @@ left gaps in node-config-registry).
 
 ## Triggers (extra steps on top)
 
-Trigger-type nodes additionally register their source in
-`lib/workflow/triggers/registry.ts`, must wire the matching runtime
-subscription/bridge, and must survive the trigger-normalizer — it DROPS fields
-not in its allowlist, so new trigger config fields must be added to the
-normalizer too (this silently ate fields before). Extend the registry parity
-test and exercise one real dispatch path so a catalog-only trigger cannot ship
-dormant.
+A trigger kind that is only in the catalog never fires, and nothing reports it.
+Wire all of these:
+
+- **Registration:** add the kind to `SYNCED_TRIGGER_KINDS` in
+  `lib/workflow/runtime/webhook-bridge.ts` and to `workflow_register_trigger` in
+  `crates/cognia-scheduling/src/workflow/commands.rs`. Rust rejects an unknown
+  kind.
+- **Source, one of two:**
+  - an event raised in TypeScript: add the kind to `INDEXED_KINDS` in
+    `lib/workflow/runtime/trigger-subscriptions.ts` and dispatch from the place
+    the event happens
+  - cron, webhook or file watch: the Rust router under
+    `crates/cognia-scheduling/src/workflow/triggers/`, whose events reach the
+    engine through `lib/workflow/runtime/trigger-bridge.ts`
+- **Published workflows only:** the subscription index reads active production
+  deployments, not drafts. Test with a published workflow.
+- **A real dispatch:** cover one path from the event to an admitted run.
+
+`lib/workflow/triggers/registry.ts` is for triggers contributed by plugins.
 
 ## Known traps
 
-- `.out` wrapper: expression access is `$node['id']` direct — there is a
-  latent `.out`-wrapper inconsistency; follow what existing nodes do, don't
-  "fix" it in passing.
+- **Read a node's output directly:** `$node['id'].field`. The runtime accepts
+  `$node['id'].out.field` only so that older saved workflows keep running. Don't
+  write it.
+- **A misspelled field resolves to nothing, without an error.** Check references
+  against what the executor returns. `lib/workflow/definition/seed-run.test.ts`
+  runs every shipped template and fails on a reference that resolves to nothing.
+- **Params evaluated once per list item** (`$item`) must be listed in
+  `lib/workflow/nodes/shared/item-expressions.ts`. Otherwise the step executor
+  resolves them before there is an item.
 - `honorPinData` is opt-in for editor execution; production-style runs leave
   it false.
 - `runSingleNode` uses `seedOutputs`/`restrictToStepIds` — reuse it for
@@ -62,9 +82,9 @@ dormant.
 
 ## Verify
 
-```
-rtk pnpm test -- lib/workflow/nodes
-rtk pnpm test -- components/workflow/editor/inspector
-rtk pnpm typecheck
-rtk pnpm lint:i18n
+```bash
+pnpm test -- lib/workflow/nodes
+pnpm test -- components/workflow/editor/inspector
+pnpm typecheck
+pnpm lint:i18n
 ```

@@ -8,7 +8,7 @@ description: The eval-free `{{ $node['id'] }}` expression mini-language (runtime
 <Status variant="stable" />
 
 <TLDR>
-Two features work together. (A) An **eval-free** expression mini-language: `resolveExpression` in `lib/workflow/runtime/expression.ts:51` parses `{{ ... }}` tokens with a hand-rolled tokenizer (`tokenize` at `lib/workflow/runtime/expression.ts:198`) — never `eval`/`Function`, never throws, missing paths resolve to `undefined`. The editor adds a color-only CodeMirror `StreamLanguage` (`lib/workflow/editor/expression-language.ts:65`), schema-driven autocomplete (`lib/workflow/editor/expression-suggestions.ts:38`), and drag-to-map references built by `buildNodeRef` (`lib/workflow/editor/expr-ref.ts:56`). (B) An **AI co-pilot**: the model emits batch ops validated by a Zod discriminated union (`lib/workflow/editor/proposal-schema.ts:66`), staged one-per-workflow in `lib/workflow/editor/proposal-store.ts:124`, previewed/applied as a **single `set()` = one Ctrl+Z** entry, with terminal states archived to a Dexie timeline (`lib/workflow/editor/proposal-history.ts:48`). The co-pilot lives in an embedded chat tab (`components/workflow/editor/right-sidebar/chat-tab.tsx:55`) that reuses the main-chat session — no second SDK session. **Critical limitation**: there is NO `.out` wrapper — `upstream[id]` is addressed directly. The highlighter still colors `out` as a legacy artifact and `.out.` resolves to `undefined`.
+Two features work together. (A) An **eval-free** expression mini-language: `resolveExpression` in `lib/workflow/runtime/expression.ts:51` parses `{{ ... }}` tokens with a hand-rolled tokenizer (`tokenize` at `lib/workflow/runtime/expression.ts:198`) — never `eval`/`Function`, never throws, missing paths resolve to `undefined`. The editor adds a color-only CodeMirror `StreamLanguage` (`lib/workflow/editor/expression-language.ts:65`), schema-driven autocomplete (`lib/workflow/editor/expression-suggestions.ts:38`), and drag-to-map references built by `buildNodeRef` (`lib/workflow/editor/expr-ref.ts:56`). (B) An **AI co-pilot**: the model emits batch ops validated by a Zod discriminated union (`lib/workflow/editor/proposal-schema.ts:66`), staged one-per-workflow in `lib/workflow/editor/proposal-store.ts:124`, previewed/applied as a **single `set()` = one Ctrl+Z** entry, with terminal states archived to a Dexie timeline (`lib/workflow/editor/proposal-history.ts:48`). The co-pilot lives in an embedded chat tab (`components/workflow/editor/right-sidebar/chat-tab.tsx:55`) that reuses the main-chat session — no second SDK session. Accessors address a node's output directly; `.out` is only read as an alias for workflows saved in the older form.
 </TLDR>
 
 <StatGrid>
@@ -30,7 +30,7 @@ The grammar header (`lib/workflow/runtime/expression.ts:16`) defines two product
 
 ```text
 // lib/workflow/runtime/expression.ts:16-18
-token    := $node['id'] | $trigger | $static | $params
+token    := $node['id'] | $nodes['id'] | $trigger | $static | $params
 accessor := .field | ['key'] | ["key"] | [index]
 ```
 
@@ -38,8 +38,9 @@ Heads also accept `$vars` and any `$ident` fallback (resolves to `upstream[name]
 
 | Member | Resolves head | Notes |
 | --- | --- | --- |
-| `upstream` | `$node['id']` | the raw output object, **NO `.out` wrapper** |
-| `trigger` | `$trigger` | the trigger payload |
+| `upstream` | `$node['id']` | raw output of a direct predecessor |
+| `nodes?` | `$nodes['id']`, and `$node['id']` for an earlier node that is not a direct predecessor | raw outputs of every node completed so far in the run |
+| `trigger` | `$trigger` | the trigger event: `kind`, `payload`, … For `trigger.manual`, every start input is a field of `payload` (`withStartInputs` in `lib/workflow/runtime/start-inputs.ts`) |
 | `staticData` | `$static` | workflow static data |
 | `params` | `$params` | node params |
 | `variables?` | `$vars` | optional; `?? {}` when absent |
@@ -54,11 +55,12 @@ export function resolveExpression(input: string, scope: ExpressionScope): unknow
 }
 ```
 
-Head dispatch is the load-bearing detail — note the absence of any `.out` indirection:
+Head dispatch:
 
 ```ts
-// lib/workflow/runtime/expression.ts:147-161 — evalToken head dispatch
-// "node"    -> scope.upstream[head.id]      // direct, NO .out wrapper
+// lib/workflow/runtime/expression.ts — evalToken head dispatch
+// "node"    -> scope.upstream[head.id], else scope.nodes[head.id]
+// "nodes"   -> scope.nodes[head.id]
 // $trigger  -> scope.trigger
 // $static   -> scope.staticData
 // $vars     -> scope.variables ?? {}
@@ -69,14 +71,18 @@ Key resolver functions:
 
 | Symbol | Line | Purpose |
 | --- | --- | --- |
-| `ExpressionScope` | `expression.ts:33-44` | `{ upstream, trigger, staticData, params, variables? }` |
+| `ExpressionScope` | `expression.ts:33-44` | `{ upstream, trigger, staticData, params, variables?, nodes? }` |
 | `resolveExpression` | `expression.ts:51-69` | single segment → typed value; mixed → string concat; no braces → as-is |
 | `resolveDeep<T>` | `expression.ts:76-91` | recursive deep-resolve; used by the step executor |
 | `parseExpression` | `expression.ts:109-133` | splits text/expr segments; unterminated `{{` → literal |
 | `evalToken` | `expression.ts:140-189` | head dispatch + accessor walk; missing path → `undefined`, never throws |
 | `tokenize` | `expression.ts:198-261` | hand-rolled lexer; malformed → `[]` → `undefined` |
 
-**Resolver invariants (gotchas):** no `eval`/`Function` anywhere (deliberate — workflow JSON can be imported untrusted); a missing path returns `undefined` rather than throwing; the tokenizer has **no escape support**; an unterminated `{{` is treated as a literal string; and there is **no `.out` wrapper** — legacy `.out.` accessors resolve to `undefined`.
+**Resolver invariants (gotchas):** no `eval`/`Function` anywhere (deliberate — workflow JSON can be imported untrusted); a missing path returns `undefined` rather than throwing; the tokenizer has **no escape support**; an unterminated `{{` is treated as a literal string.
+
+**The `.out` alias:** a first accessor `.out` after `$node[...]` or `$nodes[...]` means the whole output, so `$node['id'].out.field` equals `$node['id'].field`. An output with an `out` field of its own is read literally. The alias exists for workflows saved from earlier templates; new content uses the direct form.
+
+**Per-item expressions:** the step executor resolves a node's `params` before the node runs, when there is no list item yet. `data.transform` `expression`, `data.aggregate` `keyExpression` / `numericField` and the same two fields of the `flow.join` aggregate are kept as authored and evaluated once per item, with the item bound to `$item` (`lib/workflow/nodes/shared/item-expressions.ts`). Both `{{ $item.price }}` and a bare `$item.price` work.
 
 ### A.2 Editor: highlighting, autocomplete, drag-to-map
 
@@ -86,12 +92,12 @@ The editor layer is color/UX only — it never evaluates. A hand-rolled CodeMirr
 // lib/workflow/editor/expression-language.ts:24-63 — expressionStreamParser
 // inMustache state: {{ }} -> punctuation.special
 // $node / $trigger / $static / $params -> keyword
-// out -> propertyName   // (legacy: runtime has NO .out wrapper)
+// out -> propertyName   // the older-form alias
 // other idents -> variableName
 export const workflowExpressionLanguage = /* StreamLanguage.define(...) */;
 ```
 
-> **Highlighter gotcha** (`expression-language.ts`): `out` is still colored as a property even though the runtime has no `.out` wrapper. This is a legacy artifact; `expression-suggestions.ts:116-118` notes the accessor addresses the raw output object directly (`upstream[id]`) and legacy `.out.` resolves to `undefined`.
+> **Highlighter note** (`expression-language.ts`): `out` keeps its own color because older workflows use it as an alias. Autocomplete and drag-to-map only produce the direct form.
 
 Schema-driven suggestions are built from upstream node output schemas:
 
@@ -330,8 +336,8 @@ useProposalStore.getState().markApplied(workflowId);
 | --- | --- | --- |
 | No `eval` / `Function` | `expression.ts` | deliberate — workflow JSON may be imported untrusted |
 | Missing path → `undefined`, never throws | `evalToken` `expression.ts:140-189` | partial expressions degrade silently |
-| **No `.out` wrapper** | `evalToken` `expression.ts:147-161` | `upstream[id]` is direct; legacy `.out.` resolves to `undefined` |
-| Highlighter still colors `out` | `expression-language.ts` | legacy visual artifact; does NOT change runtime |
+| `.out` is an alias, not a level | `evalToken` `expression.ts` | `$node['id'].out.x` equals `$node['id'].x` unless the output has its own `out` field |
+| `$item` only exists per item | `item-expressions.ts` | in any other param outside a `flow.loop` body, `{{ $item.x }}` resolves to `undefined` |
 | Tokenizer has no escape support | `tokenize` `expression.ts:198-261` | quotes inside keys can be unrepresentable (`expr-ref.ts:39-44`) |
 | Unterminated `{{` → literal | `parseExpression` `expression.ts:109-133` | half-typed expressions render as text |
 | `coerceProposalOp` never throws | `proposal-schema.ts:100-112` | invalid ops return a field-named error string |

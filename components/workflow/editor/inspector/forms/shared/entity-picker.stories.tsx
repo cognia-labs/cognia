@@ -62,6 +62,6 @@ export const Clearable: Story = {
 // Expression value forces the raw text / `{{ }}` mode.
 export const ExpressionMode: Story = {
   render: () => (
-    <Controlled initial="{{ $node['router'].out.characterId }}" options={options} allowExpression />
+    <Controlled initial="{{ $node['router'].characterId }}" options={options} allowExpression />
   ),
 }

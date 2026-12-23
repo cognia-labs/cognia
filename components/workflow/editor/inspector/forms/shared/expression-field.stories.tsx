@@ -53,11 +53,11 @@ export const WithExpression: Story = {
 // Multiline mode renders line numbers and a taller editor.
 export const Multiline: Story = {
   render: () => (
-    <Controlled multiline initial={"{{ $node['summarize'].out.text }}\n\nSent at {{ $now }}"} />
+    <Controlled multiline initial={"{{ $node['summarize'].completion }}\n\nSent at {{ $now }}"} />
   ),
 }
 
 // Empty editor with a placeholder.
 export const Empty: Story = {
-  render: () => <Controlled placeholder="{{ $node['id'].out.field }}" />,
+  render: () => <Controlled placeholder="{{ $node['id'].field }}" />,
 }

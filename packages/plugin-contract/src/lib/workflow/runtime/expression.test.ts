@@ -135,12 +135,19 @@ describe("$nodes global scope", () => {
     expect(resolveExpression("{{ $nodes['n_far'].summary }}", scope)).toBe("distant")
   })
 
-  it("keeps $node (direct predecessors) and $nodes (global) distinct", () => {
-    // n_far is NOT a direct predecessor — $node must not see it.
-    expect(resolveExpression("{{ $node['n_far'].summary }}", scope)).toBeUndefined()
-    // n_a is in both scopes; both forms resolve.
-    expect(resolveExpression("{{ $node['n_a'].result.value }}", scope)).toBe(42)
-    expect(resolveExpression("{{ $nodes['n_a'].result.value }}", scope)).toBe(42)
+  it("reads an ancestor further back than a direct predecessor through $node", () => {
+    expect(resolveExpression("{{ $node['n_far'].summary }}", scope)).toBe("distant")
+  })
+
+  it("prefers the direct predecessor's output for $node, even when it is undefined", () => {
+    const both: ExpressionScope = {
+      ...scope,
+      upstream: { n_a: "direct", n_b: undefined },
+      nodes: { n_a: "global", n_b: "global" },
+    }
+    expect(evalToken("$node['n_a']", both)).toBe("direct")
+    expect(evalToken("$nodes['n_a']", both)).toBe("global")
+    expect(evalToken("$node['n_b']", both)).toBeUndefined()
   })
 
   it("resolves to undefined for nodes not yet completed", () => {
@@ -151,6 +158,43 @@ describe("$nodes global scope", () => {
     const bare: ExpressionScope = { ...scope }
     delete (bare as { nodes?: unknown }).nodes
     expect(resolveExpression("{{ $nodes['n_a'].result.value }}", bare)).toBeUndefined()
+  })
+})
+
+describe("legacy `.out` references", () => {
+  it.each([
+    ["$node['n_a'].out.result.value", 42],
+    ["$node['n_a'].out.result.items[1]", "y"],
+    ["$nodes['n_far'].out.summary", "distant"],
+    ["$node['n_far'].out.summary", "distant"],
+  ])("reads %s from the node's raw output", (expr, expected) => {
+    expect(evalToken(expr, scope)).toBe(expected)
+  })
+
+  it("resolves a bare `.out` to the whole output, whatever its type", () => {
+    const local: ExpressionScope = { ...scope, upstream: { list: [1, 2], text: "hi", none: null } }
+    expect(evalToken("$node['list'].out", local)).toEqual([1, 2])
+    expect(evalToken("$node['list'].out[1]", local)).toBe(2)
+    expect(evalToken("$node['text'].out", local)).toBe("hi")
+    expect(evalToken("$node['none'].out", local)).toBeNull()
+    expect(evalToken("$node['gone'].out.x", local)).toBeUndefined()
+  })
+
+  it("keeps an output's own `out` field addressable", () => {
+    const local: ExpressionScope = {
+      ...scope,
+      upstream: { own: { out: { field: "inner" }, field: "outer" }, empty: { out: undefined } },
+    }
+    expect(evalToken("$node['own'].out.field", local)).toBe("inner")
+    expect(evalToken("$node['own'].field", local)).toBe("outer")
+    expect(evalToken("$node['empty'].out", local)).toBeUndefined()
+  })
+
+  it("applies to the first accessor of a node reference only", () => {
+    expect(evalToken("$node['n_a'].result.out.value", scope)).toBeUndefined()
+    expect(evalToken("$node['n_a'].out.out.result", scope)).toBeUndefined()
+    expect(evalToken("$trigger.out.payload", scope)).toBeUndefined()
+    expect(evalToken("$static.out.counter", scope)).toBeUndefined()
   })
 })
 
@@ -200,4 +244,40 @@ it("handles identifiers starting with node or nodes", () => {
   const local = { ...scope, upstream: { $nodeId: "a", $nodesList: [7] } }
   expect(evalToken("$nodeId", local)).toBe("a")
   expect(evalToken("$nodesList[0]", local)).toBe(7)
+})
+
+describe("start inputs under the old `payload.input` level", () => {
+  const started = (payload: unknown, kind: TriggerEvent["kind"] = "trigger.manual") => ({
+    ...scope,
+    trigger: { ...trigger, kind, payload },
+  })
+
+  it("reads the same input whether or not the payload has the level", () => {
+    for (const payload of [{ query: "V" }, { input: { query: "V" }, query: "V", appId: "a" }]) {
+      expect(evalToken("$trigger.payload.input.query", started(payload))).toBe("V")
+      expect(evalToken("$trigger.payload['input']['query']", started(payload))).toBe("V")
+      expect(evalToken("$trigger.payload.input.missing", started(payload))).toBeUndefined()
+    }
+  })
+
+  it("keeps reading the inputs beside a field that is itself named input", () => {
+    const payload = { input: "text", lang: "en" }
+    expect(evalToken("$trigger.payload.input", started(payload))).toBe("text")
+    expect(evalToken("$trigger.payload.input.input", started(payload))).toBe("text")
+    expect(evalToken("$trigger.payload.input.lang", started(payload))).toBe("en")
+  })
+
+  it("keeps a path the payload holds as written", () => {
+    const payload = { input: { query: "inner" }, query: "outer" }
+    expect(evalToken("$trigger.payload.input.query", started(payload))).toBe("inner")
+  })
+
+  it("does not hand out the whole payload for an input that was left out", () => {
+    expect(evalToken("$trigger.payload.input", started({ query: "V" }))).toBeUndefined()
+  })
+
+  it("leaves other triggers alone", () => {
+    const event = started({ body: "V" }, "trigger.webhook")
+    expect(evalToken("$trigger.payload.input.body", event)).toBeUndefined()
+  })
 })

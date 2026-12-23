@@ -15,7 +15,9 @@ import {
   type VisualWorkflow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+// Bump `UPDATED_AT` when the content changes, so existing installs reseed.
 const NOW = 1_730_000_000_000
+const UPDATED_AT = Date.UTC(2026, 11, 23)
 
 export function autoTeamObjectiveTemplate(): VisualWorkflow {
   return {
@@ -30,7 +32,7 @@ export function autoTeamObjectiveTemplate(): VisualWorkflow {
     isBuiltIn: true,
     complexity: "advanced",
     createdAt: NOW,
-    updatedAt: NOW,
+    updatedAt: UPDATED_AT,
     settings: DEFAULT_WORKFLOW_SETTINGS,
     viewport: { x: 0, y: 0, zoom: 1 },
     nodes: [
@@ -63,7 +65,7 @@ export function autoTeamObjectiveTemplate(): VisualWorkflow {
         data: {
           label: "Read terminal state",
           params: {
-            teamId: "{{ $node['n_compose'].out.teamId }}",
+            teamId: "{{ $node['n_compose'].teamId }}",
             includeTasks: true,
             includeTeammates: true,
             includeDelegations: true,
@@ -79,14 +81,7 @@ export function autoTeamObjectiveTemplate(): VisualWorkflow {
           label: "Format report",
           params: {
             template:
-              "## Team run: {{ name }}\n\nStatus: **{{ status }}** ({{ pattern }})\n\n{{ finalResult }}\n\nTasks: {{ taskCounts }}",
-            inputs: {
-              name: "{{ $node['n_status'].out.name }}",
-              status: "{{ $node['n_status'].out.status }}",
-              pattern: "{{ $node['n_compose'].out.pattern }}",
-              finalResult: "{{ $node['n_status'].out.finalResult }}",
-              taskCounts: "{{ $node['n_status'].out.taskCounts }}",
-            },
+              "## Team run: {{ $node['n_status'].name }}\n\nStatus: **{{ $node['n_status'].status }}** ({{ $node['n_compose'].pattern }})\n\n{{ $node['n_status'].finalResult }}\n\nTasks: {{ $node['n_status'].taskCounts }}",
           },
         },
       },
@@ -99,7 +94,7 @@ export function autoTeamObjectiveTemplate(): VisualWorkflow {
           label: "Store report",
           params: {
             variable: "lastTeamReport",
-            value: "{{ $node['n_digest'].out.text }}",
+            value: "{{ $node['n_digest'].rendered }}",
           },
         },
       },

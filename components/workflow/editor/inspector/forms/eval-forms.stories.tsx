@@ -67,7 +67,7 @@ export const Gate: Story = {
   render: () => (
     <Controlled
       Form={EvalGateConfig}
-      initial={{ runId: "{{ $node['eval'].out.runId }}", minPassAt1: 0.8, maxTotalCostUsd: 2.5 }}
+      initial={{ runId: "{{ $node['eval'].runIds[0] }}", minPassAt1: 0.8, maxTotalCostUsd: 2.5 }}
     />
   ),
 }

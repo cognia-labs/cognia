@@ -113,7 +113,7 @@ flowchart TB
 | `lib/workflow/editor/auto-layout.ts`                 | elkjs `layered` 算法懒加载                                                 |
 | `lib/workflow/editor/react-flow-converter.ts`        | `VisualWorkflow` ↔ React Flow `nodes` / `edges` 双向转换                   |
 | `lib/workflow/editor/connection-validator.ts`        | `isValidConnection` 守卫（拒绝 trigger 作目标、annotation 边、自环、重边） |
-| `lib/workflow/editor/expression-language.ts`         | CodeMirror 6 语法高亮（`{{ $node['x'].out.field }}`）                      |
+| `lib/workflow/editor/expression-language.ts`         | CodeMirror 6 语法高亮（`{{ $node['x'].field }}`）                          |
 | `lib/workflow/editor/expression-suggestions.ts`      | 上下文敏感自动补全                                                         |
 | `components/workflow/editor/canvas.tsx`              | React Flow shell + 工具栏 + 空态                                           |
 | `components/workflow/editor/inspector-panel.tsx`     | 右栏检查器；按 kind 派发到 typed 或 schema-generated form                    |
@@ -204,7 +204,7 @@ stateDiagram-v2
   StepRunning --> StepRetrying: 可重试错误<br/>(指数退避 + jitter)
   StepRetrying --> StepRunning: 重试
   StepRetrying --> StepFailed: 重试耗尽
-  StepRunning --> StepSkipped: 上游决定 propagateSkip
+  StepRunning --> StepSkipped: 所有进入的连线都已断开
   StepRunning --> StepFailed: 不可重试错误
   StepRunning --> Waiting: approval / risk / event waitpoint
   Waiting --> StepRunning: 首次终态决定或匹配事件
@@ -251,11 +251,15 @@ stateDiagram-v2
 任何 `supports {{ }} expressions` 字段都接受：
 
 ```text
-{{ $node['stepId'].out.fieldName }}     上游节点输出
-{{ $trigger.payload.foo }}              触发器原始 payload
+{{ $node['stepId'].fieldName }}         前面节点的输出
+{{ $trigger.payload.foo }}              触发器 payload 的字段，或启动输入
 {{ $static.key }}                       工作流级常量
 {{ $params.foo }}                       当前节点 params
 ```
+
+逐项求值的参数（`data.transform`、`data.aggregate`）和 `flow.loop` 循环体还接受 `{{ $item.field }}`。以旧写法 `$node['stepId'].out.fieldName` 保存的工作流仍能运行；新写的请用直接形式。
+
+`trigger.manual` 的启动输入一律写作 `{{ $trigger.payload.<字段> }}`，与启动方式无关：编辑器、工作流库、IM、配对设备、定时任务、HTTP API、MCP、应用、Agent 工具或 `flow.subworkflow`。有的入口把输入直接作为 payload 传入，有的传 `{ input, ... }`；运行开始时 `withStartInputs`（`lib/workflow/runtime/start-inputs.ts`）让两种形状读法一致，运行记录仍保存原始 payload。读取 `$trigger.payload.input.<字段>` 的工作流仍能运行；新写的请用直接形式。
 
 支持 `.field` / `['key']` / `[index]` 访问；`expression.test.ts` 覆盖了 token / eval / resolveExpression / resolveDeep 全链路。
 

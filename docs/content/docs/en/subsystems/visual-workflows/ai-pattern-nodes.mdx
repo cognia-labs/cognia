@@ -70,7 +70,7 @@ flowchart TD
 
 ### ai.classify — Question-Classifier routing
 
-`ai.classify` (`built-ins.ts:984`) builds a strict-classifier `systemPrompt` and **delegates** to `ai.prompt` via `getExecutor("ai.prompt", 1).execute({ ...ctx, params })` at `temperature: 0`. It returns `{ label, completion, confident }` plus a `decision: matched` signal so it can drive `flow.switch` / branch routing (the Question-Classifier pattern). It never calls the LLM client itself — all provider routing and stub fallback are inherited from `ai.prompt`.
+`ai.classify` (`built-ins.ts:984`) builds a strict-classifier `systemPrompt` and **delegates** to `ai.prompt` via `getExecutor("ai.prompt", 1).execute({ ...ctx, params })` at `temperature: 0`. It returns `{ label, completion, confident }` plus a `decision: matched` signal so it can drive `flow.switch` / branch routing (the Question-Classifier pattern). An outgoing edge labeled with one of the labels is followed only when that label matched; an edge without a label is always followed. It never calls the LLM client itself — all provider routing and stub fallback are inherited from `ai.prompt`.
 
 ### ai.extract — typed extraction with required check
 

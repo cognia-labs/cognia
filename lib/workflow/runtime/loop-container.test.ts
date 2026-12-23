@@ -545,8 +545,48 @@ describe("edge cases", () => {
       [disabled, after, live],
       [{ id: "e1", source: "dead", target: "after" }]
     )
-    const result = await run(workflow, loopNode)
+    const runId = "run_loop_disabled"
+    const result = await run(workflow, loopNode, { runId })
     expect((result.output as { items: unknown[] }).items).toEqual(["a", "b", "c"])
+    const steps = (await listRunEvents(runId)).map((e) => e.stepId)
+    expect(steps).toContain("live")
+    expect(steps).not.toContain("dead")
+    expect(steps).not.toContain("after")
+  })
+
+  it.each([
+    ["the detour", "x", ["if", "extra", "merge"]],
+    ["the direct way", "", ["if", "merge"]],
+  ])("runs the body step both ways lead to after taking %s", async (_way, left, ran) => {
+    const { workflow, loopNode } = loopWorkflow(
+      { mode: "times", times: 1, output: "{{ $node['merge'].gathered }}" },
+      [
+        node(
+          "if",
+          "flow.branch",
+          { conditions: { combinator: "all", conditions: [{ left, operator: "truthy" }] } },
+          "loop1",
+          2
+        ),
+        node("extra", "flow.set", { variable: "x", value: "1" }, "loop1"),
+        node("merge", "flow.join", { joinPolicy: "all" }, "loop1"),
+      ],
+      [
+        { id: "e1", source: "if", target: "extra", sourceHandle: "true" },
+        { id: "e2", source: "extra", target: "merge" },
+        { id: "e3", source: "if", target: "merge", sourceHandle: "false" },
+      ]
+    )
+    const runId = `run_loop_rejoin_${ran.length}`
+    const result = await run(workflow, loopNode, { runId })
+    expect(
+      (await listRunEvents(runId))
+        .filter((e) => e.type === "step_completed" && e.stepId !== "loop1")
+        .map((e) => e.stepId)
+    ).toEqual(ran)
+    const [gathered] = (result.output as { items: Record<string, unknown>[] }).items
+    // Only the way that was taken reached the merge, next to the loop's own scope.
+    expect(Object.keys(gathered).filter((key) => !key.startsWith("$"))).toEqual([ran.at(-2)])
   })
 
   it("while mode defaults its max to 1000 when unset (falsy condition exits immediately)", async () => {
@@ -1155,6 +1195,34 @@ describe("per-iteration identity, gating and routing replay", () => {
     await expect(
       run(workflow, loopNode, { triggeredBy: { source: "trigger" } })
     ).rejects.toBeInstanceOf(RiskGateRejected)
+  })
+
+  it("does not run a body step's error branch when that step succeeds", async () => {
+    const { workflow, loopNode } = loopWorkflow(
+      { mode: "times", times: 1 },
+      [
+        {
+          ...node("works", "data.template", { template: "t" }, "loop1"),
+          data: {
+            label: "works",
+            params: { template: "t" },
+            errorHandling: { onError: "errorBranch" as const },
+          },
+        },
+        node("ok", "flow.set", { variable: "v", value: "ok" }, "loop1"),
+        node("handled", "flow.set", { variable: "v", value: "handled" }, "loop1"),
+      ],
+      [
+        { id: "e_ok", source: "works", target: "ok" },
+        { id: "e_err", source: "works", target: "handled", sourceHandle: "error" },
+      ]
+    )
+    const runId = "run_loop_success_route"
+    await run(workflow, loopNode, { runId })
+    expect(
+      (await listRunEvents(runId)).filter((e) => e.type === "step_completed").map((e) => e.stepId)
+    ).toEqual(expect.arrayContaining(["works", "ok"]))
+    expect((await listRunEvents(runId)).some((e) => e.stepId === "handled")).toBe(false)
   })
 
   it("records a body error-branch failure with its route and replays it without re-running", async () => {

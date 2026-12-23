@@ -5,7 +5,7 @@
  * parallel, then join their outputs and vote a winner" pattern. Each
  * analyst has a different system prompt so the panel covers different
  * angles (correctness, security, performance, UX); the classifier picks
- * the most useful response to forward downstream.
+ * the most useful response, and `n_format` reads that report from the join.
  *
  * Node count: 12. Complexity: advanced. Exercises flow.split / flow.join
  * which weren't covered by any other built-in template before B2.
@@ -16,7 +16,9 @@ import {
   type VisualWorkflow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+// Bump `UPDATED_AT` when the content changes, so existing installs reseed.
 const NOW = 1_730_000_000_000
+const UPDATED_AT = Date.UTC(2026, 11, 23)
 
 export function parallelAnalystsTemplate(): VisualWorkflow {
   return {
@@ -31,7 +33,7 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
     isBuiltIn: true,
     complexity: "advanced",
     createdAt: NOW,
-    updatedAt: NOW,
+    updatedAt: UPDATED_AT,
     settings: DEFAULT_WORKFLOW_SETTINGS,
     viewport: { x: 0, y: 0, zoom: 1 },
     nodes: [
@@ -44,15 +46,12 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
       },
       {
         id: "n_prepare",
-        type: "data.transform",
+        type: "data.template",
         typeVersion: 1,
         position: { x: 320, y: 320 },
         data: {
           label: "Normalize payload",
-          params: {
-            kind: "map",
-            expression: "{ subject: $trigger.payload.subject, body: $trigger.payload.body }",
-          },
+          params: { template: "{{ $trigger.payload.subject }}\n\n{{ $trigger.payload.body }}" },
         },
       },
       {
@@ -60,7 +59,7 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
         type: "flow.split",
         typeVersion: 1,
         position: { x: 580, y: 320 },
-        data: { label: "Fan out to 4", params: {} },
+        data: { label: "Fan out to 4", params: { branchLabels: ["A", "B", "C", "D"] } },
       },
       {
         id: "n_ai_correctness",
@@ -72,7 +71,7 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
           params: {
             systemPrompt:
               "You audit logical correctness. Flag every factual error, contradiction, or invalid assumption. Return a bullet list.",
-            userPrompt: "{{ $node['n_prepare'].out.body }}",
+            userPrompt: "{{ $node['n_prepare'].rendered }}",
             temperature: 0.1,
           },
         },
@@ -87,7 +86,7 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
           params: {
             systemPrompt:
               "You audit security: injection, auth, secret handling, supply-chain risk. Bullet list with severity.",
-            userPrompt: "{{ $node['n_prepare'].out.body }}",
+            userPrompt: "{{ $node['n_prepare'].rendered }}",
             temperature: 0.1,
           },
         },
@@ -102,7 +101,7 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
           params: {
             systemPrompt:
               "You audit performance: hot paths, allocations, N+1 queries, render cost. Bullet list.",
-            userPrompt: "{{ $node['n_prepare'].out.body }}",
+            userPrompt: "{{ $node['n_prepare'].rendered }}",
             temperature: 0.1,
           },
         },
@@ -117,7 +116,7 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
           params: {
             systemPrompt:
               "You audit UX: clarity, accessibility, error states, mobile fit. Bullet list.",
-            userPrompt: "{{ $node['n_prepare'].out.body }}",
+            userPrompt: "{{ $node['n_prepare'].rendered }}",
             temperature: 0.2,
           },
         },
@@ -129,7 +128,7 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
         position: { x: 1180, y: 320 },
         data: {
           label: "Gather all 4",
-          params: { mode: "all" },
+          params: { joinPolicy: "all" },
         },
       },
       {
@@ -140,29 +139,28 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
         data: {
           label: "Pick most-useful",
           params: {
-            systemPrompt:
-              "Given four analyst reports, pick the SINGLE most actionable one for the author. Return only one of: correctness, security, performance, ux.",
+            hint: "The input holds four analyst reports. Pick the SINGLE most actionable one for the author.",
             labels: ["correctness", "security", "performance", "ux"],
-            userPrompt:
-              "Correctness:\n{{ $node['n_ai_correctness'].out.completion }}\n\nSecurity:\n{{ $node['n_ai_security'].out.completion }}\n\nPerformance:\n{{ $node['n_ai_performance'].out.completion }}\n\nUX:\n{{ $node['n_ai_ux'].out.completion }}",
+            labelsRaw: "correctness, security, performance, ux",
+            input:
+              "Correctness:\n{{ $node['n_ai_correctness'].completion }}\n\nSecurity:\n{{ $node['n_ai_security'].completion }}\n\nPerformance:\n{{ $node['n_ai_performance'].completion }}\n\nUX:\n{{ $node['n_ai_ux'].completion }}",
           },
         },
       },
       {
         id: "n_format",
-        type: "data.template",
+        type: "data.code",
         typeVersion: 1,
         position: { x: 1720, y: 320 },
         data: {
           label: "Format final reply",
           params: {
-            template: "**Winner: {{ vote }}**\n\n{{ winner }}",
-            inputs: {
-              vote: "{{ $node['n_vote'].out.label }}",
-              winner:
-                "{{ $node['n_ai_' + $node['n_vote'].out.label.toLowerCase()].out.completion }}",
-            },
+            code:
+              "const winner = upstream.n_vote.label;\n" +
+              "const report = upstream.n_join.gathered['n_ai_' + winner].completion;\n" +
+              "return { winner, text: '**Winner: ' + winner + '**\\n\\n' + report };",
           },
+          notes: "Reads the winning report from the join by the analyst's node id.",
         },
       },
       {
@@ -173,8 +171,9 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
         data: {
           label: "Reply via character",
           params: {
-            characterRef: "default-reviewer",
-            body: "{{ $node['n_format'].out.text }}",
+            characterId: "",
+            content: "{{ $node['n_format'].text }}",
+            role: "assistant",
           },
         },
       },
@@ -187,8 +186,7 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
           label: "Record winner",
           params: {
             variable: "lastWinner",
-            value: "{{ $node['n_vote'].out.label }}",
-            scope: "static",
+            value: "{{ $node['n_vote'].label }}",
           },
         },
       },
@@ -206,8 +204,9 @@ export function parallelAnalystsTemplate(): VisualWorkflow {
       { id: "e10", source: "n_ai_ux", target: "n_join" },
       { id: "e11", source: "n_join", target: "n_vote" },
       { id: "e12", source: "n_vote", target: "n_format" },
-      { id: "e13", source: "n_format", target: "n_send" },
-      { id: "e14", source: "n_send", target: "n_log" },
+      { id: "e13", source: "n_join", target: "n_format" },
+      { id: "e14", source: "n_format", target: "n_send" },
+      { id: "e15", source: "n_send", target: "n_log" },
     ],
   }
 }

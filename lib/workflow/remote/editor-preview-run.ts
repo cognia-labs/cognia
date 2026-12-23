@@ -6,7 +6,8 @@
  *
  * The steps, in the order the desktop canvas takes them:
  *
- *  1. Blocking diagnostics stop the run before anything is saved or sent.
+ *  1. Blocking diagnostics stop the run before anything is saved or sent, and
+ *     so does closing the form that asks for the workflow's start inputs.
  *  2. A dirty editor is saved first, so the run executes what is on screen.
  *     An edit made while that save was in flight is saved once more.
  *  3. Where this process owns its workflows (a standalone phone), the preview
@@ -47,6 +48,8 @@ export type EditorPreviewOutcome =
     }
   /** Error-severity diagnostics; nothing was saved or started. */
   | { status: "blocked"; errorCount: number; warningCount: number }
+  /** The person closed the form that asks for start inputs. */
+  | { status: "cancelled" }
   /** The Host (or its queue) refused; `reason` is a stable code, `detail` its words. */
   | { status: "refused"; reason: string; detail: string }
   /** The Host has not applied the save yet; it stays queued. */
@@ -57,6 +60,8 @@ export const HOST_WRITE_SETTLE_TIMEOUT_MS = 15_000
 
 export interface EditorPreviewDeps {
   authority: () => "local" | "host"
+  /** Start inputs for the run; undefined when the person decided against it. */
+  askInputs: (scope: "full" | "partial") => Promise<Record<string, unknown> | undefined>
   persist: typeof persistEditorWorkflow
   awaitHostWrites: typeof awaitWorkflowHostWritesSettled
   callHost: (command: "workflow_preview_run", payload: Record<string, unknown>) => Promise<unknown>
@@ -65,6 +70,7 @@ export interface EditorPreviewDeps {
 
 const defaultDeps: EditorPreviewDeps = {
   authority: workflowWriteAuthority,
+  askInputs: async () => ({}),
   persist: persistEditorWorkflow,
   awaitHostWrites: awaitWorkflowHostWritesSettled,
   callHost: (command, payload) => transport.call(command, payload),
@@ -94,6 +100,10 @@ export async function startEditorPreviewRun(
     }
   }
 
+  const inputs = await deps.askInputs(request.mode === "full" ? "full" : "partial")
+  if (!inputs) return { status: "cancelled" }
+  const carried = Object.keys(inputs).length > 0 ? { inputs } : {}
+
   for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS && store.getState().dirty; attempt++) {
     const saved = await deps.persist(store)
     if (!saved.editedDuringSave) break
@@ -105,7 +115,13 @@ export async function startEditorPreviewRun(
 
   if (deps.authority() === "local") {
     const { runId } = await deps.startLocal(
-      { workflowId: workflow.id, mode, ...(stepId ? { stepId } : {}), triggeredBy: EDITOR_ORIGIN },
+      {
+        workflowId: workflow.id,
+        mode,
+        ...(stepId ? { stepId } : {}),
+        ...carried,
+        triggeredBy: EDITOR_ORIGIN,
+      },
       { getWorkflow: async (id) => (id === workflow.id ? workflow : undefined) }
     )
     return {
@@ -130,6 +146,7 @@ export async function startEditorPreviewRun(
       workflowId: workflow.id,
       mode,
       ...(stepId ? { stepId } : {}),
+      ...carried,
     })
     const runId = (answer as { runId?: unknown } | null)?.runId
     if (typeof runId !== "string" || !runId) {

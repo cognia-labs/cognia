@@ -8,7 +8,7 @@ description: 无 eval 的 `{{ $node['id'] }}` 表达式小语言（运行时解�
 <Status variant="stable" />
 
 <TLDR>
-两个紧密配合的功能。（A）一套**无 eval** 的表达式小语言：`lib/workflow/runtime/expression.ts:51` 的 `resolveExpression` 用手写词法器（`lib/workflow/runtime/expression.ts:198` 的 `tokenize`）解析 `{{ ... }}` token —— 绝不使用 `eval`/`Function`，绝不抛错，缺失路径解析为 `undefined`。编辑层叠加一个仅负责着色的 CodeMirror `StreamLanguage`（`lib/workflow/editor/expression-language.ts:65`）、由 schema 驱动的自动补全（`lib/workflow/editor/expression-suggestions.ts:38`），以及由 `buildNodeRef` 构造的拖拽映射引用（`lib/workflow/editor/expr-ref.ts:56`）。（B）一个 **AI 副驾**：模型发出由 Zod 区分联合校验的批量操作（`lib/workflow/editor/proposal-schema.ts:66`），在 `lib/workflow/editor/proposal-store.ts:124` 中按工作流每个仅暂存一条，以**单次 `set()` = 一次 Ctrl+Z** 的方式预览/应用，终态归档到 Dexie 时间线（`lib/workflow/editor/proposal-history.ts:48`）。副驾位于内嵌聊天页（`components/workflow/editor/right-sidebar/chat-tab.tsx:55`），复用主聊天会话 —— 不开第二个 SDK 会话。**关键限制**：没有 `.out` 包装层，而是直接寻址 `upstream[id]`。高亮器作为遗留产物仍会把 `out` 着色，而 `.out.` 会解析为 `undefined`。
+两个紧密配合的功能。（A）一套**无 eval** 的表达式小语言：`lib/workflow/runtime/expression.ts:51` 的 `resolveExpression` 用手写词法器（`lib/workflow/runtime/expression.ts:198` 的 `tokenize`）解析 `{{ ... }}` token —— 绝不使用 `eval`/`Function`，绝不抛错，缺失路径解析为 `undefined`。编辑层叠加一个仅负责着色的 CodeMirror `StreamLanguage`（`lib/workflow/editor/expression-language.ts:65`）、由 schema 驱动的自动补全（`lib/workflow/editor/expression-suggestions.ts:38`），以及由 `buildNodeRef` 构造的拖拽映射引用（`lib/workflow/editor/expr-ref.ts:56`）。（B）一个 **AI 副驾**：模型发出由 Zod 区分联合校验的批量操作（`lib/workflow/editor/proposal-schema.ts:66`），在 `lib/workflow/editor/proposal-store.ts:124` 中按工作流每个仅暂存一条，以**单次 `set()` = 一次 Ctrl+Z** 的方式预览/应用，终态归档到 Dexie 时间线（`lib/workflow/editor/proposal-history.ts:48`）。副驾位于内嵌聊天页（`components/workflow/editor/right-sidebar/chat-tab.tsx:55`），复用主聊天会话 —— 不开第二个 SDK 会话。访问器直接寻址节点输出；`.out` 仅作为别名读取，供以旧写法保存的工作流使用。
 </TLDR>
 
 <StatGrid>
@@ -30,7 +30,7 @@ description: 无 eval 的 `{{ $node['id'] }}` 表达式小语言（运行时解�
 
 ```text
 // lib/workflow/runtime/expression.ts:16-18
-token    := $node['id'] | $trigger | $static | $params
+token    := $node['id'] | $nodes['id'] | $trigger | $static | $params
 accessor := .field | ['key'] | ["key"] | [index]
 ```
 
@@ -38,8 +38,9 @@ accessor := .field | ['key'] | ["key"] | [index]
 
 | 成员 | 解析的头部 | 说明 |
 | --- | --- | --- |
-| `upstream` | `$node['id']` | 原始输出对象，**没有 `.out` 包装层** |
-| `trigger` | `$trigger` | 触发器负载 |
+| `upstream` | `$node['id']` | 直接前驱的原始输出 |
+| `nodes?` | `$nodes['id']`，以及指向非直接前驱的更早节点的 `$node['id']` | 本次运行中所有已完成节点的原始输出 |
+| `trigger` | `$trigger` | 触发事件：`kind`、`payload` 等。对 `trigger.manual`，每个启动输入都是 `payload` 的字段（`lib/workflow/runtime/start-inputs.ts` 的 `withStartInputs`） |
 | `staticData` | `$static` | 工作流静态数据 |
 | `params` | `$params` | 节点参数 |
 | `variables?` | `$vars` | 可选；缺失时为 `?? {}` |
@@ -54,11 +55,12 @@ export function resolveExpression(input: string, scope: ExpressionScope): unknow
 }
 ```
 
-头部分派是关键细节 —— 注意完全没有 `.out` 间接层：
+头部分派：
 
 ```ts
-// lib/workflow/runtime/expression.ts:147-161 — evalToken 头部分派
-// "node"    -> scope.upstream[head.id]      // 直接寻址，没有 .out 包装层
+// lib/workflow/runtime/expression.ts — evalToken 头部分派
+// "node"    -> scope.upstream[head.id]，否则 scope.nodes[head.id]
+// "nodes"   -> scope.nodes[head.id]
 // $trigger  -> scope.trigger
 // $static   -> scope.staticData
 // $vars     -> scope.variables ?? {}
@@ -69,14 +71,18 @@ export function resolveExpression(input: string, scope: ExpressionScope): unknow
 
 | 符号 | 行号 | 用途 |
 | --- | --- | --- |
-| `ExpressionScope` | `expression.ts:33-44` | `{ upstream, trigger, staticData, params, variables? }` |
+| `ExpressionScope` | `expression.ts:33-44` | `{ upstream, trigger, staticData, params, variables?, nodes? }` |
 | `resolveExpression` | `expression.ts:51-69` | 单段 → 类型化值；混合 → 字符串拼接；无大括号 → 原样 |
 | `resolveDeep<T>` | `expression.ts:76-91` | 递归深度解析；由步骤执行器使用 |
 | `parseExpression` | `expression.ts:109-133` | 拆分文本/表达式段；未闭合的 `{{` → 字面量 |
 | `evalToken` | `expression.ts:140-189` | 头部分派 + 访问器遍历；缺失路径 → `undefined`，绝不抛错 |
 | `tokenize` | `expression.ts:198-261` | 手写词法器；格式错误 → `[]` → `undefined` |
 
-**解析器不变量（陷阱）：** 任何地方都不使用 `eval`/`Function`（刻意为之 —— 工作流 JSON 可能被不可信地导入）；缺失路径返回 `undefined` 而非抛错；词法器**不支持转义**；未闭合的 `{{` 被当作字面量字符串；并且**没有 `.out` 包装层** —— 遗留的 `.out.` 访问器会解析为 `undefined`。
+**解析器不变量（陷阱）：** 任何地方都不使用 `eval`/`Function`（刻意为之 —— 工作流 JSON 可能被不可信地导入）；缺失路径返回 `undefined` 而非抛错；词法器**不支持转义**；未闭合的 `{{` 被当作字面量字符串。
+
+**`.out` 别名：** 紧跟在 `$node[...]` 或 `$nodes[...]` 之后的第一个访问器 `.out` 表示整个输出，因此 `$node['id'].out.field` 等于 `$node['id'].field`。如果输出自身就有 `out` 字段，则按字面读取。该别名是为从早期模板保存的工作流保留的；新内容使用直接形式。
+
+**逐项表达式：** 步骤执行器在节点运行之前解析 `params`，那时还没有列表项。因此 `data.transform` 的 `expression`、`data.aggregate` 的 `keyExpression` / `numericField`，以及 `flow.join` 聚合里的同名两个字段会按原文保留，并对每一项求值一次，当前项绑定为 `$item`（`lib/workflow/nodes/shared/item-expressions.ts`）。`{{ $item.price }}` 和不带括号的 `$item.price` 都可以。
 
 ### A.2 编辑器：高亮、自动补全、拖拽映射
 
@@ -86,12 +92,12 @@ export function resolveExpression(input: string, scope: ExpressionScope): unknow
 // lib/workflow/editor/expression-language.ts:24-63 — expressionStreamParser
 // inMustache 状态：{{ }} -> punctuation.special
 // $node / $trigger / $static / $params -> keyword
-// out -> propertyName   // （遗留：运行时没有 .out 包装层）
+// out -> propertyName   // 旧写法的别名
 // 其他标识符 -> variableName
 export const workflowExpressionLanguage = /* StreamLanguage.define(...) */;
 ```
 
-> **高亮器陷阱**（`expression-language.ts`）：尽管运行时没有 `.out` 包装层，`out` 仍被着色为属性。这是遗留产物；`expression-suggestions.ts:116-118` 注明访问器直接寻址原始输出对象（`upstream[id]`），而遗留的 `.out.` 会解析为 `undefined`。
+> **高亮器说明**（`expression-language.ts`）：`out` 保留单独的颜色，因为旧工作流把它当作别名使用。自动补全和拖拽映射只生成直接形式。
 
 补全建议由上游节点的输出 schema 驱动构造：
 
@@ -330,8 +336,8 @@ useProposalStore.getState().markApplied(workflowId);
 | --- | --- | --- |
 | 不使用 `eval` / `Function` | `expression.ts` | 刻意为之 —— 工作流 JSON 可能被不可信地导入 |
 | 缺失路径 → `undefined`，绝不抛错 | `evalToken` `expression.ts:140-189` | 部分表达式静默降级 |
-| **没有 `.out` 包装层** | `evalToken` `expression.ts:147-161` | `upstream[id]` 直接寻址；遗留的 `.out.` 解析为 `undefined` |
-| 高亮器仍给 `out` 着色 | `expression-language.ts` | 遗留视觉产物；不改变运行时 |
+| `.out` 是别名，不是一层结构 | `evalToken` `expression.ts` | 除非输出自身有 `out` 字段，否则 `$node['id'].out.x` 等于 `$node['id'].x` |
+| `$item` 只在逐项求值时存在 | `item-expressions.ts` | 在 `flow.loop` 循环体之外的其他参数里，`{{ $item.x }}` 解析为 `undefined` |
 | 词法器不支持转义 | `tokenize` `expression.ts:198-261` | key 内的引号可能不可表示（`expr-ref.ts:39-44`） |
 | 未闭合的 `{{` → 字面量 | `parseExpression` `expression.ts:109-133` | 半输入的表达式渲染为文本 |
 | `coerceProposalOp` 绝不抛错 | `proposal-schema.ts:100-112` | 无效操作返回按字段命名的错误字符串 |

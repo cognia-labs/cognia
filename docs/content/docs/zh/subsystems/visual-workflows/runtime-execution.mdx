@@ -121,18 +121,21 @@ while (completed.size + skipped.size < validated.nodes.length) {
 }
 ```
 
-`scheduleOne(stepId)`（`orchestrator.ts:319-440`）：禁用节点跳过 + 传播（`:325-331`）；先从 `stepOutputs` 再从缓存收集 `upstreamMap`（`:334-342`）；`runStep`（`:347-360`）；成功时记录 output / `lastCompletedStepId` / 持久化 / hooks（`:361-384`）；通过 `result.decision` 做分支路由、跳过未选中的边目标（`:388-397`）；随后是 `errorPolicy` 处理——branch（`:407-420`）/ continue（`:425-431`）/ 默认 stop 设置 `firstFailure` + `ac.abort`（`:433-438`）。
+`scheduleOne(stepId)`（`orchestrator.ts:319-440`）：禁用节点跳过 + 传播（`:325-331`）；先从 `stepOutputs` 再从缓存收集 `upstreamMap`（`:334-342`）；`runStep`（`:347-360`）；成功时记录 output / `lastCompletedStepId` / 持久化 / hooks（`:361-384`）；由 `completionFollowsEdge` 选出要执行的出边、跳过其余出边的目标，这与标记步骤完成处在同一个同步块内，因此并行步骤不会启动未选中的分支；随后是 `errorPolicy` 处理——branch（`:407-420`）/ continue（`:425-431`）/ 默认 stop 设置 `firstFailure` + `ac.abort`（`:433-438`）。
 
 ### 分支跳过与重新汇聚
 
-`isErrorEdge`（`orchestrator.ts:546-548`）即 `sourceHandle === "error" || data.kind === "error"`。`propagateSkip`（`:555-571`）是传递性 BFS 跳过，当下游节点仍存在一个未被跳过的父节点时**停止**，从而允许分支重新汇聚：
+`completionFollowsEdge`（`lib/workflow/runtime/node-failure.ts`）逐条判断出边。成功的步骤不会走它的错误边（`isErrorEdge`：`sourceHandle === "error" || data.kind === "error"`），路由到错误分支的失败则只走错误边。`decision` 会执行句柄或标签与之匹配的边。两者都没有的边：如果该节点类型没有声明决策句柄（如 `ai.classify`）就执行，如果声明了（`flow.branch`、`flow.switch`、审批）则按 `default` 处理。循环体内的路由规则相同。
 
-```ts
-// lib/workflow/runtime/orchestrator.ts:560-566
-const liveParents = edges.filter(e => e.target === id && e.source !== startId && !skipped.has(e.source))
-if (liveParents.length > 0 && id !== startId) continue
-skipped.add(id)
-```
+`createEdgeFlow`（`lib/workflow/runtime/edge-flow.ts`）记录一次运行仍会走哪些连线。来源步骤被跳过，或者来源步骤已完成但没有走这条连线时，这条连线就断了；只有**所有**进入某个步骤的连线都断了，该步骤才会被跳过。判断的对象是连线而不是来源步骤，因为已完成的决策步骤仍然有没走的路线。因此以下情形都会执行共同的那个步骤：
+
+- if-then 的可选分支重新接回主路径，无论决策走哪一边；
+- 错误分支重新接回成功路径；
+- 多个触发器连到同一个步骤，无论触发的是哪一个。
+
+没有走的连线不会给共同步骤带来上游输出，`any` 或 `race` 汇合也不会把它算作到达。`errorPolicy: "continue"`、被禁用的步骤以及被 race 汇合取消的分支都遵循同一规则：只由它们供给的步骤被跳过，其余照常执行。每次循环迭代各自维护一份记录。
+
+只运行部分图时（“从此处运行”“运行此步骤”），只考虑这部分图里的触发器。
 
 `computeTerminalNodes`（`orchestrator.ts:573-578`）选取没有出边且非 `trigger.*` 的节点。
 
@@ -317,7 +320,7 @@ export interface ConcurrencyController { get(): number; reduceTo(n: number): voi
 - 取消是带外的，经由 `run-cancel-registry`，表现为 `failed`。
 - 密钥 resolver 在 web 下为 no-op（`Noop`）；`tauri-bridge` 的 persist/reload/ack 在 web 下为 no-op，因此 web 崩溃恢复仅依赖 Dexie 事件日志。
 - 幂等键是 `stepId`，由 `hydrate(runId)` 做 run 作用域。
-- 回边被排除在 `stepDeps` 之外，使 loop/wait 环不死锁；`propagateSkip` 不会跳过仍有 live parent 的节点（分支重新汇聚）；确定性来自稳定的拓扑队列排序。
+- 回边被排除在 `stepDeps` 之外，使 loop/wait 环不死锁；只有所有进入的连线都断了，步骤才会被跳过（分支重新汇聚）；确定性来自稳定的拓扑队列排序。
 
 ## 另见
 

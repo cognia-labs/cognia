@@ -123,7 +123,7 @@ Indexes: `[workflowId+startedAt]` for the run timeline; `[runId+ts]` for in-orde
   `flow.loop` / `flow.wait` (those are explicit cycle entry points; generic cycles still throw).
 - `lib/workflow/runtime/step-executor.ts` — handles retry (exponential / fixed backoff), timeout
   (via `AbortController`), idempotency (via `IdempotencyCache`), and expression resolution
-  (`resolveDeep` substitutes `{{ $node['id'].out.field }}` references before the executor sees
+  (`resolveDeep` substitutes `{{ $node['id'].field }}` references before the executor sees
   params).
 - `lib/workflow/runtime/event-log.ts` — append-only writer with batched `bulkPut` and a scoped
   `RunLogger` that captures `runId` once.

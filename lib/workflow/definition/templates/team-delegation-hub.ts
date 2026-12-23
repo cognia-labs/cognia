@@ -19,7 +19,9 @@ import {
   type VisualWorkflow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+// Bump `UPDATED_AT` when the content changes, so existing installs reseed.
 const NOW = 1_730_000_000_000
+const UPDATED_AT = Date.UTC(2026, 11, 23)
 
 export function teamDelegationHubTemplate(): VisualWorkflow {
   return {
@@ -34,7 +36,7 @@ export function teamDelegationHubTemplate(): VisualWorkflow {
     isBuiltIn: true,
     complexity: "advanced",
     createdAt: NOW,
-    updatedAt: NOW,
+    updatedAt: UPDATED_AT,
     settings: DEFAULT_WORKFLOW_SETTINGS,
     viewport: { x: 0, y: 0, zoom: 1 },
     nodes: [
@@ -90,7 +92,7 @@ export function teamDelegationHubTemplate(): VisualWorkflow {
                   combinator: "all",
                   conditions: [
                     {
-                      left: "{{ $node['n_classify'].out.label }}",
+                      left: "{{ $node['n_classify'].label }}",
                       operator: "eq",
                       right: "research",
                     },
@@ -104,7 +106,7 @@ export function teamDelegationHubTemplate(): VisualWorkflow {
                   combinator: "all",
                   conditions: [
                     {
-                      left: "{{ $node['n_classify'].out.label }}",
+                      left: "{{ $node['n_classify'].label }}",
                       operator: "eq",
                       right: "coding",
                     },
@@ -123,7 +125,7 @@ export function teamDelegationHubTemplate(): VisualWorkflow {
         data: {
           label: "Delegate to twin",
           params: {
-            teamId: "{{ $node['n_compose'].out.teamId }}",
+            teamId: "{{ $node['n_compose'].teamId }}",
             target: "twin",
             twinId: "twin_demo",
             prompt: "{{ $trigger.payload.request }}",
@@ -140,7 +142,7 @@ export function teamDelegationHubTemplate(): VisualWorkflow {
         data: {
           label: "Delegate to Claude Code",
           params: {
-            teamId: "{{ $node['n_compose'].out.teamId }}",
+            teamId: "{{ $node['n_compose'].teamId }}",
             target: "external",
             targetAgentId: "claude-code",
             prompt: "{{ $trigger.payload.request }}",
@@ -157,7 +159,7 @@ export function teamDelegationHubTemplate(): VisualWorkflow {
         data: {
           label: "Delegate to background agent",
           params: {
-            teamId: "{{ $node['n_compose'].out.teamId }}",
+            teamId: "{{ $node['n_compose'].teamId }}",
             target: "background",
             prompt: "{{ $trigger.payload.request }}",
             systemPrompt: "You are a generalist assistant. Answer concisely and completely.",
@@ -173,7 +175,7 @@ export function teamDelegationHubTemplate(): VisualWorkflow {
         position: { x: 1360, y: 260 },
         data: {
           label: "First result",
-          params: { mode: "any" },
+          params: { joinPolicy: "any" },
         },
       },
       {
@@ -184,9 +186,10 @@ export function teamDelegationHubTemplate(): VisualWorkflow {
         data: {
           label: "Post outcome to blackboard",
           params: {
-            teamId: "{{ $node['n_compose'].out.teamId }}",
+            teamId: "{{ $node['n_compose'].teamId }}",
             content:
-              "Delegated request settled ({{ $node['n_classify'].out.label }}): {{ $node['n_join'].out }}",
+              // Only the branch taken has a result; the other two render empty.
+              "Delegated request settled ({{ $node['n_classify'].label }}): {{ $node['n_twin'].result }}{{ $node['n_external'].result }}{{ $node['n_background'].result }}",
           },
         },
       },

@@ -175,6 +175,49 @@ describe("WorkflowLibrary", () => {
     })
   })
 
+  it("shows what a Dify file becomes before importing it, one file after the other", async () => {
+    const folder = await createFolder({ name: "Reports" })
+    useWorkflowLibraryStore.setState({ currentFolderId: folder.id })
+    render(<WorkflowLibrary />)
+    await screen.findByTestId("workflow-empty-folder")
+    const dify = (name: string) =>
+      new File(
+        [
+          `version: 0.7.0
+kind: app
+app: { name: ${name}, mode: workflow }
+workflow:
+  graph:
+    nodes:
+      - { id: start, position: { x: 0, y: 0 }, data: { type: start, title: Start } }
+    edges: []
+`,
+        ],
+        `${name}.yml`
+      )
+    const json = new File([JSON.stringify({ name: "Plain", nodes: [], edges: [] })], "plain.json")
+    fireEvent.change(screen.getByTestId("workflow-import-input"), {
+      target: { files: [dify("First"), json, dify("Second")] },
+    })
+
+    await waitFor(async () => {
+      expect((await listWorkflows()).map((workflow) => workflow.name)).toEqual(["Plain"])
+    })
+    const first = await screen.findByTestId("dify-import-dialog", undefined, { timeout: 20_000 })
+    expect(first).toHaveTextContent("First.yml")
+    fireEvent.click(within(first).getByRole("button", { name: "Skip this file" }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId("dify-import-dialog")).toHaveTextContent("Second.yml")
+    )
+    await waitFor(() => expect(screen.getByTestId("dify-import-confirm")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("dify-import-confirm"))
+    await waitFor(() => expect(screen.queryByTestId("dify-import-dialog")).not.toBeInTheDocument())
+    const imported = (await listWorkflows()).find((workflow) => workflow.name === "Second")
+    expect(imported?.folderId).toBe(folder.id)
+    expect(await listWorkflows()).toHaveLength(2)
+  }, 30_000)
+
   it("narrows the library from the header search after the debounce", async () => {
     const alpha = await createWorkflow({ name: "Alpha" })
     const beta = await createWorkflow({ name: "Beta" })

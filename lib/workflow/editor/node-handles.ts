@@ -91,9 +91,9 @@ export function outputHandlesFor(node: NodeShapeForHandles): OutputHandleSpec[] 
     ]
   }
   // Stack verdicts route from v1. The executors return a `decision`, and the
-  // orchestrator skips every outgoing edge whose route key does not match it —
-  // so a kind that decides MUST declare its handles here, or a plainly-drawn
-  // edge (route key "default") silently skips everything downstream.
+  // orchestrator skips every outgoing edge whose route key does not match it.
+  // A gate must declare its handles here: a plainly-drawn edge out of a kind
+  // without declared handles is followed whatever the verdict.
   if (node.kind === "action.stack.validate") {
     return [
       { id: "ok", kind: "ok" },

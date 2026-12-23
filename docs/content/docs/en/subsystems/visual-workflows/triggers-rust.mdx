@@ -17,11 +17,11 @@ Five trigger kinds (plus `trigger.goal.completed`) split by who fires them. Rust
 
 | Kind | Fired by | Path & file:line |
 | --- | --- | --- |
-| `trigger.manual` | TS only | Editor Preview/Test calls the draft orchestrator; IM, CLI, MCP, API, and operational runs enter Execution Authority. Crash resume re-enters the frozen run snapshot with the same run id. |
+| `trigger.manual` | TS only | Editor Preview/Test calls the draft orchestrator; IM, CLI, MCP, API, and operational runs enter Execution Authority. Crash resume re-enters the frozen run snapshot with the same run id. Steps read a start input as `$trigger.payload.<field>` from every one of them; when the trigger declares inputs, the editor asks for their values before a run. |
 | `trigger.cron` | Rust daemon | `cron_daemon.rs` -> `workflow:trigger` -> `listenTriggerEvents` -> `dispatchTrigger` -> `executeDeployedWorkflow`. |
 | `trigger.webhook` (+`trigger.github.webhook`) | Rust axum | `webhook_router.rs:292` `handle_webhook` -> HMAC `L404` -> `state.emitter.emit` (`kind:"trigger.webhook"`) -> `mod.rs:40` -> `workflow:trigger` -> `trigger-bridge.ts:43`. Register `commands.rs:47` `state.webhook.upsert` |
 | `trigger.connector.inbound` | TS hook | `ConnectorBus` -> `findMatchingWorkflows("trigger.connector.inbound")` -> `dispatchTrigger`. Rust no-op `commands.rs:83` |
-| `trigger.chat.message` | TS hook | `lib/db/messages.ts` `findMatchingWorkflows("trigger.chat.message",{characterId,sessionId})` -> `dispatchTrigger` (lazy-imported to avoid memory spikes). Rust no-op |
+| `trigger.chat.message` | TS hook | `lib/db/messages.ts` `findMatchingWorkflows("trigger.chat.message",{characterId,sessionId})` -> `dispatchTrigger` (lazy-imported to avoid memory spikes). Payload: `{ messageId, sessionId, characterId, text }`. Rust no-op |
 
 `trigger.goal.completed` is also indexed (`trigger-subscriptions.ts:32`) and fired from goal completion-linkage in `lib/goal`.
 

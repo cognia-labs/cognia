@@ -179,6 +179,24 @@ describe("deriveExpressionScopeHints", () => {
       },
     })
   })
+
+  it("offers a start input once when the last run was started with { input }", () => {
+    const hints = (type: WorkflowNode["type"], payload: Record<string, unknown>) =>
+      deriveExpressionScopeHints({ nodes: [n("start", type)], outputs: { start: { payload } } })
+        .triggerHints?.payloadKeys
+
+    expect(hints("trigger.manual", { input: { query: "V" }, query: "V", source: "api" })).toEqual([
+      "query",
+      "source",
+    ])
+    // A field of its own named `input`, and other triggers, keep it.
+    expect(hints("trigger.manual", { input: { text: "V" } })).toEqual(["input", "input.text"])
+    expect(hints("trigger.webhook", { input: { id: 1 }, id: 1 })).toEqual([
+      "id",
+      "input",
+      "input.id",
+    ])
+  })
 })
 
 describe("probeOutputFields", () => {

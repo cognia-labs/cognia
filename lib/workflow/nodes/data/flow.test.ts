@@ -86,6 +86,46 @@ it.each(["io.http", "io.webhook.respond"])(
   }
 )
 
+describe("a manual start whose inputs share a name with run metadata", () => {
+  const ctx = (params: unknown, payload: unknown, parentRunId?: string) =>
+    ({
+      runId: "run",
+      workflowId: "workflow",
+      stepId: "step",
+      upstream: {},
+      params,
+      trigger: { workflowId: "workflow", kind: "trigger.manual", payload, originAt: 1 },
+      ...(parentRunId ? { lineage: { rootRunId: "run_0", parentRunId } } : {}),
+      log: jest.fn(),
+    }) as never
+
+  it("limits nested calls by the runs that called, not by an input named depth", async () => {
+    for (let n = 0; n < 10; n++) {
+      await getDb().workflowRuns.add({
+        id: `run_${n}`,
+        lineage: { rootRunId: "run_0", ...(n > 0 ? { parentRunId: `run_${n - 1}` } : {}) },
+      } as never)
+    }
+    const call = getExecutor("flow.subworkflow", 1)!
+    const params = { workflowId: "wf_missing" }
+    await expect(call.execute(ctx(params, { depth: 0 }, "run_9"))).rejects.toThrow(
+      "recursion depth 10 exceeds limit 10"
+    )
+    await expect(call.execute(ctx(params, { depth: 99 }, "run_8"))).rejects.toThrow(
+      "wf_missing is not deployed"
+    )
+  })
+
+  it("does not answer a held webhook named by an input", async () => {
+    jest.mocked(respondToWebhook).mockClear()
+    const result = await getExecutor("io.webhook.respond", 1)!.execute(
+      ctx({ body: "hi" }, { correlationId: "someone-elses-request" })
+    )
+    expect(result.output).toMatchObject({ body: "hi", deliveryDeferred: true })
+    expect(respondToWebhook).not.toHaveBeenCalled()
+  })
+})
+
 // Keep the original recovery fixture as an isolation regression.
 describe("the Brain-exit workflow fixture (ADR-0260 S5)", () => {
   const fixture = readFileSync(

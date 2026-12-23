@@ -126,6 +126,18 @@ describe("startWorkflowPreviewRun", () => {
     )
   })
 
+  it("starts every mode with the inputs entered in the editor", async () => {
+    const deps = previewDeps()
+    const inputs = { query: "V" }
+    const target = { workflowId: "wf_preview", inputs, triggeredBy }
+    await startWorkflowPreviewRun({ ...target, mode: "full" }, deps)
+    await startWorkflowPreviewRun({ ...target, mode: "from-step", stepId: "n_set" }, deps)
+    await startWorkflowPreviewRun({ ...target, mode: "single-step", stepId: "n_set" }, deps)
+    const triggers = jest.mocked(deps.runWorkflow).mock.calls.map(([run]) => run.trigger.payload)
+    expect(triggers).toEqual([inputs, inputs])
+    expect(deps.runSingleNode).toHaveBeenCalledWith(expect.objectContaining({ inputs }))
+  })
+
   it("refuses a workflow the Host does not have", async () => {
     const error = await rejection(
       startWorkflowPreviewRun(

@@ -45,7 +45,7 @@ function ctxWith(
 ): StepExecutionContext {
   const trigger: TriggerEvent = {
     workflowId: "wf",
-    kind: "trigger.manual",
+    kind: "trigger.team",
     payload: options.payload ?? {},
     originAt: 1,
     ...(options.binding ? { binding: options.binding } : {}),

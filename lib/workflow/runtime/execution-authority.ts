@@ -46,6 +46,7 @@ import type {
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
 import { getRunStepOutputs } from "./run-from-step"
 import { isWorkflowDeploymentControlPlaneEnabled } from "./feature-flags"
+import { startInputsOf } from "./start-inputs"
 import { isWorkflowTriggerPaused, WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
 import { resolveTeamWorkflowKnowledgeBaseIds } from "../nodes/teams/team-runtime-port"
 import { deriveExternalSessionPermission } from "@/lib/ai/agent/external/policy/permission-cascade"
@@ -420,13 +421,12 @@ export async function executeDeployedWorkflow(
 
   assertTriggerBinding(resolved.workflow, input.triggerId, input.triggerKind)
 
-  const runInput =
-    input.payload && typeof input.payload === "object" && "input" in input.payload
-      ? (input.payload as { input?: unknown }).input
-      : input.payload
   const inputSchema = resolved.version.interface.inputSchema
   if (inputSchema && Object.keys(inputSchema).length > 0) {
-    const validation = validateAgainstJsonSchema(inputSchema, runInput ?? {})
+    const validation = validateAgainstJsonSchema(
+      inputSchema,
+      startInputsOf(input.payload, inputSchema) ?? {}
+    )
     if (!validation.ok) {
       throw new WorkflowAdmissionError(
         "input-schema-violation",

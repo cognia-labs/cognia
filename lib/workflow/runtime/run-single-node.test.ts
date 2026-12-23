@@ -149,6 +149,18 @@ describe("runSingleNode", () => {
     expect(row?.triggeredBy).toEqual({ source: "ui", deviceId: "dev_phone" })
   })
 
+  it("hands the step the start inputs", async () => {
+    const workflow = chainWorkflow()
+    workflow.nodes[2] = setNode("n_c", "{{ $trigger.payload.query }}")
+    const result = await runSingleNode({
+      workflow,
+      nodeId: "n_c",
+      latestOutputs: { n_a: { value: "A" }, n_b: { value: "A" } },
+      inputs: { query: "V" },
+    })
+    expect(result.output).toMatchObject({ value: "V" })
+  })
+
   it("prefers pinned ancestor data over latest-run outputs", async () => {
     const wf: VisualWorkflow = { ...chainWorkflow(), pinData: { n_b: { value: "PINNED" } } }
     const r = await runSingleNode({

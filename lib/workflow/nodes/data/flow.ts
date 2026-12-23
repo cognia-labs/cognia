@@ -12,14 +12,15 @@ import { validateAgainstJsonSchema } from "../ai/schema-validate"
 import {
   MAX_SUBWORKFLOW_DEPTH,
   aggregateArray,
-  evalItemExpression,
   firstUpstream,
   isTruthy,
   nonRetryable,
   resolveAggregateInput,
 } from "../shared/executor-support"
 import type { AggregateParams } from "../shared/executor-support"
+import { evalItemExpression } from "../shared/item-expressions"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 // ── flow.set ──────────────────────────────────────────────────────────────
 registerNodeExecutor({
@@ -128,7 +129,7 @@ registerNodeExecutor({
 // ── data.aggregate ─────────────────────────────────────────────────────────
 // Real reduce/aggregate (D6③): collect / concat / merge-objects / group-by /
 // dedupe / numeric (sum·avg·min·max·count) / custom (reducer expression with
-// $acc·$item·$index). Input is a single array upstream, a single scalar
+// acc·item·index). Input is a single array upstream, a single scalar
 // (wrapped), or — on a fan-in — the set of all upstream outputs. The Dify
 // Variable Aggregator / n8n Aggregate+Merge analogue, but expression-driven.
 registerNodeExecutor({
@@ -469,6 +470,21 @@ registerNodeExecutor({
   },
 })
 
+/**
+ * How many runs called one another to reach this one. The lineage says so; the
+ * payload also holds the caller's inputs, which may have a `depth` of their own.
+ */
+async function subworkflowDepth(ctx: StepExecutionContext): Promise<number> {
+  const { getWorkflowRun } = await import("@/lib/db/workflows")
+  let depth = 0
+  let parentRunId = ctx.lineage?.parentRunId
+  while (parentRunId && depth < MAX_SUBWORKFLOW_DEPTH) {
+    depth += 1
+    parentRunId = (await getWorkflowRun(parentRunId))?.lineage?.parentRunId
+  }
+  return depth
+}
+
 registerNodeExecutor({
   kind: "flow.subworkflow",
   typeVersion: 1,
@@ -481,13 +497,7 @@ registerNodeExecutor({
     if (!workflowId) {
       throw nonRetryable("flow.subworkflow requires 'workflowId'")
     }
-    // Read the parent's depth from the trigger payload (default 0).
-    // The parent is whoever invoked us via runWorkflow; that runs path
-    // increments the depth before passing it along.
-    const parentDepth = Math.max(
-      0,
-      Number((ctx.trigger.payload as Record<string, unknown> | undefined)?.depth ?? 0)
-    )
+    const parentDepth = await subworkflowDepth(ctx)
     if (parentDepth >= MAX_SUBWORKFLOW_DEPTH) {
       throw nonRetryable(
         `flow.subworkflow: recursion depth ${parentDepth} exceeds limit ${MAX_SUBWORKFLOW_DEPTH}. ` +
@@ -583,8 +593,11 @@ registerNodeExecutor({
     const body = params.body ?? null
     const headers = params.headers ?? {}
 
-    const correlationId = (ctx.trigger.payload as { correlationId?: unknown } | undefined)
-      ?.correlationId
+    // Only a held request answers here; a manual start's payload is its inputs.
+    const correlationId =
+      ctx.trigger.kind === "trigger.manual"
+        ? undefined
+        : (ctx.trigger.payload as { correlationId?: unknown } | undefined)?.correlationId
     if (typeof correlationId === "string" && correlationId.length > 0) {
       // Serialize non-string bodies to JSON so the HTTP response carries a
       // real payload (the Rust side delivers the string verbatim).

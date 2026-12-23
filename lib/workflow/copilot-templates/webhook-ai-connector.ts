@@ -72,7 +72,7 @@ function buildGraph(slots: CopilotSlotValues): VisualWorkflow {
             systemPrompt:
               "Write a one-paragraph notification in plain English. Lead with severity, then title, then summary. Keep it under 80 words.",
             userPrompt:
-              "Severity: {{ $node['n_extract'].out.severity }}\nTitle: {{ $node['n_extract'].out.title }}\nSummary: {{ $node['n_extract'].out.summary }}",
+              "Severity: {{ $node['n_extract'].extracted.severity }}\nTitle: {{ $node['n_extract'].extracted.title }}\nSummary: {{ $node['n_extract'].extracted.summary }}",
             temperature: 0.2,
           },
           authoredBy: "ai",
@@ -88,7 +88,7 @@ function buildGraph(slots: CopilotSlotValues): VisualWorkflow {
           params: {
             adapterId,
             conversationKey,
-            content: "{{ $node['n_draft'].out.completion }}",
+            content: "{{ $node['n_draft'].completion }}",
           },
           authoredBy: "ai",
         },

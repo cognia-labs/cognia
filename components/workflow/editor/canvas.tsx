@@ -83,6 +83,7 @@ import { cn } from "@/lib/utils"
 import { takeCopilotRequest } from "@/lib/workflow/editor/copilot-handoff"
 import { DerivedWorkflowBanner } from "./derived-workflow-banner"
 import { ReproSessionBanner } from "./repro-session-banner"
+import { useRunInputs } from "./run-inputs"
 import { consumeRunReproHandoff } from "@/lib/workflow/runs/run-repro"
 
 /** The right rail's shipped width and floor, as percentages of the editor. */
@@ -563,6 +564,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
   }, [saving, readOnly, useStore, t, tValidation, tPlaybook])
 
   const [running, setRunning] = useState(false)
+  const { ask: askRunInputs, dialog: runInputsDialog } = useRunInputs(useStore)
   const handleRun = useCallback(
     async (options?: { startStepId?: string }) => {
       if (running) return
@@ -579,6 +581,8 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
         useStore.getState().requestProblemsPanel()
         return
       }
+      const inputs = await askRunInputs(options?.startStepId ? "partial" : "full")
+      if (!inputs) return
       if (diagnostics.warningCount > 0) {
         toast.warning(tDiag("runWithWarnings", { count: diagnostics.warningCount }))
       }
@@ -597,7 +601,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
         const trigger: TriggerEvent = {
           workflowId: wf.id,
           kind: "trigger.manual",
-          payload: {},
+          payload: inputs,
           originAt: Date.now(),
         }
         const result = await runWorkflow({
@@ -631,7 +635,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
         setRunning(false)
       }
     },
-    [running, dirty, toWorkflow, onRequestRun, t, tDiag, useStore]
+    [running, dirty, toWorkflow, onRequestRun, t, tDiag, useStore, askRunInputs]
   )
 
   const handleRevert = useCallback(async () => {
@@ -795,6 +799,8 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
         useStore.getState().requestProblemsPanel()
         return
       }
+      const inputs = await askRunInputs("partial")
+      if (!inputs) return
       if (diagnostics.warningCount > 0) {
         toast.warning(tDiag("runWithWarnings", { count: diagnostics.warningCount }))
       }
@@ -809,7 +815,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
         }
         const wf = toWorkflow()
         toastId = toast.loading(`${t("running")} ${wf.name}`)
-        const result = await runSingleNode({ workflow: wf, nodeId })
+        const result = await runSingleNode({ workflow: wf, nodeId, inputs })
         const feedback = classifyRunResultFeedback(result.status)
         if (feedback.tone === "success") {
           toast.success(t(feedback.key), { id: toastId })
@@ -830,7 +836,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
         setRunning(false)
       }
     },
-    [running, dirty, toWorkflow, onRequestRun, t, tDiag, useStore]
+    [running, dirty, toWorkflow, onRequestRun, t, tDiag, useStore, askRunInputs]
   )
 
   const requestedRunSingleStepId = useStore((s) => s.requestedRunSingleStepId)
@@ -1408,6 +1414,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
         onEditEdgeLabel={ctxEditEdgeLabel}
         onPaste={ctxPaste}
       />
+      {runInputsDialog}
     </div>
   )
 }

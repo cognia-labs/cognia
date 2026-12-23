@@ -75,13 +75,13 @@ export interface WorkflowImportInputProps {
   onImportFiles: (files: FileList) => void
 }
 
-/** The hidden JSON picker behind the header's Import button. */
+/** The hidden picker behind the header's Import button: workflow JSON, or a Dify export (YAML). */
 export function WorkflowImportInput({ inputRef, onImportFiles }: WorkflowImportInputProps) {
   return (
     <input
       ref={inputRef}
       type="file"
-      accept="application/json,.json"
+      accept="application/json,.json,application/yaml,.yml,.yaml"
       multiple
       className="hidden"
       data-testid="workflow-import-input"

@@ -67,6 +67,9 @@ function deps(overrides: Partial<EditorPreviewDeps> = {}) {
   })
   const base = {
     authority: jest.fn((): "local" | "host" => "host"),
+    askInputs: jest.fn(
+      async (_scope: "full" | "partial"): Promise<Record<string, unknown> | undefined> => ({})
+    ),
     persist,
     awaitHostWrites: jest.fn(
       async (_workflowId: string, _options: { timeoutMs: number; pollMs?: number }) => ({
@@ -131,6 +134,37 @@ describe("startEditorPreviewRun", () => {
     ])
     // Nothing was dirty, so nothing was saved.
     expect(d.persist).not.toHaveBeenCalled()
+  })
+
+  it("carries the start inputs to the Host and to a local run", async () => {
+    const inputs = { query: "V" }
+    const askInputs = jest.fn(async () => inputs)
+    const paired = deps({ askInputs })
+    await startEditorPreviewRun(createEditorStore(buildWorkflow()), { mode: "full" }, paired)
+    expect(paired.callHost).toHaveBeenCalledWith("workflow_preview_run", {
+      workflowId: "wf_mobile",
+      mode: "full",
+      inputs,
+    })
+    const local = deps({ askInputs, authority: () => "local" })
+    await startEditorPreviewRun(
+      createEditorStore(buildWorkflow()),
+      { mode: "from-step", stepId: "n_end" },
+      local
+    )
+    expect(local.startLocal.mock.calls[0][0]).toMatchObject({ mode: "from-step", inputs })
+    expect(askInputs.mock.calls).toEqual([["full"], ["partial"]])
+  })
+
+  it("saves and starts nothing when the start input form was closed", async () => {
+    const store = createEditorStore(buildWorkflow())
+    store.getState().setName("Edited on the phone")
+    const d = deps({ askInputs: async () => undefined })
+    await expect(startEditorPreviewRun(store, { mode: "full" }, d)).resolves.toEqual({
+      status: "cancelled",
+    })
+    expect(d.persist).not.toHaveBeenCalled()
+    expect(d.callHost).not.toHaveBeenCalled()
   })
 
   it("saves again when the editor changed during the first save", async () => {

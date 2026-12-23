@@ -121,18 +121,21 @@ while (completed.size + skipped.size < validated.nodes.length) {
 }
 ```
 
-`scheduleOne(stepId)` (`orchestrator.ts:319-440`): disabled-node skip + propagate (`:325-331`); gather `upstreamMap` from `stepOutputs` then cache (`:334-342`); `runStep` (`:347-360`); on success record output / `lastCompletedStepId` / persist / hooks (`:361-384`); branch routing via `result.decision` skips non-chosen edge targets (`:388-397`); then `errorPolicy` handling — branch (`:407-420`) / continue (`:425-431`) / stop default sets `firstFailure` + `ac.abort` (`:433-438`).
+`scheduleOne(stepId)` (`orchestrator.ts:319-440`): disabled-node skip, which leaves its outgoing connections (`:325-331`); gather `upstreamMap` from `stepOutputs` then cache (`:334-342`); `runStep` (`:347-360`); on success record output / `lastCompletedStepId` / persist / hooks (`:361-384`); `completionFollowsEdge` picks the outgoing edges to follow and the targets of the others are skipped, in the same synchronous block that marks the step completed, so a parallel step can never start an untaken branch; then `errorPolicy` handling — branch (`:407-420`) / continue (`:425-431`) / stop default sets `firstFailure` + `ac.abort` (`:433-438`).
 
 ### Branch skip and re-convergence
 
-`isErrorEdge` (`orchestrator.ts:546-548`) is `sourceHandle === "error" || data.kind === "error"`. `propagateSkip` (`:555-571`) is a transitive BFS skip that **stops** when a downstream node still has a non-skipped parent, so branches can re-converge:
+`completionFollowsEdge` (`lib/workflow/runtime/node-failure.ts`) decides per outgoing edge. A step that succeeded never takes its error edges (`isErrorEdge`: `sourceHandle === "error" || data.kind === "error"`), and a failure routed to the error branch takes only those. A `decision` follows the edges whose handle or label matches it. An edge with neither is followed when the kind declares no decision handles (such as `ai.classify`) and counts as `default` when it does (`flow.branch`, `flow.switch`, approvals). Loop bodies route the same way.
 
-```ts
-// lib/workflow/runtime/orchestrator.ts:560-566
-const liveParents = edges.filter(e => e.target === id && e.source !== startId && !skipped.has(e.source))
-if (liveParents.length > 0 && id !== startId) continue
-skipped.add(id)
-```
+`createEdgeFlow` (`lib/workflow/runtime/edge-flow.ts`) tracks which connections a run still follows. A connection is dead once its source is skipped or completed without following it, and a step is skipped only when **every** connection into it is dead. It judges connections rather than source steps because a decision that completed still has routes it did not take. So these all run the shared step:
+
+- an if-then whose optional branch rejoins the main path, whichever way the decision goes;
+- an error branch that rejoins the success path;
+- several triggers wired into one step, whichever of them fired.
+
+A connection that was not taken adds nothing to the shared step's upstream outputs, and an `any` or `race` join does not count it as an arrival. The same rule covers `errorPolicy: "continue"`, disabled steps and branches a race join cancelled: whatever only they feed is skipped, and the rest runs. Every loop iteration keeps its own tracker.
+
+A run bounded to part of the graph ("Run from here", "Run this step") considers only the triggers inside that part.
 
 `computeTerminalNodes` (`orchestrator.ts:573-578`) selects nodes with no outgoing edges that are not `trigger.*`.
 
@@ -317,7 +320,7 @@ Contrast: `startStepId` runs target + ALL descendants; `runSingleNode` runs targ
 - Cancellation is out-of-band via `run-cancel-registry` and manifests as `failed`.
 - Secret resolver is a no-op in web (`Noop`); `tauri-bridge` persist/reload/ack are no-ops in web, so web crash recovery relies on the Dexie event log alone.
 - Idempotency key is `stepId`, run-scoped by `hydrate(runId)`.
-- Back-edges are excluded from `stepDeps` so loop/wait cycles don't deadlock; `propagateSkip` won't skip a node with a live parent (branch re-convergence); determinism comes from the stable topo-queue sort.
+- Back-edges are excluded from `stepDeps` so loop/wait cycles don't deadlock; a step is skipped only when every connection into it is dead (branch re-convergence); determinism comes from the stable topo-queue sort.
 
 ## See also
 

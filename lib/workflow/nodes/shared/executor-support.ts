@@ -42,7 +42,7 @@ import type {
   WorkflowNodeKind,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { evaluateWorkflowScript } from "./script-runtime"
-import { resolveExpression } from "@/lib/workflow/runtime/expression"
+import { evalItemExpression } from "./item-expressions"
 import { deleteSkill } from "@/lib/db/skills"
 import { deleteCharacter } from "@/lib/db/characters"
 import { deleteTeam } from "@/lib/db/teams"
@@ -964,24 +964,6 @@ export function firstUpstream(ctx: StepExecutionContext): unknown {
   return values.length > 0 ? values[0] : undefined
 }
 
-/**
- * Evaluate a per-item transform expression. Item exposed as `$item`. Falls
- * back to the raw item when the expression is empty.
- */
-export function evalItemExpression(
-  expression: string,
-  item: unknown,
-  ctx: StepExecutionContext
-): unknown {
-  if (!expression) return item
-  return resolveExpression(expression, {
-    upstream: { ...ctx.upstream, $item: item },
-    trigger: ctx.trigger,
-    staticData: {},
-    params: ctx.params as Record<string, unknown>,
-  })
-}
-
 /** Stable key for value-equality (order-insensitive object keys). */
 export function stableKey(value: unknown): string {
   const seen = new WeakSet<object>()
@@ -1007,12 +989,12 @@ export type AggregateOperation =
 
 export interface AggregateParams {
   operation?: AggregateOperation
-  /** group-by / dedupe: per-item key expression (without `{{ }}`). */
+  /** group-by / dedupe: per-item key expression, e.g. `{{ $item.category }}`. */
   keyExpression?: string
   /** numeric: per-item value expression; empty ⇒ the item itself. */
   numericField?: string
   numericOp?: "sum" | "avg" | "min" | "max" | "count"
-  /** custom: reducer expression with `$acc`/`$item`/`$index` in scope. */
+  /** custom: JS reducer expression with `acc`/`item`/`index` in scope. */
   reducerExpression?: string
   /** custom: seed accumulator. */
   initialValue?: unknown

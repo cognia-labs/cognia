@@ -30,6 +30,16 @@ description: 所有已发布工作流统一由一个共享类型化 runner 执�
 - 校验现在拒绝所有环（配套的 topo-sort 变更）：旧的「授权回边」容忍度让永不迭代的图通过校验。迭代唯一由 `flow.loop` v2 容器表达。
 - 链式载荷携带来源运行的完整输出；消费方经 `$trigger.payload.output`（或触发节点自身的透传输出）读取。
 
+## 修订（2026-12-23）：启动输入只在一处读取
+
+手动启动的运行有两种输入位置：IM、配对设备、调度器和编辑器把输入直接作为 payload，HTTP API、MCP、类型化 runner、应用和 `flow.subworkflow` 则放在 `payload.input` 下。同一个引用无法在所有入口生效，写错的那个会静默解析为空。
+
+- **启动输入统一用 `$trigger.payload.<字段>` 引用，适用于所有入口。** 运行开始时，`withStartInputs`（`lib/workflow/runtime/start-inputs.ts`）把输入放到步骤所见的 payload 上。运行记录仍保存入口传来的原始 payload，供重试、恢复和应用绑定读取。声明的 schema 也按同一读法校验。
+- **`$trigger.payload.input.<字段>` 继续可用**，以此保存的工作流无论从哪个入口启动都能运行。
+- **输入优先于入口附带的同名记录**（`source`、`appId`、`depth` 等）。引擎代码从运行记录或谱系读取这些值：子工作流深度按谱系计算，`trigger.manual` 上的 `chainDepth` 与 `correlationId` 被忽略。
+- **名为 `input` 的启动字段**同样用 `$trigger.payload.input` 读取。声明了该字段的工作流经 API 启动时，得到的是该字段的值，不再是整个输入对象。
+- **编辑器在运行前询问已声明的输入**，桌面端、手机端以及针对配对 Host 的运行都是如此（`workflow_preview_run` 接受可选的 `inputs`）。
+
 ## 参考
 
 - `docs/plans/2026-07-16-workflow-linkage-remediation.md` —— 驱动本决策的审计。

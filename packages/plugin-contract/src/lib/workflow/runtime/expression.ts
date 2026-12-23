@@ -4,8 +4,8 @@
  * The visual editor lets users wire data between nodes using mustache-style
  * expressions:
  *
- *     {{ $node['n_start'].out.timestamp }}
- *     {{ $nodes['n_anywhere'].out.value }}
+ *     {{ $node['n_start'].timestamp }}
+ *     {{ $nodes['n_anywhere'].value }}
  *     {{ $trigger.payload.text }}
  *     {{ $static.counter }}
  *
@@ -18,11 +18,21 @@
  *     <accessor>   := .<field>  | ['<key>']  | ["<key>"]  | [<index>]
  *     <expression> := <token>(<accessor>)*
  *
- * `$node[...]` reads DIRECT predecessors only (an edge must point at the
- * consumer). `$nodes[...]` reads ANY node that has already completed in this
- * run — best-effort: a node that hasn't completed (or is skipped, or runs
- * later in the topological order) yields `undefined` rather than throwing, so
- * authors must ensure a path orders the producer before the consumer.
+ * `$node[...]` reads a direct predecessor's output, or else any node that has
+ * already completed in this run, because the editor offers every ancestor
+ * under `$node`. `$nodes[...]` reads the completed nodes only. Both are
+ * best-effort: a node that hasn't completed (or is skipped, or runs later in
+ * the topological order) yields `undefined` rather than throwing, so authors
+ * must ensure a path orders the producer before the consumer.
+ *
+ * Accessors address the node's raw output, with no wrapper level. Workflows
+ * saved from earlier templates write `$node['id'].out.field`; there `.out`
+ * means the whole output, unless that output has an `out` field of its own.
+ *
+ * `$trigger.payload.<field>` reads a start input of a manually started run,
+ * however it was started. Workflows built for the API or an app may write
+ * `$trigger.payload.input.<field>`; there `.input` is passed over, unless the
+ * payload holds that path as written.
  *
  * The grammar is intentionally tiny — everything else (string concat,
  * arithmetic, ternaries) belongs in a `data.template` or `data.code` node,
@@ -38,7 +48,7 @@
 import type { TriggerEvent } from "../../../types/workflow/visual"
 
 export interface ExpressionScope {
-  /** Outputs from upstream nodes, keyed by node id. */
+  /** Outputs from the direct predecessors, keyed by node id. */
   upstream: Record<string, unknown>
   /** The current run's trigger event. */
   trigger: TriggerEvent
@@ -50,9 +60,10 @@ export interface ExpressionScope {
   variables?: Record<string, string>
   /**
    * Outputs of EVERY node completed so far in this run, keyed by node id —
-   * the `{{ $nodes['id'] }}` global scope. Optional: contexts that only carry
+   * the `{{ $nodes['id'] }}` global scope, and where `$node` finds an ancestor
+   * further back than a direct predecessor. Optional: contexts that only carry
    * direct-predecessor data (older callers, isolated tests) simply resolve
-   * every `$nodes` reference to `undefined`.
+   * such references to `undefined`.
    */
   nodes?: Record<string, unknown>
 }
@@ -144,9 +155,12 @@ export function parseExpression(input: string): Segment[] {
   return result
 }
 
+function hasOwnField(value: unknown, key: string | number): boolean {
+  return value != null && Object.hasOwn(Object(value), key)
+}
+
 function ownValue(value: unknown, key: string | number): unknown {
-  if (value == null || !Object.hasOwn(Object(value), key)) return undefined
-  return (value as Record<string, unknown>)[key]
+  return hasOwnField(value, key) ? (value as Record<string | number, unknown>)[key] : undefined
 }
 
 /**
@@ -161,16 +175,20 @@ export function evalToken(expr: string, scope: ExpressionScope): unknown {
 
   const head = tokens[0]
   let cursor: unknown
-  if (head.kind === "node") {
-    // $node['n_id']
-    cursor = ownValue(scope.upstream, head.id)
-  } else if (head.kind === "nodes") {
-    // $nodes['n_id'] — any completed node this run (best-effort global read).
-    cursor = ownValue(scope.nodes, head.id)
+  let accessorStart = 1
+  if (head.kind === "node" || head.kind === "nodes") {
+    const source =
+      head.kind === "node" && hasOwnField(scope.upstream, head.id) ? scope.upstream : scope.nodes
+    cursor = ownValue(source, head.id)
+    const first = tokens[1]
+    if (first?.kind === "field" && first.name === "out" && !hasOwnField(cursor, "out")) {
+      accessorStart = 2
+    }
   } else if (head.kind === "ident") {
     switch (head.name) {
       case "$trigger":
         cursor = scope.trigger
+        if (passesOverInput(tokens, scope.trigger)) tokens.splice(2, 1)
         break
       case "$static":
         cursor = scope.staticData
@@ -193,7 +211,7 @@ export function evalToken(expr: string, scope: ExpressionScope): unknown {
   } else {
     return undefined
   }
-  for (let i = 1; i < tokens.length; i++) {
+  for (let i = accessorStart; i < tokens.length; i++) {
     if (cursor === null || cursor === undefined) return undefined
     const t = tokens[i]
     if (t.kind === "field" || t.kind === "key") {
@@ -204,6 +222,21 @@ export function evalToken(expr: string, scope: ExpressionScope): unknown {
     }
   }
   return cursor
+}
+
+const fieldName = (token: Token | undefined): string | undefined =>
+  token?.kind === "field" || token?.kind === "key" ? token.name : undefined
+
+/** Whether `$trigger.payload.input.<field>` names a start input the payload holds directly. */
+function passesOverInput(tokens: Token[], trigger: TriggerEvent): boolean {
+  const [payload, input, field] = tokens.slice(1, 4).map(fieldName)
+  return (
+    payload === "payload" &&
+    input === "input" &&
+    field !== undefined &&
+    trigger.kind === "trigger.manual" &&
+    !hasOwnField(ownValue(trigger.payload, "input"), field)
+  )
 }
 
 type Token =

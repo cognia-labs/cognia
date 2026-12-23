@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import type { AskRunInputs } from "@/components/workflow/editor/run-inputs"
 import { impact } from "@/lib/capacitor/haptics"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import {
@@ -29,6 +30,8 @@ import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 export interface UseMobilePreviewRunOptions {
   /** Blocking diagnostics stopped the run; show where they are. */
   onBlocked?: () => void
+  /** Asks for the workflow's start inputs. */
+  askInputs: AskRunInputs
 }
 
 export interface MobilePreviewRun {
@@ -38,7 +41,7 @@ export interface MobilePreviewRun {
 
 export function useMobilePreviewRun(
   store: EditorStore,
-  options: UseMobilePreviewRunOptions = {}
+  options: UseMobilePreviewRunOptions
 ): MobilePreviewRun {
   const t = useTranslations("mobile.workflow.editor")
   const tDiag = useTranslations("workflows.diagnostics")
@@ -47,10 +50,10 @@ export function useMobilePreviewRun(
   // The state drives the button; the ref refuses a second run started in the
   // same tick, before React has re-rendered with `running`.
   const runningRef = useRef(false)
-  const onBlockedRef = useRef(options.onBlocked)
+  const optionsRef = useRef(options)
   useEffect(() => {
-    onBlockedRef.current = options.onBlocked
-  }, [options.onBlocked])
+    optionsRef.current = options
+  }, [options])
 
   const run = useCallback(
     async (request: EditorPreviewRequest) => {
@@ -58,14 +61,17 @@ export function useMobilePreviewRun(
       runningRef.current = true
       setRunning(true)
       try {
-        const outcome = await startEditorPreviewRun(store, request)
+        const { askInputs } = optionsRef.current
+        const outcome = await startEditorPreviewRun(store, request, { askInputs })
         switch (outcome.status) {
+          case "cancelled":
+            return
           case "blocked":
             toast.error(tDiag("blockedRunTitle"), {
               description: tDiag("blockedRunSummary", { count: outcome.errorCount }),
             })
             store.getState().requestProblemsPanel()
-            onBlockedRef.current?.()
+            optionsRef.current.onBlocked?.()
             return
           case "host-pending":
             toast.message(t("previewHostPending"))

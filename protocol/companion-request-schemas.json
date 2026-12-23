@@ -24379,6 +24379,11 @@
         "stepId": {
           "type": "string",
           "minLength": 1
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Start inputs, read by nodes as fields of $trigger.payload."
         }
       },
       "additionalProperties": false

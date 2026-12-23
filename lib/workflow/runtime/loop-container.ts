@@ -34,10 +34,8 @@
  */
 
 import type {
-  StepExecutionResult,
   TriggerEvent,
   VisualWorkflow,
-  WorkflowEdge,
   WorkflowNode,
   WorkflowRetryPolicy,
   WorkflowRunLineage,
@@ -55,7 +53,9 @@ import { nanoid } from "nanoid"
 import { runStep, stepExecutionMetaOf } from "./step-executor"
 import { applyNodeRiskGate } from "./risk-gate"
 import { getGlobalRunGate } from "./run-concurrency-gate"
-import { buildErrorOutput, resolveNodeFailure } from "./node-failure"
+import { createEdgeFlow } from "./edge-flow"
+import { buildErrorOutput, isErrorEdge, resolveNodeFailure } from "./node-failure"
+import { createWorkflowGraphIndex, type WorkflowGraphIndex } from "./topo-sort"
 
 /** Hard ceiling on iterations regardless of params (runaway-while backstop). */
 const LOOP_HARD_CAP = 100_000
@@ -70,10 +70,9 @@ export interface RunLoopContainerInput {
   /** Upstream outputs visible to the container (and to its body). */
   upstream: Record<string, unknown>
   /**
-   * Global `$nodes['id']` scope — every TOP-LEVEL node completed before this
-   * container was scheduled. Passed through to body steps so non-adjacent
-   * reads work inside loops too. Body-internal outputs are NOT merged in
-   * (iteration-local data rides `$node` / `$item` as before).
+   * Global `$nodes['id']` scope — every node completed before this container
+   * was scheduled. Body steps also see what their own iteration has completed
+   * so far, so non-adjacent reads work inside loops too.
    */
   nodesOutputs?: Record<string, unknown>
   runId: string
@@ -131,7 +130,10 @@ export async function runLoopContainer(
 
   const children = workflow.nodes.filter((n) => n.parentId === loopId)
   const childIds = new Set(children.map((n) => n.id))
-  const childEdges = workflow.edges.filter((e) => childIds.has(e.source) && childIds.has(e.target))
+  const bodyGraph = createWorkflowGraphIndex({
+    nodes: children,
+    edges: workflow.edges.filter((e) => childIds.has(e.source) && childIds.has(e.target)),
+  })
 
   // Resolve the container's own params (source/times/while are expressions).
   // `while` re-evaluates its condition per round, so it is resolved lazily.
@@ -145,6 +147,7 @@ export async function runLoopContainer(
     staticData,
     params: rawParams as Record<string, unknown>,
     variables: workflow.variables ?? {},
+    ...(input.nodesOutputs ? { nodes: input.nodesOutputs } : {}),
   }
 
   const mode = rawParams.mode ?? "forEach"
@@ -219,7 +222,7 @@ export async function runLoopContainer(
       loopId,
       iterationIndex: index,
       children,
-      childEdges,
+      bodyGraph,
       extraUpstream,
       staticData,
     })
@@ -240,6 +243,7 @@ export async function runLoopContainer(
       produced = resolveExpression(rawParams.output, {
         ...scopeBase,
         upstream: { ...input.upstream, ...sub.outputs, ...extraUpstream },
+        nodes: { ...input.nodesOutputs, ...sub.outputs },
       })
     }
     return { item: produced, contributed: true, brokeLoop: false }
@@ -430,7 +434,8 @@ interface RunSubgraphInput extends RunLoopContainerInput {
   loopId: string
   iterationIndex: number
   children: WorkflowNode[]
-  childEdges: WorkflowEdge[]
+  /** The children and the edges between them. */
+  bodyGraph: WorkflowGraphIndex
   /** `$item` / `$loop` idents for this iteration. */
   extraUpstream: Record<string, unknown>
   /** Shared accumulator (mutated in place by flow.set children). */
@@ -444,15 +449,16 @@ interface SubgraphResult {
 }
 
 async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
-  const { children, childEdges, loopId, iterationIndex } = input
+  const { children, bodyGraph, loopId, iterationIndex } = input
   const gate = getGlobalRunGate()
-
-  const deps = new Map<string, Set<string>>()
-  for (const n of children) deps.set(n.id, new Set())
-  for (const e of childEdges) deps.get(e.target)?.add(e.source)
 
   const completed = new Set<string>()
   const skipped = new Set<string>()
+  const edgeFlow = createEdgeFlow(bodyGraph, skipped, (id) => {
+    if (completed.has(id) || skipped.has(id)) return false
+    skipped.add(id)
+    return true
+  })
   const outputs: Record<string, unknown> = {}
   const inflight = new Map<string, Promise<void>>()
   let loopSignal: "break" | "continue" | null = null
@@ -461,34 +467,16 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
   // scope's. Never shared across iterations: each item is approved on its own.
   const approvedApprovals = new Set(input.approvedApprovalIds)
 
-  const skipDownstream = (startId: string) => {
-    const stack = [startId]
-    while (stack.length > 0) {
-      const id = stack.pop()!
-      if (skipped.has(id)) continue
-      const liveParents = childEdges
-        .filter((e) => e.target === id)
-        .map((e) => e.source)
-        .filter((p) => p !== startId && !skipped.has(p))
-      if (liveParents.length > 0 && id !== startId) continue
-      skipped.add(id)
-      for (const e of childEdges.filter((e) => e.source === id)) stack.push(e.target)
-    }
-  }
-
   const isReady = (id: string): boolean => {
     if (completed.has(id) || skipped.has(id) || inflight.has(id)) return false
     if (firstError || loopSignal) return false
-    for (const dep of deps.get(id) ?? []) {
-      if (!completed.has(dep) && !skipped.has(dep)) return false
-    }
-    return true
+    return edgeFlow.incoming(id).every((e) => completed.has(e.source) || skipped.has(e.source))
   }
 
   const runChild = async (child: WorkflowNode): Promise<void> => {
     if (child.data.disabled) {
       skipped.add(child.id)
-      skipDownstream(child.id)
+      edgeFlow.leave([child.id])
       return
     }
     // Nested container — recurse with a namespaced id so its cache key and
@@ -500,6 +488,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
           ...input,
           node: child,
           upstream: { ...input.upstream, ...outputs, ...input.extraUpstream },
+          nodesOutputs: { ...input.nodesOutputs, ...outputs },
           cache: new PrefixedCache(input.cache, `${loopId}#${iterationIndex}#`),
           approvedApprovalIds: approvedApprovals,
         })
@@ -512,19 +501,18 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
     }
 
     const upstreamMap: Record<string, unknown> = {}
-    for (const e of childEdges) {
-      if (e.target !== child.id) continue
-      if (skipped.has(e.source)) continue
-      if (e.source in outputs) upstreamMap[e.source] = outputs[e.source]
+    for (const e of edgeFlow.incoming(child.id)) {
+      if (edgeFlow.isLive(e) && e.source in outputs) upstreamMap[e.source] = outputs[e.source]
     }
     // Children can also reference the container's own upstream nodes.
     Object.assign(upstreamMap, { ...input.upstream, ...upstreamMap })
 
     const memoKey = iterationCacheKey(loopId, iterationIndex, child.id)
     /** Persist a handled failure WITH its route so a resume replays it as-is. */
-    const recordHandled = async (output: unknown, err: unknown, routing?: StepRouting) => {
+    const recordHandled = async (output: unknown, err: unknown, routing: StepRouting = {}) => {
       outputs[child.id] = output
       completed.add(child.id)
+      edgeFlow.complete(child, routing)
       input.cache.set(memoKey, output, routing)
       await input.logger.stepCompleted(
         child.id,
@@ -554,7 +542,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
         node: child,
         trigger: input.trigger,
         upstream: upstreamMap,
-        ...(input.nodesOutputs ? { nodesOutputs: input.nodesOutputs } : {}),
+        nodesOutputs: { ...input.nodesOutputs, ...outputs },
         runId: input.runId,
         signal: input.signal,
         cache: input.cache,
@@ -577,13 +565,10 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       if (child.type === "action.approval.request" && isApproved(result.decision)) {
         approvedApprovals.add(child.id)
       }
-      // A replayed handled failure routes exactly as it did when it happened.
-      if (result.route !== undefined) {
-        for (const e of childEdges.filter((e) => e.source === child.id)) {
-          if (result.route === "halt" || !isErrorEdgeOf(e)) skipDownstream(e.target)
-        }
-        return
-      }
+      // Same routing as the top level: a replayed handled failure routes as it
+      // did when it happened, and leaves no output for the steps below.
+      edgeFlow.complete(child, result)
+      if (result.route !== undefined) return
 
       // Accumulator semantics — flow.set children write into the shared
       // staticData so later iterations (and the while condition) see it.
@@ -598,17 +583,6 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       const sig = (result.output as { __loopSignal?: string } | undefined)?.__loopSignal
       if (sig === "break" || sig === "continue") {
         loopSignal = sig
-        return
-      }
-
-      // Branch routing inside the body (same handle-first key as top level).
-      const decision = await Promise.resolve(resultDecision(result))
-      if (decision !== undefined) {
-        const chosen = new Set(Array.isArray(decision) ? decision : [decision])
-        for (const e of childEdges.filter((e) => e.source === child.id)) {
-          const routeKey = e.sourceHandle ?? e.label ?? "default"
-          if (!chosen.has(routeKey) && chosen.size > 0) skipDownstream(e.target)
-        }
       }
     } catch (err) {
       // Per-node error handling mirrors the top-level orchestrator catch.
@@ -629,17 +603,10 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
         await recordHandled(failure.defaultValue, err)
         return
       }
-      if (failure.mode === "errorBranch") {
-        const outgoing = childEdges.filter((e) => e.source === child.id)
-        const errorEdges = outgoing.filter(isErrorEdgeOf)
-        if (errorEdges.length > 0) {
-          await recordHandled(buildErrorOutput(err), err, { route: "error" })
-          for (const e of outgoing) {
-            if (!isErrorEdgeOf(e)) skipDownstream(e.target)
-          }
-          return
-        }
-        // No error edge inside the body → fall through to fail the iteration.
+      // No error edge inside the body → fall through to fail the iteration.
+      if (failure.mode === "errorBranch" && edgeFlow.outgoing(child.id).some(isErrorEdge)) {
+        await recordHandled(buildErrorOutput(err), err, { route: "error" })
+        return
       }
       if (!firstError) firstError = err
     } finally {
@@ -672,17 +639,8 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
   return { signal: loopSignal ?? "completed", outputs }
 }
 
-function isErrorEdgeOf(e: WorkflowEdge): boolean {
-  return e.sourceHandle === "error" || e.data?.kind === "error"
-}
-
 function isApproved(decision: string | string[] | undefined): boolean {
   return Array.isArray(decision) ? decision.includes("approved") : decision === "approved"
-}
-
-/** `runStep` result decision passthrough (kept tiny for clarity). */
-function resultDecision(r: { decision?: StepExecutionResult["decision"] }) {
-  return r.decision
 }
 
 /**

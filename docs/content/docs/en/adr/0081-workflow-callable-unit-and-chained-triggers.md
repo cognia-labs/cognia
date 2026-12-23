@@ -79,6 +79,27 @@ entry of `kind:"workflow"`. Two of these interfaces no longer matched the delive
 - The chain payload carries the source run's full output; consumers read it via
   `$trigger.payload.output` (or the trigger node's own passthrough output).
 
+## Amendment (2026-12-23) — start inputs are read in one place
+
+A manually started run received its inputs as the payload from IM, a paired device, the
+scheduler and the editor, and under `payload.input` from the HTTP API, MCP, the typed runner,
+apps and `flow.subworkflow`. One reference could not work everywhere, and the wrong one
+resolved to nothing without an error.
+
+- **`$trigger.payload.<field>` is the reference for a start input, from every entry point.**
+  `withStartInputs` (`lib/workflow/runtime/start-inputs.ts`) puts the inputs on the payload the
+  steps see when the run starts. The run row keeps the payload as the starter sent it, which
+  retries, resume and app bindings read. The declared schema is checked against the same reading.
+- **`$trigger.payload.input.<field>` keeps working** for workflows saved with it, whichever way
+  they are started.
+- **An input wins over what a starter records beside it** (`source`, `appId`, `depth`, …). Engine
+  code reads those from the run row or the lineage: subworkflow depth is counted from the
+  lineage, and `chainDepth` and `correlationId` are ignored on `trigger.manual`.
+- **A start field named `input`** is read as `$trigger.payload.input` too. A workflow that
+  declares one and is started through the API gets that field, no longer the whole input object.
+- **The editor asks for declared inputs before it runs**, on the desktop, on the phone and
+  against a paired Host (`workflow_preview_run` takes an optional `inputs`).
+
 ## References
 
 - `docs/plans/2026-07-16-workflow-linkage-remediation.md` — the audit that drove this.

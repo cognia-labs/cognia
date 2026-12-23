@@ -10,8 +10,9 @@
  *
  * Pure functions over the top-level edge list (callers pre-filter loop-body
  * and back edges). Known limitation: a node inside a losing scope that ALSO
- * feeds a consumer outside the join cone gets cancelled with its branch —
- * authors should fan such nodes out before the racing section.
+ * feeds a consumer outside the join cone gets cancelled with its branch, and
+ * what only it feeds is skipped — authors should fan such nodes out before the
+ * racing section.
  */
 
 export interface ScopeEdge {

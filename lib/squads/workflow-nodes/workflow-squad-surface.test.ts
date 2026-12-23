@@ -1,16 +1,21 @@
 /** @jest-environment node */
 import type {
   StepExecutionContext,
+  WorkflowNodeKind,
   WorkflowTriggerBinding,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { workflowSquadSurface } from "./workflow-squad-surface"
 
-function ctx(binding?: WorkflowTriggerBinding, payload: Record<string, unknown> = {}) {
+function ctx(
+  binding?: WorkflowTriggerBinding,
+  payload: Record<string, unknown> = {},
+  kind: WorkflowNodeKind = "trigger.team"
+) {
   return {
     runId: "run_outer",
     trigger: {
       workflowId: "wf",
-      kind: "trigger.manual",
+      kind,
       payload,
       originAt: 1,
       ...(binding ? { binding } : {}),
@@ -57,6 +62,12 @@ describe("workflowSquadSurface", () => {
     expect(resolveKnowledgeAccess).toHaveBeenCalledWith(context)
     await expect(
       workflowSquadSurface(ctx(undefined, { chainDepth: "3" }), none)
+    ).resolves.not.toHaveProperty("triggerChainDepth")
+  })
+
+  it("does not take a start input for the fan-out depth", async () => {
+    await expect(
+      workflowSquadSurface(ctx(undefined, { chainDepth: -100 }, "trigger.manual"), none)
     ).resolves.not.toHaveProperty("triggerChainDepth")
   })
 })

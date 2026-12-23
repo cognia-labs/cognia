@@ -13,6 +13,7 @@ import { getDb, withDbReopenRetry } from "@/lib/db/schema"
 import { upsertSkillByCanonicalId, workflowSkillBody } from "@/lib/db/skills"
 import { recordTombstones } from "@/lib/db/tombstones"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { derivePublishedInterface } from "@/lib/workflow/definition/published-interface"
 import { assertWorkflowWritable } from "@/lib/workflow/definition/read-only"
 import { assertWorkflowPublishable } from "@/lib/workflow/publish/publish-validation"
 import {
@@ -52,29 +53,6 @@ export function toolNameForWorkflow(workflow: Pick<VisualWorkflow, "name">): str
     .replace(/^_+|_+$/g, "")
     .slice(0, 40)
   return `wf_${slug || "workflow"}`
-}
-
-/** Scan the canvas for its declared callable input/output schemas. */
-export function derivePublishedInterface(workflow: VisualWorkflow): WorkflowInterface {
-  let inputSchema: Record<string, unknown> | undefined
-  let outputSchema: Record<string, unknown> | undefined
-  const hasProps = (schema: unknown): schema is Record<string, unknown> =>
-    Boolean(schema) && typeof schema === "object" && Object.keys(schema as object).length > 0
-
-  for (const node of workflow.nodes) {
-    const params = (node.data?.params ?? {}) as Record<string, unknown>
-    if (node.type === "trigger.manual" && hasProps(params.inputSchema)) {
-      inputSchema = params.inputSchema
-    }
-    if (node.type === "io.output" && hasProps(params.outputSchema)) {
-      outputSchema = params.outputSchema
-    }
-  }
-
-  return {
-    ...(inputSchema ? { inputSchema } : {}),
-    ...(outputSchema ? { outputSchema } : {}),
-  }
 }
 
 function normalizeStoredValue(value: unknown): unknown {

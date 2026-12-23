@@ -52,6 +52,8 @@ export interface StartWorkflowPreviewRunInput {
   mode: WorkflowPreviewMode
   /** Required for `from-step` and `single-step`. */
   stepId?: string
+  /** Start inputs entered in the editor. */
+  inputs?: Record<string, unknown>
   triggeredBy: WorkflowTriggeredFrom
 }
 
@@ -113,13 +115,14 @@ export async function startWorkflowPreviewRun(
           workflow,
           nodeId: input.stepId!,
           runId,
+          ...(input.inputs ? { inputs: input.inputs } : {}),
           triggeredBy: input.triggeredBy,
           onPersisted: persisted,
         })
       : deps.runWorkflow({
           workflow,
           runId,
-          trigger: manualTrigger(workflow.id),
+          trigger: manualTrigger(workflow.id, input.inputs),
           ...(input.mode === "from-step" ? { startStepId: input.stepId! } : {}),
           // Editor manual runs honour pinned node data; production never does.
           honorPinData: true,

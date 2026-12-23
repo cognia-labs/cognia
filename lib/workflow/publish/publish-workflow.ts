@@ -16,7 +16,6 @@
 
 import { WORKFLOW_RUNNER_TOOL_NAME } from "./runner-tool"
 import {
-  derivePublishedInterface,
   promoteWorkflowStagingToProductionLifecycle,
   publishWorkflowLifecycle,
   publishWorkflowToStagingLifecycle,
@@ -31,7 +30,7 @@ import {
 } from "./publication-lifecycle"
 
 export { WORKFLOW_RUNNER_TOOL_NAME }
-export { derivePublishedInterface, toolNameForWorkflow, workflowSkillCanonicalId }
+export { toolNameForWorkflow, workflowSkillCanonicalId }
 export type PublishResult = PublishWorkflowResult
 export type PublishToStagingResult = PublishWorkflowToStagingResult
 export type PromoteToProductionResult = PromoteStagingToProductionResult

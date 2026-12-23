@@ -71,6 +71,7 @@ import {
 } from "@/lib/chat/image-edit/version"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
+import { extractPlainText } from "@/lib/chat/message-text"
 import { emptyWorkingSet } from "@/lib/chat/working-set"
 import { inboundPartsForReplay } from "@/lib/db/inbound-stored-parts"
 
@@ -653,7 +654,7 @@ async function replaceSessionTranscriptNow(
 
   // Captured outside the transaction so we can fan-out trigger.chat.message
   // events for newly-arrived user messages once the rows are persisted.
-  const newUserMessageIds: string[] = []
+  const newUserMessages: ChatTriggerMessage[] = []
 
   const snapshot = persistSnapshots.get(sessionId)
   // Built inside the transaction, applied to `persistSnapshots` only after the
@@ -671,7 +672,7 @@ async function replaceSessionTranscriptNow(
   await withDbReopenRetry(() => {
     assertDatabaseScope(db.name)
     const transactionDb = getDb()
-    newUserMessageIds.length = 0
+    newUserMessages.length = 0
     nextSnapshot = null
     clearSnapshot = false
     publishedRevision = null
@@ -768,7 +769,7 @@ async function replaceSessionTranscriptNow(
                   message.role === "user" &&
                   meta?.triggerWorkflows !== false
                 ) {
-                  newUserMessageIds.push(id)
+                  newUserMessages.push({ id, role: message.role, parts: normalizedMessage.parts })
                 }
               }
 
@@ -939,16 +940,14 @@ async function replaceSessionTranscriptNow(
     }
   }
 
-  if (newUserMessageIds.length > 0) {
+  if (newUserMessages.length > 0) {
     // Fire-and-forget so persistence is never blocked by the workflow
     // subsystem. Each user-message arrival is its own trigger event so a
     // workflow scoped to the session/character fans out once per message.
-    void dispatchChatMessageTriggers(sessionId, newUserMessageIds, session?.characterId).catch(
-      () => {
-        // Swallow — the trigger fan-out is best-effort and must not surface
-        // to the chat send pipeline.
-      }
-    )
+    void dispatchChatMessageTriggers(sessionId, newUserMessages, session?.characterId).catch(() => {
+      // Swallow — the trigger fan-out is best-effort and must not surface
+      // to the chat send pipeline.
+    })
   }
 
   // Derived search text trails persistence by design. Queue only the exact
@@ -1123,7 +1122,7 @@ async function commitMessageDeltaNow(
 
   assertDatabaseScope(db.name)
   delta.scope?.assertActive()
-  let newUserMessageIds: string[] = []
+  let newUserMessages: ChatTriggerMessage[] = []
   const orphanCandidates = new Set<string>()
   let deletedMessageIds: string[] = []
   let publishedRevision: number | null = null
@@ -1247,14 +1246,12 @@ async function commitMessageDeltaNow(
       const changedIds = [...effectiveDeleteIds, ...effectiveUpsertIds]
       if (changedIds.length === 0) return
 
-      newUserMessageIds = rows
-        .filter(
-          (row) =>
-            !existingById.has(row.id) &&
-            row.role === "user" &&
-            row.metadata?.triggerWorkflows !== false
-        )
-        .map((row) => row.id)
+      newUserMessages = rows.filter(
+        (row) =>
+          !existingById.has(row.id) &&
+          row.role === "user" &&
+          row.metadata?.triggerWorkflows !== false
+      )
 
       const oldRefs = await db.messageMediaRefs
         .where("messageId")
@@ -1302,8 +1299,8 @@ async function commitMessageDeltaNow(
     if (publishedRevision !== null) {
       await publishTranscriptRevision(sessionId, publishedRevision, undefined, publishedTurnKeys)
     }
-    if (newUserMessageIds.length > 0) {
-      void dispatchChatMessageTriggers(sessionId, newUserMessageIds, session?.characterId).catch(
+    if (newUserMessages.length > 0) {
+      void dispatchChatMessageTriggers(sessionId, newUserMessages, session?.characterId).catch(
         () => {}
       )
     }
@@ -1475,6 +1472,8 @@ async function persistStreamingMessagesNow(
   markMessagesDirtySafe(sessionId, [last.id])
 }
 
+type ChatTriggerMessage = Pick<UIMessage, "id" | "role" | "parts">
+
 /**
  * Look up workflows subscribed to `trigger.chat.message` for the session's
  * character + session scope and invoke the orchestrator for each match.
@@ -1482,10 +1481,13 @@ async function persistStreamingMessagesNow(
  * Kept here (rather than in the chat-send path) so every code path that
  * lands a user message in Dexie — direct chat, IM bridge inbound,
  * scheduled replay — fans out triggers consistently.
+ *
+ * The payload carries what the user wrote as `text`, without the context the
+ * composer attached to it, like a connector event's `plainText`.
  */
 async function dispatchChatMessageTriggers(
   sessionId: string,
-  newUserMessageIds: string[],
+  newUserMessages: readonly ChatTriggerMessage[],
   characterId?: string
 ): Promise<void> {
   // Resolve the lightweight in-memory subscription index first. Most messages
@@ -1506,13 +1508,15 @@ async function dispatchChatMessageTriggers(
 
   const originAt = Date.now()
   await Promise.all(
-    newUserMessageIds.flatMap((messageId) =>
-      matches.map((match) =>
+    newUserMessages.flatMap((message) => {
+      const messageId = message.id
+      const payload = { messageId, sessionId, characterId, text: extractPlainText(message) }
+      return matches.map((match) =>
         dispatchTrigger({
           workflowId: match.workflowId,
           kind: "trigger.chat.message",
           triggerId: match.nodeId,
-          payload: { messageId, sessionId, characterId },
+          payload,
           originAt,
           binding: { sessionId, characterId },
         })
@@ -1542,7 +1546,7 @@ async function dispatchChatMessageTriggers(
             })
           })
       )
-    )
+    })
   )
 }
 

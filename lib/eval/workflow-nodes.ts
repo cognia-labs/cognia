@@ -7,7 +7,7 @@
  * totalCostUsd, gatePassed? }` for downstream branching.
  *
  * `eval.gate` — pure pass/fail verdict on a previous run (wire
- * `{{ $node['<runStep>'].out.runIds[0] }}` into `runId`): param thresholds
+ * `{{ $node['<runStep>'].runIds[0] }}` into `runId`): param thresholds
  * override, else the dataset's stored gate. Emits decision "pass" / "fail" so
  * it can drive a branch directly.
  *

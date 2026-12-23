@@ -29,7 +29,9 @@ export interface WorkflowGraphIndex {
  * Keeping this per-run avoids repeatedly scanning every node/edge while the
  * orchestrator resolves dependencies, routes branches, and propagates skips.
  */
-export function createWorkflowGraphIndex(workflow: VisualWorkflow): WorkflowGraphIndex {
+export function createWorkflowGraphIndex(
+  workflow: Pick<VisualWorkflow, "nodes" | "edges">
+): WorkflowGraphIndex {
   const nodeById = new Map<string, WorkflowNode>()
   const incomingEdgesByNode = new Map<string, WorkflowEdge[]>()
   const outgoingEdgesByNode = new Map<string, WorkflowEdge[]>()

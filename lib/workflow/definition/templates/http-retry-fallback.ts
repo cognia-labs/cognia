@@ -1,11 +1,13 @@
 /**
  * Built-in template B1 — HTTP request with manual retry + fallback.
  *
- * Demonstrates the "try once, branch on failure, wait + retry once, fall
- * through to an AI-summarized alert when both attempts fail" pattern. The
- * graph is intentionally LINEAR (no cycles) so it composes with the
- * existing topological scheduler and renders cleanly in the editor; the
- * "retry" is expressed as a second `io.http` node guarded by a branch.
+ * Demonstrates the "try once, wait + retry once when the call fails, fall
+ * through to an AI-summarized alert when both attempts fail" pattern. A failed
+ * response (a network error or any non-2xx status) fails the `io.http` step, so
+ * both attempts route it through their error branch. The graph is
+ * intentionally LINEAR (no cycles) so it composes with the existing
+ * topological scheduler and renders cleanly in the editor; the "retry" is a
+ * second `io.http` node, and each attempt turns off the step's own retries.
  *
  * Node count: 8. Complexity: advanced.
  */
@@ -13,9 +15,17 @@
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   type VisualWorkflow,
+  type WorkflowNodeErrorHandling,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+// Bump `UPDATED_AT` when the content changes, so existing installs reseed.
 const NOW = 1_730_000_000_000
+const UPDATED_AT = Date.UTC(2026, 11, 23)
+
+const SINGLE_ATTEMPT: WorkflowNodeErrorHandling = {
+  retry: { maxRetries: 0, retryIntervalMs: 0, backoff: "fixed" },
+  onError: "errorBranch",
+}
 
 export function httpRetryFallbackTemplate(): VisualWorkflow {
   return {
@@ -23,14 +33,14 @@ export function httpRetryFallbackTemplate(): VisualWorkflow {
     schemaVersion: 2,
     name: "HTTP retry with fallback",
     description:
-      "Calls an HTTP endpoint, retries once with exponential backoff if it returns 5xx, and falls through to an AI-summarized alert when both attempts fail. Reusable scaffold for any external-API integration that needs graceful degradation.",
+      "Calls an HTTP endpoint, waits and retries once if the call fails, and falls through to an AI-summarized alert when both attempts fail. Reusable scaffold for any external-API integration that needs graceful degradation.",
     icon: "AlertTriangle",
     tags: ["http", "resilience", "ai", "advanced"],
     isTemplate: true,
     isBuiltIn: true,
     complexity: "advanced",
     createdAt: NOW,
-    updatedAt: NOW,
+    updatedAt: UPDATED_AT,
     settings: DEFAULT_WORKFLOW_SETTINGS,
     viewport: { x: 0, y: 0, zoom: 1 },
     nodes: [
@@ -48,85 +58,65 @@ export function httpRetryFallbackTemplate(): VisualWorkflow {
         position: { x: 320, y: 200 },
         data: {
           label: "Try API call",
-          params: {
-            method: "GET",
-            url: "https://api.example.com/v1/widgets",
-            timeoutMs: 5000,
-          },
+          params: { method: "GET", url: "https://api.example.com/v1/widgets" },
+          errorHandling: SINGLE_ATTEMPT,
+          notes: "Success → use the response. Error → wait, then retry.",
         },
       },
       {
-        id: "n_branch_1",
-        type: "flow.branch",
-        typeVersion: 2,
-        position: { x: 580, y: 200 },
+        id: "n_use_1",
+        type: "flow.set",
+        typeVersion: 1,
+        position: { x: 600, y: 340 },
         data: {
-          label: "5xx?",
-          params: {
-            conditions: {
-              combinator: "all",
-              conditions: [
-                { left: "{{ $node['n_http_1'].out.status }}", operator: "gte", right: "500" },
-              ],
-            },
-          },
-          notes: "True branch → retry. False branch → fall through to summarize.",
+          label: "Use response",
+          params: { variable: "widgets", value: "{{ $node['n_http_1'].body }}" },
         },
       },
       {
         id: "n_wait",
         type: "flow.wait",
         typeVersion: 1,
-        position: { x: 820, y: 100 },
+        position: { x: 600, y: 100 },
         data: {
-          label: "Backoff 2s",
+          label: "Back off 2s",
           params: { durationMs: 2000 },
-          notes: "Exponential — bump to 4s for attempt 3 if you extend the chain.",
+          notes: "Use a longer wait for each attempt if you extend the chain.",
         },
       },
       {
         id: "n_http_2",
         type: "io.http",
         typeVersion: 1,
-        position: { x: 1060, y: 100 },
+        position: { x: 860, y: 100 },
         data: {
           label: "Retry API call",
-          params: {
-            method: "GET",
-            url: "https://api.example.com/v1/widgets",
-            timeoutMs: 10000,
-          },
+          params: { method: "GET", url: "https://api.example.com/v1/widgets" },
+          errorHandling: SINGLE_ATTEMPT,
         },
       },
       {
-        id: "n_branch_2",
-        type: "flow.branch",
-        typeVersion: 2,
-        position: { x: 1320, y: 100 },
+        id: "n_use_2",
+        type: "flow.set",
+        typeVersion: 1,
+        position: { x: 1140, y: 240 },
         data: {
-          label: "Still 5xx?",
-          params: {
-            conditions: {
-              combinator: "all",
-              conditions: [
-                { left: "{{ $node['n_http_2'].out.status }}", operator: "gte", right: "500" },
-              ],
-            },
-          },
+          label: "Use retried response",
+          params: { variable: "widgets", value: "{{ $node['n_http_2'].body }}" },
         },
       },
       {
         id: "n_fallback",
         type: "ai.prompt",
         typeVersion: 2,
-        position: { x: 1580, y: 100 },
+        position: { x: 1140, y: 60 },
         data: {
           label: "Summarize failure",
           params: {
             systemPrompt:
               "You are an SRE assistant. Produce a one-paragraph incident summary suitable for posting to an oncall channel.",
             userPrompt:
-              "Endpoint: https://api.example.com/v1/widgets\nAttempt 1 status: {{ $node['n_http_1'].out.status }}\nAttempt 2 status: {{ $node['n_http_2'].out.status }}\nLast body: {{ $node['n_http_2'].out.body }}",
+              "Endpoint: https://api.example.com/v1/widgets\nAttempt 1: {{ $node['n_http_1'].error }}\nAttempt 2: {{ $node['n_http_2'].error }}",
             temperature: 0.2,
           },
         },
@@ -135,30 +125,25 @@ export function httpRetryFallbackTemplate(): VisualWorkflow {
         id: "n_alert",
         type: "action.connector.send",
         typeVersion: 1,
-        position: { x: 1840, y: 100 },
+        position: { x: 1420, y: 60 },
         data: {
           label: "Send alert",
           params: {
-            connectorRef: "ops-channel",
-            body: "{{ $node['n_fallback'].out.completion }}",
+            adapterId: "",
+            conversationKey: "",
+            content: "{{ $node['n_fallback'].completion }}",
           },
-          notes: "Configure connectorRef in the connector settings before running.",
+          notes: "Pick the connector and conversation to alert before running.",
         },
       },
     ],
     edges: [
       { id: "e1", source: "n_start", target: "n_http_1" },
-      { id: "e2", source: "n_http_1", target: "n_branch_1" },
-      { id: "e3", source: "n_branch_1", target: "n_wait", sourceHandle: "true", label: "5xx" },
+      { id: "e2", source: "n_http_1", target: "n_use_1" },
+      { id: "e3", source: "n_http_1", target: "n_wait", sourceHandle: "error" },
       { id: "e4", source: "n_wait", target: "n_http_2" },
-      { id: "e5", source: "n_http_2", target: "n_branch_2" },
-      {
-        id: "e6",
-        source: "n_branch_2",
-        target: "n_fallback",
-        sourceHandle: "true",
-        label: "still failed",
-      },
+      { id: "e5", source: "n_http_2", target: "n_use_2" },
+      { id: "e6", source: "n_http_2", target: "n_fallback", sourceHandle: "error" },
       { id: "e7", source: "n_fallback", target: "n_alert" },
     ],
   }

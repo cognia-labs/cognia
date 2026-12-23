@@ -5,10 +5,9 @@
  * PII-redacted payload → twin lookup (`retrieval.search`, redacted hits) → AI intent classification →
  * 4-way switch into three character replies and one team escalation.
  *
- * Node count: 10. Complexity: advanced. The redaction step calls the
- * sandboxed `data.code` executor with a hand-rolled gate so it composes
- * cleanly with `packages/redact/src/index.ts:hasNoLeakingPii` in production
- * runtimes (where the editor can swap the snippet for a direct import).
+ * Node count: 10. Complexity: advanced. The redaction step masks addresses and
+ * phone numbers in the sandboxed `data.code` executor. The model and retrieval
+ * nodes still apply their own PII gate.
  */
 
 import {
@@ -16,7 +15,9 @@ import {
   type VisualWorkflow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+// Bump `UPDATED_AT` when the content changes, so existing installs reseed.
 const NOW = 1_730_000_000_000
+const UPDATED_AT = Date.UTC(2026, 11, 23)
 
 export function inboxTriageTwinTemplate(): VisualWorkflow {
   return {
@@ -31,7 +32,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
     isBuiltIn: true,
     complexity: "advanced",
     createdAt: NOW,
-    updatedAt: NOW,
+    updatedAt: UPDATED_AT,
     settings: DEFAULT_WORKFLOW_SETTINGS,
     viewport: { x: 0, y: 0, zoom: 1 },
     nodes: [
@@ -42,7 +43,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
         position: { x: 80, y: 260 },
         data: {
           label: "Inbound message",
-          params: { connectorRef: "support-inbox" },
+          params: { adapterId: "" },
         },
       },
       {
@@ -53,12 +54,8 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
         data: {
           label: "Redact PII",
           params: {
-            language: "javascript",
-            timeoutMs: 2000,
             code:
-              "// Replace with `import { hasNoLeakingPii } from '@cognia/redact'`\n" +
-              "// in a real runtime. Inline here so the template is self-contained.\n" +
-              "const body = String($input.body ?? '');\n" +
+              "const body = String(trigger.payload.plainText ?? '');\n" +
               "const redacted = body\n" +
               "  .replace(/\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b/gi, '[email]')\n" +
               "  .replace(/\\b\\+?\\d[\\d\\s\\-()]{8,}\\d\\b/g, '[phone]');\n" +
@@ -74,7 +71,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
         data: {
           label: "Twin lookup",
           params: {
-            query: "{{ $node['n_redact'].out.redacted }}",
+            query: "{{ $node['n_redact'].redacted }}",
             domains: ["twin"],
             twinId: "twin_demo",
             topK: 5,
@@ -90,10 +87,10 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
         data: {
           label: "Intent",
           params: {
-            systemPrompt:
-              "Classify the user's intent. Use one of: billing / technical / account / escalation. Use 'escalation' only when the message asks for a human or expresses anger.",
+            hint: "Use 'escalation' only when the message asks for a human or expresses anger.",
             labels: ["billing", "technical", "account", "escalation"],
-            userPrompt: "{{ $node['n_redact'].out.redacted }}",
+            labelsRaw: "billing, technical, account, escalation",
+            input: "{{ $node['n_redact'].redacted }}",
           },
         },
       },
@@ -113,7 +110,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
                   combinator: "all",
                   conditions: [
                     {
-                      left: "{{ $node['n_classify'].out.label }}",
+                      left: "{{ $node['n_classify'].label }}",
                       operator: "eq",
                       right: "billing",
                     },
@@ -127,7 +124,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
                   combinator: "all",
                   conditions: [
                     {
-                      left: "{{ $node['n_classify'].out.label }}",
+                      left: "{{ $node['n_classify'].label }}",
                       operator: "eq",
                       right: "technical",
                     },
@@ -141,7 +138,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
                   combinator: "all",
                   conditions: [
                     {
-                      left: "{{ $node['n_classify'].out.label }}",
+                      left: "{{ $node['n_classify'].label }}",
                       operator: "eq",
                       right: "account",
                     },
@@ -155,7 +152,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
                   combinator: "all",
                   conditions: [
                     {
-                      left: "{{ $node['n_classify'].out.label }}",
+                      left: "{{ $node['n_classify'].label }}",
                       operator: "eq",
                       right: "escalation",
                     },
@@ -174,8 +171,9 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
         data: {
           label: "Billing persona",
           params: {
-            characterRef: "billing-assistant",
-            body: "Context:\n{{ $node['n_rag'].out.context }}\n\nUser:\n{{ $node['n_redact'].out.redacted }}",
+            characterId: "",
+            content:
+              "Context:\n{{ $node['n_rag'].context }}\n\nUser:\n{{ $node['n_redact'].redacted }}",
           },
         },
       },
@@ -187,8 +185,9 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
         data: {
           label: "Technical persona",
           params: {
-            characterRef: "tech-assistant",
-            body: "Context:\n{{ $node['n_rag'].out.context }}\n\nUser:\n{{ $node['n_redact'].out.redacted }}",
+            characterId: "",
+            content:
+              "Context:\n{{ $node['n_rag'].context }}\n\nUser:\n{{ $node['n_redact'].redacted }}",
           },
         },
       },
@@ -200,21 +199,22 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
         data: {
           label: "Account persona",
           params: {
-            characterRef: "account-assistant",
-            body: "Context:\n{{ $node['n_rag'].out.context }}\n\nUser:\n{{ $node['n_redact'].out.redacted }}",
+            characterId: "",
+            content:
+              "Context:\n{{ $node['n_rag'].context }}\n\nUser:\n{{ $node['n_redact'].redacted }}",
           },
         },
       },
       {
         id: "n_escalate",
-        type: "action.team.task.dispatch",
+        type: "action.team.run",
         typeVersion: 1,
         position: { x: 1440, y: 520 },
         data: {
-          label: "Escalate to humans",
+          label: "Escalate to a team",
           params: {
-            teamRef: "support-tier-2",
-            task: "Inbound ticket requires human handling.\n\nUser:\n{{ $node['n_redact'].out.redacted }}\n\nClassification: {{ $node['n_classify'].out.label }}",
+            teamId: "",
+            goal: "Inbound ticket requires human handling.\n\nUser:\n{{ $node['n_redact'].redacted }}\n\nClassification: {{ $node['n_classify'].label }}",
           },
         },
       },
@@ -227,8 +227,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
           label: "Record routing",
           params: {
             variable: "lastIntent",
-            value: "{{ $node['n_classify'].out.label }}",
-            scope: "static",
+            value: "{{ $node['n_classify'].label }}",
           },
         },
       },

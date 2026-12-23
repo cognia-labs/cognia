@@ -70,7 +70,7 @@ flowchart TD
 
 ### ai.classify——Question-Classifier 路由
 
-`ai.classify`（`built-ins.ts:984`）构造一个严格分类的 `systemPrompt`，并在 `temperature: 0` 下通过 `getExecutor("ai.prompt", 1).execute({ ...ctx, params })` **委派**给 `ai.prompt`。它返回 `{ label, completion, confident }`，外加一个 `decision: matched` 信号，用于驱动 `flow.switch` / 分支路由（Question-Classifier 模式）。它从不自行调用 LLM 客户端——所有 provider 路由与 stub 兜底都继承自 `ai.prompt`。
+`ai.classify`（`built-ins.ts:984`）构造一个严格分类的 `systemPrompt`，并在 `temperature: 0` 下通过 `getExecutor("ai.prompt", 1).execute({ ...ctx, params })` **委派**给 `ai.prompt`。它返回 `{ label, completion, confident }`，外加一个 `decision: matched` 信号，用于驱动 `flow.switch` / 分支路由（Question-Classifier 模式）。标有某个标签的出边只在该标签匹配时才执行；没有标签的出边始终执行。它从不自行调用 LLM 客户端——所有 provider 路由与 stub 兜底都继承自 `ai.prompt`。
 
 ### ai.extract——带必填校验的类型化抽取
 

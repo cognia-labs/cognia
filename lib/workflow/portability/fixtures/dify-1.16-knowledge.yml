@@ -39,7 +39,7 @@ workflow:
           title: End
           outputs:
             - variable: result
-              value_selector: [retrieve, results]
+              value_selector: [retrieve, result]
     edges:
       - { id: e1, source: start, sourceHandle: source, target: retrieve }
       - { id: e2, source: retrieve, sourceHandle: source, target: end }

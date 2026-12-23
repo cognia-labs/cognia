@@ -628,6 +628,30 @@ describe("WorkflowEditorCanvas — run gate", () => {
     await waitFor(() => expect(runWorkflow).toHaveBeenCalled())
   })
 
+  it("asks for the declared start inputs and runs with them", async () => {
+    const wf = await createWorkflow({ name: "inputs" })
+    const [start] = buildSample().nodes
+    const inputSchema = { type: "object", properties: { query: { type: "string" } } }
+    const sample: VisualWorkflow = {
+      ...buildSample(),
+      id: wf.id,
+      nodes: [{ ...start, data: { ...start.data, params: { inputSchema } } }],
+      edges: [],
+    }
+    renderWithProviders(<WorkflowEditorCanvas workflow={sample} />)
+
+    fireEvent.click(screen.getByTestId("workflow-run"))
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByTestId("workflow-run-inputs")).toBeNull())
+    expect(runWorkflow).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId("workflow-run"))
+    fireEvent.change(await screen.findByLabelText("Query"), { target: { value: "V" } })
+    fireEvent.click(screen.getByTestId("workflow-run-inputs-submit"))
+    await waitFor(() => expect(runWorkflow).toHaveBeenCalled())
+    expect(jest.mocked(runWorkflow).mock.calls[0][0].trigger.payload).toEqual({ query: "V" })
+  })
+
   it("persists a dirty workflow through the shared save path before running", async () => {
     const { getEditorStore } = await import("@/lib/workflow/editor/store-registry")
     const wf = await createWorkflow({ name: "dirty run" })
