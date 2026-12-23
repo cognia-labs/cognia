@@ -554,6 +554,8 @@ export async function executeFusionRun(
         engine: createEngineRoleExecutor({
           appSettings: appSettings as AppSettings,
           workspaceRoot: run.workspaceRoot ?? null,
+          ...(run.parentExecutionRunId ? { parentExecutionRunId: run.parentExecutionRunId } : {}),
+          ...(run.sessionId ? { sessionId: run.sessionId } : {}),
           ...(run.sessionId && (await conversationWorksRemotely(run.sessionId))
             ? { remoteWorkspace: true }
             : {}),

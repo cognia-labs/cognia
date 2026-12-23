@@ -1231,3 +1231,41 @@ describe("runCliSubagent external preset enforcement (F06)", () => {
     expect(capture).not.toHaveBeenCalled()
   })
 })
+
+describe("runCliSubagent with personal content in the conversation", () => {
+  it("does not start an external agent", async () => {
+    const { mkdtempSync, rmSync } = jest.requireActual<typeof import("node:fs")>("node:fs")
+    const { tmpdir } = jest.requireActual<typeof import("node:os")>("node:os")
+    const { appendTranscript } = jest.requireActual<typeof import("./transcript")>("./transcript")
+    const home = mkdtempSync(`${tmpdir()}/cognia-subagent-`)
+    const executeExternal = jest.fn(async () => ({ text: "sent" }))
+    const run = () =>
+      runCliSubagent(def({ externalPresetId: "codex" }), "summarize", "root::sub-1", {
+        config: cfg(),
+        home,
+        cwd: "/work",
+        gate: createPermissionGate({ yes: true }),
+        mcpServers: [],
+        approvedTools: new Set(),
+        disabledMcpTools: new Set(),
+        executeExternal,
+      })
+    try {
+      await expect(run()).resolves.toMatchObject({ text: "sent" })
+      appendTranscript(home, "root", {
+        role: "assistant",
+        ts: 1,
+        content: "from my mail",
+        metadata: {
+          personalMarks: [
+            { person: { kind: "local-person" }, source: "integration-user", markedAt: 1 },
+          ],
+        },
+      })
+      await expect(run()).rejects.toMatchObject({ name: "PersonalEgressDeniedError" })
+      expect(executeExternal).toHaveBeenCalledTimes(1)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+})

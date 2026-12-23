@@ -1048,7 +1048,12 @@ describe("executeFusionRun: a conversation in an SSH workspace (ADR-0082 D1.2)",
 
   it("builds them as before for a conversation on this desktop", async () => {
     const { store } = harness()
-    await store.createRun(runInput("run-local", { sessionId: "conv-local" }))
+    await store.createRun(
+      runInput("run-local", {
+        sessionId: "conv-local",
+        parentExecutionRunId: "execution:team:t-1",
+      })
+    )
     const liveRefusal = jest.fn(() => "PROVIDER_DISABLED")
     await executeFusionRun(deps(store, { executor: undefined, liveRefusal }), {
       runId: "run-local",
@@ -1056,5 +1061,10 @@ describe("executeFusionRun: a conversation in an SSH workspace (ADR-0082 D1.2)",
     })
     expect(mockEngineExecutorDeps).toHaveLength(1)
     expect(mockEngineExecutorDeps[0]).not.toHaveProperty("remoteWorkspace")
+    // The roles work within the run and the conversation that asked.
+    expect(mockEngineExecutorDeps[0]).toMatchObject({
+      sessionId: "conv-local",
+      parentExecutionRunId: "execution:team:t-1",
+    })
   })
 })

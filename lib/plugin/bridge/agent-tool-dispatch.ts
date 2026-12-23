@@ -161,24 +161,46 @@ export function __setSkillToolDepsForTesting(
 export async function resolveSkillToolDeps(): Promise<SkillToolRunDeps> {
   if (skillToolDepsOverride) return skillToolDepsOverride()
   return {
-    forkSkill: async ({ skill, renderedContent, input, sessionId, forkDepth, forkChain }) => {
+    forkSkill: async ({
+      skill,
+      renderedContent,
+      input,
+      sessionId,
+      turnId,
+      attemptId,
+      forkDepth,
+      forkChain,
+    }) => {
       try {
         const [
-          { dispatchSubagent },
+          { dispatchSubagentAsChildRun },
           { getDispatchableSubagentDef },
           { resolveCaller },
           { getResolvedPermissionCeiling },
+          { activeToolExecutionRunId, toolCallExecutionRunId },
+          { activeDirectChatExecutionRunId },
         ] = await Promise.all([
           import("@/lib/plugin/agent-sdk/dispatch"),
           import("@/lib/agent/builtin-catalog/projection"),
           import("@/lib/ai/agent/execution/delegation/dispatch-run"),
           import("@/lib/ai/agent/execution/delegation/dispatch-context-registry"),
+          import("@/lib/execution/acting-authority"),
+          import("@/lib/execution/direct-chat-run"),
         ])
+        // Read before anything else yields, so a later turn is never borrowed.
+        // The fork is this run's child: its caps, its personal marks and its
+        // budget all reach the fork through that row.
+        const callRunId = toolCallExecutionRunId(sessionId, turnId, attemptId)
+        const activeRunId =
+          activeDirectChatExecutionRunId(sessionId) ?? activeToolExecutionRunId(sessionId)
         const baseAgent = skill.agent ? getDispatchableSubagentDef(skill.agent) : undefined
         // Not best-effort: a caller whose workspace cannot be read refuses the
         // fork, which could otherwise run locally for a conversation that works
         // in a remote folder (ADR-0082 D1.2).
         const caller = await resolveCaller(sessionId)
+        const parentRunId =
+          callRunId ||
+          (caller.parentSubagentId ? `execution:job:${caller.parentSubagentId}` : activeRunId)
         const ceiling = caller.parentCeiling ?? getResolvedPermissionCeiling(sessionId)
         const effectiveTools = skill.allowedTools?.length
           ? [...skill.allowedTools]
@@ -193,7 +215,7 @@ export async function resolveSkillToolDeps(): Promise<SkillToolRunDeps> {
         const taskPrompt = input?.trim()
           ? `Run skill "${skill.name}" for the following request:\n\n${input.trim()}`
           : `Execute skill "${skill.name}" according to its instructions.`
-        const result = await dispatchSubagent(
+        const result = await dispatchSubagentAsChildRun(
           {
             id: `fork-skill:${skill.id}`,
             name: skill.name,
@@ -217,7 +239,8 @@ export async function resolveSkillToolDeps(): Promise<SkillToolRunDeps> {
             ...(caller.knowledgeAccess ? { _knowledgeAccess: caller.knowledgeAccess } : {}),
             _depth: forkDepth,
             _parentChain: forkChain,
-          }
+          },
+          { surface: "chat", sessionId, ...(parentRunId ? { parentRunId } : {}) }
         )
         return {
           ok: true,

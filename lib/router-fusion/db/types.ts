@@ -52,7 +52,10 @@ export interface FusionRunError {
 }
 
 export interface FusionRunRow {
-  /** Host-captured project-thread coordinator; independent of the fusion ledger. */
+  /**
+   * The run that asked, captured by the Host: a project thread's coordinator, or
+   * the Squad or workflow run of an `agentsWorkflows` turn.
+   */
   parentExecutionRunId?: string
   runId: string
   sessionId: string | null

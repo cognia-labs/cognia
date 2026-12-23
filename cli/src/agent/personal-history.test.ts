@@ -21,6 +21,7 @@ import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-ca
 import { finishToolExecutionRun } from "@/lib/execution/acting-authority"
 import { addPersonalMarksToRun } from "@/lib/execution/personal-marks"
 import {
+  assertNoPersonalTranscript,
   captureCliReply,
   createTurnHistory,
   prepareCliPersonalHistory,
@@ -79,6 +80,26 @@ describe("CLI canonical personal history", () => {
     await expect(captureCliReply(HOME, [], "s", "hi", {} as SendOptions)).resolves.toEqual({
       text: "ready",
     })
+  })
+  it("refuses to hand a conversation with personal content to another program", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-personal-"))
+    try {
+      appendTranscript(home, "s", { role: "user", ts: 1, content: "plain" })
+      await expect(assertNoPersonalTranscript(home, "s")).resolves.toBeUndefined()
+      appendTranscript(home, "s", {
+        role: "assistant",
+        ts: 2,
+        content: "from my mail",
+        metadata: {
+          personalMarks: [
+            { person: { kind: "local-person" }, source: "integration-user", markedAt: 2 },
+          ],
+        },
+      })
+      await expect(assertNoPersonalTranscript(home, "s")).rejects.toThrow()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   })
   it("closes the Host run if capture fails or is cancelled", async () => {
     const capture = jest.mocked(runAndCaptureAssistantReply)

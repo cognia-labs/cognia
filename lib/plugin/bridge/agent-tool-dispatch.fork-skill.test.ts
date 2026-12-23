@@ -5,7 +5,7 @@
  */
 const mockDispatchSubagent = jest.fn()
 jest.mock("@/lib/plugin/agent-sdk/dispatch", () => ({
-  dispatchSubagent: (...args: unknown[]) => mockDispatchSubagent(...args),
+  dispatchSubagentAsChildRun: (...args: unknown[]) => mockDispatchSubagent(...args),
 }))
 jest.mock("@/lib/agent/builtin-catalog/projection", () => ({
   getDispatchableSubagentDef: () => undefined,
@@ -16,6 +16,16 @@ jest.mock("@/lib/ai/agent/execution/delegation/dispatch-run", () => ({
 }))
 jest.mock("@/lib/ai/agent/execution/delegation/dispatch-context-registry", () => ({
   getResolvedPermissionCeiling: () => undefined,
+}))
+
+const mockToolCallRun = jest.fn<string | undefined, unknown[]>()
+const mockActiveRun = jest.fn<string | undefined, unknown[]>()
+jest.mock("@/lib/execution/acting-authority", () => ({
+  toolCallExecutionRunId: (...args: unknown[]) => mockToolCallRun(...args),
+  activeToolExecutionRunId: () => undefined,
+}))
+jest.mock("@/lib/execution/direct-chat-run", () => ({
+  activeDirectChatExecutionRunId: (...args: unknown[]) => mockActiveRun(...args),
 }))
 
 import { resolveSkillToolDeps } from "./agent-tool-dispatch"
@@ -34,6 +44,8 @@ const forkInput = {
 beforeEach(() => {
   mockDispatchSubagent.mockReset().mockResolvedValue({ text: "done", runId: "run-1" })
   mockResolveCaller.mockReset()
+  mockToolCallRun.mockReset()
+  mockActiveRun.mockReset()
 })
 
 describe("forked skills in a conversation in an SSH workspace", () => {
@@ -80,5 +92,42 @@ describe("forked skills in a conversation in an SSH workspace", () => {
     const options = mockDispatchSubagent.mock.calls[0][2]
     expect(options).toMatchObject({ cwd: "/repo" })
     expect(options).not.toHaveProperty("_remoteWorkspace")
+  })
+})
+
+describe("the run a forked skill is a child of", () => {
+  const local = { parentDepth: 0, maxDepth: 2, maxConcurrent: 0, parentChain: [] }
+  const placementFor = async (caller: object, input: object = forkInput) => {
+    mockResolveCaller.mockResolvedValue({ ...local, ...caller })
+    const deps = await resolveSkillToolDeps()
+    await deps.forkSkill!(input as never)
+    return mockDispatchSubagent.mock.calls[0][3]
+  }
+
+  it("is the turn that called the tool", async () => {
+    mockToolCallRun.mockReturnValue("execution:chat:turn-1")
+    mockActiveRun.mockReturnValue("execution:chat:turn-2")
+    await expect(
+      placementFor({}, { ...(forkInput as object), turnId: "turn-1", attemptId: "a1" })
+    ).resolves.toEqual({
+      surface: "chat",
+      sessionId: "chat-ssh",
+      parentRunId: "execution:chat:turn-1",
+    })
+    expect(mockToolCallRun).toHaveBeenCalledWith("chat-ssh", "turn-1", "a1")
+  })
+
+  it("is the calling subagent's own run when the call names none", async () => {
+    mockActiveRun.mockReturnValue("execution:chat:turn-2")
+    await expect(placementFor({ parentSubagentId: "sub-1" })).resolves.toMatchObject({
+      parentRunId: "execution:job:sub-1",
+    })
+  })
+
+  it("is the conversation's live run otherwise", async () => {
+    mockActiveRun.mockReturnValue("execution:chat:turn-2")
+    await expect(placementFor({})).resolves.toMatchObject({
+      parentRunId: "execution:chat:turn-2",
+    })
   })
 })

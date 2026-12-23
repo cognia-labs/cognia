@@ -89,6 +89,8 @@ export interface ClaudeCodeRoleTurn {
   jsonSchema?: Record<string, unknown>
   cwd: string | null
   label: string
+  /** The run whose caps and personal marks bound this turn. */
+  executionRunId?: string
   signal: AbortSignal
 }
 
@@ -98,6 +100,8 @@ export interface CodexRoleTurn {
   systemPrompt: string
   prompt: string
   cwd: string | null
+  /** The run whose caps and personal marks bound this turn. */
+  executionRunId?: string
   signal: AbortSignal
 }
 
@@ -112,6 +116,10 @@ export interface EngineRoleExecutorDeps {
    * call is refused instead of reading the wrong computer.
    */
   remoteWorkspace?: boolean
+  /** The Squad or workflow run that asked: every engine turn works within it. */
+  parentExecutionRunId?: string
+  /** The conversation whose messages the roles are given. */
+  sessionId?: string
   /** Test seams; production runs the engines through the app's own paths. */
   runClaudeCode?: (turn: ClaudeCodeRoleTurn) => Promise<RunAndCaptureResult>
   runCodex?: (turn: CodexRoleTurn) => Promise<ExternalAgentResult | null>
@@ -251,6 +259,9 @@ async function productionClaudeCodeTurn(
     },
     {
       execution: { kind: "subagent", label: turn.label },
+      ...(turn.executionRunId
+        ? { outboundPolicy: { unattended: true, executionRunId: turn.executionRunId } }
+        : {}),
       signal: turn.signal,
       // Plan mode already keeps it read-only; anything that still asks is refused.
       onPermissionRequest: (request) =>
@@ -262,7 +273,10 @@ async function productionClaudeCodeTurn(
 }
 
 async function productionCodexTurn(turn: CodexRoleTurn): Promise<ExternalAgentResult | null> {
-  const { executeOnExternalAgent } = await import("@/lib/ai/agent/external/manager")
+  const [{ executeOnExternalAgent }, { bindPersonalEgressOptions }] = await Promise.all([
+    import("@/lib/ai/agent/external/manager"),
+    import("@/lib/execution/personal-egress"),
+  ])
   const options: ExternalAgentExecutionOptions & { agentId: string } = {
     agentId: turn.agentId,
     systemPrompt: turn.systemPrompt,
@@ -275,7 +289,27 @@ async function productionCodexTurn(turn: CodexRoleTurn): Promise<ExternalAgentRe
     ...(turn.cwd ? { workingDirectory: turn.cwd } : {}),
     onPermissionRequest: async (request) => decideCodexRolePermission(request),
   }
+  if (turn.executionRunId) {
+    bindPersonalEgressOptions(options, { executionRunId: turn.executionRunId })
+  }
   return executeOnExternalAgent(turn.prompt, options)
+}
+
+/**
+ * An engine role has web tools and its own login, and its session is new: the
+ * marks on the conversation or on the run that asked would not follow the
+ * prompt there. Marked content, or marks that cannot be read, refuse the call.
+ */
+async function carriesPersonalContent(
+  deps: Pick<EngineRoleExecutorDeps, "parentExecutionRunId" | "sessionId">
+): Promise<boolean> {
+  const sources = [
+    ...(deps.parentExecutionRunId ? [{ executionRunId: deps.parentExecutionRunId }] : []),
+    ...(deps.sessionId ? [{ sessionId: deps.sessionId, sessionDerived: true as const }] : []),
+  ]
+  if (!sources.length) return false
+  const { personalEgressFenced } = await import("@/lib/execution/personal-egress")
+  return personalEgressFenced({ personalSources: sources })
 }
 
 /**
@@ -287,6 +321,7 @@ export function createEngineRoleExecutor(deps: EngineRoleExecutorDeps): RoleCall
     deps.runClaudeCode ??
     ((turn: ClaudeCodeRoleTurn) => productionClaudeCodeTurn(deps.appSettings, turn))
   const runCodex = deps.runCodex ?? productionCodexTurn
+  const bound = deps.parentExecutionRunId ? { executionRunId: deps.parentExecutionRunId } : {}
   return {
     async call(request: RoleCallRequest, signal: AbortSignal): Promise<RoleCallResponse> {
       const engine = engineOfDeployment(request.deploymentId)
@@ -307,6 +342,13 @@ export function createEngineRoleExecutor(deps: EngineRoleExecutorDeps): RoleCall
           message: t("fusionEngineRoleRefused"),
         }
       }
+      if (await carriesPersonalContent(deps)) {
+        return {
+          outcome: "error",
+          errorClass: "invalid_request",
+          message: "personal content cannot be given to an engine role",
+        }
+      }
       const turn = engineTurnPrompt(request.messages)
       const systemPrompt = [
         turn.systemPrompt,
@@ -324,6 +366,7 @@ export function createEngineRoleExecutor(deps: EngineRoleExecutorDeps): RoleCall
             ...(request.jsonSchema ? { jsonSchema: request.jsonSchema } : {}),
             cwd: deps.workspaceRoot,
             label: `Router + Fusion ${request.role}`,
+            ...bound,
             signal,
           })
           const text = claudeCodeAnswer(result, Boolean(request.jsonSchema))
@@ -354,6 +397,7 @@ export function createEngineRoleExecutor(deps: EngineRoleExecutorDeps): RoleCall
           systemPrompt,
           prompt: turn.prompt,
           cwd: deps.workspaceRoot,
+          ...bound,
           signal,
         })
         if (signal.aborted) return { outcome: "error", errorClass: "cancelled", message: "aborted" }

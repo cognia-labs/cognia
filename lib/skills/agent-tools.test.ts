@@ -159,13 +159,15 @@ describe("skill-builtin-tools", () => {
       LOAD_SKILL_TOOL_NAME,
       { skill_id: "skill_forked", input: "check lib/skills" },
       { forkSkill },
-      { sessionId: "sess" }
+      { sessionId: "sess", turnId: "turn-1", attemptId: "attempt-1" }
     )
     expect(forkSkill).toHaveBeenCalledWith(
       expect.objectContaining({
         skill: forkedSkill,
         input: "check lib/skills",
         sessionId: "sess",
+        turnId: "turn-1",
+        attemptId: "attempt-1",
         forkDepth: 1,
         forkChain: ["skill_forked"],
       })

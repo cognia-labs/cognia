@@ -123,7 +123,10 @@ function missingGates(source: string, required: string[]): string[] {
   return required.filter(
     (gate) =>
       (found.get(gate) ?? 0) !==
-      (gate === "enforceExternalRunAuthority" || gate === "pluginExecutionContext"
+      // Native options are enforced before plugins load and again on the result.
+      (gate === "enforceExternalRunAuthority" ||
+      gate === "enforceNativeRunAuthority" ||
+      gate === "pluginExecutionContext"
         ? 2
         : gate === "deriveExternalSessionPermission"
           ? 3
@@ -196,15 +199,22 @@ it("inventories every agent launch call, including aliases and parented row writ
   expect(inventory).toEqual(reviewed)
 })
 
-it("classifies the added AI-SDK execute as an existing tool-search callback", () => {
-  // Dev's third execute call delegates to search.execute after worker admission;
-  // it searches the tool catalog and starts no agent or separate run tree.
-  const source = readFileSync(join(root, "sidecar/src/runtimes/ai-sdk/index.ts"), "utf8")
-  expect(source).toContain("const execute = search?.execute")
-  expect(source).toContain(
-    "await workerAdmission.admit(AI_SDK_TOOL_SEARCH_NAME, context.toolCallId)"
+it("classifies the AI-SDK executes as tool calls behind worker admission", () => {
+  // The runtime wraps both tool-search helpers in worker admission. The
+  // deferred-call helper then executes one tool of the already permitted set;
+  // neither starts an agent or a separate run tree.
+  const runtime = readFileSync(join(root, "sidecar/src/runtimes/ai-sdk/index.ts"), "utf8")
+  expect(runtime).toContain(
+    "for (const helperName of [AI_SDK_TOOL_SEARCH_NAME, AI_SDK_CALL_DEFERRED_TOOL_NAME])"
   )
-  expect(calls(source).get("execute")).toBe(3)
+  expect(runtime).toContain("const execute = helper?.execute")
+  expect(runtime).toContain("await workerAdmission.admit(helperName, context.toolCallId)")
+  const search = readFileSync(
+    join(root, "sidecar/src/tools/adapters/ai-sdk-tool-search.ts"),
+    "utf8"
+  )
+  expect(search).toContain("const output = await target.execute(args ?? {}, options)")
+  expect(calls(search).get("execute")).toBe(1)
 })
 
 it.each(Object.entries(seams))(

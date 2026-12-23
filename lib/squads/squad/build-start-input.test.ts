@@ -180,6 +180,14 @@ describe("buildSquadStartInput", () => {
     })
   })
 
+  it("keeps a rework within what the run it redoes was allowed", () => {
+    const limits = {
+      authority: { schemaVersion: 1 as const, caps: "explicit-v1" as const, maxTurns: 3 },
+      permissionCeiling: { permissionMode: "plan" as const },
+    }
+    expect(build({ kind: "pull-request", ...limits })).toMatchObject(limits)
+  })
+
   it("records a scheduled run as the schedule's", () => {
     expect(build({ kind: "scheduler" })).toMatchObject({
       origin: "scheduler",

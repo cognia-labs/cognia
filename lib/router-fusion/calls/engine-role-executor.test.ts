@@ -12,6 +12,11 @@ jest.mock("@/lib/i18n/runtime-translator", () => ({
   getRuntimeTranslator: async () => (key: string) => key,
 }))
 
+const mockFenced = jest.fn(async (_context: unknown) => false)
+jest.mock("@/lib/execution/personal-egress", () => ({
+  personalEgressFenced: (context: unknown) => mockFenced(context),
+}))
+
 import {
   ANTHROPIC_NATIVE_SEMANTICS,
   classifyClaudeCodeFailure,
@@ -77,6 +82,52 @@ function codexResult(overrides: Partial<ExternalAgentResult> = {}): ExternalAgen
     ...overrides,
   } as ExternalAgentResult
 }
+
+describe("the run an engine role works for", () => {
+  beforeEach(() => mockFenced.mockReset().mockResolvedValue(false))
+
+  it("binds both engines to the run that asked", async () => {
+    const runClaudeCode = jest.fn(async (_turn: ClaudeCodeRoleTurn) => captured())
+    const runCodex = jest.fn(async (_turn: CodexRoleTurn) => codexResult())
+    const executor = createEngineRoleExecutor({
+      appSettings: SETTINGS,
+      workspaceRoot: "/repo",
+      parentExecutionRunId: "execution:team:t-1",
+      sessionId: "conv-1",
+      runClaudeCode,
+      runCodex,
+    })
+    await executor.call(request(), new AbortController().signal)
+    await executor.call(
+      request({ deploymentId: "cognia:external-agent:codex-1::gpt-5" }),
+      new AbortController().signal
+    )
+    expect(runClaudeCode.mock.calls[0]![0].executionRunId).toBe("execution:team:t-1")
+    expect(runCodex.mock.calls[0]![0].executionRunId).toBe("execution:team:t-1")
+    expect(mockFenced).toHaveBeenCalledWith({
+      personalSources: [
+        { executionRunId: "execution:team:t-1" },
+        { sessionId: "conv-1", sessionDerived: true },
+      ],
+    })
+  })
+
+  it("sends nothing when the conversation or that run carries personal content", async () => {
+    mockFenced.mockResolvedValue(true)
+    const runClaudeCode = jest.fn(async () => captured())
+    const executor = createEngineRoleExecutor({
+      appSettings: SETTINGS,
+      workspaceRoot: "/repo",
+      sessionId: "conv-1",
+      runClaudeCode,
+    })
+    await expect(executor.call(request(), new AbortController().signal)).resolves.toMatchObject({
+      outcome: "error",
+      errorClass: "invalid_request",
+    })
+    expect(runClaudeCode).not.toHaveBeenCalled()
+  })
+})
 
 describe("Claude Code roles", () => {
   it("runs one read-only turn in the run's directory and books Anthropic-native usage", async () => {

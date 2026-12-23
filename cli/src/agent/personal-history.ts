@@ -95,6 +95,16 @@ export function readCanonicalTranscript(
   return Array.from(iterStoredTranscript(home, sessionId, fsx), canonicalRow)
 }
 
+/** Refuse to hand a conversation that carries personal content to another program. */
+export async function assertNoPersonalTranscript(home: string, sessionId: string): Promise<void> {
+  const marked = readCanonicalTranscript(home, sessionId).some(
+    (row) => effectivePersonalMarks(row, {}, {}).length > 0
+  )
+  if (!marked) return
+  const { PersonalEgressDeniedError } = await import("@/lib/execution/personal-egress")
+  throw new PersonalEgressDeniedError()
+}
+
 export function createTurnHistory(home: string, sessionId: string) {
   const file = sessionTranscriptPath(home, sessionId)
   const revision = () => {

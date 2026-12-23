@@ -293,6 +293,7 @@ export async function runAgentsWorkflowsFusion(
     // The caller owns the conversation and its lock. A member run that
     // took the team session's lock would make the team look busy to itself.
     sessionId: null,
+    ...(input.parentExecutionRunId ? { parentExecutionRunId: input.parentExecutionRunId } : {}),
     surface: "agentsWorkflows",
     origin: input.origin,
     decision: route.decision,

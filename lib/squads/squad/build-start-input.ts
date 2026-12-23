@@ -111,8 +111,16 @@ export type SquadStartSurface =
   | { kind: "plugin" }
   /** The CLI bridge (`agent_team_run`). */
   | { kind: "remote" }
-  /** Feedback on a stacked pull request the Squad published. */
-  | { kind: "pull-request" }
+  /**
+   * Feedback on a stacked pull request the Squad published. The run redoes
+   * another run's work, so it may do no more than that run could: its caps and
+   * its frozen ceiling come along.
+   */
+  | {
+      kind: "pull-request"
+      authority?: RunAuthorityV1
+      permissionCeiling?: AgentPermissionCeiling
+    }
   /** An evaluation case. */
   | { kind: "evaluation" }
   /**
@@ -269,7 +277,12 @@ function surfaceInput(
     case "pull-request":
       // Nobody chose to start it, but a gate it meets can wait: the pull
       // request is not going anywhere, and the review reaches a person.
-      return { origin: "interactive", triggeredFrom: { source: "trigger" } }
+      return {
+        origin: "interactive",
+        triggeredFrom: { source: "trigger" },
+        ...(surface.authority ? { authority: surface.authority } : {}),
+        ...(surface.permissionCeiling ? { permissionCeiling: surface.permissionCeiling } : {}),
+      }
     case "evaluation":
       return { origin: "evaluation", triggeredFrom: { source: "api" } }
     case "retry":

@@ -43,7 +43,7 @@ import { composeSubagentSystemPrompt } from "@/lib/agent/prompts/subagent-frame"
 import { buildCliOperatingRules } from "../config/default-system-prompt"
 import { type ResolvedConfig } from "../config/schema"
 import { type PermissionResponder } from "./permission-gate"
-import { captureCliReply } from "./personal-history"
+import { assertNoPersonalTranscript, captureCliReply } from "./personal-history"
 import { readTranscript } from "./transcript"
 import { subagentSessionId } from "./subagent-session-id"
 import { approvalKey } from "./command-approval"
@@ -379,6 +379,9 @@ export async function runCliSubagent(
   // F06: never silently run an external-preset or desktop-config-pinned subagent
   // on the parent's built-in/other backend.
   if (def.externalAgentConfigId || def.externalPresetId) {
+    // The program starts its own session on its own login, so the marks on
+    // this conversation would not follow the prompt there.
+    await assertNoPersonalTranscript(deps.home, parentSessionId.split("::sub-")[0]!)
     const externalSystemPrompt = composeSubagentSystemPrompt(def.prompt, {
       cwd: deps.cwd,
       platform: process.platform,

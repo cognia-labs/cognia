@@ -55,6 +55,35 @@ export function stackFeedbackOn(team: Pick<AgentTeam, "config"> | undefined): bo
   )
 }
 
+/** The bounds a rework inherits from the run whose work it redoes. */
+export type StackReworkLimits = Pick<
+  Extract<SquadStartRequest["surface"], { kind: "pull-request" }>,
+  "authority" | "permissionCeiling"
+>
+
+export async function readStackReworkLimits(runId: string): Promise<StackReworkLimits | null> {
+  const [{ getAgentTeamRun }, { getExecutionRun }, { inheritableRunAuthority }, egress] =
+    await Promise.all([
+      import("@/lib/db/agent-team-runtime"),
+      import("@/lib/db/execution-runs"),
+      import("@cognia/plugin-contract/types/execution/acting-identity"),
+      import("@/lib/execution/personal-egress"),
+    ])
+  const executionRunId = `execution:team:${runId}`
+  const [run, execution] = await Promise.all([
+    getAgentTeamRun(runId),
+    getExecutionRun(executionRunId),
+  ])
+  if (!run?.executionConstraints || !execution) return null
+  if (await egress.personalEgressFenced({ executionRunId })) return null
+  const authority = inheritableRunAuthority(execution.authority)
+  const { permissionCeiling } = run.executionConstraints
+  return {
+    ...(authority ? { authority } : {}),
+    ...(permissionCeiling ? { permissionCeiling } : {}),
+  }
+}
+
 export interface StackReworkDeps {
   getTeam: (teamId: string) => AgentTeam | undefined
   getTask: (taskId: string) => AgentTeamTask | undefined
@@ -64,6 +93,11 @@ export interface StackReworkDeps {
   comment: (taskId: string, text: string) => void
   liveRun: (teamId: string) => Promise<unknown>
   getRun: (runId: string) => Promise<Pick<AgentTeamRunRecord, "status"> | undefined>
+  /**
+   * What the run that published the layer was allowed to do, or null when its
+   * records are gone or carry personal content the rework must not repeat.
+   */
+  limitsOf: (runId: string) => Promise<StackReworkLimits | null>
   mintRunId: () => string
   start: (request: SquadStartRequest) => Promise<StartSquadRunResult>
   /** The branch's local tip, or null when it does not exist. */
@@ -113,6 +147,7 @@ export async function defaultStackReworkDeps(): Promise<StackReworkDeps> {
     },
     liveRun: findLiveSquadRun,
     getRun: getAgentTeamRun,
+    limitsOf: readStackReworkLimits,
     mintRunId: mintSquadRunId,
     start: (request) => startSquadRun(buildSquadStartInput(request)),
     localHead: async (repositoryRoot, branch) =>
@@ -211,6 +246,16 @@ export async function reworkLayer(
     })
     return false
   }
+  const limits = await deps.limitsOf(binding.runId)
+  if (!limits) {
+    say({
+      level: "warn",
+      title: `${team.name}: ${pull} needs you`,
+      body: "What the run that opened this pull request was allowed to do cannot be carried over, so the Squad will not take the feedback on its own.",
+      dedupeKey: `stack-rework-limits:${row.id}`,
+    })
+    return false
+  }
   if (nudge.category === "conflict") await deps.fetchRemote(binding.repositoryRoot, binding.remote)
 
   const original = deps.getTask(binding.taskId)
@@ -236,7 +281,7 @@ export async function reworkLayer(
   try {
     result = await deps.start({
       squadId: binding.teamId,
-      surface: { kind: "pull-request" },
+      surface: { kind: "pull-request", ...limits },
       runId,
       stackLayer: { repositoryId: binding.repositoryId, branch: binding.branch },
       taskScope: [task.id],

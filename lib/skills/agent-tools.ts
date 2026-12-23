@@ -150,6 +150,9 @@ export interface ForkSkillInvocation {
   renderedContent: string
   input?: string
   sessionId: string
+  /** The tool call's turn, which names the run the fork is a child of. */
+  turnId?: string
+  attemptId?: string
   forkDepth: number
   forkChain: string[]
 }
@@ -207,6 +210,12 @@ async function resolveLoadedOrForkedSkill(
     renderedContent: loaded.content,
     ...(inputText?.trim() ? { input: inputText.trim() } : {}),
     sessionId,
+    ...(typeof loaderScope === "object" && loaderScope.turnId !== undefined
+      ? { turnId: loaderScope.turnId }
+      : {}),
+    ...(typeof loaderScope === "object" && loaderScope.attemptId !== undefined
+      ? { attemptId: loaderScope.attemptId }
+      : {}),
     forkDepth: forkDepth + 1,
     forkChain: [...forkChain, loaded.skill.id],
   })

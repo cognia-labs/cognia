@@ -289,7 +289,13 @@ describe("runAgentsWorkflowsFusion", () => {
       ])
       // The caller held the run's driver, so a cockpit `driveRun` joined nothing.
       expect(heldWhileWaiting).toBe(true)
-      if (outcome.kind === "answered") expect(isDrivingRun(outcome.runId)).toBe(false)
+      if (outcome.kind === "answered") {
+        expect(isDrivingRun(outcome.runId)).toBe(false)
+        // Recorded on the run, so its engine roles work within the caller's.
+        await expect(store.getRun(outcome.runId)).resolves.toMatchObject({
+          parentExecutionRunId: "execution:workflow:wf-1",
+        })
+      }
     })
 
     it("keeps waiting while the run is parked, and gives up at the approval's expiry", async () => {
