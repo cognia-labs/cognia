@@ -1914,7 +1914,7 @@ Two steps produce one:
    must belong to root, and only root may write to it.
 
 Each proof lasts four minutes and counts for one start of `cognia-server`. When
-the kernel, Docker, gVisor, an image or the CPU architecture differs from the
-record, the command removes the proof and says what changed. Nobody can start a
+the kernel, Docker, gVisor (`runsc` and the `gvisor-bin/` beside it), an image or
+the CPU architecture differs from the record, the command removes the proof and says what changed. Nobody can start a
 desktop then until step 1 has passed again. Do not copy a record to another
 machine.

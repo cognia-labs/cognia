@@ -48,7 +48,7 @@ A check on 2026-12-23 ran that image under gVisor (release-20261019.0, Docker 29
 - The volume keys are sealed under the Host's master key, outside its secret store. After that key is rotated, `cognia-member-volumes rekey` has to seal them again.
 - The Host's Docker proxy admits a desktop only when the request equals the one shape built from the operator's settings. Changing the shape means changing that one place.
 - The gateway stands on every desktop's network, so it refuses to start while its container forwards packets.
-- Not yet known: x86-64, several desktops at once, video-heavy pages, and Docker versions without the isolated gateway mode. Qualification has to answer these before the switch may be turned on.
+- Not yet known: video-heavy pages, and more than two desktops at once. Docker before 28 has no isolated gateway mode and is not supported. x86-64 and two desktops at once passed the checks on 2026-12-24. Each Host still has to qualify before its switch may be turned on.
 
 ## Considered options
 
