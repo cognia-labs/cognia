@@ -63,9 +63,9 @@ describe("opsTransportKind", () => {
 
     mockDetectPlatform.mockReturnValue("web")
     expect(opsTransportKind()).toBe("browser")
-    // The web shell can only reach a controller that opts into CORS, and it
-    // cannot hold a stream open through a buffered bridge either.
-    expect(supportsLiveOperationEvents()).toBe(false)
+    // The web shell can only reach a controller that opts into CORS; one that
+    // does also serves its event stream there.
+    expect(supportsLiveOperationEvents()).toBe(true)
   })
 
   it("requires the native plugin, not just a mobile shell, for the Capacitor path", () => {
@@ -145,9 +145,15 @@ describe("createOpsEventStream", () => {
     accessToken: () => Promise.resolve("access-token"),
   }
 
-  it("is unavailable wherever the transport is buffered", () => {
+  it("leaves a browser to read the body itself, and a buffered shell to poll", () => {
     mockDetectPlatform.mockReturnValue("web")
     expect(createOpsEventStream(streamOptions)).toBeNull()
+    expect(supportsLiveOperationEvents()).toBe(true)
+
+    mockDetectPlatform.mockReturnValue("mobile")
+    mockGetCapacitorHttp.mockReturnValue({ request: jest.fn() })
+    expect(createOpsEventStream(streamOptions)).toBeNull()
+    expect(supportsLiveOperationEvents()).toBe(false)
   })
 
   it("yields decoded operation events and stops when the native task closes", async () => {
@@ -157,8 +163,9 @@ describe("createOpsEventStream", () => {
 
     const controller = new AbortController()
     const seen: OperationEvent[] = []
+    const onOpen = jest.fn()
     const consumed = (async () => {
-      for await (const event of stream({ lastEventId: 6, signal: controller.signal })) {
+      for await (const event of stream({ lastEventId: 6, signal: controller.signal, onOpen })) {
         seen.push(event)
       }
     })()
@@ -175,37 +182,53 @@ describe("createOpsEventStream", () => {
       })
     )
 
+    // Asking for the subscription is not having it.
+    expect(onOpen).not.toHaveBeenCalled()
     emit({ kind: "open" })
+    expect(onOpen).toHaveBeenCalledTimes(1)
     emit({ kind: "event", id: "7", event: "operation", data: JSON.stringify(operationEvent) })
     // A controller-side storage blip is not an operation event and must not be
     // mistaken for one — nor end the stream.
     emit({ kind: "event", id: null, event: "controller-error", data: '{"code":"unavailable"}' })
     emit({ kind: "event", id: "8", event: "operation", data: "{not json" })
-    emit({ kind: "closed", error: null })
+    emit({ kind: "closed", error: null, status: null })
 
     await consumed
     expect(seen).toEqual([operationEvent])
     expect(mockInvoke).toHaveBeenCalledWith("server_ops_events_close", expect.anything())
   })
 
-  it("throws a typed error when the native task reports a failure", async () => {
+  it.each([
+    [
+      "the controller's own refusal",
+      { error: '{"code":"insufficient_scope","message":"servers:read is required"}', status: 403 },
+      { code: "insufficient_scope", status: 403, message: "servers:read is required" },
+    ],
+    [
+      "a proxy's answer",
+      { error: "<html>Bad gateway</html>", status: 502 },
+      { code: "controller_error", status: 502 },
+    ],
+    [
+      "a connection that never answered",
+      { error: "connection refused", status: null },
+      { code: "event_stream_failed", status: 0, message: "connection refused" },
+    ],
+  ])("throws a typed error for %s", async (_name, closed, expected) => {
     mockDetectPlatform.mockReturnValue("tauri")
     const stream = createOpsEventStream(streamOptions)
     if (!stream) throw new Error("expected a desktop stream")
 
-    const controller = new AbortController()
     const consumed = (async () => {
-      for await (const _event of stream({ signal: controller.signal })) {
+      for await (const _event of stream({})) {
         // Drained for its errors, not its events.
       }
     })()
+    const outcome = expect(consumed).rejects.toMatchObject(expected)
 
     await jest.requireActual<typeof import("timers/promises")>("timers/promises").setImmediate()
-    emit({ kind: "closed", error: "controller returned 403: insufficient_scope" })
-
-    // The reconnect loop needs the controller's own code to tell an expired
-    // token apart from an unreachable host.
-    await expect(consumed).rejects.toThrow("insufficient_scope")
+    emit({ kind: "closed", ...closed })
+    await outcome
   })
 
   it("refuses to open a stream without an access token", async () => {

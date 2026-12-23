@@ -1,3 +1,5 @@
+import { readServerSentEvents } from "@cognia/agent-runtime-kit/sse"
+
 export type ServerHealth = "healthy" | "degraded" | "unavailable" | "unknown"
 export type OperationState =
   | "queued"
@@ -114,8 +116,7 @@ export interface OperationEvent {
  * the stream itself is still healthy, and killing it would trade a recoverable
  * storage blip for a full reconnect cycle.
  */
-export function decodeEvent(name: string | null, data: string): OperationEvent | null {
-  if (name !== null && name !== "operation" && name !== "message") return null
+export function decodeEvent(data: string): OperationEvent | null {
   try {
     const parsed = JSON.parse(data) as Partial<OperationEvent>
     if (typeof parsed.id !== "number" || typeof parsed.operationId !== "string") return null
@@ -156,6 +157,8 @@ export type OpsFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise
 export type OpsEventStream = (options: {
   lastEventId?: number
   signal?: AbortSignal
+  /** The controller accepted the subscription; events may be long in coming. */
+  onOpen?: () => void
 }) => AsyncGenerator<OperationEvent>
 
 export interface OpsClientOptions {
@@ -416,12 +419,7 @@ export class OpsClient {
    * WebView cannot open this stream at all, so it lives behind a native
    * command. The inline reader below is the web path.
    */
-  async *streamEvents(
-    options: {
-      lastEventId?: number
-      signal?: AbortSignal
-    } = {}
-  ): AsyncGenerator<OperationEvent> {
+  async *streamEvents(options: Parameters<OpsEventStream>[0] = {}): AsyncGenerator<OperationEvent> {
     if (this.eventStream) {
       yield* this.eventStream(options)
       return
@@ -437,33 +435,10 @@ export class OpsClient {
     if (!response.body)
       throw new OpsError("event_stream_unavailable", response.status, "Event stream is unavailable")
 
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
-    let pending = ""
-    try {
-      while (!options.signal?.aborted) {
-        const { done, value } = await reader.read()
-        if (done) break
-        pending = (pending + value).replace(/\r\n/g, "\n")
-        let boundary: number
-        while ((boundary = pending.indexOf("\n\n")) >= 0) {
-          const lines = pending.slice(0, boundary).split("\n")
-          pending = pending.slice(boundary + 2)
-          const name =
-            lines
-              .findLast((line) => line.startsWith("event:"))
-              ?.slice(6)
-              .trim() ?? null
-          const data = lines
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trimStart())
-            .join("\n")
-          const event = decodeEvent(name, data)
-          if (event) yield event
-        }
-      }
-    } finally {
-      await reader.cancel().catch(() => undefined)
-      reader.releaseLock()
+    options.onOpen?.()
+    for await (const data of readServerSentEvents(response.body)) {
+      const event = decodeEvent(data)
+      if (event) yield event
     }
   }
 
@@ -541,22 +516,30 @@ function normalizeControllerUrl(value: string): URL {
   return url
 }
 
-async function responseError(response: Response): Promise<OpsError> {
+/** The controller's JSON error body, or a bare status for anything else that answered. */
+export function opsErrorFrom(status: number, text: string): OpsError {
+  const body = parseErrorBody(text)
+  return new OpsError(
+    typeof body?.code === "string" ? body.code : "controller_error",
+    status,
+    typeof body?.message === "string" ? body.message : `Controller returned ${status}`,
+    body?.details
+  )
+}
+
+function parseErrorBody(
+  text: string
+): { code?: unknown; message?: unknown; details?: unknown } | null {
   try {
-    const body = (await response.json()) as { code?: unknown; message?: unknown; details?: unknown }
-    return new OpsError(
-      typeof body.code === "string" ? body.code : "controller_error",
-      response.status,
-      typeof body.message === "string" ? body.message : `Controller returned ${response.status}`,
-      body.details
-    )
+    return JSON.parse(text)
   } catch {
-    return new OpsError(
-      "controller_error",
-      response.status,
-      `Controller returned ${response.status}`
-    )
+    // A proxy in between answered.
+    return null
   }
+}
+
+async function responseError(response: Response): Promise<OpsError> {
+  return opsErrorFrom(response.status, await response.text().catch(() => ""))
 }
 
 interface CacheStorage {

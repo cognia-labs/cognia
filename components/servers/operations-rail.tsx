@@ -17,21 +17,48 @@ import { Empty, EmptyDescription, EmptyTitle } from "@/components/ui/empty"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Operation } from "@/lib/server-ops/client"
+import type { OperationUpdatesState } from "@/lib/server-ops/operation-stream"
 import { cn } from "@/lib/utils"
 import { OperationStateBadge, useRelativeTime } from "./server-visuals"
 
+const UPDATES = {
+  connecting: {
+    label: "connection.connecting",
+    help: "connection.eventsLiveHelp",
+    tone: "text-muted-foreground",
+  },
+  live: {
+    label: "connection.eventsConnected",
+    help: "connection.eventsLiveHelp",
+    tone: "text-emerald-600 dark:text-emerald-400",
+  },
+  reconnecting: {
+    label: "connection.eventsReconnecting",
+    help: "connection.eventsReconnectingHelp",
+    tone: "text-muted-foreground",
+  },
+  polling: {
+    label: "connection.eventsPolled",
+    help: "connection.eventsPolledHelp",
+    tone: "text-muted-foreground",
+  },
+  refused: {
+    label: "connection.eventsRefused",
+    help: "connection.eventsRefusedHelp",
+    tone: "text-destructive",
+  },
+} as const satisfies Record<OperationUpdatesState, { label: string; help: string; tone: string }>
+
 export function OperationsRail({
   operations,
-  liveEvents,
-  eventStreamConnected,
+  updates,
   selectedId,
   onSelect,
   /** Set on the detail route so the rail shows only that server's work. */
   targetId,
 }: {
   operations: readonly Operation[]
-  liveEvents: boolean
-  eventStreamConnected: boolean
+  updates: OperationUpdatesState
   selectedId: string | null
   onSelect: (operation: Operation) => void
   targetId?: string
@@ -48,29 +75,16 @@ export function OperationsRail({
         <span className="text-sm font-semibold">{t("operations.title")}</span>
         <Tooltip>
           <TooltipTrigger asChild>
-            <span
-              className={cn(
-                "inline-flex items-center gap-1 text-xs",
-                liveEvents && eventStreamConnected
-                  ? "text-emerald-600 dark:text-emerald-400"
-                  : "text-muted-foreground"
-              )}
-            >
-              {liveEvents ? (
-                <RadioTowerIcon className="size-3.5" aria-hidden="true" />
-              ) : (
+            <span className={cn("inline-flex items-center gap-1 text-xs", UPDATES[updates].tone)}>
+              {updates === "polling" ? (
                 <RadioIcon className="size-3.5" aria-hidden="true" />
+              ) : (
+                <RadioTowerIcon className="size-3.5" aria-hidden="true" />
               )}
-              {liveEvents
-                ? eventStreamConnected
-                  ? t("connection.eventsConnected")
-                  : t("connection.eventsReconnecting")
-                : t("connection.eventsPolled")}
+              {t(UPDATES[updates].label)}
             </span>
           </TooltipTrigger>
-          <TooltipContent>
-            {liveEvents ? t("connection.eventsLiveHelp") : t("connection.eventsPolledHelp")}
-          </TooltipContent>
+          <TooltipContent>{t(UPDATES[updates].help)}</TooltipContent>
         </Tooltip>
       </div>
 

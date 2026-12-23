@@ -144,6 +144,7 @@ function Probe() {
     <div>
       <span data-testid="connected">{String(ops.connected)}</span>
       <span data-testid="offline">{String(ops.offline)}</span>
+      <span data-testid="updates">{ops.updates}</span>
       <span data-testid="health">{ops.servers[0]?.health}</span>
       <span data-testid="servers">{ops.servers.map((server) => server.id).join(",")}</span>
       <span data-testid="operations">{ops.operations.map((item) => item.id).join(",")}</span>
@@ -204,7 +205,12 @@ beforeEach(() => {
   client.listOperations.mockResolvedValue({ items: [], lastEventId: 50000 })
   client.listOperationEvents.mockResolvedValue([])
   client.createBackup.mockResolvedValue(operation)
-  client.preflight.mockResolvedValue({ ...operation, id: "op-preflight", kind: "preflight" })
+  client.preflight.mockResolvedValue({
+    ...operation,
+    id: "op-preflight",
+    kind: "preflight",
+    createdAt: "2026-08-19T10:01:00.000Z",
+  })
   client.collectStatus.mockResolvedValue({ ...operation, id: "op-status" })
   client.createAdminLease.mockResolvedValue({ token: "lease", expiresAt: "" })
   client.rollback.mockResolvedValue({ ...operation, id: "op-rollback" })
@@ -213,7 +219,7 @@ beforeEach(() => {
   client.registerTarget.mockResolvedValue({ ...detail, targetRevision: 4 })
   client.deploy.mockResolvedValue({ ...operation, id: "op-deploy", kind: "deploy" })
   followOperationStreamMock.mockImplementation(async (_, options) => {
-    await options.readSnapshot().catch(options.onError)
+    await options.readSnapshot().catch(() => undefined)
   })
   pollOperationUpdatesMock.mockResolvedValue(undefined)
 })
@@ -325,6 +331,24 @@ it("polls instead of pretending to be live on a buffered transport", async () =>
   await renderConnected()
   await waitFor(() => expect(pollOperationUpdatesMock).toHaveBeenCalled())
   expect(followOperationStreamMock).not.toHaveBeenCalled()
+})
+
+it("shows how updates arrive and refreshes a target whose work finished", async () => {
+  await renderConnected()
+  await waitFor(() => expect(followOperationStreamMock).toHaveBeenCalled())
+  const options = followOperationStreamMock.mock.calls[0][1]
+  await waitFor(() => expect(client.getServer).toHaveBeenCalledTimes(1))
+  client.getServer.mockResolvedValue({ ...detail, targetRevision: 9 })
+
+  await act(async () => {
+    options.onState("live")
+    options.onUpdate({ operations: [operation], finishedTargets: ["staging"] })
+  })
+  expect(screen.getByTestId("updates")).toHaveTextContent("live")
+  expect(screen.getByTestId("operations")).toHaveTextContent("op-1")
+  await waitFor(() => expect(screen.getByTestId("revision")).toHaveTextContent("9"))
+  // The loops compare against what is on screen now, not when they started.
+  expect(options.known().map(({ id }: Operation) => id)).toEqual(["op-1"])
 })
 
 it("hydrates the operation history from the controller, newest first", async () => {

@@ -21,12 +21,11 @@ import { ResponsiveDetailSheet } from "@/components/shared/responsive-detail-she
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { Operation } from "@/lib/server-ops/client"
-import { isTerminalOperation } from "@/lib/server-ops/operation-stream"
+import { isTerminalOperation, type OperationUpdatesState } from "@/lib/server-ops/operation-stream"
 
 export interface OperationsSheetProps {
   operations: readonly Operation[]
-  liveEvents: boolean
-  eventStreamConnected: boolean
+  updates: OperationUpdatesState
   onSelect: (operation: Operation) => void
   /** Set on the detail route so the rail shows only that server's work. */
   targetId?: string
@@ -50,8 +49,7 @@ function activeCount(operations: readonly Operation[], targetId?: string): numbe
 
 export function MobileOperationsSheet({
   operations,
-  liveEvents,
-  eventStreamConnected,
+  updates,
   onSelect,
   targetId,
 }: OperationsSheetProps) {
@@ -90,8 +88,7 @@ export function MobileOperationsSheet({
         <div className="h-[68vh] min-h-0">
           <OperationsRail
             operations={operations}
-            liveEvents={liveEvents}
-            eventStreamConnected={eventStreamConnected}
+            updates={updates}
             selectedId={null}
             onSelect={(operation) => {
               // Close first: the inspector is itself a sheet, and stacking one

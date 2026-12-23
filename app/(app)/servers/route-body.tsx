@@ -114,8 +114,7 @@ function ServersWideBody() {
           content: (
             <OperationsRail
               operations={ops.operations}
-              liveEvents={ops.liveEvents}
-              eventStreamConnected={ops.eventStreamConnected}
+              updates={ops.updates}
               selectedId={inspected?.id ?? null}
               onSelect={setInspected}
             />

@@ -59,6 +59,19 @@ describe("readServerSentEvents", () => {
     expect(await collect(streamOf())).toEqual([])
   })
 
+  it("ends the connection when the consumer stops early", async () => {
+    const cancel = jest.fn()
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(new TextEncoder().encode("data: one\n\n")),
+      cancel,
+    })
+    for await (const data of readServerSentEvents(body)) {
+      expect(data).toBe("one")
+      break
+    }
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
   it("releases the reader even when the consumer stops early", async () => {
     const body = streamOf("data: one\n\ndata: two\n\n")
     const iterator = readServerSentEvents(body)[Symbol.asyncIterator]()

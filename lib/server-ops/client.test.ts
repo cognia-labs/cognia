@@ -459,10 +459,12 @@ describe("OpsClient", () => {
       fetchImpl,
     })
 
-    const events = []
-    for await (const event of client.streamEvents({ lastEventId: 1 })) events.push(event)
+    const events: unknown[] = []
+    const onOpen = jest.fn(() => expect(events).toEqual([]))
+    for await (const event of client.streamEvents({ lastEventId: 1, onOpen })) events.push(event)
 
     expect(events).toEqual([first, second])
+    expect(onOpen).toHaveBeenCalledTimes(1)
     expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get("last-event-id")).toBe("1")
   })
 

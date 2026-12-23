@@ -35,7 +35,10 @@ import {
 import {
   followOperationStream,
   isTerminalOperation,
+  OPERATION_HISTORY_LIMIT,
   pollOperationUpdates,
+  type OperationUpdate,
+  type OperationUpdatesState,
 } from "@/lib/server-ops/operation-stream"
 import type { DeploymentTarget } from "@/lib/server-ops/deployment-target"
 import {
@@ -68,9 +71,8 @@ export interface ServerOpsValue {
   connection: ControllerConnection | null
   connected: boolean
   transport: OpsTransportKind
-  /** False where the shell can only poll; the UI says so rather than lying. */
-  liveEvents: boolean
-  eventStreamConnected: boolean
+  /** How operation updates reach this screen; the UI says so rather than lying. */
+  updates: OperationUpdatesState
   servers: ServerDetail[]
   capabilities: ProviderCapabilities | null
   operations: Operation[]
@@ -143,7 +145,7 @@ export function localizedOpsError(
   error: unknown
 ): string {
   if (error instanceof OpsError) {
-    if (error.code === "authentication_required" || error.code === "unauthorized") {
+    if (error.status === 401) {
       return t("errors.authenticationRequired")
     }
     if (error.code === "network_unavailable") {
@@ -172,7 +174,7 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
   const [servers, setServers] = useState<ServerDetail[]>([])
   const [capabilities, setCapabilities] = useState<ProviderCapabilities | null>(null)
   const [operations, setOperations] = useState<Operation[]>([])
-  const [eventStreamConnected, setEventStreamConnected] = useState(false)
+  const [updates, setUpdates] = useState<OperationUpdatesState>("connecting")
   const [loading, setLoading] = useState(false)
   const [offline, setOffline] = useState(false)
 
@@ -267,7 +269,7 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
   const readSnapshot = useCallback(async () => {
     if (!client) return
     const generation = connectionGeneration.current
-    const history = await client.listOperations({ limit: 100 })
+    const history = await client.listOperations({ limit: OPERATION_HISTORY_LIMIT })
     if (activeClient.current !== client || generation !== connectionGeneration.current) return
     mergeOperations(history.items)
     return history.lastEventId
@@ -362,21 +364,8 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
     }
   }, [client])
 
-  const recordOperation = useCallback((operation: Operation) => {
-    setOperations((current) => {
-      const known = current.find((item) => item.id === operation.id)
-      if (
-        known &&
-        (isTerminalOperation(known) ||
-          Date.parse(known.updatedAt) > Date.parse(operation.updatedAt))
-      )
-        return current
-      return [operation, ...current.filter((item) => item.id !== operation.id)]
-    })
-  }, [])
-
-  // Read by the polling fallback, which must see the operation list as it is on
-  // each tick without re-subscribing every time an operation changes.
+  // Read by the update loops, which must see the operation list as it is on
+  // each read without re-subscribing every time an operation changes.
   const operationsRef = useRef(operations)
   useEffect(() => {
     operationsRef.current = operations
@@ -391,39 +380,25 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
       if (!detail || controller.signal.aborted || activeClient.current !== client) return
       setServers((current) => current.map((server) => (server.id === id ? detail : server)))
     }
-    if (!liveEvents) {
-      void pollOperationUpdates(client, {
-        signal: controller.signal,
-        pending: () =>
-          operationsRef.current.filter((item) => !isTerminalOperation(item)).map((item) => item.id),
-        onOperation: (operation) => {
-          recordOperation(operation)
-          if (isTerminalOperation(operation)) void updateTarget(operation.targetId)
-        },
-      })
-      return () => controller.abort()
-    }
-
-    // Optimistic: the stream is assumed up until it reports otherwise, so the
-    // badge does not flash "reconnecting" before the first event arrives.
-    // Deferred to a microtask because a synchronous setState in an effect body
-    // is a lint error in this repo, not because the timing matters.
-    void Promise.resolve().then(() => {
-      if (!controller.signal.aborted) setEventStreamConnected(true)
-    })
-    void followOperationStream(client, {
+    const options = {
       signal: controller.signal,
-      readSnapshot,
-      onOperation: (operation, event) => {
-        setEventStreamConnected(true)
-        recordOperation(operation)
-        // Earlier events may already hydrate to the final state.
-        if (isTerminalOperation(event)) void updateTarget(operation.targetId)
+      known: () => operationsRef.current,
+      onUpdate: ({ operations: changed, finishedTargets }: OperationUpdate) => {
+        mergeOperations(changed)
+        for (const id of finishedTargets) void updateTarget(id)
       },
-      onError: () => setEventStreamConnected(false),
+      onState: setUpdates,
+    }
+    // Deferred a microtask: both report their state at once, and a synchronous
+    // setState in an effect body cascades renders.
+    void Promise.resolve().then(() => {
+      if (controller.signal.aborted) return
+      void (liveEvents
+        ? followOperationStream(client, { ...options, readSnapshot })
+        : pollOperationUpdates(client, options))
     })
     return () => controller.abort()
-  }, [client, liveEvents, recordOperation, readSnapshot])
+  }, [client, liveEvents, mergeOperations, readSnapshot])
 
   const connect = useCallback(
     async (input: ConnectInput) => {
@@ -470,7 +445,6 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
     setConnection(null)
     setConnected(false)
     setCapabilities(null)
-    setEventStreamConnected(false)
     setServers([])
     setOperations([])
     setOffline(false)
@@ -482,13 +456,13 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
   const run = useCallback(
     async (action: () => Promise<Operation>) => {
       try {
-        recordOperation(await action())
+        mergeOperations([await action()])
         toast.success(t("operations.queued"))
       } catch (error) {
         toast.error(t("errors.operation"), { description: localizedOpsError(t, error) })
       }
     },
-    [recordOperation, t]
+    [mergeOperations, t]
   )
 
   /**
@@ -527,8 +501,7 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
       connection,
       connected: Boolean(client),
       transport,
-      liveEvents,
-      eventStreamConnected,
+      updates,
       servers,
       capabilities,
       operations,
@@ -582,7 +555,7 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
       }),
       cancelOperation: requireClient(async (ops, operationId: string) => {
         try {
-          recordOperation(await ops.cancelOperation(operationId, crypto.randomUUID()))
+          mergeOperations([await ops.cancelOperation(operationId, crypto.randomUUID())])
           toast.success(t("operations.cancelled"))
         } catch (error) {
           toast.error(t("errors.cancel"), { description: localizedOpsError(t, error) })
@@ -612,7 +585,7 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
           },
           crypto.randomUUID()
         )
-        recordOperation(operation)
+        mergeOperations([operation])
         await refresh()
       },
       createEnrollmentToken: async (targetId: string) => {
@@ -636,12 +609,11 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
     connecting,
     connection,
     disconnect,
-    eventStreamConnected,
-    liveEvents,
     loading,
     offline,
     operations,
-    recordOperation,
+    mergeOperations,
+    updates,
     refresh,
     run,
     servers,

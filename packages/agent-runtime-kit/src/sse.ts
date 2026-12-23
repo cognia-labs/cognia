@@ -49,6 +49,8 @@ export async function* readServerSentEvents(
     const trailing = dataFromBlock(buffer)
     if (trailing) yield trailing
   } finally {
+    // A consumer that stops early is done with the connection too.
+    await reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
 }

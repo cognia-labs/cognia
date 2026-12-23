@@ -33,8 +33,7 @@ function renderRail(props: Partial<React.ComponentProps<typeof OperationsRail>> 
       <TooltipProvider>
         <OperationsRail
           operations={[operation()]}
-          liveEvents
-          eventStreamConnected
+          updates="live"
           selectedId={null}
           onSelect={onSelect}
           {...props}
@@ -44,21 +43,15 @@ function renderRail(props: Partial<React.ComponentProps<typeof OperationsRail>> 
   }
 }
 
-it("says the fleet is live only when the stream is actually up", () => {
-  const { unmount } = renderRail({ operations: [] })
-  expect(screen.getByText("Live")).toBeInTheDocument()
-  unmount()
-
-  renderRail({ operations: [], eventStreamConnected: false })
-  expect(screen.getByText("Reconnecting…")).toBeInTheDocument()
-})
-
-it("reports polling rather than claiming live events on a buffered transport", () => {
-  // `eventStreamConnected` is meaningless where no stream can be held open, so
-  // it must not be able to produce a "Live" badge.
-  renderRail({ operations: [], liveEvents: false })
-  expect(screen.getByText("Polling")).toBeInTheDocument()
-  expect(screen.queryByText("Live")).not.toBeInTheDocument()
+it.each([
+  ["connecting", "Connecting…"],
+  ["live", "Live"],
+  ["reconnecting", "Reconnecting…"],
+  ["polling", "Polling"],
+  ["refused", "Token refused"],
+] as const)("names how updates arrive while %s", (updates, label) => {
+  renderRail({ operations: [], updates })
+  expect(screen.getByText(label)).toBeInTheDocument()
 })
 
 it("explains that the history is session-scoped when it is empty", () => {

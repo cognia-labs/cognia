@@ -41,8 +41,7 @@ const base = (): ServerOpsValue =>
     connection: { controllerUrl: "https://ops.example.com", profileId: "production" },
     connected: true,
     transport: "tauri",
-    liveEvents: true,
-    eventStreamConnected: true,
+    updates: "live",
     servers: [
       {
         id: "staging",

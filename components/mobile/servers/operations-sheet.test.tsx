@@ -50,8 +50,7 @@ function renderSheet(props: Partial<React.ComponentProps<typeof MobileOperations
   return render(
     <MobileOperationsSheet
       operations={[]}
-      liveEvents
-      eventStreamConnected
+      updates="live"
       onSelect={jest.fn()}
       {...props}
     />

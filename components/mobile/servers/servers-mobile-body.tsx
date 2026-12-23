@@ -116,8 +116,7 @@ export function ServersMobileBody() {
           </Button>
           <MobileOperationsSheet
             operations={ops.operations}
-            liveEvents={ops.liveEvents}
-            eventStreamConnected={ops.eventStreamConnected}
+            updates={ops.updates}
             onSelect={setInspected}
           />
           <Button

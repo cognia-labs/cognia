@@ -23,8 +23,9 @@
  * Live events are a separate problem from requests. `GET /v1/events` is an SSE
  * body that never ends, so neither buffered native bridge can carry it: they
  * resolve on the last byte, which never arrives. Desktop therefore streams
- * through a dedicated native command (`server_ops_events_open`), and the other
- * two shells fall back to polling — see [`supportsLiveOperationEvents`].
+ * through a dedicated native command (`server_ops_events_open`), a browser
+ * reads the `fetch` body as it arrives, and the Capacitor shell re-reads the
+ * history on a timer — see [`supportsLiveOperationEvents`].
  */
 
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
@@ -37,7 +38,14 @@ import {
   PlatformFetchUnavailableError,
   type PlatformFetchKind,
 } from "@/lib/network/platform-fetch"
-import { decodeEvent, OpsError, type OperationEvent, type OpsFetch } from "./client"
+import {
+  decodeEvent,
+  opsErrorFrom,
+  OpsError,
+  type OperationEvent,
+  type OpsEventStream,
+  type OpsFetch,
+} from "./client"
 
 export type OpsTransportKind = PlatformFetchKind
 
@@ -55,12 +63,11 @@ export function opsTransportKind(): OpsTransportKind {
 /**
  * Whether this shell can hold the controller's SSE stream open.
  *
- * False everywhere the only transport is buffered. Callers fall back to
- * polling the operations they already know about rather than pretending the
- * fleet is live.
+ * False where the only transport is buffered. Callers re-read the operation
+ * history there rather than pretending the fleet is live.
  */
 export function supportsLiveOperationEvents(): boolean {
-  return opsTransportKind() === "tauri"
+  return opsTransportKind() !== "capacitor"
 }
 
 /**
@@ -88,7 +95,8 @@ export function createOpsFetch(): OpsFetch {
 type NativeStreamMessage =
   | { kind: "open" }
   | { kind: "event"; id: string | null; event: string | null; data: string; retry: number | null }
-  | { kind: "closed"; error: string | null }
+  /** `error` is the controller's own answer when it has a `status`. */
+  | { kind: "closed"; error: string | null; status: number | null }
 
 function streamId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `ops-events-${Date.now()}-${Math.random()}`
@@ -102,12 +110,12 @@ function streamId(): string {
  * task fails, or when `signal` aborts — a failure surfaces as an `OpsError` so
  * the caller's reconnect loop can tell an expired token from a dead host.
  */
-async function* nativeEventStream(options: {
-  controllerUrl: string
-  accessToken: () => Promise<string>
-  lastEventId?: number
-  signal?: AbortSignal
-}): AsyncGenerator<OperationEvent> {
+async function* nativeEventStream(
+  options: Parameters<OpsEventStream>[0] & {
+    controllerUrl: string
+    accessToken: () => Promise<string>
+  }
+): AsyncGenerator<OperationEvent> {
   const token = await options.accessToken()
   if (!token) throw new OpsError("authentication_required", 401, "Authentication is required")
   // A caller that supplies no signal wants the stream to run until the
@@ -118,7 +126,7 @@ async function* nativeEventStream(options: {
 
   const id = streamId()
   const pending: OperationEvent[] = []
-  let finished: { error: string | null } | null = null
+  let finished: { failure: OpsError | null } | null = null
   // Resolved by whichever arrives first — an event, the close message, or the
   // abort. Recreated after every wake-up so no wake-up is missed between waits.
   let wake: (() => void) | null = null
@@ -130,10 +138,14 @@ async function* nativeEventStream(options: {
   const unlisten = await listen<NativeStreamMessage>(`server-ops://events/${id}`, (message) => {
     const payload = message.payload
     if (payload.kind === "event") {
-      const event = decodeEvent(payload.event, payload.data)
+      const event = decodeEvent(payload.data)
       if (event) pending.push(event)
     } else if (payload.kind === "closed") {
-      finished = { error: payload.error }
+      const { error, status } = payload
+      if (status !== null) finished = { failure: opsErrorFrom(status, error ?? "") }
+      else finished = { failure: error ? new OpsError("event_stream_failed", 0, error) : null }
+    } else if (!signal.aborted) {
+      options.onOpen?.()
     }
     notify()
   })
@@ -155,8 +167,8 @@ async function* nativeEventStream(options: {
       }
       if (signal.aborted) return
       if (finished) {
-        const { error } = finished as { error: string | null }
-        if (error) throw new OpsError("event_stream_failed", 0, error)
+        const { failure } = finished as { failure: OpsError | null }
+        if (failure) throw failure
         return
       }
       await new Promise<void>((resolve) => {
@@ -173,20 +185,15 @@ async function* nativeEventStream(options: {
   }
 }
 
-export type OpsEventStreamFn = (options: {
-  lastEventId?: number
-  signal?: AbortSignal
-}) => AsyncGenerator<OperationEvent>
-
 /**
- * The event-stream implementation for this shell, or `null` where no shell-side
- * transport can hold a stream open. A `null` return is the signal to poll.
+ * The native event stream where the renderer cannot read the body itself, or
+ * `null` where [`OpsClient`]'s own reader applies.
  */
 export function createOpsEventStream(options: {
   controllerUrl: string
   accessToken: () => Promise<string>
-}): OpsEventStreamFn | null {
-  if (!supportsLiveOperationEvents()) return null
+}): OpsEventStream | null {
+  if (opsTransportKind() !== "tauri") return null
   return (streamOptions) =>
     nativeEventStream({
       controllerUrl: options.controllerUrl,
