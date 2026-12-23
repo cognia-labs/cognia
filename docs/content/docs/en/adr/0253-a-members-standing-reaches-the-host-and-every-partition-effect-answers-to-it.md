@@ -76,6 +76,7 @@ Rejected alternatives:
 | `org_resumed` | Invalidate the organization's cache entries. Nothing restarts by itself. |
 
 - Starting a brain asks standing. A person brain's own requests stay exempt from per-request standing, because the brain cannot outlive the standing that started it: a negative change stops it.
+- A sandboxed run ends with the brain that started it, whether the Host stopped that brain for idleness or capacity or it crashed. The run's watchdog stops it with `person_brain_stopped`; a new brain of the same person does not take the run over, because its context is rebuilt by transcript replay.
 - A sweep every 30 seconds re-checks every person with an active brain or run, so a missed notice is bounded. It replaces the sandbox-only watchdog check and keeps that watchdog's other duties.
 - Unbinding, suspending or revoking a device closes that device's sockets at once, in addition to filtering its frames.
 - Output already produced stays in the partition, where purge (section 6) governs it. Effects already sent outside are shown as unresolved, never as rolled back, as plan §7.5 states.

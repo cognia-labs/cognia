@@ -460,7 +460,8 @@ impl cognia_external_agent::exec_backend::AgentEventEmitter for BindingEmitter {
 /// Standing is not asked here: the Host's standing authority re-checks
 /// everyone with a run every 30 seconds and wakes this watchdog the moment
 /// it revokes someone (ADR-0253 §3), and the run then ends as
-/// `revoked_during_run`.
+/// `revoked_during_run`. The end of the brain that started the run wakes it
+/// too: nobody else reads the run or stops it when it goes idle.
 fn person_start_watchdog(
     root: std::path::PathBuf,
     id: String,
@@ -469,6 +470,7 @@ fn person_start_watchdog(
     emitter: std::sync::Arc<dyn cognia_external_agent::exec_backend::AgentEventEmitter>,
     exited: std::sync::Arc<std::sync::atomic::AtomicBool>,
     reason: std::sync::Arc<parking_lot::RwLock<Option<String>>>,
+    brain: cognia_companion::person_partition::CallerBrain,
 ) {
     person_watchdog_with_interval(
         root,
@@ -478,6 +480,7 @@ fn person_start_watchdog(
         emitter,
         exited,
         reason,
+        brain,
         cognia_external_agent::person_workspace::PERSON_WORKSPACE_INTERVAL,
     );
 }
@@ -490,14 +493,18 @@ fn person_watchdog_with_interval(
     emitter: std::sync::Arc<dyn cognia_external_agent::exec_backend::AgentEventEmitter>,
     exited: std::sync::Arc<std::sync::atomic::AtomicBool>,
     reason: std::sync::Arc<parking_lot::RwLock<Option<String>>>,
+    brain: cognia_companion::person_partition::CallerBrain,
     interval: std::time::Duration,
 ) {
     let mut revocations = cognia_companion::standing::authority().revocations();
     tokio::spawn(async move {
+        // Wakes the loop once; a failed stop is then retried on the interval.
+        let mut brain_gone = false;
         loop {
             tokio::select! {
                 () = tokio::time::sleep(interval) => {}
                 _ = revocations.changed() => {}
+                () = brain.gone(), if !brain_gone => brain_gone = true,
             }
             if exited.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
@@ -545,6 +552,11 @@ fn person_watchdog_with_interval(
                 .read()
                 .clone()
                 .or(revoked)
+                .or_else(|| {
+                    (!brain.is_alive()).then(|| {
+                        cognia_companion::person_partition::PERSON_BRAIN_STOPPED.to_owned()
+                    })
+                })
                 .or_else(|| match measured {
                     Ok((used, max)) if used > max => {
                         Some("person_workspace_quota_exceeded".to_owned())
@@ -560,10 +572,16 @@ fn person_watchdog_with_interval(
                 });
             if let Some(code) = violation {
                 cognia_companion::host_surface_gate::person_execution_lease_revoke(&id, &binding);
-                if code == cognia_companion::standing::REVOKED_DURING_RUN && reason.read().is_none()
-                {
+                let audited = match code.as_str() {
+                    cognia_companion::standing::REVOKED_DURING_RUN => Some("person_run_revoked"),
+                    cognia_companion::person_partition::PERSON_BRAIN_STOPPED => {
+                        Some("person_run_ended")
+                    }
+                    _ => None,
+                };
+                if let Some(event) = audited.filter(|_| reason.read().is_none()) {
                     cognia_companion::audit::record_async(
-                        "person_run_revoked",
+                        event,
                         &format!("brain-{}", person.local_account_id),
                         "person-brain",
                         "deny",
@@ -688,6 +706,16 @@ pub(super) async fn dispatch(
             return Err(tenant_execution_refusal("execution_isolation_unavailable"));
         }
     }
+    // Read under the partition fence: a spawn that waited there may find the
+    // brain that asked for it gone, and nobody left to use the run.
+    let person_brain = match &person {
+        Some(person) if name == "spawn_external_agent" => Some(
+            cognia_companion::person_partition::caller_brain(&person.local_account_id).ok_or_else(
+                || crate::person_model::person_partition_refusal("person_brain_stopping"),
+            )?,
+        ),
+        _ => None,
+    };
     let _execution_lifecycle = if cognia_external_agent::spawn_authority::execution_admission()
         .is_some()
         || matches!(
@@ -1172,10 +1200,11 @@ pub(super) async fn dispatch(
                             )
                         })?;
                     }
-                    if let (Some(root), Some(exited), Some(decision)) = (
+                    if let (Some(root), Some(exited), Some(decision), Some(brain)) = (
                         person_workspace,
                         exited,
                         cognia_external_agent::spawn_authority::execution_admission(),
+                        person_brain,
                     ) {
                         person_start_watchdog(
                             root,
@@ -1185,6 +1214,7 @@ pub(super) async fn dispatch(
                             person_emitter,
                             exited,
                             person_reason,
+                            brain,
                         );
                     }
                     if let Some(lease) = &mut person_lease {
@@ -3184,6 +3214,9 @@ mod tests {
         >,
         pause_send: std::sync::atomic::AtomicBool,
         fail_kill: std::sync::atomic::AtomicBool,
+        /// Unlike `fail_kill`, refuses every kill while set.
+        refuse_kills: std::sync::atomic::AtomicBool,
+        kill_attempts: std::sync::atomic::AtomicUsize,
         person_keep_running_after_kill: std::sync::atomic::AtomicBool,
         /// Agents a kill left known to the backend as stopped (its record and
         /// placement kept), as a backend that keeps exited runs listed does.
@@ -3224,9 +3257,12 @@ mod tests {
             Ok(())
         }
         async fn kill(&self, id: &str) -> Result<(), String> {
+            self.kill_attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self
                 .fail_kill
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
+                || self.refuse_kills.load(std::sync::atomic::Ordering::SeqCst)
             {
                 return Err("fixture_kill_failed".into());
             }
@@ -3395,6 +3431,15 @@ mod tests {
         assert!(!config.env.contains_key("COGNIA_GATEWAY_TASK_CONFIG"));
     }
 
+    fn live_brain(
+        person: &cognia_companion::person_partition::PersonPartition,
+    ) -> cognia_companion::person_partition::CallerBrain {
+        cognia_companion::person_partition::person_test_support::live_brain(
+            &person.local_account_id,
+        )
+        .1
+    }
+
     #[tokio::test]
     async fn p6d_watchdog_kills_over_cap_and_preserves_reason_in_exit_event() {
         use cognia_external_agent::exec_backend::AgentEventEmitter;
@@ -3459,6 +3504,7 @@ mod tests {
             emitter.clone(),
             exited.clone(),
             reason.clone(),
+            live_brain(&person),
             std::time::Duration::from_millis(1),
         );
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -4023,6 +4069,7 @@ mod tests {
             emitter.clone(),
             exited,
             reason.clone(),
+            live_brain(&person),
             std::time::Duration::from_secs(3600),
         );
         tokio::task::yield_now().await;
@@ -4593,6 +4640,279 @@ mod tests {
         }
         cognia_companion::org_credentials::OrgCredentials::delete(&a.org_id, "p6d-provider")
             .unwrap();
+    }
+
+    /// One member with everything a sandboxed run of theirs needs on this Host.
+    #[cfg(feature = "test-support")]
+    struct MemberRuns {
+        person: cognia_companion::person_partition::PersonPartition,
+        brain: std::sync::Arc<cognia_companion::person_partition::PersonBrainAuthority>,
+        backend: std::sync::Arc<BoundBackend>,
+        host: std::sync::Arc<crate::headless::HeadlessServices>,
+        state: SharedState,
+        pool: Option<cognia_companion::environment_pool::PoolServices>,
+        execution: Option<std::ffi::OsString>,
+        _fleet: cognia_companion::person_partition::person_test_support::Installed,
+        _standing: cognia_companion::host_surface_gate::person_standing_test_support::Installed,
+        _temp: tempfile::TempDir,
+        _slot: tokio::sync::MutexGuard<'static, ()>,
+    }
+    #[cfg(feature = "test-support")]
+    impl Drop for MemberRuns {
+        fn drop(&mut self) {
+            use cognia_companion::environment_pool;
+            environment_pool::uninstall();
+            if let Some(pool) = self.pool.take() {
+                environment_pool::install(pool);
+            }
+            match self.execution.take() {
+                Some(value) => unsafe { std::env::set_var("COGNIA_EXECUTION", value) },
+                None => unsafe { std::env::remove_var("COGNIA_EXECUTION") },
+            }
+            let _ = cognia_companion::org_credentials::OrgCredentials::delete(
+                &self.person.org_id,
+                "runs-provider",
+            );
+        }
+    }
+    #[cfg(feature = "test-support")]
+    impl MemberRuns {
+        async fn new(name: &str) -> Self {
+            use cognia_companion::{
+                environment_pool, org_agent_policy,
+                org_credentials::OrgCredentials,
+                person_partition::{person_test_support::Installed, PersonPartition},
+            };
+            let slot = cognia_companion::ws_bridge::test_support::lock_slot().await;
+            let temp = tempfile::tempdir().unwrap();
+            let data = temp.path().join("data");
+            let person = PersonPartition::new(format!("org_{name}"), format!("usr_{name}"));
+            let pool = environment_pool::installed();
+            let execution = std::env::var_os("COGNIA_EXECUTION");
+            unsafe { std::env::set_var("COGNIA_EXECUTION", "enabled") };
+            environment_pool::install(environment_pool::person_pool_test_support(vec![
+                cognia_environment::spec::IsolationTier::Gvisor,
+            ]));
+            let standing =
+                cognia_companion::host_surface_gate::person_standing_test_support::Installed::new(
+                    &person.org_id,
+                );
+            let (installed, fleet) = Installed::new(vec![person.clone()]);
+            OrgCredentials::set(
+                &person.org_id,
+                "runs-provider",
+                "runs-org-key",
+                "operator",
+                1,
+            )
+            .unwrap();
+            org_agent_policy::set(
+                &person.org_id,
+                vec!["pi".into()],
+                Some("pi".into()),
+                org_agent_policy::ResumeChoice::Keep,
+                "operator",
+                1,
+            )
+            .unwrap();
+            let gateway = cognia_gateway::GatewayState::new();
+            gateway
+                .try_set_snapshot(
+                    serde_json::from_value(serde_json::json!({"generatedAtMs":1,"providers":[{
+                    "id":"runs-provider","protocol":"openai","baseUrl":"https://fixture.invalid/v1",
+                    "enabled":true,"models":["runs-model"]}]}))
+                    .unwrap(),
+                )
+                .unwrap();
+            gateway.person_test_listener(19385);
+            let backend = std::sync::Arc::new(BoundBackend::default());
+            let mut host = crate::headless::HeadlessServices::stub_for_tests();
+            let services = std::sync::Arc::get_mut(&mut host).unwrap();
+            services.exec = backend.clone();
+            services.data_dir = data.clone();
+            services.spawn_policy = cognia_external_agent::presets::SpawnPolicy::from_env(&data);
+            services.gateway = std::sync::Arc::new(gateway);
+            Self {
+                brain: fleet.brains[&person.local_account_id].clone(),
+                person,
+                backend,
+                host,
+                state: bound_state(data),
+                pool,
+                execution,
+                _fleet: installed,
+                _standing: standing,
+                _temp: temp,
+                _slot: slot,
+            }
+        }
+        /// Start `id` the way the member's brain does.
+        async fn spawn(&self, id: &str) -> Result<Value, (StatusCode, Json<RpcError>)> {
+            use cognia_external_agent::spawn_authority::{
+                with_execution_admission, ExecutionAdmission, PlacementBinding,
+            };
+            let lease = crate::person_execution::person_lease_mint(
+                &self.person,
+                crate::person_execution::PersonAgentLeaseRequest {
+                    runtime_id: "pi".into(),
+                    provider: "runs-provider".into(),
+                    model: "runs-model".into(),
+                    session_id: Some(id.into()),
+                },
+                &self.host.gateway,
+            )
+            .unwrap();
+            let admission = ExecutionAdmission {
+                binding: PlacementBinding {
+                    org_id: self.person.org_id.clone(),
+                    workspace_id: format!("person:{}", self.person.local_account_id),
+                    actor_user_id: self.person.user_id.clone(),
+                    run_id: format!("run-{id}"),
+                },
+                actions: vec![
+                    "execution.request".into(),
+                    "workspace.write".into(),
+                    "credential.use".into(),
+                ],
+            };
+            let task = serde_json::json!({"taskId":lease["ticketId"],"runtime":"pi","files":{}});
+            cognia_companion::person_partition::scope(
+                Some(self.person.clone()),
+                with_execution_admission(
+                    Some(admission),
+                    dispatch(
+                        "spawn_external_agent",
+                        serde_json::json!({"runtimeId":"pi","origin":"person","config":{
+                            "id":id,"command":"pi","args":["--mode","rpc"],"env":{
+                                "COGNIA_GATEWAY_TOKEN":lease["secret"],
+                                "COGNIA_GATEWAY_TASK_CONFIG":task.to_string()}}}),
+                        &self.state,
+                        &self.host,
+                        &format!("brain-{}", self.person.local_account_id),
+                        Some(&self.person.local_account_id),
+                        Some("person-brain"),
+                    ),
+                ),
+            )
+            .await
+        }
+        /// Whether the Host stops `id` within 15 seconds.
+        async fn stopped(&self, id: &str) -> bool {
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                while self.backend.agents.lock().contains_key(id) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .is_ok()
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn a_member_run_ends_when_the_host_stops_the_brain_that_started_it() {
+        let member = MemberRuns::new("brain_stop").await;
+        member.spawn("stop-run").await.unwrap();
+        assert!(member.backend.agents.lock().contains_key("stop-run"));
+        // The fleet does this to an idle brain, and to the oldest one when a
+        // further member needs its place.
+        member.brain.stop();
+        assert!(member.stopped("stop-run").await);
+        let cognia_companion::event_bus::SubscribeResult::Ok { replay, .. } =
+            member.state.event_bus.subscribe(Some(0), 0)
+        else {
+            panic!("replay");
+        };
+        assert!(replay
+            .iter()
+            .any(|frame| frame.payload["reason"] == "person_brain_stopped"));
+        // A start the ended brain still had waiting places nothing.
+        let late = member.spawn("late-run").await.unwrap_err();
+        assert_eq!(
+            (late.0, late.1.code.as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, "person_brain_stopping")
+        );
+        assert!(member.backend.agents.lock().is_empty());
+    }
+
+    /// The brain may end while its run is still being placed, and a stop may
+    /// fail: the watchdog tries again on its interval, not in a tight loop.
+    #[tokio::test]
+    async fn a_failed_stop_of_a_run_whose_brain_ended_is_retried_on_the_interval() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        let person = cognia_companion::person_partition::PersonPartition::new(
+            "org_brain_retry".into(),
+            "usr_brain_retry".into(),
+        );
+        let _standing =
+            cognia_companion::host_surface_gate::person_standing_test_support::Installed::new(
+                &person.org_id,
+            );
+        let id = "brain-retry-run";
+        let binding = cognia_external_agent::spawn_authority::PlacementBinding {
+            org_id: person.org_id.clone(),
+            actor_user_id: person.user_id.clone(),
+            workspace_id: format!("person:{}", person.local_account_id),
+            run_id: id.into(),
+        };
+        let backend = Arc::new(BoundBackend::default());
+        backend.agents.lock().insert(
+            id.into(),
+            serde_json::from_value(serde_json::json!({"id":id,"command":"pi","sandbox":{
+                "kind":"container","spec":{},"isolationMandatory":true,"binding":binding}}))
+            .unwrap(),
+        );
+        let (authority, brain) =
+            cognia_companion::person_partition::person_test_support::live_brain(
+                &person.local_account_id,
+            );
+        authority.stop();
+        let temp = tempfile::tempdir().unwrap();
+        let attempts = || {
+            backend
+                .kill_attempts
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let refuse = |refuse: bool| {
+            backend
+                .refuse_kills
+                .store(refuse, std::sync::atomic::Ordering::SeqCst)
+        };
+        refuse(true);
+        let reason = Arc::new(parking_lot::RwLock::new(None));
+        person_watchdog_with_interval(
+            temp.path().into(),
+            id.into(),
+            binding,
+            backend.clone(),
+            crate::headless::HeadlessServices::stub_for_tests().agent_event_emitter(),
+            Arc::new(AtomicBool::new(false)),
+            reason.clone(),
+            brain,
+            std::time::Duration::from_millis(50),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        // About ten; another test's revocation may add a wake-up or two.
+        assert!((2..50).contains(&attempts()), "{} attempts", attempts());
+        assert!(backend.killed.lock().is_empty());
+        refuse(false);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while backend.killed.lock().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(reason.read().as_deref(), Some("person_brain_stopped"));
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn a_member_run_ends_when_its_brain_crashed_and_another_took_over() {
+        let member = MemberRuns::new("brain_crash").await;
+        member.spawn("crash-run").await.unwrap();
+        let _next = member.brain.begin_child().unwrap();
+        assert!(member.stopped("crash-run").await);
     }
 
     #[tokio::test]

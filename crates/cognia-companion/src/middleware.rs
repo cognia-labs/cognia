@@ -280,8 +280,9 @@ async fn authenticate_request(
         let ctx = DeviceContext { device_id: claims.identity.device_id.clone().unwrap_or_default(), tenant_id: account_id,
             scope: "person-brain".into(), granted_scopes: Vec::new(), authorization_capabilities: None };
         request.extensions_mut().insert(ctx);
+        let generation = claims.generation.clone();
         request.extensions_mut().insert(claims);
-        return next.run(request).await;
+        return crate::person_partition::scope_caller_generation(generation, next.run(request)).await;
     }
 
     // ── 2. Verify the service JWT ───────────────────────────────────────────
@@ -587,7 +588,7 @@ mod tests {
         struct RestoreStore(Option<Arc<crate::security_store::SecurityStore>>);
         impl Drop for RestoreStore { fn drop(&mut self) { crate::security_store::install_security_store(self.0.take()); } }
         let _restore = RestoreStore(previous_store);
-        struct Runtime(PersonPartition);
+        struct Runtime(PersonPartition, Arc<crate::person_partition::PersonBrainAuthority>);
         #[async_trait::async_trait]
         impl CompanionRuntime for Runtime {
             fn ide_relay_routes(&self) -> Router<SharedState> { Router::new() }
@@ -596,13 +597,20 @@ mod tests {
                 assert_eq!(command, "agent_interrupt");
                 assert_eq!(principal.scope, "person-brain");
                 assert_eq!(crate::person_partition::current(), Some(self.0.clone()));
+                // The request belongs to the child its token names, not to
+                // whichever one is live when the command runs.
+                let brain = crate::person_partition::caller_brain(&self.0.local_account_id).unwrap();
+                let _successor = self.1.begin_child().unwrap();
+                assert!(!brain.is_alive());
+                assert!(crate::person_partition::caller_brain(&self.0.local_account_id).is_none());
                 Ok(serde_json::Value::Null)
             }
         }
         let person = PersonPartition::new("org_p6c_admission".into(), "usr_p6c_admission".into());
         let (_installed, fleet) = Installed::new(vec![person.clone()]);
         let mut state = test_state();
-        Arc::get_mut(&mut state).unwrap().runtime = Arc::new(Runtime(person.clone()));
+        Arc::get_mut(&mut state).unwrap().runtime =
+            Arc::new(Runtime(person.clone(), fleet.brains[&person.local_account_id].clone()));
         let router = Router::new().route("/internal/_rpc/{name}", axum::routing::post(crate::api::internal_rpc_handler))
             .layer(from_fn_with_state(state.clone(), require_service_jwt)).with_state(state);
         let token = crate::jwt::issue_person_brain_jwt(SECRET, &person.local_account_id, &fleet.generation).unwrap().0;

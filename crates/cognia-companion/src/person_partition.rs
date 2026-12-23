@@ -200,6 +200,8 @@ pub struct PersonBrainAuthority {
     generation: RwLock<Option<String>>,
     admission: RwLock<Arc<std::sync::atomic::AtomicBool>>,
     stopped: std::sync::atomic::AtomicBool,
+    /// Told after every change of `generation`; see [`CallerBrain::gone`].
+    changes: tokio::sync::watch::Sender<()>,
 }
 impl PersonBrainAuthority {
     pub fn new(local_account_id: String) -> Arc<Self> {
@@ -208,6 +210,7 @@ impl PersonBrainAuthority {
             generation: RwLock::new(None),
             admission: RwLock::new(Arc::new(std::sync::atomic::AtomicBool::new(false))),
             stopped: std::sync::atomic::AtomicBool::new(false),
+            changes: tokio::sync::watch::Sender::new(()),
         })
     }
     pub fn begin_child(self: &Arc<Self>) -> Option<PersonChildGeneration> {
@@ -220,6 +223,7 @@ impl PersonBrainAuthority {
         *current = Some(generation.clone());
         let admission = Arc::new(std::sync::atomic::AtomicBool::new(false));
         *self.admission.write() = admission.clone();
+        self.changes.send_replace(());
         Some(PersonChildGeneration {
             authority: self.clone(),
             generation,
@@ -246,6 +250,7 @@ impl PersonBrainAuthority {
     pub fn invalidate(&self) {
         let mut current = self.generation.write();
         *current = None;
+        self.changes.send_replace(());
         crate::ws_bridge::disconnect_account(&self.local_account_id);
     }
     pub fn stop(&self) {
@@ -274,6 +279,7 @@ impl PersonChildGeneration {
         let mut current = self.authority.generation.write();
         if current.as_deref() == Some(&self.generation) {
             *current = None;
+            self.authority.changes.send_replace(());
             crate::ws_bridge::disconnect_account(&self.authority.local_account_id);
         }
     }
@@ -282,6 +288,52 @@ impl Drop for PersonChildGeneration {
     fn drop(&mut self) {
         self.revoke_current();
     }
+}
+
+/// Why the Host ended a sandboxed run whose brain is gone.
+pub const PERSON_BRAIN_STOPPED: &str = "person_brain_stopped";
+
+tokio::task_local! { static CALLER_GENERATION: String; }
+/// Run a person brain's request as the child its token was minted for. That
+/// child may end, and another take over, while the request still runs.
+pub async fn scope_caller_generation<T>(generation: String, future: impl Future<Output = T>) -> T {
+    CALLER_GENERATION.scope(generation, future).await
+}
+
+/// The brain child a request came from. A sandboxed run it starts must not
+/// outlive it: only that child reads the run's output and stops it when idle,
+/// and a later child of the same person knows nothing of the run.
+#[derive(Clone)]
+pub struct CallerBrain {
+    authority: Arc<PersonBrainAuthority>,
+    generation: String,
+}
+impl CallerBrain {
+    pub fn is_alive(&self) -> bool {
+        self.authority.accepts(&self.generation)
+    }
+    /// Resolves once this child is no longer the person's live brain.
+    pub async fn gone(&self) {
+        // Subscribed before the check, so a change in between is not missed.
+        let mut changes = self.authority.changes.subscribe();
+        while self.is_alive() {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+/// The live brain child behind the current request, or `None` when it has
+/// ended by now. A request that did not pass the middleware names no child
+/// and counts as the current one's.
+pub fn caller_brain(local_account_id: &str) -> Option<CallerBrain> {
+    let authority = fleet()?.bridge_authority(local_account_id)?;
+    let generation = CALLER_GENERATION
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(|| authority.current())?;
+    let brain = CallerBrain { authority, generation };
+    brain.is_alive().then_some(brain)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -403,6 +455,8 @@ pub mod person_test_support {
         pub people: Vec<PersonPartition>,
         pub generation: String,
         pub active: std::sync::atomic::AtomicBool,
+        /// One live brain per person, on `generation`.
+        pub brains: std::collections::HashMap<String, Arc<PersonBrainAuthority>>,
     }
     struct Request(PersonReceiptScope);
     impl PersonRequest for Request { fn receipt_scope(&self) -> PersonReceiptScope { self.0.clone() } }
@@ -415,7 +469,7 @@ pub mod person_test_support {
         fn accepts_bridge(&self, account: &str, generation: &str) -> bool {
             self.active.load(std::sync::atomic::Ordering::SeqCst) && generation == self.generation && self.person(account).is_some()
         }
-        fn bridge_authority(&self, _: &str) -> Option<Arc<PersonBrainAuthority>> { None }
+        fn bridge_authority(&self, account: &str) -> Option<Arc<PersonBrainAuthority>> { self.brains.get(account).cloned() }
         fn receipt_scope(&self, account: &str) -> Option<PersonReceiptScope> {
             self.person(account).map(|person| PersonReceiptScope { local_account_id:person.local_account_id, data_generation:"p6c-data".into() })
         }
@@ -428,12 +482,26 @@ pub mod person_test_support {
     impl Installed {
         pub fn new(people: Vec<PersonPartition>) -> (Self, Arc<PersonFleet>) {
             let previous = fleet();
-            let fleet = Arc::new(PersonFleet { people, generation:"p6c-generation".into(), active:std::sync::atomic::AtomicBool::new(true) });
+            let generation = "p6c-generation".to_string();
+            let brains = people.iter().map(|person| (person.local_account_id.clone(),
+                live_authority(&person.local_account_id, &generation))).collect();
+            let fleet = Arc::new(PersonFleet { people, generation, active:std::sync::atomic::AtomicBool::new(true), brains });
             install(Some(fleet.clone()));
             (Self(previous), fleet)
         }
     }
     impl Drop for Installed { fn drop(&mut self) { install(self.0.take()); } }
+    fn live_authority(account: &str, generation: &str) -> Arc<PersonBrainAuthority> {
+        let authority = PersonBrainAuthority::new(account.into());
+        *authority.generation.write() = Some(generation.into());
+        authority
+    }
+    /// A live brain outside any fleet, with the authority that ends it.
+    pub fn live_brain(account: &str) -> (Arc<PersonBrainAuthority>, CallerBrain) {
+        let generation = "live-brain".to_string();
+        let authority = live_authority(account, &generation);
+        (authority.clone(), CallerBrain { authority, generation })
+    }
 }
 
 #[cfg(test)]
@@ -466,6 +534,36 @@ mod tests {
         assert!(!next.was_admitted());
         assert!(!authority.admit(&id, || panic!("stale generation installed a bridge")));
         assert!(!next.revoke());
+    }
+
+    #[tokio::test]
+    async fn a_request_stays_with_the_brain_child_that_sent_it() {
+        let person = PersonPartition::new("org_caller_brain".into(), "usr_caller_brain".into());
+        let account = person.local_account_id.clone();
+        let _slot = crate::ws_bridge::test_support::lock_slot().await;
+        let (_installed, fleet) = person_test_support::Installed::new(vec![person]);
+        let authority = fleet.brains[&account].clone();
+        let first = authority.begin_child().unwrap();
+        let sent_by_first = authority.current().unwrap();
+        scope_caller_generation(sent_by_first, async {
+            let brain = caller_brain(&account).unwrap();
+            assert!(brain.is_alive());
+            let waiting = tokio::spawn({ let brain = brain.clone(); async move { brain.gone().await } });
+            tokio::task::yield_now().await;
+            assert!(!waiting.is_finished());
+            drop(first); // The child exited.
+            waiting.await.unwrap();
+            let _second = authority.begin_child().unwrap();
+            assert!(!brain.is_alive(), "a successor does not take the request over");
+            brain.gone().await;
+            assert!(caller_brain(&account).is_none());
+        }).await;
+        // Outside the request, the live child is the second one's successor.
+        let _third = authority.begin_child().unwrap();
+        let brain = caller_brain(&account).unwrap();
+        authority.stop();
+        brain.gone().await;
+        assert!(caller_brain(&account).is_none());
     }
 
     #[test]

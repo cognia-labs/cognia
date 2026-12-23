@@ -986,6 +986,43 @@ mod tests {
         restarted.shutdown().await;
     }
 
+    /// The watchdog of a sandboxed run stops it once the brain that started it
+    /// is gone, so both ways the fleet ends an idle brain must say so.
+    #[tokio::test]
+    async fn runs_learn_when_the_fleet_evicts_or_reaps_the_brain_that_started_them() {
+        use cognia_companion::{person_partition as partition, ws_bridge::test_support::report_account_activity_for_testing};
+        struct Restore(Option<Arc<dyn PersonBrainFleet>>);
+        impl Drop for Restore { fn drop(&mut self) { partition::install(self.0.take()); } }
+        let _slot = lock_slot().await; clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap(); let fleet = fixture(temp.path(), 1);
+        let _restore = Restore(partition::fleet());
+        partition::install(Some(fleet.clone()));
+        let a = person("runs-a"); let b = person("runs-b");
+        let gone = |brain: partition::CallerBrain| async move {
+            tokio::time::timeout(Duration::from_secs(2), brain.gone()).await.is_ok()
+        };
+        let _a_socket = install_person_socket_for_testing(&fleet.state, &a.local_account_id);
+        drop(fleet.acquire(&a).await.unwrap());
+        let _a_child = fleet.bridge_authority(&a.local_account_id).unwrap().begin_child().unwrap();
+        let brain = partition::caller_brain(&a.local_account_id).unwrap();
+        assert!(brain.is_alive());
+        // `b` needs the only place.
+        let _a_socket = install_person_socket_for_testing(&fleet.state, &a.local_account_id);
+        fleet.entries.lock().await.get(&a.local_account_id).unwrap().usage.last_used_ms.store(now_ms() - 1, Ordering::SeqCst);
+        report_account_activity_for_testing(&a.local_account_id, 0, now_ms());
+        let _b_socket = install_person_socket_for_testing(&fleet.state, &b.local_account_id);
+        drop(fleet.acquire(&b).await.unwrap());
+        assert!(gone(brain).await);
+        assert!(partition::caller_brain(&a.local_account_id).is_none());
+        // Then `b` goes idle.
+        let _b_child = fleet.bridge_authority(&b.local_account_id).unwrap().begin_child().unwrap();
+        let brain = partition::caller_brain(&b.local_account_id).unwrap();
+        fleet.entries.lock().await.get(&b.local_account_id).unwrap().usage.last_used_ms.store(0, Ordering::SeqCst);
+        fleet.reap().await;
+        assert!(gone(brain).await);
+        fleet.shutdown().await;
+    }
+
     #[tokio::test]
     async fn p5_fleet_capacity_never_evicts_in_flight_and_uses_idle_lru() {
         use cognia_companion::ws_bridge::test_support::report_account_activity_for_testing;

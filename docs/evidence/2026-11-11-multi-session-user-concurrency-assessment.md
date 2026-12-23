@@ -424,6 +424,18 @@ Executed commands and artifacts:
 
 Only this ledger and the final plan were edited. No full lint/typecheck/build/coverage, Rust/native Tauri, production-provider calls, multi-user service load or 24-hour resource run was performed. X1/X2/X5/X6/X7/X8 remain open; no supported-user count or optimization gain is inferred. The next implementation step remains M0 repairs, followed by completing M1 physical attribution and M2 fixed Host admission.
 
+## Repairs — 2026-12-23
+
+Each repair has a test that failed on the unrepaired code. None was run in a real application or on a real Host.
+
+- F1: a member's idle agent processes above ten are stopped, longest idle first, and the person brain's manager sets no limit of its own (`lib/headless/person-agent/runner.ts`).
+- F8: provider fallback hands the permit and directory slot to the new leg (`ExecutionBroker.switchProvider`).
+- F9: a stopped turn keeps its directory until its agent has ended, five seconds at most (`holdChatLeaseUntilStopped`).
+- F10: Stop and shutdown reach a member turn that is starting or waiting for room. Stop still ends only the current turn; the messages queued behind it run, as decided.
+- F11: a sandboxed run ends with the brain that started it. Reproduced first: with the member still in good standing, the run survived both a stopped brain and a crashed one that was replaced, for longer than one watchdog interval. The watchdog now also watches the brain child whose token made the spawn request (`person_partition::CallerBrain`), retries a failed stop on its interval, and a spawn that was still waiting when its brain ended is refused. Real containers were not used: the backend in these tests is a fake.
+- F13: the monitor's Cancel runs the chat's own Stop for every runtime.
+- F14: a gateway waiter that goes away gives its place back (`WaiterPlace`).
+
 ## Residual risks
 
 | ID  | Residual                                                                                                                           | From           | Why still open                                                                                                          | Next action                                                                                               | Status |
