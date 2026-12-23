@@ -992,6 +992,192 @@ describe("person agent runner execution-broker lease", () => {
   })
 })
 
+describe("person agent runner stops a turn that has not started", () => {
+  const phases = (h: ReturnType<typeof harness>, actionId: string) =>
+    h.envelopes
+      .filter((entry) => entry.eventId.startsWith(`person-agent:${actionId}:`))
+      .map((entry) => entry.event.phase ?? entry.event.kind)
+
+  it("stops a turn that waits for room, and never starts it", async () => {
+    const h = harness({ holdLast: true, turnLimit: 1 })
+    const busy = await h.broker.acquire({ kind: "chat", label: "busy", sessionId: "other" })
+    await h.runner.startTurn(request())
+    await drain()
+    await expect(h.runner.abort("s1")).resolves.toBe(true)
+    await drain()
+    expect(h.settled).toEqual([{ actionId: "a1", outcome: "cancelled", errorCode: undefined }])
+    // Read as a turn that began and was stopped: a "stopping" turn needs its end.
+    expect(phases(h, "a1")).toEqual(["accepted", "delivered", "started", "interrupted"])
+    busy.release("ok")
+    await drain()
+    expect(h.manager.addAgent).not.toHaveBeenCalled()
+    expect(h.manager.executeStreaming).not.toHaveBeenCalled()
+    expect(h.broker.list()).toEqual([])
+    await expect(h.runner.abort("s1")).resolves.toBe(false)
+  })
+
+  it("stops a queued turn while its process launches, and keeps the process for the next", async () => {
+    const h = harness({ turnLimit: 1 })
+    const busy = await h.broker.acquire({ kind: "chat", label: "busy", sessionId: "other" })
+    await h.runner.startTurn(request())
+    let launched: () => void = () => {}
+    h.manager.addAgent.mockImplementationOnce(
+      () => new Promise<undefined>((resolve) => (launched = () => resolve(undefined)))
+    )
+    busy.release("ok")
+    await drain()
+    expect(h.manager.addAgent).toHaveBeenCalledTimes(1)
+    await expect(h.runner.abort("s1")).resolves.toBe(true)
+    launched()
+    await drain()
+    expect(h.manager.executeStreaming).not.toHaveBeenCalled()
+    expect(h.settled).toEqual([{ actionId: "a1", outcome: "cancelled", errorCode: undefined }])
+    expect(h.broker.countRunning()).toBe(0)
+
+    h.turns.push(replyTurn())
+    await h.runner.startTurn(request({ actionId: "a2", messageId: "m2" }))
+    await drain()
+    expect(h.manager.addAgent).toHaveBeenCalledTimes(1)
+    expect(h.settled.at(-1)).toMatchObject({ actionId: "a2", outcome: "completed" })
+  })
+
+  it("sends no prompt when the stop lands just before it", async () => {
+    const h = harness()
+    h.turns.push(replyTurn(), replyTurn())
+    await h.runner.startTurn(request())
+    await drain()
+    // The process is known now, so a stop could reach its idle session instead.
+    let read: () => void = () => {}
+    jest.mocked(h.deps.ticketTokens).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          read = () => resolve({ inputTokens: 0, outputTokens: 0, requests: 0, openRequests: 0 })
+        })
+    )
+    const second = h.runner.startTurn(request({ actionId: "a2", messageId: "m2" }))
+    await drain()
+    await expect(h.runner.abort("s1")).resolves.toBe(true)
+    read()
+    await second
+    await drain()
+    expect(h.manager.cancel).not.toHaveBeenCalled()
+    expect(h.settled.at(-1)).toEqual({
+      actionId: "a2",
+      outcome: "cancelled",
+      errorCode: undefined,
+    })
+    expect(phases(h, "a2")).toEqual(["accepted", "delivered", "started", "interrupted"])
+    expect(h.writes.some((write) => write.id === "assistant-a2")).toBe(false)
+    expect(h.runner.liveAgent("s1")).toBeDefined()
+  })
+
+  it("still gives a new process the history when its first prompt was stopped", async () => {
+    const h = harness()
+    let read: () => void = () => {}
+    jest.mocked(h.deps.ticketTokens).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          read = () => resolve({ inputTokens: 0, outputTokens: 0, requests: 0, openRequests: 0 })
+        })
+    )
+    h.turns.push(replyTurn(), replyTurn())
+    const first = h.runner.startTurn(request())
+    await drain()
+    await expect(h.runner.abort("s1")).resolves.toBe(true)
+    read()
+    await first
+    await drain()
+    await h.runner.startTurn(request({ actionId: "a2", messageId: "m2" }))
+    await drain()
+    expect(h.manager.addAgent).toHaveBeenCalledTimes(1)
+    const options = h.manager.executeStreaming.mock.calls.at(-1)?.[2]
+    expect(options?.context?.custom?.conversationHistory).toBe("User: earlier\n\nAssistant: reply")
+  })
+
+  it("runs the message behind a stopped turn next", async () => {
+    // A product decision (2026-12-03): Stop ends the turn it was pressed on.
+    const h = harness({ holdLast: true })
+    const first = replyTurn("one")
+    const second = replyTurn("two")
+    h.turns.push(first, second)
+    await h.runner.startTurn(request())
+    await flush()
+    await h.runner.startTurn(request({ actionId: "a2", messageId: "m2" }))
+    await expect(h.runner.abort("s1")).resolves.toBe(true)
+    first.release()
+    second.release()
+    await drain()
+    await drain()
+    expect(h.settled.map((entry) => [entry.actionId, entry.outcome])).toEqual([
+      ["a1", "cancelled"],
+      ["a2", "completed"],
+    ])
+  })
+
+  it("settles a waiting turn the broker cancelled as stopped", async () => {
+    const h = harness({ turnLimit: 1 })
+    const busy = await h.broker.acquire({ kind: "chat", label: "busy", sessionId: "other" })
+    await h.runner.startTurn(request())
+    await drain()
+    expect(h.broker.cancelBySession("s1")).toBe(1)
+    await drain()
+    expect(h.settled).toEqual([{ actionId: "a1", outcome: "cancelled", errorCode: undefined }])
+    busy.release("ok")
+  })
+})
+
+describe("person agent runner shutdown", () => {
+  it("starts no process for a message that waited behind the running turn", async () => {
+    const h = harness({ holdLast: true })
+    const first = replyTurn()
+    h.turns.push(first, replyTurn("late"))
+    await h.runner.startTurn(request())
+    await flush()
+    await h.runner.startTurn(request({ actionId: "a2", messageId: "m2" }))
+    await h.runner.closeAll()
+    first.release()
+    await drain()
+    await drain()
+    expect(h.manager.addAgent).toHaveBeenCalledTimes(1)
+    expect(h.manager.executeStreaming).toHaveBeenCalledTimes(1)
+    expect(h.runner.liveAgent("s1")).toBeUndefined()
+    // Left open on purpose: the restart recovery ends or resends it.
+    expect(h.settled.map((entry) => entry.actionId)).toEqual(["a1"])
+  })
+
+  it("starts no process for a message that waits for room", async () => {
+    const h = harness({ turnLimit: 1 })
+    const busy = await h.broker.acquire({ kind: "chat", label: "busy", sessionId: "other" })
+    await h.runner.startTurn(request())
+    await h.runner.closeAll()
+    busy.release("ok")
+    await drain()
+    expect(h.manager.addAgent).not.toHaveBeenCalled()
+    expect(h.settled).toEqual([])
+    expect(h.broker.list()).toEqual([])
+  })
+
+  it("stops a process whose launch was still running", async () => {
+    const h = harness()
+    let launched: () => void = () => {}
+    h.manager.addAgent.mockImplementationOnce(
+      () => new Promise<undefined>((resolve) => (launched = () => resolve(undefined)))
+    )
+    const started = h.runner.startTurn(request())
+    await flush()
+    const closed = h.runner.closeAll()
+    launched()
+    await closed
+    await expect(started).rejects.toMatchObject({ code: "execution_isolation_unavailable" })
+    expect(h.manager.removeAgent).toHaveBeenCalledWith("person-agent-id1")
+    expect(h.runner.liveAgent("s1")).toBeUndefined()
+    expect(h.manager.executeStreaming).not.toHaveBeenCalled()
+    await expect(
+      h.runner.startTurn(request({ actionId: "a2", messageId: "m2" }))
+    ).rejects.toMatchObject({ code: "execution_isolation_unavailable" })
+  })
+})
+
 it("R10 runner binds its action Host run and preserves clean replay", async () => {
   const h = harness()
   h.turns.push(replyTurn())

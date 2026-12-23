@@ -46,8 +46,8 @@ import type {
 import type { UIMessage } from "ai"
 import type { ChatSession, SendContent } from "@cognia/agent-config-types"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
-import type { ExecutionBroker } from "@/lib/execution/broker"
-import type { ExecutionLeaseRequest } from "@/lib/execution/types"
+import { ExecutionAbortError, type ExecutionBroker } from "@/lib/execution/broker"
+import type { ExecutionLease, ExecutionLeaseRequest } from "@/lib/execution/types"
 import type { PersonProcessPlane } from "./process-plane"
 import {
   createTranscriptLiveEncoder,
@@ -249,6 +249,10 @@ interface LiveAgent {
 interface ActiveTurn {
   actionId: string
   aborted: boolean
+  /** The agent has the prompt. Until then a stop only has to keep it from going out. */
+  sent: boolean
+  /** Who could read the history this turn's prompt was built from. */
+  visibilityDigest: string
   /** The ticket's totals before the turn's first request, when readable. */
   gatewayBefore?: PersonAgentTicketTokens
 }
@@ -321,10 +325,19 @@ export interface PersonAgentRunner {
    * never started, and the caller settles it.
    */
   startTurn(request: PersonAgentTurnRequest): Promise<void>
-  /** Ask the running turn to stop. `false` when nothing is running. */
+  /**
+   * Stop the conversation's current turn: the running one, or the one that
+   * starts or waits for room with nothing before it. A message queued behind
+   * it runs next. `false` when there is no such turn.
+   */
   abort(sessionId: string): Promise<boolean>
   /** Stop the conversation's process now (deleted conversation, shutdown). */
   close(sessionId: string): Promise<void>
+  /**
+   * Shut the runner down: stop every process, and start none for a message that
+   * still waits. Such a message is not settled here. It stays open for the
+   * restart recovery, which ends it or sends it again.
+   */
   closeAll(): Promise<void>
   /** The conversation's live process, for tests and diagnostics. */
   liveAgent(sessionId: string): { agentId: string; runtimeId: string; model: string } | undefined
@@ -344,6 +357,9 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
   const starting = new Map<string, Promise<LiveAgent>>()
   /** Settles when the session's last started or queued turn has settled. */
   const tails = new Map<string, Promise<void>>()
+  /** Stops the session's turn that waits for room or starts, until its prompt goes out. */
+  const pending = new Map<string, AbortController>()
+  let closed = false
 
   deps.plane.onStopped((agentId) => {
     for (const [sessionId, agent] of live) {
@@ -448,10 +464,14 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
     }
   }
 
-  async function agentFor(request: PersonAgentTurnRequest): Promise<LiveAgent> {
+  /** The conversation's process for this turn. Throws once `signal` stopped the turn. */
+  async function agentFor(
+    request: PersonAgentTurnRequest,
+    signal: AbortSignal
+  ): Promise<LiveAgent> {
     const sessionId = request.session.id
-    const pending = starting.get(sessionId)
-    if (pending) await pending.catch(() => undefined)
+    const launching = starting.get(sessionId)
+    if (launching) await launching.catch(() => undefined)
     const current = live.get(sessionId)
     // `startTurn` queues behind a running turn; reaching here with one is a bug.
     if (current?.turn) throw new PersonAgentTurnError("host_state_turn_running")
@@ -468,11 +488,17 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
     }
     // A different agent or model is a different lease: a new process.
     if (current) await close(sessionId)
+    if (signal.aborted) throw new ExecutionAbortError()
     const started = launch(request)
     starting.set(sessionId, started)
     try {
       const agent = await started
       live.set(sessionId, agent)
+      if (signal.aborted) {
+        // The next turn takes the process this one paid for.
+        armIdle(sessionId, agent)
+        throw new ExecutionAbortError()
+      }
       return agent
     } finally {
       if (starting.get(sessionId) === started) starting.delete(sessionId)
@@ -592,7 +618,16 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
     /** Error text the agent reported, kept only to find a gateway refusal in. */
     const errorTexts: string[] = []
     try {
-      let result = await stream.next()
+      let result: IteratorResult<ExternalAgentEvent>
+      if (turn.aborted) {
+        outcome = "cancelled"
+        result = { done: true, value: undefined }
+      } else {
+        turn.sent = true
+        agent.fresh = false
+        agent.visibilityDigest = turn.visibilityDigest
+        result = await stream.next()
+      }
       while (!result.done) {
         const event = result.value
         if (event.sessionId) agent.nativeSessionId = event.sessionId
@@ -762,6 +797,7 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
     const agent = live.get(sessionId)
     if (!agent?.turn) return false
     agent.turn.aborted = true
+    if (!agent.turn.sent) return true
     if (agent.nativeSessionId) {
       await deps.manager.cancel(agent.agentId, agent.nativeSessionId)
     } else {
@@ -783,32 +819,80 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
     })
   }
 
+  /** Report the message as delivered and its turn as begun. */
+  async function projectStart(request: PersonAgentTurnRequest, accepted: boolean) {
+    const sessionId = request.session.id
+    const turnId = request.actionId
+    for (const [sequence, phase] of [
+      [0, "accepted"],
+      [1, "delivered"],
+    ] as const) {
+      if (phase === "accepted" && accepted) continue
+      await project(
+        envelope(sessionId, turnId, sequence, {
+          kind: "queue",
+          phase,
+          queueId: request.actionId,
+          delivery: "after-settle",
+        })
+      )
+    }
+    await project(envelope(sessionId, turnId, 2, { kind: "lifecycle", phase: "started" }))
+  }
+
+  /**
+   * End a turn stopped before it had a stream. It is reported as begun and
+   * interrupted, not as a dropped message: the conversation reads "stopping"
+   * by then, which only a turn's end moves on, and a stop is not a failure.
+   */
+  async function settleStopped(request: PersonAgentTurnRequest, accepted: boolean) {
+    await projectStart(request, accepted)
+    await deps.settle(request.actionId, { outcome: "cancelled" })
+    await project(
+      envelope(request.session.id, request.actionId, 3, {
+        kind: "lifecycle",
+        phase: "interrupted",
+      })
+    )
+  }
+
   /**
    * Start one turn: resolves once the prompt is streaming, carrying the
    * promise of its settlement. Throws when it never started; nothing is settled
-   * then. The broker lease spans both, and is released when the turn settles.
+   * then. A turn stopped before its prompt went out is settled here. The broker
+   * lease spans both, and is released when the turn settles.
    */
   async function begin(
     request: PersonAgentTurnRequest,
     prompt: ReturnType<typeof personAgentPrompt>,
     accepted: boolean
   ): Promise<{ settled: Promise<void> }> {
+    if (closed) throw new PersonAgentTurnError("execution_isolation_unavailable")
     const sessionId = request.session.id
-    const lease = await deps.broker.acquire(leaseRequest(request))
-    let started: { settled: Promise<PersonAgentSettleOutcome> }
-    try {
-      started = await beginAdmitted(request, prompt, accepted)
-    } catch (error) {
-      lease.release("error")
-      throw error
-    }
     const cancel = () => {
       void abortTurn(sessionId).catch((error) =>
         deps.log("warn", `person agent turn cancel failed: ${String(error)}`)
       )
     }
-    if (lease.signal.aborted) cancel()
-    else lease.signal.addEventListener("abort", cancel, { once: true })
+    const stop = new AbortController()
+    pending.set(sessionId, stop)
+    let lease: ExecutionLease | undefined
+    let started: { settled: Promise<PersonAgentSettleOutcome> }
+    try {
+      lease = await deps.broker.acquire({ ...leaseRequest(request), signal: stop.signal })
+      lease.signal.addEventListener("abort", cancel, { once: true })
+      started = await beginAdmitted(request, prompt, accepted, lease.signal)
+    } catch (error) {
+      lease?.signal.removeEventListener("abort", cancel)
+      const stopped = error instanceof ExecutionAbortError
+      lease?.release(stopped ? "cancelled" : "error")
+      if (!stopped) throw error
+      if (closed) throw new PersonAgentTurnError("execution_isolation_unavailable")
+      await settleStopped(request, accepted)
+      return { settled: Promise.resolve() }
+    } finally {
+      if (pending.get(sessionId) === stop) pending.delete(sessionId)
+    }
     return {
       settled: started.settled.then(
         (outcome) => {
@@ -827,10 +911,11 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
   async function beginAdmitted(
     request: PersonAgentTurnRequest,
     prompt: ReturnType<typeof personAgentPrompt>,
-    accepted: boolean
+    accepted: boolean,
+    signal: AbortSignal
   ): Promise<{ settled: Promise<PersonAgentSettleOutcome> }> {
     const sessionId = request.session.id
-    let agent = await agentFor(request)
+    let agent = await agentFor(request, signal)
     const readHistory = () =>
       deps.history(
         sessionId,
@@ -846,12 +931,17 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
       agent.visibilityDigest !== history.visibilityDigest
     ) {
       await close(sessionId)
-      agent = await agentFor(request)
+      agent = await agentFor(request, signal)
       // Requesters can change while the replacement process starts. Resolve
       // live readers again after every asynchronous launch, before any feed.
       history = await readHistory()
     }
-    const turn: ActiveTurn = { actionId: request.actionId, aborted: false }
+    const turn: ActiveTurn = {
+      actionId: request.actionId,
+      aborted: signal.aborted,
+      sent: false,
+      visibilityDigest: history.visibilityDigest,
+    }
     agent.turn = turn
     let stream: AsyncIterator<ExternalAgentEvent>
     try {
@@ -859,8 +949,6 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
       // difference afterwards is this turn's alone.
       turn.gatewayBefore = await readTicket(agent)
       const replay = agent.fresh ? history.text : ""
-      agent.visibilityDigest = history.visibilityDigest
-      agent.fresh = false
       stream = deps.manager
         .executeStreaming(
           agent.agentId,
@@ -881,22 +969,7 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
       armIdle(sessionId, agent)
       throw error
     }
-    const turnId = request.actionId
-    for (const [sequence, phase] of [
-      [0, "accepted"],
-      [1, "delivered"],
-    ] as const) {
-      if (phase === "accepted" && accepted) continue
-      await project(
-        envelope(sessionId, turnId, sequence, {
-          kind: "queue",
-          phase,
-          queueId: request.actionId,
-          delivery: "after-settle",
-        })
-      )
-    }
-    await project(envelope(sessionId, turnId, 2, { kind: "lifecycle", phase: "started" }))
+    await projectStart(request, accepted)
     // Wrapped: an async function would otherwise flatten the settlement into
     // its own result and hold the dispatcher for the whole turn.
     return { settled: runTurn(request, agent, stream, turn) }
@@ -904,6 +977,7 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
 
   return {
     async startTurn(request) {
+      if (closed) throw new PersonAgentTurnError("execution_isolation_unavailable")
       const sessionId = request.session.id
       const prompt = personAgentPrompt(request.prompt)
       const previous = tails.get(sessionId)
@@ -929,6 +1003,7 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
               await begin(request, prompt, true)
             ).settled
           } catch (error) {
+            if (closed) return
             const code = codeOf(error) ?? "turn_error"
             await deps.settle(request.actionId, { outcome: "failed", errorCode: code })
             await project(
@@ -945,12 +1020,23 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
       )
     },
 
-    abort: abortTurn,
+    async abort(sessionId) {
+      const starting = pending.get(sessionId)
+      if (!starting) return abortTurn(sessionId)
+      starting.abort()
+      return true
+    },
 
     close,
 
     async closeAll() {
-      await Promise.all([...live.keys()].map((sessionId) => close(sessionId)))
+      closed = true
+      for (const stop of pending.values()) stop.abort()
+      const closeLive = () => Promise.all([...live.keys()].map((sessionId) => close(sessionId)))
+      await closeLive()
+      // A process that was still launching joins `live` only now.
+      await Promise.allSettled([...starting.values()])
+      await closeLive()
     },
 
     liveAgent(sessionId) {
