@@ -13,6 +13,7 @@ import {
 import {
   syncModelsDevCatalog,
   ensureModelsDevCatalog,
+  ensureUnifiedProviderCatalog,
   refreshModelsDevCatalogIfStale,
   getCatalogModelsForProvider,
   getCatalogModelMetadata,
@@ -199,6 +200,32 @@ describe("ensureModelsDevCatalog", () => {
     const row = await ensureModelsDevCatalog(9999)
     expect(row.source).toBe("remote")
     expect(row.fetchedAt).toBe(2000)
+  })
+
+  it("publishes the bundled snapshot once when both seeds run on a first start", async () => {
+    const repository = new InMemoryCatalogRepository()
+    const stage = jest.spyOn(repository, "stageRevision")
+    setProviderCatalogRepository(repository)
+
+    await ensureUnifiedProviderCatalog(1000)
+    await ensureModelsDevCatalog(2000)
+
+    expect(stage).toHaveBeenCalledTimes(1)
+    expect(storedRow?.source).toBe("bundled")
+    expect(repository.getRevisionState().previous).toBeUndefined()
+  })
+
+  it("still publishes its seed when the stored catalog is a different one", async () => {
+    const repository = new InMemoryCatalogRepository()
+    setProviderCatalogRepository(repository)
+    mockOk(liveApi)
+    await syncModelsDevCatalog(1000)
+    const live = await repository.getActiveRevision()
+    storedRow = undefined
+
+    await ensureModelsDevCatalog(2000)
+
+    expect((await repository.getActiveRevision())?.checksum).not.toBe(live?.checksum)
   })
 })
 

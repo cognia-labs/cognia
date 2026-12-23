@@ -9,6 +9,7 @@ import {
   getOperationSnapshot,
   listOperationSnapshots,
   operationSnapshotId,
+  pruneCatalogDocuments,
   putConnectionInventory,
   putOperationSnapshots,
   stageCatalogRevision,
@@ -90,6 +91,7 @@ describe("provider catalog revisions", () => {
     for (const id of ["r1", "r2", "r3"]) {
       await stageCatalogRevision(snapshot(id, `openai:model-${id}`))
       await activateCatalogRevision(id)
+      await pruneCatalogDocuments()
     }
 
     const state = await getCatalogState()
@@ -125,6 +127,125 @@ describe("provider catalog revisions", () => {
       "openai:gpt-test"
     )
     expect(repository.searchModels({ query: "gpt-test" })).toHaveLength(1)
+  })
+})
+
+describe("large revisions", () => {
+  /** 1,200 models, each with one offering: more than two write batches of either. */
+  function largeSnapshot(id: string): CatalogSnapshot {
+    const base = snapshot(id)
+    const ids = Array.from({ length: 1200 }, (_, index) => `openai:m${index}`)
+    return {
+      ...base,
+      models: ids.map((modelId) => ({ ...base.models[0], id: modelId, name: modelId })),
+      offerings: ids.map((modelId) => ({
+        ...base.offerings[0],
+        id: `openai:${modelId}`,
+        modelRef: modelId,
+        upstreamId: modelId,
+      })),
+    }
+  }
+
+  const documentCount = (revisionId: string) =>
+    getDb().providerCatalogModels.where("revisionId").equals(revisionId).count()
+
+  afterEach(() => jest.restoreAllMocks())
+
+  it("lets another write through while a revision is being staged", async () => {
+    const db = getDb()
+    const order: string[] = []
+    const staging = stageCatalogRevision(largeSnapshot("big")).then(() => order.push("staged"))
+    while ((await documentCount("big")) === 0) await new Promise((next) => setTimeout(next, 0))
+    await db.providerConnectionInventory.put({
+      id: "probe",
+      deploymentRef: "probe",
+      providerRef: "openai",
+      status: "unknown",
+      checkedAt: 0,
+      availableUpstreamIds: [],
+    })
+    order.push("other write")
+    await staging
+
+    expect(order).toEqual(["other write", "staged"])
+    expect(await documentCount("big")).toBe(1200)
+  })
+
+  it("never writes or deletes more than one batch at a time", async () => {
+    const { providerCatalogModels: models } = getDb()
+    const puts = jest.spyOn(models, "bulkPut")
+    const deletes = jest.spyOn(models, "bulkDelete")
+    const repository = new DexieCatalogRepository()
+    for (const id of ["r1", "r2", "r3"]) {
+      await repository.stageRevision(largeSnapshot(id))
+      await repository.activateRevision(id)
+    }
+
+    expect(puts.mock.calls.map(([rows]) => rows.length)).toEqual(
+      Array.from({ length: 3 }, () => [500, 500, 200]).flat()
+    )
+    expect(deletes.mock.calls.map(([keys]) => keys.length)).toEqual([500, 500, 200])
+    expect(await documentCount("r1")).toBe(0)
+    expect(await documentCount("r2")).toBe(1200)
+  })
+
+  it("keeps the active catalog when a write stops halfway, and clears what it left", async () => {
+    const repository = new DexieCatalogRepository()
+    await repository.stageRevision(snapshot("good"))
+    await repository.activateRevision("good")
+
+    const { providerCatalogOfferings: offerings } = getDb()
+    jest.spyOn(offerings, "bulkPut").mockRejectedValueOnce(new Error("disk full"))
+    await expect(repository.stageRevision(largeSnapshot("torn"))).rejects.toThrow("disk full")
+
+    expect(await documentCount("torn")).toBe(1200)
+    expect((await getCatalogState())?.stagedRevisionIds).toEqual([])
+    expect(await getActiveCatalogSnapshot()).toEqual(snapshot("good"))
+
+    await repository.stageRevision(snapshot("next"))
+    await repository.activateRevision("next")
+    expect(await documentCount("torn")).toBe(0)
+    expect(await documentCount("good")).toBe(1)
+  })
+
+  it("refuses to record a revision that lost rows", async () => {
+    const { providerCatalogModels: models } = getDb()
+    jest.spyOn(models, "bulkPut").mockResolvedValueOnce([] as never)
+
+    await expect(stageCatalogRevision(largeSnapshot("short"))).rejects.toThrow(
+      'catalog revision "short" is incomplete: 700 of 1200 models'
+    )
+    expect(await getDb().providerCatalogRevisions.get("short")).toBeUndefined()
+  })
+})
+
+describe("DexieCatalogRepository", () => {
+  it("activates what it staged without reading the revision back", async () => {
+    const repository = new DexieCatalogRepository()
+    await repository.stageRevision(snapshot("r1"))
+    const read = jest.spyOn(getDb().providerCatalogModels, "where")
+    await repository.activateRevision("r1")
+
+    expect(read).not.toHaveBeenCalled()
+    expect(repository.getModel("openai:gpt-test")).toBeDefined()
+    read.mockRestore()
+  })
+
+  it("activates a revision another repository staged", async () => {
+    await stageCatalogRevision(snapshot("r1"))
+    const repository = new DexieCatalogRepository()
+    await repository.activateRevision("r1")
+    expect(repository.getModel("openai:gpt-test")).toBeDefined()
+  })
+
+  it("names the stored active revision", async () => {
+    const repository = new DexieCatalogRepository()
+    expect(await repository.getActiveRevision()).toBeUndefined()
+    await repository.stageRevision(snapshot("r1"))
+    expect(await repository.getActiveRevision()).toBeUndefined()
+    await repository.activateRevision("r1")
+    expect(await repository.getActiveRevision()).toMatchObject({ id: "r1", checksum: "sha256:r1" })
   })
 })
 

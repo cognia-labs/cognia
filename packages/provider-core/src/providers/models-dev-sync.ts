@@ -152,9 +152,17 @@ async function checksumApi(api: ModelsDevApi): Promise<string> {
   return `sha256:${hex}`
 }
 
-async function publishUnifiedCatalog(api: ModelsDevApi, now: number): Promise<void> {
+async function publishUnifiedCatalog(
+  api: ModelsDevApi,
+  now: number,
+  options: { skipIfActive?: boolean } = {}
+): Promise<void> {
   if (!catalogRepository) return
   const checksum = await checksumApi(api)
+  if (options.skipIfActive) {
+    const active = await catalogRepository.getActiveRevision()
+    if (active?.checksum === checksum) return
+  }
   const revisionId = `${now}-${checksum.slice("sha256:".length, "sha256:".length + 12)}`
   const snapshot = buildCatalogSnapshotFromModelsDev(api, {
     revisionId,
@@ -212,7 +220,8 @@ export async function ensureModelsDevCatalog(
   const api = await loadBundledSnapshot()
   const providers = normalizeModelsDevApi(api)
   const row = await saveModelsDevCatalog({ providers, fetchedAt: now, source: "bundled" })
-  await publishUnifiedCatalog(api, now)
+  // On a first run `ensureUnifiedProviderCatalog` has just published this snapshot.
+  await publishUnifiedCatalog(api, now, { skipIfActive: true })
   primeModelsDevCatalogCache(row)
   return row
 }

@@ -11,6 +11,7 @@ const repository: CatalogRepository = {
   listOfferings: () => [],
   resolveAlias: () => undefined,
   resolveOffering: () => undefined,
+  getActiveRevision: async () => undefined,
   stageRevision: async () => {},
   activateRevision: async () => {},
   registerContribution: () => () => {},

@@ -222,6 +222,14 @@ describe("InMemoryCatalogRepository", () => {
     )
   })
 
+  it("names the active revision, and not one that is only staged", async () => {
+    const repository = new InMemoryCatalogRepository()
+    await repository.stageRevision(revision("r1"))
+    expect(await repository.getActiveRevision()).toBeUndefined()
+    await repository.activateRevision("r1")
+    expect((await repository.getActiveRevision())?.id).toBe("r1")
+  })
+
   it("does not activate an invalid or unverified revision", async () => {
     const repository = new InMemoryCatalogRepository()
     const unverified = revision("bad")

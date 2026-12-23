@@ -2,6 +2,7 @@ import {
   parseCatalogSnapshot,
   type CatalogModality,
   type CatalogContribution,
+  type CatalogRevision,
   type CatalogSnapshot,
   type CatalogTier,
   type ModelAlias,
@@ -52,6 +53,8 @@ export interface CatalogRepository {
   listOfferings(modelRef?: string): ProviderOffering[]
   resolveAlias(aliasId: string): ResolvedCatalogAlias | undefined
   resolveOffering(providerId: string, upstreamOrAliasId: string): ProviderOffering | undefined
+  /** The persisted active revision, without plugin contributions. */
+  getActiveRevision(): Promise<CatalogRevision | undefined>
   stageRevision(snapshot: CatalogSnapshot): Promise<void>
   activateRevision(revisionId: string): Promise<void>
   registerContribution(namespace: string, contribution: CatalogContribution): () => void
@@ -316,6 +319,10 @@ export class InMemoryCatalogRepository implements CatalogRepository {
     return this.active?.offeringsByProviderAndUpstream.get(
       `${providerId}\u0000${upstreamOrAliasId}`
     )
+  }
+
+  async getActiveRevision(): Promise<CatalogRevision | undefined> {
+    return this.baseActive?.snapshot.revision
   }
 
   async stageRevision(snapshot: CatalogSnapshot): Promise<void> {

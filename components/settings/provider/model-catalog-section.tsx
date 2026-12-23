@@ -8,6 +8,7 @@ import { ArrowLeft, SearchIcon, XIcon } from "lucide-react"
 import type {
   CatalogModality,
   CatalogModelCapabilities,
+  CatalogSnapshot,
   ModelCapability,
   ModelLifecycle,
 } from "@cognia/provider-types/model-catalog"
@@ -25,7 +26,7 @@ import { Switch } from "@/components/ui/switch"
 import { ProviderIcon } from "@/components/providers/ai/provider-icon"
 import { cn } from "@/lib/utils"
 import {
-  getActiveCatalogSnapshot,
+  getCatalogSnapshot,
   getCatalogState,
   providerCatalogRepository,
 } from "@/lib/db/provider-catalog"
@@ -119,10 +120,29 @@ function useWorkerSearch(documents: CatalogSearchDocument[], query: string): Set
 
 type CatalogResult = ReturnType<typeof providerCatalogRepository.searchModels>[number]
 
+/**
+ * A revision never changes once active, so it is read once per id. A live
+ * query would read all of it again after every batch of the next revision.
+ */
+function useCatalogSnapshot(revisionId: string | undefined): CatalogSnapshot | undefined {
+  const [snapshot, setSnapshot] = useState<CatalogSnapshot>()
+  useEffect(() => {
+    if (!revisionId) return
+    let current = true
+    void getCatalogSnapshot(revisionId).then((next) => {
+      if (current && next) setSnapshot(next)
+    })
+    return () => {
+      current = false
+    }
+  }, [revisionId])
+  return snapshot
+}
+
 export function ModelCatalogSection() {
   const t = useTranslations("modelCatalog")
   const state = useLiveQuery(() => getCatalogState(), [])
-  const snapshot = useLiveQuery(() => getActiveCatalogSnapshot(), [state?.activeRevisionId])
+  const snapshot = useCatalogSnapshot(state?.activeRevisionId)
   const [advanced, setAdvanced] = useState(false)
   const [query, setQuery] = useState("")
   const [modality, setModality] = useState<(typeof MODALITIES)[number]>("all")

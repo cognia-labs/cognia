@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const snapshot = {
   revision: { id: "r1" },
@@ -57,13 +57,15 @@ jest.mock("@tanstack/react-virtual", () => ({
       })),
   }),
 }))
+let mockActiveRevision = "r1"
+const mockGetCatalogSnapshot = jest.fn(async (_id: string) => snapshot)
 jest.mock("@/lib/db/provider-catalog", () => ({
   getCatalogState: () => ({
     id: "singleton",
-    activeRevisionId: "r1",
+    activeRevisionId: mockActiveRevision,
     stagedRevisionIds: [],
   }),
-  getActiveCatalogSnapshot: () => snapshot,
+  getCatalogSnapshot: (id: string) => mockGetCatalogSnapshot(id),
   providerCatalogRepository: {
     listProviders: () => [
       {
@@ -85,11 +87,14 @@ import {
 describe("ModelCatalogSection", () => {
   beforeEach(() => {
     searchModels.mockClear()
+    mockActiveRevision = "r1"
+    mockGetCatalogSnapshot.mockClear()
     Object.defineProperty(globalThis, "Worker", { value: undefined, configurable: true })
   })
 
-  it("renders the virtualized catalog, filters, and routed offering id", () => {
+  it("renders the virtualized catalog, filters, and routed offering id", async () => {
     render(<ModelCatalogSection />)
+    await screen.findByText("GPT Test")
 
     expect(screen.getByRole("heading", { name: "title" })).toBeInTheDocument()
     expect(screen.getByPlaceholderText("searchPlaceholder")).toBeInTheDocument()
@@ -102,8 +107,9 @@ describe("ModelCatalogSection", () => {
     expect(screen.getByText("openai:gpt-next")).toBeInTheDocument()
   })
 
-  it("reveals row capabilities and context at the shared settings pane tiers", () => {
+  it("reveals row capabilities and context at the shared settings pane tiers", async () => {
     const { container } = render(<ModelCatalogSection />)
+    await screen.findByText("GPT Test")
     expect(
       container.querySelector(
         `[class*="@[${SETTINGS_LIST_DETAIL_COLLAPSE}px]/settings-pane:inline-flex"]`
@@ -116,11 +122,25 @@ describe("ModelCatalogSection", () => {
     expect(context?.textContent).toMatch(/64/i)
   })
 
-  it("switches from recommended Certified mode to advanced catalog mode", () => {
+  it("switches from recommended Certified mode to advanced catalog mode", async () => {
     render(<ModelCatalogSection />)
+    await screen.findByText("GPT Test")
 
     fireEvent.click(screen.getByRole("switch"))
 
     expect(searchModels).toHaveBeenLastCalledWith(expect.objectContaining({ tiers: undefined }))
+  })
+
+  it("reads a revision once, and again only when another becomes active", async () => {
+    const { rerender } = render(<ModelCatalogSection />)
+    await screen.findByText("GPT Test")
+    rerender(<ModelCatalogSection />)
+    expect(mockGetCatalogSnapshot.mock.calls).toEqual([["r1"]])
+
+    mockActiveRevision = "r2"
+    rerender(<ModelCatalogSection />)
+    await waitFor(() => expect(mockGetCatalogSnapshot.mock.calls).toEqual([["r1"], ["r2"]]))
+    // The old catalog stays on screen while the next one is read.
+    expect(screen.getByText("GPT Test")).toBeInTheDocument()
   })
 })
