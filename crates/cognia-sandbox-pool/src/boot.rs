@@ -31,7 +31,7 @@ use parking_lot::RwLock;
 
 use crate::capability_proof::{
     enforce_non_root_sandbox_spec, CapabilityPath, CapabilityProof, CapabilityProofRegistry,
-    EgressPolicy, MultiTenantSandboxSpec, SANDBOX_NON_ROOT_GID, SANDBOX_NON_ROOT_UID,
+    EgressPolicy, MultiTenantSandboxSpec, ProbeReceipt, SANDBOX_NON_ROOT_GID, SANDBOX_NON_ROOT_UID,
 };
 
 static CAPABILITY_PROOFS: OnceLock<RwLock<CapabilityProofRegistry>> = OnceLock::new();
@@ -39,6 +39,78 @@ static CAPABILITY_PROOFS: OnceLock<RwLock<CapabilityProofRegistry>> = OnceLock::
 /// Process-wide F14 live capability proof registry shared by sandbox boot and diagnostics.
 pub fn capability_proof_registry() -> &'static RwLock<CapabilityProofRegistry> {
     CAPABILITY_PROOFS.get_or_init(|| RwLock::new(CapabilityProofRegistry::default()))
+}
+
+static PROOF_CONTEXT: OnceLock<(String, u64)> = OnceLock::new();
+static PROOF_POLICY: OnceLock<String> = OnceLock::new();
+
+pub fn install_proof_context(deployment_id: &str, generation: u64) -> Result<(), String> {
+    if deployment_id.is_empty() || generation == 0 { return Err("capability_proof_context_invalid".into()); }
+    let requested = (deployment_id.to_owned(), generation);
+    if PROOF_CONTEXT.get_or_init(|| requested.clone()) != &requested {
+        return Err("capability_proof_context_mismatch".into());
+    }
+    Ok(())
+}
+
+fn read_probe(path: CapabilityPath) -> Result<CapabilityProof, String> {
+    let root = std::env::var_os("COGNIA_ISOLATION_PROOFS_DIR").map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/run/cognia/proofs".into());
+    if !root.is_absolute() || root.canonicalize().ok().as_deref() != Some(root.as_path()) {
+        return Err("sandbox_probe_required".into());
+    }
+    let name = serde_json::to_value(path).map_err(|_| "sandbox_probe_required")?;
+    let source = root.join(format!("{}.json", name.as_str().ok_or("sandbox_probe_required")?));
+    // Projected Kubernetes Secrets rotate via a ..data symlink inside
+    // the read-only mount. Resolve once and open the contained generation.
+    let source = source.canonicalize().map_err(|_| "sandbox_probe_required")?;
+    if !source.starts_with(&root) { return Err("sandbox_probe_untrusted".into()); }
+    let file = std::fs::File::open(&source).map_err(|_| "sandbox_probe_required")?;
+    let metadata = file.metadata().map_err(|_| "sandbox_probe_required")?;
+    if !metadata.is_file() || metadata.len() > 16_384 {
+        return Err("sandbox_probe_untrusted".into());
+    }
+    #[cfg(unix)] {
+        use std::os::unix::fs::MetadataExt;
+        let dir = root.metadata().map_err(|_| "sandbox_probe_untrusted")?;
+        if dir.uid() != 0 || metadata.uid() != 0 || (dir.mode() | metadata.mode()) & 0o022 != 0 {
+            return Err("sandbox_probe_untrusted".into());
+        }
+    }
+    let receipt: ProbeReceipt = serde_json::from_reader(file).map_err(|_| "sandbox_probe_invalid")?;
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map_err(|_| "sandbox_kernel_unknown")?;
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "sandbox_clock_invalid")?.as_millis() as u64;
+    receipt.into_proof(path, kernel.trim(), wall, std::time::Instant::now()).map_err(str::to_owned)
+}
+
+/// Re-read on every entry and just before the provider is contacted. A lost
+/// mount, stale timestamp or drift invalidates even a cached positive result.
+pub fn require_active_proof(path: CapabilityPath) -> Result<(), String> {
+    active_proof(path).map(|_| ())
+}
+
+/// For a path that runs one image: a proof of another one opens nothing.
+pub fn require_active_proof_of(path: CapabilityPath, image_digest: &str) -> Result<(), String> {
+    if active_proof(path)?.image_digest != image_digest {
+        return Err("capability_proof_context_mismatch".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn active_proof(path: CapabilityPath) -> Result<CapabilityProof, String> {
+    let (host, generation) = PROOF_CONTEXT.get().ok_or("capability_proof_context_missing")?;
+    let policy = PROOF_POLICY.get().ok_or("capability_proof_policy_missing")?;
+    let mut proofs = capability_proof_registry().write();
+    if path != CapabilityPath::ProcessReady {
+        let proof = read_probe(path).inspect_err(|error| proofs.record_drift(path, error.clone()))?;
+        if proof.host_id != *host || proof.deployment_generation != *generation || proof.policy_digest != *policy {
+            proofs.record_drift(path, "capability_proof_context_mismatch");
+            return Err("capability_proof_context_mismatch".into());
+        }
+        proofs.record_proof(proof)?;
+    }
+    proofs.verify_active(path, host, *generation, policy, std::time::Instant::now()).cloned()
 }
 
 use cognia_environment::baseline::{load_baseline_from, BaselineInputs};
@@ -157,13 +229,16 @@ pub async fn install_for_deployment(
         .map(|b| b.current.image().digest.clone())
     {
         let now = std::time::Instant::now();
-        let _ = capability_proof_registry().write().record_proof(CapabilityProof {
+        let (host, generation) = PROOF_CONTEXT.get().ok_or("capability_proof_context_missing")?;
+        let policy = format!("rev-{}", services.admission.baseline().revision);
+        if PROOF_POLICY.get_or_init(|| policy.clone()) != &policy { return Err("capability_proof_context_mismatch".into()); }
+        capability_proof_registry().write().record_proof(CapabilityProof {
             path: CapabilityPath::ProcessReady,
-            host_id: deployment_id.to_string(),
-            deployment_generation: 1,
+            host_id: host.clone(),
+            deployment_generation: *generation,
             provider: "cognia-server".into(),
             image_digest,
-            policy_digest: format!("rev-{}", services.admission.baseline().revision),
+            policy_digest: policy,
             kernel_version: std::env::consts::OS.into(),
             storage_hard_quota_enforced: false,
             local_runsc_mount_verified: false,
@@ -173,7 +248,13 @@ pub async fn install_for_deployment(
             template_digest: String::new(),
             proved_at: now,
             expires_at: now + std::time::Duration::from_secs(300),
-        });
+        })?;
+        for path in [CapabilityPath::PersonalExecution, CapabilityPath::WorkspaceExecution,
+            CapabilityPath::MemberDesktop, CapabilityPath::Assistance] {
+            if let Err(reason) = require_active_proof(path) {
+                log::info!("isolation path {path:?} remains closed: {reason}");
+            }
+        }
     }
     Ok(pool)
 }

@@ -57,7 +57,7 @@ pub fn enforce_non_root_sandbox_spec(spec: &MultiTenantSandboxSpec) -> Result<()
     if spec.privileged {
         return Err("sandbox_privileged_forbidden");
     }
-    if !spec.image_ref.contains("@sha256:") {
+    if !spec.image_ref.rsplit_once('@').is_some_and(|(name, digest)| !name.is_empty() && pinned_digest(digest)) {
         return Err("bundle_unpinned");
     }
     match (spec.uid, spec.gid) {
@@ -86,6 +86,11 @@ pub fn enforce_non_root_sandbox_spec(spec: &MultiTenantSandboxSpec) -> Result<()
         return Err("project_run_open_egress_forbidden_without_verified_allowlist");
     }
     Ok(())
+}
+
+fn pinned_digest(digest: &str) -> bool {
+    digest.strip_prefix("sha256:").is_some_and(|hash| hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
 /// The five independently proved capability paths (ADR-0272 F14 / §4.3).
@@ -130,7 +135,7 @@ impl CapabilityProof {
             CapabilityPath::ProcessReady => Ok(()),
             CapabilityPath::PersonalExecution => {
                 // Remote VM alone NEVER proves local personal volume mount!
-                if !self.local_runsc_mount_verified {
+                if self.provider != "docker" || !self.local_runsc_mount_verified {
                     return Err("personal_exec_requires_local_runsc_and_fixed_mount_proof");
                 }
                 if !self.network_off_verified {
@@ -142,7 +147,7 @@ impl CapabilityProof {
                 Ok(())
             }
             CapabilityPath::WorkspaceExecution => {
-                if !self.storage_hard_quota_enforced {
+                if !self.storage_hard_quota_enforced || !self.network_off_verified {
                     return Err("workspace_exec_requires_storage_quota_proof");
                 }
                 Ok(())
@@ -163,6 +168,59 @@ impl CapabilityProof {
                 Ok(())
             }
         }
+    }
+}
+
+/// Receipt from the privileged deployment probe. Its directory is a dedicated
+/// read-only mount outside every member-accessible tree. Never accept these
+/// fields from a spawn request or turn runtime enumeration into a receipt.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProbeReceipt {
+    path: CapabilityPath,
+    host_id: String,
+    deployment_generation: u64,
+    provider: String,
+    image_digest: String,
+    template_digest: String,
+    policy_digest: String,
+    kernel_version: String,
+    proved_at_ms: u64,
+    expires_at_ms: u64,
+    storage_hard_quota_enforced: bool,
+    local_runsc_mount_verified: bool,
+    network_off_verified: bool,
+    provider_freeze_and_receipt_verified: bool,
+    per_recipient_stream_revoke_verified: bool,
+}
+
+impl ProbeReceipt {
+    pub(crate) fn into_proof(self, path: CapabilityPath, kernel: &str, wall_ms: u64, now: Instant)
+        -> Result<CapabilityProof, &'static str> {
+        if self.path != path || self.provider.is_empty() || self.policy_digest.is_empty()
+            || self.deployment_generation == 0 || self.kernel_version != kernel || kernel.is_empty()
+            || !pinned_digest(&self.image_digest) || !pinned_digest(&self.template_digest) {
+            return Err("capability_proof_context_mismatch");
+        }
+        if self.proved_at_ms > wall_ms || self.expires_at_ms <= wall_ms
+            || self.expires_at_ms.saturating_sub(self.proved_at_ms) > 300_000 {
+            return Err("capability_proof_expired");
+        }
+        let proof = CapabilityProof {
+            path, host_id: self.host_id, deployment_generation: self.deployment_generation,
+            provider: self.provider, image_digest: self.image_digest, template_digest: self.template_digest,
+            policy_digest: self.policy_digest, kernel_version: self.kernel_version,
+            storage_hard_quota_enforced: self.storage_hard_quota_enforced,
+            local_runsc_mount_verified: self.local_runsc_mount_verified,
+            network_off_verified: self.network_off_verified,
+            provider_freeze_and_receipt_verified: self.provider_freeze_and_receipt_verified,
+            per_recipient_stream_revoke_verified: self.per_recipient_stream_revoke_verified,
+            proved_at: now.checked_sub(Duration::from_millis(wall_ms - self.proved_at_ms))
+                .ok_or("capability_proof_expired")?,
+            expires_at: now + Duration::from_millis(self.expires_at_ms - wall_ms),
+        };
+        proof.satisfies_minimum_evidence()?;
+        Ok(proof)
     }
 }
 
@@ -203,7 +261,7 @@ impl CapabilityProofRegistry {
         let Some(proof) = self.proofs.get(&path) else {
             return Err("sandbox_probe_required".into());
         };
-        if now >= proof.expires_at {
+        if now < proof.proved_at || now >= proof.expires_at {
             return Err("capability_proof_expired".into());
         }
         if proof.host_id != expected_host_id
@@ -226,6 +284,28 @@ impl CapabilityProofRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_receipts_are_bound_to_path_kernel_digest_and_a_short_interval() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let receipt = |start, end| ProbeReceipt {
+            path: CapabilityPath::PersonalExecution, host_id: "host".into(), deployment_generation: 1,
+            provider: "docker".into(), image_digest: digest.clone(), template_digest: digest.clone(),
+            policy_digest: "rev-3".into(), kernel_version: "linux".into(), proved_at_ms: start,
+            expires_at_ms: end, storage_hard_quota_enforced: true, local_runsc_mount_verified: true,
+            network_off_verified: true, provider_freeze_and_receipt_verified: false,
+            per_recipient_stream_revoke_verified: false,
+        };
+        let path = CapabilityPath::PersonalExecution;
+        let now = Instant::now();
+        assert!(receipt(1, 100).into_proof(path, "linux", 10, now).is_ok());
+        assert!(receipt(1, 100).into_proof(CapabilityPath::WorkspaceExecution, "linux", 10, now).is_err());
+        assert!(receipt(1, 100).into_proof(path, "other", 10, now).is_err());
+        for (start, end) in [(1, 10), (11, 100), (1, 300002)] {
+            assert!(receipt(start, end).into_proof(path, "linux", 10, now).is_err());
+        }
+        assert!(!pinned_digest("sha256:abc"));
+    }
 
     fn valid_spec() -> MultiTenantSandboxSpec {
         MultiTenantSandboxSpec {
@@ -317,7 +397,11 @@ mod tests {
         );
 
         // Local runsc + fixed mount + Off + disk hard quota proves PersonalExecution
+        assert!(reg.record_proof(CapabilityProof {
+            local_runsc_mount_verified: true, ..remote_only.clone()
+        }).is_err());
         let personal_ok = CapabilityProof {
+            provider: "docker".into(),
             local_runsc_mount_verified: true,
             ..remote_only
         };

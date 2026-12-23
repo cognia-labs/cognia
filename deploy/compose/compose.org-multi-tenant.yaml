@@ -49,8 +49,10 @@ services:
       COGNIA_ORG_ASSISTANCE_INPUT_ENABLED: ${COGNIA_ORG_ASSISTANCE_INPUT_ENABLED:-false}
       COGNIA_ORG_ASSISTANCE_TRANSFER_ENABLED: ${COGNIA_ORG_ASSISTANCE_TRANSFER_ENABLED:-false}
       COGNIA_RESUME_AFTER_RESTART: "false"
+      COGNIA_ISOLATION_PROOFS_DIR: /run/cognia/proofs
     volumes:
       - cognia_private_volumes:/private-volumes
+      - ${COGNIA_ISOLATION_PROOFS_DIR:-./secrets/proofs}:/run/cognia/proofs:ro
 
 volumes:
   cognia_private_volumes:

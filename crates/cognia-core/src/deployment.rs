@@ -86,6 +86,11 @@ pub struct OrgCapabilitySwitches {
 }
 
 impl OrgCapabilitySwitches {
+    /// Read only the explicit opt-ins of the running Host.
+    pub fn from_env() -> Self {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
     /// P0 fail-closed default: all shared execution, desktop, and assistance gates off.
     pub fn p0_closed() -> Self {
         Self::default()

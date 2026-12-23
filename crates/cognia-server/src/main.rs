@@ -1700,6 +1700,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .transpose()?;
+    if let Some(owner) = _tenant_lease.as_ref().and_then(|lease| lease.ownership()) {
+        // A capability receipt counts for this volume's Host and generation.
+        cognia_sandbox_pool::boot::install_proof_context(&owner.deployment_id, owner.generation)?;
+    }
 
     let tls_material = tls::ensure_certificate(&dir)?;
 
