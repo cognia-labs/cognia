@@ -6,7 +6,10 @@
  * by send() in the cases below. Internal event routing is intentionally
  * mocked at the IPC boundary so tests stay deterministic.
  */
-jest.mock("@/lib/tauri/transport-routing", () => ({ isRemoteHostActive: () => false }))
+jest.mock("@/lib/tauri/transport-routing", () => ({
+  isRemoteHostActive: () => false,
+  onBeforeRemoteTransportChange: () => () => undefined,
+}))
 jest.mock("@/lib/companion/room-send-client", () => ({
   sendRoomTurn: jest.fn(),
   stopRoomTurn: jest.fn(),

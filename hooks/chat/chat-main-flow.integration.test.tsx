@@ -62,6 +62,12 @@ import {
 jest.mock("@/lib/tauri", () => ({
   isTauri: jest.fn().mockReturnValue(true),
 }))
+// The Host guard on a send asks the platform module itself whether a local Host
+// is there.
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isTauri: () => true,
+}))
 // This suite exercises the desktop sidecar boundary specifically. Runtime
 // target resolution otherwise classifies jsdom as an unpaired web browser and
 // correctly takes the standalone in-renderer path instead of `sendPrompt`.
@@ -138,7 +144,15 @@ jest.mock("@/lib/db/messages", () => ({
   truncateAfter: jest.fn().mockResolvedValue(undefined),
 }))
 jest.mock("@/lib/db/sessions", () => ({
-  getSession: jest.fn().mockResolvedValue(undefined),
+  // A send needs a stored row: the real Host guard refuses a session it cannot
+  // read. This one is already bound to the Host the suite runs on.
+  getSession: jest.fn(async (id: string) => ({
+    id,
+    title: "Main flow",
+    createdAt: 1,
+    updatedAt: 1,
+    hostBinding: { origin: { kind: "local" } },
+  })),
   recordSidecarConversation: jest.fn().mockResolvedValue(undefined),
   touchSession: jest.fn().mockResolvedValue(undefined),
   updateEngineSession: jest.fn().mockResolvedValue(undefined),

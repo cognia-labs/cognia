@@ -282,7 +282,7 @@ describe("ExecutionMonitorPanel", () => {
     await user.click(screen.getByRole("button", { name: "View settings" }))
 
     // Toggle a kind chip off (currently visible → hide it).
-    await user.click(screen.getByRole("button", { name: /^Team/ }))
+    await user.click(screen.getByRole("button", { name: /^Squad/ }))
     expect(toggleKindMock).toHaveBeenCalledWith("team", false)
 
     // Change the sort (single-select ToggleGroup items are role="radio").

@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+import { useState } from "react"
 import { act, renderHook } from "@testing-library/react"
 
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -251,6 +252,17 @@ describe("useWelcomeQuotaNotice", () => {
 
   it("floors reset formatting against snapshot.fetchedAt on a long-mounted pane", () => {
     jest.useFakeTimers()
+    // The shared next-intl stub reads the clock on every render and formats a
+    // relative time without its `now`. Both matter here: the real `useNow` keeps
+    // the time of the mount, and the text is relative to the `now` it is given.
+    const intl = jest.requireMock<typeof import("next-intl")>("next-intl")
+    const useNow = jest
+      .spyOn(intl, "useNow")
+      .mockImplementation(() => useState(() => new Date())[0])
+    const useFormatter = jest.spyOn(intl, "useFormatter").mockReturnValue({
+      relativeTime: (date: Date, now: Date) =>
+        `in ${Math.round((date.getTime() - now.getTime()) / 60_000)} minutes`,
+    } as unknown as ReturnType<typeof intl.useFormatter>)
     try {
       const mountTime = new Date("2026-12-16T12:00:00Z").getTime()
       jest.setSystemTime(mountTime)
@@ -269,9 +281,10 @@ describe("useWelcomeQuotaNotice", () => {
         },
       })
       rerender()
-      expect(result.current?.notice.description).toMatch(/30 minutes/)
-      expect(result.current?.notice.description).not.toMatch(/hour/)
+      expect(result.current?.notice.description).toBe("Resets in 30 minutes")
     } finally {
+      useNow.mockRestore()
+      useFormatter.mockRestore()
       jest.useRealTimers()
     }
   })
