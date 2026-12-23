@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db/schema"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
 import { createKeyringStore, type KeyringStore } from "@/lib/credentials/keyring-store"
+import { proxyFetch } from "@/lib/network/proxy-fetch"
 import {
   registerAuthenticationProvider,
   type AuthSession,
@@ -193,7 +194,7 @@ export async function discoverGithubAppInstallations(
   values: Record<string, unknown>,
   dependencies: Pick<GithubIntegrationAuthDependencies, "fetch" | "now" | "createAppJwt"> = {}
 ): Promise<GithubAppInstallationOption[]> {
-  const fetchImpl = dependencies.fetch ?? globalThis.fetch
+  const fetchImpl = dependencies.fetch ?? proxyFetch
   const now = dependencies.now ?? Date.now
   const createAppJwt = dependencies.createAppJwt ?? createGithubAppJwt
   const appId = requiredPositiveInteger(values, "appId")
@@ -340,7 +341,7 @@ export function registerGithubIntegrationAuthProviders(
 ): () => void {
   const store =
     dependencies.store ?? asSecretStore(createKeyringStore("integration-github-credentials"))
-  const fetchImpl = dependencies.fetch ?? globalThis.fetch
+  const fetchImpl = dependencies.fetch ?? proxyFetch
   const now = dependencies.now ?? Date.now
   const createAppJwt = dependencies.createAppJwt ?? createGithubAppJwt
   const listAccountSessionIds = dependencies.listAccountSessionIds ?? defaultListAccountSessionIds

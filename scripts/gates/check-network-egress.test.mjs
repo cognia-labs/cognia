@@ -9,6 +9,7 @@ import {
   diffAgainstAllowlist,
   findConstructorCalls,
   findFetchCalls,
+  findGlobalReferences,
   findRustEgress,
   firstTopLevelArgument,
   isScaffolding,
@@ -200,6 +201,40 @@ test("an alias of the global is still the global", () => {
   assert.equal(globalFetches("const fetch = globalThis.fetch\nfetch(url)").length, 1)
   assert.equal(globalFetches("function a(fetch = window.fetch) { fetch(url) }").length, 1)
   assert.equal(globalFetches("function a() { return globalThis.fetch(url) }", "x.tsx").length, 1)
+})
+
+const handedOn = (source) =>
+  findGlobalReferences(parseTypeScript("lib/x.ts", source)).map((hit) => hit.kind)
+
+test("a global handed on under another name is an egress", () => {
+  assert.deepEqual(
+    handedOn(
+      "const Socket = (globalThis as { WebSocket?: new (u: string) => S }).WebSocket\nnew Socket(url)"
+    ),
+    ["websocket"]
+  )
+  assert.deepEqual(handedOn("const Source = EventSource\nnew Source(url)"), ["eventsource"])
+  assert.deepEqual(handedOn("const send = deps.fetchImpl ?? fetch"), ["fetch"])
+  assert.deepEqual(handedOn("function load(url: string, send: typeof fetch = fetch) {}"), ["fetch"])
+  assert.deepEqual(handedOn("this.send = globalThis.fetch.bind(globalThis)"), ["fetch"])
+  assert.deepEqual(handedOn("await (deps.fetch ?? fetch)(url)"), ["fetch"])
+  assert.deepEqual(handedOn("open({ fetch })"), ["fetch"])
+})
+
+test("types, probes, constants and a caller's own transport are not handed-on globals", () => {
+  for (const source of [
+    "let send: typeof fetch",
+    'if (typeof WebSocket === "undefined") return',
+    "if (!globalThis.fetch) return",
+    "socket.readyState === WebSocket.OPEN",
+    "globalThis.fetch = instrumented",
+    "const { fetch } = deps\nopen({ fetch })",
+    "const send = deps.fetch ?? this.fetch",
+    "await fetch(url)",
+    "new WebSocket(url)",
+  ]) {
+    assert.deepEqual(handedOn(source), [], source)
+  }
 })
 
 test("isScaffolding excludes tests, stories, mocks and integration dirs", () => {

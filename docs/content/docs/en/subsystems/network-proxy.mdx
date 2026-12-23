@@ -21,7 +21,7 @@ description: One outbound policy for the desktop Host — Off / Manual / Auto ov
   <Stat label="Modes" value="3" hint="off · manual · auto (detected local client)" />
   <Stat label="Protocols" value="3" hint="http · https · socks5" />
   <Stat label="Managed transports" value="4" hint="proxyFetch · streaming · WebSocket · Rust managed_client" />
-  <Stat label="Declared exceptions" value="38" hint="scripts/gates/network-egress-allowlist.json" />
+  <Stat label="Declared exceptions" value="per file" hint="scripts/gates/network-egress-allowlist.json" />
 </StatGrid>
 
 ## Scope: the desktop Host, and nothing else
@@ -70,9 +70,18 @@ installs at boot — `installDesktopNetworkRuntime()` plus the two provider init
 
 `proxy_http_request` returns the whole body at once. For an SSE stream that never ends, "at once"
 means never — a buffered transport delivers literally nothing. `proxy_http_stream_open` resolves on
-the response head and then pushes chunks over a `tauri::ipc::Channel`, with the renderer
-acknowledging consumed bytes so a slow reader cannot make the host buffer a whole download. Both
-apply the same policy, the same reserved-header rejection, and the same optional private-host guard.
+the response head and then pushes chunks over a `tauri::ipc::Channel`. The renderer acknowledges
+consumed bytes, so a slow reader cannot make the host buffer a whole download. It stays silent while
+less than half of the 4 MiB window is outstanding, so a token stream costs no acknowledgement calls.
+Both apply the same policy, the same reserved-header rejection, and the same optional private-host
+guard.
+
+A buffered request takes two calls: `proxy_http_prepare` reserves it and `proxy_http_request` sends
+it. The reservation is what lets a cancel that overtakes the request still stop it.
+
+A strict download (`downloadPolicy`) dials only addresses it resolved itself and checked as public.
+With a proxy active it tunnels to that address through the proxy, so the pin holds and the route is
+still the configured one.
 
 The pre-existing dedicated streams — Ollama's `/api/pull`, the Ops Controller event feed, the TTS
 download — keep their protocol-specific framing and are not routed through the generic bridge.
@@ -88,12 +97,20 @@ failure this design exists to prevent.
 
 A `Blocked` policy (an unreadable keyring credential, an invalid host) behaves the same way. So does
 `proxyWebsockets: false`: `websocket_route_for` returns an error for a target that would be proxied,
-rather than quietly connecting direct.
+rather than quietly connecting direct. A bypassed target still connects.
 
 ## Bypass, and the IPv6 detail
 
-Bypass entries match a literal host, a `.suffix` domain, or a CIDR block. Both sides normalize the
-host the same way, and that normalization is load-bearing: `URL.hostname` and `Url::host_str` keep
+A bypass entry is an exact host, a `.suffix` domain (the domain itself and everything under it), or a
+CIDR block. `example.com` does not cover `api.example.com`; `.example.com` covers both. The Rust
+policy, the settings page, the sidecar and the site cloner all follow
+`protocol/fixtures/proxy-bypass-cases.json`.
+
+`NO_PROXY` has no such agreement: most tools read a bare name as a suffix. The host therefore sets
+`COGNIA_NO_PROXY_EXACT=1` beside the list it hands to its children, and Cognia's own processes then
+read a bare name as exact. A `NO_PROXY` the user exported keeps its usual meaning.
+
+Both sides normalize the host the same way, and that normalization is load-bearing: `URL.hostname` and `Url::host_str` keep
 the brackets on an IPv6 literal, so an entry of `::1` was being compared against `"[::1]"` and never
 matched — with `::1` in the **default** bypass list, loopback IPv6 was silently proxied.
 
@@ -125,6 +142,10 @@ deny policy take precedence for the same reason. The sandbox's own filtering pro
 the Host proxy rather than dialling out itself, while keeping its SSRF pin: an allowlisted name that
 resolves to loopback, link-local, RFC1918 or `169.254.169.254` is refused before any byte flows.
 
+The headless CLI is not a child of the Host. On Node it installs one process-wide dispatcher from the
+usual proxy variables, with the same bypass rules and with loopback always direct. On Bun the runtime
+reads those variables itself.
+
 ## When a change takes effect
 
 Every published policy has a **revision**. Re-applying an identical policy keeps it (the renderer
@@ -138,7 +159,9 @@ connection; an SSE stream or WebSocket that is already open keeps the route it w
 process cannot follow a change at all: the policy is in its environment from the moment it was
 spawned. Such an owner registers the revision it started on
 (`proxy_config::application::register`) for as long as its child lives, and `proxy_get_active`
-lists each one as `current` or `restart-pending`. The agent sidecar is the one registered owner.
+lists each one as `current` or `restart-pending`, with how a new policy reaches it. There are three
+kinds: the agent sidecar, which can be restarted; background jobs; and processes a plugin started.
+The last two pick the new policy up the next time they start.
 
 After `proxy_apply` publishes, it offers the new policy to the sidecar in the background: if no
 turn is in flight on the live process (a session that is merely open between turns does not count)
@@ -151,6 +174,19 @@ settles: the next queued message may be in flight at exactly that moment. The re
 not deferred to the next send: stopping a process mid-send reaches the renderer as
 `sidecar_exited` and would fail the very turn that triggered it.
 
+## Diagnostics
+
+The connection test reports whether the target answered, separately from what it answered: a `404`
+or `429` proves the route, and only `401`, `403` and `407` are about access. DNS, TCP and TLS times come
+from a separate connection, so they are shown beside the request's latency and never subtracted from
+it.
+
+The IP page asks for the egress address through the active proxy. Comparing it with the direct
+address sends a request around the proxy and shows the lookup service this device's own address, so
+that happens only when the user presses **Compare with direct connection**. An answer is dropped when
+the proxy or the connection changes. Resolvers the platform does not report read as unknown, not as
+none.
+
 ## The gate
 
 `pnpm audit:network-egress` flags a call to the global `fetch`, `new WebSocket`, and
@@ -161,7 +197,8 @@ modules, test-only functions, `mod tests;`) are excluded rather than allowlisted
 A `fetch` that names a local binding — a `fetch: PlatformFetch` parameter, a destructured deps
 field, a `const fetch` around a managed client, an import — is the caller's injected transport, not
 the global, and is resolved through the TypeScript parser rather than flagged. An alias of the
-global (`const fetch = globalThis.fetch`) still counts. Rust sources are blanked with a Rust-aware
+global (`const fetch = globalThis.fetch`) still counts, and so does the global handed on as a value
+(`options.fetchImpl ?? fetch`, `const Socket = WebSocket`). Rust sources are blanked with a Rust-aware
 lexer: `'static` is a lifetime, not the start of a string, which the shared TypeScript blanker got
 wrong — it hid every call between a lifetime and the next apostrophe.
 
@@ -172,6 +209,9 @@ Everything else is declared one file at a time in
 forward proxy would re-resolve), `user-endpoint` — and a written note. Wildcards and directory prefixes are rejected: an exception
 that covers a tree stops being read and starts being a hole. A stale entry fails the build too,
 because it would silently re-open the next bare call written in that file.
+
+The gate reads tracked files that run in the desktop renderer or the Rust host. The sidecar and the
+CLI are Node processes with their own routing and their own tests.
 
 ## Where it lives
 

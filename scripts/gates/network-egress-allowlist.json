@@ -7,16 +7,10 @@
       "note": "Vendored ai-elements: reads a blob: URL to turn a pasted image into a data URL. Never a network origin."
     },
     {
-      "file": "components/chat/composer.tsx",
+      "file": "components/chat/composer/blob-data-url.ts",
       "kind": "fetch",
       "reason": "resource-read",
-      "note": "Reads blob: URLs for staged attachments to convert them to data URLs before send."
-    },
-    {
-      "file": "components/chat/composer/staged-attachment-store.tsx",
-      "kind": "fetch",
-      "reason": "resource-read",
-      "note": "Reads the blob: URL of a staged attachment to measure and encode it."
+      "note": "fetchBlobFromUrl reads a staged attachment's blob:/data: URL and refuses any other scheme before the call."
     },
     {
       "file": "components/chat/message-parts/file-part-preview.tsx",
@@ -49,6 +43,12 @@
       "note": "Runs in the headless brain, where the process proxy environment is the policy."
     },
     {
+      "file": "crates/cognia-desktop-gateway/src/control.rs",
+      "kind": "tcp-connect",
+      "reason": "private-network",
+      "note": "ADR-0276: dials a member desktop on the organization Host's own container network, only at an address the gateway was configured with and a fixed view port."
+    },
+    {
       "file": "crates/cognia-gateway/src/server.rs",
       "kind": "reqwest-client-new",
       "reason": "server-side",
@@ -67,6 +67,18 @@
       "note": "Probes candidate proxies on 127.0.0.1; routing a proxy probe through a proxy would test the wrong thing."
     },
     {
+      "file": "lib/ai/agent/external/runtimes/acp/acp-sdk-conformance-harness.ts",
+      "kind": "fetch",
+      "reason": "test",
+      "note": "The ACP conformance harness, imported by tests only. It talks to the fixture server it starts."
+    },
+    {
+      "file": "lib/ai/providers/models-dev-shard-loader.ts",
+      "kind": "fetch",
+      "reason": "resource-read",
+      "note": "Reads the bundled models.dev catalog shards under public/. Same-origin static asset from the export."
+    },
+    {
       "file": "lib/artifacts/react-runtime-loader.ts",
       "kind": "fetch",
       "reason": "resource-read",
@@ -79,10 +91,64 @@
       "note": "The Remote Browser companion channel, which carries its own pairing and transport guarantees."
     },
     {
+      "file": "lib/capacitor/share-intake.ts",
+      "kind": "fetch",
+      "reason": "capacitor",
+      "note": "Reads a shared file through the Capacitor-converted local URL the WebView serves."
+    },
+    {
       "file": "lib/collab/shared-chat-conversion.ts",
       "kind": "fetch",
       "reason": "resource-read",
       "note": "Reads a message part's local attachment URL before upload. A URL outside LOCAL_ATTACHMENT_SCHEMES goes through assertFetchTargetAllowed first, which permits only public http(s) and refuses loopback, LAN and cloud metadata."
+    },
+    {
+      "file": "lib/connectivity/healthz.ts",
+      "kind": "fetch",
+      "reason": "browser-fallback",
+      "note": "The web leg of pairing discovery; the phone shell uses CapacitorHttp and only /pair, a browser and phone page, runs it."
+    },
+    {
+      "file": "lib/connectivity/lan-scanner.ts",
+      "kind": "fetch",
+      "reason": "browser-fallback",
+      "note": "The web leg of the pairing LAN probe; the phone shell uses CapacitorHttp before reaching it."
+    },
+    {
+      "file": "lib/connectivity/loopback-discovery.ts",
+      "kind": "fetch",
+      "reason": "loopback",
+      "note": "Looks for a Host on this machine's own loopback ports from the pairing page."
+    },
+    {
+      "file": "lib/connectivity/origin-reachability.ts",
+      "kind": "fetch",
+      "reason": "browser-fallback",
+      "note": "A no-cors probe that only means something in a browser: it tells a CORS refusal from nothing listening."
+    },
+    {
+      "file": "lib/connectors/adapters/lark/web/entry-client.ts",
+      "kind": "fetch",
+      "reason": "browser-page",
+      "note": "Runs in a Lark H5 page and calls the Host that serves it."
+    },
+    {
+      "file": "lib/connectors/adapters/lark/web/intent-client.ts",
+      "kind": "fetch",
+      "reason": "browser-page",
+      "note": "Runs in a Lark H5 page and calls the Host that serves it."
+    },
+    {
+      "file": "lib/connectors/adapters/lark/web/jssdk.ts",
+      "kind": "fetch",
+      "reason": "browser-page",
+      "note": "Runs in a Lark H5 page and calls the Host that serves it."
+    },
+    {
+      "file": "lib/credentials/turn-provisioning.ts",
+      "kind": "fetch",
+      "reason": "browser-fallback",
+      "note": "The web leg of TURN provisioning; the desktop returns through the native command above it."
     },
     {
       "file": "lib/data/destinations/http.ts",
@@ -109,10 +175,40 @@
       "note": "Turns an already-fetched blob:/data:/same-origin media URL into a saved file; the anchor path does no request."
     },
     {
+      "file": "lib/headless/runtimes/behavior-telemetry.ts",
+      "kind": "fetch",
+      "reason": "server-side",
+      "note": "The headless Host's OTLP export. installProcessProxy routes this process's fetch through its proxy environment."
+    },
+    {
       "file": "lib/logging/bootstrap.ts",
       "kind": "fetch",
       "reason": "browser-fallback",
       "note": "createWebPostHogFetch is the else half of an isTauri() fork: on the desktop the same AI-observability export goes out through createTauriOtlpFetch. Web and mobile have no native leg to take."
+    },
+    {
+      "file": "lib/logging/transports/otlp-http-transport.ts",
+      "kind": "fetch",
+      "reason": "browser-fallback",
+      "note": "The default of an injectable transport; bootstrap.ts passes the Rust-backed one on the desktop."
+    },
+    {
+      "file": "lib/logto/capacitor-drivers.ts",
+      "kind": "fetch",
+      "reason": "capacitor",
+      "note": "The phone's app-return pickup; the mobile sign-in flow passes its own fetch when it has one."
+    },
+    {
+      "file": "lib/logto/client.ts",
+      "kind": "fetch",
+      "reason": "server-side",
+      "note": "The default for the CLI's sign-in. The app's flows pass createPlatformFetch (cloud-sign-in-flow.ts, app-session.ts)."
+    },
+    {
+      "file": "lib/logto/discovery.ts",
+      "kind": "fetch",
+      "reason": "server-side",
+      "note": "The default for the CLI's sign-in; client.ts passes on whichever transport its caller chose."
     },
     {
       "file": "lib/network/platform-fetch.ts",
@@ -139,10 +235,22 @@
       "note": "The browser arm of the proxy transport; on Tauri every request crosses into Rust instead."
     },
     {
+      "file": "lib/pet/sprite-v2/install.ts",
+      "kind": "fetch",
+      "reason": "resource-read",
+      "note": "Reads Nia's sprite sheet under public/pets/. Same-origin static asset from the export."
+    },
+    {
       "file": "lib/plugin/bridge/plugin-file-path.ts",
       "kind": "fetch",
       "reason": "resource-read",
       "note": "Reads a browser built-in's own text asset (e.g. an icon-theme JSON) from its /plugins/<id>/ public mirror. Always a root-relative, same-origin static file from the export (out/) — never a network origin — and the URL is built by publicBuiltinAssetUrl from the caller's plugin id and a traversal-checked path."
+    },
+    {
+      "file": "lib/plugin/core/browser-builtin-assets.ts",
+      "kind": "fetch",
+      "reason": "resource-read",
+      "note": "Reads a browser built-in's own bundle from its /plugins/<id>/ public mirror and checks its digest."
     },
     {
       "file": "lib/plugin/core/context.ts",
@@ -155,6 +263,24 @@
       "kind": "fetch",
       "reason": "resource-read",
       "note": "Loads a plugin module from a convertFileSrc asset URL or a local path, never a remote origin."
+    },
+    {
+      "file": "lib/runtime/streaming-fetch.ts",
+      "kind": "fetch",
+      "reason": "browser-fallback",
+      "note": "The browser and Node leg of getStreamingFetch; the desktop returns platformStreamingFetch first."
+    },
+    {
+      "file": "lib/server-ops/client.ts",
+      "kind": "fetch",
+      "reason": "server-side",
+      "note": "The default of an injectable transport; ops-context.tsx passes createOpsFetch in the app."
+    },
+    {
+      "file": "lib/share/load.ts",
+      "kind": "fetch",
+      "reason": "browser-page",
+      "note": "The public share viewer, a page opened in the recipient's browser."
     },
     {
       "file": "lib/signaling/client.ts",
@@ -205,6 +331,24 @@
       "note": "The remote-terminal socket, reached through the same paired-host channel."
     },
     {
+      "file": "lib/twin/ingest/url-fetcher.ts",
+      "kind": "fetch",
+      "reason": "browser-fallback",
+      "note": "The default of an injectable transport; capture and Twin sources pass createProxyFetch on the desktop."
+    },
+    {
+      "file": "lib/voice/live/transport.ts",
+      "kind": "websocket",
+      "reason": "browser-fallback",
+      "note": "The else half of an isTauri() fork: on the desktop a token session dials through PlatformSdkWebSocket, which goes out through Rust and the proxy policy."
+    },
+    {
+      "file": "lib/web/reader/configured-reader.ts",
+      "kind": "fetch",
+      "reason": "browser-fallback",
+      "note": "The default of an injectable transport; the web tools' host dependencies pass the managed one."
+    },
+    {
       "file": "lib/workflow/nodes/shared/image-source.ts",
       "kind": "fetch",
       "reason": "resource-read",
@@ -223,6 +367,30 @@
       "note": "Log shipping runs in the Node hosts (headless brain, CLI, sidecar) where the process proxy environment applies."
     },
     {
+      "file": "packages/ocr/src/providers/_http.ts",
+      "kind": "fetch",
+      "reason": "transport-impl",
+      "note": "The package's inert default, replaced at boot by installOcrRuntime({ cloudFetch })."
+    },
+    {
+      "file": "packages/ocr/src/providers/local-http.ts",
+      "kind": "fetch",
+      "reason": "browser-fallback",
+      "note": "The web leg of a local OCR server call; the desktop uses the native transport."
+    },
+    {
+      "file": "packages/plugin-contract/src/lib/plugin/auth/auth-pkce-flow.ts",
+      "kind": "fetch",
+      "reason": "transport-impl",
+      "note": "The default of an injectable transport; the app's auth API and Logto client pass theirs."
+    },
+    {
+      "file": "packages/plugin-contract/src/lib/plugin/bridge/font-bridge.ts",
+      "kind": "fetch",
+      "reason": "resource-read",
+      "note": "Reads a plugin's own font file through the asset URL its host resolved."
+    },
+    {
       "file": "packages/provider-core/src/providers/ollama-pull.ts",
       "kind": "fetch",
       "reason": "browser-fallback",
@@ -233,6 +401,12 @@
       "kind": "fetch",
       "reason": "transport-impl",
       "note": "The package's inert default, replaced at boot by the host's proxyFetch."
+    },
+    {
+      "file": "packages/provider-types/src/perplexity-agent.ts",
+      "kind": "fetch",
+      "reason": "transport-impl",
+      "note": "withPerplexityAgentFetch's default when the caller passes no fetch: the global the SDK would use anyway."
     },
     {
       "file": "packages/tts/src/proxy-fetch.ts",
@@ -263,12 +437,6 @@
       "kind": "tcp-connect",
       "reason": "loopback",
       "note": "Dials the local Cognia ACP endpoint. Non-loopback hosts are refused unless the user sets COGNIA_ACP_URL explicitly."
-    },
-    {
-      "file": "crates/cognia-connectors/src/lark_ws.rs",
-      "kind": "tcp-connect",
-      "reason": "transport-impl",
-      "note": "The direct leg of the Lark WebSocket transport: taken only when proxy_config routes the host Direct; the proxied leg goes through wsproxy::connect_via_proxy."
     },
     {
       "file": "crates/cognia-connectors/src/ws_client.rs",

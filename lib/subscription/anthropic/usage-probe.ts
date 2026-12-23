@@ -14,6 +14,7 @@ import type {
   AnthropicCredentialData,
   UsageSnapshot,
 } from "@cognia/plugin-contract/types/subscription/index"
+import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { OAUTH_REQUEST_HEADERS } from "./constants"
 import { hasUsageHeaders, parseUsageHeaders } from "./parser"
 import { recordUsageSnapshot } from "./usage-collector"
@@ -40,7 +41,7 @@ export async function probeOnce(
   credential: AnthropicCredentialData,
   options: { fetchImpl?: typeof fetch; now?: () => number } = {}
 ): Promise<ProbeOutcome> {
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const fetchImpl = options.fetchImpl ?? proxyFetch
   const now = options.now ?? (() => Date.now())
 
   const body = JSON.stringify({

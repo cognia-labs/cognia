@@ -27,12 +27,23 @@
  *   - a call to the global `fetch`
  *   - `new WebSocket(...)`
  *   - `new EventSource(...)`
+ *   - any of the three handed on as a value (`const Socket = WebSocket`,
+ *     `options.fetchImpl ?? fetch`): the call that follows is the same
+ *     unmanaged one, under a name this gate would not recognise
  *
  * Rust:
  *   - `reqwest::Client::new()` — no policy can be applied to it
  *   - `.no_proxy()` — an explicit opt-out of the policy
  *   - `TcpStream::connect` / `connect_timeout` — a raw socket the proxy
  *     policy never sees (ADR-0234: remote desktop bridges dial LAN devices)
+ *
+ * ## What it does not look at
+ *
+ * Only tracked files under `TS_ROOTS` and `RUST_ROOTS`: code that runs in the
+ * desktop renderer or the Rust host. The sidecar (its own interceptor,
+ * `sidecar/src/platform/net/`) and the CLI (the process proxy environment) are
+ * Node processes with their own routing and tests. An untracked file is seen
+ * once it is added.
  *
  * ## The approved paths
  *
@@ -79,6 +90,9 @@ export const REASONS = new Set([
   "resource-read",
   // The non-Tauri leg of a call that uses a native command on the desktop.
   "browser-fallback",
+  // A page that only ever runs in a browser tab or another app's webview (the
+  // share viewer, a Lark H5 page), never in the desktop window.
+  "browser-page",
   // Capacitor's own native HTTP plugin, or the mobile shell's WebView.
   "capacitor",
   // The companion transport, which pins its own TLS and must not be re-routed.
@@ -99,6 +113,9 @@ export const REASONS = new Set([
   // destination, a remote desktop server pinned to one address). The protocol
   // is not HTTP, and re-routing would defeat the confirmation.
   "user-endpoint",
+  // A peer on a network this Host runs itself (a member desktop's container),
+  // at an address its own configuration names.
+  "private-network",
 ])
 
 // ---------------------------------------------------------------------------
@@ -555,6 +572,90 @@ function identifierAt(sourceFile, index) {
   return found
 }
 
+/** The expression inside `as`, `!`, `satisfies` and parentheses. */
+function unwrapExpression(node) {
+  while (
+    ts.isAsExpression(node) ||
+    ts.isParenthesizedExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  ) {
+    node = node.expression
+  }
+  return node
+}
+
+const GLOBAL_KINDS = new Map([
+  ["fetch", "fetch"],
+  ["WebSocket", "websocket"],
+  ["EventSource", "eventsource"],
+])
+const COMPARISONS = new Set([
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.InstanceOfKeyword,
+])
+
+/**
+ * Find the global `fetch`, `WebSocket` or `EventSource` used as a value.
+ *
+ * `const Socket = globalThis.WebSocket; new Socket(url)` and
+ * `(deps.fetchImpl ?? fetch)(url)` dial out like the bare form does, but the
+ * call site no longer says so. The place that takes the global does. Calls
+ * themselves are `findFetchCalls` / `findConstructorCalls`' job; a type
+ * (`typeof fetch`), a probe (`typeof WebSocket === "undefined"`), a constant
+ * (`WebSocket.OPEN`) and an assignment to the global are not a use of it.
+ */
+export function findGlobalReferences(sourceFile) {
+  const findings = []
+  const visit = (node) => {
+    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return
+    const kind = globalReferenceKind(node, sourceFile)
+    if (kind && isHandedOn(node)) findings.push({ index: node.getStart(sourceFile), kind })
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
+  return findings
+}
+
+function globalReferenceKind(node, sourceFile) {
+  if (ts.isPropertyAccessExpression(node)) {
+    const receiver = unwrapExpression(node.expression)
+    if (!ts.isIdentifier(receiver) || !/^(?:globalThis|window|self)$/.test(receiver.text)) return
+    return GLOBAL_KINDS.get(node.name.text)
+  }
+  if (!ts.isIdentifier(node) || !GLOBAL_KINDS.has(node.text)) return
+  const { parent } = node
+  const isName =
+    (parent.name === node && !ts.isShorthandPropertyAssignment(parent)) ||
+    parent.propertyName === node ||
+    ts.isImportSpecifier(parent) ||
+    ts.isExportSpecifier(parent)
+  if (isName) return
+  if (node.text === "fetch" && isShadowedFetch(sourceFile, node.getStart(sourceFile))) return
+  return GLOBAL_KINDS.get(node.text)
+}
+
+function isHandedOn(reference) {
+  let node = reference
+  while (unwrapExpression(node.parent) !== node.parent) node = node.parent
+  const { parent } = node
+  if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.expression !== node
+  if (ts.isBinaryExpression(parent)) {
+    const operator = parent.operatorToken.kind
+    if (COMPARISONS.has(operator)) return false
+    return !(operator === ts.SyntaxKind.EqualsToken && parent.left === node)
+  }
+  if (ts.isPropertyAccessExpression(parent)) return parent.name.text === "bind"
+  return !(
+    ts.isTypeOfExpression(parent) ||
+    ts.isPrefixUnaryExpression(parent) ||
+    ts.isIfStatement(parent)
+  )
+}
+
 function scriptKindOf(file) {
   if (file.endsWith(".tsx")) return ts.ScriptKind.TSX
   return ts.ScriptKind.TS
@@ -608,6 +709,9 @@ export function collectFindings(
       if (hit.kind === "fetch" && code.startsWith("fetch", hit.index)) {
         if (isShadowedFetch(parsed, hit.index)) continue
       }
+      findings.push({ file, line: lineAt(code, hit.index), kind: hit.kind })
+    }
+    for (const hit of findGlobalReferences(parsed)) {
       findings.push({ file, line: lineAt(code, hit.index), kind: hit.kind })
     }
   }

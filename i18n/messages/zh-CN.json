@@ -72549,7 +72549,7 @@
       "lspFindReferences": "查找某位置符号的所有引用。",
       "lspGotoDefinition": "查找某位置符号的定义所在。",
       "lspHover": "获取某位置符号的类型 / 签名 / 文档。",
-      "networkInfo": "脱敏网卡与局域网 IP、活跃 VPN/TUN 隧道、DNS 服务器与代理环境状态。",
+      "networkInfo": "脱敏网卡与局域网 IP、活跃 VPN/TUN 隧道、DNS 解析器数量与代理变量是否设置。",
       "searchProcesses": "按名称子串查找进程。",
       "shellExecuteAdvanced": "以 argv 形式运行单个程序，带白名单 + 黑名单 + 危险模式守卫；始终需要审批。",
       "startProcess": "从白名单启动程序，需要审批。",

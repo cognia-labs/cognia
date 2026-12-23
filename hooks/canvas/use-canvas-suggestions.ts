@@ -223,6 +223,7 @@ export function useCanvasSuggestions() {
           provider: "openai",
           model: modelId,
           apiKey: settings?.apiKey ?? undefined,
+          fetch: getStreamingFetch(),
           baseURL: ai.customProviderUrl,
         }),
       }
@@ -252,6 +253,7 @@ export function useCanvasSuggestions() {
         provider: providerId,
         model: modelId,
         apiKey: settings?.apiKey ?? undefined,
+        fetch: getStreamingFetch(),
       }),
     }
   }, [ai.suggestionProvider, ai.customProviderUrl, settings])

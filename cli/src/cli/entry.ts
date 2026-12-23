@@ -105,6 +105,9 @@ async function boot(): Promise<number> {
     process.stdout.write(CHAT_CLI_HELP)
     return 0
   }
+  // Every path below may reach the network.
+  const { installProcessProxy } = await import("../runtime/process-proxy")
+  await installProcessProxy()
   if (process.argv.length >= 3 && LIGHTWEIGHT_COMMANDS.has(process.argv[2])) {
     installClosedPipeHandler(process)
     const { main } = await import("./index")

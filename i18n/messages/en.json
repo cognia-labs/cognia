@@ -72549,7 +72549,7 @@
       "lspFindReferences": "Find all references to the symbol at a position.",
       "lspGotoDefinition": "Find where the symbol at a position is defined.",
       "lspHover": "Get type / signature / documentation for the symbol at a position.",
-      "networkInfo": "Redacted network interfaces, active VPN/TUN tunnels, DNS servers, and sanitized proxy env.",
+      "networkInfo": "Redacted network interfaces, active VPN/TUN tunnels, how many DNS resolvers are in use, and which proxy variables are set.",
       "searchProcesses": "Find processes whose name contains a substring.",
       "shellExecuteAdvanced": "Run a single program with argv, gated by allowlist + blocklist + dangerous-pattern guard. Always requires approval.",
       "startProcess": "Start a program from the allowlist. Requires approval.",

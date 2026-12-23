@@ -129,6 +129,7 @@ export function useCanvasActions(): UseCanvasActionsResult {
         provider: providerId,
         model: modelId,
         apiKey: settings?.apiKey ?? undefined,
+        fetch: getStreamingFetch(),
       }),
     }
   }, [settings])

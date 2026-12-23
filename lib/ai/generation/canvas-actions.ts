@@ -22,6 +22,7 @@ import {
 import type { CanvasActionAttachment } from "@cognia/plugin-contract/types/artifact/artifact"
 import { createTextStreamTerminal, TextStreamFinishError } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
+import { getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { frameExternalContent } from "@cognia/content-safety"
 import type { LanguageModel } from "ai"
@@ -468,7 +469,15 @@ export async function executeCanvasAction(
 
   try {
     const { getProviderModel } = await import("@cognia/provider-core/core/client")
-    const modelInstance = getProviderModel({ provider, model, apiKey, baseURL, apiFlavor, headers })
+    const modelInstance = getProviderModel({
+      provider,
+      model,
+      apiKey,
+      baseURL,
+      apiFlavor,
+      headers,
+      fetch: getStreamingFetch(),
+    })
     const text = await runCanvasAction(modelInstance, actionType, content, {
       ...pluginOptions(options),
       deployment: { providerId: provider, modelId: model },
@@ -562,7 +571,15 @@ export async function executeCanvasActionStreaming(
 
   try {
     const { getProviderModel } = await import("@cognia/provider-core/core/client")
-    const modelInstance = getProviderModel({ provider, model, apiKey, baseURL, apiFlavor, headers })
+    const modelInstance = getProviderModel({
+      provider,
+      model,
+      apiKey,
+      baseURL,
+      apiFlavor,
+      headers,
+      fetch: getStreamingFetch(),
+    })
     const fullText = await streamCanvasAction(
       modelInstance,
       actionType,

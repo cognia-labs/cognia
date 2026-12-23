@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
-import { isCapacitor } from "@/lib/platform/detect"
+import { platformStreamingFetch } from "@/lib/network/platform-streaming-fetch"
+import { isCapacitor, isTauri } from "@/lib/platform/detect"
 
 import { PROVIDERS } from "@cognia/provider-types/provider"
 
@@ -10,7 +11,10 @@ import {
   streamsDirectFromBrowser,
 } from "./streaming-fetch"
 
-jest.mock("@/lib/platform/detect", () => ({ isCapacitor: jest.fn() }))
+jest.mock("@/lib/platform/detect", () => ({
+  isCapacitor: jest.fn(),
+  isTauri: jest.fn(() => false),
+}))
 
 const mockIsCapacitor = isCapacitor as jest.MockedFunction<typeof isCapacitor>
 
@@ -32,6 +36,11 @@ describe("getStreamingFetch", () => {
     await getStreamingFetch()("https://x")
     expect(global).toHaveBeenCalledWith("https://x")
     expect(native).not.toHaveBeenCalled()
+  })
+
+  it("uses the Rust bridge on the desktop, where the CSP blocks provider hosts", () => {
+    jest.mocked(isTauri).mockReturnValueOnce(true)
+    expect(getStreamingFetch()).toBe(platformStreamingFetch)
   })
 
   it("uses the stashed native browser fetch on Capacitor (bypasses the buffering patch)", async () => {

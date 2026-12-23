@@ -13,6 +13,7 @@
 // contradicts the repo-wide PII redaction gate that fronts every LLM call.
 
 import dns from "node:dns"
+import { BlockList, isIP } from "node:net"
 import os from "node:os"
 import path from "node:path"
 import process from "node:process"
@@ -47,6 +48,13 @@ function redactValue() {
   return "********"
 }
 
+/** What a tool may show of a variable; a proxy or index URL can hold a login of its own. */
+function visibleValue(key: string, raw: string): { value: string; redacted: boolean } {
+  if (isSecretKey(key)) return { value: redactValue(), redacted: true }
+  const value = raw.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, `$1${redactValue()}@`)
+  return { value, redacted: value !== raw }
+}
+
 // ---- list_env -------------------------------------------------------------
 
 const listEnvShape = {
@@ -61,11 +69,7 @@ async function execListEnv(args: ToolArgs<typeof listEnvShape>) {
     const entries = Object.entries(process.env)
     const lower = args.prefix?.toLowerCase()
     const filtered = lower ? entries.filter(([k]) => k.toLowerCase().startsWith(lower)) : entries
-    const out = filtered.map(([key, value]) => ({
-      key,
-      value: isSecretKey(key) ? redactValue() : (value ?? ""),
-      redacted: isSecretKey(key),
-    }))
+    const out = filtered.map(([key, value]) => ({ key, ...visibleValue(key, value ?? "") }))
     return toolText({ count: out.length, env: out })
   } catch (err) {
     return toolError(err, "list_env")
@@ -74,7 +78,7 @@ async function execListEnv(args: ToolArgs<typeof listEnvShape>) {
 
 export const listEnvTool = tool(
   "list_env",
-  "List process environment variables (read-only). Values of secret-shaped keys (KEY/TOKEN/SECRET/PASSWORD/CREDENTIAL) are always redacted and cannot be revealed.",
+  "List process environment variables (read-only). Values of secret-shaped keys (KEY/TOKEN/SECRET/PASSWORD/CREDENTIAL) and logins inside URLs are always redacted and cannot be revealed.",
   listEnvShape,
   execListEnv,
   { alwaysLoad: true }
@@ -92,13 +96,7 @@ async function execGetEnv(args: ToolArgs<typeof getEnvShape>) {
     if (value === undefined) {
       return toolText({ key: args.key, set: false })
     }
-    const redacted = isSecretKey(args.key)
-    return toolText({
-      key: args.key,
-      set: true,
-      value: redacted ? redactValue() : value,
-      redacted,
-    })
+    return toolText({ key: args.key, set: true, ...visibleValue(args.key, value) })
   } catch (err) {
     return toolError(err, "get_env")
   }
@@ -106,7 +104,7 @@ async function execGetEnv(args: ToolArgs<typeof getEnvShape>) {
 
 export const getEnvTool = tool(
   "get_env",
-  "Read a single environment variable. Returns set:false when the key is undefined. Secret-shaped keys are always redacted and cannot be revealed.",
+  "Read a single environment variable. Returns set:false when the key is undefined. Secret-shaped keys and logins inside URLs are always redacted and cannot be revealed.",
   getEnvShape,
   execGetEnv,
   { alwaysLoad: true }
@@ -294,6 +292,18 @@ export const systemInfoTool = tool(
 
 const networkInfoShape = {}
 
+const LOOPBACK_ADDRESSES = new BlockList()
+LOOPBACK_ADDRESSES.addSubnet("127.0.0.0", 8)
+LOOPBACK_ADDRESSES.addAddress("::1", "ipv6")
+const PRIVATE_ADDRESSES = new BlockList()
+PRIVATE_ADDRESSES.addSubnet("10.0.0.0", 8)
+PRIVATE_ADDRESSES.addSubnet("172.16.0.0", 12)
+PRIVATE_ADDRESSES.addSubnet("192.168.0.0", 16)
+PRIVATE_ADDRESSES.addSubnet("169.254.0.0", 16)
+PRIVATE_ADDRESSES.addSubnet("100.64.0.0", 10)
+PRIVATE_ADDRESSES.addSubnet("fc00::", 7, "ipv6")
+PRIVATE_ADDRESSES.addSubnet("fe80::", 10, "ipv6")
+
 function redactIp(ip: string): string {
   if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) {
     const [a, b] = ip.split(".")
@@ -308,19 +318,55 @@ function redactIp(ip: string): string {
   return ip
 }
 
-function sanitizeProxyEnvValue(raw: string | undefined): {
-  configured: boolean
-  endpoint?: string
-} {
-  if (!raw || !raw.trim()) return { configured: false }
-  try {
-    const parsed = new URL(raw.trim())
-    parsed.username = ""
-    parsed.password = ""
-    return { configured: true, endpoint: `${parsed.protocol}//${parsed.host}` }
-  } catch {
-    return { configured: true }
+type AddressScope = "loopback" | "private" | "public" | "name"
+
+/**
+ * Where an address points, without saying which one it is: resolver and proxy
+ * hosts name internal services as often as public ones.
+ */
+function addressScope(host: string): AddressScope {
+  const bare = host.replace(/^\[|\]$/g, "").toLowerCase()
+  if (bare === "localhost" || bare.endsWith(".localhost")) return "loopback"
+  const family = isIP(bare)
+  if (family === 0) return "name"
+  const type = family === 4 ? "ipv4" : "ipv6"
+  if (LOOPBACK_ADDRESSES.check(bare, type)) return "loopback"
+  return PRIVATE_ADDRESSES.check(bare, type) ? "private" : "public"
+}
+
+/** Resolver entries may carry a port (`10.0.0.53:5353`, `[fd00::1]:5353`) or a zone. */
+function resolverHost(entry: string): string {
+  const host = /^\[([^\]]+)\]/.exec(entry)?.[1] ?? /^([\d.]+):\d+$/.exec(entry)?.[1] ?? entry
+  return host.split("%")[0] ?? host
+}
+
+function describeResolvers(servers: readonly string[]) {
+  const scopes: Partial<Record<AddressScope, number>> = {}
+  for (const server of servers) {
+    const scope = addressScope(resolverHost(server))
+    scopes[scope] = (scopes[scope] ?? 0) + 1
   }
+  return { count: servers.length, scopes }
+}
+
+function describeProxyEnv(raw: string | undefined): {
+  configured: boolean
+  scheme?: string
+  hostScope?: AddressScope
+} {
+  const value = raw?.trim()
+  if (!value) return { configured: false }
+  if (!URL.canParse(value)) return { configured: true }
+  const { protocol, hostname } = new URL(value)
+  return {
+    configured: true,
+    scheme: protocol.slice(0, -1),
+    ...(hostname ? { hostScope: addressScope(hostname) } : {}),
+  }
+}
+
+function countNoProxyEntries(raw: string | undefined): number {
+  return (raw ?? "").split(/[\s,]+/).filter(Boolean).length
 }
 
 function classifyTunnelName(name: string): "tun" | "wireguard" | "tailscale" | "vpn" | null {
@@ -334,6 +380,7 @@ function classifyTunnelName(name: string): "tun" | "wireguard" | "tailscale" | "
 
 async function execNetworkInfo() {
   try {
+    const env = process.env
     const rawIfaces = os.networkInterfaces()
     const interfaces: Array<{
       name: string
@@ -348,7 +395,9 @@ async function execNetworkInfo() {
       if (!entries) continue
       const tunnelKind = classifyTunnelName(name)
       for (const entry of entries) {
-        if (tunnelKind && !entry.internal && entry.family === "IPv4" && !seenTunnels.has(name)) {
+        // macOS keeps idle utun devices that hold nothing but a link-local address.
+        const carriesTraffic = !entry.internal && !/^fe[89ab]/i.test(entry.address)
+        if (tunnelKind && carriesTraffic && !seenTunnels.has(name)) {
           seenTunnels.add(name)
           activeTunnels.push({ name, kind: tunnelKind })
         }
@@ -362,26 +411,15 @@ async function execNetworkInfo() {
       }
     }
 
-    let dnsServers: string[] = []
-    try {
-      dnsServers = dns.getServers()
-    } catch {
-      dnsServers = []
-    }
-
-    const httpProxy = sanitizeProxyEnvValue(process.env.HTTP_PROXY ?? process.env.http_proxy)
-    const httpsProxy = sanitizeProxyEnvValue(process.env.HTTPS_PROXY ?? process.env.https_proxy)
-    const allProxy = sanitizeProxyEnvValue(process.env.ALL_PROXY ?? process.env.all_proxy)
-
     return toolText({
       interfaces,
       activeTunnels,
-      dnsServers,
+      dns: describeResolvers(dns.getServers()),
       proxyEnv: {
-        http: httpProxy,
-        https: httpsProxy,
-        all: allProxy,
-        noProxy: process.env.NO_PROXY ?? process.env.no_proxy ?? null,
+        http: describeProxyEnv(env.HTTP_PROXY ?? env.http_proxy),
+        https: describeProxyEnv(env.HTTPS_PROXY ?? env.https_proxy),
+        all: describeProxyEnv(env.ALL_PROXY ?? env.all_proxy),
+        noProxyEntries: countNoProxyEntries(env.NO_PROXY ?? env.no_proxy),
       },
     })
   } catch (err) {
@@ -391,7 +429,7 @@ async function execNetworkInfo() {
 
 export const networkInfoTool = tool(
   "network_info",
-  "Inspect sanitized host network overview (redacted interface IPs, active VPN/TUN tunnels, DNS servers, and credential-stripped proxy environment presence). Read-only with automatic PII redaction.",
+  "Inspect a sanitized host network overview: masked interface IPs, active VPN/TUN tunnels, how many DNS resolvers are in use and whether they are local, private or public, and which proxy variables are set. Resolver addresses, proxy hosts and NO_PROXY entries are counted, never named. Read-only.",
   networkInfoShape,
   execNetworkInfo,
   { alwaysLoad: false }
@@ -472,7 +510,8 @@ export const __testExports = {
   isSecretKey,
   redactValue,
   redactIp,
-  sanitizeProxyEnvValue,
+  describeProxyEnv,
+  describeResolvers,
   parseOsRelease,
   safeUser,
   runtimeHealth,

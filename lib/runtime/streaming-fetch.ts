@@ -15,7 +15,8 @@
 // endpoints without CORS are out of scope for v1 (tracked for a native
 // streaming-HTTP plugin follow-up).
 
-import { isCapacitor } from "@/lib/platform/detect"
+import { platformStreamingFetch } from "@/lib/network/platform-streaming-fetch"
+import { isCapacitor, isTauri } from "@/lib/platform/detect"
 
 interface CapacitorFetchWindow {
   /** Original browser fetch, stashed by Capacitor when CapacitorHttp patches `fetch`. */
@@ -25,11 +26,14 @@ interface CapacitorFetchWindow {
 /**
  * Return a `fetch` that streams response bodies. On Capacitor this is the
  * un-patched native browser fetch (`window.CapacitorWebFetch`), bypassing the
- * buffering CapacitorHttp patch; elsewhere it is the platform's global `fetch`.
+ * buffering CapacitorHttp patch. On the desktop it is the Rust bridge: the
+ * packaged shell's CSP blocks provider hosts in the renderer, and only Rust
+ * knows the user's proxy. Elsewhere it is the platform's global `fetch`.
  * Falls back to the global fetch when the stashed native fetch is unavailable
  * (the request still works, just without incremental streaming).
  */
 export function getStreamingFetch(): typeof globalThis.fetch {
+  if (isTauri()) return platformStreamingFetch
   if (typeof window !== "undefined" && isCapacitor()) {
     const native = (window as unknown as CapacitorFetchWindow).CapacitorWebFetch
     if (typeof native === "function") return native.bind(window)

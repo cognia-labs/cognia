@@ -41,6 +41,21 @@ test("routes remote Anthropic MCP through a guarded stdio relay without argv sec
   })
 })
 
+test("hands the proxy to the relay of a remote server only", (t) => {
+  const saved = process.env.HTTPS_PROXY
+  process.env.HTTPS_PROXY = "http://proxy.test:8080"
+  t.after(() => {
+    if (saved === undefined) delete process.env.HTTPS_PROXY
+    else process.env.HTTPS_PROXY = saved
+  })
+  const servers = guardAnthropicRemoteMcpServers({
+    docs: { type: "http", url: "https://mcp.example/rpc" },
+    local: { type: "stdio", command: "npx" },
+  })
+  assert.equal(servers.docs!.env!.HTTPS_PROXY, "http://proxy.test:8080")
+  assert.equal("HTTPS_PROXY" in servers.local!.env!, false)
+})
+
 test("guards stdio catalogs and preserves private-network review state", () => {
   const stdio = { type: "stdio", command: "npx", args: ["server"] }
   const result = guardAnthropicRemoteMcpServers(

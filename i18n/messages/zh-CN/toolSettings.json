@@ -132,7 +132,7 @@
     "searchProcesses": "按名称子串查找进程。",
     "shellExecuteAdvanced": "以 argv 形式运行单个程序，带白名单 + 黑名单 + 危险模式守卫；始终需要审批。",
     "startProcess": "从白名单启动程序，需要审批。",
-    "networkInfo": "脱敏网卡与局域网 IP、活跃 VPN/TUN 隧道、DNS 服务器与代理环境状态。",
+    "networkInfo": "脱敏网卡与局域网 IP、活跃 VPN/TUN 隧道、DNS 解析器数量与代理变量是否设置。",
     "systemInfo": "平台、发行版、架构、CPU、内存、磁盘、运行时长与工具链（主机名/路径自动脱敏）。",
     "terminalReplKill": "信号终止 REPL 会话，可重复调用。",
     "terminalReplRead": "排空累积的 REPL 输出（默认销毁性读取）。返回 '{data, truncated, exited, exitCode}'。",

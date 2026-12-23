@@ -54,6 +54,11 @@ export function setOcrCloudFetch(next: typeof fetch | null): void {
   hostCloudFetch = next
 }
 
+/** The transport for one cloud request: the caller's, the host's, then the global. */
+export function resolveCloudFetch(override?: typeof fetch): typeof fetch | undefined {
+  return override ?? hostCloudFetch ?? globalThis.fetch
+}
+
 /** Whether a host has installed a transport. Diagnostics read this. */
 export function hasOcrCloudFetch(): boolean {
   return hostCloudFetch !== null
@@ -85,7 +90,7 @@ function encodeBody(body: CloudFetchOptions["body"]): {
 }
 
 export async function cloudFetch(opts: CloudFetchOptions): Promise<CloudFetchResponse> {
-  const fetchFn = opts.fetchImpl ?? hostCloudFetch ?? globalThis.fetch
+  const fetchFn = resolveCloudFetch(opts.fetchImpl)
   if (!fetchFn) {
     throw new OcrError("provider_failed", opts.providerId, "fetch is unavailable in this runtime")
   }

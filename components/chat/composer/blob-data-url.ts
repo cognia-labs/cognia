@@ -4,6 +4,9 @@
  * or fall back to `null` (`blobUrlToDataUrlOrNull`).
  */
 
+/** Where a staged attachment's bytes live. Anything else would be a request. */
+const LOCAL_URL = /^(?:blob|data):/i
+
 export function readBlobAsDataUrl(blob: Blob): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
@@ -13,7 +16,8 @@ export function readBlobAsDataUrl(blob: Blob): Promise<string> {
   })
 }
 
-export async function fetchBlobFromUrl(url: string): Promise<Blob> {
+export async function fetchBlobFromUrl(url: string | undefined): Promise<Blob> {
+  if (!url || !LOCAL_URL.test(url)) throw new Error("not a local attachment URL")
   const res = await fetch(url)
   return res.blob()
 }

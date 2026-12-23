@@ -4,6 +4,12 @@
 // check on the socket's own lookup so a hostname cannot rebind to a private
 // address between validation and connect.
 //
+// A configured proxy applies here as everywhere else, whether or not the
+// process installed the fetch interceptor. A proxied target is resolved and
+// checked locally before it is sent; the proxy then resolves the name itself,
+// so its own destination policy closes the remaining gap (the same rule as
+// `crates/cognia-net/src/guarded_http.rs`).
+//
 // Used by the OAuth helper, the stdio relay, the AI SDK MCP client, and the
 // app's `lib/mcp/transport.ts` (which also compiles it under the root
 // tsconfig, so it stays free of `import.meta` and top-level await).
@@ -13,6 +19,7 @@ import type { LookupAddress, LookupAllOptions, LookupOptions } from "node:dns"
 import { isIPv6, type LookupFunction } from "node:net"
 import { createCredentialEchoMask } from "@cognia/redact"
 import { createUndiciFetch } from "./fetch-interceptor.ts"
+import { createProxiedDispatcher, readProxyPolicy } from "./proxy-policy.ts"
 import type { Dispatcher } from "undici"
 
 function parseIpv4(hostname: string): number[] | null {
@@ -273,22 +280,26 @@ export function createEgressGuard({
   lookup = nodeDns.lookup,
   AgentCtor,
 }: EgressGuardOptions = {}): EgressGuard {
-  let dispatcher: Dispatcher | undefined
+  const policy = readProxyPolicy()
+  const resolvePublic = guardedLookup(false, lookup)
+  let direct: Dispatcher | undefined
+  let proxied: Dispatcher | undefined
   let initializing: Promise<typeof fetch> | undefined
   let closing: Promise<void> | undefined
   let closed = false
   const initialize = async (): Promise<typeof fetch> => {
-    if (!fetchImpl || (!allowPrivateNetwork && !AgentCtor)) {
+    if (!fetchImpl || policy || (!allowPrivateNetwork && !AgentCtor)) {
       // Keep the literal npm entry for packaging and Bun's dispatcher-aware
       // fetch. Bun's built-in undici shim cannot enforce this socket guard.
       const undici = await import("undici/index.js")
       if (closed) throw new Error("MCP egress guard is closed")
       fetchImpl ??= createUndiciFetch(undici)
       AgentCtor ??= undici.Agent
+      if (policy) proxied = createProxiedDispatcher(undici, policy)
     }
     if (!allowPrivateNetwork) {
       if (typeof AgentCtor !== "function") throw new Error("MCP egress dispatcher is unavailable")
-      dispatcher = new AgentCtor({ connect: { lookup: guardedLookup(false, lookup) } })
+      direct = new AgentCtor({ connect: { lookup: resolvePublic } })
     }
     // The branch above supplies Bun's fetch; Node keeps its captured fetch.
     return fetchImpl!
@@ -314,6 +325,15 @@ export function createEgressGuard({
       return initializing.then(async (activeFetch) => {
         if (closed) throw new Error("MCP egress guard is closed")
         signal?.throwIfAborted()
+        const dispatcher = policy && !policy.bypasses(url) ? proxied : direct
+        if (dispatcher && dispatcher === proxied && !allowPrivateNetwork) {
+          await new Promise<void>((resolve, reject) =>
+            resolvePublic(url.hostname.replace(/^\[|\]$/g, ""), { all: true }, (error) =>
+              error ? reject(error) : resolve()
+            )
+          )
+          signal?.throwIfAborted()
+        }
         try {
           const response = await activeFetch(target, {
             ...options,
@@ -330,7 +350,7 @@ export function createEgressGuard({
       closing ??= (async () => {
         // A failed import owns no pool; cleanup must not mask its fetch error.
         await initializing?.catch(() => undefined)
-        await dispatcher?.close?.()
+        await Promise.all([direct?.close?.(), proxied?.close?.()])
       })()
       return closing
     },

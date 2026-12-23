@@ -55,6 +55,11 @@ export interface ProviderModelOptions {
    */
   apiFlavor?: "auto" | "responses" | "chat"
   bedrock?: BedrockConnectionSettings
+  /**
+   * Transport for the request. The app passes its own streaming fetch: the
+   * SDK's default is the global one, which the packaged desktop shell blocks.
+   */
+  fetch?: typeof globalThis.fetch
 }
 
 /**
@@ -106,7 +111,7 @@ export function getProviderModel(opts: ProviderModelOptions): LanguageModel {
         "perplexity",
         apiKey,
         endpoint.baseURL,
-        endpoint.flavor === "responses" ? withPerplexityAgentFetch() : undefined
+        endpoint.flavor === "responses" ? withPerplexityAgentFetch(opts.fetch) : opts.fetch
       ),
       baseURL: endpoint.baseURL,
       headers: opts.headers,
@@ -119,7 +124,7 @@ export function getProviderModel(opts: ProviderModelOptions): LanguageModel {
   if (provider === "commandcode" && resolveProviderProtocol(provider, opts.model) === "anthropic") {
     const commandCodeBaseURL = baseURL ?? getBuiltInProviderDefaultBaseURL(provider)
     return createAnthropic({
-      ...credentialOptions("anthropic", apiKey, commandCodeBaseURL),
+      ...credentialOptions("anthropic", apiKey, commandCodeBaseURL, opts.fetch),
       baseURL: commandCodeBaseURL,
       headers: opts.headers,
     })(opts.model) as LanguageModel
@@ -135,7 +140,7 @@ export function getProviderModel(opts: ProviderModelOptions): LanguageModel {
       const model =
         opts.model || getBuiltInProviderDefaultModel("anthropic") || ANTHROPIC_FALLBACK_MODEL_ID
       return createAnthropic({
-        ...credentialOptions("anthropic", apiKey, baseURL),
+        ...credentialOptions("anthropic", apiKey, baseURL, opts.fetch),
         baseURL,
         headers: opts.headers,
       })(model) as LanguageModel
@@ -143,19 +148,19 @@ export function getProviderModel(opts: ProviderModelOptions): LanguageModel {
     case "google":
     case "gemini":
       return createGoogle({
-        ...credentialOptions("google", apiKey, baseURL),
+        ...credentialOptions("google", apiKey, baseURL, opts.fetch),
         baseURL,
         headers: opts.headers,
       })(opts.model) as LanguageModel
     case "mistral":
       return createMistral({
-        ...credentialOptions("mistral", apiKey, baseURL),
+        ...credentialOptions("mistral", apiKey, baseURL, opts.fetch),
         baseURL,
         headers: opts.headers,
       })(opts.model) as LanguageModel
     case "cohere":
       return createCohere({
-        ...credentialOptions("cohere", apiKey, baseURL),
+        ...credentialOptions("cohere", apiKey, baseURL, opts.fetch),
         baseURL,
         headers: opts.headers,
       })(opts.model) as LanguageModel
@@ -163,7 +168,7 @@ export function getProviderModel(opts: ProviderModelOptions): LanguageModel {
       // Azure serves the OpenAI surface; honor apiFlavor (auto → chat for Azure,
       // "responses" opts into the Responses API) via the shared decision.
       const client = createAzure({
-        ...credentialOptions("azure", apiKey, baseURL),
+        ...credentialOptions("azure", apiKey, baseURL, opts.fetch),
         baseURL,
         headers: opts.headers,
       })
@@ -194,6 +199,7 @@ export function getProviderModel(opts: ProviderModelOptions): LanguageModel {
           : {}),
         ...(bedrock?.region ? { region: bedrock.region } : {}),
         ...(baseURL ? { baseURL } : bedrock?.baseURL ? { baseURL: bedrock.baseURL } : {}),
+        ...(opts.fetch ? { fetch: opts.fetch } : {}),
       })
       return client(opts.model) as LanguageModel
     }
@@ -209,7 +215,7 @@ export function getProviderModel(opts: ProviderModelOptions): LanguageModel {
         // as the sidecar's ai-sdk dispatch path does.
         const compatBaseURL = baseURL ?? getBuiltInProviderDefaultBaseURL(provider)
         const client = createOpenAI({
-          ...credentialOptions("openai", apiKey, compatBaseURL),
+          ...credentialOptions("openai", apiKey, compatBaseURL, opts.fetch),
           baseURL: compatBaseURL,
           headers: opts.headers,
         })

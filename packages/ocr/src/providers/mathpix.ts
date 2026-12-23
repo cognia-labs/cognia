@@ -20,7 +20,13 @@
 import { bytesToBase64, isPdfMimeType, normalizeImage } from "../image-prep"
 import { OcrError } from "../errors"
 import { type OcrInput, type OcrProvider, type OcrProviderContext, type OcrResult } from "../types"
-import { cloudFetch, defaultErrorCodeFor, parseJson, requireSecret } from "./_http"
+import {
+  cloudFetch,
+  defaultErrorCodeFor,
+  parseJson,
+  requireSecret,
+  resolveCloudFetch,
+} from "./_http"
 
 const MATHPIX_ENDPOINT = "https://api.mathpix.com/v3/text"
 const MATHPIX_PDF_ENDPOINT = "https://api.mathpix.com/v3/pdf"
@@ -303,7 +309,7 @@ async function mathpixMultipartPost(
   signal: AbortSignal | undefined,
   fetchFn?: typeof fetch
 ): Promise<string> {
-  const fetchImpl = fetchFn ?? globalThis.fetch
+  const fetchImpl = resolveCloudFetch(fetchFn)
   if (!fetchImpl) {
     throw new OcrError("provider_failed", "mathpix", "fetch is unavailable in this runtime")
   }

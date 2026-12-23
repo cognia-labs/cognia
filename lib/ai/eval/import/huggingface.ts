@@ -24,6 +24,7 @@
  */
 
 import type { FieldSpec, ImportPreview, ParsedRows } from "@cognia/eval-core/domain/import"
+import { proxyFetch } from "@/lib/network/proxy-fetch"
 import type { MappingDeps } from "./field-mapping"
 import { mapRowsToCases } from "./field-mapping"
 
@@ -110,7 +111,7 @@ export async function fetchHuggingFaceSchema(
   options: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {}
 ): Promise<HuggingFaceSchema> {
   const requested = parseHuggingFaceUri(uri)
-  const fetchImpl = options.fetchImpl ?? fetch
+  const fetchImpl = options.fetchImpl ?? proxyFetch
   const url = `${SPLITS_ENDPOINT}?dataset=${encodeURIComponent(requested.dataset)}`
   const res = await fetchImpl(url, options.signal ? { signal: options.signal } : {})
   if (!res.ok) throw new Error(`HuggingFace schema lookup failed: HTTP ${res.status}`)
@@ -154,7 +155,7 @@ export async function importHuggingFace(
 ): Promise<ImportPreview> {
   const ref = parseHuggingFaceUri(uri)
   const limit = Math.max(1, Math.floor(options.limit ?? PAGE_SIZE))
-  const fetchImpl = options.fetchImpl ?? fetch
+  const fetchImpl = options.fetchImpl ?? proxyFetch
 
   const rawRows: Record<string, unknown>[] = []
   let total: number | undefined

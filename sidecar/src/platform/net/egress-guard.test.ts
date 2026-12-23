@@ -184,11 +184,15 @@ test(
       const { createEgressGuard } = await import(${JSON.stringify(guardUrl)});
       let calls=0;
       class Sentinel { dispatch(){calls++;throw Error("GUARDED_DISPATCH")} async close(){} }
-      const guard = createEgressGuard({AgentCtor:Sentinel});
+      const publicLookup=(_host,_options,callback)=>callback(null,[{address:"93.184.216.34",family:4}]);
+      const guard = createEgressGuard({AgentCtor:Sentinel,lookup:publicLookup});
+      let failed=false;
       try { await guard.fetch(new Request("https://guarded-dispatch.test/",{method:"POST",body:"guard-body"})) } catch(error) {
-        if(error.cause?.message!=="GUARDED_DISPATCH") throw error;
+        failed=true;
+        if(!process.env.HTTPS_PROXY&&error.cause?.message!=="GUARDED_DISPATCH") throw error;
       }
-      if(calls!==1) throw Error("guarded dispatcher was bypassed");
+      // Nothing listens on the proxy port: a proxied request fails, and never dials direct.
+      if(!failed||calls!==(process.env.HTTPS_PROXY?0:1)) throw Error("wrong route");
       const controller=new AbortController();controller.abort();
       try { await guard.fetch(new Request("https://guarded-dispatch.test/",{signal:controller.signal})); throw Error("abort ignored") }
       catch(error) { if(error.name!=="AbortError") throw error }
@@ -338,6 +342,45 @@ test("the guarded lookup answers in the caller's requested shape", async () => {
     agent.options()?.connect.lookup("example.com", {}, (error) => resolve(error))
   )
   assert.match(noAddresses?.message ?? "", /returned no addresses/)
+})
+
+test("a configured proxy carries guarded requests, and private answers are still refused", () => {
+  const source = `
+    const assert=(await import("node:assert/strict")).default;
+    const http=await import("node:http");
+    const {createEgressGuard}=await import(${JSON.stringify(new URL("./egress-guard.ts", import.meta.url).href)});
+    const tunnels=[];
+    const proxy=http.createServer().on("connect",(request,socket)=>{
+      tunnels.push(request.url);
+      socket.end("HTTP/1.1 502 Bad Gateway\\r\\n\\r\\n");
+    });
+    await new Promise(resolve=>proxy.listen(0,"127.0.0.1",resolve));
+    process.env.HTTPS_PROXY="http://127.0.0.1:"+proxy.address().port;
+    process.env.NO_PROXY="direct.test";
+    process.env.COGNIA_NO_PROXY_EXACT="1";
+    let direct=0;
+    class Direct { dispatch(){direct++;throw Error("DIRECT")} async close(){} }
+    const answers={"rebound.test":"127.0.0.1"};
+    const lookup=(host,_options,callback)=>callback(null,[{address:answers[host]??"93.184.216.34",family:4}]);
+    const guard=createEgressGuard({AgentCtor:Direct,lookup});
+    await assert.rejects(guard.fetch("https://mcp.test/"));
+    await assert.rejects(guard.fetch("https://api.direct.test/"));
+    assert.deepEqual([tunnels,direct],[["mcp.test:443","api.direct.test:443"],0]);
+    await assert.rejects(guard.fetch("https://rebound.test/"),/private or reserved/);
+    await assert.rejects(guard.fetch("https://direct.test/"));
+    assert.deepEqual([tunnels.length,direct],[2,1]);
+    await guard.close();
+    // A reviewed private server is proxied as well when the bypass list says so.
+    const reviewed=createEgressGuard({allowPrivateNetwork:true,lookup});
+    await assert.rejects(reviewed.fetch("https://rebound.test/"));
+    assert.equal(tunnels.at(-1),"rebound.test:443");
+    await reviewed.close();
+    proxy.close();
+  `
+  execFileSync(process.execPath, ["--input-type=module", "--eval", source], {
+    timeout: 10_000,
+    env: { PATH: process.env.PATH },
+  })
 })
 
 test("a reviewed private server skips the guarded pool but still refuses redirects", async () => {

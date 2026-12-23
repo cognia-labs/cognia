@@ -8,6 +8,7 @@ import { extractModelZip } from "@/lib/pet/live2d/zip"
 import { validateLive2dImport } from "@/lib/pet/live2d/import-validate"
 import { deriveModelName } from "@/lib/pet/live2d/discover-models"
 import { addPetModel } from "@/lib/db/pet-models"
+import { proxyFetch } from "@/lib/network/proxy-fetch"
 import type { Live2dImportError, ModelFileEntry } from "@/lib/pet/live2d/types"
 import type { SampleModelEntry } from "@/lib/pet/live2d/constants"
 
@@ -78,7 +79,7 @@ export async function downloadSampleModel(
   entry: SampleModelEntry,
   deps: { fetchImpl?: typeof fetch } = {}
 ): Promise<ImportOutcome> {
-  const fetchImpl = deps.fetchImpl ?? fetch
+  const fetchImpl = deps.fetchImpl ?? proxyFetch
   let entries: ModelFileEntry[]
   try {
     entries = await Promise.all(

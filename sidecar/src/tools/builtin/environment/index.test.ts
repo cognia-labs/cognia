@@ -25,6 +25,11 @@ interface HealthCheck {
 }
 
 /** Every field the environment tools answer with; each test reads its own. */
+interface ProxyEnv {
+  configured: boolean
+  scheme?: string
+  hostScope?: string
+}
 interface EnvOutput {
   env: EnvEntry[]
   count: number
@@ -41,13 +46,8 @@ interface EnvOutput {
   toolchains: { node: string; git: string | null; python: string | null; docker: string | null }
   interfaces: Array<{ name: string; family: string; internal: boolean; addressRedacted: string }>
   activeTunnels: Array<{ name: string; kind: string }>
-  dnsServers: string[]
-  proxyEnv: {
-    http: { configured: boolean; endpoint?: string }
-    https: { configured: boolean; endpoint?: string }
-    all: { configured: boolean; endpoint?: string }
-    noProxy: string | null
-  }
+  dns: { count: number; scopes: Record<string, number> }
+  proxyEnv: Record<"http" | "https" | "all", ProxyEnv> & { noProxyEntries: number }
   cogniaTools: {
     serverName: string
     serverVersion: string
@@ -197,15 +197,71 @@ test("system_info returns redacted platform + arch + cpu + disk + toolchains (S9
   assert.equal(data.cogniaTools.health.checks.git.ok, true)
 })
 
-test("network_info returns sanitized interfaces, DNS, and strips proxy credentials (N12)", async () => {
-  const r = await __testExports.execNetworkInfo()
-  const data = decode(r)
-  assert.ok(Array.isArray(data.interfaces))
-  assert.ok(Array.isArray(data.activeTunnels))
-  assert.ok(Array.isArray(data.dnsServers))
-  assert.equal(typeof data.proxyEnv.http.configured, "boolean")
-  const stripped = __testExports.sanitizeProxyEnvValue("http://alice:supersecret@proxy.corp:8080")
-  assert.deepEqual(stripped, { configured: true, endpoint: "http://proxy.corp:8080" })
+test("network_info counts resolvers, proxies and bypass entries without naming any (N12)", async () => {
+  const saved = { ...process.env }
+  const set = {
+    HTTP_PROXY: "http://alice:supersecret@proxy.corp.example:8080",
+    HTTPS_PROXY: "socks5://127.0.0.1:7890",
+    ALL_PROXY: "not a url",
+    NO_PROXY: "localhost, .corp.example wiki.corp.example",
+  }
+  try {
+    for (const key of Object.keys(set)) delete process.env[key.toLowerCase()]
+    Object.assign(process.env, set)
+    const result = await __testExports.execNetworkInfo()
+    const data = decode(result)
+    assert.ok(Array.isArray(data.interfaces))
+    assert.ok(Array.isArray(data.activeTunnels))
+    assert.equal(typeof data.dns.count, "number")
+    assert.deepEqual(data.proxyEnv, {
+      http: { configured: true, scheme: "http", hostScope: "name" },
+      https: { configured: true, scheme: "socks5", hostScope: "loopback" },
+      all: { configured: true },
+      noProxyEntries: 3,
+    })
+    assert.doesNotMatch(JSON.stringify(data), /corp\.example|supersecret|alice|7890/)
+  } finally {
+    for (const key of Object.keys(set)) delete process.env[key]
+    Object.assign(process.env, saved)
+  }
+})
+
+test("env tools hide the login inside a proxy or index URL", async () => {
+  const saved = process.env.COGNIA_TEST_PROXY
+  process.env.COGNIA_TEST_PROXY = "http://alice:supersecret@proxy.example:8080"
+  try {
+    const one = decode(await execGetEnv({ key: "COGNIA_TEST_PROXY" }))
+    assert.deepEqual(one, {
+      key: "COGNIA_TEST_PROXY",
+      set: true,
+      value: "http://********@proxy.example:8080",
+      redacted: true,
+    })
+    const all = decode(await execListEnv({ prefix: "COGNIA_TEST_PROXY" }))
+    assert.equal(all.env[0]?.value, one.value)
+  } finally {
+    if (saved === undefined) delete process.env.COGNIA_TEST_PROXY
+    else process.env.COGNIA_TEST_PROXY = saved
+  }
+})
+
+test("network_info says where a resolver is, not which one it is", () => {
+  assert.deepEqual(
+    __testExports.describeResolvers([
+      "10.0.0.53",
+      "[fd00::53]:5353",
+      "fe80::1%en0",
+      "127.0.0.1:5353",
+      "8.8.8.8",
+      "2001:4860:4860::8888",
+    ]),
+    { count: 6, scopes: { private: 3, loopback: 1, public: 2 } }
+  )
+  assert.deepEqual(__testExports.describeResolvers([]), { count: 0, scopes: {} })
+  assert.deepEqual(__testExports.describeProxyEnv(undefined), { configured: false })
+})
+
+test("host details are reduced before they reach the model", () => {
   assert.equal(__testExports.redactIp("203.0.113.42"), "203.0.xxx.xxx")
   assert.equal(__testExports.redactIp("192.168.1.55"), "192.168.x.x")
   assert.deepEqual(__testExports.parseOsRelease('NAME="Ubuntu"\nVERSION="24.04.1 LTS"\n'), {

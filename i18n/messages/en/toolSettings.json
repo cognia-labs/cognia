@@ -132,7 +132,7 @@
     "searchProcesses": "Find processes whose name contains a substring.",
     "shellExecuteAdvanced": "Run a single program with argv, gated by allowlist + blocklist + dangerous-pattern guard. Always requires approval.",
     "startProcess": "Start a program from the allowlist. Requires approval.",
-    "networkInfo": "Redacted network interfaces, active VPN/TUN tunnels, DNS servers, and sanitized proxy env.",
+    "networkInfo": "Redacted network interfaces, active VPN/TUN tunnels, how many DNS resolvers are in use, and which proxy variables are set.",
     "systemInfo": "Platform, OS distro, arch, CPU, memory, disk, uptime, toolchains (hostnames/paths redacted).",
     "terminalReplKill": "Signal-terminate a REPL session. Idempotent.",
     "terminalReplRead": "Drain accumulated REPL output (default: destructive read). Returns '{data, truncated, exited, exitCode}'.",

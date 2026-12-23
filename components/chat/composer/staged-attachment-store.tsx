@@ -309,7 +309,7 @@ export function StagedAttachmentsProvider({
         try {
           const blob = file.sourceFile
             ? getOriginalComposerAttachment(file.sourceFile)
-            : await (await fetch(file.url ?? "")).blob()
+            : await fetchBlobFromUrl(file.url)
           sizeBytes = blob.size
           if (!isCurrent()) return
           setResults((prev) => {
@@ -502,7 +502,7 @@ export function StagedAttachmentsProvider({
         void (async () => {
           const blob = file.sourceFile
             ? getOriginalComposerAttachment(file.sourceFile)
-            : await (await fetch(file.url ?? "")).blob()
+            : await fetchBlobFromUrl(file.url)
           const [hash, loaded] = await Promise.all([
             hashSessionAssetSource(blob),
             import("@/lib/chat/attachments/dispatch"),
@@ -560,7 +560,7 @@ export function StagedAttachmentsProvider({
             ? getOriginalComposerAttachment(file.sourceFile)
             : undefined
           if (originalFiles) {
-            const blob = source ?? (await (await fetch(url)).blob())
+            const blob = source ?? (await fetchBlobFromUrl(url))
             if (blob.size > COMPOSER_MAX_ATTACHMENT_BYTES) throw new Error("attachment_too_large")
             const bytes = await readBlobBytes(blob)
             if (!stillStaged(file.id) || controller.signal.aborted) return

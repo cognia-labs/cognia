@@ -1,5 +1,6 @@
 "use client"
 
+import { fetchBlobFromUrl } from "../blob-data-url"
 import { applyComposerOcr } from "../ocr-attachment-action"
 import {
   type AttachmentsContext,
@@ -44,7 +45,7 @@ export function useComposerOcr(input: ComposerOcrInput) {
       if (!file?.url) return
       let blob: Blob
       try {
-        blob = await (await fetch(file.url)).blob()
+        blob = await fetchBlobFromUrl(file.url)
       } catch {
         return
       }

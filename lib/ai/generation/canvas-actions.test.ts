@@ -356,6 +356,8 @@ describe("executeCanvasAction", () => {
       apiKey: "sk",
       baseURL: "https://gateway.example/v1",
       apiFlavor: "responses",
+      // The desktop WebView cannot reach most providers itself.
+      fetch: expect.any(Function),
       headers: { "OpenAI-Beta": "responses=experimental" },
     })
   })
@@ -520,6 +522,8 @@ describe("executeCanvasActionStreaming", () => {
       apiKey: "sk",
       baseURL: "https://gateway.example/v1",
       apiFlavor: "chat",
+      // The desktop WebView cannot reach most providers itself.
+      fetch: expect.any(Function),
       headers: { "x-provider": "proxy" },
     })
   })

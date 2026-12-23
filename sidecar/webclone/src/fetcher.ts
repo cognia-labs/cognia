@@ -18,21 +18,29 @@ import { guardOutboundUrl } from "./ssrf-guard.js"
 const MAX_REDIRECTS = 10
 
 /**
+ * Whether NO_PROXY sends this host direct. A plain domain also covers its
+ * subdomains, unless COGNIA_NO_PROXY_EXACT marks the Host's own list, where only
+ * a leading dot does (see sidecar/src/platform/net/proxy-policy.ts).
+ */
+export function bypassesProxy(host: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const exact = env.COGNIA_NO_PROXY_EXACT === "1"
+  const target = host.toLowerCase().replace(/^\[|\]$/g, "")
+  return (env.NO_PROXY || env.no_proxy || "").split(/[,\s]+/).some((raw) => {
+    const entry = raw.toLowerCase()
+    if (!entry) return false
+    const domain = entry.replace(/^\./, "")
+    return target === domain || ((!exact || domain !== entry) && target.endsWith(`.${domain}`))
+  })
+}
+
+/**
  * Resolve proxy agent for a given URL based on environment variables.
  * Supports HTTPS_PROXY / HTTP_PROXY / NO_PROXY (and lowercase variants).
  */
 function resolveProxyAgent(url: string): Agent | undefined {
   const urlObj = new URL(url)
-  const host = urlObj.hostname
   const isHttps = urlObj.protocol === "https:"
-
-  const noProxy = process.env.NO_PROXY ?? process.env.no_proxy ?? ""
-  if (noProxy) {
-    const noProxyList = noProxy.split(",").map((s) => s.trim())
-    if (noProxyList.some((p: string) => host === p || host.endsWith("." + p))) {
-      return undefined // bypass proxy
-    }
-  }
+  if (bypassesProxy(urlObj.hostname)) return undefined
 
   const proxyUrl = isHttps
     ? (process.env.HTTPS_PROXY ??

@@ -6,6 +6,7 @@
 import type { McpServerEntry } from "../client/types.ts"
 import { existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
+import { proxyEnvironment } from "../../platform/net/proxy-policy.ts"
 
 const RELAY_CONFIG_ENV = "COGNIA_MCP_RELAY_CONFIG"
 
@@ -86,6 +87,9 @@ export function guardAnthropicRemoteMcpServers(
           command: nodeExecutable,
           args: packaged ? [] : [scriptPath],
           env: {
+            // The relay owns the upstream socket, so it needs the proxy too. A
+            // local command keeps the environment its own configuration names.
+            ...(entry.type === "http" || entry.type === "sse" ? proxyEnvironment() : {}),
             [RELAY_CONFIG_ENV]: encodeRelayConfig(
               entry,
               permissionPromptToolName?.startsWith(`mcp__${name}__`)

@@ -92,6 +92,7 @@ export function useTemplateAssist(): UseTemplateAssistResult {
             provider: "anthropic",
             model: "claude-sonnet-4-5",
             apiKey: settings?.apiKey ?? undefined,
+            fetch: getStreamingFetch(),
           })
     const generate = ledgeredGenerationSeam({
       settings,
