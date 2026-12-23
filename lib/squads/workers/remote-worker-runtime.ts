@@ -53,9 +53,19 @@ export class RemoteWorkerWaitingError extends Error {
     super(
       reason === "pinned_host_offline"
         ? `Pinned execution worker is offline: ${hostRef ?? "unknown"}`
-        : "No compatible execution worker has available capacity"
+        : placementReason === "worker_draining"
+          ? "The compatible execution worker is pausing and takes no new work"
+          : "No compatible execution worker has available capacity"
     )
     this.name = "RemoteWorkerWaitingError"
+  }
+
+  /**
+   * The code a waiting child records. A worker that is pausing has room again
+   * once it is back, which a person cannot tell from a missing one.
+   */
+  get waitingReason(): "pinned_host_offline" | "no_compatible_capacity" | "worker_draining" {
+    return this.placementReason === "worker_draining" ? "worker_draining" : this.reason
   }
 }
 
@@ -194,7 +204,18 @@ export function selectRemoteWorker(
   } catch (error) {
     if (!(error instanceof PlacementWaitingError)) throw error
     const reason = error.ref ? verdicts.get(error.ref) : undefined
-    const placementReason = reason && !reason.ready ? reason.reason : undefined
+    const refusals = [...verdicts.values()].flatMap((verdict) =>
+      verdict.ready ? [] : [verdict.reason]
+    )
+    const placementReason =
+      reason && !reason.ready
+        ? reason.reason
+        : // Draining is judged after compatibility, so this worker would do.
+          !error.ref &&
+            refusals.includes("worker_draining") &&
+            !refusals.includes("capacity_exhausted")
+          ? "worker_draining"
+          : undefined
     if (error.waiting === "pinned_candidate_unavailable") {
       throw new RemoteWorkerWaitingError("pinned_host_offline", pinnedRef)
     }

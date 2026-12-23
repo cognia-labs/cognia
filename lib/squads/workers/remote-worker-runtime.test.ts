@@ -157,6 +157,20 @@ describe("remote AgentTeam worker selection", () => {
     }
   })
 
+  it.each([
+    ["the only compatible worker is pausing", [{ draining: true }], "worker_draining"],
+    ["another is only full", [{ draining: true }, { activeTurns: 1 }], "no_compatible_capacity"],
+    ["none is compatible", [{ online: false }], "no_compatible_capacity"],
+  ] as const)("tells a pause from missing capacity when %s", (_name, states, waitingReason) => {
+    const workers = states.map((state, index) => worker(`device:${index}`, state))
+    expect.assertions(1)
+    try {
+      selectRemoteWorker(workers, { mode: "auto" }, requirements)
+    } catch (error) {
+      expect(error).toMatchObject({ reason: "no_compatible_capacity", waitingReason })
+    }
+  })
+
   it("keeps an offline pinned target waiting instead of migrating", () => {
     try {
       selectRemoteWorker(

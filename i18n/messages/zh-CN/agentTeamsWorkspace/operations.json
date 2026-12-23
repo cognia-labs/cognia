@@ -35,7 +35,20 @@
     "takeoverCompleted": "人工接管已创建检查点。",
     "takeoverStarted": "子任务已暂停，可人工接管。",
     "title": "子会话与人工接管",
-    "waitingReason": "等待原因：{value}"
+    "waitingReason": "等待原因：{value}",
+    "waitingReasons": {
+      "no_compatible_capacity": "没有可用容量的兼容 Worker",
+      "pause_unconfirmed": "暂停尚未确认",
+      "pinned_host_offline": "指定的 Worker 已离线",
+      "recovery_required": "需要恢复",
+      "scheduler_admission": "正在等待空闲名额",
+      "ssh_host_unreachable": "无法连接 SSH 主机",
+      "ssh_host_unverified": "SSH 主机密钥未验证",
+      "ssh_workspace_untrusted": "SSH 工作区未受信任",
+      "stop_unconfirmed": "停止尚未确认",
+      "uncertain_side_effect": "上一次尝试可能已经生效",
+      "worker_draining": "Worker 正在暂停，恢复后会继续"
+    }
   },
   "decisionStatus": {
     "constraint": "约束",

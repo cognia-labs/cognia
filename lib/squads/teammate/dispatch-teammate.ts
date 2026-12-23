@@ -3159,7 +3159,7 @@ export async function dispatchTeammate(
     const waiting = err instanceof RemoteWorkerWaitingError || sshWait !== null
     const cleanup = await Promise.allSettled([
       err instanceof RemoteWorkerWaitingError
-        ? durableDispatch?.wait(err.reason, err.hostRef)
+        ? durableDispatch?.wait(err.waitingReason, err.hostRef)
         : sshWait
           ? durableDispatch?.wait(sshWait)
           : durableDispatch?.fail(err),

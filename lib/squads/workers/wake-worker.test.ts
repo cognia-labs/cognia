@@ -13,6 +13,12 @@ describe("shouldAttemptWake", () => {
         new RemoteWorkerWaitingError("no_compatible_capacity", "device:a", "worker_offline")
       )
     ).toBe(true)
+    // A worker that is pausing is awake already.
+    expect(
+      shouldAttemptWake(
+        new RemoteWorkerWaitingError("no_compatible_capacity", "device:a", "worker_draining")
+      )
+    ).toBe(false)
     expect(shouldAttemptWake(new Error("something else"))).toBe(false)
     expect(shouldAttemptWake(undefined)).toBe(false)
   })

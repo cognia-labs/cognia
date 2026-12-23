@@ -25,7 +25,12 @@ export interface WakeWorkerOptions {
 const WAKEABLE_REASONS = new Set(["pinned_host_offline", "no_compatible_capacity"])
 
 export function shouldAttemptWake(error: unknown): error is RemoteWorkerWaitingError {
-  return error instanceof RemoteWorkerWaitingError && WAKEABLE_REASONS.has(error.reason)
+  return (
+    error instanceof RemoteWorkerWaitingError &&
+    WAKEABLE_REASONS.has(error.reason) &&
+    // A worker that is pausing is awake.
+    error.placementReason !== "worker_draining"
+  )
 }
 
 export async function requestWorkerWake(options: WakeWorkerOptions): Promise<boolean> {

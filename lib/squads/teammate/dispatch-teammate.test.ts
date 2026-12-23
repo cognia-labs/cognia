@@ -1481,7 +1481,7 @@ describe("dispatchTeammate — remote durable worker", () => {
     await expect(h.run()).rejects.toMatchObject({ name: "RemoteWorkerWaitingError" })
     expect(h.dispatch.recordRemoteDisposal).toHaveBeenCalledWith({ kind: "ack", epoch: 2, at: 1 })
     expect(h.dispatch.checkpointPause).toHaveBeenCalledTimes(1)
-    expect(wait).toHaveBeenCalledWith("no_compatible_capacity", "device:wp3")
+    expect(wait).toHaveBeenCalledWith("worker_draining", "device:wp3")
     expect(h.dispatch.fail).not.toHaveBeenCalled()
   })
 

@@ -4251,7 +4251,20 @@
         "takeoverCompleted": "Manual takeover checkpointed.",
         "takeoverStarted": "Child paused for takeover.",
         "title": "Child sessions and takeover",
-        "waitingReason": "Waiting: {value}"
+        "waitingReason": "Waiting: {value}",
+        "waitingReasons": {
+          "no_compatible_capacity": "No compatible worker has room",
+          "pause_unconfirmed": "The pause was not confirmed",
+          "pinned_host_offline": "The chosen worker is offline",
+          "recovery_required": "Recovery required",
+          "scheduler_admission": "Waiting for a free slot",
+          "ssh_host_unreachable": "The SSH host cannot be reached",
+          "ssh_host_unverified": "The SSH host key is not verified",
+          "ssh_workspace_untrusted": "The SSH workspace is not trusted",
+          "stop_unconfirmed": "The stop was not confirmed",
+          "uncertain_side_effect": "An earlier attempt may have taken effect",
+          "worker_draining": "The worker is pausing. This continues when it is back"
+        }
       },
       "decisionStatus": {
         "accepted": "Accepted",

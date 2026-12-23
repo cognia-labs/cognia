@@ -388,6 +388,16 @@ describe("DurableOperations", () => {
     }
   })
 
+  it.each([
+    ["worker_draining", "Waiting: The worker is pausing. This continues when it is back"],
+    ["no_compatible_capacity", "Waiting: No compatible worker has room"],
+    ["a_newer_code", "Waiting: a_newer_code"],
+  ])("says why a child waits: %s", (waitingReason, text) => {
+    liveValue = operationsData({ status: "queued", waitingReason })
+    renderOperations()
+    expect(screen.getByText(text)).toBeInTheDocument()
+  })
+
   it("shows control loss rather than a failed or stopped remote child", () => {
     liveValue = operationsData(
       {

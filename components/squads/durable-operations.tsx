@@ -59,6 +59,15 @@ export interface DurableOperationsProps {
   onOpenBrowser: () => void
 }
 
+/** A waiting child records a code; one this catalogue does not know is shown as is. */
+function waitingReasonLabel(
+  t: ReturnType<typeof useTranslations<"agentTeamsWorkspace.operations">>,
+  code: string
+): string {
+  const key = `children.waitingReasons.${code}`
+  return t.has(key as never) ? t(key as never) : code
+}
+
 export function DurableOperations({
   team,
   runId,
@@ -323,7 +332,11 @@ export function DurableOperations({
                   })}
                 </span>
                 {child.waitingReason ? (
-                  <span>{t("children.waitingReason", { value: child.waitingReason })}</span>
+                  <span>
+                    {t("children.waitingReason", {
+                      value: waitingReasonLabel(t, child.waitingReason),
+                    })}
+                  </span>
                 ) : null}
               </div>
               {["recovery_required", "stop_unconfirmed", "pause_unconfirmed"].includes(
