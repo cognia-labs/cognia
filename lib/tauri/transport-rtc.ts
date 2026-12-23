@@ -257,6 +257,8 @@ export interface RtcCallOptions {
   deadlineAt?: number
   /** Already shape-checked by the caller (`traceparentHeaderValue`). */
   traceparent?: string
+  /** Ends the call, and stops whatever of its request has not gone out yet. */
+  signal?: AbortSignal
 }
 
 export interface RtcResponseOk {
@@ -405,12 +407,26 @@ export interface TransportRtcOptions {
 // Implementation
 // ---------------------------------------------------------------------------
 
-type Pending = {
-  resolve: (value: unknown) => void
+/** What every request waiting on the Host holds, whatever its answer looks like. */
+interface Outbound {
   reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout> | null
-  /** The data channel the request went out on; `null` when it took the relay. */
-  dc?: RTCDataChannel | null
+  /** The data channel the request goes out on; `null` when it takes the relay. */
+  dc: RTCDataChannel | null
+  /**
+   * Aborted once the caller has its answer, whatever that answer is. A request
+   * that timed out or lost its carrier while it waited for buffer space must
+   * not reach the Host afterwards: the caller was already told it failed.
+   */
+  settled: AbortController
+  /** Every frame of the request left this side. */
+  sent: boolean
+  /** Names the request's chunks, so the Host's refusal of them reaches its caller. */
+  chunkMessageId?: string
+}
+
+interface Pending extends Outbound {
+  resolve: (value: unknown) => void
 }
 
 // Eight concurrent 10MiB resources may queue behind the paced relay. Allow
@@ -418,13 +434,9 @@ type Pending = {
 const BINARY_RESOURCE_DEADLINE_MS = 120_000
 const RELAY_TEXT_ENCODER = new TextEncoder()
 
-type PendingBinary = {
-  /** The data channel the request went out on; `null` when it took the relay. */
-  dc?: RTCDataChannel | null
+interface PendingBinary extends Outbound {
   deadlineAt: number
   resolve: (value: TransportBinaryResponse) => void
-  reject: (err: Error) => void
-  timer: ReturnType<typeof setTimeout> | null
   mediaType?: string
   totalBytes?: number
   totalChunks?: number
@@ -435,6 +447,8 @@ type PendingBinary = {
 type EventHandler = (payload: unknown) => void
 
 const RPC_TIMEOUT_MS = 30_000
+/** How long the Host may take to answer an `event-resume` before it is asked again. */
+const EVENT_BARRIER_TIMEOUT_MS = 10_000
 const MAX_CONCURRENT_RPCS = 32
 const MAX_CONCURRENT_BINARY_RESOURCES = 8
 const MAX_BINARY_RESOURCE_BYTES = 10 * 1024 * 1024
@@ -568,6 +582,14 @@ export class TransportRtc {
   private nextRpcId = 1
   private pending: Map<string, Pending> = new Map()
   private pendingBinary: Map<string, PendingBinary> = new Map()
+  /**
+   * Settles when the chunked message on the wire is done; `null` when none is.
+   * The Host reassembles at most `RTC_MAX_REASSEMBLIES` messages at once and
+   * refuses the next, so chunked messages take turns. Both paths are ordered
+   * streams, so taking turns costs no throughput; single-frame requests never
+   * wait for one.
+   */
+  private chunkedSend: Promise<void> | null = null
   private readonly reassembler = new RtcChunkReassembler()
   private channels: Map<string, Set<EventHandler>> = new Map()
   /**
@@ -588,6 +610,18 @@ export class TransportRtc {
   private subscribeWaiters: Set<{ channels: readonly string[]; done: () => void }> = new Set()
   private highestSeq: Map<string, number> = new Map()
   private eventCursor = 0
+  /** The Host's last `hello` said it answers `event-resume` barriers. */
+  private eventBarrierSupported = false
+  /**
+   * The barrier of the outstanding `event-resume`. Until the Host names it,
+   * arriving events were sent before the replay: taking them would move the
+   * cursor past older frames the replay is about to deliver.
+   */
+  private awaitedEventBarrier: string | null = null
+  private eventBarrierTimer: ReturnType<typeof setTimeout> | null = null
+  private eventBarrierCount = 0
+  /** The carrier the Host was last asked for events on. */
+  private eventCarrier: RtcCarrier | null = null
   private resyncInFlight: Promise<void> | null = null
   private pendingEventsDuringResync: RtcEvent[] = []
   private pendingRemoteIce: Array<{
@@ -712,22 +746,14 @@ export class TransportRtc {
     const retryAfter = parseRelayQuotaRetryAfterMs(message) ?? RELAY_QUOTA_DEFAULT_BACKOFF_MS
     this.relayQuotaUntil = Date.now() + retryAfter
     if (this.dc?.readyState === "open") return
-    const error = new RtcRelayQuotaError(this.relayQuotaUntil)
-    for (const pending of this.pending.values()) {
-      if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(error)
-    }
-    this.pending.clear()
-    for (const pending of this.pendingBinary.values()) {
-      if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(error)
-    }
-    this.pendingBinary.clear()
+    this.rejectPending(new RtcRelayQuotaError(this.relayQuotaUntil))
     // Tier consumers recompute now (relay withdrawn) and again at the reset
     // (relay offered back); nothing else would wake them at that moment.
     if (this.relayQuotaTimer) clearTimeout(this.relayQuotaTimer)
     this.relayQuotaTimer = setTimeout(() => {
       this.relayQuotaTimer = null
+      // The rendezvous refused every event frame while the quota was spent.
+      if (this.getCarrier() === "relay") this.beginEventObservation()
       this.notifyStateListeners()
     }, retryAfter)
     this.notifyStateListeners()
@@ -807,6 +833,30 @@ export class TransportRtc {
   }
 
   /**
+   * Apply a changed peer-to-peer setting to the running session, without
+   * dropping it while the relay can carry it.
+   */
+  setP2p(enabled: boolean): void {
+    if (this.opts.p2p === enabled) return
+    this.opts.p2p = enabled
+    if (enabled) {
+      if (!this.nudgeP2pUpgrade() && this.helloSent && !this.pc) void this.beginNegotiation()
+      return
+    }
+    this.cancelP2pRetry()
+    if (!this.pc) return
+    if (this.relayOpen && this.signaling) {
+      this.abandonP2p(new Error("peer-to-peer was turned off"))
+    } else if (this.state === "open") {
+      this.restartSession()
+    } else {
+      // Only the relay can open this session now, so its deadline decides.
+      this.dropPeerAttempt()
+      if (this.helloSent) this.armRelayHandshakeTimer()
+    }
+  }
+
+  /**
    * Immediately retry a P2P DataChannel upgrade while the session is open on
    * the Relay lane (called on network change, app resume, TURN refresh, or
    * opposite peer rejoin). Returns `true` when a negotiation was triggered.
@@ -863,12 +913,7 @@ export class TransportRtc {
       role: this.opts.role,
     })
     this.signaling = signaling
-    this.relayOpen = false
-    this.relayMuxSupported = false
-    this.relayMuxHub?.closeAll()
-    this.relayMuxHub = null
-    this.relayTerminalChannel = null
-    this.helloSent = false
+    this.closeRelayLane()
 
     const opened = new Promise<void>((resolve, reject) => {
       // ADR-0021 — the room may already hold the opposite peer (it
@@ -1107,15 +1152,22 @@ export class TransportRtc {
    * Fail the in-flight negotiation once. With the relay carrying the session
    * this only abandons the P2P attempt (ADR-0170) and schedules another;
    * otherwise it routes through `fail()`, whose `onDcFailResolvers` run the
-   * cleanup + reject the connect() promise. A second call after settle is a
-   * no-op.
+   * cleanup + reject the connect() promise. A session that was open before and
+   * failed to resume reconnects from scratch instead.
    */
   private settleNegotiationFailure(err: Error): void {
     if (this.relayOpen && this.signaling) {
       this.abandonP2p(err)
       return
     }
-    if (this.negotiationSettled) return
+    if (this.state === "open") return
+    if (this.negotiationSettled) {
+      // connect() resolved long ago and nothing else watches this handshake:
+      // the session came back to a Host that does not answer it.
+      tauriLog.warn("TransportRtc: the session could not be resumed", { error: err.message })
+      this.restartSession()
+      return
+    }
     this.fail(err)
   }
 
@@ -1137,33 +1189,75 @@ export class TransportRtc {
     this.pendingRemoteIce = []
     this.closePeerConnection()
     if (deadDc) {
-      this.rejectPendingForCarrier(
-        deadDc,
-        `TransportRtc: peer data channel closed mid-session (${err.message})`
+      this.rejectPending(
+        new RtcCarrierError(`TransportRtc: peer data channel closed mid-session (${err.message})`),
+        deadDc
       )
     }
+    if (this.eventCarrier === "datachannel") {
+      // Events the Host put into the lost channel went with it; the relay
+      // replays them from our cursor.
+      this.beginEventObservation()
+    }
     this.scheduleP2pRetry()
-    if (this.state === "open") this.notifyStateListeners()
+    if (this.state === "open") {
+      // Giving up on P2P cancelled the timer, but the session stays healthy.
+      this.armHealthyReset()
+      this.notifyStateListeners()
+    }
+  }
+
+  /** Take a request off the books: its timer stops and nothing more of it goes out. */
+  private release<P extends Outbound>(requests: Map<string, P>, id: string): P | undefined {
+    const request = requests.get(id)
+    if (!request) return undefined
+    requests.delete(id)
+    if (request.timer) clearTimeout(request.timer)
+    request.settled.abort()
+    return request
   }
 
   /**
-   * Reject in-flight RPCs/binary reads bound to a lost carrier immediately so
-   * callers can retry or fall back instead of hanging for up to 65 minutes.
-   * When `dc` is null, rejects relay-carried (non-DC) in-flight requests.
+   * Fail in-flight requests at once so callers can retry or fall back instead
+   * of hanging for up to 65 minutes. With `carrier`, only the requests bound to
+   * that data channel, or to the relay when it is `null`.
    */
-  private rejectPendingForCarrier(dc: RTCDataChannel | null, reason: string): void {
-    const lost = new RtcCarrierError(reason)
-    for (const [id, pending] of this.pending) {
-      if (dc !== null ? pending.dc !== dc : pending.dc !== null) continue
-      this.pending.delete(id)
-      if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(lost)
+  private rejectPending(error: Error, carrier?: RTCDataChannel | null): void {
+    for (const requests of [this.pending, this.pendingBinary] as Array<Map<string, Outbound>>) {
+      for (const [id, request] of requests) {
+        if (carrier !== undefined && request.dc !== carrier) continue
+        this.release(requests, id)?.reject(error)
+      }
     }
-    for (const [id, pending] of this.pendingBinary) {
-      if (dc !== null ? pending.dc !== dc : pending.dc !== null) continue
-      this.pendingBinary.delete(id)
-      if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(lost)
+  }
+
+  /** The Host refused one of our chunked messages: it never became a request there. */
+  private rejectRefusedChunks(messageId: string, reason: string): void {
+    for (const requests of [this.pending, this.pendingBinary] as Array<Map<string, Outbound>>) {
+      for (const [id, request] of requests) {
+        if (request.chunkMessageId !== messageId) continue
+        request.chunkMessageId = undefined
+        this.release(requests, id)?.reject(
+          new RtcCarrierError(
+            `TransportRtc: the Host dropped the request before running it (${reason})`
+          )
+        )
+        return
+      }
+    }
+  }
+
+  /** The relay half of the session is gone until the next `hello`. */
+  private closeRelayLane(): void {
+    this.relayOpen = false
+    this.relayMuxSupported = false
+    this.relayMuxHub?.closeAll()
+    this.relayMuxHub = null
+    this.relayTerminalChannel = null
+    this.helloSent = false
+    if (this.relayHandshakeTimer) {
+      clearTimeout(this.relayHandshakeTimer)
+      this.relayHandshakeTimer = null
     }
   }
 
@@ -1266,6 +1360,7 @@ export class TransportRtc {
       // Subscribe before resuming, so the replay already covers our channels.
       this.beginEventObservation()
       this.setState("open")
+      this.armHealthyReset()
       this.settleOpen()
     } else {
       // Already open on the DataChannel: the relay is now the fallback.
@@ -1294,36 +1389,31 @@ export class TransportRtc {
   private handleSignalingLost(): void {
     this.signalingGeneration += 1
     if (this.state === "closing" || this.state === "closed" || this.state === "failed") return
-    if (!this.negotiationSettled) {
-      if (this.negotiationTimer) clearTimeout(this.negotiationTimer)
+    this.closeRelayLane()
+    if (this.openDataChannel()) return
+    this.rejectPending(
+      new RtcCarrierError("TransportRtc: the signaling connection was lost mid-request"),
+      null
+    )
+    // The Host may never have seen a half-done offer; the next `subscribed`
+    // starts a new one.
+    this.dropPeerAttempt()
+    this.setState(this.negotiationSettled ? "reconnecting" : "signaling-connecting")
+  }
+
+  /** Close an unfinished peer connection and forget its negotiation. */
+  private dropPeerAttempt(): void {
+    if (this.negotiationTimer) {
+      clearTimeout(this.negotiationTimer)
       this.negotiationTimer = null
-      this.negotiationKickedOff = false
-      this.setState("signaling-connecting")
-      this.closePeerConnection()
     }
-    this.relayOpen = false
-    this.relayMuxSupported = false
-    this.relayMuxHub?.closeAll()
-    this.relayMuxHub = null
-    this.relayTerminalChannel = null
-    this.helloSent = false
-    if (this.relayHandshakeTimer) {
-      clearTimeout(this.relayHandshakeTimer)
-      this.relayHandshakeTimer = null
-    }
-    if (this.state === "open" && this.getCarrier() === null) {
-      this.setState("reconnecting")
-    }
+    this.negotiationKickedOff = false
+    this.closePeerConnection()
   }
 
   /** The opposite peer left the rendezvous. */
   private handlePeerLeft(): void {
-    this.relayOpen = false
-    this.relayMuxSupported = false
-    this.relayMuxHub?.closeAll()
-    this.relayMuxHub = null
-    this.relayTerminalChannel = null
-    this.helloSent = false
+    this.closeRelayLane()
     if (this.state === "open") {
       if (this.dc?.readyState === "open") {
         // The DataChannel survives a Host signaling restart (ADR-0021
@@ -1334,9 +1424,11 @@ export class TransportRtc {
       }
       // Relay-only session lost its peer: fail relay-bound pending requests
       // immediately so callers can retry instead of hanging until deadline.
-      this.rejectPendingForCarrier(null, "TransportRtc: peer left the rendezvous mid-session")
-      this.closePeerConnection()
-      this.negotiationKickedOff = false
+      this.rejectPending(
+        new RtcCarrierError("TransportRtc: peer left the rendezvous mid-session"),
+        null
+      )
+      this.dropPeerAttempt()
       this.setState("reconnecting")
       return
     }
@@ -1351,9 +1443,10 @@ export class TransportRtc {
    * - From `open`: tears down the current peer/data channel and starts a
    *   new negotiation (treated as a mid-session disconnect with a zero-
    *   length backoff because the user explicitly asked).
-   * - From `reconnecting`: cancels the pending backoff timer and tries
-   *   immediately; resets the attempt counter so subsequent automatic
-   *   retries start at the smallest delay again.
+   * - From `reconnecting`: cancels the pending backoff timer, or closes the
+   *   signaling client still waiting for the Host, and tries immediately;
+   *   resets the attempt counter so subsequent automatic retries start at the
+   *   smallest delay again.
    * - From `idle` / `closed` / `failed`: equivalent to calling `connect()`.
    * - From `signaling-connecting` / `negotiating` / `closing`: no-op; an
    *   action is already in flight.
@@ -1389,7 +1482,9 @@ export class TransportRtc {
     }
     this.reconnectAttempt = 0
 
-    if (this.state === "open") {
+    if (this.state === "open" || this.state === "reconnecting") {
+      // A `reconnecting` session may still hold a live signaling client. Left
+      // attached, its late events would act on the connection made below.
       this.teardownPeer()
       this.setState("reconnecting")
       // Fall through to the connect() below.
@@ -1403,7 +1498,7 @@ export class TransportRtc {
   }
 
   /** Send an RPC; resolves with the result payload. */
-  call<T = unknown>(
+  async call<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
     options: RtcCallOptions = {}
@@ -1429,11 +1524,23 @@ export class TransportRtc {
       ...(options.traceparent ? { traceparent: options.traceparent } : {}),
       protocolVersion: 2,
     }
+    options.signal?.throwIfAborted()
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(
+      const request: Pending = {
+        resolve: (value) => resolve(value as T),
+        reject,
+        timer: null,
+        dc: this.openDataChannel(),
+        settled: new AbortController(),
+        sent: false,
+      }
+      request.timer = setTimeout(
         () => {
-          this.pending.delete(id)
-          reject(new Error(`TransportRtc: RPC '${method}' timed out`))
+          this.release(this.pending, id)?.reject(
+            new Error(
+              `TransportRtc: RPC '${method}' timed out${request.sent ? "" : " before it was sent"}`
+            )
+          )
         },
         Math.max(
           0,
@@ -1443,18 +1550,16 @@ export class TransportRtc {
           )
         )
       )
-      this.pending.set(id, {
-        resolve: (value) => resolve(value as T),
-        reject,
-        timer,
-        dc: this.openDataChannel(),
-      })
-      void this.sendLogicalMessage(JSON.stringify(message)).catch((error) => {
-        const pending = this.pending.get(id)
-        if (!pending) return
-        this.pending.delete(id)
-        if (pending.timer) clearTimeout(pending.timer)
-        pending.reject(error instanceof Error ? error : new Error(String(error)))
+      this.pending.set(id, request)
+      options.signal?.addEventListener(
+        "abort",
+        () => this.release(this.pending, id)?.reject(options.signal!.reason as Error),
+        { once: true, signal: request.settled.signal }
+      )
+      void this.sendRequest(JSON.stringify(message), request).catch((error) => {
+        this.release(this.pending, id)?.reject(
+          error instanceof Error ? error : new Error(String(error))
+        )
       })
     })
   }
@@ -1528,21 +1633,23 @@ export class TransportRtc {
     }
     const id = crypto.randomUUID()
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingBinary.delete(id)
-        reject(new Error("TransportRtc: binary resource timed out"))
-      }, BINARY_RESOURCE_DEADLINE_MS)
-      this.pendingBinary.set(id, {
+      const request: PendingBinary = {
         dc: this.openDataChannel(),
         deadlineAt: Date.now() + BINARY_RESOURCE_DEADLINE_MS,
         resolve,
         reject,
-        timer,
+        timer: setTimeout(() => {
+          this.rejectPendingBinary(id, new Error("TransportRtc: binary resource timed out"))
+        }, BINARY_RESOURCE_DEADLINE_MS),
+        settled: new AbortController(),
+        sent: false,
         receivedBytes: 0,
         chunks: new Map(),
-      })
-      void this.sendLogicalMessage(
-        JSON.stringify({ kind: "binary-resource", id, protocolVersion: 2, resource })
+      }
+      this.pendingBinary.set(id, request)
+      void this.sendRequest(
+        JSON.stringify({ kind: "binary-resource", id, protocolVersion: 2, resource }),
+        request
       ).catch((error) => {
         this.rejectPendingBinary(id, error)
       })
@@ -1621,6 +1728,7 @@ export class TransportRtc {
 
   /** A lane just opened: whatever the last one was told is not this one's. */
   private beginEventObservation(): void {
+    this.eventCarrier = this.getCarrier()
     if (this.opts.atomicEventWatch) {
       this.watchReady = false
       this.acknowledgedChannels.clear()
@@ -1634,7 +1742,28 @@ export class TransportRtc {
       )
     } else {
       this.resendSubscriptions()
-      this.sendRawFrame(JSON.stringify({ kind: "event-resume", since: this.eventCursor }))
+      const barrier = this.eventBarrierSupported ? this.awaitEventBarrier() : undefined
+      this.sendRawFrame(JSON.stringify({ kind: "event-resume", since: this.eventCursor, barrier }))
+    }
+  }
+
+  /** Name the next `event-resume`, and ask again if the Host never answers it. */
+  private awaitEventBarrier(): string {
+    this.clearEventBarrier()
+    const barrier = `r${++this.eventBarrierCount}`
+    this.awaitedEventBarrier = barrier
+    this.eventBarrierTimer = setTimeout(() => {
+      this.eventBarrierTimer = null
+      if (this.awaitedEventBarrier === barrier && this.getCarrier()) this.beginEventObservation()
+    }, EVENT_BARRIER_TIMEOUT_MS)
+    return barrier
+  }
+
+  private clearEventBarrier(): void {
+    this.awaitedEventBarrier = null
+    if (this.eventBarrierTimer) {
+      clearTimeout(this.eventBarrierTimer)
+      this.eventBarrierTimer = null
     }
   }
 
@@ -1755,16 +1884,9 @@ export class TransportRtc {
     this.cancelIceRestart()
     this.cancelRecoveryTimers()
     this.cancelP2pRetry()
-    if (this.relayHandshakeTimer) {
-      clearTimeout(this.relayHandshakeTimer)
-      this.relayHandshakeTimer = null
-    }
-    this.relayOpen = false
-    this.relayMuxSupported = false
-    this.relayMuxHub?.closeAll()
-    this.relayMuxHub = null
-    this.relayTerminalChannel = null
-    this.helloSent = false
+    this.closeRelayLane()
+    this.clearEventBarrier()
+    this.eventCarrier = null
     this.acknowledgedChannels.clear()
     this.acceptedChannels.clear()
     if (this.negotiationTimer) {
@@ -1784,16 +1906,7 @@ export class TransportRtc {
       clearTimeout(this.relayQuotaTimer)
       this.relayQuotaTimer = null
     }
-    for (const p of this.pending.values()) {
-      if (p.timer) clearTimeout(p.timer)
-      p.reject(new RtcCarrierError("TransportRtc: connection closing"))
-    }
-    this.pending.clear()
-    for (const pending of this.pendingBinary.values()) {
-      if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(new RtcCarrierError("TransportRtc: connection closing"))
-    }
-    this.pendingBinary.clear()
+    this.rejectPending(new RtcCarrierError("TransportRtc: connection closing"))
     const waiting = this.onDcFailResolvers.splice(0)
     this.onDcOpenResolvers = []
     for (const reject of waiting) reject(new RtcCarrierError("TransportRtc: connection closing"))
@@ -1941,6 +2054,7 @@ export class TransportRtc {
     if (envelope.kind === "hello") {
       const body = envelope.body as HelloBody | null
       if (body && typeof body === "object" && body.relay === true) {
+        this.eventBarrierSupported = body.eventBarrier === true
         this.openRelay(body.relayMux === true)
       }
       return
@@ -2150,78 +2264,126 @@ export class TransportRtc {
     }
   }
 
-  private async sendLogicalMessage(text: string): Promise<void> {
-    const dc = this.dc
-    if (dc && dc.readyState === "open") {
-      const frames = encodeRtcLogicalMessage(text)
-      for (const frame of frames) {
-        if (this.dc !== dc || dc.readyState !== "open") {
-          throw new RtcCarrierError("TransportRtc: DataChannel changed during send")
-        }
-        if (dc.bufferedAmount > BUFFERED_AMOUNT_HIGH_WATER) {
-          await this.waitForDataChannelCapacity(dc)
-        }
-        try {
-          dc.send(frame)
-        } catch (error) {
-          throw new RtcCarrierError(error instanceof Error ? error.message : String(error))
-        }
-      }
-      return
-    }
-    const signaling = this.signaling
-    if (this.relayOpen && signaling && !this.relayUsable()) {
-      throw new RtcRelayQuotaError(this.relayQuotaUntil)
-    }
-    if (!this.relayOpen || !signaling) {
-      throw new RtcCarrierError("TransportRtc: DataChannel not open and no relay carrier")
-    }
-    // Same chunking as the DataChannel, one frame per `data` envelope, so
-    // the Host's single reassembler sees identical input from both paths.
-    // `send` awaits the socket write, which is the relay's backpressure.
+  /** Put one request on the carrier it is bound to, chunked when it needs to be. */
+  private async sendRequest(text: string, request: Outbound): Promise<void> {
+    const messageId = crypto.randomUUID()
+    const frames = encodeRtcLogicalMessage(text, messageId)
     // Evaluate BREACH sensitivity on the unchunked logical payload BEFORE Base64 chunking.
     const allowCompression = !isSensitiveJsonPayload(text)
-    for (const frame of encodeRtcLogicalMessage(text)) {
-      if (!this.relayOpen || this.signaling !== signaling) {
-        throw new RtcCarrierError("TransportRtc: relay changed during send")
-      }
-      try {
-        if (signaling.isBinaryDataLaneReady?.() && signaling.sendBinaryData) {
-          await signaling.sendBinaryData("text", RELAY_TEXT_ENCODER.encode(frame), {
-            allowCompression,
-          })
-        } else {
-          await signaling.send("data", { text: frame } satisfies DataBody)
-        }
-      } catch (error) {
-        if (
-          error &&
-          typeof error === "object" &&
-          "code" in error &&
-          error.code === "signaling_queue_full"
-        ) {
-          throw error
-        }
-        throw new RtcCarrierError(error instanceof Error ? error.message : String(error))
-      }
+    if (frames.length === 1) {
+      await this.sendRequestFrames(frames, request, allowCompression)
+      return
+    }
+    const previous = this.chunkedSend
+    let done!: () => void
+    const turn = new Promise<void>((resolve) => {
+      done = resolve
+    })
+    this.chunkedSend = turn
+    try {
+      if (previous) await previous
+      request.chunkMessageId = messageId
+      await this.sendRequestFrames(frames, request, allowCompression)
+    } finally {
+      done()
+      if (this.chunkedSend === turn) this.chunkedSend = null
     }
   }
 
-  private async waitForDataChannelCapacity(dc: RTCDataChannel): Promise<void> {
-    if (typeof dc.bufferedAmount !== "number" || dc.bufferedAmount <= BUFFERED_AMOUNT_HIGH_WATER) {
-      return
+  /**
+   * Send a request's frames in order. Returns early once the request is
+   * settled: its caller has an answer, and half a message is withdrawn so it
+   * does not hold one of the Host's reassembly slots until it expires there.
+   */
+  private async sendRequestFrames(
+    frames: readonly string[],
+    request: Outbound,
+    allowCompression: boolean
+  ): Promise<void> {
+    const signaling = this.signaling
+    const settled = request.settled.signal
+    for (const [index, frame] of frames.entries()) {
+      if (request.dc && request.dc.bufferedAmount > BUFFERED_AMOUNT_HIGH_WATER) {
+        await this.waitForDataChannelCapacity(request.dc, settled)
+      }
+      if (settled.aborted) {
+        if (index > 0 && request.chunkMessageId) {
+          this.sendRawFrame(encodeRtcChunkCancel(request.chunkMessageId, "request_settled"))
+        }
+        return
+      }
+      if (request.dc) this.sendDataChannelFrame(request.dc, frame)
+      else await this.sendRelayFrame(signaling, frame, { allowCompression, signal: settled })
     }
+    request.sent = true
+  }
+
+  private sendDataChannelFrame(dc: RTCDataChannel, frame: string): void {
+    if (this.dc !== dc || dc.readyState !== "open") {
+      throw new RtcCarrierError("TransportRtc: DataChannel changed during send")
+    }
+    try {
+      dc.send(frame)
+    } catch (error) {
+      throw new RtcCarrierError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  /**
+   * One `data` envelope per frame, so the Host's single reassembler sees the
+   * same input from both paths. Awaits the socket write, which is the relay's
+   * backpressure.
+   */
+  private async sendRelayFrame(
+    signaling: SignalingClient | null,
+    frame: string,
+    options: { allowCompression: boolean; signal: AbortSignal }
+  ): Promise<void> {
+    if (!this.relayOpen || !signaling || this.signaling !== signaling) {
+      throw new RtcCarrierError("TransportRtc: relay changed during send")
+    }
+    if (!this.relayUsable()) throw new RtcRelayQuotaError(this.relayQuotaUntil)
+    try {
+      if (signaling.isBinaryDataLaneReady?.() && signaling.sendBinaryData) {
+        await signaling.sendBinaryData("text", RELAY_TEXT_ENCODER.encode(frame), options)
+      } else {
+        await signaling.send("data", { text: frame } satisfies DataBody, options.signal)
+      }
+    } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "signaling_queue_full"
+      ) {
+        throw error
+      }
+      throw new RtcCarrierError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  /** Resolves once the channel drained, or once `settled` aborts. */
+  private async waitForDataChannelCapacity(
+    dc: RTCDataChannel,
+    settled: AbortSignal
+  ): Promise<void> {
+    if (settled.aborted) return
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        dc.removeEventListener("bufferedamountlow", onLow)
-        reject(new RtcCarrierError("TransportRtc: DataChannel backpressure timed out"))
-      }, 15_000)
-      const onLow = () => {
+      const stop = () => {
         clearTimeout(timeout)
-        dc.removeEventListener("bufferedamountlow", onLow)
+        dc.removeEventListener("bufferedamountlow", proceed)
+        settled.removeEventListener("abort", proceed)
+      }
+      const proceed = () => {
+        stop()
         resolve()
       }
-      dc.addEventListener("bufferedamountlow", onLow)
+      const timeout = setTimeout(() => {
+        stop()
+        reject(new RtcCarrierError("TransportRtc: DataChannel backpressure timed out"))
+      }, 15_000)
+      dc.addEventListener("bufferedamountlow", proceed)
+      settled.addEventListener("abort", proceed, { once: true })
     })
   }
 
@@ -2247,30 +2409,14 @@ export class TransportRtc {
     this.negotiationKickedOff = false
     this.cancelP2pRetry()
     this.p2pRetryAttempt = 0
-    this.relayOpen = false
-    this.relayMuxSupported = false
-    this.relayMuxHub?.closeAll()
-    this.relayMuxHub = null
-    this.relayTerminalChannel = null
-    this.helloSent = false
+    this.closeRelayLane()
+    this.clearEventBarrier()
+    this.eventCarrier = null
     // The dispatcher these answered for is gone with the peer. Parked waiters
     // keep their own timeout; the next lane re-sends their channels.
     this.acknowledgedChannels.clear()
     this.acceptedChannels.clear()
-    if (this.relayHandshakeTimer) {
-      clearTimeout(this.relayHandshakeTimer)
-      this.relayHandshakeTimer = null
-    }
-    for (const p of this.pending.values()) {
-      if (p.timer) clearTimeout(p.timer)
-      p.reject(new RtcCarrierError("TransportRtc: connection reset"))
-    }
-    this.pending.clear()
-    for (const pending of this.pendingBinary.values()) {
-      if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(new RtcCarrierError("TransportRtc: connection reset"))
-    }
-    this.pendingBinary.clear()
+    this.rejectPending(new RtcCarrierError("TransportRtc: connection reset"))
     if (this.dc) {
       const dc = this.dc
       this.dc = null
@@ -2435,25 +2581,11 @@ export class TransportRtc {
   private handleDeadDataChannel(dc: RTCDataChannel): void {
     tauriLog.warn("TransportRtc: the Host stopped answering on the data channel; recovering")
     this.stopLiveness()
-    const lost = new RtcCarrierError("TransportRtc: the Host stopped answering on the data channel")
-    for (const [id, pending] of this.pending) {
-      if (pending.dc !== dc) continue
-      this.pending.delete(id)
-      if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(lost)
-    }
-    for (const [id, pending] of this.pendingBinary) {
-      if (pending.dc !== dc) continue
-      this.pendingBinary.delete(id)
-      if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(lost)
-    }
+    this.rejectPending(
+      new RtcCarrierError("TransportRtc: the Host stopped answering on the data channel"),
+      dc
+    )
     this.handleMidSessionDisconnect()
-    if (this.state === "open" && this.relayUsable()) {
-      // Events the Host pushed into the dead channel were lost with it; the
-      // relay dispatcher replays them from our cursor.
-      this.beginEventObservation()
-    }
   }
 
   /**
@@ -2564,6 +2696,11 @@ export class TransportRtc {
       this.abandonP2p(new Error("DataChannel dropped mid-session"))
       return
     }
+    this.restartSession()
+  }
+
+  /** Tear the session down and connect again after the next backoff step. */
+  private restartSession(): void {
     // A full teardown (via teardownPeer below) supersedes any in-flight ICE
     // restart and cancels its watchdog.
     const schedule = this.opts.reconnectBackoffMs
@@ -2593,6 +2730,10 @@ export class TransportRtc {
   private handleDataChannelMessage(raw: string): void {
     const reassembled = this.reassembler.accept(raw)
     if (reassembled.kind === "partial" || reassembled.kind === "ack") return
+    if (reassembled.kind === "peer-cancel") {
+      this.rejectRefusedChunks(reassembled.messageId, reassembled.reason)
+      return
+    }
     if (reassembled.kind === "cancel") {
       if (reassembled.messageId) {
         this.sendRawFrame(encodeRtcChunkCancel(reassembled.messageId, reassembled.reason))
@@ -2654,6 +2795,13 @@ export class TransportRtc {
       return
     }
 
+    if ("kind" in frame && (frame as { kind: string }).kind === "event-resumed") {
+      if ((frame as { barrier?: unknown }).barrier === this.awaitedEventBarrier) {
+        this.clearEventBarrier()
+      }
+      return
+    }
+
     if ("kind" in frame && (frame as { kind: string }).kind === "event-watch-ready") {
       this.acceptWatchReady(frame as { cursor?: unknown; channels?: unknown; rejected?: unknown })
       return
@@ -2691,10 +2839,8 @@ export class TransportRtc {
         }
         return
       }
-      const pending = this.pending.get(resp.id)
+      const pending = this.release(this.pending, resp.id)
       if (!pending) return
-      this.pending.delete(resp.id)
-      if (pending.timer) clearTimeout(pending.timer)
       if (resp.ok) pending.resolve(resp.result)
       else pending.reject(rtcHostError(resp.error))
     }
@@ -2738,8 +2884,7 @@ export class TransportRtc {
       this.rejectPendingBinary(chunk.requestId, new Error("binary resource length mismatch"))
       return
     }
-    this.pendingBinary.delete(chunk.requestId)
-    if (pending.timer) clearTimeout(pending.timer)
+    this.release(this.pendingBinary, chunk.requestId)
     pending.resolve({ bytes, mediaType: pending.mediaType })
   }
 
@@ -2755,11 +2900,9 @@ export class TransportRtc {
   }
 
   private rejectPendingBinary(requestId: string, error: unknown): void {
-    const pending = this.pendingBinary.get(requestId)
-    if (!pending) return
-    this.pendingBinary.delete(requestId)
-    if (pending.timer) clearTimeout(pending.timer)
-    pending.reject(error instanceof Error ? error : new Error(String(error)))
+    this.release(this.pendingBinary, requestId)?.reject(
+      error instanceof Error ? error : new Error(String(error))
+    )
   }
 
   private startAuthoritativeResync(notice: { domains?: string[]; cursor?: number }): void {
@@ -2814,6 +2957,7 @@ export class TransportRtc {
   /** One plain event: queued while an authoritative resync is in flight, else delivered. */
   private acceptRtcEvent(ev: RtcEvent): void {
     if (this.opts.atomicEventWatch && !this.watchReady) return
+    if (this.awaitedEventBarrier) return
     if (this.resyncInFlight) {
       if (this.pendingEventsDuringResync.length >= 128) {
         this.fail(new Error("TransportRtc: event queue overflow during resync"))
@@ -2902,31 +3046,14 @@ export class TransportRtc {
       clearTimeout(this.relayQuotaTimer)
       this.relayQuotaTimer = null
     }
-    this.relayOpen = false
-    this.relayMuxSupported = false
-    this.relayMuxHub?.closeAll()
-    this.relayMuxHub = null
-    this.relayTerminalChannel = null
-    this.helloSent = false
-    if (this.relayHandshakeTimer) {
-      clearTimeout(this.relayHandshakeTimer)
-      this.relayHandshakeTimer = null
-    }
+    this.closeRelayLane()
+    this.clearEventBarrier()
+    this.eventCarrier = null
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
-    for (const p of this.pending.values()) {
-      if (p.timer) clearTimeout(p.timer)
-      p.reject(new RtcCarrierError(err.message))
-    }
-    this.pending.clear()
-    for (const pending of this.pendingBinary.values()) {
-      if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(new RtcCarrierError(err.message))
-    }
-    this.pendingBinary.clear()
-
+    this.rejectPending(new RtcCarrierError(err.message))
     this.pendingRemoteIce = []
     const resolvers = this.onDcFailResolvers
     this.onDcFailResolvers = []

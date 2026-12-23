@@ -7,11 +7,14 @@
  * Handles companion configuration persistence, socket ticket issuance,
  * connection retention for active runs, authorization headers, and backoff.
  */
+import { getCapacitorHttp } from "@/lib/connectivity/capacitor-http"
+import { parseRetryAfter } from "@/lib/network/retry-after"
 import { toWebSocketBase } from "@/lib/network/ws-url"
 import { classifyWsHost } from "@/lib/connectivity/lan-classify"
 import { isJoinableRoom } from "@/lib/signaling/crypto"
 import { DEFAULT_SIGNALING_URL, DEFAULT_STUN_SERVERS } from "@/lib/signaling/types"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
+import { unlessAborted } from "@/lib/utils/abort"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import {
   beginOperation,
@@ -47,7 +50,9 @@ import {
   isPinnedRouteUnavailable,
   NATIVE_SPKI_PINNING_UNAVAILABLE,
   NativePinningUnavailableError,
+  nativeResponseByteLimitAttested,
   pinnedFetch,
+  ResponseByteLimitError,
   sendsWithoutCorsPreflight,
   usesNativePinnedRoute,
 } from "./pinned-fetch"
@@ -762,6 +767,19 @@ function relayCatalogError(error: unknown): CompanionError {
   })
 }
 
+function sessionMediaTooLarge(): CompanionError {
+  return new CompanionError({
+    code: "binary_resource_too_large",
+    message: "session media exceeds the 10 MiB response budget",
+    retryable: false,
+  })
+}
+
+/** Whether `pinnedFetch` on this build can stop a response at `maxResponseBytes`. */
+async function responseByteLimitEnforced(): Promise<boolean> {
+  return getCapacitorHttp() === null || (await nativeResponseByteLimitAttested())
+}
+
 function networkFailure(err: unknown): CompanionError {
   if (err instanceof NativePinningUnavailableError) {
     return new CompanionError({ code: err.code, message: err.message, retryable: false })
@@ -866,6 +884,8 @@ export class CompanionTransport implements Transport {
   private ws: WebSocket | null = null
   private wsState: "idle" | "connecting" | "connected" | "reconnecting" | "closed" = "idle"
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null
+  /** Events health to go back to if the open socket outlives an OS "offline". */
+  private eventsBeforeOffline: CompanionPlaneHealth["events"] | null = null
   private wsReconnectAttempt = 0
   private wsCloseGraceTimer: ReturnType<typeof setTimeout> | null = null
   private wsConnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -1422,6 +1442,7 @@ export class CompanionTransport implements Transport {
               idempotencyKey,
               deadlineAt,
               traceparent,
+              signal,
             })
           )
           this.setPlaneHealth({ rpc: "ready" })
@@ -1438,7 +1459,7 @@ export class CompanionTransport implements Transport {
           signal.throwIfAborted()
           const params = args ?? {}
           return await runRtcAttempt(() =>
-            this.rtc!.call<T>(name, params, { idempotencyKey, deadlineAt, traceparent })
+            this.rtc!.call<T>(name, params, { idempotencyKey, deadlineAt, traceparent, signal })
           )
         } catch (err) {
           if (!(err instanceof RtcCarrierError) || !retryable) throw err
@@ -1513,6 +1534,7 @@ export class CompanionTransport implements Transport {
               idempotencyKey,
               deadlineAt,
               traceparent,
+              signal,
             })
           )
           this.setPlaneHealth({ rpc: "ready" })
@@ -1863,11 +1885,13 @@ export class CompanionTransport implements Transport {
     }
     if (this.rtc) {
       this.rtc.updateRtcConfiguration(options.rtcConfiguration)
+      this.rtc.setP2p(options.p2p ?? true)
       this.rtc.nudgeP2pUpgrade()
       return
     }
     if (this.rtcConnecting) {
       this.rtcConnectingInstance?.updateRtcConfiguration(options.rtcConfiguration)
+      this.rtcConnectingInstance?.setP2p(options.p2p ?? true)
       return this.rtcConnecting
     }
     if (!config) {
@@ -1920,6 +1944,12 @@ export class CompanionTransport implements Transport {
     })
     this.rtcDetach = detach
 
+    // Attached before the lane opens: the Host replays from our cursor the
+    // moment it does, for the channels named by then. A channel added later
+    // starts at that point and its missed events are never sent.
+    this.shareCursorsWithRtc(rtc)
+    this.mirrorAllHandlersOnRtc()
+
     // Assigned before the body below can reach its `finally` (the first await).
     let connecting: Promise<void> | null = null
     connecting = (async () => {
@@ -1938,15 +1968,12 @@ export class CompanionTransport implements Transport {
           return
         }
         this.rtc = rtc
-        for (const [ch, seq] of this.highestSeq) {
-          rtc.advanceChannelSeq?.(ch, seq)
-        }
-        this.mirrorAllHandlersOnRtc()
         this.notifyRtcChange()
         // Promote to rtc-* — recomputeTier will inspect candidate stats.
         void this.recomputeTier()
       } catch (err) {
         tauriLog.warn("CompanionTransport.enableWebRtcTier: connect failed", { error: err })
+        if (this.rtcConnectingInstance === rtc) this.unmirrorAllHandlers()
         try {
           rtc.close()
         } catch {
@@ -2138,13 +2165,6 @@ export class CompanionTransport implements Transport {
     }
   }
 
-  /**
-   * Mirror one subscriber onto the WAN tier when it is open and preferred
-   * (ADR-0021 LAN-first, ADR-0170 relay). Idempotent per handler. Both paths
-   * stay active otherwise; the tier wins for ordering when both deliver the
-   * same `(event, seq)` because the dispatcher only forwards once per
-   * `EventBus` frame.
-   */
   /** Every named channel has at least one handler mirrored onto the WAN tier. */
   private rtcCarries(channels: readonly string[]): boolean {
     return channels.every((channel) => {
@@ -2160,10 +2180,26 @@ export class CompanionTransport implements Transport {
     return this.config()?.baseUrl ?? null
   }
 
+  /** The WAN tier in use, or the one still opening. */
+  private rtcLane(): TransportRtc | null {
+    return this.rtc ?? this.rtcConnectingInstance
+  }
+
+  /** Events another lane already delivered must not be delivered again by `rtc`. */
+  private shareCursorsWithRtc(rtc: TransportRtc): void {
+    for (const [channel, seq] of this.highestSeq) rtc.advanceChannelSeq?.(channel, seq)
+  }
+
+  /**
+   * Mirror one subscriber onto the WAN tier when it is preferred (ADR-0021
+   * LAN-first, ADR-0170 relay). Idempotent per handler, and independent of
+   * whether the tier is open: it asks for its whole set each time a lane opens.
+   * Both paths stay active; per-channel cursors drop the second copy.
+   */
   private mirrorHandlerOnRtc(event: string, handler: Handler): void {
     if (this.rtcMirrored.has(handler)) return
-    const rtc = this.rtc
-    if (!rtc || rtc.getState() !== "open") return
+    const rtc = this.rtcLane()
+    if (!rtc) return
     const config = this.config()
     if (this.isOnConnectedLan() && !(config !== null && requiresNativePinnedWebSocket(config))) {
       return
@@ -2171,11 +2207,6 @@ export class CompanionTransport implements Transport {
     this.rtcMirrored.set(handler, rtc.subscribe(event, handler))
   }
 
-  /**
-   * Attach every current subscriber to a tier that just opened. Before the
-   * relay, a subscription made while the tier was still negotiating was
-   * never mirrored, which on a WAN-only session meant no events at all.
-   */
   private mirrorAllHandlersOnRtc(): void {
     for (const [event, handlers] of this.channelHandlers) {
       for (const handler of handlers) this.mirrorHandlerOnRtc(event, handler)
@@ -2435,6 +2466,25 @@ export class CompanionTransport implements Transport {
     let lastError: CompanionError | null = null
     let authRetryUsed = false
     let retryAfterMs: number | null = null
+    // The caller's signal lives as long as the logical call, which may still
+    // have the relay to try. This one ends the direct route's share of it, and
+    // covers every step of an attempt: a slow token issuer or a body that
+    // trickles in used to run on into the time kept for the relay.
+    const direct = new AbortController()
+    const directSignal = direct.signal
+    const endDirect = () => direct.abort(signal.reason)
+    signal.addEventListener("abort", endDirect, { once: true })
+    const directTimer = setTimeout(
+      () =>
+        direct.abort(
+          new CompanionError({
+            code: "timeout",
+            message: `request timed out after ${timeoutMs}ms (${url})`,
+            retryable: true,
+          })
+        ),
+      Math.max(0, deadlineAt - Date.now())
+    )
     let rtcFallbackPending = observed && fellBackFromRtc
     let finishRtcFallback: ((outcome?: OperationOutcome) => void) | null = null
     const settleRtcFallback = (outcome: OperationOutcome) => {
@@ -2492,7 +2542,10 @@ export class CompanionTransport implements Transport {
         let response: Response
         try {
           const headers: Record<string, string> = {
-            ...(await authorizationHeadersProvider(initialConfig, "POST", path)),
+            ...(await unlessAborted(
+              authorizationHeadersProvider(initialConfig, "POST", path),
+              directSignal
+            )),
             ...baseHeaders,
           }
           // Decided after the authorization, whose device token answer says
@@ -2519,7 +2572,7 @@ export class CompanionTransport implements Transport {
             method: "POST",
             headers,
             body,
-            signal,
+            signal: directSignal,
             timeoutMs: Math.max(1, deadlineAt - Date.now()),
             serverFingerprint: initialConfig.serverFingerprint,
             tunnelBaseUrl: initialConfig.tunnelBaseUrl,
@@ -2535,7 +2588,7 @@ export class CompanionTransport implements Transport {
             this.setPlaneHealth({ rpc: refused ? "unauthenticated" : "unavailable" })
             throw err
           }
-          if (isAbortError(err) || isTimeoutError(err)) {
+          if (directSignal.aborted || isAbortError(err) || isTimeoutError(err)) {
             this.setPlaneHealth({ rpc: "unavailable" })
             lastError = new CompanionError({
               code: "timeout",
@@ -2560,14 +2613,21 @@ export class CompanionTransport implements Transport {
           signal.throwIfAborted()
         }
         if (response.ok) {
-          this.setPlaneHealth({ rpc: "ready" })
           let envelope: unknown
           try {
-            envelope = (await response.json()) as unknown
+            envelope = (await unlessAborted(response.json(), directSignal)) as unknown
           } catch (bodyErr) {
             settleAttempt(classifyAbort(bodyErr))
-            throw bodyErr
+            signal.throwIfAborted()
+            this.setPlaneHealth({ rpc: "unavailable" })
+            if (directSignal.aborted) throw directSignal.reason
+            // A body that stops half way or is not the Host's JSON is a route
+            // that failed, whatever its status line said.
+            lastError = networkFailure(bodyErr)
+            if (canRetryRequest && attempt + 1 < HTTP_MAX_ATTEMPTS) continue
+            throw lastError
           }
+          this.setPlaneHealth({ rpc: "ready" })
           settleAttempt("success")
           // 202 is the Operation document of a long-running command (ADR-0175
           // B3). It is the answer, not an envelope around one: the caller reads
@@ -2628,9 +2688,11 @@ export class CompanionTransport implements Transport {
         // (`headless_host_required`), and the status code alone cannot tell them
         // apart — retrying the latter just burns the attempt budget.
         const hostSaysRetryable = detail?.retryable
+        const headerRetryAfterMs = parseRetryAfter(response.headers?.get("retry-after"), Date.now())
         const hostRetryAfterMs =
-          parseRetryAfterMs(response.headers?.get("retry-after") ?? null) ??
-          retryAfterMsFromErrorMessage(detail?.message)
+          headerRetryAfterMs === undefined
+            ? retryAfterMsFromErrorMessage(detail?.message)
+            : Math.min(headerRetryAfterMs, HTTP_RETRY_AFTER_CAP_MS)
         lastError = new CompanionError({
           code:
             detail?.code ?? (response.status >= 500 ? "server_error" : `http_${response.status}`),
@@ -2663,6 +2725,8 @@ export class CompanionTransport implements Transport {
         new CompanionError({ code: "network", message: "unknown fetch error", retryable: true })
       )
     } finally {
+      clearTimeout(directTimer)
+      signal.removeEventListener("abort", endDirect)
       settleRtcFallback("error")
     }
   }
@@ -2682,11 +2746,20 @@ export class CompanionTransport implements Transport {
       const timeoutId = setTimeout(() => controller.abort(), CALL_TIMEOUT_MS)
       let response: Response
       try {
-        const headers = await authorizationHeadersProvider(initialConfig, "GET", path)
+        const headers = await unlessAborted(
+          authorizationHeadersProvider(initialConfig, "GET", path),
+          controller.signal
+        )
         response = await pinnedFetch(url, {
           method: "GET",
           binaryResponse: true,
           timeoutMs: CALL_TIMEOUT_MS,
+          // Reads the body inside the deadline and stops at the limit. A native
+          // stack that cannot stop early refuses the option outright; it hands
+          // over the whole body at once, which the check below still bounds.
+          ...((await responseByteLimitEnforced())
+            ? { maxResponseBytes: MAX_SESSION_MEDIA_BYTES }
+            : {}),
           headers,
           signal: controller.signal,
           serverFingerprint: initialConfig.serverFingerprint,
@@ -2701,6 +2774,7 @@ export class CompanionTransport implements Transport {
           })
         }
         if (err instanceof NativePinningUnavailableError) throw networkFailure(err)
+        if (err instanceof ResponseByteLimitError) throw sessionMediaTooLarge()
         lastError = new CompanionError({
           code: "network",
           message: "session media network request failed",
@@ -2715,20 +2789,10 @@ export class CompanionTransport implements Transport {
       if (response.ok) {
         const declaredSize = Number(response.headers.get("content-length") ?? "0")
         if (Number.isFinite(declaredSize) && declaredSize > MAX_SESSION_MEDIA_BYTES) {
-          throw new CompanionError({
-            code: "binary_resource_too_large",
-            message: "session media exceeds the 10 MiB response budget",
-            retryable: false,
-          })
+          throw sessionMediaTooLarge()
         }
         const bytes = new Uint8Array(await response.arrayBuffer())
-        if (bytes.byteLength > MAX_SESSION_MEDIA_BYTES) {
-          throw new CompanionError({
-            code: "binary_resource_too_large",
-            message: "session media exceeds the 10 MiB response budget",
-            retryable: false,
-          })
-        }
+        if (bytes.byteLength > MAX_SESSION_MEDIA_BYTES) throw sessionMediaTooLarge()
         return {
           bytes,
           mediaType: response.headers.get("content-type") ?? "application/octet-stream",
@@ -2880,6 +2944,11 @@ export class CompanionTransport implements Transport {
     const wsBase = toWebSocketBase(config.baseUrl)
     const query = new URLSearchParams(internalService ? { token: ticket } : { ticket })
     if (since) query.set("since", since)
+    // The Host replays before it reads our `subscribe` frame, so the replay has
+    // to know every channel we handle; without this a reconnect lost whatever
+    // an on-demand channel (`workflow:trigger`) published in between.
+    const channels = [...this.channelHandlers.keys()]
+    if (channels.length > 0) query.set("subscribe", channels.join(","))
     const wsUrl = `${wsBase}${this.eventsPath}?${query.toString()}`
 
     const ws = new WebSocket(wsUrl)
@@ -2945,15 +3014,16 @@ export class CompanionTransport implements Transport {
       this.wsState = "connected"
       this.setPlaneHealth({ events: "replaying" })
       this.setConnectionState("connected")
-      // Widen the server-side subscription to every channel we handle. The
-      // socket starts on the catalog defaults only; `mode: "add"` keeps
-      // those defaults and layers our explicit channels on top.
+      // Widen the server-side subscription to every channel we handle: the
+      // answer says which ones the Host refused, and it covers channels added
+      // since the URL was built. `mode: "add"` keeps the catalog defaults.
       this.sendSubscribeFrame("add", Array.from(this.channelHandlers.keys()))
     }
 
     ws.onmessage = (event: MessageEvent) => {
       if (this.ws !== ws) return
       armIdleWatchdog()
+      this.socketAnswered()
       this.handleWsMessage(String(event.data))
     }
 
@@ -3106,10 +3176,11 @@ export class CompanionTransport implements Transport {
 
     // Update per-channel cursor and share it with any attached RTC lane so WS
     // and RTC never deliver the same Host EventBus sequence twice (N02).
-    const prev = Math.max(this.highestSeq.get(type) ?? 0, this.rtc?.getChannelSeq?.(type) ?? 0)
+    const rtc = this.rtcLane()
+    const prev = Math.max(this.highestSeq.get(type) ?? 0, rtc?.getChannelSeq?.(type) ?? 0)
     if (!Number.isSafeInteger(seq) || seq <= prev) return
     this.highestSeq.set(type, seq)
-    this.rtc?.advanceChannelSeq?.(type, seq)
+    rtc?.advanceChannelSeq?.(type, seq)
 
     // Dispatch to handlers registered for this channel.
     const handlers = this.channelHandlers.get(type)
@@ -3195,17 +3266,16 @@ export class CompanionTransport implements Transport {
 
   private scheduleWsReconnect(): void {
     if (this.wsReconnectTimer !== null) return
-    // Don't schedule reconnect attempts while the OS reports no network: each
-    // would just burn a 30s timeout failing to connect. The online listener
-    // re-opens the socket (and resets the backoff) when connectivity returns.
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      this.setConnectionState("offline")
-      return
-    }
-    this.setConnectionState("reconnecting")
-    this.setPlaneHealth({ events: "connecting" })
+    // The OS reporting no network is a hint about the internet, not about this
+    // Host: one on this machine still answers. Say "offline", try at the
+    // slowest cadence, and let the online listener cut the wait short.
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false
+    this.setConnectionState(offline ? "offline" : "reconnecting")
+    this.setPlaneHealth({ events: offline ? "idle" : "connecting" })
 
-    const idx = Math.min(this.wsReconnectAttempt, WS_BACKOFF_MS.length - 1)
+    const idx = offline
+      ? WS_BACKOFF_MS.length - 1
+      : Math.min(this.wsReconnectAttempt, WS_BACKOFF_MS.length - 1)
     const delay = withJitter(WS_BACKOFF_MS[idx])
     this.wsReconnectAttempt++
 
@@ -3249,7 +3319,17 @@ export class CompanionTransport implements Transport {
     this.pendingSubscribeFrames = 0
   }
 
+  /** A frame arrived after the OS said there was no network: there is one to this Host. */
+  private socketAnswered(): void {
+    if (this.eventsBeforeOffline === null) return
+    const events = this.eventsBeforeOffline
+    this.eventsBeforeOffline = null
+    this.setConnectionState("connected")
+    this.setPlaneHealth({ events })
+  }
+
   private clearWsLivenessTimers(): void {
+    this.eventsBeforeOffline = null
     if (this.wsConnectTimer !== null) {
       clearTimeout(this.wsConnectTimer)
       this.wsConnectTimer = null
@@ -3324,16 +3404,18 @@ export class CompanionTransport implements Transport {
 
     this.onlineListener = () => {
       if (this.channelHandlers.size > 0 && this.ws === null && !this.wsDestroyed) {
+        if (this.wsReconnectTimer !== null) {
+          clearTimeout(this.wsReconnectTimer)
+          this.wsReconnectTimer = null
+        }
         this.wsReconnectAttempt = 0
         this.openWebSocket()
       }
     }
     this.offlineListener = () => {
-      // Cancel any pending reconnect; mark offline.
-      if (this.wsReconnectTimer !== null) {
-        clearTimeout(this.wsReconnectTimer)
-        this.wsReconnectTimer = null
-      }
+      // Shown at once, but not acted on: the socket may well survive, and its
+      // next frame takes this back (`socketAnswered`).
+      if (this.wsState === "connected") this.eventsBeforeOffline ??= this.planeHealth.events
       this.setConnectionState("offline")
       this.setPlaneHealth({ events: "idle" })
     }
@@ -3416,23 +3498,6 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms)
     signal?.addEventListener("abort", onAbort, { once: true })
   })
-}
-
-function parseRetryAfterMs(value: string | null, nowMs = Date.now()): number | null {
-  if (value === null) return null
-  const trimmed = value.trim()
-  if (!trimmed) return null
-
-  let delayMs: number
-  if (/^\d+$/.test(trimmed)) {
-    delayMs = Number(trimmed) * 1_000
-  } else {
-    const retryAt = Date.parse(trimmed)
-    if (!Number.isFinite(retryAt)) return null
-    delayMs = Math.max(0, retryAt - nowMs)
-  }
-  if (!Number.isFinite(delayMs)) return null
-  return Math.min(delayMs, HTTP_RETRY_AFTER_CAP_MS)
 }
 
 /**

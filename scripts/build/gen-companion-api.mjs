@@ -1831,6 +1831,14 @@ function normalizePublicPaths(paths, contract) {
         required: false,
         schema: { type: "integer", minimum: 0 },
       },
+      {
+        in: "query",
+        name: "subscribe",
+        required: false,
+        schema: { type: "string" },
+        description:
+          "Comma-separated optional channels to add to the defaults, from the first replayed event on. A channel this device may not read is left out; the answer to a `SubscribeFrame` says which.",
+      },
     ]
   }
   const whoami = next["/api/whoami"]?.get

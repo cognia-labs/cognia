@@ -28,7 +28,7 @@ import type {
   SignalingClient,
 } from "@/lib/signaling"
 import { remoteEventResyncCoordinator } from "./resync-coordinator"
-import { encodeRtcLogicalMessage } from "./datachannel-framing"
+import { encodeRtcLogicalMessage, RtcChunkReassembler } from "./datachannel-framing"
 
 const ROOM_DESCRIPTOR = {
   roomId: "room-1",
@@ -2791,7 +2791,7 @@ describe("TransportRtc bounded protocol recovery", () => {
       if (kind === "data") for (const listener of sig.listeners.state) listener("reconnecting")
     }
     await expect(rtc.call("large", { text: "x".repeat(100_000) })).rejects.toThrow(
-      "relay changed during send"
+      "the signaling connection was lost mid-request"
     )
   })
 
@@ -3291,4 +3291,399 @@ describe("atomic CLI event replay", () => {
     expect(pcs.length).toBeGreaterThan(beforePcs)
     rtc.close()
   })
+})
+
+describe("TransportRtc request ownership and session resumption", () => {
+  const LARGE = { text: "x".repeat(40_000) }
+  const frames = (sent: readonly string[]) =>
+    sent.map((raw) => JSON.parse(raw) as Record<string, unknown>)
+  const relayed = (sig: FakeSignaling) =>
+    frames(
+      sig.sent
+        .filter((message) => message.kind === "data")
+        .map((message) => (message.body as { text: string }).text)
+    )
+  const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
+  const hostHello = (extra: Record<string, unknown> = {}) =>
+    envelope("hello", { deviceId: "host", relay: true, ...extra })
+
+  /** A data channel whose buffer the test fills and drains. */
+  type PacedChannel = FakeDataChannel & { bufferedAmount: number; drain: () => void }
+  function paced(dc: FakeDataChannel): PacedChannel {
+    const listeners = new Set<() => void>()
+    return Object.assign(dc, {
+      bufferedAmount: 0,
+      addEventListener: (_name: string, listener: () => void) => void listeners.add(listener),
+      removeEventListener: (_name: string, listener: () => void) => void listeners.delete(listener),
+      drain() {
+        ;(dc as PacedChannel).bufferedAmount = 0
+        for (const listener of [...listeners]) listener()
+      },
+    }) as PacedChannel
+  }
+  async function openDirect(overrides: Parameters<typeof makeRtc>[0] = {}) {
+    const fixture = makeRtc(overrides)
+    const connected = fixture.rtc.connect()
+    await tick()
+    const dc = paced(fixture.pcs[0].channels[0])
+    dc.open()
+    await connected
+    return { ...fixture, dc }
+  }
+  async function openRelay(overrides: Parameters<typeof makeRtc>[0] = {}, hello = hostHello()) {
+    const fixture = makeRtc({ p2p: false, ...overrides })
+    const connected = fixture.rtc.connect()
+    await tick()
+    fixture.sig.emitEnvelope(hello)
+    await connected
+    return fixture
+  }
+  const lost = (sig: FakeSignaling) => {
+    for (const listener of sig.listeners.state) listener("reconnecting")
+  }
+
+  describe("R01: an answered request sends nothing more", () => {
+    it("drops a request that timed out while it waited for buffer space", async () => {
+      const { rtc, dc } = await openDirect()
+      dc.bufferedAmount = 2 * 1024 * 1024
+      await expect(rtc.call("write", {}, { deadlineAt: Date.now() + 10 })).rejects.toThrow(
+        "timed out before it was sent"
+      )
+      dc.drain()
+      await tick()
+      expect(frames(dc.sent).some((frame) => frame.method === "write")).toBe(false)
+    })
+
+    it("drops a request its caller aborted, and frees its slot at once", async () => {
+      const { rtc, dc } = await openDirect()
+      dc.bufferedAmount = 2 * 1024 * 1024
+      const controller = new AbortController()
+      const pending = rtc.call("write", {}, { signal: controller.signal })
+      controller.abort(new Error("caller left"))
+      await expect(pending).rejects.toThrow("caller left")
+      dc.drain()
+      await tick()
+      expect(frames(dc.sent).some((frame) => frame.method === "write")).toBe(false)
+      await expect(rtc.call("write", {}, { signal: controller.signal })).rejects.toThrow(
+        "caller left"
+      )
+    })
+
+    it("withdraws a half-sent chunked request so the Host never runs it", async () => {
+      const { rtc, dc } = await openDirect()
+      const send = dc.send.bind(dc)
+      dc.send = (frame) => {
+        send(frame)
+        if (frame.includes("chunk/start")) dc.bufferedAmount = 2 * 1024 * 1024
+      }
+      await expect(rtc.call("write", LARGE, { deadlineAt: Date.now() + 10 })).rejects.toThrow(
+        "timed out before it was sent"
+      )
+      dc.drain()
+      await tick()
+      const chunks = frames(dc.sent).filter((frame) => String(frame.kind).startsWith("chunk/"))
+      expect(chunks.map((frame) => frame.kind)).toEqual(["chunk/start", "chunk/cancel"])
+      expect(chunks[1].messageId).toBe(chunks[0].messageId)
+    })
+
+    it("hands the relay a way to revoke a frame that is still queued", async () => {
+      const { rtc, sig } = await openRelay()
+      let revoked: AbortSignal | undefined
+      sig.send = (async (_kind: string, _body: unknown, signal?: AbortSignal) => {
+        revoked = signal
+        await new Promise(() => undefined)
+      }) as typeof sig.send
+      await expect(rtc.call("write", {}, { deadlineAt: Date.now() + 10 })).rejects.toThrow(
+        "timed out before it was sent"
+      )
+      expect(revoked?.aborted).toBe(true)
+    })
+  })
+
+  describe("R02: a lost signaling connection ends what it carried", () => {
+    it("fails relay requests at once", async () => {
+      const { rtc, sig } = await openRelay()
+      const pending = rtc.call("never-answered")
+      const media = rtc.readBinary({
+        kind: "session-media",
+        sessionId: "s",
+        hash: "a".repeat(64),
+        variant: "canonical",
+      })
+      lost(sig)
+      await expect(pending).rejects.toBeInstanceOf(RtcCarrierError)
+      await expect(media).rejects.toBeInstanceOf(RtcCarrierError)
+      expect(rtc.getState()).toBe("reconnecting")
+    })
+
+    it("leaves requests on a live data channel alone", async () => {
+      const { rtc, sig, dc } = await openDirect()
+      const pending = rtc.call("ping")
+      lost(sig)
+      const sent = frames(dc.sent).find((frame) => frame.method === "ping")!
+      dc.push({ id: sent.id, ok: true, result: "pong" })
+      await expect(pending).resolves.toBe("pong")
+      expect(rtc.getState()).toBe("open")
+    })
+  })
+
+  describe("R03: every handshake has its own deadline", () => {
+    it.each([
+      ["relay only", { p2p: false, relayHandshakeTimeoutMs: 10 }],
+      ["with peer to peer", { p2p: true, negotiationTimeoutMs: 10 }],
+    ])("reconnects when the Host stays silent the second time (%s)", async (_name, options) => {
+      const sigs: FakeSignaling[] = []
+      const { rtc } = makeRtc({
+        ...options,
+        reconnectBackoffMs: [1],
+        signalingClientFactory: () => {
+          const sig = new FakeSignaling()
+          sigs.push(sig)
+          return sig as unknown as SignalingClient
+        },
+      })
+      const connected = rtc.connect()
+      await tick()
+      sigs[0].emitEnvelope(hostHello())
+      await connected
+      sigs[0].emitPeerLeft()
+      expect(rtc.getState()).toBe("reconnecting")
+      sigs[0].emitPeerJoined()
+      await waitFor(() => sigs.length === 2)
+      expect(sigs[0].closed).toBe(true)
+      await tick()
+      sigs[1].emitEnvelope(hostHello())
+      expect(rtc.getState()).toBe("open")
+    })
+
+    it("negotiates again after signaling drops a half-done offer", async () => {
+      const { rtc, sig, pcs } = await openRelay({ p2p: true })
+      expect(pcs).toHaveLength(1)
+      lost(sig)
+      expect(pcs[0].connectionState).toBe("closed")
+      for (const listener of sig.listeners.subscribed) listener({ peers: DESKTOP_PRESENT })
+      sig.emitEnvelope(hostHello())
+      await tick()
+      expect(rtc.getState()).toBe("open")
+      expect(pcs).toHaveLength(2)
+    })
+  })
+
+  it("R04: a manual reconnect silences the signaling client it replaces", async () => {
+    const sigs: FakeSignaling[] = []
+    const { rtc } = makeRtc({
+      p2p: false,
+      signalingClientFactory: () => {
+        const sig = new FakeSignaling()
+        sigs.push(sig)
+        return sig as unknown as SignalingClient
+      },
+    })
+    const connected = rtc.connect()
+    await tick()
+    sigs[0].emitEnvelope(hostHello())
+    await connected
+    sigs[0].emitPeerLeft()
+    expect(rtc.reconnectNow()).toBe("started")
+    await tick()
+    sigs[1].emitEnvelope(hostHello())
+    expect(sigs[0].closed).toBe(true)
+    const pending = rtc.call("ping")
+    sigs[0].emitError("session_replaced", "evicted")
+    lost(sigs[0])
+    sigs[0].emitPeerLeft()
+    expect(rtc.getState()).toBe("open")
+    const sent = relayed(sigs[1]).find((frame) => frame.method === "ping")!
+    sigs[1].emitEnvelope(
+      envelope("data", { text: JSON.stringify({ id: sent.id, ok: true, result: 1 }) })
+    )
+    await expect(pending).resolves.toBe(1)
+  })
+
+  describe("R06: events before the replay boundary", () => {
+    const event = (seq: number) =>
+      envelope("data", {
+        text: JSON.stringify({ kind: "event", event: "claude://message", seq, payload: seq }),
+      })
+    const resumed = (barrier: unknown) =>
+      envelope("data", { text: JSON.stringify({ kind: "event-resumed", barrier }) })
+
+    it("delivers the replay in order although live frames came first", async () => {
+      const { rtc, sig } = await openRelay(
+        { initialEventCursor: 10, persistEventCursor: false },
+        hostHello({ eventBarrier: true })
+      )
+      const seen: unknown[] = []
+      rtc.subscribe("claude://message", (payload) => seen.push(payload))
+      const resume = relayed(sig).find((frame) => frame.kind === "event-resume")!
+      expect(resume).toMatchObject({ since: 10, barrier: expect.any(String) })
+      sig.emitEnvelope(event(12))
+      sig.emitEnvelope(resumed("someone else's"))
+      sig.emitEnvelope(event(12))
+      expect(seen).toEqual([])
+      sig.emitEnvelope(resumed(resume.barrier))
+      sig.emitEnvelope(event(11))
+      sig.emitEnvelope(event(12))
+      sig.emitEnvelope(event(13))
+      expect(seen).toEqual([11, 12, 13])
+    })
+
+    it("does not wait for a barrier a Host never offered", async () => {
+      const { rtc, sig } = await openRelay({ initialEventCursor: 10, persistEventCursor: false })
+      const seen: unknown[] = []
+      rtc.subscribe("claude://message", (payload) => seen.push(payload))
+      expect(relayed(sig).find((frame) => frame.kind === "event-resume")).toEqual({
+        kind: "event-resume",
+        since: 10,
+      })
+      sig.emitEnvelope(event(11))
+      expect(seen).toEqual([11])
+    })
+
+    it("asks again when the rendezvous dropped the resume", async () => {
+      jest.useFakeTimers()
+      try {
+        const { rtc, sig } = makeRtc({ p2p: false, persistEventCursor: false })
+        const connected = rtc.connect()
+        await jest.advanceTimersByTimeAsync(0)
+        sig.emitEnvelope(hostHello({ eventBarrier: true }))
+        await connected
+        const resumes = () => relayed(sig).filter((frame) => frame.kind === "event-resume")
+        await jest.advanceTimersByTimeAsync(10_000)
+        expect(resumes()).toHaveLength(2)
+        sig.emitEnvelope(resumed(resumes()[1].barrier))
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(resumes()).toHaveLength(2)
+        rtc.close()
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+  })
+
+  it.each(["onclose", "onerror"] as const)(
+    "R07: asks the relay for the events a data channel lost on %s",
+    async (handler) => {
+      const { rtc, sig, pcs } = await openRelay({
+        p2p: true,
+        initialEventCursor: 10,
+        persistEventCursor: false,
+      })
+      const dc = pcs[0].channels[0]
+      dc.open()
+      expect(rtc.getCarrier()).toBe("datachannel")
+      dc.push({ kind: "event", event: "claude://message", seq: 11, payload: null })
+      const before = relayed(sig).length
+      dc.readyState = "closed"
+      dc[handler]?.()
+      expect(rtc.getCarrier()).toBe("relay")
+      expect(relayed(sig).slice(before)).toContainEqual({ kind: "event-resume", since: 11 })
+    }
+  )
+
+  describe("R08: chunked requests", () => {
+    it.each([8, 9, 32])("never overrun the Host's reassembler with %d at once", async (count) => {
+      const { rtc, dc } = await openDirect()
+      const host = new RtcChunkReassembler()
+      const answered: string[] = []
+      const send = dc.send.bind(dc)
+      dc.send = (raw) => {
+        send(raw)
+        // Full after every frame: each chunk is a chance for another to cut in.
+        dc.bufferedAmount = 2 * 1024 * 1024
+        setTimeout(() => dc.drain(), 0)
+        const result = host.accept(raw)
+        if (result.kind === "cancel") throw new Error(`refused: ${result.reason}`)
+        if (result.kind !== "message" || !result.messageId) return
+        const { id } = JSON.parse(host.decode(result)) as { id: string }
+        answered.push(id)
+        dc.push({ id, ok: true, result: id })
+      }
+      const large = Array.from({ length: count }, () => rtc.call("write", LARGE))
+      await expect(Promise.all(large)).resolves.toHaveLength(count)
+      expect(new Set(answered).size).toBe(count)
+    })
+
+    it("lets a small request pass a chunked one that is still going out", async () => {
+      const { rtc, sig } = await openRelay()
+      const writes: Array<() => void> = []
+      const sent: string[] = []
+      sig.send = (async (_kind: string, body: unknown) => {
+        sent.push((body as { text: string }).text)
+        await new Promise<void>((resolve) => writes.push(resolve))
+      }) as typeof sig.send
+      const large = rtc.call("write", LARGE).catch((error: unknown) => error)
+      const second = rtc.call("write", LARGE).catch((error: unknown) => error)
+      const small = rtc.call("ping").catch((error: unknown) => error)
+      expect(frames(sent).map((frame) => frame.kind ?? frame.method)).toEqual([
+        "chunk/start",
+        "ping",
+      ])
+      rtc.close()
+      await Promise.all([large, second, small])
+    })
+
+    it("ends the request the Host refused, without echoing the refusal", async () => {
+      const { rtc, dc } = await openDirect()
+      const refused = rtc.call("write", LARGE)
+      const kept = rtc.call("write", LARGE)
+      await tick()
+      const starts = frames(dc.sent).filter((frame) => frame.kind === "chunk/start")
+      dc.push({
+        kind: "chunk/cancel",
+        messageId: starts[0].messageId,
+        reason: "reassembly_overflow",
+      })
+      await expect(refused).rejects.toThrow("before running it (reassembly_overflow)")
+      await expect(refused).rejects.toBeInstanceOf(RtcCarrierError)
+      expect(frames(dc.sent).some((frame) => frame.kind === "chunk/cancel")).toBe(false)
+      dc.push({ kind: "chunk/cancel", messageId: "unknown", reason: "invalid_chunk" })
+      rtc.close()
+      await expect(kept).rejects.toThrow("closing")
+    })
+  })
+
+  describe("R09: a changed peer-to-peer setting", () => {
+    it("starts and ends peer to peer on the running session", async () => {
+      const { rtc, sig, pcs } = await openRelay()
+      expect(pcs).toHaveLength(0)
+      rtc.setP2p(true)
+      await tick()
+      expect(pcs).toHaveLength(1)
+      pcs[0].channels[0].open()
+      expect(rtc.getCarrier()).toBe("datachannel")
+      rtc.setP2p(false)
+      expect(rtc.getState()).toBe("open")
+      expect(rtc.getCarrier()).toBe("relay")
+      expect(pcs[0].connectionState).toBe("closed")
+      expect(rtc.nudgeP2pUpgrade()).toBe(false)
+      expect(sig.closed).toBe(false)
+    })
+
+    it("falls back to the relay deadline when it ends the only attempt", async () => {
+      const { rtc, pcs } = makeRtc({ relayHandshakeTimeoutMs: 10 })
+      const connected = rtc.connect()
+      await tick()
+      rtc.setP2p(false)
+      await expect(connected).rejects.toThrow("P2P is off")
+      expect(pcs[0].connectionState).toBe("closed")
+    })
+
+    it("reconnects without a peer when only the data channel was carrying it", async () => {
+      const { rtc, pcs } = await openDirect({ reconnectBackoffMs: [1] })
+      rtc.setP2p(false)
+      expect(rtc.getState()).toBe("reconnecting")
+      expect(pcs[0].connectionState).toBe("closed")
+      await waitFor(() => rtc.getState() !== "reconnecting")
+      expect(pcs).toHaveLength(1)
+    })
+  })
+
+  async function waitFor(condition: () => boolean) {
+    const deadline = Date.now() + 2_000
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error("condition not met in time")
+      await tick(2)
+    }
+  }
 })

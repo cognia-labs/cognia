@@ -46,7 +46,7 @@ authority.
 | WebSocket ticket | `POST /api/auth/socket-ticket` |
 | RPC dispatch | `POST /api/_rpc/{name}` |
 | Identity | `GET /api/whoami` |
-| Event stream | `GET /ws/events?ticket=…&since=…` |
+| Event stream | `GET /ws/events?ticket=…&since=…&subscribe=…` |
 | Terminal and browser sockets | `/ws/terminal`, `/ws/browser/{session_id}` |
 
 No `/api/v1/*`, `/ws/v1/*`, `cgnp2`, or bearer-device-JWT compatibility surface is mounted. Older

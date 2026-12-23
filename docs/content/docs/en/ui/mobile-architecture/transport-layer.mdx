@@ -104,7 +104,8 @@ off over `[250, 500, 1000] ms` (`:200`) within a 30-second `CALL_TIMEOUT_MS` (`:
 Registers the handler per channel (`:341`), also subscribes on the RTC tier when open (`:351`), and
 opens the WebSocket if none exists (`:356`). `openWebSocket` computes `since` as the highest
 seq across channels, mints a socket ticket through `/api/auth/socket-ticket`, rewrites `https→wss`,
-and connects to `{wsBase}/ws/events?ticket=<single-use>&since=<seq>`. `handleWsMessage` handles
+and connects to `{wsBase}/ws/events?ticket=<single-use>&since=<seq>`, with `&subscribe=<channels>`
+when a handler needs an optional channel. `handleWsMessage` handles
 `resync_required` (clears cursors, `:739`), replies `pong` to `ping` (`:758`), and dispatches event
 frames while advancing the per-channel cursor (`:771-782`). Reconnect backs off over
 `[1, 2, 4, 8, 16, 30] s` (`:197`); when the last channel unsubscribes the socket closes after a 30-second

@@ -103,11 +103,14 @@ function mockResponse(
   ok: boolean
   status: number
   json: () => Promise<unknown>
+  arrayBuffer: () => Promise<ArrayBuffer>
 } {
   return {
     ok: status >= 200 && status < 300,
     status,
     json: () => Promise.resolve(body),
+    arrayBuffer: () =>
+      Promise.resolve(new TextEncoder().encode(JSON.stringify(body)).slice().buffer),
   }
 }
 
@@ -986,7 +989,7 @@ describe("configProvider injection", () => {
 
     transport.subscribe("claude://message", jest.fn())
     expect(MockWebSocket.lastInstance?.url).toBe(
-      "wss://127.0.0.1:7999/internal/events?token=service-token"
+      "wss://127.0.0.1:7999/internal/events?token=service-token&subscribe=claude%3A%2F%2Fmessage"
     )
   })
 
@@ -1450,14 +1453,7 @@ describe("readBinary() — session media", () => {
     fetchSpy.mockResolvedValueOnce({
       ok: true,
       status: 200,
-      headers: {
-        get: (name: string) =>
-          name.toLowerCase() === "content-type"
-            ? "image/png"
-            : name.toLowerCase() === "etag"
-              ? '"hash-thumb"'
-              : null,
-      },
+      headers: new Headers({ "Content-Type": "image/png", ETag: '"hash-thumb"' }),
       arrayBuffer: async () => bytes.buffer,
     })
     transport = new CompanionTransport()
@@ -1886,7 +1882,7 @@ describe("call() — retries", () => {
 
     transport = new CompanionTransport()
     const callPromise = transport.call("claude_sidecar_status")
-    await Promise.resolve()
+    await jest.advanceTimersByTimeAsync(0)
     expect(fetchSpy).toHaveBeenCalledTimes(1)
 
     await jest.advanceTimersByTimeAsync(expectedDelay - 1)
@@ -1917,7 +1913,7 @@ describe("call() — retries", () => {
 
     transport = new CompanionTransport()
     const callPromise = transport.call("claude_sidecar_status")
-    await Promise.resolve()
+    await jest.advanceTimersByTimeAsync(0)
     expect(fetchSpy).toHaveBeenCalledTimes(1)
 
     await jest.advanceTimersByTimeAsync(2_999)
@@ -3061,7 +3057,7 @@ describe("WebSocket reconnect", () => {
     expect(MockWebSocket.instances.length).toBe(2)
   })
 
-  it("does not schedule a reconnect while the OS reports offline", async () => {
+  it("keeps trying at the slowest cadence while the OS reports offline", async () => {
     const onLineSpy = jest.spyOn(window.navigator, "onLine", "get").mockReturnValue(false)
     try {
       transport = new CompanionTransport()
@@ -3070,10 +3066,15 @@ describe("WebSocket reconnect", () => {
       ws1.triggerOpen()
       ws1.triggerClose()
 
-      // Even after well past every backoff step, no new socket is created —
-      // the online listener owns resumption when connectivity returns.
-      await jest.advanceTimersByTimeAsync(60_000)
+      // A Host on this machine answers without any network, so the flag slows
+      // the retries down but does not decide them.
+      expect(transport.getConnectionState()).toBe("offline")
+      await jest.advanceTimersByTimeAsync(20_000)
       expect(MockWebSocket.instances.length).toBe(1)
+      await jest.advanceTimersByTimeAsync(20_000)
+      expect(MockWebSocket.instances.length).toBe(2)
+      MockWebSocket.lastInstance!.triggerOpen()
+      expect(transport.getConnectionState()).toBe("connected")
     } finally {
       onLineSpy.mockRestore()
     }
@@ -3202,6 +3203,22 @@ describe("ConnectionState", () => {
 
     window.dispatchEvent(new Event("offline"))
     expect(stateHandler).toHaveBeenCalledWith("offline")
+  })
+
+  it("takes the offline state back when the same socket goes on delivering", () => {
+    transport = new CompanionTransport()
+    transport.subscribe("ch:test", jest.fn())
+    const ws = MockWebSocket.lastInstance!
+    ws.triggerOpen()
+    const events = transport.getPlaneHealth().events
+
+    window.dispatchEvent(new Event("offline"))
+    expect(transport.getPlaneHealth().events).toBe("idle")
+    ws.triggerMessage(JSON.stringify({ type: "heartbeat" }))
+
+    expect(transport.getConnectionState()).toBe("connected")
+    expect(transport.getPlaneHealth().events).toBe(events)
+    expect(MockWebSocket.instances.length).toBe(1)
   })
 
   it("observable handler fires on every transition", () => {
@@ -4635,9 +4652,47 @@ describe("WAN tier activation lifecycle", () => {
 
     pending[0]!.finish()
     await enabling
-    // Not installed: nothing mirrored onto it, and no tier to reconnect.
+    // Not installed: a later subscriber does not reach it, and there is no
+    // tier to reconnect.
+    subscribe.mockClear()
+    transport.subscribe("task:changed", jest.fn())
     expect(subscribe).not.toHaveBeenCalled()
     expect(transport.reconnectRtc()).toBe("no-tier")
+  })
+
+  it("names every handled channel before the lane opens, so the first replay covers them", async () => {
+    transport = new CompanionTransport()
+    const pending = pendingConnects()
+    const handler = jest.fn()
+    const off = transport.subscribe("workflow:trigger", handler)
+    const enabling = transport.enableWanTier(options)
+    expect(subscribe.mock.contexts).toEqual([pending[0]!.instance])
+    expect(subscribe).toHaveBeenCalledWith("workflow:trigger", handler)
+    // A subscriber that arrives while the lane is opening is in time too.
+    transport.subscribe("scheduler:task-due", handler)
+    pending[0]!.finish()
+    await enabling
+    off()
+    expect(pending).toHaveLength(1)
+  })
+
+  it("applies a changed peer-to-peer setting to the running tier", async () => {
+    const setP2p = jest.spyOn(TransportRtc.prototype, "setP2p").mockImplementation(() => undefined)
+    try {
+      transport = new CompanionTransport()
+      const pending = pendingConnects()
+      const enabling = transport.enableWanTier({ ...options, p2p: false })
+      void transport.enableWanTier({ ...options, p2p: true })
+      expect(setP2p.mock.calls).toEqual([[true]])
+      pending[0]!.finish()
+      await enabling
+      await transport.enableWanTier({ ...options, p2p: false })
+      expect(setP2p.mock.calls).toEqual([[true], [false]])
+      expect(new Set(setP2p.mock.contexts)).toEqual(new Set([pending[0]!.instance]))
+      expect(pending).toHaveLength(1)
+    } finally {
+      setP2p.mockRestore()
+    }
   })
 
   it("replaces a handshake still negotiating with the old Host", async () => {
@@ -4650,14 +4705,16 @@ describe("WAN tier activation lifecycle", () => {
     expect(pending).toHaveLength(2)
     expect(close.mock.contexts).toContain(pending[0]!.instance)
 
-    // The stale handshake finishing late must not displace the new one.
+    // Each attempt carried the handler once; the stale one finishing late must
+    // not displace the new one.
+    expect(subscribe.mock.contexts).toEqual([pending[0]!.instance, pending[1]!.instance])
     pending[0]!.finish()
     await toOld
-    expect(subscribe).not.toHaveBeenCalled()
     pending[1]!.finish()
     await toNew
-    expect(subscribe).toHaveBeenCalledTimes(1)
-    expect(subscribe.mock.contexts[0]).toBe(pending[1]!.instance)
+    transport.subscribe("task:changed", jest.fn())
+    expect(subscribe).toHaveBeenCalledTimes(3)
+    expect(subscribe.mock.contexts[2]).toBe(pending[1]!.instance)
   })
 })
 
@@ -4774,6 +4831,44 @@ describe("remote binary and catalog refusal boundaries", () => {
     }
   )
 
+  it("stops a body without a declared length at the limit and at the deadline (R11)", async () => {
+    jest.useFakeTimers()
+    await setConfig()
+    transport = new CompanionTransport()
+    const cancelled = jest.fn(async () => undefined)
+    const streaming = (chunk: () => Promise<{ done: boolean; value?: Uint8Array }>) => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: { getReader: () => ({ read: chunk, cancel: cancelled, releaseLock: () => undefined }) },
+    })
+    const megabyte = new Uint8Array(1024 * 1024)
+    const read = jest.fn(async () => ({ done: false, value: megabyte }))
+    fetchSpy.mockResolvedValueOnce(streaming(read))
+    await expect(transport.readBinary(resource)).rejects.toMatchObject({
+      code: "binary_resource_too_large",
+      retryable: false,
+    })
+    expect(read).toHaveBeenCalledTimes(11)
+    expect(cancelled).toHaveBeenCalledTimes(1)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+    fetchSpy.mockImplementationOnce(async (_url: string, init: RequestInit) =>
+      streaming(
+        () =>
+          new Promise((_resolve, reject) =>
+            init.signal!.addEventListener("abort", () => reject(init.signal!.reason as Error))
+          )
+      )
+    )
+    const stalled = expect(transport.readBinary(resource)).rejects.toMatchObject({
+      code: "timeout",
+      retryable: true,
+    })
+    await jest.advanceTimersByTimeAsync(30_000)
+    await stalled
+  })
+
   it("does not retry a timed-out binary operation", async () => {
     await setConfig()
     transport = new CompanionTransport()
@@ -4793,9 +4888,7 @@ describe("remote binary and catalog refusal boundaries", () => {
       fetchSpy.mockResolvedValue({
         ok: false,
         status,
-        json: async () => {
-          throw new Error("not JSON")
-        },
+        arrayBuffer: async () => new TextEncoder().encode("not JSON").buffer,
       })
       await expect(transport.readBinary(resource)).rejects.toMatchObject({
         code: `http_${status}`,
@@ -5232,6 +5325,49 @@ describe("relay-only route when the native stack cannot pin", () => {
       })
     )
     expect(rtcCall).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      "the token issuer never answers",
+      () => {
+        __setAuthorizationHeadersProviderForTests(() => new Promise(() => undefined))
+      },
+    ],
+    [
+      "the body never ends",
+      () => {
+        fetchSpy.mockResolvedValue({ ...mockResponse({}, 200), json: () => new Promise(() => {}) })
+      },
+    ],
+  ])("leaves the relay its share of the deadline when %s (R10)", async (_name, stall) => {
+    await setConfig(relayConfig)
+    __setAuthorizationHeadersProviderForTests(async () => ({ Authorization: "Bearer t" }))
+    stall()
+    jest.useFakeTimers()
+    transport = new CompanionTransport()
+    const result = transport.call("claude_sidecar_status")
+    const health: unknown[] = []
+    transport.onPlaneHealthChange((plane) => health.push(plane.rpc))
+    await jest.advanceTimersByTimeAsync(15_000)
+    await expect(result).resolves.toEqual({ via: "relay" })
+    expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(1)
+    // Ready only once an answer was decoded, never on a status line alone.
+    expect(health.indexOf("ready")).toBeGreaterThan(health.indexOf("unavailable"))
+  })
+
+  it("treats a cut-off body as a failed route, not as the Host's answer (R10)", async () => {
+    await setConfig(relayConfig)
+    __setAuthorizationHeadersProviderForTests(async () => ({ Authorization: "Bearer t" }))
+    __setBackoffRandomForTests(() => 0)
+    const cut = {
+      ...mockResponse({}, 200),
+      json: async () => JSON.parse('{"result": {"vi') as unknown,
+    }
+    fetchSpy.mockResolvedValue(cut)
+    transport = new CompanionTransport()
+    await expect(transport.call("claude_sidecar_status")).resolves.toEqual({ via: "relay" })
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
   })
 
   it("attributes logical call, http-attempt body completion, and http-to-relay fallback (F04)", async () => {

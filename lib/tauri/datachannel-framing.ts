@@ -69,7 +69,10 @@ type ChunkFrame =
 export type ReassemblyResult =
   | { kind: "message"; bytes?: Uint8Array; text?: string; messageId?: string }
   | { kind: "ack"; messageId: string }
+  /** We refuse this inbound message; tell the peer. */
   | { kind: "cancel"; messageId: string; reason: string }
+  /** The peer refused or gave up on a message; answering would only echo. */
+  | { kind: "peer-cancel"; messageId: string; reason: string }
   | { kind: "partial" }
 
 interface PendingMessage {
@@ -139,7 +142,7 @@ export class RtcChunkReassembler {
     if (frame.kind === "chunk/ack") return { kind: "ack", messageId: frame.messageId }
     if (frame.kind === "chunk/cancel") {
       this.remove(frame.messageId)
-      return { kind: "cancel", messageId: frame.messageId, reason: frame.reason }
+      return { kind: "peer-cancel", messageId: frame.messageId, reason: frame.reason }
     }
     if (frame.kind === "chunk/start") {
       const maxChunks = Math.ceil(RTC_MAX_MESSAGE_BYTES / CHUNK_DATA_BYTES) + 16

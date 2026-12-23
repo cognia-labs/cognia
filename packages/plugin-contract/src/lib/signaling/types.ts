@@ -123,6 +123,13 @@ export interface HelloBody {
    * and degraded `cognia.rfb`.
    */
   relayMux?: boolean
+  /**
+   * The Host answers an `event-resume` that names a `barrier` with
+   * `event-resumed` before it replays. Everything that arrives ahead of that
+   * answer predates the replay, so the peer can drop it and read the replay in
+   * order. A Host without the flag starts replaying unannounced.
+   */
+  eventBarrier?: boolean
 }
 
 /**

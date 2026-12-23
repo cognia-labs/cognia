@@ -224,8 +224,11 @@ pub struct EventOutbound {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum EventControl {
     Watch { channels: Vec<String>, since: Option<u64> },
+    /// Replay everything after `since`, then keep streaming. A peer that names
+    /// a `barrier` hears it back before the replay: whatever reached it earlier
+    /// was sent before this request and is in the replay again.
     #[serde(rename = "event-resume")]
-    Resume { since: u64 },
+    Resume { since: u64, barrier: Option<String> },
     #[serde(rename = "event-ack")]
     Ack { seq: u64 },
     /// Widen or narrow which channels this data channel receives. The WebRTC
@@ -396,11 +399,6 @@ async fn run(
     // an ambiguous ID cannot receive either tenant's private callback stream.
     let lsp_tenant = security_store()
         .and_then(|store| store.unambiguous_device_tenant(&device_id).ok().flatten());
-    let visible_to_device = |frame: &EventFrame| {
-        frame.visible_to(&device_id)
-            && (frame.event_type != crate::event_channels::DEVICE_LSP_EVENT
-                || frame.visible_to_tenant(lsp_tenant.as_deref()))
-    };
 
     // Subscribe to EventBus with since=None → start at high-water mark
     // (matches the existing WS subscription default behaviour).
@@ -556,65 +554,41 @@ async fn run(
                                         SubscribeResult::Ok { receiver, replay, replay_cursor } => {
                                             event_rx = crate::event_bus::LiveReceiver::new(state.event_bus.clone(), receiver, replay_cursor);
                                             let _ = peer.send_bytes(serde_json::to_vec(&json!({"kind":"event-watch-ready","cursor":since.unwrap_or(replay_cursor),"channels":outcome.channels,"rejected":[]})).unwrap_or_default()).await;
-                                            let visible: Vec<EventFrame> = replay.into_iter().filter(|frame| visible_to_device(frame)
-                                                && crate::person_chat::person_connection_visible(frame, &device_id, None)
-                                                && crate::person_partition::event_visible(frame, &device_id, None)
-                                                && audience.as_ref().is_some_and(|audience| audience.allows(frame))
-                                                && subscription.allows(&frame.event_type)).collect();
-                                            for batch in chunk_replay(visible) {
-                                                if let Some(outbound) = outbound_for_batch(batch) { if send_outbound(&peer, &outbound).await.is_err() { break; } }
-                                            }
+                                            send_replay(&peer, replay, |frame| frame_visible(frame, &device_id, lsp_tenant.as_deref(), audience.as_ref(), &subscription)).await;
                                         }
                                         SubscribeResult::ResyncRequired => {
                                             let _ = peer.send_bytes(serde_json::to_vec(&json!({"kind":"resync_required","domains":["*"],"cursor":state.event_bus.high_water_seq()})).unwrap_or_default()).await;
                                         }
                                     }
                                 }
-                                EventControl::Resume { since } => {
-                                    match state.event_bus.subscribe(
+                                EventControl::Resume { since, barrier } => {
+                                    let resumed = state.event_bus.subscribe(
                                         Some(since),
                                         crate::signaling::envelope::now_ms(),
-                                    ) {
-        SubscribeResult::Ok {
-            receiver, replay, replay_cursor,
-        } => {
+                                    );
+                                    // The replay from `since` holds every frame of the
+                                    // pending live batch again. Sent first, the batch
+                                    // would move the peer's cursor past the older frames
+                                    // the replay is about to deliver.
+                                    let _ = batcher.drain();
+                                    if let Some(barrier) = barrier {
+                                        let _ = peer.send_bytes(
+                                            serde_json::to_vec(&json!({
+                                                "kind": "event-resumed",
+                                                "barrier": barrier,
+                                            })).unwrap_or_default()
+                                        ).await;
+                                    }
+                                    match resumed {
+                                        SubscribeResult::Ok { receiver, replay, replay_cursor } => {
                                             event_rx = crate::event_bus::LiveReceiver::new(
                                                 state.event_bus.clone(),
                                                 receiver,
                                                 replay_cursor,
                                             );
-                                            // Flush anything pending from the old
-                                            // subscription before the replay burst.
-                                            if let Some(pending) = batcher.drain() {
-                                                if let Some(outbound) = outbound_for_batch(pending) {
-                                                    let _ = send_outbound(&peer, &outbound).await;
-                                                }
-                                            }
-                                            let visible: Vec<EventFrame> = replay
-                                                .into_iter()
-                                                .filter(|frame| {
-                                                    visible_to_device(frame)
-                                                        && crate::person_chat::person_connection_visible(frame, &device_id, None)
-                                                        && crate::person_partition::event_visible(frame, &device_id, None)
-                                                        && audience.as_ref().is_some_and(|audience| audience.allows(frame))
-                                                        && subscription.allows(&frame.event_type)
-                                                })
-                                                .collect();
-                                            for batch in chunk_replay(visible) {
-                                                let Some(outbound) = outbound_for_batch(batch) else {
-                                                    continue;
-                                                };
-                                                if send_outbound(&peer, &outbound).await.is_err() {
-                                                    break;
-                                                }
-                                            }
+                                            send_replay(&peer, replay, |frame| frame_visible(frame, &device_id, lsp_tenant.as_deref(), audience.as_ref(), &subscription)).await;
                                         }
                                         SubscribeResult::ResyncRequired => {
-                                            if let Some(pending) = batcher.drain() {
-                                                if let Some(outbound) = outbound_for_batch(pending) {
-                                                    let _ = send_outbound(&peer, &outbound).await;
-                                                }
-                                            }
                                             let _ = peer.send_bytes(
                                                 serde_json::to_vec(&json!({
                                                     "kind": "resync_required",
@@ -710,12 +684,13 @@ async fn run(
                 use tokio::sync::broadcast::error::RecvError;
                 match recv_result {
                     Ok(frame) => {
-                        if !visible_to_device(&frame)
-                            || !crate::person_chat::person_connection_visible(&frame, &device_id, None)
-                            || !crate::person_partition::event_visible(&frame, &device_id, None)
-                            || !audience.as_ref().is_some_and(|audience| audience.allows(&frame))
-                            || !subscription.allows(&frame.event_type)
-                        {
+                        if !frame_visible(
+                            &frame,
+                            &device_id,
+                            lsp_tenant.as_deref(),
+                            audience.as_ref(),
+                            &subscription,
+                        ) {
                             continue;
                         }
                         if device_standing_revoked(&state, &device_id) {
@@ -763,6 +738,39 @@ async fn run(
         peer.set_relay_open(false);
         if let Some(connection) = peer.detach_peer().await {
             connection.close().await;
+        }
+    }
+}
+
+/// Whether `device_id` may hear this frame, live or replayed.
+fn frame_visible(
+    frame: &EventFrame,
+    device_id: &str,
+    lsp_tenant: Option<&str>,
+    audience: Option<&crate::host_surface_gate::EventsAudience>,
+    subscription: &crate::event_channels::EventSubscription,
+) -> bool {
+    frame.visible_to(device_id)
+        && (frame.event_type != crate::event_channels::DEVICE_LSP_EVENT
+            || frame.visible_to_tenant(lsp_tenant))
+        && crate::person_chat::person_connection_visible(frame, device_id, None)
+        && crate::person_partition::event_visible(frame, device_id, None)
+        && audience.is_some_and(|audience| audience.allows(frame))
+        && subscription.allows(&frame.event_type)
+}
+
+/// Send the visible part of a replay in order; a closed carrier ends it.
+async fn send_replay(
+    peer: &DataCarrier,
+    replay: Vec<EventFrame>,
+    visible: impl Fn(&EventFrame) -> bool,
+) {
+    for batch in chunk_replay(replay.into_iter().filter(|frame| visible(frame)).collect()) {
+        let Some(outbound) = outbound_for_batch(batch) else {
+            continue;
+        };
+        if send_outbound(peer, &outbound).await.is_err() {
+            break;
         }
     }
 }
@@ -1396,6 +1404,64 @@ mod tests {
                 .await
                 .is_err(),
             "excluded, duplicate, and foreign-device frames must not follow the stream"
+        );
+        drop(inbound);
+        tokio::time::timeout(std::time::Duration::from_secs(2), dispatcher)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn resume_replays_in_order_behind_its_barrier_and_never_resends_the_pending_batch_first() {
+        let _guard = crate::security_store::test_guard();
+        let _restore = RestoreSecurityStore(security_store());
+        crate::security_store::install_security_store(None);
+        let state = watch_test_state();
+        let bus = state.event_bus.clone();
+        let cursor = bus.publish("claude://message".into(), json!({"index": 0})).seq;
+        let missed = bus.publish("claude://message".into(), json!({"index": 1}));
+        let (outbound, mut received) = mpsc::channel(32);
+        let carrier = DataCarrier::with_relay(outbound);
+        let (inbound, commands) = mpsc::channel(8);
+        let dispatcher = tokio::spawn(run(carrier, commands, state, "resume-device".into()));
+        // The answer proves the dispatcher is live, so the next frame lands in
+        // its open batch window instead of in a later subscription.
+        inbound
+            .send(serde_json::to_vec(&json!({"kind": "event-subscribe", "mode": "add", "channels": []})).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(relay_json(&mut received).await["kind"], "event-subscribed");
+        let live = bus.publish("claude://message".into(), json!({"index": 2}));
+        inbound
+            .send(serde_json::to_vec(&json!({"kind": "event-resume", "since": cursor, "barrier": "r1"})).unwrap())
+            .await
+            .unwrap();
+        let mut order = Vec::new();
+        let mut resumed = false;
+        while order.last() != Some(&live.seq) || !resumed {
+            let frame = relay_json(&mut received).await;
+            match frame["kind"].as_str() {
+                Some("event-resumed") => {
+                    assert_eq!(frame["barrier"], "r1");
+                    // Whatever came earlier is what the peer drops.
+                    order.clear();
+                    resumed = true;
+                }
+                Some("event") => order.push(frame["seq"].as_u64().unwrap()),
+                Some("event-batch") => order.extend(
+                    frame["frames"].as_array().unwrap().iter().map(|frame| frame["seq"].as_u64().unwrap()),
+                ),
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+        assert_eq!(order, vec![missed.seq, live.seq]);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), received.recv())
+                .await
+                .is_err(),
+            "the pending live batch must not follow the replay either"
         );
         drop(inbound);
         tokio::time::timeout(std::time::Duration::from_secs(2), dispatcher)

@@ -311,6 +311,31 @@ describe("SignalingClient", () => {
     await Promise.all(accepted)
   })
 
+  it("drops a queued frame whose request was settled before its turn", async () => {
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const built: unknown[] = []
+    const value = await fixture({
+      buildEnvelope: async (args) => {
+        built.push(args.body)
+        if (args.seq === 1) await firstGate
+        return buildEnvelope(args)
+      },
+    })
+    await authenticateClient(value)
+    const settled = new AbortController()
+    const first = value.client.send("data", { text: "first" })
+    const revoked = value.client.send("data", { text: "revoked" }, settled.signal)
+    const last = value.client.send("data", { text: "last" })
+    settled.abort()
+    releaseFirst()
+    await expect(revoked).rejects.toThrow("revoked before it was sent")
+    await Promise.all([first, last])
+    expect(built).toEqual([{ text: "first" }, { text: "last" }])
+  })
+
   it("does not let a blocked old session delay a replacement session", async () => {
     jest.spyOn(Math, "random").mockReturnValue(0)
     let releaseOld!: () => void
@@ -769,6 +794,17 @@ describe("SignalingClient", () => {
     const seqs = socket.sentBinary.map((frame) => peekBinaryDataHeader(frame)?.seq)
     expect(seqs).toEqual([BigInt(1), BigInt(2), BigInt(3)])
 
+    // A frame revoked while it is queued never reaches the wire.
+    const revoked = new AbortController()
+    const queued = [
+      value.client.sendBinaryData("mux", small1),
+      value.client.sendBinaryData("mux", small2, { signal: revoked.signal }),
+    ]
+    revoked.abort()
+    await expect(queued[1]).rejects.toThrow("revoked before it was sent")
+    await queued[0]
+    expect(socket.sentBinary).toHaveLength(4)
+
     // Duplicate PeerJoined for the active peer must NEVER reset outboundBinarySeq (prevents AES-GCM nonce reuse).
     socket.push({
       kind: "peerJoined",
@@ -777,7 +813,7 @@ describe("SignalingClient", () => {
     })
     await flush()
     await value.client.sendBinaryData("mux", new Uint8Array([9, 9, 9]))
-    expect(peekBinaryDataHeader(socket.sentBinary[3]!)?.seq).toBe(BigInt(4))
+    expect(peekBinaryDataHeader(socket.sentBinary[4]!)?.seq).toBe(BigInt(5))
   })
 
   it("drops stale async acceptPeer completions after socket close without resurrecting subscribed state", async () => {

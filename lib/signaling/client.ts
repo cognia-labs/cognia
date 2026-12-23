@@ -119,6 +119,7 @@ interface QueuedEnvelope {
   body: unknown
   proof: SubscribeProof
   peer: PeerCrypto
+  signal?: AbortSignal
   resolve: () => void
   reject: (error: Error) => void
 }
@@ -140,6 +141,10 @@ interface OutboundSession {
   binaryWakeTimer: ReturnType<typeof setTimeout> | null
   binaryWakeResolve: (() => void) | null
   cancelled: boolean
+}
+
+function revokedError(): Error {
+  return new Error("signaling: the frame was revoked before it was sent")
 }
 
 export class SignalingClient {
@@ -224,7 +229,8 @@ export class SignalingClient {
     this.openSocket()
   }
 
-  async send(kind: EnvelopeKind, body: unknown): Promise<void> {
+  /** `signal` revokes a frame that is still queued; one already written is out. */
+  async send(kind: EnvelopeKind, body: unknown, signal?: AbortSignal): Promise<void> {
     const socket = this.ws
     const session = this.outboundSession
     const proof = this.ownProof
@@ -254,7 +260,7 @@ export class SignalingClient {
       })
     }
     return new Promise<void>((resolve, reject) => {
-      queue.push({ kind, body, proof, peer, resolve, reject })
+      queue.push({ kind, body, proof, peer, signal, resolve, reject })
       this.wakeOutbound(session)
     })
   }
@@ -298,6 +304,10 @@ export class SignalingClient {
         // Pick before allocating the signed sequence: priority must never
         // reorder envelopes after signing or the peer rejects them as replay.
         const item = session.signal.shift() ?? session.data.shift()!
+        if (item.signal?.aborted) {
+          item.reject(revokedError())
+          continue
+        }
         session.active = item
         if (relayLaneFor(item.kind) === "data") session.dataTokens--
         try {
@@ -450,11 +460,12 @@ export class SignalingClient {
    * Send one compact binary relay data frame (zero JSON / zero Base64 / zero per-frame ECDSA).
    * Bound to the enqueue-time `(session, socket, peer, proof)` and serialized FIFO per
    * connection so reconnects never leak frames across sockets or reorder sequence numbers.
+   * `signal` revokes a frame that is still queued or waiting for its budget.
    */
   sendBinaryData(
     kind: BinaryDataKind,
     payload: Uint8Array,
-    options: { allowCompression?: boolean } = {}
+    options: { allowCompression?: boolean; signal?: AbortSignal } = {}
   ): Promise<void> {
     const session = this.outboundSession
     const socket = this.ws
@@ -492,6 +503,7 @@ export class SignalingClient {
         ) {
           throw new Error("signaling: connection changed before binary send")
         }
+        if (options.signal?.aborted) throw revokedError()
         const seq = this.outboundBinarySeq
         this.outboundBinarySeq += BigInt(1)
         const wire = await encryptBinaryDataFrame({
@@ -516,6 +528,9 @@ export class SignalingClient {
         ) {
           throw new Error("signaling: connection changed before binary send")
         }
+        // The receiver only requires growing sequence numbers, so an
+        // allocated one may stay unused.
+        if (options.signal?.aborted) throw revokedError()
         socket.send(wire)
       } finally {
         session.binaryQueued = Math.max(0, session.binaryQueued - 1)

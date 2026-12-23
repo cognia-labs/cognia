@@ -33,12 +33,16 @@ Ticket 只能使用一次且绑定路径。为 events 签发的 ticket 不能打
 
 | Channel | 路由 | 说明 |
 | --- | --- | --- |
-| Events | `GET /ws/events?ticket=…&since=…` | 序列 replay；缺口超出保留窗口时返回 `resync_required` |
+| Events | `GET /ws/events?ticket=…&since=…&subscribe=…` | 序列 replay；缺口超出保留窗口时返回 `resync_required` |
 | 终端 | `GET /ws/terminal?ticket=…` | 远程 PTY 只有这一个 socket；新建与重连是它上面的帧，不是路径 |
 | Browser | `GET /ws/browser/{session_id}?ticket=…` | 浏览器 session channel |
 | ACP | `GET /ws/acp?ticket=…` | Agent Client Protocol bridge |
 
 事件总线把单调递增序列 frame 存入有界 ring buffer，同时广播新 frame。重连时客户端传入最后收到的序号；若 cursor 已过旧，服务器发送 `resync_required`，客户端必须先通过 RPC 刷新权威状态，再继续增量处理。
+
+`subscribe` 用逗号列出客户端在默认 channel 之外需要的可选 channel，从第一个 replay frame 起生效。`subscribe` frame 对连接的后续部分作用相同，但它到达时 replay 已经执行完，因此重连的客户端应在 URL 里写明 channel。
+
+在 WebRTC data channel 上，客户端用 `event-resume` 和最后收到的序号主动请求 replay。此时实时 frame 可能已经在途，所以客户端会附带一个 `barrier` id；Host 在 replay 之前用同一个 id 回复 `event-resumed`，客户端丢弃在此之前收到的事件 frame，replay 会按顺序再次包含它们。
 
 ## 推送
 

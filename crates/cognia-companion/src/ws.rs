@@ -53,13 +53,23 @@ const IDLE_TIMEOUT_SECS: u64 = 90;
 pub struct WsParams {
     pub ticket: String,
     pub since: Option<u64>,
+    /// Exactly these channels instead of the defaults; any refusal is a 400.
     pub channels: Option<String>,
+    /// These channels on top, from the first replayed frame on. A client that
+    /// asked with a `subscribe` frame instead would be too late for the replay:
+    /// it runs before the socket reads anything.
+    pub subscribe: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct InternalWsParams {
     pub since: Option<u64>,
+    /// Exactly these channels instead of the defaults; any refusal is a 400.
     pub channels: Option<String>,
+    /// These channels on top, from the first replayed frame on. A client that
+    /// asked with a `subscribe` frame instead would be too late for the replay:
+    /// it runs before the socket reads anything.
+    pub subscribe: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -116,6 +126,7 @@ pub async fn ws_handler(
         state,
         None,
         params.channels,
+        params.subscribe,
         origin,
     )
 }
@@ -173,12 +184,17 @@ pub async fn internal_ws_handler(
         state,
         person_generation,
         params.channels,
+        params.subscribe,
         // The headless Node backend's stream: a native client, no browser origin.
         None,
     )
 }
 
-fn initial_subscription(scope: ConnectionScope, channels: Option<&str>) -> Result<EventSubscription, String> {
+fn initial_subscription(
+    scope: ConnectionScope,
+    channels: Option<&str>,
+    subscribe: Option<&str>,
+) -> Result<EventSubscription, String> {
     let mut subscription = EventSubscription::defaults_for(scope);
     if let Some(channels) = channels {
         let names: Vec<&str> = channels.split(',').filter(|name| !name.is_empty()).collect();
@@ -186,6 +202,15 @@ fn initial_subscription(scope: ConnectionScope, channels: Option<&str>) -> Resul
         let request: SubscribeRequest = serde_json::from_value(json!({"mode":"replace","channels":names})).map_err(|_| "invalid channels".to_string())?;
         let reply = subscription.apply(&request);
         if !reply.rejected.is_empty() { return Err("one or more channels are unknown or forbidden for this principal".into()); }
+    }
+    if let Some(channels) = subscribe {
+        // Refusals are not an error here: the client sends the same set in its
+        // `subscribe` frame and reads them off that answer, so a channel this
+        // Host does not know costs the client that channel, not the stream.
+        subscription.apply(&SubscribeRequest {
+            mode: super::event_channels::SubscribeMode::Add,
+            channels: channels.split(',').filter(|name| !name.is_empty()).map(str::to_owned).collect(),
+        });
     }
     Ok(subscription)
 }
@@ -200,9 +225,10 @@ fn upgrade_events_ws(
     state: SharedState,
     person_generation: Option<(String, String)>,
     channels: Option<String>,
+    subscribe: Option<String>,
     origin: Option<String>,
 ) -> Response {
-    let subscription = match initial_subscription(scope, channels.as_deref()) {
+    let subscription = match initial_subscription(scope, channels.as_deref(), subscribe.as_deref()) {
         Ok(subscription) => subscription,
         Err(message) => return super::api::public_error_response(StatusCode::BAD_REQUEST, "invalid_event_subscription", message, false, json!({})),
     };
@@ -1468,9 +1494,25 @@ mod tests {
 
     #[test]
     fn initial_event_channels_are_checked_before_replay() {
-        assert!(initial_subscription(ConnectionScope::Device, Some("not-a-real-channel")).is_err());
-        assert!(initial_subscription(ConnectionScope::Device, Some("")).is_err());
-        assert!(initial_subscription(ConnectionScope::Device, None).is_ok());
+        assert!(initial_subscription(ConnectionScope::Device, Some("not-a-real-channel"), None).is_err());
+        assert!(initial_subscription(ConnectionScope::Device, Some(""), None).is_err());
+        assert!(initial_subscription(ConnectionScope::Device, None, None).is_ok());
+    }
+
+    #[test]
+    fn channels_named_in_subscribe_join_the_defaults_before_replay() {
+        let defaults = EventSubscription::defaults_for(ConnectionScope::Service);
+        assert!(!defaults.allows("workflow:trigger"));
+        let named = "workflow:trigger,not-a-real-channel,,scheduler:task-due";
+        let subscription = initial_subscription(ConnectionScope::Service, None, Some(named)).unwrap();
+        assert!(subscription.allows("workflow:trigger"));
+        assert!(subscription.allows("scheduler:task-due"));
+        for channel in defaults.channels() {
+            assert!(subscription.channels().contains(&channel), "{channel} is still on");
+        }
+        // A channel this connection may not have is refused here as in a frame.
+        let device = initial_subscription(ConnectionScope::Device, None, Some("orchestration-proxy:exec")).unwrap();
+        assert!(!device.allows("orchestration-proxy:exec"));
     }
 
     #[test]

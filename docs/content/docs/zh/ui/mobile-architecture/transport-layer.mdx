@@ -89,7 +89,7 @@ flowchart TB
 
 ### subscribe() — `transport-companion.ts:334`
 
-逐通道注册处理器（`:341`），当 RTC 层级开启时同步在其上订阅（`:351`），并在尚无 WebSocket 连接时主动建立（`:356`）。`openWebSocket` 以各通道最大 seq 的全局最大值计算 `since`，通过 `/api/auth/socket-ticket` 签发单次 ticket，将 `https` 改写为 `wss`，并连接至 `{wsBase}/ws/events?ticket=<single-use>&since=<seq>`。`handleWsMessage` 处理 `resync_required`（清空游标，`:739`），回复 `pong` 响应 `ping`（`:758`），并在推进各通道游标的同时分发事件帧（`:771-782`）。断线重连在 `[1, 2, 4, 8, 16, 30] s`（`:197`）区间内进行 backoff；当最后一个通道取消订阅后，WebSocket 将在 30 秒宽限期（`WS_CLOSE_GRACE_MS`，`:203`）后关闭。
+逐通道注册处理器（`:341`），当 RTC 层级开启时同步在其上订阅（`:351`），并在尚无 WebSocket 连接时主动建立（`:356`）。`openWebSocket` 以各通道最大 seq 的全局最大值计算 `since`，通过 `/api/auth/socket-ticket` 签发单次 ticket，将 `https` 改写为 `wss`，并连接至 `{wsBase}/ws/events?ticket=<single-use>&since=<seq>`；有处理器需要可选通道时附带 `&subscribe=<channels>`。`handleWsMessage` 处理 `resync_required`（清空游标，`:739`），回复 `pong` 响应 `ping`（`:758`），并在推进各通道游标的同时分发事件帧（`:771-782`）。断线重连在 `[1, 2, 4, 8, 16, 30] s`（`:197`）区间内进行 backoff；当最后一个通道取消订阅后，WebSocket 将在 30 秒宽限期（`WS_CLOSE_GRACE_MS`，`:203`）后关闭。
 
 ## TLS-pinned fetch
 

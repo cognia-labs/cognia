@@ -1767,7 +1767,7 @@ async fn handle_relay(
                     &config.rendezvous_id,
                     *next_seq,
                     EnvelopeKind::Hello,
-                    &json!({ "deviceId": "host", "relay": true, "relayMux": true }),
+                    &json!({ "deviceId": "host", "relay": true, "relayMux": true, "eventBarrier": true }),
                 )?;
                 *next_seq += 1;
                 push_relay(out_tx, &config.rendezvous_id, &reply, RelayLane::Signal).await?;

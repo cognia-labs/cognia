@@ -19,10 +19,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Mutex, RwLock};
 
 use super::datachannel_framing::{
-    encode_binary_resource_chunk, encode_message, BINARY_RESOURCE_CHUNK_BYTES,
+    encode_binary_resource_chunk, encode_message, BINARY_RESOURCE_CHUNK_BYTES, MAX_FRAME_BYTES,
 };
 use super::peer::{PeerSendError, PeerSession};
 use super::relay_mux::RelayMuxFrame;
@@ -63,6 +63,10 @@ pub struct DataCarrier {
     /// (`relay_quota_exceeded`). The relay stays open for signalling; data
     /// sends fail fast instead of each earning its own refusal.
     relay_paused_until_ms: AtomicU64,
+    /// Held while a chunked message goes out. Concurrent RPC workers would
+    /// otherwise interleave their chunks and overrun the peer's
+    /// `MAX_REASSEMBLIES`, which drops an answer nobody is told about.
+    chunked_send: Mutex<()>,
 }
 
 fn epoch_ms() -> u64 {
@@ -80,6 +84,7 @@ impl DataCarrier {
             relay_tx: None,
             relay_open: AtomicBool::new(false),
             relay_paused_until_ms: AtomicU64::new(0),
+            chunked_send: Mutex::new(()),
         })
     }
 
@@ -91,6 +96,7 @@ impl DataCarrier {
             relay_tx: Some(relay_tx),
             relay_open: AtomicBool::new(true),
             relay_paused_until_ms: AtomicU64::new(0),
+            chunked_send: Mutex::new(()),
         })
     }
 
@@ -150,8 +156,13 @@ impl DataCarrier {
 
     /// Send one logical message (JSON RPC response, event, control frame).
     /// Chunked by the same `datachannel_framing` rules on both paths, so the
-    /// peer's single reassembler handles either.
+    /// peer's single reassembler handles either. Chunked messages take turns;
+    /// a message that fits one frame never waits for one.
     pub async fn send_bytes(&self, bytes: Vec<u8>) -> Result<(), PeerSendError> {
+        let _turn = match bytes.len() > MAX_FRAME_BYTES {
+            true => Some(self.chunked_send.lock().await),
+            false => None,
+        };
         let peer = self.peer.read().await.clone();
         if let Some(peer) = peer {
             match peer.send_bytes(bytes.clone()).await {
@@ -240,6 +251,63 @@ mod tests {
         }
         assert!(frames.len() > 2);
         assert!(frames.iter().all(|f| matches!(f, RelayFrame::Text(_))));
+    }
+
+    #[tokio::test]
+    async fn concurrent_chunked_messages_never_overrun_the_peers_reassembler() {
+        use super::super::datachannel_framing::{
+            ChunkReassembler, ReassemblyResult, MAX_REASSEMBLIES,
+        };
+        // One slot: every frame is a chance for another sender to cut in.
+        let (tx, mut rx) = mpsc::channel(1);
+        let carrier = DataCarrier::with_relay(tx);
+        let messages = MAX_REASSEMBLIES * 4;
+        let senders: Vec<_> = (0..messages)
+            .map(|index| {
+                let carrier = carrier.clone();
+                tokio::spawn(async move {
+                    carrier
+                        .send_bytes(vec![b'a' + (index % 26) as u8; 40_000])
+                        .await
+                })
+            })
+            .collect();
+        // Room between the chunks is enough for a message that fits one frame.
+        let small = {
+            let carrier = carrier.clone();
+            tokio::spawn(async move { carrier.send_bytes(b"{\"small\":true}".to_vec()).await })
+        };
+        let mut reassembler = ChunkReassembler::default();
+        let mut chunked = 0;
+        let mut small_after = None;
+        while chunked < messages || small_after.is_none() {
+            let frame = rx.recv().await.expect("carrier stays open");
+            let RelayFrame::Text(bytes) = frame else {
+                panic!("text frames only")
+            };
+            match reassembler.accept(&bytes, 0) {
+                ReassemblyResult::Message {
+                    message_id: Some(_),
+                    bytes,
+                } => {
+                    assert_eq!(bytes.len(), 40_000);
+                    chunked += 1;
+                }
+                ReassemblyResult::Message {
+                    message_id: None, ..
+                } => small_after = Some(chunked),
+                ReassemblyResult::Partial => {}
+                _ => panic!("the peer refused a chunk"),
+            }
+        }
+        assert!(
+            small_after.unwrap() < messages,
+            "a small message must not queue behind every chunked one"
+        );
+        for sender in senders {
+            sender.await.unwrap().unwrap();
+        }
+        small.await.unwrap().unwrap();
     }
 
     #[tokio::test]
