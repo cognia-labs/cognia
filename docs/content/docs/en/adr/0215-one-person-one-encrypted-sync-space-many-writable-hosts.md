@@ -5,7 +5,7 @@ description: "Cognia operates an official, optional account on Cloudflare Worker
 
 # ADR 0215 — One person, one encrypted sync space, many writable hosts
 
-**Status:** Accepted (phase 1, identity, implemented; phase 2, keys and enrollment, phase 3a, the sync core for the first six tables, and phase 3b, snapshots and compaction, implemented behind a build flag; ids and counters and phases 4–7 not started)
+**Status:** Accepted (phase 1, identity, implemented; phase 2, keys and enrollment, phase 3a, the sync core for the first six tables, and phase 3b, snapshots, compaction and secure row ids, implemented behind a build flag; phases 4–7 not started)
 **Date:** 2026-10-04
 **Amends:** [ADR-0054](./0054-local-multi-account-isolation) (account sync in scope; at-rest encryption exists), [ADR-0097](./0097-cross-device-settings-contract-and-companion-reach) D5 (per-field clocks adopted for synced tables), [ADR-0103](./0103-cross-host-session-handoff) (single writable copy applies to a live turn, not to data), [ADR-0116](./0116-host-authoritative-session-state) (authority is the lease holder), [ADR-0136](./0136-cross-device-placement) (inter-host leases now exist), [ADR-0149](./0149-a-person-is-not-a-device) §6 (its premise for rejecting E2E is stale; personal sync is E2E)
 **Related:** [ADR-0001](./0001-backup-schema-v3) (backup package), [ADR-0021](./0021-webrtc-datachannel-wan-transport) and [ADR-0170](./0170-cognia-relay-and-connectivity-center) (pairing stays), [ADR-0027](./0027-mobile-offline-and-discovery) (companion sync stays for unsigned pairs), [ADR-0059](./0059-cloud-deployment-headless-brain) (headless host), [ADR-0091](./0091-lark-unified-identity-dual-entry) (Feishu principals), [ADR-0167](./0167-the-schedule-belongs-to-the-account) (schedules), [ADR-0209](./0209-a-cogpack-pins-plugins-and-a-cogset-owns-what-runs) (plugin intent)
@@ -104,7 +104,7 @@ The table catalog gains a `DataSyncMode` value `account-e2e` beside `none` and `
 | Blobs | attachments, artifacts, images | encrypted, content-addressed objects in R2 |
 | Plugins | installs | the intent syncs (`setPluginIntent`); each device reconciles |
 
-New ids are UUIDv7 or CSPRNG nanoid. Human issue numbers come from a counter in the account object (a counter is metadata; E2E is unaffected).
+New rows of a synced table get an id with a secure random part: prefix, time and 16 random characters (`newRowId`). Human issue numbers come from a counter in the account object (a counter is metadata; E2E is unaffected).
 
 ### 8. Data replicates everywhere; execution runs in one place
 
@@ -343,7 +343,7 @@ The schema is v236. The two-and-three-client convergence suite (`sync.integratio
 - A message referencing an attachment or image shows it as unavailable on other devices until blobs arrive (phase 6).
 - The staging end-to-end run passed in browsers (join, live updates, offline conflicts, deletes, merge and replace, revoke) and on a headless host's command line; the headless brain's engine has not run end to end yet. `cognia-sync` is deployed to production with the flag still off in production builds. The WebView spikes on the phone shells are pending.
 
-## Implementation (phase 3b, snapshots)
+## Implementation (phase 3b, snapshots and row ids)
 
 Added 2026-12-24. New devices no longer replay every op ever made, and the log no longer grows without end. The wire format is the [protocol](../data/account-sync-protocol) §8.
 
@@ -362,9 +362,13 @@ Added 2026-12-24. New devices no longer replay every op ever made, and the log n
 
 - `snapshot-format.ts` seals, opens and signs.
 - `snapshot-producer.ts` reads the synced tables page by page and uploads chunks of about 2 MiB of JSON.
-- `snapshot-restore.ts` merges one chunk per transaction, together with how far it got, so an interrupted restore goes on where it stopped. It checks signer, hash and seal, and passes over a snapshot that fails for the one before it.
+- `snapshot-restore.ts` merges one chunk per transaction, together with how far it got, so an interrupted restore goes on where it stopped. It checks signer, hash and seal, and passes over a snapshot that fails, or that the service has lost a part of, for the one before it.
 
 The account page shows the progress of a restore.
+
+**Row ids.** Ids used to end in six characters from `Math.random()`, about 31 bits, next to the millisecond. Across a person's devices that hardly ever repeats, but an import mints thousands of ids in one millisecond, and rows with the same id overwrite each other in silence. Every id written to a synced table now comes from `lib/db/row-id.ts`: 16 characters from the platform's secure source, 82 bits. The prefix and the time stay, so ids still sort by when they were made. Existing ids are kept as they are. Tables that do not sync yet switch before they start.
+
+**The issue counter moves to phase 6.** Only issue numbers need it, and issues do not sync before then. Built now, it would have no user.
 
 **Found on the way.** A device skipped every op signed with its own key on the way in. A database that was emptied and joined again therefore never got its own rows back. It now skips only the ops that this database pushed.
 
@@ -384,16 +388,16 @@ Writing the 10,000-message snapshot took the producing device 2.2 s and 5.6 MB. 
 - a trim, after which devices that were up to date went on as before;
 - a client built from the commit before this change. It reads and writes on while it is current. If it joins after the trim it stops with an error, loses nothing, and needs an update.
 
-**Still open from phase 3b.** Ids and counters. Nothing here has run on the phone shells or against the deployed Worker, which needs its R2 bucket first.
+**Still open from phase 3b.** Nothing here has run on the phone shells or against the deployed Worker, which needs its R2 bucket first.
 
 ## Roadmap
 
 1. **Identity.** Better Auth Worker and D1; Feishu (self-built), GitHub, Google, Apple; issuer-agnostic client with the official default; profile-to-Person binding; the Feishu defects above.
 2. **Keys and enrollment** (implemented, behind a build flag). Device keys, recovery key and confirmation, approval with the six-digit code, recovery, revocation, epoch rotation.
-3. **Sync core.** Account object, op log, HLC, outbox middleware, snapshots, schema-skew handling, ids and counters. First tables: sessions, messages, characters, skills, memories, settings (split). **3a** (implemented, behind a build flag): the op log, live updates, capture, merge, schema skew, join, headless hosts. **3b**: snapshots, compaction and the stale-device restart (implemented, behind the same flag); ids and counters.
+3. **Sync core.** Account object, op log, HLC, outbox middleware, snapshots, schema-skew handling, row ids. First tables: sessions, messages, characters, skills, memories, settings (split). **3a** (implemented, behind a build flag): the op log, live updates, capture, merge, schema skew, join, headless hosts. **3b**: snapshots, compaction and the stale-device restart (implemented, behind the same flag), and row ids from a secure random source (implemented).
 4. **Execution leases.** Connectors, scheduler, live turns; the amendments to 0103, 0116 and 0136 take effect.
 5. **Secrets and Feishu user authorization.** Secrets class, refresh leases, BYOK keys out of `settings`.
-6. **Remaining tables and blobs**, phone as a full replica, pure web as a full replica.
+6. **Remaining tables and blobs**, the issue counter with the issues table, phone as a full replica, pure web as a full replica.
 7. **Cloud auth convergence** and the marketplace app swap.
 
 ## Verification

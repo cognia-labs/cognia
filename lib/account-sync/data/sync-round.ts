@@ -25,7 +25,7 @@ import { applyBatches, replayInbox, type ApplyDeps } from "./applier"
 import { CursorMovedError, assertRunning, cursorOf } from "./binding"
 import { createOpOriginChecker, type OpOriginChecker } from "./op-origin"
 import { pushOutbox, storeDeviceSeq } from "./pusher"
-import { produceSnapshot } from "./snapshot-producer"
+import { completeUpTo, produceSnapshot } from "./snapshot-producer"
 import { restoreFromSnapshot, type RestoreProgress } from "./snapshot-restore"
 import type { AccountSyncOriginState, SyncedTableName } from "./types"
 
@@ -257,7 +257,9 @@ export async function runSyncRound(
       throw error
     }
     if (!view.more || view.batches.length === 0) {
-      if (view.snapshotDue) result.snapshotAfterMs = snapshotDelay(keys.registry, device.deviceId)
+      const binding = { ...ctx, deviceId: device.deviceId }
+      if (view.snapshotDue && (await completeUpTo(binding)) !== null)
+        result.snapshotAfterMs = snapshotDelay(keys.registry, device.deviceId)
       break
     }
   }

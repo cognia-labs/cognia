@@ -92,6 +92,17 @@ export async function restoreFromSnapshot(deps: RestoreSnapshotDeps): Promise<Re
   return { kind: "unusable", error }
 }
 
+/** A chunk the service no longer has makes its snapshot as useless as a damaged one. */
+async function storedChunk(read: () => Promise<Uint8Array>): Promise<Uint8Array> {
+  try {
+    return await read()
+  } catch (error) {
+    if (error instanceof SyncApiError && error.code === "snapshot_unknown")
+      throw new SnapshotIntegrityError("the service no longer has the whole snapshot")
+    throw error
+  }
+}
+
 async function restoreState(db: CogniaDB): Promise<AccountSyncRestoreState | undefined> {
   return (await db.accountSyncState.get("restore")) as AccountSyncRestoreState | undefined
 }
@@ -125,7 +136,9 @@ async function restore(
   for (let index = resumeAt; index < chunks.length; index++) {
     deps.onProgress?.({ done: index, total: chunks.length })
     const descriptor = chunks[index]!
-    const sealed = await api.snapshotChunk(device, snapshotId, index, descriptor.size)
+    const sealed = await storedChunk(() =>
+      api.snapshotChunk(device, snapshotId, index, descriptor.size)
+    )
     const payloads = await cipher.open(index, descriptor, sealed)
     const merged: ApplyResult = { applied: 0, parked: 0, tables: new Set() }
     const messages = new MessageIndexChanges()

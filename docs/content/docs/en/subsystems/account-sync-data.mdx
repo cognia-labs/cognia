@@ -1,11 +1,11 @@
 ---
 title: Account Sync Data
-description: Phase 3 of account sync — chats, messages, characters, skills, memories and shared settings replicate between enrolled devices through an end-to-end encrypted op log, captured from Dexie, merged per field by clock, announced over a live socket with a long-poll fallback, restored on new devices from encrypted snapshots, on desktops, browsers and headless hosts.
+description: Phase 3 of account sync — chats, messages, characters, skills, memories, projects, folders, prompts, templates and shared settings replicate between enrolled devices through an end-to-end encrypted op log, captured from Dexie, merged per field by clock, announced over a live socket with a long-poll fallback, restored on new devices from encrypted snapshots, on desktops, browsers and headless hosts.
 ---
 
 # Account Sync Data
 
-<Status variant="beta">Phase 3 · the op log, snapshots and the first six tables · ADR-0215 · behind a build flag</Status>
+<Status variant="beta">Phase 3 · the op log, snapshots and eleven tables · ADR-0215 · behind a build flag</Status>
 
 <TLDR>
   Every enrolled device is a writable replica. A write to a synced table records which fields
@@ -19,7 +19,7 @@ description: Phase 3 of account sync — chats, messages, characters, skills, me
   <Stat label="Push" value="1.5 s" hint="after the last write, at most 10 s after the first" />
   <Stat label="Live" value="socket" hint="25 s long-poll when the socket is unavailable" />
   <Stat label="Push size" value="≤ 256 ops" hint="≤ 1 MiB per push, ≤ 512 KiB per op" />
-  <Stat label="Tables" value="6" hint="sessions, messages, characters, skills, memories, settings" />
+  <Stat label="Tables" value="11" hint="chats, agents, memories, projects, prompts, settings" />
 </StatGrid>
 
 ## Where each part lives
@@ -43,11 +43,19 @@ description: Phase 3 of account sync — chats, messages, characters, skills, me
 
 | Table | Syncs | Stays on the device |
 | --- | --- | --- |
-| Chats (`sessions`) | title, character, model and agent settings, skill and memory choices, pins and order, branches, archive state | paths, sandboxes, runtime and SDK ids, connector bindings, references to projects, folders and other tables that do not sync yet |
-| Messages | role, parts (content, edits), sender, metadata | the working-set snapshot, collaboration state, IM platform ids, the project reference |
+| Chats (`sessions`) | title, character, model and agent settings, skill and memory choices, pins and order, branches, archive state | paths, sandboxes, runtime and SDK ids, connector bindings, references to issues, teams and other tables that do not sync yet |
+| Messages | role, parts (content, edits), sender, metadata | the working-set snapshot, collaboration state, IM platform ids |
 | Characters, skills | user-made ones | built-ins (every device seeds its own) |
-| Memories | memories not bound to a project | the vector index and access counters (each device rebuilds its own) |
+| Memories | all, project memories included | the vector index and access counters (each device rebuilds its own) |
+| Projects | name, instructions, tags, knowledge settings, repository, default agent | folders on disk, environments, the knowledge base, counts, terminal settings |
+| Chat folders (`sessionFolders`) | everything | nothing |
+| Prompt presets | user-made ones | built-ins, tool servers, the working folder, usage counts |
+| Prompt overrides | everything | nothing |
+| Chat templates | name, text, parameters, launch settings | usage counts |
 | Settings | keys classified `shared` in `SETTINGS_SYNC` | `desktop-only` and `device-local` keys, API keys |
+
+New rows of these tables get their id from `newRowId` (`lib/db/row-id.ts`): a prefix, the time and 16
+characters from the secure random source, so rows made on two devices never share one.
 
 Every field of every synced row type is classified `sync` or `local` in `tables.ts`, typed
 against the row type, so a new field fails the typecheck until someone decides. Settings travel
@@ -100,7 +108,8 @@ instead of replaying the log, and the server drops the ops nobody needs any more
   progress are written in one transaction, so an interrupted restore goes on where it stopped.
   The sync section shows how far it is.
 - **Damage.** Each chunk is checked against the signed manifest. A snapshot that fails is logged
-  and passed over for the one before it, then for the log if that is still whole.
+  and passed over for the one before it, then for the log if that is still whole. So is one
+  the service has lost a part of.
 - **Merging only.** A row is never deleted for being absent from a snapshot. Deletes travel as
   tombstones, which snapshots keep for good (about 25 bytes each).
 
@@ -179,7 +188,7 @@ is labelled **Preview**.
   references one shows it as unavailable.
 - **Settings and secrets.** Only `shared` settings sync. API keys wait for the secrets class
   (phase 5).
-- **Other tables.** Tables beyond these six, execution leases, and phones and pure web as full
+- **Other tables.** Tables beyond these eleven, execution leases, and phones and pure web as full
   replicas come in later phases.
 - **Equivocation.** Ops do not carry the signer's device-list head yet, so a server showing
   devices different lists is still caught only by comparing fingerprints.

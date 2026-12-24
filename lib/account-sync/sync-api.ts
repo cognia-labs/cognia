@@ -446,15 +446,9 @@ export class SyncApi {
     return view
   }
 
-  /** The space's snapshots, newest first; none on a service that has no snapshots yet. */
+  /** The space's snapshots, newest first. */
   async snapshots(device: Signer): Promise<SnapshotManifest[]> {
-    let view: { snapshots?: unknown } | null
-    try {
-      view = await this.send("GET", "/snapshots", { device })
-    } catch (error) {
-      if (error instanceof SyncApiError && error.status === 404) return []
-      throw error
-    }
+    const view = await this.send<{ snapshots?: unknown } | null>("GET", "/snapshots", { device })
     if (!Array.isArray(view?.snapshots))
       throw new SyncApiError("server", 200, "the snapshot list is malformed")
     return view.snapshots as SnapshotManifest[]

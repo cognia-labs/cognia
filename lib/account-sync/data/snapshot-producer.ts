@@ -57,7 +57,7 @@ export interface ProduceSnapshotDeps {
  * when it does not: a class is off here, rows are still being joined, or ops
  * wait for a key or a newer build.
  */
-async function completeUpTo(binding: SyncBinding): Promise<number | null> {
+export async function completeUpTo(binding: SyncBinding): Promise<number | null> {
   const { db, spaceId } = binding
   return db.transaction("r", [db.accountSyncState, db.accountSyncInbox], async () => {
     await assertBound(binding)

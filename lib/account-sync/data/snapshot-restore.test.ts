@@ -223,6 +223,16 @@ describe("restoring a snapshot in a round", () => {
     closeAll(second.devices)
   })
 
+  it("takes the snapshot before one the service has lost a part of", async () => {
+    const { server, devices, a, b } = await pair()
+    await generation(a, ["s1"])
+    await generation(a, ["s2"])
+    server.snapshots[0]!.chunks = []
+    await b.round()
+    expect(await ids(b)).toEqual(["s1", "s2"])
+    closeAll(devices)
+  })
+
   it("says why it cannot go on when every snapshot is damaged and the log is trimmed", async () => {
     const { server, devices, a, b } = await pair()
     await generation(a, ["s1"])

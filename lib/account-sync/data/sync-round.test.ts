@@ -7,7 +7,7 @@ import { __clearAccountSyncKeyCache } from "../vault-store"
 import { markRemoteTransaction } from "./capture-middleware"
 import { SyncDeviceRemovedError, runSnapshotRound, runSyncRound } from "./sync-round"
 import { closeAll, settleAll, syncedDevices, type SyncDevice } from "./test-support"
-import type { AccountSyncCursorState } from "./types"
+import type { AccountSyncCaptureState, AccountSyncCursorState } from "./types"
 
 beforeEach(() => __clearAccountSyncKeyCache())
 afterEach(() => jest.restoreAllMocks())
@@ -209,6 +209,21 @@ describe("making the snapshot the service asks for", () => {
     expect((await b.round()).snapshotAfterMs).toBeGreaterThan(0)
     // A push lane never hears of it.
     expect((await a.round({ pushOnly: true })).snapshotAfterMs).toBeNull()
+    closeAll(devices)
+  })
+
+  it("does not plan one on a device that lacks part of the account", async () => {
+    const { devices } = await spaceOf(["a"])
+    const [a] = devices as [SyncDevice]
+    await a.db.sessions.bulkPut([session("s1"), session("s2")])
+    const capture = (await a.db.accountSyncState.get("capture")) as AccountSyncCaptureState
+    await a.db.accountSyncState.put({
+      ...capture,
+      classes: { ...capture.classes, settings: false },
+    })
+    expect((await a.round()).snapshotAfterMs).toBeNull()
+    await a.db.accountSyncState.put(capture)
+    expect((await a.round()).snapshotAfterMs).toBe(0)
     closeAll(devices)
   })
 

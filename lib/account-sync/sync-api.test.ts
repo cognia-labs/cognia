@@ -211,9 +211,6 @@ describe("SyncApi", () => {
     expect(await api.snapshots(device)).toEqual([{ snapshotId: "snp_1" }])
     listed = { status: 200, body: {} }
     expect(await errorOf(api.snapshots(device))).toMatchObject({ code: "server" })
-    // A service from before snapshots has none, rather than an error.
-    listed = { status: 404, body: { error: "not_found" } }
-    expect(await api.snapshots(device)).toEqual([])
     expect(await api.openSnapshot(device)).toMatchObject({ snapshotId: "snp_1" })
     await api.uploadSnapshotChunk(device, "snp_1", 0, new Uint8Array([1, 2, 3]))
     expect(Array.from(await api.snapshotChunk(device, "snp_1", 0, 3))).toEqual([1, 2, 3])
@@ -247,7 +244,6 @@ describe("SyncApi", () => {
     ).toEqual({ ok: true })
 
     expect(calls).toEqual([
-      { method: "GET", path: "/snapshots" },
       { method: "GET", path: "/snapshots" },
       { method: "GET", path: "/snapshots" },
       { method: "POST", path: "/snapshots" },
