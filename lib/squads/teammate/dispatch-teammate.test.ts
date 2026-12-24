@@ -2296,7 +2296,10 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
     )
     // The turn names the member's own run. Left out, the session id stands in
     // for it, no such run exists, and the egress fence refuses the file tools.
-    const resolved = resolveSendOptionsMock.mock.calls[0][0]
+    const resolved = resolveSendOptionsMock.mock.calls[0][0] as {
+      executionIdentity: unknown
+      personalCredentialContext: { executionRunId: string }
+    }
     expect(resolved.executionIdentity).toEqual({
       sessionId: "sess1",
       runId: resolved.personalCredentialContext.executionRunId,
