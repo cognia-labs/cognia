@@ -246,7 +246,7 @@ describe("QQ C2C callback stream ownership", () => {
     options: {
       callback?: boolean
       held?: boolean
-      fail?: boolean
+      fail?: boolean | "before-first-frame"
       twin?: boolean
       characterMode?: "draft" | "manual"
     } = {}
@@ -316,6 +316,7 @@ describe("QQ C2C callback stream ownership", () => {
     let late: ((text: string) => unknown) | undefined
     __setDigestSendPromptForTesting(async (_sid, _prompt, _opts, cap) => {
       late = cap?.onPartial
+      if (options.fail === "before-first-frame") throw new Error("capture failed")
       await cap?.onPartial?.("Hello")
       await cap?.onPartial?.("Contact private@example.com")
       if (options.fail) throw new Error("capture failed")
@@ -351,6 +352,8 @@ describe("QQ C2C callback stream ownership", () => {
     const jobs = await getDb().outboundQueue.toArray()
     expect(jobs).toHaveLength(1)
     expect(jobs[0].request.metadata.streamKey).toBe(h.streamReply.mock.calls[0]?.[0].streamKey)
+    // Quiet hours that begin now do not cut the answer the person is reading.
+    expect(jobs[0].finishesPreview).toBe(true)
     expect(h.cancelStreamReply).not.toHaveBeenCalled()
   })
 
@@ -391,6 +394,14 @@ describe("QQ C2C callback stream ownership", () => {
     expect(h.result.success).toBe(false)
     expect(h.cancelStreamReply).toHaveBeenCalledTimes(1)
     expect(h.streamReply).toHaveBeenCalledTimes(1)
+    expect(await getDb().outboundQueue.count()).toBe(0)
+  })
+
+  it("has nothing to cancel when the callback fails before its first frame", async () => {
+    const h = await run({ fail: "before-first-frame" })
+    expect(h.result.success).toBe(false)
+    expect(h.streamReply).not.toHaveBeenCalled()
+    expect(h.cancelStreamReply).not.toHaveBeenCalled()
     expect(await getDb().outboundQueue.count()).toBe(0)
   })
 })
@@ -1473,7 +1484,7 @@ describe("the outbound policy on scheduled deliveries (ADR-0239)", () => {
         a2uiSurfaceOrder: [],
       })) as never
     )
-    const spy = jest.spyOn(getConnectorDeliveryGateway(), "enqueueAuthorized")
+    const spy = jest.spyOn(getConnectorDeliveryGateway(), "enqueueAnswer")
 
     const result = await callExecutor(
       "connection:scheduled:digest",
@@ -1487,7 +1498,7 @@ describe("the outbound policy on scheduled deliveries (ADR-0239)", () => {
     )
 
     expect(result.success).toBe(true)
-    expect(spy.mock.calls[0][0].authorization).toEqual({
+    expect(spy.mock.calls[0][0][0].authorization).toEqual({
       kind: "unattended",
       ownerRef: "task:t1",
       origin: expect.objectContaining({ rootSessionId: "task:t1" }),
@@ -1504,8 +1515,8 @@ describe("the outbound policy on scheduled deliveries (ADR-0239)", () => {
       })) as never
     )
     jest
-      .spyOn(getConnectorDeliveryGateway(), "enqueueAuthorized")
-      .mockResolvedValue({ kind: "drafted", draft: { id: "cdr_2" } as never })
+      .spyOn(getConnectorDeliveryGateway(), "enqueueAnswer")
+      .mockResolvedValue([{ kind: "drafted", draft: { id: "cdr_2" } as never }])
 
     const result = await callExecutor(
       "connection:scheduled:digest",
@@ -1522,6 +1533,179 @@ describe("the outbound policy on scheduled deliveries (ADR-0239)", () => {
       success: true,
       output: { draftId: "cdr_2", heldAsDraft: true, assistantMessageId: "msg-held" },
     })
+    expect(await getDb().outboundQueue.count()).toBe(0)
+  })
+})
+
+describe("the conversation's reply policy on callbacks and digests", () => {
+  const conversationKey = "discord:adp_discord:ch_test"
+  const file = {
+    sessionId: "sess_1",
+    assetId: "asset_1",
+    sha256: "a".repeat(64),
+    filename: "report.pdf",
+    mediaType: "application/pdf",
+    byteSize: 12,
+    status: "pending" as const,
+  }
+  const row = (fields: Record<string, unknown> = {}) => ({
+    id: "adp_discord",
+    type: "discord",
+    defaultMode: "auto",
+    ...fields,
+  })
+  let sender: jest.Mock
+  /** What the person changes while the model is answering. */
+  let duringTurn: () => void
+
+  beforeEach(() => {
+    getAdapterImpl = jest.fn(async () => row())
+    duringTurn = () => undefined
+    sender = jest.fn(async () => {
+      duringTurn()
+      return {
+        text: "Here is the report.",
+        messageId: "msg-policy",
+        a2uiSurfaces: {},
+        a2uiSurfaceOrder: [],
+        deliverables: [file],
+      }
+    })
+    __setDigestSendPromptForTesting(sender as never)
+  })
+
+  const run = (sourceTaskId: string) =>
+    runConnectorDigestTurn({
+      adapterId: "adp_discord",
+      conversationKey,
+      prompt: "Answer the click",
+      sourceTaskId,
+      authorization: { kind: "origin-reply", inboundConversationKey: conversationKey },
+    })
+  const audits = async (kind: string) =>
+    (await getDb().connectorAudit.toArray()).filter((entry) => entry.kind === kind)
+
+  it.each(["cb:press", "scheduler:daily"])("queues the answer and its file for %s", async (id) => {
+    expect((await run(id)).success).toBe(true)
+    const jobs = await getDb().outboundQueue.toArray()
+    expect(jobs.map((job) => job.request.segments.map((segment) => segment.type)).sort()).toEqual([
+      ["file"],
+      ["markdown"],
+    ])
+    expect(await getDb().connectorDrafts.count()).toBe(0)
+  })
+
+  it.each([
+    ["the bot", () => (getAdapterImpl = jest.fn(async () => row({ defaultMode: "draft" })))],
+    [
+      "the bot's autonomy",
+      () => (getAdapterImpl = jest.fn(async () => row({ defaultAutonomy: "suggest" }))),
+    ],
+    [
+      "the character",
+      () =>
+        (getCharacterImpl = jest.fn(async () => ({
+          id: "char_001",
+          platformDefaults: { mode: "draft" },
+        }))),
+    ],
+    [
+      "the conversation",
+      () => (readOverrideImpl = jest.fn(async () => ({ conversationKey, mode: "draft" }))),
+    ],
+  ])("holds the whole answer as one draft when %s says Draft", async (_who, set) => {
+    set()
+    const result = await run("cb:press")
+
+    expect(sender).toHaveBeenCalledTimes(1)
+    const drafts = await getDb().connectorDrafts.toArray()
+    expect(drafts).toHaveLength(1)
+    expect(drafts[0].segments).toEqual([
+      { type: "markdown", md: "Here is the report." },
+      expect.objectContaining({ type: "file", name: "report.pdf" }),
+    ])
+    expect(drafts[0].outboundPreview?.segments).toEqual(drafts[0].segments)
+    expect(result).toEqual({
+      success: true,
+      output: { draftId: drafts[0].id, heldAsDraft: true, assistantMessageId: "msg-policy" },
+    })
+    expect(await getDb().outboundQueue.count()).toBe(0)
+    expect(await audits("draft.prepared")).toHaveLength(1)
+  })
+
+  it.each([
+    ["the bot", () => (getAdapterImpl = jest.fn(async () => row({ defaultMode: "manual" })))],
+    [
+      "the character",
+      () =>
+        (getCharacterImpl = jest.fn(async () => ({
+          id: "char_001",
+          platformDefaults: { mode: "manual" },
+        }))),
+    ],
+  ])("starts no turn when %s says Silent", async (_who, set) => {
+    // The real resolver turns a forced manual mode into this reason.
+    resolveSendOptionsImpl = jest.fn(async (options: { inboxPolicy: { forcedMode?: string } }) => ({
+      ...(options.inboxPolicy.forcedMode === "manual"
+        ? { suppressedReason: "manual_mode_override" }
+        : {}),
+    }))
+    set()
+
+    expect(await run("cb:press")).toEqual({
+      success: true,
+      output: { suppressed: "manual_mode_override" },
+    })
+    expect(sender).not.toHaveBeenCalled()
+    expect(await getDb().outboundQueue.count()).toBe(0)
+  })
+
+  it.each([
+    ["Silent", { mode: "manual" }, "manual_mode_override"],
+    ["muted", { muted: true }, "muted"],
+  ])("sends nothing when the conversation became %s mid-turn", async (_what, change, reason) => {
+    duringTurn = () => {
+      readOverrideImpl = jest.fn(async () => ({ conversationKey, ...change }))
+    }
+    expect(await run("cb:press")).toEqual({ success: true, output: { suppressed: reason } })
+    expect(await getDb().outboundQueue.count()).toBe(0)
+    expect(await getDb().connectorDrafts.count()).toBe(0)
+  })
+
+  it("holds the answer when the conversation became Draft mid-turn", async () => {
+    duringTurn = () => {
+      readOverrideImpl = jest.fn(async () => ({ conversationKey, mode: "draft" }))
+    }
+    expect((await run("scheduler:daily")).output).toMatchObject({ heldAsDraft: true })
+    expect(await getDb().outboundQueue.count()).toBe(0)
+    expect(await getDb().connectorDrafts.count()).toBe(1)
+  })
+
+  it("says nothing when the policy cannot be read", async () => {
+    readOverrideImpl = jest.fn(async () => {
+      throw new Error("db closed")
+    })
+    expect(await run("cb:press")).toEqual({ success: false, error: "db closed" })
+    expect(sender).not.toHaveBeenCalled()
+
+    readOverrideImpl = jest.fn(async () => undefined)
+    duringTurn = () => {
+      readOverrideImpl = jest.fn(async () => {
+        throw new Error("db closed")
+      })
+    }
+    expect(await run("cb:press")).toEqual({ success: false, error: "db closed" })
+    expect(await getDb().outboundQueue.count()).toBe(0)
+  })
+
+  it("fails a turn that ended without an answer instead of queueing an empty message", async () => {
+    sender.mockResolvedValue({
+      text: " ",
+      messageId: "msg-empty",
+      a2uiSurfaces: {},
+      a2uiSurfaceOrder: [],
+    })
+    expect((await run("scheduler:daily")).success).toBe(false)
     expect(await getDb().outboundQueue.count()).toBe(0)
   })
 })

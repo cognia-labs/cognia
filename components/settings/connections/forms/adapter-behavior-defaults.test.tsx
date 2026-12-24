@@ -51,35 +51,22 @@ it("writes the axes a preset means, and the legacy mirror alongside", async () =
   )
 })
 
-it("offers delegate only where background work has a carrier", async () => {
-  const user = userEvent.setup()
-  render(<AdapterBehaviorDefaults adapterId="a" />)
-
-  await user.click(screen.getByTestId("behavior-mode"))
-  // A bot with no team or workflow bound cannot run anything in the
-  // background, so the option says so instead of silently doing nothing.
-  const delegate = screen.getByRole("option", {
-    name: /preset_delegate/,
-  })
-  expect(delegate).toHaveAttribute("aria-disabled", "true")
-})
-
-// The card never passed a target down, so it defaulted to `"direct"` and
-// showed `delegate` as permanently unavailable even on a bot that has a team
-// bound bot-wide. The bot's own default target is the carrier.
+// A bound team or workflow always runs in the background, so answering inline
+// is the one thing such a bot cannot do. Delegating works on every target.
 it.each([
-  ["defaultTeamId", "team_1"],
-  ["defaultWorkflowId", "wf_1"],
-])("enables delegate once the bot's %s carries it", async (field, value) => {
-  mockAdapterRow = { ...mockAdapterRow, [field]: value }
+  [undefined, undefined, false],
+  ["defaultTeamId", "team_1", true],
+  ["defaultWorkflowId", "wf_1", true],
+])("offers Assistant by the bot's own target (%s)", async (field, value, unavailable) => {
+  if (field) mockAdapterRow = { ...mockAdapterRow, [field]: value }
   const user = userEvent.setup()
   render(<AdapterBehaviorDefaults adapterId="a" />)
 
   await user.click(screen.getByTestId("behavior-mode"))
-  expect(screen.getByRole("option", { name: "preset_delegate" })).not.toHaveAttribute(
-    "aria-disabled",
-    "true"
-  )
+  const disabled = (name: RegExp) =>
+    screen.getByRole("option", { name }).getAttribute("aria-disabled") === "true"
+  expect(disabled(/preset_assistant/)).toBe(unavailable)
+  expect(disabled(/preset_delegate/)).toBe(false)
 })
 
 // Tri-state at the BOT scope too — `undefined` there means "whatever this

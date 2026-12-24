@@ -489,6 +489,76 @@ describe("ConnectorDeliveryGateway", () => {
     ])
   })
 
+  describe("one answer in parts", () => {
+    const part = (type: "text" | "file", key: string) => ({
+      ...input("ai-run"),
+      request: {
+        ...input("ai-run").request,
+        segments: [
+          type === "text"
+            ? { type, text: "See the file" }
+            : { type, url: "cognia-session-asset://s/a", name: "a.pdf" },
+        ] as never,
+        metadata: { idempotencyKey: key },
+      },
+    })
+
+    it("holds the text and its file as one draft when either needs a person", async () => {
+      const planDelivery = jest
+        .fn<Promise<DeliveryDecision>, []>()
+        .mockResolvedValueOnce({
+          action: "send",
+          provenance: { mode: "enforce", plan: "allow" },
+          authorizedBy: { authority: "policy-default" },
+        })
+        .mockResolvedValue({
+          action: "draft",
+          draftSessionId: "s1",
+          receipt: receipt("delivery:7"),
+        })
+      const { gateway, deps } = gatewayWith({ planDelivery })
+
+      const results = await gateway.enqueueAnswer([
+        part("text", "answer:part:0"),
+        part("file", "answer:file:0"),
+        part("file", "answer:file:1"),
+      ])
+
+      expect(results.map((result) => result.kind)).toEqual(["drafted", "drafted", "drafted"])
+      expect(deps.persistMany).not.toHaveBeenCalled()
+      expect(deps.createDraft).toHaveBeenCalledTimes(1)
+      const segments = [
+        { type: "text", text: "See the file" },
+        expect.objectContaining({ type: "file" }),
+        expect.objectContaining({ type: "file" }),
+      ]
+      expect(deps.createDraft).toHaveBeenCalledWith(
+        expect.objectContaining({
+          segments,
+          outboundPreview: expect.objectContaining({ segments }),
+        })
+      )
+      expect(
+        jest
+          .mocked(deps.appendAudit)
+          .mock.calls.filter(([entry]) => entry.kind === "outbound.drafted")
+      ).toHaveLength(1)
+    })
+
+    it("queues every part when none needs a person", async () => {
+      const { gateway, deps } = gatewayWith({
+        planDelivery: jest.fn(async () => ({
+          action: "send" as const,
+          provenance: { mode: "enforce" as const, plan: "allow" as const },
+          authorizedBy: { authority: "policy-default" as const },
+        })),
+      })
+      await gateway.enqueueAnswer([part("text", "answer:part:0"), part("file", "answer:file:0")])
+      expect(deps.persistMany).toHaveBeenCalledTimes(1)
+      expect(deps.createDraft).not.toHaveBeenCalled()
+    })
+  })
+
   it("writes a shadow receipt for a delivery it still queues", async () => {
     const { gateway, deps } = gatewayWith({
       planDelivery: jest.fn(async () => ({

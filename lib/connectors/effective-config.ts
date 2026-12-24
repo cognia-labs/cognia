@@ -4,6 +4,7 @@ import { resolveImHostCapabilities } from "@/lib/connectors/permission-resolve"
 import { resolveRequireHitlForWrites } from "@/lib/skills/built-in/channel-ceiling"
 import { projectStoredMode, type ImTargetKind } from "@/lib/connectors/composition/mode-projection"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
+import type { ResolvedBinding } from "@/lib/connectors/policy-resolve"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import type {
   AgentAuthority,
@@ -79,11 +80,11 @@ export function resolveImEffectiveConfig(input: {
     mode: ConnectorMode
     characterId?: string
     /**
-     * Which layer produced `system.mode` (see `resolveBinding`). Optional so
-     * existing call sites keep reporting `adapter-default`; passing it is what
-     * lets a character-recommended mode say so.
+     * Which layer produced `system.mode` (see `resolveBinding`). A mode the
+     * character recommends outranks the bot's axis defaults as well as its
+     * mode, so a caller that resolved a character must pass it.
      */
-    modeSource?: "adapter-default" | "character-default"
+    modeSource?: ResolvedBinding["modeSource"]
   }
   /**
    * The conversation's active ChatSession, when the caller has one resolved.
@@ -268,12 +269,13 @@ export function resolveImEffectiveConfig(input: {
   // outrank `/mode manual` — the conversation would read "manual" everywhere
   // while the bot kept answering. So a conversation-level `mode` suppresses the
   // adapter-level axis defaults, and `projectStoredMode` derives from that mode
-  // instead.
-  const conversationPinsMode = override?.mode !== undefined
+  // instead. The character layer sits above the bot too, so the same holds for
+  // the mode it recommends.
+  const modeOutranksBot = override?.mode !== undefined || system.modeSource === "character-default"
   const autonomyLayer =
-    override?.autonomy ?? (conversationPinsMode ? undefined : adapter.defaultAutonomy)
+    override?.autonomy ?? (modeOutranksBot ? undefined : adapter.defaultAutonomy)
   const engagementLayer =
-    override?.engagement ?? (conversationPinsMode ? undefined : adapter.defaultEngagement)
+    override?.engagement ?? (modeOutranksBot ? undefined : adapter.defaultEngagement)
   // Authority's conversation-level spelling is `approvalMode`, not `mode` — a
   // chat switched to manual has said nothing about permissions — so it is the
   // one that suppresses the bot default here.

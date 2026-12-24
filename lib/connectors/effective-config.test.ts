@@ -412,6 +412,29 @@ describe("composed-mode axes", () => {
     expect(result.autonomy.source).toBe("conversation-override")
   })
 
+  // The character layer sits above the bot as well. Every bot saved from its
+  // settings page has an axis default, so without this the mode a character
+  // recommends governed only bots nobody had configured.
+  it("lets the mode a character recommends outrank the bot's axis defaults", () => {
+    const bot = { ...adapter, defaultAutonomy: "act", defaultEngagement: "background" } as const
+    const result = resolveImEffectiveConfig({
+      adapter: bot,
+      override: null,
+      rule: null,
+      system: { mode: "draft", modeSource: "character-default" },
+    })
+    expect(result.autonomy).toMatchObject({ effective: "suggest", source: "character-default" })
+    expect(result.engagement.effective).toBe("inline")
+
+    const pinned = resolveImEffectiveConfig({
+      adapter: bot,
+      override: override({ autonomy: "act" }),
+      rule: null,
+      system: { mode: "draft", modeSource: "character-default" },
+    })
+    expect(pinned.autonomy.effective).toBe("act")
+  })
+
   // `/mode` clears the conversation's own axes on purpose, so this is the
   // shape the clear actually lands in.
   it("keeps the bot's axis default when the conversation pins no mode", () => {

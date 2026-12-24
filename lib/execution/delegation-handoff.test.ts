@@ -194,6 +194,40 @@ describe("delegation handoff", () => {
     )
   })
 
+  it("assigns the chat the task lives in now, never one it has left", async () => {
+    const { runId } = await acceptDelegation({ delegationId: "d-moved", title: "Task" })
+    const row = {
+      runId,
+      adapterId: "adapter-1",
+      deliveryMode: "native" as const,
+      lastProjectedRevision: 0,
+      createdAt: 1,
+    }
+    await putExecutionRunBinding({
+      ...row,
+      id: "a-left",
+      conversationKey: "adapter-1:left",
+      status: "disabled",
+      updatedAt: 9,
+    })
+    await putExecutionRunBinding({
+      ...row,
+      id: "b-now",
+      conversationKey: "adapter-1:now",
+      status: "degraded",
+      updatedAt: 5,
+    })
+    const { interruptId } = await handOffDelegationToHuman({
+      runId,
+      assignee: { kind: "human", id: "u-dana", label: "Dana" },
+    })
+    await resumeDelegationHandoff({ runId, interruptId: interruptId! })
+    expect(setAssignee.mock.calls.map(([key]: unknown[]) => key)).toEqual([
+      "adapter-1:now",
+      "adapter-1:now",
+    ])
+  })
+
   it("refuses a second handoff instead of stacking two owners", async () => {
     const { runId } = await acceptDelegation({ delegationId: "d-4", title: "Task" })
     await bind(runId)

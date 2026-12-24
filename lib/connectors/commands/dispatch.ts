@@ -520,7 +520,7 @@ export async function maybeHandleControlCommand(
         adapter: adapterRow,
         override: override ?? null,
         rule: ruleHit,
-        system: { mode: resolved.mode, characterId: resolved.characterId },
+        system: resolved,
         scope: event.channel.kind,
       })
       const routing = effectiveConfig.routing
@@ -1068,7 +1068,7 @@ export async function maybeHandleControlCommand(
           adapter: adapterRow,
           override: override ?? null,
           rule: matchDispatchRule(adapterRow.dispatchRules, event),
-          system: { mode: resolved.mode, characterId: resolved.characterId },
+          system: resolved,
           scope: event.channel.kind,
         }).target.effective.kind
         const unavailableReason = imModePresetUnavailableReason(preset, targetKind)

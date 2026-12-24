@@ -27506,18 +27506,19 @@
         "promoteConfirm": "These explicit values from this conversation become the adapter defaults. Existing conversation overrides are not rewritten.",
         "promoteConfirmAction": "Promote",
         "promoteConfirmTitle": "Promote to adapter defaults?",
+        "promoteNothing": "The adapter already has these defaults. There is nothing to promote.",
         "promotePermissionAction": "Promote anyway",
         "promotePermissionConfirm": "The promotion changes the adapter Built-in Skill ceiling or write-skill HITL default, which applies to every conversation that does not override it.",
         "promotePermissionTitle": "This affects other conversations",
         "promoteToAdapter": "Promote to Adapter default",
         "promoteToAdapterTitle": "Promote supported explicit values without rewriting conversation overrides",
+        "promotionBehaviour": "Response mode: {from} → {to}",
         "promotionFields": {
           "activationPolicy": "Activation policy",
           "activationTtl": "Activation TTL",
           "builtInSkillCeiling": "Built-in Skill ceiling",
           "character": "Character",
           "dispatchMode": "Active-run dispatch mode",
-          "mode": "Response mode",
           "model": "Model",
           "muted": "Muted",
           "provider": "Provider",
@@ -35841,10 +35842,6 @@
         "orientationPending": "Checking orientation lock…",
         "orientationUnavailable": "Orientation lock unavailable",
         "orientationUnlock": "Allow portrait",
-        "previewFailed": "Couldn't start the preview: {message}",
-        "previewHostPending": "Your desktop hasn't received the latest save yet. Try running again in a moment.",
-        "previewRefused": "Your desktop couldn't start this preview: {detail}",
-        "previewSaveRefused": "Your desktop didn't accept the latest save, so nothing ran: {detail}",
         "previewStarted": "Preview started.",
         "publicationInvalidated": "Workflow saved and unpublished because its callable interface changed. Publish it again to expose the new contract.",
         "redo": "Redo",
@@ -74604,6 +74601,7 @@
         "hint": "Publish this workflow as a typed callable unit — an agent tool, a typed sub-workflow target, and a skill. Unsaved edits are saved first, and the saved workflow is what gets published. Declare its interface with the Manual trigger's input schema and an Output node.",
         "noVersions": "No versions match this filter.",
         "notPublished": "Not published. Earlier versions stay available below.",
+        "onHost": "This workflow runs on the paired Host. Save your changes here, then publish on the Host.",
         "preflight": {
           "credentials": "Credentials",
           "eval": "Eval",
@@ -74631,6 +74629,7 @@
         "publishedAs": "Published as tool",
         "releaseNotes": "Release notes",
         "releaseNotesPlaceholder": "Describe behavior changes and review evidence",
+        "reloadLatest": "Reload latest",
         "republish": "Re-publish",
         "restoreConfirm": {
           "cancel": "Cancel",
@@ -74640,10 +74639,13 @@
           "title": "Restore version to draft?"
         },
         "restoreDraft": "Restore to draft",
+        "retryTriggers": "Update triggers again",
         "rollback": "Roll back",
+        "savedElsewhere": "This workflow was saved somewhere else after you opened it, so nothing was published. Reload the latest version to review it first.",
         "stagingBadge": "Staging",
         "stagingSummary": "Staging v{sequence} · revision {revision}",
         "title": "Publish",
+        "triggersNotRegistered": "The change is live, but its triggers could not be updated: {error}",
         "unknownAuthor": "Unknown",
         "unnamedVersion": "Version {sequence}",
         "unpublish": "Unpublish",
@@ -74839,7 +74841,18 @@
     "canvasToast": {
       "completed": "Workflow completed",
       "exported": "Workflow JSON downloaded",
-      "extracted": "Extracted selection into a new sub-workflow",
+      "extractRefused": {
+        "between": "“{step}” runs between the selected steps. Select it too.",
+        "empty": "Select at least one step to extract. Triggers and output steps stay in this workflow.",
+        "entry": "“{step}” does not always run together with the other selected steps. Select the branch before it too.",
+        "exit": "The workflow only continues from “{step}” on some branches. Select the rest of the branch too.",
+        "loopControl": "“{step}” controls the loop around it and cannot leave it.",
+        "loops": "The selected steps run in different loops. Select steps from one loop.",
+        "previous": "“{step}” works on the result of the step before it. Extract both steps together, or neither.",
+        "trigger": "The script in “{step}” reads the trigger of this workflow, which a sub-workflow does not have."
+      },
+      "extracted": "Extracted into “{name}”. Publish it before you run this workflow.",
+      "extractedName": "{name} (extracted)",
       "imageExportFailed": "Failed to export workflow image",
       "imageExported": "Workflow image downloaded",
       "importFailed": "Failed to import workflow JSON",
@@ -74855,7 +74868,7 @@
       "saveConflict": "This workflow was saved in another editor. Reload the latest version to avoid overwriting changes.",
       "saveFailed": "Failed to save workflow",
       "savedOk": "Workflow saved",
-      "startFailed": "Failed to start run",
+      "startedOnHost": "Running on your desktop",
       "triggerRegistrationFailed": "Workflow saved, but trigger registration failed. It will be retried at startup.",
       "waitingForHuman": "Waiting for approval or input"
     },
@@ -75179,12 +75192,17 @@
       "edge": {
         "edgeKind": {
           "approved": "approved",
+          "conditional": "conditional",
+          "conflict": "conflict",
           "default": "default",
-          "else": "else",
           "error": "on error",
           "false": "false",
+          "loop": "loop",
+          "ok": "ok",
+          "parallel": "parallel",
+          "problems": "problems",
           "rejected": "rejected",
-          "then": "then",
+          "restacked": "restacked",
           "true": "true"
         },
         "editLabelHint": "Double-click to edit label",
@@ -76553,6 +76571,9 @@
             "label": "Dataset id",
             "placeholder": "evds_…"
           },
+          "judgeModel": {
+            "hint": "Leave empty to use the judge from the evaluation settings."
+          },
           "k": {
             "hint": "Repetitions per case for pass^k reliability.",
             "label": "Repetitions (k)"
@@ -76562,9 +76583,8 @@
             "label": "Run label"
           },
           "model": {
-            "hint": "Chat target model id.",
-            "label": "Model",
-            "placeholder": "claude-opus-4-8"
+            "hint": "The model that answers the cases. There is no default, so choose one.",
+            "label": "Model"
           },
           "scorerIds": {
             "hint": "Comma-separated scorer ids. Empty = all scorers.",
@@ -79139,7 +79159,7 @@
       "import": {
         "button": "Import",
         "empty": "No valid workflows found",
-        "failed": "Couldn’t import {count} file(s)",
+        "failed": "Couldn’t import {count, plural, one {# item} other {# items}}",
         "success": "Imported {count} workflow(s)",
         "unresolvedReferences": "{count} external sub-workflow reference(s) were not found in this workspace."
       },
@@ -81495,6 +81515,12 @@
       "readOnlySave": "This workflow is read-only. Detach it to save changes.",
       "sourceUnavailable": "The playbook this workflow follows ({skillId}) can no longer be compiled, so this is the last compiled copy. It cannot run until the playbook is fixed.",
       "tooManyBody": "It calls more than {limit} playbooks. Reduce the playbooks it calls, then open it again."
+    },
+    "previewRun": {
+      "failed": "Couldn't start the run: {message}",
+      "hostPending": "Your desktop hasn't received the latest save yet. Try running again in a moment.",
+      "refused": "Your desktop couldn't start this run: {detail}",
+      "saveRefused": "Your desktop didn't accept the latest save, so nothing ran: {detail}"
     },
     "reproBanner": {
       "badge": "Isolated repro",

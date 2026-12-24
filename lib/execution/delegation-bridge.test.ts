@@ -15,6 +15,7 @@ import { acceptDelegation, recordDelegationRetry } from "./delegation"
 import {
   closeCompletionObligation,
   delegationStepId,
+  installDelegationBridge,
   maybeSettleDelegation,
   reconcileDelegationRuns,
   syncDelegationChildren,
@@ -339,5 +340,121 @@ describe("delegation bridge", () => {
     // The settled one is skipped entirely; the open one re-emits nothing new.
     expect(second.synced).toBe(1)
     expect(second.settled).toBe(0)
+  })
+
+  /** A delegation row as it stands, without the journal it would have come from. */
+  const root = (id: string, status: ExecutionRunStatus, updatedAt: number) => ({
+    id,
+    kind: "delegation" as const,
+    sourceId: id,
+    title: id,
+    status,
+    currentRevision: 0,
+    startedAt: updatedAt,
+    updatedAt,
+  })
+
+  it("reaches the oldest open delegation however many newer ones are parked", async () => {
+    await getDb().executionRuns.bulkAdd(
+      Array.from({ length: 205 }, (_, index) => root(`parked-${index}`, "waiting", 1_000 + index))
+    )
+    const { runId } = await acceptDelegation({ delegationId: "d-oldest", title: "Oldest" })
+    await child({ id: "c-oldest", parentRunId: runId, status: "completed" })
+    await getDb().executionRuns.update(runId, { updatedAt: 1 })
+
+    expect((await reconcileDelegationRuns()).settled).toBe(1)
+    expect((await getExecutionRun(runId))?.status).toBe("completed")
+  })
+
+  it("does not let one broken delegation keep the others from settling", async () => {
+    const broken = await acceptDelegation({ delegationId: "d-a-broken", title: "Broken" })
+    const fine = await acceptDelegation({ delegationId: "d-b-fine", title: "Fine" })
+    await child({ id: "c-broken", parentRunId: broken.runId, status: "failed" })
+    await child({ id: "c-fine", parentRunId: fine.runId, status: "completed" })
+    const append = runEventJournal.append.bind(runEventJournal)
+    const spy = jest
+      .spyOn(runEventJournal, "append")
+      .mockImplementation((runId, event) =>
+        runId === broken.runId && event.type === "run.recovery_required"
+          ? Promise.reject(new Error("corrupt journal"))
+          : append(runId, event)
+      )
+    try {
+      const result = await reconcileDelegationRuns()
+      expect(result).toMatchObject({ settled: 1, errors: [new Error("corrupt journal")] })
+      expect((await getExecutionRun(fine.runId))?.status).toBe("completed")
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  describe("the installed reconciler", () => {
+    const until = async (condition: () => Promise<boolean> | boolean) => {
+      for (let i = 0; i < 100; i++) {
+        if (await condition()) return
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      throw new Error("condition did not settle")
+    }
+
+    it("reads the open work on a change, never the history", async () => {
+      await getDb().executionRuns.bulkAdd(
+        Array.from({ length: 300 }, (_, index) => [
+          root(`old-${index}`, "completed", index),
+          { ...root(`old-child-${index}`, "completed", index), parentRunId: `old-${index}` },
+        ]).flat()
+      )
+      const { runId } = await acceptDelegation({ delegationId: "d-live", title: "Live" })
+      await child({ id: "c-live", parentRunId: runId, status: "running" })
+      const dispose = installDelegationBridge()
+      let read = 0
+      const count = (row: unknown) => {
+        read += 1
+        return row
+      }
+      try {
+        await until(async () => (await listExecutionRunEvents(runId)).length >= 2)
+        // Past the start-up passes.
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        getDb().executionRuns.hook("reading", count as never)
+        await getDb().executionRuns.update("c-live", { status: "completed" })
+        await until(
+          async () =>
+            (await getDb().executionRuns.where("id").equals(runId).first())?.status === "completed"
+        )
+        expect(read).toBeLessThan(200)
+      } finally {
+        getDb()
+          .executionRuns.hook("reading")
+          .unsubscribe(count as never)
+        dispose()
+      }
+    })
+
+    it("answers a change that lands while a pass is running", async () => {
+      const { runId } = await acceptDelegation({ delegationId: "d-busy", title: "Busy" })
+      await child({ id: "c-busy", parentRunId: runId, status: "running" })
+      const append = runEventJournal.append.bind(runEventJournal)
+      let release: () => void = () => undefined
+      const held = new Promise<void>((resolve) => (release = resolve))
+      const spy = jest.spyOn(runEventJournal, "append").mockImplementationOnce(async (...args) => {
+        const result = await append(...args)
+        // The child finishes after this pass has read it.
+        await getDb().executionRuns.update("c-busy", { status: "completed" })
+        await held
+        return result
+      })
+      const dispose = installDelegationBridge()
+      try {
+        await until(() => spy.mock.calls.length > 0)
+        // Longer than the reconciler waits to answer a change.
+        await new Promise((resolve) => setTimeout(resolve, 600))
+        release()
+        await until(async () => (await getExecutionRun(runId))?.status === "completed")
+      } finally {
+        dispose()
+        spy.mockRestore()
+      }
+    })
   })
 })

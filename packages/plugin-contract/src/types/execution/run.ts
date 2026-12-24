@@ -630,7 +630,12 @@ export interface ExecutionRunBinding {
   deliveryTarget?: ConversationDeliveryTarget
   recipientUserId?: string
   recipientTeamId?: string
-  deliveryMode: "native" | "card-edit" | "append" | "final-only"
+  /**
+   * How the run shows in this conversation. `none` shows nothing: the reply
+   * streams by itself, or the chat turned its progress card off. The binding
+   * still says which run the chat may find, stop, delegate or hand over.
+   */
+  deliveryMode: "native" | "card-edit" | "append" | "final-only" | "none"
   platformMessageId?: string
   presentationState?: Record<string, unknown>
   lastProjectedRevision: number

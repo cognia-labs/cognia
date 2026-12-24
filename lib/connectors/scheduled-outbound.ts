@@ -27,26 +27,27 @@ import {
   sessionPersonalSinkContext,
 } from "@/lib/execution/personal-sink"
 import {
+  createPreviewGate,
   createReplyStream,
   discloseReplyStreamText,
   discloseReplyStreamSegments,
 } from "./reply-stream"
 import { getBus } from "./bus"
-import { resolveBinding } from "./policy-resolve"
-import { resolveImEffectiveConfig } from "./effective-config"
+import { holdReplyAsDraft, readConversationReplyPolicy } from "./held-reply"
 import { registerTaskExecutor } from "@/lib/scheduler/task-scheduler"
-import { enqueueAuthorized, type OutboundAuthorization } from "@/lib/connectors/delivery-gateway"
+import {
+  enqueueAnswer,
+  enqueueAuthorized,
+  type OutboundAuthorization,
+} from "@/lib/connectors/delivery-gateway"
 import {
   taskPlanOrigin,
   type ActionReviewPlanOrigin,
 } from "@/lib/policy/action-review/plan-context"
-import { getAdapterInstance } from "@/lib/db/adapter-instances"
 import { getDb } from "@/lib/db/schema"
-import { readForResolution } from "@/lib/db/conversation-overrides"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { getSettings } from "@/lib/db/settings"
 import { resolveSendOptions, type InboxSendPolicy } from "@/lib/claude/build-options"
-import { resolveInboxSuppression } from "./policy-resolve"
 import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
 import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
@@ -477,29 +478,29 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   )
     return { success: false, error: "Callback delivery target belongs to another conversation" }
 
-  // ── Step 2: load adapter / override / character / settings ───────────
-  // All best-effort. Missing rows degrade gracefully — resolveSendOptions
-  // tolerates absent character/appSettings and the inbox policy reads
-  // optional fields.
+  // ── Step 2: load character / settings, and what the conversation allows ──
+  // The character and the settings are best-effort: resolveSendOptions
+  // tolerates their absence. The conversation's policy is not: without it
+  // nobody knows whether the AI may speak here.
   const effectiveCharacterId = characterId ?? session.characterId
-  const [adapterRow, overrideRow, appSettings, character] = await Promise.all([
-    getAdapterInstance(adapterId).catch(() => undefined),
-    readForResolution(conversationKey).catch(() => undefined),
+  const [appSettings, character] = await Promise.all([
     getSettings().catch(() => undefined),
     effectiveCharacterId
       ? resolveCharacterById(effectiveCharacterId).catch(() => undefined)
       : Promise.resolve(undefined),
   ])
-
-  // Same resolver the inbound turn uses, so the digest cannot reach a
-  // different conclusion about the same conversation. The mute half used to be
-  // adapter-only here: a muted CONVERSATION still had its digest composed, and
-  // the reply was only held at delivery.
-  const suppression = resolveInboxSuppression(adapterRow ?? {}, overrideRow)
+  const readPolicy = () => readConversationReplyPolicy(adapterId, conversationKey, character)
+  let policy: Awaited<ReturnType<typeof readPolicy>>
+  try {
+    policy = await readPolicy()
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) }
+  }
+  const { adapter: adapterRow, override: overrideRow, suppression } = policy
   const inboxPolicy: InboxSendPolicy = {
     quietHours: suppression.quietHours,
     muted: suppression.muted,
-    forcedMode: overrideRow?.mode,
+    ...(policy.permission === "none" ? { forcedMode: "manual" as const } : {}),
   }
 
   // Twin runtime injection (parity with runtime.ts ai-run + the in-app chat
@@ -529,23 +530,26 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
     ...(input.capabilityGrants?.length ? { capabilityGrants: input.capabilityGrants } : {}),
   })
 
-  // ── Step 3: suppression gate (quiet hours / muted / forced manual) ───
-  if (sendOptions.suppressedReason) {
+  // ── Step 3: suppression gate (quiet hours / muted / Silent) ──────────
+  const suppressed = async (
+    reason: NonNullable<typeof sendOptions.suppressedReason>
+  ): Promise<RunDigestResult> => {
     await appendAudit({
       adapterId,
       kind:
-        sendOptions.suppressedReason === "quiet_hours"
+        reason === "quiet_hours"
           ? "inbound.deferred_quiet_hours"
-          : sendOptions.suppressedReason === "muted"
+          : reason === "muted"
             ? "inbound.deferred_muted"
             : "inbound.deferred_manual_mode",
-      at: now,
+      at: Date.now(),
       conversationKey,
-      reason: sendOptions.suppressedReason,
+      reason,
       message: "scheduler:digest suppressed",
     })
-    return { success: true, output: { suppressed: sendOptions.suppressedReason } }
+    return { success: true, output: { suppressed: reason } }
   }
+  if (sendOptions.suppressedReason) return suppressed(sendOptions.suppressedReason)
 
   // ── Step 4: drive the AI turn (PII gate + capture) ──────────────────
   // The resolver minted this exact Host execution spec before capture. Keep
@@ -619,23 +623,9 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
         signal: elicitationController.signal,
       })
     : undefined
-  const binding = adapterRow
-    ? resolveBinding({
-        adapter: adapterRow,
-        character: character ?? null,
-        override: overrideRow ?? null,
-      })
-    : undefined
-  const axes =
-    adapterRow && binding
-      ? resolveImEffectiveConfig({
-          adapter: adapterRow,
-          override: overrideRow ?? null,
-          rule: null,
-          system: { mode: binding.mode, characterId: binding.characterId },
-        })
-      : undefined
+  const previewGate = createPreviewGate(adapterId, conversationKey)
   const replyStream = createReplyStream({
+    gate: previewGate,
     personalContext,
     conversationKey,
     adapter: getBus().getAdapter(adapterId),
@@ -650,8 +640,8 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
       input.authorization?.kind === "origin-reply" &&
       input.authorization.inboundConversationKey === conversationKey &&
       input.sourceTaskId?.startsWith("cb:") &&
-      axes?.autonomy.effective === "act" &&
-      axes.engagement.effective !== "human"
+      adapterRow &&
+      policy.permission === "send"
     ),
   })
   let captured: Awaited<ReturnType<DigestSendPromptFn>>
@@ -664,7 +654,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
         ? {
             onPartial: (text: string) => {
               const safeText = discloseReplyStreamText(text, character?.twinId)
-              replyStream.onPartial(safeText)
+              return replyStream.onPartial(safeText)
             },
           }
         : {}),
@@ -750,78 +740,100 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
     await replyStream?.cancel()
     return { success: false, error: "Scheduled digest aborted before delivery" }
   }
-  const capturedDeliverables = captured.deliverables ?? []
+  const deliverables = captured.deliverables ?? []
+  const parts = buildOutboundDeliverableGroups({
+    baseIdempotencyKey: idempotencyKey,
+    replyGroups: [outboundSegments],
+    deliverables,
+  })
+  if (parts.length === 0) {
+    await replyStream?.cancel()
+    return { success: false, error: "The turn ended without an answer to send" }
+  }
+  const request = {
+    conversationRef: deliveryTarget.conversationRef,
+    deliveryTarget,
+    segments: outboundSegments,
+    metadata: {
+      idempotencyKey,
+      ...(twinDisclosure ? { provenance: twinDisclosure.provenance } : {}),
+      scheduledTaskId: sourceTaskId,
+    },
+  }
+  const heldForReview = (draftId: string) =>
+    settle({
+      success: true,
+      output: { draftId, heldAsDraft: true, assistantMessageId: captured.messageId },
+    })
   try {
+    // The person may have changed the conversation while the turn ran: what
+    // counts is what they want when the answer would go out.
+    const latest = await readPolicy()
+    if (latest.permission === "none" || latest.suppression.muted) {
+      await replyStream?.cancel()
+      return settle(
+        await suppressed(latest.permission === "none" ? "manual_mode_override" : "muted")
+      )
+    }
+    if (policy.permission === "hold" || latest.permission === "hold") {
+      await replyStream?.cancel()
+      const draft = await holdReplyAsDraft({
+        adapter: getBus().getAdapter(adapterId),
+        conversationKey,
+        sessionId: session.id,
+        personalContext,
+        request: {
+          ...request,
+          segments: parts.flatMap((part) => part.segments),
+        },
+      })
+      if (!draft) return { success: false, error: "The draft was withheld for privacy" }
+      await appendAudit({
+        adapterId,
+        kind: "draft.prepared",
+        at: Date.now(),
+        conversationKey,
+        fields: {
+          draftId: draft.id,
+          scheduledTaskId: sourceTaskId,
+          assistantMessageId: captured.messageId,
+        },
+      }).catch(() => undefined)
+      return heldForReview(draft.id)
+    }
+
     const auth = input.authorization ?? {
       kind: "unattended" as const,
       ownerRef: `digest:${sourceTaskId ?? conversationKey}`,
       sessionId: session.id,
     }
-    const enqueueOpts = {
-      ...(input.signal ? { signal: input.signal } : {}),
-      executionContext: personalContext,
-    }
-    const delivered = await enqueueAuthorized(
-      {
+    const [delivered] = await enqueueAnswer(
+      parts.map((part) => ({
         adapterId,
         conversationKey,
         request: {
-          conversationRef: deliveryTarget.conversationRef,
-          deliveryTarget,
-          segments: outboundSegments,
+          ...request,
+          segments: part.segments,
           metadata: {
-            idempotencyKey:
-              capturedDeliverables.length > 0 ? `${idempotencyKey}:part:0` : idempotencyKey,
-            ...(replyStream ? { streamKey: replyStream.streamKey } : {}),
-            ...(twinDisclosure ? { provenance: twinDisclosure.provenance } : {}),
-            scheduledTaskId: sourceTaskId,
+            ...request.metadata,
+            idempotencyKey: part.idempotencyKey,
+            // Only the text finishes the preview.
+            ...(replyStream && !part.isDeliverable ? { streamKey: replyStream.streamKey } : {}),
           },
         },
-        source: "ai-run",
+        ...(previewGate.begun() && !part.isDeliverable ? { finishesPreview: true as const } : {}),
+        source: "ai-run" as const,
         authorization: auth,
         personalContext,
-      },
-      enqueueOpts
+      })),
+      {
+        ...(input.signal ? { signal: input.signal } : {}),
+        executionContext: personalContext,
+      }
     )
     if (delivered.kind === "drafted") {
       await replyStream?.cancel()
-      return settle({
-        success: true,
-        output: {
-          draftId: delivered.draft.id,
-          heldAsDraft: true,
-          assistantMessageId: captured.messageId,
-        },
-      })
-    }
-    if (capturedDeliverables.length > 0) {
-      const deliverableGroups = buildOutboundDeliverableGroups({
-        baseIdempotencyKey: idempotencyKey,
-        replyGroups: [],
-        deliverables: capturedDeliverables,
-      })
-      for (const group of deliverableGroups) {
-        await enqueueAuthorized(
-          {
-            adapterId,
-            conversationKey,
-            request: {
-              conversationRef: deliveryTarget.conversationRef,
-              deliveryTarget,
-              segments: group.segments,
-              metadata: {
-                idempotencyKey: group.idempotencyKey,
-                ...(twinDisclosure ? { provenance: twinDisclosure.provenance } : {}),
-                scheduledTaskId: sourceTaskId,
-              },
-            },
-            source: "ai-run",
-            authorization: auth,
-            personalContext,
-          },
-          enqueueOpts
-        )
-      }
+      return heldForReview(delivered.draft.id)
     }
     replyStream?.handoff()
     const job = delivered.job

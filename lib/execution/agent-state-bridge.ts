@@ -47,10 +47,9 @@ function assertCurrent(isCurrent: () => boolean): void {
  *
  * Exported because the Agent Team bridge needs the identical rules — the
  * `liveActivity` opt-out, the delivery-target resolution, and the idempotent
- * id — and a second copy would drift. Without a binding row the run-presentation
- * runner has nothing to project onto and `callback-authorization` rejects every
- * control callback with `run_conversation_mismatch`, so a run with no binding
- * is not merely uncarded: it is uncontrollable.
+ * id — and a second copy would drift. The opt-out hides the card
+ * (`deliveryMode: "none"`), it never drops the row: `/delegate`, `/handoff`,
+ * a typed stop and `callback-authorization` all find the chat's run by it.
  */
 export async function ensureConnectorRunBinding(
   runId: string,
@@ -62,7 +61,6 @@ export async function ensureConnectorRunBinding(
   if (!platformBinding) return
   const override = await readForResolution(platformBinding.conversationKey)
   assertCurrent(isCurrent)
-  if (override?.liveActivity === false) return
   const deliveryTarget =
     platformBinding.deliveryTarget ??
     (await getConnectorConversationState(platformBinding.conversationKey))?.deliveryTarget
@@ -79,7 +77,7 @@ export async function ensureConnectorRunBinding(
     adapterId: platformBinding.adapterId,
     conversationKey: platformBinding.conversationKey,
     status: "active",
-    deliveryMode: "native",
+    deliveryMode: override?.liveActivity === false ? "none" : "native",
     ...(deliveryTarget.sourceMessageId ? { sourceMessageId: deliveryTarget.sourceMessageId } : {}),
     deliveryTarget,
     lastProjectedRevision: 0,

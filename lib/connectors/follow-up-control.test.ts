@@ -146,17 +146,15 @@ describe("Lark follow-up controls", () => {
     )
   })
 
-  it("binds QQ stream control to the initiating user and still checks the actor and revision", async () => {
-    const inbound = {
-      ...event("停止"),
-      platform: "qq-official",
-      conversationRef: { platform: "qq-official", adapterId: binding.adapterId, scene: "c2c" },
-    } as NormalizedInboundEvent
+  // QQ streams its reply, and any chat may turn its progress card off.
+  it("stops a run that shows no card by name, for the person who asked", async () => {
+    const inbound = event("停止")
     const stream = {
       ...binding,
+      deliveryMode: "none" as const,
       recipientUserId: inbound.sender.remoteUserId,
       platformMessageId: undefined,
-      presentationState: { replyStreamKey: run.id },
+      presentationState: undefined,
     }
     const execute = jest.fn(async () => ({ accepted: false, reason: "unauthorized" }))
     const deps = {
@@ -168,13 +166,10 @@ describe("Lark follow-up controls", () => {
     }
     expect(
       await maybeHandleRunControlFollowUp(
-        { ...inbound, conversationRef: { ...inbound.conversationRef, scene: "group" } },
+        { ...inbound, channel: { ...inbound.channel, kind: "group" } },
         adapter,
         deps
       )
-    ).toBe(false)
-    expect(
-      await maybeHandleRunControlFollowUp({ ...inbound, platform: "telegram" }, adapter, deps)
     ).toBe(false)
     expect(
       await maybeHandleRunControlFollowUp(

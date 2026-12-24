@@ -1,5 +1,7 @@
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import {
+  createFrameSender,
+  createPreviewGate,
   createReplyStream,
   discloseReplyStreamText,
   discloseReplyStreamSegments,
@@ -10,6 +12,20 @@ jest.mock("./personal-delivery", () => ({
   ...jest.requireActual("./personal-delivery"),
   personalDeliveryNotice: jest.fn(async () => "Private content withheld"),
 }))
+
+const mockAdapterRow = jest.fn()
+const mockOverrideRow = jest.fn()
+jest.mock("@/lib/db/adapter-instances", () => ({
+  getAdapterInstance: (id: string) => mockAdapterRow(id),
+}))
+jest.mock("@/lib/db/conversation-overrides", () => ({
+  readForResolution: (key: string) => mockOverrideRow(key),
+}))
+beforeEach(() => {
+  mockAdapterRow.mockReset().mockResolvedValue({ id: "qq" })
+  mockOverrideRow.mockReset().mockResolvedValue(undefined)
+})
+const gate = () => createPreviewGate("qq", "qq-official:qq:user")
 
 function setup(enabled = true) {
   const checkPersonal = jest.fn(async () => ({ outcome: "allow" as const }))
@@ -30,6 +46,7 @@ function setup(enabled = true) {
   }
   const abort = new AbortController()
   const stream = createReplyStream({
+    gate: gate(),
     personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
     adapter,
     conversationRef,
@@ -58,6 +75,7 @@ it("snapshots common delivery intent for partials and cancellation", async () =>
   const h = setup()
   const sendOptions = { mode: "reengagement" as "reengagement" | "reply" }
   const stream = createReplyStream({
+    gate: gate(),
     personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
     adapter: h.adapter,
     conversationRef: h.conversationRef,
@@ -122,6 +140,7 @@ it("does not create previews for held products or unsupported scenes", () => {
   expect(h.stream).toBeUndefined()
   expect(
     createReplyStream({
+      gate: gate(),
       personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
       adapter: h.adapter,
       conversationRef: { ...h.conversationRef, scene: "group" },
@@ -153,8 +172,7 @@ it("coalesces pending frames and freshly checks the final frame", async () => {
       })
   )
   const first = h.stream!.onPartial("A")
-  await Promise.resolve()
-  await Promise.resolve()
+  while (!h.streamReply.mock.calls.length) await Promise.resolve()
   void h.stream!.onPartial("B")
   void h.stream!.onPartial("C")
   void h.stream!.onPartial("D")
@@ -198,4 +216,101 @@ it("does not emit frame 0 when cancelled while personal check is still pending (
   await Promise.all([partial, cancelling])
   expect(h.streamReply).not.toHaveBeenCalled()
   expect(h.cancelStreamReply).not.toHaveBeenCalled()
+})
+
+describe("quiet hours and muting while a reply is previewed", () => {
+  const nine = Date.UTC(2026, 0, 5, 21, 0)
+  const ten = Date.UTC(2026, 0, 5, 22, 30)
+  const quietHours = { from: "22:00", to: "07:00", tz: "UTC" }
+  let clock: jest.SpyInstance
+  beforeEach(() => {
+    clock = jest.spyOn(Date, "now").mockReturnValue(nine)
+    mockAdapterRow.mockResolvedValue({ id: "qq", quietHours })
+  })
+  afterEach(() => clock.mockRestore())
+
+  it("shows no frame of a reply whose first one falls in quiet hours", async () => {
+    const h = setup()
+    clock.mockReturnValue(ten)
+    await h.stream!.onPartial("Hello")
+    await h.stream!.captured()
+    expect(h.streamReply).not.toHaveBeenCalled()
+    await h.stream!.cancel()
+    expect(h.cancelStreamReply).not.toHaveBeenCalled()
+  })
+
+  it("goes on with a reply that began before them", async () => {
+    const h = setup()
+    await h.stream!.onPartial("Hello")
+    clock.mockReturnValue(ten)
+    await h.stream!.onPartial("Hello there")
+    expect(h.streamReply.mock.calls.map(([frame]) => frame.text)).toEqual(["Hello", "Hello there"])
+  })
+
+  it("stops at once when the chat or the bot is muted, and resumes after", async () => {
+    const h = setup()
+    await h.stream!.onPartial("One")
+    mockOverrideRow.mockResolvedValue({ muted: true })
+    await h.stream!.onPartial("One two")
+    mockOverrideRow.mockResolvedValue(undefined)
+    mockAdapterRow.mockResolvedValue({ id: "qq", muted: true })
+    await h.stream!.onPartial("One two three")
+    expect(h.streamReply).toHaveBeenCalledTimes(1)
+    mockAdapterRow.mockResolvedValue({ id: "qq" })
+    await h.stream!.onPartial("One two three four")
+    expect(h.streamReply).toHaveBeenCalledTimes(2)
+  })
+
+  it("reads the conversation's own hours, and says whether the preview began", async () => {
+    mockOverrideRow.mockResolvedValue({ quietHours: { from: "20:00", to: "21:30", tz: "UTC" } })
+    const own = gate()
+    await expect(own.admit()).resolves.toBe(false)
+    expect(own.begun()).toBe(false)
+    clock.mockReturnValue(ten)
+    await expect(own.admit()).resolves.toBe(true)
+    expect(own.begun()).toBe(true)
+  })
+
+  it("shows nothing when the settings cannot be read", async () => {
+    mockAdapterRow.mockRejectedValue(new Error("closed"))
+    await expect(gate().admit()).resolves.toBe(false)
+  })
+})
+
+describe("createFrameSender", () => {
+  it("sends one frame at a time, the newest text next, in order", async () => {
+    const releases: Array<() => void> = []
+    const send = jest.fn((_text: string) => new Promise<void>((resolve) => releases.push(resolve)))
+    const frames = createFrameSender(gate(), send)
+    const done = frames.offer("a")
+    await new Promise((resolve) => setImmediate(resolve))
+    void frames.offer("ab")
+    void frames.offer("abc")
+    releases.shift()!()
+    await new Promise((resolve) => setImmediate(resolve))
+    releases.shift()!()
+    await done
+    expect(send.mock.calls).toEqual([["a"], ["abc"]])
+  })
+
+  it("sends nothing once closed, not even a frame still being checked", async () => {
+    let answer: (row: unknown) => void = () => undefined
+    mockAdapterRow.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const send = jest.fn(async () => undefined)
+    const frames = createFrameSender(gate(), send)
+    void frames.offer("late")
+    const closed = frames.close()
+    answer({ id: "qq" })
+    await closed
+    await frames.offer("later")
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it("survives a frame the platform refused", async () => {
+    const send = jest.fn(async () => undefined).mockRejectedValueOnce(new Error("429"))
+    const frames = createFrameSender(gate(), send)
+    await frames.offer("a")
+    await frames.offer("ab")
+    expect(send).toHaveBeenCalledTimes(2)
+  })
 })

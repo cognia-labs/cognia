@@ -27506,18 +27506,19 @@
         "promoteConfirm": "此对话中的以下显式值将成为 Adapter 默认值，已有的对话覆盖不会被改写。",
         "promoteConfirmAction": "提升",
         "promoteConfirmTitle": "提升为 Adapter 默认值？",
+        "promoteNothing": "Adapter 已经是这些默认值，没有需要提升的内容。",
         "promotePermissionAction": "仍然提升",
         "promotePermissionConfirm": "本次提升会改变 Adapter 的内置 Skill 上限或写入类 Skill 二次确认默认值，并作用于所有未单独覆盖的对话。",
         "promotePermissionTitle": "此操作会影响其他对话",
         "promoteToAdapter": "提升为 Adapter 默认",
         "promoteToAdapterTitle": "仅提升支持的显式值，不改写已有对话覆盖",
+        "promotionBehaviour": "响应模式：{from} → {to}",
         "promotionFields": {
           "activationPolicy": "激活策略",
           "activationTtl": "激活有效期",
           "builtInSkillCeiling": "内置 Skill 上限",
           "character": "Character",
           "dispatchMode": "运行中调度模式",
-          "mode": "响应模式",
           "model": "Model",
           "muted": "静音",
           "provider": "Provider",
@@ -35841,10 +35842,6 @@
         "orientationPending": "正在检查屏幕方向锁定…",
         "orientationUnavailable": "此设备无法锁定屏幕方向",
         "orientationUnlock": "允许竖屏",
-        "previewFailed": "无法启动预览：{message}",
-        "previewHostPending": "桌面端尚未收到最新保存，请稍后再运行。",
-        "previewRefused": "桌面端无法启动此预览：{detail}",
-        "previewSaveRefused": "桌面端未接受最新保存，因此没有运行：{detail}",
         "previewStarted": "预览已开始。",
         "publicationInvalidated": "工作流已保存，但因可调用接口发生变化而自动下架。请重新发布以开放新契约。",
         "redo": "重做",
@@ -74604,6 +74601,7 @@
         "hint": "把该工作流发布为类型化可调用单元——agent 工具、类型化子工作流目标、技能。未保存的改动会先保存，发布的是已保存的工作流。用「手动触发」的输入结构与「输出」节点声明其接口。",
         "noVersions": "没有符合筛选条件的版本。",
         "notPublished": "未发布。以下仍可查看历史版本。",
+        "onHost": "该工作流在已配对的 Host 上运行。请在此保存修改，然后到 Host 上发布。",
         "preflight": {
           "credentials": "凭据",
           "eval": "评测 Eval",
@@ -74631,6 +74629,7 @@
         "publishedAs": "已发布为工具",
         "releaseNotes": "发布说明",
         "releaseNotesPlaceholder": "说明行为变化和评审证据",
+        "reloadLatest": "重新加载最新版本",
         "republish": "重新发布",
         "restoreConfirm": {
           "cancel": "取消",
@@ -74640,10 +74639,13 @@
           "title": "恢复历史版本到草稿？"
         },
         "restoreDraft": "恢复到草稿",
+        "retryTriggers": "重新更新触发器",
         "rollback": "回滚",
+        "savedElsewhere": "打开之后，该工作流又在其他地方保存过，因此没有发布任何内容。请先重新加载最新版本并确认。",
         "stagingBadge": "Staging",
         "stagingSummary": "Staging 版本 v{sequence} · 修订 {revision}",
         "title": "发布",
+        "triggersNotRegistered": "变更已生效，但触发器未能更新：{error}",
         "unknownAuthor": "未知",
         "unnamedVersion": "版本 {sequence}",
         "unpublish": "取消发布",
@@ -74839,7 +74841,18 @@
     "canvasToast": {
       "completed": "工作流执行完成",
       "exported": "已下载工作流 JSON",
-      "extracted": "已将选中节点提取为新的子工作流",
+      "extractRefused": {
+        "between": "“{step}”在选中的步骤之间运行，请一并选中。",
+        "empty": "请至少选中一个要提取的步骤。触发器和输出步骤会留在当前工作流中。",
+        "entry": "“{step}”不一定与其他选中的步骤同时运行，请把它前面的分支步骤一并选中。",
+        "exit": "“{step}”之后只有部分分支会继续运行，请把该分支的其余步骤一并选中。",
+        "loopControl": "“{step}”控制着它所在的循环，不能移出该循环。",
+        "loops": "选中的步骤分属不同的循环，请只选择同一个循环里的步骤。",
+        "previous": "“{step}”直接处理上一步的结果，请将这两个步骤一起提取，或都不提取。",
+        "trigger": "“{step}”的脚本读取了当前工作流的触发器，子工作流中没有这个触发器。"
+      },
+      "extracted": "已提取为“{name}”。请先发布它，再运行当前工作流。",
+      "extractedName": "{name}（提取）",
       "imageExportFailed": "导出工作流图片失败",
       "imageExported": "已下载工作流图片",
       "importFailed": "导入工作流 JSON 失败",
@@ -74855,7 +74868,7 @@
       "saveConflict": "该工作流已在其他编辑器中被保存。请先重新加载最新版本，避免覆盖他人改动。",
       "saveFailed": "保存工作流失败",
       "savedOk": "工作流已保存",
-      "startFailed": "启动运行失败",
+      "startedOnHost": "已在桌面端开始运行",
       "triggerRegistrationFailed": "工作流已保存，但触发器注册失败。启动时将重新尝试注册。",
       "waitingForHuman": "正在等待审批或人工输入"
     },
@@ -75179,12 +75192,17 @@
       "edge": {
         "edgeKind": {
           "approved": "已批准",
+          "conditional": "条件",
+          "conflict": "有冲突",
           "default": "默认",
-          "else": "否则",
           "error": "错误时",
           "false": "假",
+          "loop": "循环",
+          "ok": "通过",
+          "parallel": "并行",
+          "problems": "有问题",
           "rejected": "已拒绝",
-          "then": "然后",
+          "restacked": "已重排",
           "true": "真"
         },
         "editLabelHint": "双击编辑标签",
@@ -76553,6 +76571,9 @@
             "label": "数据集 ID",
             "placeholder": "evds_…"
           },
+          "judgeModel": {
+            "hint": "留空时使用评测设置中的裁判模型。"
+          },
           "k": {
             "hint": "每个用例的重复次数，用于 pass^k 可靠性。",
             "label": "重复次数（k）"
@@ -76562,9 +76583,8 @@
             "label": "运行标签"
           },
           "model": {
-            "hint": "聊天目标的模型 ID。",
-            "label": "模型",
-            "placeholder": "claude-opus-4-8"
+            "hint": "回答用例的模型。没有默认值，必须选择。",
+            "label": "模型"
           },
           "scorerIds": {
             "hint": "逗号分隔的评分器 ID。留空 = 全部评分器。",
@@ -79139,7 +79159,7 @@
       "import": {
         "button": "导入",
         "empty": "未找到有效的工作流",
-        "failed": "{count} 个文件导入失败",
+        "failed": "{count} 项导入失败",
         "success": "已导入 {count} 个工作流",
         "unresolvedReferences": "有 {count} 个外部子工作流引用在当前账户中未找到。"
       },
@@ -81495,6 +81515,12 @@
       "readOnlySave": "该工作流为只读。分离后才能保存修改。",
       "sourceUnavailable": "该工作流跟随的流程（{skillId}）已无法编译，当前显示的是上次编译的副本。修正流程之前无法运行。",
       "tooManyBody": "它调用了超过 {limit} 个流程。请减少它调用的流程后重新打开。"
+    },
+    "previewRun": {
+      "failed": "无法开始运行：{message}",
+      "hostPending": "桌面端尚未收到最新保存，请稍后再运行。",
+      "refused": "桌面端无法开始这次运行：{detail}",
+      "saveRefused": "桌面端未接受最新保存，因此没有运行：{detail}"
     },
     "reproBanner": {
       "badge": "隔离复现",

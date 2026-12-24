@@ -90,7 +90,7 @@ export function useImEffectiveConfig(
       system: {
         mode: binding.mode,
         characterId: binding.characterId,
-        modeSource: binding.modeSource === "conversation-override" ? undefined : binding.modeSource,
+        modeSource: binding.modeSource,
       },
       session,
       ...(scope ? { scope } : {}),

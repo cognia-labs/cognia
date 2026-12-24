@@ -1298,12 +1298,8 @@ it("withholds a newly tainted presentation before a native update or fallback ca
   expect(row.presentationState?.personalWithheld).toBe(true)
 })
 
-it("freezes the QQ stream control binding without posting a second progress or terminal message", async () => {
-  const stream = {
-    ...binding,
-    deliveryMode: "final-only" as const,
-    presentationState: { replyStreamKey: snapshot.runId },
-  }
+it("follows a run it may not show without posting progress or a terminal message", async () => {
+  const stream = { ...binding, deliveryMode: "none" as const }
   const deps = {
     checkPersonal: jest.fn(async () => true),
     deliverFallback: jest.fn(),

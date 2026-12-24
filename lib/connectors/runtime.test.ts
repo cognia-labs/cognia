@@ -2032,8 +2032,7 @@ describe("installRuntime — ai-run (streamReply weaving)", () => {
     expect(await getDb().executionRunBindings.toArray()).toMatchObject([
       {
         recipientUserId: event.sender.remoteUserId,
-        deliveryMode: "final-only",
-        presentationState: { replyStreamKey: jobs[0].request.metadata.streamKey },
+        deliveryMode: "none",
       },
     ])
     expect(h.cancelStreamReply).not.toHaveBeenCalled()
@@ -2068,6 +2067,39 @@ describe("installRuntime — ai-run (streamReply weaving)", () => {
         ])
       } finally {
         handlers.dispose()
+      }
+    }
+  )
+
+  it.each([
+    ["before its first frame", true, 0, undefined],
+    ["after its first frame", false, 2, true],
+  ])(
+    "treats quiet hours that begin %s as the reply's boundary",
+    async (_when, startsQuiet, frames, finishesPreview) => {
+      await seedAdapter("adapter_1")
+      const beginQuietHours = () =>
+        getDb().adapterInstances.update("adapter_1", {
+          quietHours: { from: "00:00", to: "23:59", tz: "UTC" },
+        })
+      const clock = jest
+        .spyOn(Date, "now")
+        .mockReturnValue(new Date("2026-01-05T12:00:00Z").getTime())
+      try {
+        const h = qqStreamHarness(async (_sid, _content, _opts, cap) => {
+          if (startsQuiet) await beginQuietHours()
+          await cap?.onPartial?.("Hello")
+          await beginQuietHours()
+          await cap?.onPartial?.("Hello wor")
+          return { text: "Hello world", messageId: "qq-quiet" }
+        })
+        await callHandler(qqEvent(), "ai-run")
+        expect(h.streamReply).toHaveBeenCalledTimes(frames)
+        const jobs = await getDb().outboundQueue.toArray()
+        expect(jobs.map((job) => job.finishesPreview)).toEqual([finishesPreview])
+        expect(h.cancelStreamReply).not.toHaveBeenCalled()
+      } finally {
+        clock.mockRestore()
       }
     }
   )
@@ -2179,7 +2211,7 @@ describe("installRuntime — ai-run (streamReply weaving)", () => {
 })
 
 describe("installRuntime — ai-run (live-activity card wiring)", () => {
-  it("keeps the durable journal but omits the IM binding when liveActivity is false", async () => {
+  it("hides the card but keeps the run findable in the chat when liveActivity is false", async () => {
     let receivedCap: { onEvent?: unknown } | undefined
     const capturing: RunAndCaptureFn = jest.fn(async (_sid, _content, _opts, cap) => {
       receivedCap = cap as typeof receivedCap
@@ -2219,8 +2251,8 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
       await getDb()
         .executionRunBindings.where("conversationKey")
         .equals("telegram:adapter_1:chat_liveoff")
-        .count()
-    ).toBe(0)
+        .toArray()
+    ).toMatchObject([{ status: "active", deliveryMode: "none" }])
     const audits = await getDb().connectorAudit.toArray()
     expect(audits.filter((a) => a.kind === "activity.card_dispatched")).toHaveLength(0)
   })
@@ -5630,8 +5662,9 @@ describe("installRuntime — ai-run Lark result card", () => {
         safeTitle: true,
       })
       const bindings = await getDb().executionRunBindings.toArray()
-      expect(bindings).toHaveLength(liveActivity ? 1 : 0)
-      if (liveActivity) expect(bindings[0].locale).toBe("zh-CN")
+      expect(bindings).toMatchObject([
+        { locale: "zh-CN", deliveryMode: liveActivity ? "native" : "none" },
+      ])
       const [job] = await getDb().outboundQueue.toArray()
       expect(groupFooterOf(cardPayloadOf(job))).toContain("用时")
     }
@@ -6946,6 +6979,59 @@ describe("installRuntime — Direct single-agent background Delegate (F5)", () =
       .equals(event.conversationKey)
       .toArray()
     expect(bindings.some((binding) => binding.runId === delegation?.id)).toBe(true)
+  })
+
+  it("lets the chat hand over and stop a delegation whose progress card is off", async () => {
+    const { installExecutionRunControlHandlers } = await import("@/lib/execution/control-handlers")
+    const { maybeHandleRunControlFollowUp } = await import("./follow-up-control")
+    const { handleHandoffCommand } = await import("./commands/handoff")
+    const event = makeEvent({ messageId: "m_f5_hidden" })
+    await seedAdapter(event.adapterId)
+    await upsertByConversationKey({
+      conversationKey: event.conversationKey,
+      sessionId: "sess_f5_hidden",
+      autonomy: "act",
+      engagement: "background",
+      mode: "auto",
+      liveActivity: false,
+    })
+    const handOff = jest.fn(async (_input: { runId: string }) => ({
+      handedOff: true,
+      interruptId: "i-1",
+    }))
+    const installed = installExecutionRunControlHandlers()
+    let stopReason: unknown
+    installRuntime(getBus(), {
+      runAndCapture: async (_sessionId, _prompt, _opts, cap) => {
+        await handleHandoffCommand({
+          event,
+          arg: "",
+          reply: async () => undefined,
+          deps: { handOff: handOff as never },
+        })
+        await maybeHandleRunControlFollowUp(
+          { ...event, messageId: "m_f5_hidden_stop", plainText: "/stop" },
+          (await getDb().adapterInstances.get(event.adapterId))!
+        )
+        stopReason = cap?.signal?.reason
+        throw new Error("stopped")
+      },
+    })
+
+    try {
+      await callHandler(event, "ai-run")
+      const delegation = (await getDb().executionRuns.toArray()).find(
+        (run) => run.kind === "delegation"
+      )
+      expect(handOff).toHaveBeenCalledWith(expect.objectContaining({ runId: delegation?.id }))
+      expect(stopReason).toBe("execution_run_stopped")
+      expect(delegation?.status).toBe("cancelled")
+      expect(
+        await getDb().executionRunBindings.where("runId").equals(delegation!.id).toArray()
+      ).toMatchObject([{ deliveryMode: "none" }])
+    } finally {
+      installed.dispose()
+    }
   })
 
   it("pauses cleanly on operator pause control without cancelling and lets resume continue the inbound job", async () => {

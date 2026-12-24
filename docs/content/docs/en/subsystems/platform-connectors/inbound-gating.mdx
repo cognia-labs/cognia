@@ -205,12 +205,12 @@ Before the policy runs, the bus resolves *which* policy, mode, and character app
 ```mermaid
 flowchart LR
   A["Layer 1<br/>AdapterInstanceRow<br/>(defaultMode / defaultCharacterId / trigger)"] --> M["mergeTrigger"]
-  B["Layer 2<br/>Character.platformDefaults<br/>(mode skipped / trigger partial)"] --> M
+  B["Layer 2<br/>Character.platformDefaults<br/>(mode / trigger partial)"] --> M
   C["Layer 3<br/>ConversationOverrideRow<br/>(mode / characterId / trigger)"] --> M
   M --> R["ResolvedBinding<br/>(mode, characterId, trigger)"]
 ```
 
-- **mode** — starts at `adapter.defaultMode` (`policy-resolve.ts:54`); the character layer is skipped (a `Character` has no `mode` field); `override.mode` wins last if defined (`policy-resolve.ts:57`).
+- **mode** — starts at `adapter.defaultMode` (`policy-resolve.ts:54`); then `character.platformDefaults.mode` if the character recommends one; `override.mode` wins last if defined. A mode from either upper layer also outranks the bot's `defaultAutonomy` / `defaultEngagement` (`resolveImEffectiveConfig`), so pass `modeSource` along with it.
 - **characterId** — starts at `adapter.defaultCharacterId` (`policy-resolve.ts:61`); character layer skipped; `override.characterId` wins last (`policy-resolve.ts:64`).
 - **trigger** — base is a shallow copy of `adapter.trigger` (`policy-resolve.ts:68`), then `character.platformDefaults.trigger` merges in (`policy-resolve.ts:71`), then `override.trigger` (`policy-resolve.ts:77`) — each via `mergeTrigger`.
 
@@ -236,7 +236,7 @@ function mergeTrigger(base: TriggerPolicy, patch: Partial<TriggerPolicy>): Trigg
 
 Routing reads the **composition axes**, not `mode`. `resolveImEffectiveConfig` resolves `autonomy` and `engagement` for the conversation (axis fields first, the legacy `mode` mirror as the fallback), `routeInboundFromComposition` decides whether the turn runs, and `toRouteDecision` projects that onto the five `RouteDecision`s the route handler speaks.
 
-`mode` is the stored compatibility mirror — `InboxSendPolicy.forcedMode` and the scheduled-digest path still speak it — but it is no longer an input. Deriving the axes from it forced `targetKind: "direct"` and made every axis a conversation actually stored inert: `setAssignee` and the SLA `switchMode` step both write axis fields, and `confirm` / `autopilot` have no legacy spelling at all.
+`mode` is the stored compatibility mirror — `InboxSendPolicy.forcedMode` still speaks it — but it is no longer an input. Deriving the axes from it forced `targetKind: "direct"` and made every axis a conversation actually stored inert: `setAssignee` and the SLA `switchMode` step both write axis fields, and `confirm` / `autopilot` have no legacy spelling at all.
 
 A row carrying only the mirror routes exactly as it did, which is why no backfill is owed:
 

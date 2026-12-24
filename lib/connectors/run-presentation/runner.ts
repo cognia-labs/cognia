@@ -78,7 +78,7 @@ export interface ProjectionDependencies {
   resolveQueueDepth?(binding: ExecutionRunBinding): Promise<number>
 }
 
-type FallbackDeliveryMode = Exclude<ExecutionRunBinding["deliveryMode"], "native">
+type FallbackDeliveryMode = Exclude<ExecutionRunBinding["deliveryMode"], "native" | "none">
 
 export interface FallbackDeliveryResult {
   ref: RunPresentationRef
@@ -350,9 +350,9 @@ export async function projectExecutionRunBinding(
   ) {
     return binding
   }
-  // QQ C2C owns the wire through streamReply and its queued final. The
-  // binding exists solely to route controls to that same live execution.
-  if (binding.presentationState?.replyStreamKey) {
+  // Nothing to show here: the reply streams by itself (QQ C2C), or the chat
+  // turned its card off. The binding only routes controls to the run.
+  if (binding.deliveryMode === "none") {
     const control: ExecutionRunBinding = {
       ...binding,
       status: TERMINAL.has(snapshot.status) ? "finished" : "active",
@@ -999,6 +999,7 @@ async function runHeartbeatExecutionRunBinding(bindingId: string): Promise<void>
   if (
     !binding ||
     (binding.status !== "active" && binding.status !== "degraded") ||
+    binding.deliveryMode === "none" ||
     (binding.deliveryMode === "final-only" && !binding.presentationState?.pendingMutation)
   ) {
     return

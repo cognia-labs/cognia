@@ -502,7 +502,7 @@ describe("agent state execution bridge", () => {
     expect(run?.latestSnapshot).toMatchObject({ kind: "plan", status: "cancelled" })
   })
 
-  it("does not create a presenter binding when live activity is disabled", async () => {
+  it("binds a run without showing it when live activity is disabled", async () => {
     const row = session("session-disabled")
     await upsertByConversationKey({
       conversationKey: row.platformBinding!.conversationKey,
@@ -514,7 +514,9 @@ describe("agent state execution bridge", () => {
 
     const runId = agentStateExecutionRunId("goal", "goal-disabled")
     expect(await getDb().executionRuns.get(runId)).toBeDefined()
-    expect(await getDb().executionRunBindings.where("runId").equals(runId).count()).toBe(0)
+    expect(await getDb().executionRunBindings.where("runId").equals(runId).toArray()).toMatchObject(
+      [{ status: "active", deliveryMode: "none" }]
+    )
   })
 
   it("journals local-only goal and plan runs without creating presenter bindings", async () => {

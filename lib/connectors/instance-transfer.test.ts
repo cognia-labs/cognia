@@ -233,6 +233,24 @@ describe("mutateAdapterInstanceOnHost", () => {
     expect(audit.at(-1)?.fields).toMatchObject({ source: "paired-device" })
   })
 
+  it("removes a field the device cleared, which crosses the wire as null", async () => {
+    const row = await createAdapterInstance({
+      ...(portableAdapterInstance(localRow()) as unknown as AdapterInstanceInput),
+      defaultAutonomy: "act",
+      defaultTeamId: "squad-1",
+    })
+    const configured = await mutateAdapterInstanceOnHost({
+      operation: "configure",
+      operationId: OPERATION,
+      id: row.id,
+      patch: { defaultMode: "manual", defaultAutonomy: null, defaultTeamId: null },
+    })
+    expect(configured).toMatchObject({ defaultMode: "manual" })
+    const stored = (await getAdapterInstance(row.id))!
+    expect(stored).not.toHaveProperty("defaultAutonomy")
+    expect(stored).not.toHaveProperty("defaultTeamId")
+  })
+
   // ADR-0239: a paired device's edit of the recipient list, under its lease.
   it("configures the recipient list through its validated writer", async () => {
     const row = await createAdapterInstance(

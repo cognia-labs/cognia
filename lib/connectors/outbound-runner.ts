@@ -1319,7 +1319,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       mutedAuditedJobs.delete(job.id)
 
       const effectiveQuietHours = suppression.quietHours
-      if (effectiveQuietHours) {
+      if (effectiveQuietHours && !job.finishesPreview) {
         const { from, to, tz } = effectiveQuietHours
         if (isInQuietRange(now, from, to, tz)) {
           const deferMs = msUntilQuietRangeEnd(now, to, tz)
@@ -1992,6 +1992,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         }
         if (
           liveSuppression.quietHours &&
+          !job.finishesPreview &&
           isInQuietRange(
             wireNow,
             liveSuppression.quietHours.from,

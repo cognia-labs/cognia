@@ -53,7 +53,12 @@ function makeAdapter(id: string, send: () => Promise<OutboundResult>): PlatformA
  * `pending` forever — the runner was correct and the test was asking it to
  * dispatch work that, on its clock, had not been scheduled yet.
  */
-async function enqueue(adapterId: string, conversationKey: string, now: number) {
+async function enqueue(
+  adapterId: string,
+  conversationKey: string,
+  now: number,
+  extra: { finishesPreview?: true } = {}
+) {
   const [row] = await enqueueOutboundMany(
     [
       {
@@ -65,6 +70,7 @@ async function enqueue(adapterId: string, conversationKey: string, now: number) 
           metadata: { idempotencyKey: crypto.randomUUID() },
         },
         source: "ai-run",
+        ...extra,
       },
     ],
     { now }
@@ -172,6 +178,27 @@ describe("quiet hours adapter", () => {
     expect(job.nextAttemptAt).toBeGreaterThan(fixedNow)
     const adapter = adapters.get(adapterId)!
     expect(adapter.send).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["finishes a reply the chat already shows", { muted: false }, "sent"],
+    ["but holds it in a muted chat", { muted: true }, "failed"],
+  ])("%s", async (_what, row, status) => {
+    const adapterId = `adp_preview_${status}`
+    const fixedNow = new Date("2024-05-01T12:00:00Z").getTime()
+    adapterInstanceOverride = { ...row, quietHours: { from: "00:00", to: "23:59", tz: "UTC" } }
+    await enqueue(adapterId, "tg:quiet:preview", fixedNow, { finishesPreview: true })
+
+    await runForTicks(
+      new Map([[adapterId, makeAdapter(adapterId, async () => ({ ok: true }))]]),
+      () => fixedNow,
+      30
+    )
+
+    const jobs = await getDb()
+      .outboundQueue.filter((job) => job.adapterId === adapterId)
+      .toArray()
+    expect(jobs.map((job) => job.status)).toEqual([status])
   })
 
   it("delivers normally when outside quiet window", async () => {

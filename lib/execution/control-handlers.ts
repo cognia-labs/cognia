@@ -7,6 +7,7 @@
  */
 
 import {
+  currentRunBinding,
   finishExecutionRunInterrupt,
   getExecutionRun,
   listChildExecutionRuns,
@@ -699,7 +700,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
         .toArray()
       if (pendingInterrupts.some((row) => row.type === "human_handoff")) {
         const bindings = await listExecutionRunBindings(command.runId)
-        const binding = bindings.find((candidate) => candidate.status === "active") ?? bindings[0]
+        const binding = currentRunBinding(bindings)
         if (binding) {
           const { setAssignee } = await import("@/lib/db/conversation-overrides")
           await setAssignee(binding.conversationKey, null, {

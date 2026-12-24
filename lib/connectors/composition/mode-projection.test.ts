@@ -4,6 +4,7 @@ import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/pol
 import {
   authorityFromApprovalMode,
   autonomyFromConnectorMode,
+  botBehaviourFrom,
   connectorModeFromComposition,
   engagementFromConnectorMode,
   projectStoredMode,
@@ -120,5 +121,46 @@ describe("projectStoredMode", () => {
     })
     expect(projected.autonomy).toBe("act")
     expect(projected.engagement).toBe("human")
+  })
+})
+
+describe("botBehaviourFrom", () => {
+  const delegating = {
+    defaultMode: "auto",
+    defaultAutonomy: "act",
+    defaultEngagement: "background",
+  } as const
+
+  it("replaces the bot's whole behaviour when the conversation pins a mode", () => {
+    expect(botBehaviourFrom({ mode: "manual" }, delegating, "direct")).toEqual({
+      defaultMode: "manual",
+      defaultAutonomy: undefined,
+      defaultEngagement: undefined,
+    })
+    // The cleared keys must be present, or the old values survive the write.
+    expect(Object.keys(botBehaviourFrom({ mode: "auto" }, delegating, "direct")!)).toEqual([
+      "defaultMode",
+      "defaultAutonomy",
+      "defaultEngagement",
+    ])
+  })
+
+  it.each([
+    [{ autonomy: "suggest" }, "draft", "suggest", "background"],
+    [{ autonomy: "observe" }, "manual", "observe", "background"],
+    [{ engagement: "human" }, "manual", "act", "human"],
+  ] as const)(
+    "changes only the axis %j pins, and mirrors it",
+    (pinned, mode, autonomy, engagement) => {
+      expect(botBehaviourFrom(pinned, delegating, "direct")).toEqual({
+        defaultMode: mode,
+        defaultAutonomy: autonomy,
+        defaultEngagement: engagement,
+      })
+    }
+  )
+
+  it("has nothing to say for a conversation that follows its bot", () => {
+    expect(botBehaviourFrom({}, delegating, "direct")).toBeNull()
   })
 })

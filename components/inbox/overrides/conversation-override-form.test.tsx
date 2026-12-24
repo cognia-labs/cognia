@@ -11,6 +11,10 @@ import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { __setInboxWriteRouteDepsForTests } from "@/lib/connectors/inbox-writes/route"
+import { resolveImEffectiveConfig } from "@/lib/connectors/effective-config"
+import { toast } from "sonner"
+
+jest.mock("sonner", () => ({ toast: { info: jest.fn(), error: jest.fn(), success: jest.fn() } }))
 
 // Every write in this form goes through the cross-shell inbox-write facade,
 // which resolves to "unavailable" under jsdom because the test shell declares
@@ -998,6 +1002,163 @@ describe("ConversationOverrideForm", () => {
     expect(await getDb().conversationOverrides.get(initial.id)).toEqual(initial)
   })
 
+  describe("promoting the response mode", () => {
+    const key = "lark:lark-1:oc_promote"
+    async function open(
+      bot: Record<string, unknown>,
+      override: Partial<ConversationOverrideRow>
+    ): Promise<ReturnType<typeof userEvent.setup>> {
+      await getDb().adapterInstances.put({
+        id: "lark-1",
+        type: "lark",
+        displayName: "Bot",
+        enabled: true,
+        settings: {},
+        trigger: { rules: [], blockers: [], storeUnmatchedInDraftMode: false },
+        defaultMode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+        ...bot,
+      } as never)
+      const user = userEvent.setup()
+      renderForm(
+        <ConversationOverrideForm
+          adapterId="lark-1"
+          conversationKey={key}
+          sessionId="s_promote"
+          initialRow={{
+            id: "co-promote",
+            conversationKey: key,
+            sessionId: "s_promote",
+            createdAt: 0,
+            updatedAt: 0,
+            ...override,
+          }}
+        />
+      )
+      // The bot's own row decides what the preset row and the diff start from.
+      await screen.findByTestId("conversation-trigger-override")
+      await user.click(screen.getByTestId("conv-override-promote-to-adapter"))
+      return user
+    }
+    /** What a conversation that pins nothing resolves to. */
+    async function inherited() {
+      const adapter = (await getDb().adapterInstances.get("lark-1"))!
+      const { autonomy, engagement } = resolveImEffectiveConfig({
+        adapter,
+        override: null,
+        rule: null,
+        system: { mode: adapter.defaultMode },
+      })
+      return [autonomy.effective, engagement.effective]
+    }
+
+    it.each([
+      [
+        "Assistant",
+        { mode: "auto", autonomy: "act" },
+        "Response mode: Delegate → Assistant",
+        ["act", "inline"],
+      ],
+      [
+        "Silent",
+        { mode: "manual", autonomy: "observe", engagement: "human" },
+        "Response mode: Delegate → Silent",
+        ["observe", "human"],
+      ],
+      [
+        "Silent by mode alone",
+        { mode: "manual" },
+        "Response mode: Delegate → Silent",
+        ["observe", "human"],
+      ],
+    ])("replaces a Delegate bot's behaviour with %s", async (_name, override, line, expected) => {
+      const user = await open(
+        { defaultAutonomy: "act", defaultEngagement: "background" },
+        override as Partial<ConversationOverrideRow>
+      )
+      const dialog = await screen.findByTestId("conv-override-promote-confirm")
+      expect(
+        within(dialog)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual([line])
+      await user.click(within(dialog).getByTestId("conv-override-promote-confirm-confirm"))
+      await waitFor(async () => expect(await inherited()).toEqual(expected))
+    })
+
+    it("keeps the bot's other axis when the conversation pins only one", async () => {
+      const user = await open(
+        { defaultAutonomy: "act", defaultEngagement: "background" },
+        { autonomy: "suggest" }
+      )
+      const dialog = await screen.findByTestId("conv-override-promote-confirm")
+      await user.click(within(dialog).getByTestId("conv-override-promote-confirm-confirm"))
+      await waitFor(async () => expect(await inherited()).toEqual(["suggest", "background"]))
+      expect(await getDb().adapterInstances.get("lark-1")).toMatchObject({ defaultMode: "draft" })
+    })
+
+    it("says so when the bot already behaves this way", async () => {
+      await open(
+        { defaultMode: "manual", defaultAutonomy: "observe", defaultEngagement: "human" },
+        { mode: "manual", autonomy: "observe", engagement: "human" }
+      )
+      await waitFor(() =>
+        expect(toast.info).toHaveBeenCalledWith(
+          "The adapter already has these defaults. There is nothing to promote."
+        )
+      )
+      expect(screen.queryByTestId("conv-override-promote-confirm")).toBeNull()
+    })
+  })
+
+  describe("which presets the target being edited allows", () => {
+    const pick = async (
+      user: ReturnType<typeof userEvent.setup>,
+      testId: string,
+      option: string
+    ) => {
+      await user.click(screen.getByTestId(testId))
+      await user.click(await screen.findByRole("option", { name: option }))
+    }
+    const assistant = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByTestId("behavior-mode"))
+      const option = await screen.findByRole("option", { name: /^Assistant/ })
+      const disabled = option.getAttribute("aria-disabled") === "true"
+      await user.keyboard("{Escape}")
+      return disabled ? "unavailable" : "available"
+    }
+
+    it("follows the unsaved target both ways, and the bot's own when inherited", async () => {
+      await getDb().adapterInstances.put({
+        id: "lark-1",
+        type: "lark",
+        displayName: "Bot",
+        enabled: true,
+        settings: {},
+        trigger: { rules: [], blockers: [], storeUnmatchedInDraftMode: false },
+        defaultMode: "auto",
+        defaultTeamId: "squad-1",
+        createdAt: 0,
+        updatedAt: 0,
+      } as never)
+      const user = userEvent.setup()
+      renderForm(
+        <ConversationOverrideForm
+          adapterId="lark-1"
+          conversationKey="lark:lark-1:oc_target"
+          sessionId="s_target"
+        />
+      )
+      await screen.findByTestId("conversation-trigger-override")
+      expect(await assistant(user)).toBe("unavailable")
+      await pick(user, "conv-override-target", "Direct Agent")
+      expect(await assistant(user)).toBe("available")
+      await pick(user, "conv-override-target", "Workflow")
+      expect(await assistant(user)).toBe("unavailable")
+    })
+  })
+
   /**
    * `ConversationOverrideRow.trigger` was declared, merged by `resolveBinding`
    * and evaluated by the bus, and nothing in the product could set it. The
@@ -1372,6 +1533,7 @@ describe("ConversationOverrideForm: sections", () => {
       enabled: true,
       settings: {},
       owner: { kind: "remote-host", hostId: "host-mac-mini", hostLabel: "Mac mini Host" },
+      defaultTeamId: "squad-deleted",
       createdAt: 1,
       updatedAt: 1,
     } as never)
@@ -1405,7 +1567,6 @@ describe("ConversationOverrideForm: sections", () => {
         adapterId="lark-1"
         conversationKey="lark:lark-1:oc_delegate"
         sessionId="s_delegate"
-        effectiveTargetKind="team"
         initialRow={{
           id: "co_del",
           conversationKey: "lark:lark-1:oc_delegate",
@@ -1495,7 +1656,6 @@ describe("ConversationOverrideForm: sections", () => {
         adapterId="lark-healthy"
         conversationKey="lark:lark-healthy:oc_ready"
         sessionId="s_ready"
-        effectiveTargetKind="direct"
         initialRow={{
           id: "co_ready",
           conversationKey: "lark:lark-healthy:oc_ready",

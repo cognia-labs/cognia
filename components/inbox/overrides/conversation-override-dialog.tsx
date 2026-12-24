@@ -72,7 +72,6 @@ export function ConversationOverrideDialog(props: ConversationOverrideDialogProp
             effectiveConfig?.behavior.activeRunDispatchMode.source ?? "system-default",
           activationTtlHours: effectiveConfig?.behavior.activationTtlMs.source ?? "system-default",
         }}
-        effectiveTargetKind={effectiveConfig?.target.effective.kind}
         onDone={() => onOpenChange(false)}
         onCancel={() => onOpenChange(false)}
       />

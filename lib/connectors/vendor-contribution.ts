@@ -26,7 +26,6 @@ import type {
 import type { TransportMode } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
 import type {
-  ConversationReference,
   NormalizedInboundEvent,
   ParsedConversationKey,
 } from "@cognia/plugin-contract/types/connectors/event"
@@ -339,8 +338,6 @@ export interface ConnectorVendorContribution {
   ): Promise<MessageSegment>
   /** The agent-run reply (`runtime.ts`). */
   readonly reply?: {
-    /** A streamed reply can accept typed controls without a platform message ID. */
-    acceptsStreamControl?(conversation: ConversationReference): boolean
     /** The turn's locale from the asker's message and the app language. */
     turnLocale?(text: string, language: string | undefined): Promise<string>
     /** Whether the run's presentation title is the message's first line. */

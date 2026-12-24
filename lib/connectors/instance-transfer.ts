@@ -440,9 +440,10 @@ export async function mutateAdapterInstanceOnHost(raw: unknown) {
 
   const existing = await getAdapterInstance(core.id)
   if (!existing) throw new Error(`adapter_instance_missing: no connector with id ${core.id}`)
-  const { outboundRecipients, ...patch } = pickPortable(core.patch) as AdapterInstancePatch & {
-    outboundRecipients?: unknown
-  }
+  // `null` is how a cleared field crosses the wire (`host-instance-writer`).
+  const { outboundRecipients, ...patch } = Object.fromEntries(
+    Object.entries(pickPortable(core.patch)).map(([field, value]) => [field, value ?? undefined])
+  ) as AdapterInstancePatch & { outboundRecipients?: unknown }
   // `updateAdapterConfigSection` refuses a placeholder and writes the audit
   // breadcrumb a settings card writes, so a change from a paired device is as
   // visible as one made at the host.

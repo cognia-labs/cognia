@@ -67,8 +67,8 @@ export interface ConversationBehaviorEditorProps {
   onChange: (next: ConversationBehaviorValue) => void
   sources?: Partial<Record<keyof ConversationBehaviorValue, string>>
   /**
-   * The execution target this scope resolves to. Only `delegate` depends on
-   * it — background work needs a team or workflow to carry it.
+   * The execution target this scope resolves to, unsaved edits included. Only
+   * `assistant` depends on it: a bound team or workflow never answers inline.
    */
   targetKind?: ImTargetKind
 }

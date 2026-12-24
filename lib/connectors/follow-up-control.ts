@@ -11,7 +11,6 @@ import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import { getExecutionRun } from "@/lib/db/execution-runs"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
-import { connectorVendor } from "./vendor-contribution"
 import { executeRunControlCommand, type RunControlResult } from "@/lib/execution/run-control"
 import {
   matchFollowUpItem,
@@ -213,10 +212,10 @@ export async function maybeHandleRunControlFollowUp(
   }> = []
   for (const binding of bindings) {
     if (selectedRunId && binding.runId !== selectedRunId) continue
-    if (binding.presentationState?.replyStreamKey) {
+    if (binding.deliveryMode === "none") {
+      // No card carries the verbs, so the two that need none work by name.
       if (
-        !connectorVendor(event.platform)?.reply?.acceptsStreamControl?.(event.conversationRef) ||
-        binding.recipientUserId !== event.sender.remoteUserId ||
+        (binding.recipientUserId && binding.recipientUserId !== event.sender.remoteUserId) ||
         event.replyTo
       )
         continue
@@ -350,7 +349,7 @@ export async function maybeHandleRunControlFollowUp(
           `rejected:${result.reason ?? "unknown"}`,
           personalSinkHost.explicitHostPersonalSinkContext("fixed-notice")
         )
-      } else if (binding.presentationState?.replyStreamKey) {
+      } else if (binding.deliveryMode === "none") {
         await reply(
           deps,
           event,

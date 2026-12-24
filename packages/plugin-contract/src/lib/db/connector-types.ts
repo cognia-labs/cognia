@@ -766,6 +766,13 @@ export interface OutboundJobRow {
    * bot. Non-indexed column.
    */
   proactivePushKey?: string
+  /**
+   * This message completes a live preview the chat already shows, so quiet
+   * hours that begin in the meantime do not hold it: half an answer until
+   * morning helps nobody. Muting still does. Not kept over a reroute, where
+   * the sibling bot has no such preview. Non-indexed column.
+   */
+  finishesPreview?: true
 }
 
 export interface OutboundJobAuthorizationProvenance {

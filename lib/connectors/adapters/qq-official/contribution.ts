@@ -10,9 +10,6 @@ import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contri
 
 export const qqOfficialContribution: ConnectorVendorContribution = {
   platform: "qq-official",
-  reply: {
-    acceptsStreamControl: (conversation) => conversation.scene === "c2c",
-  },
   // QQ-12: bot apps scope a group's id per app, and a bound app may also see
   // a shared `union_group_openid`. An operator links two apps' conversations
   // of one group explicitly (`./group-links.ts`); nothing is ever merged.

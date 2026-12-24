@@ -125,6 +125,19 @@ describe("createHostAdapterInstanceWriter", () => {
     )
   })
 
+  it("tells the Host about a cleared field, never about a required one", async () => {
+    const { writer, call } = setup()
+    await writer.configure("lark-1", {
+      defaultMode: "manual",
+      defaultAutonomy: undefined,
+      displayName: undefined,
+    })
+    expect(call).toHaveBeenLastCalledWith(
+      ADAPTER_INSTANCE_MUTATE,
+      expect.objectContaining({ patch: { defaultMode: "manual", defaultAutonomy: null } })
+    )
+  })
+
   it("removes on the Host and forgets a pending start", async () => {
     const { writer, call } = setup()
     await writer.create(row)

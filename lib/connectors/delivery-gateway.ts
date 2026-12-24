@@ -430,6 +430,18 @@ export class ConnectorDeliveryGateway {
   }
 
   /**
+   * One answer sent in parts (its text, then a job for each file). They are
+   * queued together, or held together as one draft: a person who approves the
+   * text must see the files that belong to it.
+   */
+  async enqueueAnswer(
+    parts: readonly GovernedEnqueueInput[],
+    options?: OutboundEnqueueOptions
+  ): Promise<EnqueueGovernedResult[]> {
+    return this.deliver(parts, options, { oneDraft: true })
+  }
+
+  /**
    * Send one frame of a stream (`streamReply`), which no plan covers: a
    * stream names no conversation the host can check, and sends one frame per
    * update, so it can be neither planned nor drafted. Under enforcement it
@@ -810,7 +822,8 @@ export class ConnectorDeliveryGateway {
 
   private async deliver(
     inputs: readonly GovernedEnqueueInput[],
-    options?: OutboundEnqueueOptions
+    options?: OutboundEnqueueOptions,
+    { oneDraft = false }: { oneDraft?: boolean } = {}
   ): Promise<EnqueueGovernedResult[]> {
     options?.signal?.throwIfAborted()
     if (inputs.length === 0) return []
@@ -918,8 +931,13 @@ export class ConnectorDeliveryGateway {
       throw new ConnectorDeliveryDeniedError(inputs[refused].source, decision.reason)
     }
 
+    // Parts sent somewhere else (narrowed to a person) are not this answer's.
+    const together =
+      oneDraft &&
+      decisions.some((decision) => decision.action === "draft") &&
+      inputs.every((input) => input.conversationKey === inputs[0].conversationKey)
     const sends = inputs.flatMap((input, index) =>
-      decisions[index].action === "send" ? [index] : []
+      decisions[index].action === "send" && !together ? [index] : []
     )
     for (const index of sends) this.assertPiiDecision(inputs[index])
 
@@ -987,7 +1005,14 @@ export class ConnectorDeliveryGateway {
 
     for (const [index, decision] of decisions.entries()) {
       if (decision.action !== "draft") continue
-      const input = inputs[index]
+      // Every part of a held answer is in its one draft already.
+      if (results[index]) continue
+      const input = together
+        ? withSegments(
+            inputs[index],
+            inputs.flatMap((part) => part.request.segments)
+          )
+        : inputs[index]
       options?.signal?.throwIfAborted()
       const draftPersonal = await checkPersonalSink(
         input.personalContext,
@@ -1021,7 +1046,8 @@ export class ConnectorDeliveryGateway {
           ? { postApprovalAction: input.draftPostApprovalAction }
           : {}),
       })
-      results[index] = { kind: "drafted", draft }
+      if (together) results.fill({ kind: "drafted", draft })
+      else results[index] = { kind: "drafted", draft }
       await this.auditWithheld(input, "outbound.drafted", decision.receipt, { draftId: draft.id })
     }
 
@@ -1097,6 +1123,13 @@ export class ConnectorDeliveryGateway {
   }
 }
 
+function withSegments(
+  input: GovernedEnqueueInput,
+  segments: GovernedEnqueueInput["request"]["segments"]
+): GovernedEnqueueInput {
+  return { ...input, request: { ...input.request, segments } }
+}
+
 let singleton: ConnectorDeliveryGateway | null = null
 
 export function getConnectorDeliveryGateway(): ConnectorDeliveryGateway {
@@ -1120,17 +1153,25 @@ export function forwardGoverned(input: GovernedForwardInput): Promise<OutboundRe
   return getConnectorDeliveryGateway().forward(input)
 }
 
-/** Function seam for an automated delivery the policy may hold as a draft. */
 /** {@link ConnectorDeliveryGateway.urgent} on the shared gateway. */
 export function urgentGoverned(input: GovernedUrgentInput): Promise<OutboundResult> {
   return getConnectorDeliveryGateway().urgent(input)
 }
 
+/** Function seam for an automated delivery the policy may hold as a draft. */
 export function enqueueAuthorized(
   input: GovernedEnqueueInput,
   options?: OutboundEnqueueOptions
 ): Promise<EnqueueGovernedResult> {
   return getConnectorDeliveryGateway().enqueueAuthorized(input, options)
+}
+
+/** Function seam for one answer in parts ({@link ConnectorDeliveryGateway.enqueueAnswer}). */
+export function enqueueAnswer(
+  parts: readonly GovernedEnqueueInput[],
+  options?: OutboundEnqueueOptions
+): Promise<EnqueueGovernedResult[]> {
+  return getConnectorDeliveryGateway().enqueueAnswer(parts, options)
 }
 
 /** Batch variant used by fan-out paths to share one persistence transaction and wake. */

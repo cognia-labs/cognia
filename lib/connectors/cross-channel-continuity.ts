@@ -11,6 +11,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ConnectorCallbackBindingRow } from "@/lib/db/connector-types"
+import { readForResolution } from "@/lib/db/conversation-overrides"
 import { getDb } from "@/lib/db/schema"
 import { syncGoalExecutionRun } from "@/lib/execution/agent-state-bridge"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
@@ -190,6 +191,7 @@ export async function migrateSessionContinuityToPrivateDm(
   // 3. D12-06: Atomically write the new DM binding and disable old channel
   // bindings inside ONE rw transaction so a failure writing the new binding
   // never leaves the run detached from its previous channel.
+  const showsCards = (await readForResolution(event.conversationKey))?.liveActivity !== false
   for (const run of activeRuns) {
     const targetBindingId = executionBindingId(run.id, event.adapterId, event.conversationKey)
     await db.transaction("rw", db.executionRunBindings, async () => {
@@ -202,7 +204,7 @@ export async function migrateSessionContinuityToPrivateDm(
         adapterId: event.adapterId,
         conversationKey: event.conversationKey,
         status: "active",
-        deliveryMode: "native",
+        deliveryMode: showsCards ? "native" : "none",
         ...(deliveryTarget.sourceMessageId
           ? { sourceMessageId: deliveryTarget.sourceMessageId }
           : {}),

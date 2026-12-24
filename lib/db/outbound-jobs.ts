@@ -285,6 +285,8 @@ export interface EnqueueInput {
   authorizationProvenance?: OutboundJobAuthorizationProvenance
   /** See {@link OutboundJobRow.proactivePushKey}. */
   proactivePushKey?: OutboundJobRow["proactivePushKey"]
+  /** See {@link OutboundJobRow.finishesPreview}. */
+  finishesPreview?: OutboundJobRow["finishesPreview"]
   /** Written atomically with the job; receipt failure aborts the enqueue. */
   receipt?: ActionReviewReceiptRow
 }
@@ -455,6 +457,7 @@ export async function enqueueOutboundMany(
               ? { authorizationProvenance: input.authorizationProvenance }
               : {}),
             ...(input.proactivePushKey ? { proactivePushKey: input.proactivePushKey } : {}),
+            ...(input.finishesPreview ? { finishesPreview: true as const } : {}),
             ...(typeof input.expiresAt === "number" && Number.isFinite(input.expiresAt)
               ? { expiresAt: input.expiresAt }
               : {}),

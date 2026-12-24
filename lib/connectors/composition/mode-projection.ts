@@ -11,10 +11,9 @@
  *
  *   - **read** — a stored row without axis fields still resolves, so no
  *     backfill is owed and an unmigrated deployment behaves identically.
- *   - **write** — every axis write mirrors `mode` back, so an older client, an
- *     export, and the scheduled-digest path (which reads `mode` through
- *     `InboxSendPolicy.forcedMode` and has no mode router of its own) keep
- *     working. That is what makes a rollback need no reverse migration.
+ *   - **write** — every axis write mirrors `mode` back, so an older client and
+ *     an export keep working. That is what makes a rollback need no reverse
+ *     migration.
  *
  * The mirror is deliberately lossy in one direction only: `confirm` and
  * `autopilot` have no legacy spelling and both mirror to `auto`, because both
@@ -124,5 +123,51 @@ export function projectStoredMode(input: {
     autonomy: input.autonomy ?? autonomyFromConnectorMode(input.mode),
     engagement: input.engagement ?? engagementFromConnectorMode(input.mode, input.targetKind),
     authority: input.authority ?? authorityFromApprovalMode(input.approvalMode),
+  }
+}
+
+type ConversationBehaviour = {
+  mode?: ConnectorMode
+  autonomy?: AutonomyLevel
+  engagement?: EngagementMode
+}
+type BotBehaviour = {
+  defaultMode: ConnectorMode
+  defaultAutonomy?: AutonomyLevel
+  defaultEngagement?: EngagementMode
+}
+
+/**
+ * The bot defaults that make a conversation without settings of its own behave
+ * as this one does, or null when this one pins nothing.
+ *
+ * The three fields are one statement. Writing `defaultMode` alone leaves the
+ * bot's old axes in charge, because routing reads those first: a bot promoted
+ * from Delegate to Silent went on delegating everywhere else. A key present as
+ * `undefined` clears the old value.
+ */
+export function botBehaviourFrom(
+  conversation: ConversationBehaviour,
+  bot: Partial<BotBehaviour> | undefined,
+  targetKind: ImTargetKind
+): BotBehaviour | null {
+  const { mode, autonomy, engagement } = conversation
+  // A pinned mode replaces the bot's layer whole, as `resolveImEffectiveConfig` reads it.
+  if (mode !== undefined)
+    return { defaultMode: mode, defaultAutonomy: autonomy, defaultEngagement: engagement }
+  if (autonomy === undefined && engagement === undefined) return null
+  // Only an axis is pinned: the conversation follows the bot in the rest.
+  const defaultAutonomy = autonomy ?? bot?.defaultAutonomy
+  const defaultEngagement = engagement ?? bot?.defaultEngagement
+  const projected = projectStoredMode({
+    mode: bot?.defaultMode ?? "auto",
+    targetKind,
+    autonomy: defaultAutonomy,
+    engagement: defaultEngagement,
+  })
+  return {
+    defaultMode: connectorModeFromComposition(projected.autonomy, projected.engagement),
+    defaultAutonomy,
+    defaultEngagement,
   }
 }

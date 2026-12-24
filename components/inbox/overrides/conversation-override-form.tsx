@@ -19,6 +19,7 @@ import { parsePositiveInt, parsePositiveInt as parseSlaMinutes } from "@/lib/uti
 import { useEffect, useMemo, useState } from "react"
 import type { Character, Team } from "@cognia/agent-config-types"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import { useLiveQuery } from "dexie-react-hooks"
 import { InfoIcon, ScanTextIcon, ShieldAlertIcon, XIcon } from "lucide-react"
 import { Surface } from "@/components/surface/surface"
@@ -62,6 +63,13 @@ import type {
   InboundActivationPolicy,
   TriggerPolicy,
 } from "@cognia/plugin-contract/types/connectors/policy"
+import { structurallyEqual } from "@/lib/chat/share-unchanged-messages"
+import { imModePresetFor, type ImModeSelection } from "@/lib/connectors/composition/im-mode-presets"
+import {
+  botBehaviourFrom,
+  projectStoredMode,
+  type ImTargetKind,
+} from "@/lib/connectors/composition/mode-projection"
 import { resolveBinding } from "@/lib/connectors/policy-resolve"
 import { resolveRequireHitlForWrites } from "@/lib/skills/built-in/channel-ceiling"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
@@ -79,7 +87,11 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { ConversationBehaviorEditor } from "@/components/settings/connections/forms/conversation-behavior-editor"
 import { QuietHoursAndMute } from "@/components/settings/connections/forms/quiet-hours-and-mute"
 import { AdapterFormSections } from "@/components/settings/connections/forms/_shared/adapter-form-sections"
-import type { ImConfigSource, ImExecutionTarget } from "@/lib/connectors/effective-config"
+import {
+  resolveImEffectiveConfig,
+  type ImConfigSource,
+  type ImExecutionTarget,
+} from "@/lib/connectors/effective-config"
 import { EntityPicker } from "@/components/settings/connections/forms/_shared/entity-picker"
 import { TeamPicker } from "@/components/settings/connections/forms/_shared/team-picker"
 import { collectOptions } from "@/components/inbox/provider-model-switcher"
@@ -111,8 +123,10 @@ interface QuietHoursDraft {
   tz: string
 }
 
+/** `defaultMode` and the axes beside it are one line of its own: which preset it was, and becomes. */
+const PROMOTION_BEHAVIOUR_FIELDS = ["defaultMode", "defaultAutonomy", "defaultEngagement"] as const
+
 const PROMOTION_FIELD_LABELS = {
-  defaultMode: "mode",
   inboundActivationPolicy: "activationPolicy",
   activeRunDispatchMode: "dispatchMode",
   activationTtlMs: "activationTtl",
@@ -126,6 +140,29 @@ const PROMOTION_FIELD_LABELS = {
   builtInSkillCeiling: "builtInSkillCeiling",
   requireHitlForWrites: "requireHitlForWrites",
 } as const satisfies Partial<Record<keyof AdapterInstancePatch, string>>
+
+/** Who answers a conversation that binds nothing of its own. */
+function botTargetKind(row: AdapterInstanceRow | undefined): ImTargetKind {
+  if (!row) return "direct"
+  return resolveImEffectiveConfig({
+    adapter: row,
+    override: null,
+    rule: null,
+    system: { mode: "auto" },
+  }).target.effective.kind
+}
+
+/** The named behaviour a bot's defaults add up to. */
+function botPreset(row: Partial<AdapterInstanceRow> | undefined): ImModeSelection {
+  return imModePresetFor(
+    projectStoredMode({
+      mode: row?.defaultMode ?? "auto",
+      autonomy: row?.defaultAutonomy,
+      engagement: row?.defaultEngagement,
+      targetKind: botTargetKind(row as AdapterInstanceRow | undefined),
+    })
+  )
+}
 
 function deriveSkillMode(value: ConversationOverrideRow["allowedBuiltInSkillIds"]): SkillAllowMode {
   if (value === undefined) return "inherit"
@@ -172,7 +209,6 @@ export interface ConversationOverrideFormProps {
       ImConfigSource
     >
   >
-  effectiveTargetKind?: ImExecutionTarget["kind"]
 }
 
 /** Typed empty default — a bare `[]` infers `never[]` and poisons every read. */
@@ -185,17 +221,10 @@ const EMPTY_QQ_GROUP_LINKS: {
 } = { candidates: [], confirmed: [] }
 
 export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
-  const {
-    adapterId,
-    conversationKey,
-    initialRow,
-    sessionId,
-    onDone,
-    onCancel,
-    effectiveSources,
-    effectiveTargetKind,
-  } = props
+  const { adapterId, conversationKey, initialRow, sessionId, onDone, onCancel, effectiveSources } =
+    props
   const t = useTranslations("inbox.conversationOverride")
+  const tBehavior = useTranslations("settings.connections.behaviorEditor")
   // The SSR branch and the default both need the row type spelled out; a bare
   // `[]` infers `never[]`, collapses the union, and every field read off a
   // character below then fails with "does not exist on type 'never'".
@@ -378,8 +407,18 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
   const isQQOfficial = platform === "qq-official"
   // QQ-12 links come from the platform's vendor contribution, never an adapter import.
   const groupLinks = connectorGroupLinks(platform)
-  const isPrivateChat = conversationState?.deliveryTarget?.address.scopeKind === "private"
+  const scopeKind = conversationState?.deliveryTarget?.address.scopeKind
+  const isPrivateChat = scopeKind === "private"
   const showGroupControls = !isPrivateChat
+  // Who would answer with the draft as it is, not as it was opened: which
+  // presets can be picked follows the target the operator is choosing. In a
+  // group its character team answers, whatever else is bound (ADR-0177).
+  const draftTargetKind: ImTargetKind =
+    characterTeamId.trim() && scopeKind !== undefined && !isPrivateChat
+      ? "direct"
+      : targetKind === "inherit"
+        ? botTargetKind(adapterRow)
+        : targetKind
 
   // Per-group auto-speak controls (QQ-08, platform-neutral).
   const [autoSpeakEnabled, setAutoSpeakEnabled] = useState(
@@ -700,7 +739,11 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
         ? { from: quietHours.from, to: quietHours.to, tz: quietHours.tz }
         : undefined
     const patch: AdapterInstancePatch = {
-      ...(mode !== "unset" ? { defaultMode: mode } : {}),
+      ...botBehaviourFrom(
+        { mode: mode === "unset" ? undefined : mode, autonomy, engagement },
+        adapterRow,
+        botTargetKind(adapterRow)
+      ),
       ...(activationPolicy !== "inherit" ? { inboundActivationPolicy: activationPolicy } : {}),
       ...(dispatchMode !== "inherit" ? { activeRunDispatchMode: dispatchMode } : {}),
       ...(parseActivationTtlMs(activationTtlHours)
@@ -716,13 +759,11 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
           : targetKind === "direct"
             ? { defaultTeamId: undefined, defaultWorkflowId: undefined }
             : {}),
-      ...((targetKind === "direct" ||
-        (targetKind === "inherit" && effectiveTargetKind === "direct")) &&
+      ...((targetKind === "direct" || (targetKind === "inherit" && draftTargetKind === "direct")) &&
       providerOverride.trim()
         ? { defaultProvider: providerOverride.trim() }
         : {}),
-      ...((targetKind === "direct" ||
-        (targetKind === "inherit" && effectiveTargetKind === "direct")) &&
+      ...((targetKind === "direct" || (targetKind === "inherit" && draftTargetKind === "direct")) &&
       modelOverride.trim()
         ? { defaultModel: modelOverride.trim() }
         : {}),
@@ -735,11 +776,30 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
         : {}),
       ...(hitlMode !== "inherit" ? { requireHitlForWrites: hitlMode === "require" } : {}),
     }
-    const changedKeys = Object.keys(patch) as Array<keyof typeof PROMOTION_FIELD_LABELS>
-    if (changedKeys.length === 0) return
-    const translatedChanges = changedKeys.map((key) =>
-      t(`fields.promotionFields.${PROMOTION_FIELD_LABELS[key]}`)
+    // What the bot has already is no change, and is neither listed nor written.
+    for (const key of Object.keys(patch) as Array<keyof AdapterInstancePatch>) {
+      if (structurallyEqual(patch[key], adapterRow?.[key])) delete patch[key]
+    }
+    const changedKeys = Object.keys(patch)
+    if (changedKeys.length === 0) {
+      toast.info(t("fields.promoteNothing"))
+      return
+    }
+    const translatedChanges = (
+      Object.keys(PROMOTION_FIELD_LABELS) as Array<keyof typeof PROMOTION_FIELD_LABELS>
     )
+      .filter((key) => changedKeys.includes(key))
+      .map((key) => t(`fields.promotionFields.${PROMOTION_FIELD_LABELS[key]}`))
+    if (PROMOTION_BEHAVIOUR_FIELDS.some((key) => changedKeys.includes(key))) {
+      const presetName = (row: Partial<AdapterInstanceRow> | undefined) =>
+        tBehavior(`preset_${botPreset(row)}`)
+      translatedChanges.unshift(
+        t("fields.promotionBehaviour", {
+          from: presetName(adapterRow),
+          to: presetName({ ...adapterRow, ...patch }),
+        })
+      )
+    }
     // Two separate decisions: what becomes the adapter default, and — only
     // when the promotion widens or narrows permissions — a second yes for the
     // effect on every other conversation of this adapter.
@@ -848,7 +908,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                       a2ui,
                     }}
                     sources={effectiveSources}
-                    targetKind={effectiveTargetKind}
+                    targetKind={draftTargetKind}
                     onChange={(next) => {
                       setMode(next.mode ?? "unset")
                       setAutonomy(next.autonomy)
@@ -866,7 +926,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                       conversationKey={conversationKey}
                       adapterRow={adapterRow}
                       targetKind={targetKind}
-                      effectiveTargetKind={effectiveTargetKind}
+                      effectiveTargetKind={draftTargetKind}
                       teamId={teamId}
                       workflowId={workflowId}
                       providerOverride={providerOverride}
@@ -1282,9 +1342,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {targetKind === "team" ||
                   targetKind === "workflow" ||
-                  (targetKind === "inherit" &&
-                    effectiveTargetKind &&
-                    effectiveTargetKind !== "direct") ? (
+                  (targetKind === "inherit" && draftTargetKind !== "direct") ? (
                     <p
                       className="text-xs text-muted-foreground"
                       data-testid="conv-override-model-managed"

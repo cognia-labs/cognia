@@ -177,12 +177,12 @@ flowchart TD
 ```mermaid
 flowchart LR
   A["Layer 1<br/>AdapterInstanceRow<br/>(defaultMode / defaultCharacterId / trigger)"] --> M["mergeTrigger"]
-  B["Layer 2<br/>Character.platformDefaults<br/>(mode skipped / trigger partial)"] --> M
+  B["Layer 2<br/>Character.platformDefaults<br/>(mode / trigger partial)"] --> M
   C["Layer 3<br/>ConversationOverrideRow<br/>(mode / characterId / trigger)"] --> M
   M --> R["ResolvedBinding<br/>(mode, characterId, trigger)"]
 ```
 
-- **mode** —— 起始于 `adapter.defaultMode`（`policy-resolve.ts:54`）；角色层被跳过（`Character` 没有 `mode` 字段）；若定义则 `override.mode` 最后胜出（`policy-resolve.ts:57`）。
+- **mode** —— 起始于 `adapter.defaultMode`（`policy-resolve.ts:54`）；若角色推荐了模式，则取 `character.platformDefaults.mode`；若定义则 `override.mode` 最后胜出。来自上面任一层的模式同样优先于机器人的 `defaultAutonomy` / `defaultEngagement`（`resolveImEffectiveConfig`），因此要把 `modeSource` 一并传入。
 - **characterId** —— 起始于 `adapter.defaultCharacterId`（`policy-resolve.ts:61`）；角色层跳过；`override.characterId` 最后胜出（`policy-resolve.ts:64`）。
 - **trigger** —— 基底是 `adapter.trigger` 的浅拷贝（`policy-resolve.ts:68`），然后并入 `character.platformDefaults.trigger`（`policy-resolve.ts:71`），再并入 `override.trigger`（`policy-resolve.ts:77`）——各经 `mergeTrigger`。
 
@@ -208,7 +208,7 @@ function mergeTrigger(base: TriggerPolicy, patch: Partial<TriggerPolicy>): Trigg
 
 路由读的是**组合轴**，不是 `mode`。`resolveImEffectiveConfig` 解析该会话的 `autonomy` 与 `engagement`（优先读轴字段，缺失时回落到 `mode` 镜像），`routeInboundFromComposition` 决定这一轮跑不跑，`toRouteDecision` 再投影成路由处理器所说的五个 `RouteDecision`。
 
-`mode` 仍是存储侧的兼容镜像 —— `InboxSendPolicy.forcedMode` 与定时摘要路径依旧读它 —— 但它不再是路由的输入。从它反推各轴会把 `targetKind` 钉死成 `direct`，并让会话真正存下来的每一个轴都失效：`setAssignee` 与 SLA 的 `switchMode` 步骤都直接写轴字段，而 `confirm` / `autopilot` 根本没有对应的旧写法。
+`mode` 仍是存储侧的兼容镜像 —— `InboxSendPolicy.forcedMode` 依旧读它 —— 但它不再是路由的输入。从它反推各轴会把 `targetKind` 钉死成 `direct`，并让会话真正存下来的每一个轴都失效：`setAssignee` 与 SLA 的 `switchMode` 步骤都直接写轴字段，而 `confirm` / `autopilot` 根本没有对应的旧写法。
 
 只带镜像的旧行会与从前路由得一模一样，这正是无需回填的原因：
 

@@ -31,7 +31,11 @@ import {
   type CredentialLeaseState,
 } from "@/lib/connectors/credential-lease"
 import { connectorCommandsNeedTransport, connectorDeviceLease } from "@/lib/connectors/device-plane"
-import { PORTABLE_ADAPTER_FIELDS, instanceCreatePayload } from "@/lib/connectors/instance-transfer"
+import {
+  CREATE_INSTANCE_FIELDS,
+  PORTABLE_ADAPTER_FIELDS,
+  instanceCreatePayload,
+} from "@/lib/connectors/instance-transfer"
 
 /** The Host command every write travels as. */
 export const ADAPTER_INSTANCE_MUTATE = "adapter_instance_mutate"
@@ -65,11 +69,20 @@ export interface HostAdapterInstanceWriter extends AdapterInstanceRemoteWriter {
 }
 
 const PORTABLE = new Set<string>(PORTABLE_ADAPTER_FIELDS)
+/** Every instance has these, so an absent one is "unchanged", never "cleared". */
+const REQUIRED = new Set<string>(CREATE_INSTANCE_FIELDS)
 
+/**
+ * The patch as the Host reads it. A key present as `undefined` clears that
+ * field here (Dexie), and JSON would drop it, so it travels as `null`: a
+ * cleared default the Host never heard of goes on governing its bot.
+ */
 function portablePatch(patch: AdapterInstancePatch): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(patch)) {
-    if (PORTABLE.has(key) && value !== undefined) out[key] = value
+    if (!PORTABLE.has(key)) continue
+    if (value !== undefined) out[key] = value
+    else if (!REQUIRED.has(key)) out[key] = null
   }
   return out
 }

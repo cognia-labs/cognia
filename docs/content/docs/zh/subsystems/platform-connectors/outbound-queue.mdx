@@ -98,7 +98,7 @@ flowchart TD
 
 1. **重新拉取**按 id 拉取该行（`outbound-runner.ts:351`）——某次先前的通道执行可能已递增 `attempts`；行缺失则静默返回。
 2. **Muted**（`outbound-runner.ts:358`）——若 `adapterRow.muted === true`，`markFailed("muted", …)` 延后 `+60_000` ms。不计为失败（熔断器不受影响）。
-3. **静默时段**（`outbound-runner.ts:375`）——有效窗口为 `convOverride.quietHours ?? adapterRow.quietHours`，因此同一个机器人可以为每个聊天设置不同的值守窗口。若 `isInQuietRange` 为真，则 `markFailed("quiet_hours", …)` 延后 `msUntilQuietRangeEnd`。
+3. **静默时段**（`outbound-runner.ts:375`）——有效窗口为 `convOverride.quietHours ?? adapterRow.quietHours`，因此同一个机器人可以为每个聊天设置不同的值守窗口。若 `isInQuietRange` 为真，则 `markFailed("quiet_hours", …)` 延后 `msUntilQuietRangeEnd`。带 `finishesPreview` 标记的作业会放行：它收尾的是聊天里已经在显示的流式回复。静音仍会拦住它。
 4. **幂等短路**（`outbound-runner.ts:408`）——若 LRU 已持有此 `idempotencyKey`，说明平台已确认；以缓存的 `platformMessageId` 执行 `markSent`，并审计 `delivery.success`（`idempotency_cache_hit`）。
 5. **熔断器**（`outbound-runner.ts:423`）——若 `!breaker.canPass()`，则 `markDeadlettered("circuit_open", …)`。是死信而非重试：熔断器在其冷却期内保持打开。
 6. **令牌桶**（`outbound-runner.ts:437`）——若 `!bucket.tryAcquire()`，则 `markFailed("rate_limited", …)` 延后 `+1_000` ms，使下一个补充窗口重新拾取它。
@@ -215,7 +215,7 @@ runner 把 `onStateChange` 接线为发出 `breaker.open` / `breaker.close` 遥�
 主动发送不等待入站事件。`installScheduledOutboundHandlers()`（`lib/connectors/scheduled-outbound.ts:375`）向 [调度器](../scheduler) 注册两个调度器 `TaskExecutor`：
 
 - **`connection:outbound:send`** —— `handleOutboundSend`（`scheduled-outbound.ts:96`）校验载荷，通过 `parseConversationKey` 恢复平台，并以 `source: "manual"`（或 `"workflow"`）直接调用 `enqueueOutbound`。**无 AI**——由人类或一个 [可视化工作流](../visual-workflows) 节点排入一次未来发送（周期性提醒、时区感知的广播）。
-- **`connection:scheduled:digest`** —— `handleScheduledDigest`（`scheduled-outbound.ts:346`）委托给 `runConnectorDigestTurn`（`scheduled-outbound.ts:197`），一个完整的 AI 回合：`resolveSendOptions` → 抑制关卡（静默时段 / muted / 强制手动）→ `injectedDigestSender`（默认为 `safeSendPrompt`，即 **PII 关卡**）→ `assistantReplyToSegments` → 以 `source: "ai-run"` 执行 `enqueueOutbound`。会话必须已经存在（`findSessionByConversationKey`）——定时摘要绝不自动创建会话，因为没有入站用户事件来播种对话上下文。
+- **`connection:scheduled:digest`** —— `handleScheduledDigest`（`scheduled-outbound.ts:346`）委托给 `runConnectorDigestTurn`（`scheduled-outbound.ts:197`），一个完整的 AI 回合：`readConversationReplyPolicy`（`held-reply.ts`，与入站消息相同的会话 → 角色 → 机器人解析）→ `resolveSendOptions` → 抑制关卡（静默时段 / muted / Silent）→ `injectedDigestSender`（默认为 `safeSendPrompt`，即 **PII 关卡**）→ `assistantReplyToSegments` → 按此刻的设置再判断一次 → 以 `source: "ai-run"` 执行 `enqueueAnswer`；会话处于 Draft 时，则把正文与文件合成一份草稿。点击卡片触发的回合走同一流程。会话必须已经存在（`findSessionByConversationKey`）——定时摘要绝不自动创建会话，因为没有入站用户事件来播种对话上下文。
 
 `runConnectorDigestTurn` 是一个无调度器耦合的纯异步函数，因此连接器回调通道可以复用同一套生产级 AI 循环，而无需注册额外的任务类型。回合内部细节请参阅 [AI 与 A2UI](./ai-and-a2ui)。
 

@@ -23,6 +23,7 @@
  */
 
 import {
+  currentRunBinding,
   finishExecutionRunInterrupt,
   getExecutionRun,
   isOverdueOnlyInterrupt,
@@ -470,7 +471,7 @@ export async function handOffDelegationToHuman(
     }
 
     const bindings = await listExecutionRunBindings(input.runId)
-    const binding = bindings.find((candidate) => candidate.status === "active") ?? bindings[0]
+    const binding = currentRunBinding(bindings)
     try {
       if (binding && input.deliverBrief) {
         const brief = await buildDelegationHandoffBrief(input.runId)
@@ -543,7 +544,7 @@ export async function resumeDelegationHandoff(
     if (interrupt.type !== "human_handoff") return { resumed: false }
 
     const bindings = await listExecutionRunBindings(input.runId)
-    const binding = bindings.find((candidate) => candidate.status === "active") ?? bindings[0]
+    const binding = currentRunBinding(bindings)
     if (binding) {
       const { setAssignee } = await import("@/lib/db/conversation-overrides")
       await setAssignee(binding.conversationKey, null, {

@@ -254,6 +254,41 @@ describe("migrateSessionContinuityToPrivateDm (F8)", () => {
     )
   })
 
+  it("keeps the run controllable, without a card, in a DM that turned its card off", async () => {
+    const session = makeReboundSession("sess-quiet-dm")
+    await getDb().sessions.put(session)
+    await createExecutionRun({
+      id: "execution:team:quiet",
+      kind: "team",
+      sourceId: "quiet",
+      sessionId: session.id,
+      title: "Squad",
+      status: "running",
+      currentRevision: 1,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    await getDb().conversationOverrides.put({
+      id: "o-quiet",
+      conversationKey: NEW_DM_KEY,
+      sessionId: session.id,
+      liveActivity: false,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, {
+      now: () => 10_000,
+      enqueue: jest.fn(async () => ({ id: "card" }) as never),
+    })
+    expect(
+      await getDb()
+        .executionRunBindings.where("runId")
+        .equals("execution:team:quiet")
+        .filter((row) => row.status === "active")
+        .toArray()
+    ).toMatchObject([{ conversationKey: NEW_DM_KEY, deliveryMode: "none" }])
+  })
+
   it("A13: preserves tool outbound recipients and live plan preview/revision/riskReason on cross-channel re-emission", async () => {
     const db = getDb()
     const { rememberRunApprovalOutbound, forgetRunApprovalOutbound } =

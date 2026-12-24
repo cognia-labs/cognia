@@ -1537,8 +1537,7 @@ export class ConnectorBus {
       system: {
         mode: resolved.mode,
         characterId: resolved.characterId,
-        modeSource:
-          resolved.modeSource === "conversation-override" ? undefined : resolved.modeSource,
+        modeSource: resolved.modeSource,
       },
       scope: event.channel.kind,
     })
@@ -2291,8 +2290,7 @@ export class ConnectorBus {
         system: {
           mode: resolved.mode,
           characterId: resolved.characterId,
-          modeSource:
-            resolved.modeSource === "conversation-override" ? undefined : resolved.modeSource,
+          modeSource: resolved.modeSource,
         },
         scope: event.channel.kind,
       })
@@ -2623,8 +2621,7 @@ export class ConnectorBus {
           system: {
             mode: binding.mode,
             characterId: resolved.characterId,
-            modeSource:
-              binding.modeSource === "conversation-override" ? undefined : binding.modeSource,
+            modeSource: binding.modeSource,
           },
           scope: event.channel.kind,
         })

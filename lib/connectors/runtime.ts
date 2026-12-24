@@ -106,9 +106,8 @@ import {
   enqueueGoverned as enqueueOutbound,
   enqueueGovernedMany,
 } from "@/lib/connectors/delivery-gateway"
-import { checkPersonalSink, explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
-import { sendPersonalDeliveryNotice } from "./personal-delivery"
-import { createDraft } from "@/lib/db/connector-drafts"
+import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
+import { holdReplyAsDraft, replyPermission } from "./held-reply"
 import type { ConversationOverrideRow, AdapterInstanceRow } from "@/lib/db/connector-types"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { sessionAttentionOf } from "@/lib/db/session-state"
@@ -148,6 +147,8 @@ import {
 } from "@/lib/squads/room-handoff/im-room"
 import { refreshRoomRoster } from "./room-roster"
 import {
+  createFrameSender,
+  createPreviewGate,
   createReplyStream,
   discloseReplyStreamText,
   discloseReplyStreamSegments,
@@ -1984,7 +1985,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           adapter: adapterRow,
           override,
           rule: ruleHit,
-          system: { mode: resolved.mode, characterId: resolved.characterId },
+          system: resolved,
           // The send path reads `session.model` between the conversation
           // override and the bot default, so the facade has to see it too or
           // `/status` reports a model this turn will not use.
@@ -2012,8 +2013,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
         const suppression = resolveInboxSuppression(adapterRow, override)
         const quiet = suppression.quietHours
         const suppressedReason =
-          effectiveConfig.autonomy.effective === "observe" ||
-          effectiveConfig.engagement.effective === "human"
+          replyPermission(effectiveConfig) === "none"
             ? "manual_mode_override"
             : suppression.muted
               ? "muted"
@@ -2141,14 +2141,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             adapter: accepted.adapter,
             override: accepted.override,
             rule: null,
-            system: {
-              mode: accepted.resolved.mode,
-              characterId: accepted.resolved.characterId,
-              modeSource:
-                accepted.resolved.modeSource === "conversation-override"
-                  ? undefined
-                  : accepted.resolved.modeSource,
-            },
+            system: accepted.resolved,
             scope: event.channel.kind,
           })
           ceiling = deriveExternalSessionPermission(
@@ -2895,7 +2888,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             })
           }
           const presentedRunId = delegationRunId ?? executionRunId
-          if (liveActivityEnabled || qqReplyStream) {
+          if (!requireAcceptance) {
             const teamId =
               typeof event.conversationRef.teamId === "string"
                 ? event.conversationRef.teamId
@@ -2907,8 +2900,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               adapterId: event.adapterId,
               conversationKey: event.conversationKey,
               status: "active",
-              deliveryMode: qqReplyStream ? "final-only" : "native",
-              ...(qqReplyStream ? { presentationState: { replyStreamKey: executionRunId } } : {}),
+              deliveryMode: liveActivityEnabled ? "native" : "none",
               // A Feishu card answers in the language its reader wrote in,
               // not the host's own UI language.
               locale: runLocale,
@@ -3021,7 +3013,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                       adapter: currentAdapter,
                       override: currentOverride ?? null,
                       rule: matchDispatchRule(currentAdapter.dispatchRules, inboundEvent),
-                      system: { mode: resolved.mode, characterId: resolved.characterId },
+                      system: resolved,
                       session: { model: session.model, providerOverride: session.providerOverride },
                       scope: inboundEvent.channel.kind,
                     })
@@ -3090,7 +3082,12 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           const captureSignal = adapterSignal
             ? AbortSignal.any([adapterSignal, runController.signal])
             : runController.signal
+          const previewGate = createPreviewGate(event.adapterId, event.conversationKey)
+          const previewFrames = createFrameSender(previewGate, (text) =>
+            targetAdapter!.streamReply!({ conversationRef: event.conversationRef, text })
+          )
           const replyStream = createReplyStream({
+            gate: previewGate,
             personalContext: { sessionId: session.id, executionRunId },
             conversationKey: event.conversationKey,
             adapter: targetAdapter,
@@ -3270,10 +3267,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                       return
                     }
                     if (replyStream) return replyStream.onPartial(safeText)
-                    void targetAdapter.streamReply!({
-                      conversationRef: event.conversationRef,
-                      text: safeText,
-                    }).catch(() => undefined)
+                    return previewFrames.offer(safeText)
                   },
                 }
               : {}),
@@ -3600,7 +3594,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             if (recoveryMarkFailure !== undefined) throw err
             return { kind: "halted" }
           } finally {
-            await replyStream?.captured()
+            await Promise.all([replyStream?.captured(), previewFrames.close()])
             approvalController.abort()
             unregisterImElicitation()
             if (member)
@@ -3813,13 +3807,13 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             adapter: latestAdapterRow,
             override: latestOverrideRow ?? null,
             rule: ruleHit,
-            system: { mode: resolved.mode, characterId: resolved.characterId },
+            system: resolved,
             session: { model: session.model, providerOverride: session.providerOverride },
             scope: event.channel.kind,
           })
+          const latestPermission = replyPermission(latestEffectiveConfig)
           const postCaptureSuppressedReason =
-            latestEffectiveConfig.autonomy.effective === "observe" ||
-            latestEffectiveConfig.engagement.effective === "human"
+            latestPermission === "none"
               ? "manual_mode_override"
               : latestSuppression.muted
                 ? "muted"
@@ -3844,8 +3838,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             })
             return { kind: "halted" }
           }
-          const tightenedToDraft =
-            !requireAcceptance && latestEffectiveConfig.autonomy.effective === "suggest"
+          const tightenedToDraft = !requireAcceptance && latestPermission === "hold"
           if (tightenedToDraft && !runController.signal.aborted) {
             runController.abort("conversation_mode_tightened_to_draft")
           }
@@ -3866,30 +3859,18 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               outboundSegments.length || deliverableSegments.length
                 ? [...outboundSegments, ...deliverableSegments]
                 : [{ type: "text", text: deliveredText }]
-            const localDraft = await checkPersonalSink(
-              { sessionId: session.id, executionRunId },
-              { kind: "host-local" },
-              { ...outboundRequest, segments: draftSegments },
-              { kind: "connector-draft", conversationKey: event.conversationKey }
-            )
-            if (localDraft.outcome !== "allow") {
-              await settleExecutionRunAndFreeze("cancelled", "Draft withheld by personal sink")
-              await sendPersonalDeliveryNotice(
-                targetAdapter,
-                event.conversationKey,
-                outboundRequest,
-                false
-              )
-              return { kind: "halted" }
-            }
-            const draft = await createDraft({
-              personalExecutionRunId: executionRunId,
+            const draft = await holdReplyAsDraft({
+              adapter: targetAdapter,
               conversationKey: event.conversationKey,
               sessionId: session.id,
-              segments: draftSegments,
+              personalContext: { sessionId: session.id, executionRunId },
               sourceMessageId: storedMsg.id,
-              outboundPreview: { ...outboundRequest, segments: draftSegments },
+              request: { ...outboundRequest, segments: draftSegments },
             })
+            if (!draft) {
+              await settleExecutionRunAndFreeze("cancelled", "Draft withheld by personal sink")
+              return { kind: "halted" }
+            }
             await settleExecutionRunAndFreeze(
               limitStop ? "failed" : "completed",
               limitStop?.summary ?? "Draft prepared"
@@ -3957,6 +3938,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             executionContext: { sessionId: session.id, executionRunId },
             slaReply: { conversationKey: event.conversationKey, messageId: event.messageId },
           }
+          const finishesPreview = previewGate.begun() ? { finishesPreview: true as const } : {}
           try {
             if (vendorGroups || capturedDeliverables.length > 0) {
               const baseReplyGroups = vendorGroups ?? [outboundSegments]
@@ -4006,6 +3988,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                   },
                 },
                 source: "ai-run" as const,
+                ...(index === 0 && !group.isDeliverable ? finishesPreview : {}),
                 authorization: {
                   kind: "origin-reply" as const,
                   inboundConversationKey: event.conversationKey,
@@ -4021,6 +4004,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                   conversationKey: outboundTarget.conversationKey,
                   request: outboundRequest,
                   source: "ai-run",
+                  ...finishesPreview,
                   // The respond-via target is the same chat through a sibling bot.
                   authorization: {
                     kind: "origin-reply",

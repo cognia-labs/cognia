@@ -18,11 +18,11 @@
 import Dexie from "dexie"
 
 import {
+  currentRunBinding,
   finishExecutionRunInterrupt,
   getExecutionRun,
   listChildExecutionRuns,
   listExecutionRunBindings,
-  listExecutionRuns,
   listExecutionRunEvents,
   runEventJournal,
   semanticRunEvent,
@@ -44,8 +44,17 @@ const TERMINAL: ReadonlySet<ExecutionRunStatus> = new Set<ExecutionRunStatus>([
   "cancelled",
 ])
 
+const OPEN: ReadonlySet<ExecutionRunStatus> = new Set<ExecutionRunStatus>([
+  "queued",
+  "running",
+  "waiting",
+  "paused",
+  "recovery_required",
+])
+
 export const DELEGATION_RECONCILE_INTERVAL_MS = 60_000
-const RECONCILE_DEBOUNCE_MS = 400
+/** Changes that arrive together are answered together. */
+const RECONCILE_DELAY_MS = 400
 
 /** Milestone id for a child run — stable, opaque, and safe to render. */
 export function delegationStepId(childRunId: string): string {
@@ -150,7 +159,7 @@ export async function maybeSettleDelegation(delegationRunId: string): Promise<bo
     if (pendingInterrupts.length > 0) {
       if (pendingInterrupts.some((row) => row.type === "human_handoff")) {
         const bindings = await listExecutionRunBindings(delegationRunId)
-        const binding = bindings.find((candidate) => candidate.status === "active") ?? bindings[0]
+        const binding = currentRunBinding(bindings)
         if (binding) {
           const { setAssignee } = await import("@/lib/db/conversation-overrides")
           await setAssignee(binding.conversationKey, null, {
@@ -289,47 +298,78 @@ async function stopWasRequested(delegationRunId: string): Promise<boolean> {
   )
 }
 
-/** Every delegation that could still change. */
+/** Every delegation that could still change, however many there are. */
 async function openDelegations(): Promise<ExecutionRun[]> {
-  return listExecutionRuns({
-    kinds: ["delegation"],
-    statuses: ["queued", "running", "waiting", "paused", "recovery_required"],
-    limit: 200,
-  })
+  return getDb()
+    .executionRuns.where("status")
+    .anyOf([...OPEN])
+    .filter((run) => run.kind === "delegation")
+    .toArray()
 }
 
 /**
- * Reconcile every open delegation.
+ * Reconcile the open delegations, or only those of `runIds`.
  *
- * Called on a timer, on Dexie change, and once at startup — the same triad
- * `lib/issues/run/install.ts` uses, for the same reason: the interesting case
- * is the one where the process that would have watched the transition was not
- * running when it happened.
+ * Called for all of them once at startup and on a timer, and for the affected
+ * ones on Dexie change — the same triad `lib/issues/run/install.ts` uses, for
+ * the same reason: the interesting case is the one where the process that
+ * would have watched the transition was not running when it happened.
+ *
+ * One delegation that cannot be read or settled is reported and passed over.
+ * It must not keep every later one from being looked at, tick after tick.
  */
-export async function reconcileDelegationRuns(): Promise<{ synced: number; settled: number }> {
-  const delegations = await openDelegations()
+export async function reconcileDelegationRuns(
+  runIds?: ReadonlySet<string>
+): Promise<{ synced: number; settled: number; errors: unknown[] }> {
+  const ids = runIds ? [...runIds] : (await openDelegations()).map((run) => run.id)
   let synced = 0
   let settled = 0
+  const errors: unknown[] = []
   const { announcePendingDeliveryOutcomes } = await import("./delivery-decision")
-  for (const delegation of delegations) {
-    synced += await syncDelegationChildren(delegation.id)
-    // An answer whose announcement did not land still reaches the handler
-    // parked on it (ADR-0264 §4), before the root can settle under it.
-    await announcePendingDeliveryOutcomes(delegation.id).catch(() => 0)
-    if (await maybeSettleDelegation(delegation.id)) settled += 1
+  for (const id of ids) {
+    try {
+      synced += await syncDelegationChildren(id)
+      // An answer whose announcement did not land still reaches the handler
+      // parked on it (ADR-0264 §4), before the root can settle under it.
+      await announcePendingDeliveryOutcomes(id).catch(() => 0)
+      if (await maybeSettleDelegation(id)) settled += 1
+    } catch (error) {
+      errors.push(error)
+    }
   }
-  // Handoffs and delivery decisions past their due time read as overdue
-  // within a tick, not only after a restart.
-  const { markOverdueParkedInterrupts } = await import("./delegation-handoff")
-  await markOverdueParkedInterrupts().catch(() => 0)
-  return { synced, settled }
+  if (!runIds) {
+    // Handoffs and delivery decisions past their due time read as overdue
+    // within a tick, not only after a restart.
+    const { markOverdueParkedInterrupts } = await import("./delegation-handoff")
+    await markOverdueParkedInterrupts().catch(() => 0)
+  }
+  return { synced, settled, errors }
+}
+
+/**
+ * What the reconciler depends on, per open delegation. Reads the unfinished
+ * runs and the children of open delegations only: history grows without bound
+ * and has nothing left to decide.
+ */
+async function readDelegationSignatures(): Promise<Map<string, string>> {
+  const open = await openDelegations()
+  // A child changing state is the usual trigger, and the delegation itself
+  // changing is how a recorded `stop` (or a fresh accept) reaches the
+  // reconciler as soon as the user acted.
+  const signatures = new Map(open.map((run) => [run.id, [`${run.status}:${run.currentRevision}`]]))
+  const children = await getDb()
+    .executionRuns.where("parentRunId")
+    .anyOf([...signatures.keys()])
+    .toArray()
+  for (const child of children) {
+    signatures.get(child.parentRunId!)?.push(`${child.id}:${child.status}`)
+  }
+  return new Map([...signatures].map(([id, parts]) => [id, parts.join("|")]))
 }
 
 export interface InstallDelegationBridgeOptions {
   intervalMs?: number
   onError?: (error: unknown) => void
-  /** Off in tests that drive `reconcileDelegationRuns` directly. */
-  subscribeDexie?: boolean
 }
 
 /**
@@ -337,66 +377,70 @@ export interface InstallDelegationBridgeOptions {
  */
 export function installDelegationBridge(options: InstallDelegationBridgeOptions = {}): () => void {
   let disposed = false
-  let running: Promise<unknown> | null = null
-  let debounce: ReturnType<typeof setTimeout> | null = null
+  let running = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  /** What the next pass has to look at. */
+  let due: Set<string> | "all" = "all"
   const onError = options.onError ?? (() => undefined)
 
-  const runReconcile = (): Promise<unknown> => {
-    if (disposed) return Promise.resolve()
-    // Serialize: a Dexie change fired BY the reconciler must not re-enter it.
-    if (running) return running
-    running = reconcileDelegationRuns()
-      .catch(onError)
-      .finally(() => {
-        running = null
-      })
-    return running
+  const drain = async () => {
+    // One pass at a time: a change fired BY the reconciler must not re-enter
+    // it. What arrives meanwhile stays due and gets its own pass.
+    if (disposed || running || (due !== "all" && due.size === 0)) return
+    const batch = due
+    due = new Set()
+    running = true
+    try {
+      const { errors } = await reconcileDelegationRuns(batch === "all" ? undefined : batch)
+      errors.forEach(onError)
+    } catch (error) {
+      onError(error)
+    } finally {
+      running = false
+    }
+    schedule()
   }
-
-  const scheduleReconcile = () => {
-    if (disposed) return
-    if (debounce) clearTimeout(debounce)
-    debounce = setTimeout(() => {
-      debounce = null
-      void runReconcile()
-    }, RECONCILE_DEBOUNCE_MS)
+  const schedule = () => {
+    if (disposed || running || timer || (due !== "all" && due.size === 0)) return
+    timer = setTimeout(() => {
+      timer = null
+      void drain()
+    }, RECONCILE_DELAY_MS)
+  }
+  const reconcileAll = () => {
+    due = "all"
+    void drain()
   }
 
   let unsubscribe: (() => void) | null = null
-  if (options.subscribeDexie !== false) {
-    try {
-      // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build
-      // makes `liveQuery` non-enumerable and SWC's wildcard interop drops it
-      // the moment a module also imports the `Dexie` default.
-      const subscription = Dexie.liveQuery(async () => {
-        // Both halves matter: a child changing state is the usual trigger, and
-        // the delegation itself changing is how a recorded `stop` (or a fresh
-        // accept) reaches the reconciler in the same tick the user acted.
-        const [children, delegations] = await Promise.all([
-          getDb().executionRuns.where("parentRunId").notEqual("").toArray(),
-          getDb().executionRuns.where("kind").equals("delegation").toArray(),
-        ])
-        return [...children, ...delegations]
-          .map((row) => `${row.id}:${row.status}:${row.currentRevision}`)
-          .join("|")
-      }).subscribe({ next: () => scheduleReconcile(), error: onError })
-      unsubscribe = () => subscription.unsubscribe()
-    } catch (error) {
-      onError(error)
-    }
+  let seen = new Map<string, string>()
+  try {
+    // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build
+    // makes `liveQuery` non-enumerable and SWC's wildcard interop drops it
+    // the moment a module also imports the `Dexie` default.
+    const subscription = Dexie.liveQuery(readDelegationSignatures).subscribe({
+      next: (signatures) => {
+        for (const [id, signature] of signatures) {
+          if (due !== "all" && seen.get(id) !== signature) due.add(id)
+        }
+        seen = signatures
+        schedule()
+      },
+      error: onError,
+    })
+    unsubscribe = () => subscription.unsubscribe()
+  } catch (error) {
+    onError(error)
   }
 
-  const interval = setInterval(
-    () => void runReconcile(),
-    options.intervalMs ?? DELEGATION_RECONCILE_INTERVAL_MS
-  )
+  const interval = setInterval(reconcileAll, options.intervalMs ?? DELEGATION_RECONCILE_INTERVAL_MS)
   // Reload recovery: settle whatever finished while we were away.
-  void runReconcile()
+  reconcileAll()
 
   return () => {
     if (disposed) return
     disposed = true
-    if (debounce) clearTimeout(debounce)
+    if (timer) clearTimeout(timer)
     clearInterval(interval)
     unsubscribe?.()
   }

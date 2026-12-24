@@ -111,8 +111,7 @@ async function defaultTrustedConnectorReply(
       system: {
         mode: resolved.mode,
         characterId: resolved.characterId,
-        modeSource:
-          resolved.modeSource === "conversation-override" ? undefined : resolved.modeSource,
+        modeSource: resolved.modeSource,
       },
       scope: channelKind,
     })
