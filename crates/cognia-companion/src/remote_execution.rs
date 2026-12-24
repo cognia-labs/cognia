@@ -1289,9 +1289,15 @@ fn member_desktop_capability(
     descriptor: &CommandDescriptor,
     mode: super::deployment::DeploymentMode,
 ) -> Option<&'static str> {
-    (mode == super::deployment::DeploymentMode::MultiTenant
-        && super::host_surface_gate::member_desktop_command(&descriptor.arm))
-    .then_some("client.read")
+    member_consent_approves(&descriptor.arm, mode).then_some("client.read")
+}
+
+/// On an organization's Host a member's own consent approves their desktop, and
+/// a member can hold no admin lease. The RPC dispatcher checks leases once more
+/// and has to exempt the same commands.
+pub fn member_consent_approves(arm: &str, mode: super::deployment::DeploymentMode) -> bool {
+    mode == super::deployment::DeploymentMode::MultiTenant
+        && super::host_surface_gate::member_desktop_command(arm)
 }
 
 /// Only the gate's typed, admitted partition can select this capability.
@@ -3773,6 +3779,32 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// A field the catalog does not know turns the whole answer into a 500, so
+    /// the viewer never opens. `inputReceipts` did that.
+    #[test]
+    fn an_opened_screen_with_every_field_fits_its_contract() {
+        use cognia_remote_desktop::session::{SessionMode, SessionOpened, SessionTransport};
+        let opened = SessionOpened {
+            input_receipts: Some(true),
+            session_id: "session-a".into(),
+            transport: SessionTransport::Companion,
+            url: Some("ws://127.0.0.1:1/".into()),
+            mode: SessionMode::Control,
+            expires_at: 1,
+            lease: None,
+        };
+        let mut opened = serde_json::to_value(opened).unwrap();
+        opened["lease"] = json!({"token": "token", "fence": 1, "expiresAt": 1});
+        validate_contract_value(
+            "request-a",
+            "remote_desktop_session_open",
+            &opened,
+            cognia_headless_contract::ContractDirection::Output,
+            cognia_headless_contract::ContractPlane::Device,
+        )
+        .unwrap_or_else(|error| panic!("{} {}", error.code, error.details));
     }
 
     #[test]

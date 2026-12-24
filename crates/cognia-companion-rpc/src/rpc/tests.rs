@@ -44,6 +44,23 @@ async fn dispatch(
 }
 
 #[test]
+fn a_member_needs_no_admin_lease_for_their_own_desktop() {
+    use cognia_companion::deployment::DeploymentMode::{MultiTenant, SingleUser};
+    let commands = [
+        "managed_desktop_authorize",
+        "managed_desktop_create",
+        "managed_desktop_delete",
+    ];
+    for name in commands {
+        assert!(!needs_admin_lease(name, Some("oidc"), MultiTenant), "{name}");
+    }
+    // One's own Host still asks, and so does everything else on a shared one.
+    assert!(needs_admin_lease("managed_desktop_create", None, SingleUser));
+    assert!(needs_admin_lease("managed_desktop_config_save", Some("oidc"), MultiTenant));
+    assert!(!needs_admin_lease("managed_desktop_config_save", Some("service"), MultiTenant));
+}
+
+#[test]
 fn known_commands_are_unique() {
     let unique: std::collections::HashSet<_> = KNOWN_COMMANDS.iter().copied().collect();
     assert_eq!(unique.len(), KNOWN_COMMANDS.len());
@@ -1664,7 +1681,10 @@ fn managed_desktop_mutations_require_admin_leases_but_observation_does_not() {
                 | "managed_desktop_results_abort_delete"
                 | "managed_desktop_handoff_revoke_source"
         );
-        let expected = if mutation {
+        // The organization's own settings: the caller's role in it decides, and
+        // there is no lease to ask for.
+        let organization = matches!(*name, "managed_desktop_org_set" | "managed_desktop_org_pause");
+        let expected = if mutation || organization {
             "host.admin"
         } else if execute {
             "host.execute"

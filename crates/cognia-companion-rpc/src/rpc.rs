@@ -2412,6 +2412,16 @@ static READ_ONLY_COMMANDS_SET: once_cell::sync::Lazy<HashSet<&'static str>> =
 static CONTROL_COMMANDS_SET: once_cell::sync::Lazy<HashSet<&'static str>> =
     once_cell::sync::Lazy::new(|| CONTROL_COMMANDS.iter().copied().collect());
 
+fn needs_admin_lease(
+    name: &str,
+    scope: Option<&str>,
+    mode: cognia_companion::deployment::DeploymentMode,
+) -> bool {
+    STEP_UP_COMMANDS.contains(&name)
+        && !cognia_companion::jwt::is_service_scope(scope)
+        && !cognia_companion::remote_execution::member_consent_approves(name, mode)
+}
+
 const STEP_UP_COMMANDS: &[&str] = &[
     // ADR-0233: paid desktop operations retain ADR-0153's time-bounded
     // device lease in addition to the owner-bound spending authorization.
@@ -4013,7 +4023,7 @@ pub(super) async fn dispatch(
     // the WebRTC `signaling::dispatch` path (both funnel through here), so the
     // elevated capability is enforced regardless of transport. Baseline chat
     // and read-only sync are not in `CONTROL_COMMANDS`, so they pass through.
-    if STEP_UP_COMMANDS.contains(&name) && !cognia_companion::jwt::is_service_scope(scope) {
+    if needs_admin_lease(name, scope, cognia_companion::deployment::deployment_mode()) {
         let admin_lease = args
             .get("adminLease")
             .or_else(|| args.get("admin_lease"))

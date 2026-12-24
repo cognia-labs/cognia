@@ -16,7 +16,7 @@
         "media",
         "filespace"
       ],
-      "catalogHash": "1f3c4c39e037e5f149b453564f2e7f96ba27b4ccbc63b83c462704b84564576d",
+      "catalogHash": "85466c801681e0297b8cd4db29ef6392cd8a1d9c7f2b5240301d5b378bcdff20",
       "contractVersion": 4
     },
     "helloAck": {
@@ -25,7 +25,7 @@
       "serverVersion": "0.9.0",
       "protocol": 3,
       "accountId": "local_acct_a",
-      "catalogHash": "1f3c4c39e037e5f149b453564f2e7f96ba27b4ccbc63b83c462704b84564576d",
+      "catalogHash": "85466c801681e0297b8cd4db29ef6392cd8a1d9c7f2b5240301d5b378bcdff20",
       "contractVersion": 4
     },
     "helloRefused": {
@@ -34,7 +34,7 @@
       "reason": "contract_mismatch",
       "serverVersion": "0.9.0",
       "protocol": 3,
-      "catalogHash": "1f3c4c39e037e5f149b453564f2e7f96ba27b4ccbc63b83c462704b84564576d",
+      "catalogHash": "85466c801681e0297b8cd4db29ef6392cd8a1d9c7f2b5240301d5b378bcdff20",
       "contractVersion": 4
     },
     "eventSyncPull": {
@@ -221,7 +221,7 @@
         "filespace",
         "runtime-health"
       ],
-      "catalogHash": "1f3c4c39e037e5f149b453564f2e7f96ba27b4ccbc63b83c462704b84564576d",
+      "catalogHash": "85466c801681e0297b8cd4db29ef6392cd8a1d9c7f2b5240301d5b378bcdff20",
       "contractVersion": 4
     }
   }

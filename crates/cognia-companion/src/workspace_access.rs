@@ -128,9 +128,22 @@ async fn resolve_oidc_device_person_with(
     })
 }
 
+/// The same Host identity accompanies identity exchange, standing, stream
+/// and execution requests. The plane checks it against the credential hash.
+fn host_headers() -> Result<reqwest::header::HeaderMap, WorkspaceAccessError> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Ok(host) = std::env::var("COGNIA_DEPLOYMENT_ID") {
+        let id = reqwest::header::HeaderValue::from_str(&host)
+            .map_err(|_| WorkspaceAccessError::NotConfigured)?;
+        headers.insert("x-cognia-host-id", id);
+    }
+    Ok(headers)
+}
+
 pub(crate) fn collab_client(endpoint: &str) -> Result<reqwest::Client, WorkspaceAccessError> {
     cognia_net::proxy_config::managed_client(
         reqwest::Client::builder()
+            .default_headers(host_headers()?)
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none()),
         endpoint,
@@ -432,6 +445,7 @@ pub async fn open_standing_changes_with(
     };
     let client = cognia_net::proxy_config::managed_client(
         reqwest::Client::builder()
+            .default_headers(host_headers()?)
             .connect_timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none()),
         &endpoint,
@@ -753,6 +767,33 @@ mod tests {
                 _ => assert!(matches!(error, WorkspaceAccessError::Upstream { status: 502 })),
             }
         }
+    }
+
+    /// A credential for one Host counts only beside that Host's id.
+    #[tokio::test]
+    async fn every_request_to_the_plane_names_this_host() {
+        use wiremock::{matchers::header, Mock, MockServer, ResponseTemplate};
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .unwrap();
+        let server = MockServer::start().await;
+        Mock::given(header("x-cognia-host-id", "host-bj-01"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "userId": USER, "orgId": ORG, "subject":"oidc-person", "organizationId":"logto-org"
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let config =
+            CollabServiceConfig::from_parts(Some(server.uri()), Some("host-credential".into()))
+                .unwrap();
+        std::env::set_var("COGNIA_DEPLOYMENT_ID", "host-bj-01");
+        let person =
+            resolve_oidc_device_person_with(&config, "person-token", "logto-org", "oidc-person")
+                .await;
+        let stream = open_standing_changes_with(&config, None).await;
+        std::env::remove_var("COGNIA_DEPLOYMENT_ID");
+        person.unwrap();
+        stream.unwrap();
     }
 
     #[tokio::test]

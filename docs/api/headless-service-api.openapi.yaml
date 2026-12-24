@@ -165714,6 +165714,8 @@ paths:
                       - control
                   expiresAt:
                     type: integer
+                  inputReceipts:
+                    type: boolean
                   lease:
                     type: object
                     properties:

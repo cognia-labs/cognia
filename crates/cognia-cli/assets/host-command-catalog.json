@@ -76078,6 +76078,9 @@
           "expiresAt": {
             "type": "integer"
           },
+          "inputReceipts": {
+            "type": "boolean"
+          },
           "lease": {
             "type": "object",
             "properties": {
@@ -121170,5 +121173,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "1f3c4c39e037e5f149b453564f2e7f96ba27b4ccbc63b83c462704b84564576d"
+  "catalogHash": "85466c801681e0297b8cd4db29ef6392cd8a1d9c7f2b5240301d5b378bcdff20"
 }

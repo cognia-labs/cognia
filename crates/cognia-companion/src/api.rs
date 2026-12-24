@@ -2558,6 +2558,13 @@ async fn socket_ticket_handler(
         // An org member with standing in their partition gets a stream of
         // their own frames; `ws.rs` holds the connection to that audience.
         super::host_surface_gate::events_audience(&principal).await?;
+    } else if crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant
+        && matches!(request.channel, SocketChannel::RemoteDesktop) {
+        // The same rule as for the DataChannel: a member, and their own viewer.
+        let session = request.session_id.as_deref().unwrap_or_default();
+        super::host_surface_gate::authorize_member_viewer(&principal, true).await?;
+        super::ws_remote_desktop::validate_assistance_ws_attach(session, Some(&access.tenant_id), &access.sub)
+            .map_err(|code| api_error(StatusCode::FORBIDDEN, code, "viewer binding required"))?;
     } else {
         super::host_surface_gate::authorize_channel(required_capability, request.channel.execution(), &principal).await?;
     }

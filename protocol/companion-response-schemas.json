@@ -17430,6 +17430,9 @@
         "expiresAt": {
           "type": "integer"
         },
+        "inputReceipts": {
+          "type": "boolean"
+        },
         "lease": {
           "$ref": "#/$defs/RemoteDesktopControlLease"
         }
