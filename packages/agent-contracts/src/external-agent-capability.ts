@@ -177,6 +177,10 @@ export type ExternalOnlyCapabilityId =
    * repositories of a multi-repository workspace, each a task copy of its
    * own) and the agent reads and writes all of them.
    *
+   * `native`: the agent's own tools open them. `equivalent`: only Cognia's
+   * file and shell tools do, where the run mounts them, while the agent's own
+   * stay in the primary root.
+   *
    * Anything short of `native`/`equivalent` means the agent gets the primary
    * root only and the other repositories stay out of its reach. That is the
    * documented answer for three protocols, not a gap: Codex's write scope is

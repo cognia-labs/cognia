@@ -3,10 +3,12 @@
  *
  * This is Cognia's primary DSH channel. It is the observation-rich transport:
  * full `session.event` stream, tool activity, reasoning, usage, and subagent
- * lineage. What it cannot do is ask a question mid-turn or cancel one turn —
- * upstream's server->client requests are a dead capability and the wire has no
- * prompt-cancel method — so authority is fixed at launch by the composition and
- * cancellation closes the process.
+ * lineage. It cannot cancel one turn, because the wire has no prompt-cancel
+ * method, so cancellation closes the process. It does not ask anything mid-turn
+ * either, and that is Cognia's choice: the server sends `approval/request` and
+ * `user-question/ask` only to a client that opts in at `initialize`, this
+ * adapter never opts in, and the certified SDK compositions mount no approval
+ * service. Authority is therefore fixed at launch by the composition.
  *
  * The runtime is reached through an injected {@link DshRuntimeTransport} rather
  * than importing `@deepseek-ai/dsh-sdk-client` here. That package spawns a
@@ -473,9 +475,10 @@ export class DshSdkRuntimeAdapter extends BaseProtocolAdapter {
    */
   async respondToPermission(_sessionId: string, _response: AcpPermissionResponse): Promise<void> {
     throw new Error(
-      "The DeepSeek Harness SDK transport cannot carry permission requests: upstream " +
-        "server-to-client requests are unimplemented. Authority for this channel is fixed " +
-        "by the composition at launch. Use the ACP channel for per-call approval."
+      "Cognia's DeepSeek Harness SDK profiles cannot carry permission requests: they mount no " +
+        "approval service, and Cognia does not enable approval requests on this transport. " +
+        "Authority for this channel is fixed by the composition at launch. Use the ACP channel " +
+        "for per-call approval."
     )
   }
 
@@ -1072,6 +1075,30 @@ function messageBlocks(message: ExternalAgentMessage): DshPromptContentBlock[] {
   })
 }
 
+/**
+ * Which tools open the workspace's other folders. The engine tells its model
+ * about one working directory and refuses to write outside it, so without this
+ * a model asked about another folder tries its own tools and gives up.
+ */
+function additionalRootsNote(options: SessionCreateOptions): string | undefined {
+  const custom = options.context?.custom as Record<string, unknown> | undefined
+  const declared = options.additionalDirectories ?? custom?.additionalDirectories
+  const cwd = options.cwd?.replace(/[\\/]+$/, "")
+  const roots = (Array.isArray(declared) ? declared : []).filter(
+    (root): root is string =>
+      typeof root === "string" &&
+      root.length > 0 &&
+      // A folder inside the working directory is already in reach.
+      !(cwd && (root === cwd || root.startsWith(`${cwd}/`) || root.startsWith(`${cwd}\\`)))
+  )
+  if (roots.length === 0) return undefined
+  return [
+    "This workspace also contains these folders, outside your working directory:",
+    ...roots.map((root) => `- ${root}`),
+    "Your built-in file and shell tools are confined to the working directory. Use the mcp__cognia-tools__* tools with absolute paths for files in the other folders. If this session has no such tool, say that you cannot work in them.",
+  ].join("\n")
+}
+
 /** The SDK has no system-role input. Carry Cognia instructions explicitly as
  * user content, once per distinct instruction bundle; transport owns PII checks.
  * Unlike Pi's buildPiSystemPrompt this must not claim system-role authority or
@@ -1086,6 +1113,7 @@ function sessionPreamble(options: SessionCreateOptions): string {
     envelope?.projectContextSummary,
     envelope?.skillsSummary,
     options.briefMode ? "Answer concisely." : undefined,
+    additionalRootsNote(options),
   ].filter((piece): piece is string => typeof piece === "string" && piece.trim().length > 0)
   const context = options.context
   if (context) {

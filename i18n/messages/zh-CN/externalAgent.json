@@ -37,6 +37,7 @@
       "noMidTurnApproval": "该传输层无法在回合中途发起审批",
       "launchTimeAuthorityOnly": "权限只在启动时授予，运行中无法更改",
       "noPerSessionMcpServers": "该 Agent 协议没有按会话传递 MCP 的通道",
+      "cogniaToolsOnly": "其他目录只能通过 Cognia 的文件和 Shell 工具访问，智能体自带的工具仅限主目录",
       "staticWritableRoots": "可写目录在进程启动时固定，因此只在主仓库中工作",
       "oneWorkspacePerSession": "每个会话只有一个工作区，因此只在主仓库中工作",
       "oneSessionLocation": "每个会话只有一个位置，因此只在主仓库中工作",

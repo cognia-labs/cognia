@@ -583,6 +583,8 @@ describe("DSH hosted conversation lifecycle", () => {
       expect(prompt).not.toContain(secret)
     expect(prompt).toContain("Follow Cognia guidance")
     expect(prompt).toContain("Keep scope small")
+    expect(prompt).toContain("- /extra")
+    expect(prompt).toContain("mcp__cognia-tools__*")
     transports[1].turn(session.id)
     await expect(result).resolves.toMatchObject({ success: true })
     await expect(adapter.respondToPermission(session.id, {} as never)).rejects.toThrow(
@@ -606,6 +608,31 @@ describe("DSH hosted conversation lifecycle", () => {
     )
     expect(transports[2].running).toBe(false)
     expect(adapter.getSessions()).toEqual([session])
+    await adapter.disconnect()
+  })
+  it.each([
+    ["no other folder", undefined, []],
+    ["only folders inside the working directory", ["/workspace/task/app", "/workspace/task"], []],
+    [
+      "folders outside it, including one that shares its prefix",
+      ["/workspace/task/app", "/workspace/task-two", "/extra"],
+      ["- /workspace/task-two", "- /extra"],
+    ],
+  ])("names the folders its own tools cannot reach: %s", async (_name, declared, listed) => {
+    const { adapter, transports } = hosted()
+    await adapter.connect(CONFIG)
+    const session = await adapter.createSession({
+      cwd: "/workspace/task/",
+      ...(declared ? { additionalDirectories: declared } : {}),
+    })
+    const result = adapter.execute(session.id, MESSAGE)
+    const text = transports[1].prompts[0].contentBlocks
+      .map((block) => ("text" in block ? block.text : ""))
+      .join("\n")
+    expect(text.split("\n").filter((line) => line.startsWith("- /"))).toEqual(listed)
+    expect(text.includes("mcp__cognia-tools__*")).toBe(listed.length > 0)
+    transports[1].turn(session.id)
+    await result
     await adapter.disconnect()
   })
   it("isolates child process failure and health cleanup from a live sibling", async () => {

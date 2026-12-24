@@ -4453,6 +4453,8 @@ describe("dispatchTeammate — workspace isolation", () => {
 
   it.each([
     ["native", ["/registry/docs"]],
+    // Reached through Cognia's file tools only, which a teammate is not given.
+    ["equivalent", undefined],
     ["unknown", undefined],
     ["unsupported", undefined],
   ] as const)(

@@ -15,8 +15,8 @@ import { z } from "zod"
  * The transports Cognia drives a DSH runtime over.
  *
  * These are not interchangeable and a session may never move between them:
- * both publish committed tool/reasoning events, while `dsh-sdk` cannot
- * ask for approval or cancel a single turn. Switching would silently change
+ * both publish committed tool/reasoning events, while `dsh-sdk` as Cognia
+ * runs it cannot ask for approval or cancel a single turn. Switching would silently change
  * both what the user can see and what they can veto.
  */
 export const DSH_TRANSPORTS = ["dsh-sdk", "acp"] as const
@@ -73,7 +73,7 @@ export const dshCapabilitySnapshotSchema = z.object({
   /** Parent/child agent lineage via `subagent.started` / `subagent.finished`. */
   subagentLineage: z.boolean(),
 
-  /** Mid-turn approval requests routed to the user. SDK wire has no such path. */
+  /** Mid-turn approval requests routed to the user. Cognia's SDK profiles enable none. */
   interactiveApproval: z.boolean(),
   /** Cancelling one turn while keeping the runtime. SDK must close the process. */
   turnCancellation: z.boolean(),
@@ -150,8 +150,9 @@ export const DSH_SDK_CAPABILITIES: DshCapabilitySnapshot = {
   reasoning: true,
   usage: true,
   subagentLineage: true,
-  // "Server->client requests are dead capability -- the transport supports them,
-  // but the server never sends one." (dsh-sdk-protocol)
+  // The published server can send `approval/request` and `user-question/ask` to a
+  // client that opts in at `initialize`. Cognia's adapter does not opt in, and
+  // its SDK compositions mount no approval service, so nothing is ever asked.
   interactiveApproval: false,
   // "No mid-turn cancel -- the wire has no prompt-cancel method; abandoning a
   // turn means closing the runtime." (dsh-sdk-client)

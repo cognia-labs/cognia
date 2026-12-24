@@ -22204,6 +22204,7 @@
         "cogniaDispatchAgent": "由 Cognia 的 dispatch_agent 工具提供",
         "cogniaExtensionBridge": "由随附的 Cognia 扩展提供",
         "cogniaHookRuntime": "由 Cognia Hook 运行时包裹该回合",
+        "cogniaToolsOnly": "其他目录只能通过 Cognia 的文件和 Shell 工具访问，智能体自带的工具仅限主目录",
         "committedRepliesOnly": "该通道只上报已提交的回复",
         "continueCliBridge": "通过 headless 结果和宿主管理的历史回放实现",
         "isolatedLocalService": "由此对话专用的本地服务提供",

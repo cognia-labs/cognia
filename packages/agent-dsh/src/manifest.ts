@@ -89,7 +89,7 @@ export const DSH_CAPABILITIES: AgentCapabilityContribution = {
     "dsh-sdk": {
       label: "DeepSeek Harness stdio JSON-RPC SDK runtime",
       hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "none" }),
-      note: "The SDK transport is observation-rich but cannot carry a mid-turn approval; see `dsh-sdk-client.ts`.",
+      note: "The SDK transport is observation-rich, but Cognia's SDK profiles do not enable mid-turn approval; see `sdk-client.ts`.",
       capabilities: {
         streaming: {
           level: "unsupported",
@@ -302,9 +302,13 @@ export const DSH_CAPABILITIES: AgentCapabilityContribution = {
           level: "unknown",
           evidence: "none",
         },
+        // The engine's own file and shell tools are confined to one workspace root
+        // (`host.sdk-*.yml` sandbox-policy). The other roots are Cognia's tools' to
+        // open, so a run that mounts none of them has the primary root only.
         "workspace.additional-roots": {
-          level: "native",
+          level: "equivalent",
           evidence: "adapter-code",
+          reasonKey: "cogniaToolsOnly",
         },
       },
     },

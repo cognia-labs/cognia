@@ -37,6 +37,7 @@
       "noMidTurnApproval": "this transport cannot carry a mid-turn approval",
       "launchTimeAuthorityOnly": "authority is granted at launch and cannot change mid-run",
       "noPerSessionMcpServers": "the agent protocol has no per-session MCP channel",
+      "cogniaToolsOnly": "only Cognia's own file and shell tools reach the other folders; the agent's built-in ones stay in the primary one",
       "staticWritableRoots": "its writable roots are fixed when the process starts, so it works in the primary repository only",
       "oneWorkspacePerSession": "one workspace per session, so it works in the primary repository only",
       "oneSessionLocation": "one location per session, so it works in the primary repository only",

@@ -22204,6 +22204,7 @@
         "cogniaDispatchAgent": "served by Cognia's dispatch_agent tool",
         "cogniaExtensionBridge": "provided by the bundled Cognia extension",
         "cogniaHookRuntime": "Cognia's hook runtime wraps the turn",
+        "cogniaToolsOnly": "only Cognia's own file and shell tools reach the other folders; the agent's built-in ones stay in the primary one",
         "committedRepliesOnly": "this channel reports committed replies only",
         "continueCliBridge": "headless result and host-owned history replay",
         "isolatedLocalService": "provided by a private local service for this conversation",

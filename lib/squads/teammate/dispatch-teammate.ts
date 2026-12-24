@@ -1169,7 +1169,9 @@ async function runExternalBacked(
       const { acceptsAdditionalRoots } =
         await import("@/lib/ai/agent/external/capability/additional-roots")
       await manager.connect(agentId).catch(() => undefined)
-      if (acceptsAdditionalRoots(manager.getAgentCapabilityProfile(agentId))) {
+      // The tool host above serves plugin and MCP tools only, no file tools.
+      const run = { cogniaFileTools: false }
+      if (acceptsAdditionalRoots(manager.getAgentCapabilityProfile(agentId), run)) {
         extraRoots = additionalRoots
       }
     }

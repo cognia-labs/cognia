@@ -83,8 +83,8 @@ describe("DSH capability facts", () => {
   })
 
   it("denies the SDK transport approval and turn cancellation", () => {
-    // Upstream: server->client requests are a dead capability, and the wire has
-    // no prompt-cancel method.
+    // Cognia never opts in to approval requests on this transport, and the wire
+    // has no prompt-cancel method.
     expect(DSH_SDK_CAPABILITIES.interactiveApproval).toBe(false)
     expect(DSH_SDK_CAPABILITIES.turnCancellation).toBe(false)
   })

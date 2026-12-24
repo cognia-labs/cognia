@@ -644,7 +644,7 @@
           }
         }
       },
-      "note": "The SDK transport is observation-rich but cannot carry a mid-turn approval; see `dsh-sdk-client.ts`.",
+      "note": "The SDK transport is observation-rich, but Cognia's SDK profiles do not enable mid-turn approval; see `sdk-client.ts`.",
       "capabilities": {
         "streaming": {
           "level": "unsupported",
@@ -857,8 +857,9 @@
           "evidence": "none"
         },
         "workspace.additional-roots": {
-          "level": "native",
-          "evidence": "adapter-code"
+          "level": "equivalent",
+          "evidence": "adapter-code",
+          "reasonKey": "cogniaToolsOnly"
         },
         "extensions.dynamic": {
           "level": "unknown",
