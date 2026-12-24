@@ -7,8 +7,8 @@
  * troubleshooting helper, and any future surface pointing at the same place.
  */
 
-/** Public Fumadocs documentation site. */
-export const DOCS_URL = "https://docs.cognia.app"
+/** Public Fumadocs documentation site (cognia-labs/cognia-docs). */
+export const DOCS_URL = "https://docs.cognia.cn"
 
 /**
  * Public product website (cognia-labs/cognia-website). A build that publishes

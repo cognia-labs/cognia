@@ -919,7 +919,7 @@ test("Help > Documentation opens the Cognia docs site", async () => {
   await waitFor(() => expect(screen.getByText("desktop.menu.help.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.help.label"))
   await user.click(await screen.findByText("desktop.menu.help.documentation"))
-  await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://docs.cognia.app"))
+  await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://docs.cognia.cn"))
 })
 
 test("Help > Documentation logs error when openExternal throws", async () => {

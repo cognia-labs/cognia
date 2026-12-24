@@ -29,6 +29,12 @@ describe("external-urls", () => {
     expect(WEBSITE_URL).toBe("https://cognia.cn")
   })
 
+  // Legal pages and the in-app docs link hang off this host.
+  it("points the docs at the site cognia-docs publishes", () => {
+    expect(DOCS_URL).toBe("https://docs.cognia.cn")
+    expect(PRIVACY_URL).toBe("https://docs.cognia.cn/en/docs/privacy")
+  })
+
   it("derives sub-URLs from the repo root and public website changelog (A02)", () => {
     expect(ISSUES_URL).toBe(`${GITHUB_URL}/issues`)
     expect(RELEASES_URL).toBe(`${GITHUB_URL}/releases`)

@@ -63,7 +63,7 @@ describe("<DiscoverHelp />", () => {
     render(<DiscoverHelp emphasised />)
     await user.click(screen.getByTestId("pair-discover-help-docs"))
     expect(openBrowserMock).toHaveBeenCalledWith({
-      url: "https://docs.cognia.app/docs/en/getting-started",
+      url: "https://docs.cognia.cn/docs/en/getting-started",
     })
   })
 

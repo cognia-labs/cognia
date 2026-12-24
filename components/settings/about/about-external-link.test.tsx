@@ -23,22 +23,22 @@ beforeEach(() => {
 describe("<AboutExternalLink />", () => {
   it("renders a real semantic anchor and routes clicks through openExternal", () => {
     render(
-      <AboutExternalLink href="https://docs.cognia.app" data-testid="ext">
+      <AboutExternalLink href="https://docs.cognia.cn" data-testid="ext">
         Docs
       </AboutExternalLink>
     )
     const link = screen.getByTestId("ext")
     expect(link.tagName).toBe("A")
-    expect(link).toHaveAttribute("href", "https://docs.cognia.app")
+    expect(link).toHaveAttribute("href", "https://docs.cognia.cn")
     expect(link).toHaveAttribute("target", "_blank")
     fireEvent.click(link)
-    expect(openExternalMock).toHaveBeenCalledWith("https://docs.cognia.app")
+    expect(openExternalMock).toHaveBeenCalledWith("https://docs.cognia.cn")
   })
 
   it("surfaces openExternal failures via toast instead of unhandled rejection", async () => {
     openExternalMock.mockRejectedValueOnce(new Error("blocked"))
     render(
-      <AboutExternalLink href="https://docs.cognia.app" data-testid="ext">
+      <AboutExternalLink href="https://docs.cognia.cn" data-testid="ext">
         Docs
       </AboutExternalLink>
     )
@@ -48,7 +48,7 @@ describe("<AboutExternalLink />", () => {
 
   it("preserves native modified clicks (Cmd/Ctrl-click) on web", () => {
     render(
-      <AboutExternalLink href="https://docs.cognia.app" data-testid="ext">
+      <AboutExternalLink href="https://docs.cognia.cn" data-testid="ext">
         Docs
       </AboutExternalLink>
     )
