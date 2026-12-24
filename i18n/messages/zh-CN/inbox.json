@@ -1015,6 +1015,48 @@
     "taskFailed": "上次运行失败",
     "taskNeedsApproval": "已停止：有步骤需要你审批"
   },
+  "readiness": {
+    "open": "主动行为",
+    "title": "助理会主动做什么",
+    "description": "在哪台设备上运行、接下来做什么、实际能读到什么。各项仍在各自的设置里调整。",
+    "loading": "正在加载…",
+    "change": "调整",
+    "changeAria": "设置：{part}",
+    "runs": {
+      "title": "运行设备",
+      "here": "此设备",
+      "whileRunning": "Cognia 在此设备上运行时才会执行定时任务。",
+      "pairedHost": "已配对的主机",
+      "remote": "下方是那台主机的定时任务。简报来源和桌宠需要在那里设置。"
+    },
+    "next": {
+      "title": "接下来",
+      "all": "全部任务",
+      "none": "目前没有安排定时任务。",
+      "unread": "无法读取定时任务。",
+      "retry": "重试"
+    },
+    "briefing": {
+      "title": "个人助理简报",
+      "scope": "涵盖未处理的草稿、回复、目标和任务，最近 {days} 天保存的内容，以及下方已纳入的账号。"
+    },
+    "sources": {
+      "title": "可读取的账号",
+      "notIncluded": "未纳入简报。",
+      "check": "检查连接"
+    },
+    "chats": {
+      "title": "负责回复的聊天",
+      "none": "还没有连接聊天账号。",
+      "unread": "无法读取聊天账号。",
+      "connected": "已连接",
+      "unconfirmed": "近期没有连接信号",
+      "behaviour": "默认为「{preset}」，单独设置过的会话除外。"
+    },
+    "pet": {
+      "title": "桌宠主动说的话"
+    }
+  },
   "sla": {
     "dueAria": "服务时限：需在 {time} 内回复",
     "dueIn": "{time} 内回复",

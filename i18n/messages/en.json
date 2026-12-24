@@ -28024,6 +28024,48 @@
       "label": "Quiet hours",
       "tooltip": "Outbound replies pause during quiet hours ({from}–{to} {tz})."
     },
+    "readiness": {
+      "briefing": {
+        "scope": "It covers your open drafts, replies, goals and tasks, what you saved in the last {days, plural, one {day} other {# days}}, and the accounts below that are included.",
+        "title": "Briefing"
+      },
+      "change": "Change",
+      "changeAria": "Set up: {part}",
+      "chats": {
+        "behaviour": "{preset}, unless a chat is set differently.",
+        "connected": "Connected",
+        "none": "No chat account is connected.",
+        "title": "Chats it answers",
+        "unconfirmed": "No recent sign of life",
+        "unread": "The chat accounts could not be read."
+      },
+      "description": "Where it runs, what comes next and what it can really read. Each part keeps its own settings.",
+      "loading": "Loading…",
+      "next": {
+        "all": "All tasks",
+        "none": "Nothing is planned.",
+        "retry": "Try again",
+        "title": "Next",
+        "unread": "The schedule could not be read."
+      },
+      "open": "What runs by itself",
+      "pet": {
+        "title": "What the pet says"
+      },
+      "runs": {
+        "here": "This device",
+        "pairedHost": "The paired host",
+        "remote": "What is planned below is that host's schedule. Its briefing sources and pet are set up there.",
+        "title": "Runs on",
+        "whileRunning": "Scheduled work needs Cognia to be running here."
+      },
+      "sources": {
+        "check": "Check the connections",
+        "notIncluded": "Not part of the briefing.",
+        "title": "Accounts it can read"
+      },
+      "title": "What your assistant does by itself"
+    },
     "relay": {
       "hostUnsupported": "This host is too old for cross-device replies. Update it and try again.",
       "queued": "Queued — it will send as soon as the host is reachable.",
@@ -47021,6 +47063,7 @@
     "schedule": {
       "allClear": "Stopped {date}: nothing was left open.",
       "failed": "Last run {date} failed: {error}",
+      "hostUnread": "The host's schedule could not be read just now.",
       "incomplete": "The last run did not read everything",
       "made": "Last run {date} made a report.",
       "next": "Next report: {date}",
@@ -62789,6 +62832,12 @@
             "label": "Schedule reminders"
           },
           "title": "Messages the pet starts"
+        },
+        "summary": {
+          "dnd": "Do not disturb is on, so all of them wait.",
+          "none": "It says nothing by itself.",
+          "off": "The pet is off, so it says nothing by itself.",
+          "quiet": "Only reminders come between {start} and {end}."
         },
         "watch": {
           "add": "Add topic",

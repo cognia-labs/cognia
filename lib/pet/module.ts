@@ -48,6 +48,8 @@ export default defineHostModule({
   // the paired-phone client.
   api: [
     "components/pet/pet-conversation-clear-dialog.tsx",
+    // What the pet says on its own, for the assistant's readiness sheet.
+    "components/pet/pet-pushes-summary.tsx",
     "lib/pet/access/availability.ts",
     "lib/pet/command-ids.ts",
     "lib/pet/delivery/live.ts",

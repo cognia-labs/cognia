@@ -29,6 +29,11 @@ jest.mock("@/hooks/companion/use-companion-config", () => ({
 }))
 let mockNow = 0
 jest.mock("@/hooks/fleet/use-now-ticker", () => ({ useNowTicker: () => mockNow }))
+jest.mock("./assistant-readiness", () => ({
+  AssistantReadinessSheet: ({ remote }: { remote: boolean }) => (
+    <div data-testid="stub-readiness">{remote ? "host" : "here"}</div>
+  ),
+}))
 jest.mock("./draft-editor", () => ({
   DraftEditor: ({ draft }: { draft: { id: string } }) => (
     <div data-testid={`stub-draft-editor-${draft.id}`} />

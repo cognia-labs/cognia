@@ -61,6 +61,7 @@ import { saveRadarSettings } from "@/lib/radar/radar-cron-bridge"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { captureDatabaseScope, onActiveDatabaseChange } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
+import { connectionsHref } from "@/lib/settings/deep-link"
 import {
   DEFAULT_RADAR_SETTINGS,
   type RadarExternalSourceId,
@@ -461,7 +462,7 @@ export function RadarPanel() {
               </FieldContent>
               <Button asChild size="sm" variant="outline">
                 <Link
-                  href="/settings?section=connections&connectionsTab=sources"
+                  href={connectionsHref({ tab: "sources" })}
                   data-testid="radar-open-personal-sources"
                 >
                   {t("settings.personalSourcesAction")}

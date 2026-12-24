@@ -111,6 +111,12 @@ opens that report's suggestions in Needs me (`briefing-notice.ts`); the report's
 it stood (`suggestionKey()`). One that was decided is not offered again on the same grounds, and one that still waits is
 listed in the newest report that made it and announced once.
 
+"What runs by itself" in Needs me (`components/inbox/assistant-readiness.tsx`) shows how the assistant's parts stand: the
+device or paired Host that runs them, the next tasks, the briefing with its preview, what each account last let a report
+read, the chat accounts and the pet's messages. Each part shows its owner's own component or data and links to its own
+settings; the sheet keeps no state. On a paired device the schedule comes from the Host through
+`pairedSchedulerDataSource`, and what only the Host knows is left out.
+
 ## Related
 
 <Cards>

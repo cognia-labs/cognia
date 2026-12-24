@@ -97,9 +97,9 @@ export function compactSettingsHref(section?: string): string {
 // routes) carrying a param name nothing reads.
 // ---------------------------------------------------------------------------
 
-/** Tab ids of the Connections section. Mirrors `ConnectionsTabId`. */
+/** Tab ids of the Connections section. */
 export type ConnectionsDeepLinkTab =
-  "overview" | "adapters" | "overrides" | "outbound" | "audit" | "capability" | "assets"
+  "overview" | "adapters" | "sources" | "overrides" | "outbound" | "audit" | "capability" | "assets"
 
 export interface ConnectionsDeepLink {
   tab?: ConnectionsDeepLinkTab

@@ -14,6 +14,12 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({
   getTaskScheduler: () => ({ resumeTask: mockResume }),
 }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
+const mockPaired = { getTask: jest.fn(), getTaskExecutions: jest.fn(), resumeTask: jest.fn() }
+jest.mock("@/lib/scheduler/scheduler-data-source", () => ({
+  get pairedSchedulerDataSource() {
+    return mockPaired
+  },
+}))
 const mockTask = schedulerDb.getTask as jest.Mock
 const mockRuns = schedulerDb.getTaskExecutions as jest.Mock
 
@@ -77,4 +83,24 @@ it("names what a run without a report could not read", async () => {
   ])
   expect(text).toContain("nothing was new since the last report")
   expect(text).toContain("Gmail could not be read: it is not connected")
+})
+
+// G01: a phone shows the Host's schedule, not the empty one of its own.
+it("reads and resumes the paired Host's schedule", async () => {
+  mockTask.mockClear()
+  mockResume.mockClear()
+  mockPaired.getTask.mockResolvedValueOnce({ ...task, status: "paused" }).mockResolvedValue(task)
+  mockPaired.getTaskExecutions.mockResolvedValue([])
+  render(<RadarScheduleStatus epoch={1} remote />)
+  await userEvent.click(await screen.findByRole("button", { name: "Turn on again" }))
+  expect(mockPaired.resumeTask).toHaveBeenCalledWith("radar-report::singleton")
+  expect(await screen.findByText(`Next report: ${date}`)).toBeInTheDocument()
+  expect(mockTask).not.toHaveBeenCalled()
+  expect(mockResume).not.toHaveBeenCalled()
+})
+
+it("says that the Host could not be asked", async () => {
+  mockPaired.getTask.mockRejectedValueOnce(new Error("offline"))
+  render(<RadarScheduleStatus epoch={1} remote />)
+  expect(await screen.findByText(/host.s schedule could not be read/)).toBeInTheDocument()
 })

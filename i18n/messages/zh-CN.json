@@ -28024,6 +28024,48 @@
       "label": "安静时段",
       "tooltip": "安静时段（{from}–{to} {tz}）内暂停发送回复。"
     },
+    "readiness": {
+      "briefing": {
+        "scope": "涵盖未处理的草稿、回复、目标和任务，最近 {days} 天保存的内容，以及下方已纳入的账号。",
+        "title": "个人助理简报"
+      },
+      "change": "调整",
+      "changeAria": "设置：{part}",
+      "chats": {
+        "behaviour": "默认为「{preset}」，单独设置过的会话除外。",
+        "connected": "已连接",
+        "none": "还没有连接聊天账号。",
+        "title": "负责回复的聊天",
+        "unconfirmed": "近期没有连接信号",
+        "unread": "无法读取聊天账号。"
+      },
+      "description": "在哪台设备上运行、接下来做什么、实际能读到什么。各项仍在各自的设置里调整。",
+      "loading": "正在加载…",
+      "next": {
+        "all": "全部任务",
+        "none": "目前没有安排定时任务。",
+        "retry": "重试",
+        "title": "接下来",
+        "unread": "无法读取定时任务。"
+      },
+      "open": "主动行为",
+      "pet": {
+        "title": "桌宠主动说的话"
+      },
+      "runs": {
+        "here": "此设备",
+        "pairedHost": "已配对的主机",
+        "remote": "下方是那台主机的定时任务。简报来源和桌宠需要在那里设置。",
+        "title": "运行设备",
+        "whileRunning": "Cognia 在此设备上运行时才会执行定时任务。"
+      },
+      "sources": {
+        "check": "检查连接",
+        "notIncluded": "未纳入简报。",
+        "title": "可读取的账号"
+      },
+      "title": "助理会主动做什么"
+    },
     "relay": {
       "hostUnsupported": "该宿主版本过旧，暂不支持跨设备回复。请升级后重试。",
       "queued": "已加入队列——宿主可达时会立即发送。",
@@ -47021,6 +47063,7 @@
     "schedule": {
       "allClear": "排期已于 {date} 停止：没有待处理的事项。",
       "failed": "上次运行（{date}）失败：{error}",
+      "hostUnread": "暂时无法读取主机的排期。",
       "incomplete": "上次运行有内容未能读取",
       "made": "上次运行（{date}）生成了报告。",
       "next": "下一份报告：{date}",
@@ -62789,6 +62832,12 @@
             "label": "日程提醒"
           },
           "title": "桌宠主动发的消息"
+        },
+        "summary": {
+          "dnd": "勿扰已开启，暂不发送任何消息。",
+          "none": "不会主动说话。",
+          "off": "桌宠已关闭，不会主动说话。",
+          "quiet": "{start} 至 {end} 之间只发送日程提醒。"
         },
         "watch": {
           "add": "添加话题",

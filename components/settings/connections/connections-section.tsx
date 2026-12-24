@@ -14,6 +14,7 @@ import {
   ConnectorHostNotice,
   useConnectorControlReach,
 } from "@/components/connectors/connector-host-notice"
+import type { ConnectionsDeepLinkTab } from "@/lib/settings/deep-link"
 import { OverviewTab } from "./tabs/overview-tab"
 import { AdaptersTab } from "./tabs/adapters-tab"
 import { OutboundTab } from "./tabs/outbound-tab"
@@ -25,10 +26,7 @@ import { PersonalSourcesTab } from "./tabs/personal-sources-tab"
 
 const CONNECTIONS_TAB_PARAM = "connectionsTab"
 
-export type ConnectionsTabId =
-  "overview" | "adapters" | "sources" | "overrides" | "outbound" | "audit" | "capability" | "assets"
-
-const TAB_IDS: ConnectionsTabId[] = [
+const TAB_IDS: ConnectionsDeepLinkTab[] = [
   "overview",
   "adapters",
   "sources",
@@ -39,7 +37,7 @@ const TAB_IDS: ConnectionsTabId[] = [
   "assets",
 ]
 
-function isConnectionsTab(value: string | null): value is ConnectionsTabId {
+function isConnectionsTab(value: string | null): value is ConnectionsDeepLinkTab {
   return !!value && (TAB_IDS as string[]).includes(value)
 }
 
@@ -49,7 +47,7 @@ export function ConnectionsSection() {
   const searchParams = useSearchParams()
   const requested = searchParams.get(CONNECTIONS_TAB_PARAM)
   // Preserve old Tunnel deep links after moving tunnel controls into Overview.
-  const activeTab: ConnectionsTabId = isConnectionsTab(requested) ? requested : "overview"
+  const activeTab: ConnectionsDeepLinkTab = isConnectionsTab(requested) ? requested : "overview"
 
   const onTabChange = (value: string) => {
     if (!isConnectionsTab(value)) return

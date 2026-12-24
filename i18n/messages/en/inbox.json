@@ -1015,6 +1015,48 @@
     "taskFailed": "The last run failed",
     "taskNeedsApproval": "Stopped because a step needs your approval"
   },
+  "readiness": {
+    "open": "What runs by itself",
+    "title": "What your assistant does by itself",
+    "description": "Where it runs, what comes next and what it can really read. Each part keeps its own settings.",
+    "loading": "Loading…",
+    "change": "Change",
+    "changeAria": "Set up: {part}",
+    "runs": {
+      "title": "Runs on",
+      "here": "This device",
+      "whileRunning": "Scheduled work needs Cognia to be running here.",
+      "pairedHost": "The paired host",
+      "remote": "What is planned below is that host's schedule. Its briefing sources and pet are set up there."
+    },
+    "next": {
+      "title": "Next",
+      "all": "All tasks",
+      "none": "Nothing is planned.",
+      "unread": "The schedule could not be read.",
+      "retry": "Try again"
+    },
+    "briefing": {
+      "title": "Briefing",
+      "scope": "It covers your open drafts, replies, goals and tasks, what you saved in the last {days, plural, one {day} other {# days}}, and the accounts below that are included."
+    },
+    "sources": {
+      "title": "Accounts it can read",
+      "notIncluded": "Not part of the briefing.",
+      "check": "Check the connections"
+    },
+    "chats": {
+      "title": "Chats it answers",
+      "none": "No chat account is connected.",
+      "unread": "The chat accounts could not be read.",
+      "connected": "Connected",
+      "unconfirmed": "No recent sign of life",
+      "behaviour": "{preset}, unless a chat is set differently."
+    },
+    "pet": {
+      "title": "What the pet says"
+    }
+  },
   "sla": {
     "dueAria": "SLA: reply due in {time}",
     "dueIn": "Due in {time}",

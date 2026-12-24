@@ -147,6 +147,7 @@
   "schedule": {
     "allClear": "Stopped {date}: nothing was left open.",
     "failed": "Last run {date} failed: {error}",
+    "hostUnread": "The host's schedule could not be read just now.",
     "incomplete": "The last run did not read everything",
     "made": "Last run {date} made a report.",
     "next": "Next report: {date}",

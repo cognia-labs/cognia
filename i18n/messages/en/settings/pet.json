@@ -477,6 +477,12 @@
       "exists": "That topic is already on the list.",
       "full": "The list holds {max} topics. Remove one first.",
       "failed": "That didn't work. Try again."
+    },
+    "summary": {
+      "off": "The pet is off, so it says nothing by itself.",
+      "none": "It says nothing by itself.",
+      "dnd": "Do not disturb is on, so all of them wait.",
+      "quiet": "Only reminders come between {start} and {end}."
     }
   },
   "deliveries": {

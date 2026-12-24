@@ -1,11 +1,13 @@
 "use client"
 
+import { useState } from "react"
 import Link from "next/link"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import type { RadarSkipReason } from "@/lib/radar/radar-runner"
+import { pairedSchedulerDataSource } from "@/lib/scheduler/scheduler-data-source"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import type { TaskExecution } from "@/types/scheduler"
@@ -22,24 +24,40 @@ function skipReason(run: TaskExecution): RadarSkipReason | undefined {
 
 /**
  * What the schedule really does: the scheduler's own row and its last run, not
- * the settings being edited. `epoch` re-reads after an account switch.
+ * the settings being edited. `epoch` re-reads after an account switch. With
+ * `remote` it is the paired Host's, read once each time this opens.
  */
-export function RadarScheduleStatus({ epoch }: { epoch: number }) {
+export function RadarScheduleStatus({
+  epoch,
+  remote = false,
+}: {
+  epoch: number
+  remote?: boolean
+}) {
   const t = useTranslations("radar.schedule")
   const tSkip = useTranslations("radar.skip")
   const locale = useLocale()
   const format = (at: Date) =>
     new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(at)
+  const [reads, setReads] = useState(0)
   const data = useLiveQuery(async () => {
-    const [task, runs] = await Promise.all([
-      schedulerDb.getTask(RADAR_REPORT_TASK_ID),
-      schedulerDb.getTaskExecutions(RADAR_REPORT_TASK_ID, 1),
-    ])
-    return { task, run: runs[0] }
-  }, [epoch])
+    const source = remote ? pairedSchedulerDataSource : schedulerDb
+    try {
+      const [task, runs] = await Promise.all([
+        source.getTask(RADAR_REPORT_TASK_ID),
+        source.getTaskExecutions(RADAR_REPORT_TASK_ID, 1),
+      ])
+      return { task, run: runs[0] }
+    } catch (error) {
+      if (remote) return "unread"
+      throw error
+    }
+  }, [epoch, remote, reads])
   const resume = async () => {
     try {
-      await getTaskScheduler().resumeTask(RADAR_REPORT_TASK_ID)
+      const scheduler = remote ? pairedSchedulerDataSource : getTaskScheduler()
+      await scheduler.resumeTask(RADAR_REPORT_TASK_ID)
+      if (remote) setReads((n) => n + 1)
     } catch (error) {
       toast.error(
         t("resumeFailed", { message: error instanceof Error ? error.message : String(error) })
@@ -47,6 +65,9 @@ export function RadarScheduleStatus({ epoch }: { epoch: number }) {
     }
   }
   if (!data) return null
+  if (data === "unread") {
+    return <p className="text-xs text-muted-foreground">{t("hostUnread")}</p>
+  }
   const { task, run } = data
 
   const at = run && format(run.completedAt ?? run.startedAt)

@@ -18,9 +18,15 @@ export default defineHostModule({
   // pet's console read it too until ADR-0273 deleted that console.
   owns: ["lib/db/radar-reports.ts"],
   // Needs me lists the open suggestions and decides them with the same card.
+  // Its readiness sheet and the personal sources' settings show what the
+  // schedule does and what a report last read.
   api: [
+    "components/radar/radar-news-preview.tsx",
+    "components/radar/radar-schedule-status.tsx",
     "components/radar/radar-suggestions.tsx",
+    "components/radar/source-last-read.tsx",
     "lib/radar/briefing-link.ts",
+    "lib/radar/source-reads.ts",
     "lib/radar/suggestions.ts",
   ],
   // The report's system prompt, for the Prompt Center.

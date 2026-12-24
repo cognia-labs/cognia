@@ -30,6 +30,7 @@ import {
   SparklesIcon,
 } from "lucide-react"
 
+import { AssistantReadinessSheet } from "./assistant-readiness"
 import { InboundRecoveryNotice } from "./inbound-recovery-panel"
 import { OutboundRecipients } from "@/components/chat/decisions/outbound-recipients"
 import { RadarSuggestionCard } from "@/components/radar/radar-suggestions"
@@ -54,10 +55,9 @@ import { transport } from "@/lib/tauri/transport-instance"
 import { respondToApproval } from "@/lib/workflow/runtime/approval-registry"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import { workflowRequestHref } from "@/lib/workflow/runs/workflow-push-tap"
-import { useCompanionConfig } from "@/hooks/companion/use-companion-config"
+import { usePairedHostName } from "@/hooks/companion/use-paired-host-name"
 import { useNowTicker } from "@/hooks/fleet/use-now-ticker"
 import { usePersonalResponsibilities } from "@/hooks/inbox/use-personal-responsibilities"
-import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { cn } from "@/lib/utils"
@@ -148,9 +148,12 @@ export function NeedsMeCenter() {
             <h3 className="text-sm font-semibold">{t("title")}</h3>
             <p className="text-xs text-muted-foreground">{t("subtitle")}</p>
           </div>
-          <Badge variant="secondary" data-testid="needs-me-total-badge">
-            {items.length}
-          </Badge>
+          <div className="flex shrink-0 items-center gap-2">
+            <AssistantReadinessSheet remote={route === "remote"} />
+            <Badge variant="secondary" data-testid="needs-me-total-badge">
+              {items.length}
+            </Badge>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("filterAria")}>
@@ -329,11 +332,7 @@ function Note({ children }: { children: ReactNode }) {
 /** Names the paired Host, so the person knows which machine to go to. */
 function HostBriefings() {
   const t = useTranslations("inbox.needsMe.briefing")
-  const driven = useRemoteHostStore(
-    (state) => state.hosts.find((host) => host.id === state.activeHostId)?.label
-  )
-  const { config } = useCompanionConfig()
-  const host = driven || config?.hostName
+  const host = usePairedHostName()
   return <Note>{host ? t("onHost", { host }) : t("onPairedHost")}</Note>
 }
 

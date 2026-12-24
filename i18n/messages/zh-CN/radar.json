@@ -147,6 +147,7 @@
   "schedule": {
     "allClear": "排期已于 {date} 停止：没有待处理的事项。",
     "failed": "上次运行（{date}）失败：{error}",
+    "hostUnread": "暂时无法读取主机的排期。",
     "incomplete": "上次运行有内容未能读取",
     "made": "上次运行（{date}）生成了报告。",
     "next": "下一份报告：{date}",
