@@ -2236,6 +2236,37 @@ describe("durable dispatch bridge", () => {
     expect((await getDb().agentTeamChildRuns.get(dispatch.childRunId))?.decisionVersion).toBe(1)
   })
 
+  it("keeps the run's record for people out of a member's prompt", async () => {
+    const coordinator = createDurableTeamCoordinator({ now: () => 40 })
+    await coordinator.prepareRun(team, "run-record")
+    const dispatch = await beginDurableDispatch({
+      coordinator,
+      team,
+      runId: "run-record",
+      teammateId: "mate",
+      taskId: "task-record",
+      access: "read",
+      repositoryId: "primary",
+      now: () => 41,
+    })
+    const append = (kind: "plan_recorded" | "tool_result", payload: Record<string, unknown>) =>
+      runtimeDb.dexieTeamRunStore.appendTrajectory({
+        runId: "run-record",
+        kind,
+        correlationId: kind,
+        payload,
+        createdAt: 42,
+      })
+    await append("tool_result", { note: "the build passed" })
+    // More of them than the prompt has room for: the member's own events stay.
+    for (let i = 0; i < 30; i += 1)
+      await append("plan_recorded", { tasks: [], members: [], reason: `plan ${i}` })
+
+    const context = await dispatch.prepareTurnContext()
+    expect(context).toContain("the build passed")
+    expect(context).not.toContain("plan_recorded")
+  })
+
   it("unifies provider and local environment lifecycle control for a durable child", async () => {
     const coordinator = createDurableTeamCoordinator({ now: () => 40 })
     await coordinator.prepareRun(team, "run-control")

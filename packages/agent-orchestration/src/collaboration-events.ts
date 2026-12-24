@@ -138,6 +138,14 @@ const VALID: { [K in CollaborationKind]: (payload: Record<string, unknown>) => b
 }
 
 /**
+ * Whether an event is part of the record people read afterwards. Such events
+ * tell nothing about a member's own work, so they stay out of its prompt.
+ */
+export function isCollaborationKind(kind: string): kind is CollaborationKind {
+  return Object.hasOwn(VALID, kind)
+}
+
+/**
  * The collaboration record an event holds, or `undefined` for every other kind
  * and for a payload this build cannot read (written by a newer one).
  */

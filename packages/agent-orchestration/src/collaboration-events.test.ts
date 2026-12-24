@@ -1,4 +1,4 @@
-import { readCollaborationRecord } from "./collaboration-events"
+import { isCollaborationKind, readCollaborationRecord } from "./collaboration-events"
 import type { AgentTeamTrajectoryEvent } from "./records"
 
 const event = (kind: string, payload: unknown): AgentTeamTrajectoryEvent =>
@@ -60,4 +60,9 @@ describe("readCollaborationRecord", () => {
       )
     ).toBeUndefined()
   })
+})
+
+it("tells the record for people from the events of a member's own work", () => {
+  expect(["plan_recorded", "task_changed", "peer_message"].every(isCollaborationKind)).toBe(true)
+  expect(["tool_result", "decision_accepted", "toString"].some(isCollaborationKind)).toBe(false)
 })

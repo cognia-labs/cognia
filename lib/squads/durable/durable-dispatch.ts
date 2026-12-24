@@ -30,6 +30,7 @@ import type {
 } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { createEvidenceBundle } from "@cognia/agent-orchestration/evidence"
 import { createDecisionLedger } from "@cognia/agent-orchestration/decision-ledger"
+import { isCollaborationKind } from "@cognia/agent-orchestration/collaboration-events"
 import type { AgentExecutionEnvironment } from "@/lib/ai/agent/execution/local-tauri-environment"
 import type { DurableChildControl, DurableTeamCoordinator } from "./durable-runtime"
 import { isStoredChildReplaySafe } from "@cognia/agent-orchestration/coordinator"
@@ -903,6 +904,7 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
           .filter(
             (event) =>
               (!event.childRunId || event.childRunId === childRunId) &&
+              !isCollaborationKind(event.kind) &&
               event.sequence > (checkpoint?.trajectorySequence ?? 0)
           )
           .slice(-24)
