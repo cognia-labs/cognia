@@ -22,6 +22,7 @@ import { useTopic } from "@/hooks/use-topic"
 import { heldAsLeftOver } from "@/lib/runtime/boot-replay"
 import { BootReplayPausedNotice } from "@/components/feature-shell/boot-replay-paused-notice"
 import { interruptedTurnMayRepeatEffects } from "@/lib/chat/interrupted-turn"
+import { BranchBeforeInterruptedTurn } from "./branch-before-interrupted-turn"
 
 export interface WorkSubmissionNoticeProps {
   sessionId: string | undefined
@@ -323,6 +324,10 @@ export function WorkSubmissionNotice({
                   )}
                 </Button>
               )}
+
+              {sessionId && submission?.sourceKind === "chat" ? (
+                <BranchBeforeInterruptedTurn sessionId={sessionId} compact={compact} />
+              ) : null}
 
               {resumable && !unifiedResume ? (
                 <Button

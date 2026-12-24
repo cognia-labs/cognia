@@ -15,6 +15,12 @@ jest.mock("@/hooks/work-submission/use-work-submission-status", () => ({
   useWorkSubmissionStatus: () => status,
 }))
 
+jest.mock("./branch-before-interrupted-turn", () => ({
+  BranchBeforeInterruptedTurn: ({ sessionId }: { sessionId: string }) => (
+    <span data-testid="branch-before" data-session={sessionId} />
+  ),
+}))
+
 beforeEach(() => {
   status = { state: "idle" }
 })
@@ -46,6 +52,18 @@ describe("WorkSubmissionNotice", () => {
     const alert = screen.getByTestId("work-submission-recovery")
     expect(alert).toBeInTheDocument()
     expect(alert).toHaveAttribute("data-slot", "alert")
+  })
+
+  it.each([
+    ["chat", true],
+    ["schedule", false],
+  ])("offers a branch before the interrupted turn for a %s submission: %s", (kind, offered) => {
+    status = {
+      state: "recoveryRequired",
+      submission: { sourceKind: kind } as unknown as WorkSubmissionRow,
+    }
+    render(<WorkSubmissionNotice sessionId="session-1" fused />)
+    expect(screen.queryAllByTestId("branch-before")).toHaveLength(offered ? 1 : 0)
   })
 
   it("renders exactly one notice at a time", () => {

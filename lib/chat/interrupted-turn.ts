@@ -6,8 +6,13 @@
  * person decides. Continuing sends one new turn into the same conversation,
  * which already holds the interrupted user message and whatever reply was
  * saved, with an instruction to carry on from there instead of starting over.
+ *
+ * Or they leave it behind: `lastFinishedTurnMessageId` is where to branch the
+ * conversation so the new one holds nothing of the turn that was cut off.
  */
 
+import type { UIMessage } from "ai"
+import { steerMetaOf } from "@/lib/chat/steer"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 
@@ -25,6 +30,24 @@ const EFFECT_UNCERTAIN_REASONS = new Set([
 
 export function interruptedTurnMayRepeatEffects(errorCode: string | undefined): boolean {
   return errorCode !== undefined && EFFECT_UNCERTAIN_REASONS.has(errorCode)
+}
+
+/**
+ * The last message of the last turn that finished before the interrupted one,
+ * which is the newest turn in `messages` (the visible thread). Null when the
+ * interrupted turn is the first.
+ *
+ * A follow-up steered into a running turn belongs to that turn, so the cut
+ * falls before the message that started it, not before the follow-up.
+ */
+export function lastFinishedTurnMessageId(
+  messages: readonly Pick<UIMessage, "id" | "role" | "metadata">[]
+): string | null {
+  const started = messages.findLastIndex(
+    (message) => message.role === "user" && steerMetaOf(message.metadata) === null
+  )
+  if (started < 0) return null
+  return messages.slice(0, started).findLast((message) => message.role === "assistant")?.id ?? null
 }
 
 export const INTERRUPTED_TURN_RESUME_PROMPT = definePrompt({

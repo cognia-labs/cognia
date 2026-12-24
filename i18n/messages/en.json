@@ -12647,6 +12647,9 @@
       },
       "recoveryRequired": {
         "body": "The app could not safely restore this turn, so it was not retried automatically. Review the conversation and execution details before deciding whether to send it again.",
+        "branch": "Branch from last finished turn",
+        "branchHint": "Start a new conversation that holds everything up to the last finished turn. This one stays as it is, and files the interrupted turn changed are not restored.",
+        "branchNoFinishedTurn": "No turn finished before this one, so there is nothing to branch from.",
         "compactResumeHint": "Press ▷ to continue",
         "compactToolPause": "Turn paused after tools — auto-retry held",
         "compactToolPauseMobile": "Paused after tools",
