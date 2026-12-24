@@ -3,6 +3,7 @@ import {
   parseGithubPluginRef,
   fetchGithubFile,
   fetchGithubPluginPreview,
+  GITHUB_RATE_LIMIT_MESSAGE,
   makeGithubMarketplaceClient,
   type GithubPluginPreview,
 } from "./github-source"
@@ -21,46 +22,74 @@ jest.mock("@/lib/plugin/core/manager", () => ({
 
 const MANIFEST = { id: "demo.plugin", name: "Demo", version: "1.0.0", type: "frontend" }
 
-function b64(text: string): string {
-  return Buffer.from(text, "utf-8").toString("base64")
-}
+const COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
-function fileResponse(text: string) {
+function json(body: unknown, init: { status?: number; headers?: Record<string, string> } = {}) {
+  const status = init.status ?? 200
   return {
-    ok: true,
-    status: 200,
-    json: async () => ({ type: "file", encoding: "base64", content: b64(text) }),
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(init.headers),
+    json: async () => body,
+    text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
   } as unknown as Response
 }
 
-function commitResponse(sha = "0123456789abcdef0123456789abcdef01234567") {
-  return { ok: true, status: 200, json: async () => ({ sha }) } as unknown as Response
+const notFound = () => json({}, { status: 404 })
+const contentsFile = (text: string) =>
+  json({ type: "file", encoding: "base64", content: Buffer.from(text, "utf-8").toString("base64") })
+
+type TreeEntry = { path?: string; type: string; mode?: string; size?: number; sha?: string }
+
+/** The recursive listing GitHub gives for `files`, directories included. */
+function treeOf(files: Record<string, string>): TreeEntry[] {
+  const directories = new Set<string>()
+  for (const path of Object.keys(files)) {
+    const segments = path.split("/").slice(0, -1)
+    segments.forEach((_, index) => directories.add(segments.slice(0, index + 1).join("/")))
+  }
+  return [
+    ...[...directories].map((path) => ({ path, type: "tree", mode: "040000" })),
+    ...Object.entries(files).map(([path, text]) => ({
+      path,
+      type: "blob",
+      mode: "100644",
+      size: Buffer.byteLength(text),
+    })),
+  ]
 }
 
-function dirResponse(entries: Array<{ type: string; path: string }>) {
-  return { ok: true, status: 200, json: async () => entries } as unknown as Response
-}
+const API = "https://api.github.com/"
+const RAW = "https://raw.githubusercontent.com/"
+const rawPath = (url: string) =>
+  decodeURIComponent(url.slice(RAW.length).split("/").slice(3).join("/"))
 
-function notFound() {
-  return { ok: false, status: 404, json: async () => ({}) } as unknown as Response
-}
-
-function repositoryFetch(tree: Record<string, string>) {
+/** A repository holding `files`. `override` answers first where it returns a response. */
+function repositoryFetch(
+  files: Record<string, string>,
+  override: (url: string) => Response | undefined | Promise<Response | undefined> = () => undefined
+) {
   return jest.fn(async (url: string) => {
-    if (url.includes("/commits/")) return commitResponse()
-    const path = decodeURIComponent(url.split("/contents/")[1]?.split("?")[0] ?? "")
-    if (Object.hasOwn(tree, path)) return fileResponse(tree[path])
-    const prefix = path ? `${path}/` : ""
-    const entries = new Map<string, { type: string; path: string }>()
-    for (const candidate of Object.keys(tree)) {
-      if (!candidate.startsWith(prefix)) continue
-      const suffix = candidate.slice(prefix.length)
-      const name = suffix.split("/")[0]
-      entries.set(name, { type: suffix.includes("/") ? "dir" : "file", path: `${prefix}${name}` })
+    const overridden = await override(url)
+    if (overridden) return overridden
+    if (url.includes("/commits/")) return json({ sha: COMMIT })
+    if (url.includes("/git/trees/")) return json({ tree: treeOf(files), truncated: false })
+    if (url.startsWith(RAW)) {
+      const path = rawPath(url)
+      return Object.hasOwn(files, path) ? json(files[path]) : notFound()
     }
-    return entries.size || !path ? dirResponse([...entries.values()]) : notFound()
+    const path = decodeURIComponent(url.split("/contents/")[1]?.split("?")[0] ?? "")
+    return Object.hasOwn(files, path) ? contentsFile(files[path]) : notFound()
   })
 }
+
+function serve(...args: Parameters<typeof repositoryFetch>) {
+  const fetchMock = repositoryFetch(...args)
+  global.fetch = fetchMock as unknown as typeof fetch
+  return fetchMock
+}
+
+const urls = (fetchMock: jest.Mock) => fetchMock.mock.calls.map(([url]) => String(url))
 
 describe("formatGithubPluginRef", () => {
   const sha = "0123456789abcdef0123456789abcdef01234567"
@@ -132,218 +161,119 @@ describe("fetchGithubPluginPreview", () => {
   })
 
   it("fetches manifest + README + LICENSE at the repo root", async () => {
-    const fetchMock = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      if (url.includes("/contents/?ref="))
-        return dirResponse([{ type: "file", path: "plugin.json" }])
-      if (url.includes("/contents/plugin.json")) return fileResponse(JSON.stringify(MANIFEST))
-      if (url.includes("/contents/README.md")) return fileResponse("# Demo")
-      if (url.includes("/contents/LICENSE")) return fileResponse("MIT")
-      return notFound()
-    })
-    global.fetch = fetchMock as unknown as typeof fetch
-
+    serve({ "plugin.json": JSON.stringify(MANIFEST), "README.md": "# Demo", LICENSE: "MIT" })
     const preview = await fetchGithubPluginPreview({ owner: "acme", repo: "cool" })
     expect(preview.manifest.id).toBe("demo.plugin")
     expect(preview.readme).toBe("# Demo")
     expect(preview.license).toBe("MIT")
-    expect(preview.ref.ref).toBe("0123456789abcdef0123456789abcdef01234567")
+    expect(preview.ref.ref).toBe(COMMIT)
   })
 
-  it("probes one directory level when the root has no plugin.json", async () => {
-    const fetchMock = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      if (url.includes("/contents/plugin.json")) return notFound()
-      // root listing
-      if (url.includes("/contents/?ref=")) {
-        return dirResponse([
-          { type: "dir", path: "packages" },
-          { type: "file", path: "README.md" },
-        ])
-      }
-      if (url.includes("/contents/packages/plugin.json")) {
-        return fileResponse(JSON.stringify(MANIFEST))
-      }
-      if (url.includes("/contents/packages?ref="))
-        return dirResponse([{ type: "file", path: "packages/plugin.json" }])
-      return notFound()
-    })
-    global.fetch = fetchMock as unknown as typeof fetch
-
-    const preview = await fetchGithubPluginPreview({ owner: "acme", repo: "mono" })
-    expect(preview.manifest.id).toBe("demo.plugin")
-    expect(preview.ref.subdir).toBe("packages")
-    expect(preview.readme).toBeNull()
+  /**
+   * Anonymous callers get 60 API requests an hour. One request per file put a
+   * plugin of 60 files out of reach and allowed two or three installs an hour
+   * for the rest.
+   */
+  it("spends the same two API requests whatever the size of the plugin", async () => {
+    const files: Record<string, string> = { "plugins/big/plugin.json": JSON.stringify(MANIFEST) }
+    for (let index = 0; index < 200; index++) {
+      files[`plugins/big/skills/s${index}/SKILL.md`] = `skill ${index}`
+    }
+    const fetchMock = serve(files)
+    const convert = jest.mocked(ecosystem.convertPluginBundle).mockClear()
+    await fetchGithubPluginPreview({ owner: "acme", repo: "mono", subdir: "plugins/big" })
+    expect(urls(fetchMock).filter((url) => url.startsWith(API))).toEqual([
+      `${API}repos/acme/mono/commits/HEAD`,
+      `${API}repos/acme/mono/git/trees/${COMMIT}?recursive=1`,
+    ])
+    expect(convert.mock.calls[0][0].get("skills/s199/SKILL.md")).toBe("skill 199")
+    expect(convert.mock.calls[0][0].size).toBe(201)
   })
 
-  it("requires a subdir when multiple immediate plugin roots exist", async () => {
-    const fetchMock = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      if (url.includes("/contents/?ref=")) {
-        return dirResponse([
-          { type: "dir", path: "plugin-a" },
-          { type: "dir", path: "plugin-b" },
-        ])
-      }
-      if (url.includes("/contents/plugin-a/plugin.json")) {
-        return fileResponse(JSON.stringify({ ...MANIFEST, id: "plugin-a" }))
-      }
-      if (url.includes("/contents/plugin-b/plugin.json")) {
-        return fileResponse(JSON.stringify({ ...MANIFEST, id: "plugin-b" }))
-      }
-      return notFound()
+  it("reads over the API where the raw host cannot be reached, and stops asking it", async () => {
+    const files: Record<string, string> = { "plugin.json": JSON.stringify(MANIFEST) }
+    for (let index = 0; index < 20; index++) files[`docs/d${index}.md`] = `doc ${index}`
+    const fetchMock = serve(files, (url) => {
+      if (url.startsWith(RAW)) throw new TypeError("network unreachable")
+      return undefined
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    const convert = jest.mocked(ecosystem.convertPluginBundle).mockClear()
+    await fetchGithubPluginPreview({ owner: "acme", repo: "cool" })
+    expect(convert.mock.calls[0][0].get("docs/d19.md")).toBe("doc 19")
+    expect(urls(fetchMock).filter((url) => url.startsWith(RAW))).toHaveLength(1)
+    expect(
+      urls(fetchMock)
+        .filter((url) => url.includes("/contents/"))
+        .every((url) => url.endsWith(`?ref=${COMMIT}`))
+    ).toBe(true)
+  })
 
+  it("finds the one plugin a repository holds, at any depth", async () => {
+    for (const root of ["packages", "packages/deep"]) {
+      serve({ [`${root}/plugin.json`]: JSON.stringify(MANIFEST), "README.md": "the repository's" })
+      const preview = await fetchGithubPluginPreview({ owner: "acme", repo: "mono" })
+      expect(preview.manifest.id).toBe("demo.plugin")
+      expect(preview.ref.subdir).toBe(root)
+      expect(preview.readme).toBeNull()
+    }
+  })
+
+  it("requires a subdir when a repository holds several plugins", async () => {
+    serve({
+      "plugin-b/plugin.json": JSON.stringify({ ...MANIFEST, id: "plugin-b" }),
+      "plugin-a/plugin.json": JSON.stringify({ ...MANIFEST, id: "plugin-a" }),
+    })
     await expect(
       fetchGithubPluginPreview({ owner: "acme", repo: "plugin-collection" })
     ).rejects.toThrow(/multiple plugin roots.*plugin-a, plugin-b/i)
   })
 
   it("throws when no supported plugin manifest is found", async () => {
-    global.fetch = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      return url.includes("/contents/?ref=") ? dirResponse([]) : notFound()
-    }) as unknown as typeof fetch
+    serve({})
     await expect(fetchGithubPluginPreview({ owner: "a", repo: "b" })).rejects.toThrow(
       /no supported plugin manifest/i
     )
-  })
-
-  it("returns null for non-file content responses and reports API errors", async () => {
-    global.fetch = jest
-      .fn()
-      .mockResolvedValueOnce(dirResponse([{ type: "file", path: "nested" }]))
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 503,
-        json: async () => ({}),
-      } as unknown as Response) as unknown as typeof fetch
-
-    await expect(fetchGithubFile({ owner: "a", repo: "b" }, "directory")).resolves.toBeNull()
-    await expect(fetchGithubFile({ owner: "a", repo: "b" }, "failure")).rejects.toThrow(
-      /GitHub API 503/
-    )
-  })
-
-  it("rejects an invalid resolved commit and a missing explicit subdir", async () => {
-    global.fetch = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) {
-        return { ok: true, status: 200, json: async () => ({ sha: "short" }) } as Response
-      }
-      return notFound()
-    }) as unknown as typeof fetch
-    await expect(fetchGithubPluginPreview({ owner: "a", repo: "b" })).rejects.toThrow(
-      /invalid commit/
-    )
-
-    global.fetch = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      return notFound()
-    }) as unknown as typeof fetch
+    serve({ "plugin.json": JSON.stringify(MANIFEST) })
     await expect(
-      fetchGithubPluginPreview({
-        owner: "a",
-        repo: "b",
-        subdir: "packages/missing",
-      })
+      fetchGithubPluginPreview({ owner: "a", repo: "b", subdir: "packages/missing" })
     ).rejects.toThrow(/under packages\/missing/)
   })
 
-  it("discovers a plugin deeper than one directory", async () => {
-    const fetchMock = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      if (url.includes("/contents/packages/deep/plugin.json")) {
-        return fileResponse(JSON.stringify(MANIFEST))
-      }
-      if (url.includes("/contents/packages/deep?ref=")) {
-        return dirResponse([{ type: "file", path: "packages/deep/plugin.json" }])
-      }
-      if (url.includes("/contents/?ref=")) {
-        return dirResponse([{ type: "file", path: "packages/deep/plugin.json" }])
-      }
-      return notFound()
-    })
-    global.fetch = fetchMock as unknown as typeof fetch
-
-    const preview = await fetchGithubPluginPreview({ owner: "a", repo: "deep" })
-    expect(preview.ref.subdir).toBe("packages/deep")
-  })
-
-  it("rejects oversized text files before conversion", async () => {
-    const fetchMock = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      if (url.includes("/contents/plugin.json")) {
-        return fileResponse(JSON.stringify(MANIFEST))
-      }
-      if (url.includes("/contents/?ref=")) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => [
-            { type: "file", path: "plugin.json", size: 100 },
-            { type: "file", path: "src/huge.ts", size: 1_000_001 },
-          ],
-        } as Response
-      }
-      return notFound()
-    })
-    global.fetch = fetchMock as unknown as typeof fetch
-
-    await expect(fetchGithubPluginPreview({ owner: "a", repo: "large" })).rejects.toThrow(
-      /too large/
+  it("rejects an invalid resolved commit", async () => {
+    serve({}, (url) => (url.includes("/commits/") ? json({ sha: "short" }) : undefined))
+    await expect(fetchGithubPluginPreview({ owner: "a", repo: "b" })).rejects.toThrow(
+      /invalid commit/
     )
   })
 
+  it("rejects an oversized text file before reading it", async () => {
+    const fetchMock = serve({
+      "plugin.json": JSON.stringify(MANIFEST),
+      "src/huge.ts": "x".repeat(1_000_001),
+    })
+    await expect(fetchGithubPluginPreview({ owner: "a", repo: "large" })).rejects.toThrow(
+      /too large.*src\/huge\.ts/
+    )
+    expect(urls(fetchMock).some((url) => url.includes("huge.ts"))).toBe(false)
+  })
+
   it("throws on invalid manifest JSON", async () => {
-    global.fetch = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      if (url.includes("/contents/?ref="))
-        return dirResponse([{ type: "file", path: "plugin.json" }])
-      return url.includes("plugin.json") ? fileResponse("not json{") : notFound()
-    }) as unknown as typeof fetch
+    serve({ "plugin.json": "not json{" })
     await expect(fetchGithubPluginPreview({ owner: "a", repo: "b" })).rejects.toThrow(/valid JSON/i)
   })
 
   it("auto-detects and converts a Claude Code plugin for preview and installation", async () => {
-    const claudeManifest = {
-      name: "claude-review",
-      version: "1.0.0",
-      description: "Claude review helpers",
-      skills: "./skills",
-    }
-    const fetchMock = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      if (url.includes("/contents/plugin.json")) return notFound()
-      if (url.includes("/contents/.claude-plugin/plugin.json")) {
-        return fileResponse(JSON.stringify(claudeManifest))
-      }
-      if (url.includes("/contents/?ref=")) {
-        return dirResponse([
-          { type: "dir", path: ".claude-plugin" },
-          { type: "dir", path: "skills" },
-          { type: "file", path: "README.md" },
-        ])
-      }
-      if (url.includes("/contents/.claude-plugin?ref=")) {
-        return dirResponse([{ type: "file", path: ".claude-plugin/plugin.json" }])
-      }
-      if (url.includes("/contents/skills?ref=")) {
-        return dirResponse([{ type: "dir", path: "skills/review" }])
-      }
-      if (url.includes("/contents/skills/review?ref=")) {
-        return dirResponse([{ type: "file", path: "skills/review/SKILL.md" }])
-      }
-      if (url.includes("/contents/skills/review/SKILL.md")) {
-        return fileResponse(
-          "---\nname: Review\ndescription: Review changes\n---\nReview every changed line."
-        )
-      }
-      if (url.includes("/contents/README.md")) return fileResponse("# Claude Review")
-      return notFound()
+    serve({
+      ".claude-plugin/plugin.json": JSON.stringify({
+        name: "claude-review",
+        version: "1.0.0",
+        description: "Claude review helpers",
+        skills: "./skills",
+      }),
+      "skills/review/SKILL.md":
+        "---\nname: Review\ndescription: Review changes\n---\nReview every changed line.",
+      "README.md": "# Claude Review",
     })
-    global.fetch = fetchMock as unknown as typeof fetch
-
     const preview = await fetchGithubPluginPreview({ owner: "acme", repo: "claude-review" })
     expect(preview.sourceFormat).toBe("claude-code")
     expect(preview.manifest).toMatchObject({
@@ -392,17 +322,16 @@ describe("fetchGithubPluginPreview", () => {
         copies: [],
         report: { fidelity: "structured", converted: [], warnings: [], blocking: [] },
       }))
-    const fetchMock = repositoryFetch(tree)
-    global.fetch = fetchMock as unknown as typeof fetch
+    const fetchMock = serve(tree)
     const preview = await fetchGithubPluginPreview({ owner: "acme", repo: "plugins", ref: "main" })
     expect(preview.ref.subdir).toBe("packages/deep")
     expect(preview.sourceFormat).toBe(format)
     expect(convert.mock.calls[0][0].get("skills/review/logo.png")).toBe("")
     expect(preview.generatedFiles["skills/review/logo.png"]).toBeUndefined()
     expect(
-      fetchMock.mock.calls
-        .filter(([url]) => url.includes("/contents/"))
-        .every(([url]) => url.includes("ref=0123456789abcdef0123456789abcdef01234567"))
+      urls(fetchMock)
+        .filter((url) => url.startsWith(RAW))
+        .every((url) => url.startsWith(`${RAW}acme/plugins/${COMMIT}/`))
     ).toBe(true)
   })
 
@@ -412,7 +341,7 @@ describe("fetchGithubPluginPreview", () => {
       '{"name":"app","keywords":["pi-package"]}',
       "broken",
     ]) {
-      global.fetch = repositoryFetch({ "package.json": packageJson }) as unknown as typeof fetch
+      serve({ "package.json": packageJson })
       await expect(fetchGithubPluginPreview({ owner: "a", repo: "ordinary" })).rejects.toThrow(
         /no supported plugin manifest/
       )
@@ -420,82 +349,146 @@ describe("fetchGithubPluginPreview", () => {
   })
 
   it("rejects mixed-depth plugin roots instead of selecting the shallow one", async () => {
-    global.fetch = repositoryFetch({
+    serve({
       "first/plugin.json": JSON.stringify(MANIFEST),
       "packages/deep/.cursor-plugin/plugin.json": '{"name":"deep"}',
-    }) as unknown as typeof fetch
+    })
     await expect(fetchGithubPluginPreview({ owner: "a", repo: "multi" })).rejects.toThrow(
       /multiple plugin roots/
     )
   })
 
-  it.each([404, 403, 503])(
-    "rejects HTTP %i directory failures instead of treating a partial tree as complete",
-    async (status) => {
-      const normal = repositoryFetch({
-        "plugin.json": JSON.stringify(MANIFEST),
-        "skills/review/SKILL.md": "review",
-      })
-      global.fetch = jest.fn(async (url: string) =>
-        url.includes("/contents/skills?ref=")
-          ? ({ ok: false, status, json: async () => ({}) } as Response)
-          : normal(url)
-      ) as unknown as typeof fetch
-      await expect(fetchGithubPluginPreview({ owner: "a", repo: "partial" })).rejects.toThrow(
-        new RegExp(`GitHub API ${status}.*directory skills`)
-      )
-    }
-  )
+  it.each([404, 403, 503])("rejects a listing GitHub answers with HTTP %i", async (status) => {
+    serve({ "plugin.json": JSON.stringify(MANIFEST) }, (url) =>
+      url.includes("/git/trees/") ? json({}, { status }) : undefined
+    )
+    await expect(fetchGithubPluginPreview({ owner: "a", repo: "partial" })).rejects.toThrow(
+      new RegExp(`GitHub API ${status}.*listing the repository`)
+    )
+  })
 
   it.each([
-    { truncated: true },
-    Array.from({ length: 1_000 }, (_, index) => ({ type: "file", path: `f${index}.md` })),
-    [{ type: "file" }],
-    [{ type: "symlink", path: "outside" }],
-    [{ type: "file", path: "../outside" }],
-  ])("rejects incomplete directory responses %#", async (entries) => {
-    global.fetch = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) return commitResponse()
-      if (url.includes("/contents/plugin.json")) return fileResponse(JSON.stringify(MANIFEST))
-      return { ok: true, status: 200, json: async () => entries } as Response
-    }) as unknown as typeof fetch
+    { message: "no tree" },
+    { tree: [{ type: "blob" }] },
+    { tree: [{ type: "blob", mode: "120000", path: "outside" }] },
+    { tree: [{ type: "commit", mode: "160000", path: "submodule" }] },
+    { tree: [{ type: "blob", mode: "100644", path: "../outside" }] },
+    { tree: [{ type: "blob", mode: "100644", path: "a\\b" }] },
+  ])("rejects a listing it cannot trust %#", async (listing) => {
+    serve({ "plugin.json": JSON.stringify(MANIFEST) }, (url) =>
+      url.includes("/git/trees/") ? json(listing) : undefined
+    )
     await expect(fetchGithubPluginPreview({ owner: "a", repo: "partial" })).rejects.toThrow(
-      /incomplete|truncated|invalid/
+      /incomplete|unsupported or invalid entry/
+    )
+  })
+
+  it("ignores links outside the plugin's own directory", async () => {
+    const files = { "packages/a/plugin.json": JSON.stringify(MANIFEST) }
+    serve(files, (url) =>
+      url.includes("/git/trees/")
+        ? json({ tree: [...treeOf(files), { type: "blob", mode: "120000", path: "link" }] })
+        : undefined
+    )
+    const preview = await fetchGithubPluginPreview({ owner: "a", repo: "b", subdir: "packages/a" })
+    expect(preview.manifest.id).toBe("demo.plugin")
+  })
+
+  it("lists the plugin's own directory when the repository is too large to list", async () => {
+    const plugin = { "plugin.json": JSON.stringify(MANIFEST), "skills/r/SKILL.md": "# R" }
+    const files = Object.fromEntries(
+      Object.entries(plugin).map(([path, text]) => [`packages/a/${path}`, text])
+    )
+    const trees: Record<string, unknown> = {
+      [`${COMMIT}?recursive=1`]: { tree: [], truncated: true },
+      [COMMIT]: { tree: [{ path: "packages", type: "tree", mode: "040000", sha: "t1" }] },
+      t1: { tree: [{ path: "a", type: "tree", mode: "040000", sha: "t2" }] },
+      "t2?recursive=1": { tree: treeOf(plugin), truncated: false },
+    }
+    serve(files, (url) =>
+      url.includes("/git/trees/") ? json(trees[url.split("/git/trees/")[1]]) : undefined
+    )
+    const convert = jest.mocked(ecosystem.convertPluginBundle).mockClear()
+    const preview = await fetchGithubPluginPreview({ owner: "a", repo: "b", subdir: "packages/a" })
+    expect(preview.ref.subdir).toBe("packages/a")
+    expect(convert.mock.calls[0][0].get("skills/r/SKILL.md")).toBe("# R")
+
+    await expect(
+      fetchGithubPluginPreview({ owner: "a", repo: "b", subdir: "packages/none" })
+    ).rejects.toThrow(/no supported plugin manifest found under packages\/none/)
+    await expect(fetchGithubPluginPreview({ owner: "a", repo: "b" })).rejects.toThrow(
+      /truncated; choose a narrower subdir/
+    )
+  })
+
+  it("refuses more entries than a plugin source may hold", async () => {
+    const files: Record<string, string> = { "plugin.json": JSON.stringify(MANIFEST) }
+    for (let index = 0; index < 2_000; index++) files[`f${index}.md`] = ""
+    serve(files)
+    await expect(fetchGithubPluginPreview({ owner: "a", repo: "b" })).rejects.toThrow(
+      /more than 2000 entries/
     )
   })
 
   it("refuses a listed file that cannot be fetched", async () => {
-    const normal = repositoryFetch({
-      "plugin.json": JSON.stringify(MANIFEST),
-      "skills/review/SKILL.md": "review",
-    })
-    global.fetch = jest.fn(async (url: string) =>
-      url.includes("/contents/skills/review/SKILL.md") ? notFound() : normal(url)
-    ) as unknown as typeof fetch
+    serve({ "plugin.json": JSON.stringify(MANIFEST), "skills/review/SKILL.md": "review" }, (url) =>
+      url.endsWith("/skills/review/SKILL.md") ? notFound() : undefined
+    )
     await expect(fetchGithubPluginPreview({ owner: "a", repo: "partial" })).rejects.toThrow(
       /could not be read completely/
     )
   })
 
-  it("rejects unsupported encodings, oversized actual content and escaping subdirs", async () => {
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ type: "file", encoding: "none", content: "" }),
-    })) as unknown as typeof fetch
-    await expect(fetchGithubFile({ owner: "a", repo: "b" }, "large.md")).rejects.toThrow(
-      /incomplete|encoding/
-    )
-    global.fetch = jest.fn(async () =>
-      fileResponse("中".repeat(400_000))
-    ) as unknown as typeof fetch
-    await expect(fetchGithubFile({ owner: "a", repo: "b" }, "large.md")).rejects.toThrow(
-      /too large/
-    )
-    global.fetch = repositoryFetch({}) as unknown as typeof fetch
+  it("rejects a subdir that leaves the repository", async () => {
+    serve({})
     await expect(
       fetchGithubPluginPreview({ owner: "a", repo: "b", subdir: "../escape" })
     ).rejects.toThrow(/within the repository/)
+  })
+})
+
+describe("fetchGithubFile", () => {
+  const repo = { owner: "a", repo: "b" }
+  /** Only the contents API answers, as where the raw host is blocked. */
+  const viaApi = (answer: () => Response) => {
+    global.fetch = jest.fn(async (url: string) =>
+      url.startsWith(RAW) ? json("", { status: 503 }) : answer()
+    ) as unknown as typeof fetch
+  }
+
+  it("reads the default branch unless a ref is given, encoding the path", async () => {
+    const fetchMock = serve({ "docs/a b#.md": "text" })
+    await expect(fetchGithubFile(repo, "docs/a b#.md")).resolves.toBe("text")
+    await expect(fetchGithubFile({ ...repo, ref: "feature/x" }, "none.md")).resolves.toBeNull()
+    expect(urls(fetchMock)).toEqual([
+      `${RAW}a/b/HEAD/docs/a%20b%23.md`,
+      `${RAW}a/b/feature/x/none.md`,
+    ])
+  })
+
+  it("answers over the contents API when the raw host fails", async () => {
+    viaApi(() => contentsFile("over the API"))
+    await expect(fetchGithubFile(repo, "a.md")).resolves.toBe("over the API")
+    viaApi(() => json([{ type: "file", path: "directory/nested" }]))
+    await expect(fetchGithubFile(repo, "directory")).resolves.toBeNull()
+    viaApi(notFound)
+    await expect(fetchGithubFile(repo, "none.md")).resolves.toBeNull()
+    viaApi(() => json({ type: "file", encoding: "none", content: "" }))
+    await expect(fetchGithubFile(repo, "large.md")).rejects.toThrow(/incomplete|encoding/)
+  })
+
+  it("tells an exhausted rate limit from other refusals", async () => {
+    viaApi(() => json({}, { status: 403, headers: { "x-ratelimit-remaining": "0" } }))
+    await expect(fetchGithubFile(repo, "a.md")).rejects.toThrow(GITHUB_RATE_LIMIT_MESSAGE)
+    viaApi(() => json({}, { status: 429 }))
+    await expect(fetchGithubFile(repo, "a.md")).rejects.toThrow(GITHUB_RATE_LIMIT_MESSAGE)
+    viaApi(() => json({}, { status: 403, headers: { "x-ratelimit-remaining": "12" } }))
+    await expect(fetchGithubFile(repo, "a.md")).rejects.toThrow("GitHub API 403 for a.md")
+  })
+
+  it("rejects content larger than a text file may be", async () => {
+    serve({ "large.md": "\u4e2d".repeat(400_000) })
+    await expect(fetchGithubFile(repo, "large.md")).rejects.toThrow(/too large/)
   })
 })
 

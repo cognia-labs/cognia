@@ -1,5 +1,5 @@
 // GitHub plugin source — parse a repo reference, fetch a build-free preview
-// (manifest + README + LICENSE) over the public GitHub API, and expose a
+// (manifest + README + LICENSE) of a public repository, and expose a
 // `MarketplaceClient`-shaped adapter so the existing pre-install chain
 // (`runMarketplaceInstall` / `usePluginPreInstall`) drives a GitHub install
 // with no special-casing.
@@ -15,6 +15,7 @@
 
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
+import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
 import {
   convertPluginBundle,
   type PluginConversionReport,
@@ -28,6 +29,27 @@ import {
 } from "@/lib/plugin/convert/source-snapshot"
 
 const GITHUB_API = "https://api.github.com"
+/**
+ * Serves a public repository's files outside the REST API's anonymous allowance
+ * (60 requests an hour per address), so a preview costs the same few API
+ * requests however many files the plugin has.
+ */
+const GITHUB_RAW = "https://raw.githubusercontent.com"
+/** How long a raw read may take before the contents API is asked instead. */
+const RAW_TIMEOUT_MS = 10_000
+/** File reads in flight at once while a plugin's source is collected. */
+const FILE_READ_CONCURRENCY = 8
+
+/** Message of a request GitHub refused for its rate limit. Worded for people by the UI. */
+export const GITHUB_RATE_LIMIT_MESSAGE = "GitHub API rate limit reached"
+
+/** The error for a failed API response, telling an exhausted rate limit from other refusals. */
+function githubApiError(res: Response, what: string): Error {
+  const exhausted =
+    res.status === 429 ||
+    (res.status === 403 && res.headers?.get("x-ratelimit-remaining")?.trim() === "0")
+  return new Error(exhausted ? GITHUB_RATE_LIMIT_MESSAGE : `GitHub API ${res.status} ${what}`)
+}
 
 /** A parsed GitHub plugin reference. Mirrors the Rust-side parser. */
 export interface GithubPluginRef {
@@ -201,11 +223,13 @@ function refQuery(ref?: string): string {
 }
 
 /** Resolve `ref.ref` (a branch, tag or HEAD) to the full commit it names right now. */
-export async function resolveGithubCommit(ref: GithubPluginRef): Promise<GithubPluginRef> {
+export async function resolveGithubCommit(
+  ref: GithubPluginRef
+): Promise<GithubPluginRef & { ref: string }> {
   const requested = ref.ref ?? "HEAD"
   const url = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/commits/${encodeURIComponent(requested)}`
   const res = await proxyFetch(url, { headers: { Accept: "application/vnd.github+json" } })
-  if (!res.ok) throw new Error(`GitHub API ${res.status} while resolving ${requested}`)
+  if (!res.ok) throw githubApiError(res, `while resolving ${requested}`)
   const json = (await res.json()) as { sha?: unknown }
   if (typeof json.sha !== "string" || !/^[0-9a-f]{40}$/i.test(json.sha)) {
     throw new Error(`GitHub returned an invalid commit for ${requested}`)
@@ -221,16 +245,22 @@ function decodeBase64Utf8(b64: string): string {
   return new TextDecoder("utf-8").decode(bytes)
 }
 
-/**
- * Fetch one repo file via the GitHub contents API. Returns its UTF-8 text,
- * or null when the file is absent (404) or the path isn't a file. Exported so
- * the marketplace-catalog fetcher can reuse the same default-branch handling.
- */
-export async function fetchGithubFile(ref: GithubPluginRef, path: string): Promise<string | null> {
-  const url = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/contents/${path}${refQuery(ref.ref)}`
+function encodeRepoPath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/")
+}
+
+function assertTextSize(path: string, bytes: number): void {
+  if (bytes > MAX_TEXT_FILE_BYTES) {
+    throw new Error(`plugin text file is too large to convert safely: ${path}`)
+  }
+}
+
+/** One repo file over the contents API. Null when it is absent or not a file. */
+async function fetchGithubContents(ref: GithubPluginRef, path: string): Promise<string | null> {
+  const url = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/contents/${encodeRepoPath(path)}${refQuery(ref.ref)}`
   const res = await proxyFetch(url, { headers: { Accept: "application/vnd.github+json" } })
   if (res.status === 404) return null
-  if (!res.ok) throw new Error(`GitHub API ${res.status} for ${path}`)
+  if (!res.ok) throw githubApiError(res, `for ${path}`)
   const json = (await res.json()) as
     { type?: string; content?: string; encoding?: string } | unknown[]
   if (Array.isArray(json) || json.type !== "file" || typeof json.content !== "string") {
@@ -238,92 +268,172 @@ export async function fetchGithubFile(ref: GithubPluginRef, path: string): Promi
   }
   if (json.encoding !== "base64")
     throw new Error(`GitHub file content is incomplete or has unsupported encoding: ${path}`)
-  const text = decodeBase64Utf8(json.content)
-  if (new TextEncoder().encode(text).byteLength > MAX_TEXT_FILE_BYTES) {
-    throw new Error(`plugin text file is too large to convert safely: ${path}`)
+  return decodeBase64Utf8(json.content)
+}
+
+/** Reads a repo file as UTF-8 text, or null when the repository has none at that path. */
+type GithubFileReader = (path: string) => Promise<string | null>
+
+/**
+ * A reader for one repository revision. Files come from the raw host; the
+ * contents API answers for the rest of the reader's life once that host fails,
+ * because some networks reach only one of the two.
+ */
+function githubFileReader(ref: GithubPluginRef): GithubFileReader {
+  let rawReachable = true
+  const readRaw = async (path: string): Promise<{ text: string | null } | null> => {
+    const url = `${GITHUB_RAW}/${ref.owner}/${ref.repo}/${encodeRepoPath(ref.ref ?? "HEAD")}/${encodeRepoPath(path)}`
+    try {
+      const res = await proxyFetch(url, { timeout: RAW_TIMEOUT_MS })
+      if (res.status === 404) return { text: null }
+      if (res.ok) return { text: await res.text() }
+    } catch {
+      // Unreachable: the contents API reports what is wrong if it fails too.
+    }
+    rawReachable = false
+    return null
   }
-  return text
+  return async (path) => {
+    const raw = rawReachable ? await readRaw(path) : null
+    const text = raw ? raw.text : await fetchGithubContents(ref, path)
+    if (text !== null) assertTextSize(path, new TextEncoder().encode(text).byteLength)
+    return text
+  }
 }
 
-/** List the immediate sub-directory paths of `path` (default: repo root). */
-async function listRepoDirs(ref: GithubPluginRef, path = ""): Promise<string[]> {
-  return (await listRepoEntries(ref, path))
-    .filter((e) => e.type === "dir" && typeof e.path === "string")
-    .map((e) => e.path as string)
+/**
+ * Read one repo file. Exported so the marketplace-catalog fetcher shares the
+ * default-branch handling. The raw host may serve a branch's file up to five
+ * minutes after it changed.
+ */
+export async function fetchGithubFile(ref: GithubPluginRef, path: string): Promise<string | null> {
+  return githubFileReader(ref)(path)
 }
 
-interface GithubRepoEntry {
-  type?: string
+interface GithubTreeEntry {
   path?: string
+  type?: string
+  mode?: string
   size?: number
+  sha?: string
 }
 
-async function listRepoEntries(ref: GithubPluginRef, path = ""): Promise<GithubRepoEntry[]> {
-  const url = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/contents/${path}${refQuery(ref.ref)}`
+async function fetchGithubTree(
+  ref: GithubPluginRef,
+  sha: string,
+  recursive: boolean
+): Promise<{ entries: GithubTreeEntry[]; truncated: boolean }> {
+  // Any value turns `recursive` on, `0` and `false` included.
+  const url = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/git/trees/${sha}${recursive ? "?recursive=1" : ""}`
   const res = await proxyFetch(url, { headers: { Accept: "application/vnd.github+json" } })
-  if (!res.ok)
-    throw new Error(`GitHub API ${res.status} while reading plugin directory ${path || "/"}`)
-  const json = (await res.json()) as unknown
-  if (!Array.isArray(json))
-    throw new Error(`GitHub directory response is incomplete: ${path || "/"}`)
-  if (json.length >= 1_000)
-    throw new Error(
-      `GitHub directory listing may be truncated at 1000 entries: ${path || "/"}; choose a narrower subdir`
-    )
-  for (const entry of json as GithubRepoEntry[]) {
-    if (
-      !entry ||
-      typeof entry.path !== "string" ||
-      !entry.path ||
-      entry.path.startsWith("/") ||
-      entry.path.split(/[\\/]/).includes("..") ||
-      entry.path.includes("\\") ||
-      (path && !entry.path.startsWith(`${path}/`)) ||
-      !["file", "dir"].includes(entry.type ?? "")
-    ) {
-      throw new Error(`GitHub directory contains an unsupported or invalid entry: ${path || "/"}`)
-    }
-  }
-  return json as GithubRepoEntry[]
+  if (!res.ok) throw githubApiError(res, "while listing the repository")
+  const json = (await res.json()) as { tree?: unknown; truncated?: unknown }
+  if (!json || !Array.isArray(json.tree)) throw new Error("GitHub repository listing is incomplete")
+  return { entries: json.tree as GithubTreeEntry[], truncated: json.truncated === true }
 }
 
-async function collectRepoEntries(ref: GithubPluginRef, root: string): Promise<GithubRepoEntry[]> {
-  const queue = [root]
-  const entries: GithubRepoEntry[] = []
-  const visited = new Set<string>()
-  while (queue.length > 0) {
-    const directory = queue.shift() ?? ""
-    if (visited.has(directory))
-      throw new Error(`GitHub directory was listed more than once: ${directory}`)
-    visited.add(directory)
-    for (const entry of await listRepoEntries(ref, directory)) {
-      if (typeof entry.path !== "string") continue
-      entries.push(entry)
-      if (entries.length > MAX_SNAPSHOT_ENTRIES) {
-        throw new Error(
-          `plugin source contains more than ${MAX_SNAPSHOT_ENTRIES} entries; choose a narrower subdir`
-        )
-      }
-      if (entry.type === "dir") queue.push(entry.path)
+/** The tree SHA of `directory`, one level at a time. Null when it does not exist. */
+async function resolveSubtree(
+  ref: GithubPluginRef,
+  commit: string,
+  directory: string
+): Promise<string | null> {
+  let sha = commit
+  for (const segment of directory.split("/")) {
+    const { entries, truncated } = await fetchGithubTree(ref, sha, false)
+    const next = entries.find((entry) => entry.type === "tree" && entry.path === segment)
+    if (!next?.sha) {
+      if (truncated) throw new Error("GitHub repository listing is incomplete")
+      return null
     }
+    sha = next.sha
   }
-  return entries
+  return sha
+}
+
+/**
+ * Every entry under `root` (default: the whole repository), by repo path.
+ *
+ * One request for all but the largest repositories. GitHub cuts a listing off
+ * at 100,000 entries; the plugin's own directory is then listed by itself.
+ */
+async function listGithubSource(
+  ref: GithubPluginRef,
+  commit: string,
+  root: string
+): Promise<Map<string, GithubTreeEntry>> {
+  const prefix = root ? `${root}/` : ""
+  let { entries, truncated } = await fetchGithubTree(ref, commit, true)
+  if (truncated && root) {
+    const sha = await resolveSubtree(ref, commit, root)
+    if (sha === null) return new Map()
+    const subtree = await fetchGithubTree(ref, sha, true)
+    truncated = subtree.truncated
+    entries = subtree.entries.map((entry) => ({
+      ...entry,
+      path: typeof entry.path === "string" ? `${prefix}${entry.path}` : undefined,
+    }))
+  }
+  if (truncated) {
+    throw new Error("GitHub repository listing is truncated; choose a narrower subdir")
+  }
+  const listed = new Map<string, GithubTreeEntry>()
+  for (const entry of entries) {
+    const { path } = entry
+    if (typeof path === "string" && prefix && !path.startsWith(prefix)) continue
+    // Only regular files and directories: the installer refuses links, and an
+    // archive carries no submodule content.
+    if (
+      typeof path !== "string" ||
+      !path ||
+      path.startsWith("/") ||
+      path.includes("\\") ||
+      path.split("/").includes("..") ||
+      !(entry.type === "tree" || (entry.type === "blob" && entry.mode !== "120000"))
+    ) {
+      throw new Error(
+        `GitHub repository contains an unsupported or invalid entry: ${path || "(unnamed)"}`
+      )
+    }
+    listed.set(path, entry)
+  }
+  if (listed.size > MAX_SNAPSHOT_ENTRIES) {
+    throw new Error(
+      `plugin source contains more than ${MAX_SNAPSHOT_ENTRIES} entries; choose a narrower subdir`
+    )
+  }
+  return listed
 }
 
 function joinRepoPath(dir: string, path: string): string {
   return dir ? `${dir}/${path}` : path
 }
 
+type PluginMarker = (typeof PLUGIN_MARKERS)[number]
+interface FoundManifest {
+  root: string
+  marker: PluginMarker
+  text: string
+}
+
+async function readListedFile(read: GithubFileReader, path: string): Promise<string> {
+  const text = await read(path)
+  if (text === null) throw new Error(`plugin source file could not be read completely: ${path}`)
+  return text
+}
+
 async function findManifestMarker(
-  ref: GithubPluginRef
-): Promise<{ root: string; marker: (typeof PLUGIN_MARKERS)[number]; text: string }> {
-  const requestedRoot = ref.subdir?.replace(/^\/+|\/+$/g, "") ?? ""
-  if (requestedRoot.split(/[\\/]/).includes("..") || requestedRoot.includes("\\"))
-    throw new Error("plugin subdir must stay within the repository")
-  const probeRoot = async (root: string) => {
+  listed: ReadonlyMap<string, GithubTreeEntry>,
+  read: GithubFileReader,
+  requestedRoot: string
+): Promise<FoundManifest> {
+  const isFile = (path: string) => listed.get(path)?.type === "blob"
+  const probeRoot = async (root: string): Promise<FoundManifest | null> => {
     for (const marker of PLUGIN_MARKERS) {
-      const text = await fetchGithubFile(ref, joinRepoPath(root, marker.path))
-      if (text !== null && acceptsMarker(marker.path, text)) return { root, marker, text }
+      const path = joinRepoPath(root, marker.path)
+      if (!isFile(path)) continue
+      const text = await readListedFile(read, path)
+      if (acceptsMarker(marker.path, text)) return { root, marker, text }
     }
     return null
   }
@@ -334,124 +444,92 @@ async function findManifestMarker(
     throw new Error(`no supported plugin manifest found under ${requestedRoot}`)
   }
 
-  // Preserve the one-directory monorepo fast path, but inspect every
-  // immediate directory before choosing so sibling plugins are never picked
-  // by API response order.
-  const immediate: Array<{
-    root: string
-    marker: (typeof PLUGIN_MARKERS)[number]
-    text: string
-  }> = []
-  for (const directory of await listRepoDirs(ref)) {
-    if (PLUGIN_MARKERS.some((marker) => marker.path.startsWith(`${directory}/`))) continue
-    const found = await probeRoot(directory)
-    if (found) immediate.push(found)
-  }
-  if (immediate.length > 1) {
-    throw new Error(
-      `multiple plugin roots found (${immediate.map((candidate) => candidate.root).join(", ")}); specify the plugin subdir`
-    )
-  }
-  // A shallow candidate does not exclude another plugin deeper in the tree.
-  // Complete discovery before returning so mixed-depth roots stay ambiguous.
-
-  // Fall back to a full tree walk for deeper monorepos. Multiple plugin roots
-  // are ambiguous and require an explicit subdir instead of an arbitrary pick.
-  const entries = await collectRepoEntries(ref, "")
-  const candidates = new Map<string, { root: string; marker: (typeof PLUGIN_MARKERS)[number] }>()
-  for (const entry of entries) {
-    if (entry.type !== "file" || typeof entry.path !== "string") continue
+  // Monorepos: look at every directory before choosing, so that a sibling
+  // plugin is never picked by listing order.
+  const roots = new Set<string>()
+  const longestFirst = [...PLUGIN_MARKERS].sort((a, b) => b.path.length - a.path.length)
+  for (const path of listed.keys()) {
     // A nested .cursor-plugin/plugin.json is one marker, not an additional
     // generic plugin.json rooted inside .cursor-plugin.
-    for (const marker of [...PLUGIN_MARKERS].sort((a, b) => b.path.length - a.path.length)) {
-      if (entry.path === marker.path || entry.path.endsWith(`/${marker.path}`)) {
-        const text = await fetchGithubFile(ref, entry.path)
-        if (text === null)
-          throw new Error(`plugin manifest disappeared while fetching the preview: ${entry.path}`)
-        if (!acceptsMarker(marker.path, text)) break
-        const root = entry.path.slice(0, entry.path.length - marker.path.length).replace(/\/$/, "")
-        candidates.set(`${root}\0${marker.path}`, { root, marker })
-        break
-      }
-    }
+    const marker = longestFirst.find((candidate) => path.endsWith(`/${candidate.path}`))
+    if (marker && isFile(path)) roots.add(path.slice(0, -(marker.path.length + 1)))
   }
-  if (candidates.size === 0) {
+  const candidates: FoundManifest[] = []
+  await runWithConcurrency([...roots], FILE_READ_CONCURRENCY, async (root) => {
+    const found = await probeRoot(root)
+    if (found) candidates.push(found)
+  })
+  if (candidates.length === 0) {
     throw new Error(
       `no supported plugin manifest found (${PLUGIN_MARKERS.map((marker) => marker.path).join(", ")})`
     )
   }
-  const roots = new Set(Array.from(candidates.values(), (candidate) => candidate.root))
-  if (roots.size > 1) {
-    throw new Error(
-      `multiple plugin roots found (${Array.from(roots).join(", ")}); specify the plugin subdir`
-    )
+  if (candidates.length > 1) {
+    const names = candidates.map((candidate) => candidate.root).sort()
+    throw new Error(`multiple plugin roots found (${names.join(", ")}); specify the plugin subdir`)
   }
-  const root = Array.from(roots)[0]
-  const candidate = PLUGIN_MARKERS.map((marker) => candidates.get(`${root}\0${marker.path}`)).find(
-    (value) => value !== undefined
-  )
-  if (!candidate) throw new Error("plugin manifest candidate could not be resolved")
-  const text = await fetchGithubFile(ref, joinRepoPath(candidate.root, candidate.marker.path))
-  if (text === null) throw new Error("plugin manifest disappeared while fetching the preview")
-  return { ...candidate, text }
+  return candidates[0]
 }
 
-async function fetchPluginSnapshot(
-  ref: GithubPluginRef,
-  root: string,
-  markerPath: string,
-  markerText: string
+async function readPluginSnapshot(
+  listed: ReadonlyMap<string, GithubTreeEntry>,
+  read: GithubFileReader,
+  found: FoundManifest
 ): Promise<Map<string, string>> {
-  const snapshot = new Map<string, string>([[markerPath, markerText]])
-  const entries = await collectRepoEntries(ref, root)
-  for (const entry of entries) {
-    if (entry.type !== "file" || typeof entry.path !== "string") continue
-    const relative = root ? entry.path.slice(root.length + 1) : entry.path
-    if (!relative || relative === markerPath) continue
-    if (!isSnapshotTextFile(relative)) {
-      // Keep the path so resource-bearing skills stay bundles. The installer
-      // retains the original binary from the tarball; it is never overlaid.
-      snapshot.set(relative, "")
-      continue
-    }
-    if (typeof entry.size === "number" && entry.size > MAX_TEXT_FILE_BYTES) {
-      throw new Error(`plugin text file is too large to convert safely: ${relative}`)
-    }
-    const text = await fetchGithubFile(ref, entry.path)
-    if (text === null)
-      throw new Error(`plugin source file could not be read completely: ${relative}`)
-    snapshot.set(relative, text)
+  const prefix = found.root ? `${found.root}/` : ""
+  const files = [...listed].filter(
+    ([path, entry]) => entry.type === "blob" && path.startsWith(prefix)
+  )
+  // Seeded in listing order: the reads below finish in any order.
+  const snapshot = new Map<string, string>([[found.marker.path, found.text]])
+  const texts: string[] = []
+  for (const [path, entry] of files) {
+    const relative = path.slice(prefix.length)
+    if (relative === found.marker.path) continue
+    // A binary keeps its path so resource-bearing skills stay bundles. The
+    // installer takes the original from the archive; it is never overlaid.
+    snapshot.set(relative, "")
+    if (!isSnapshotTextFile(relative)) continue
+    if (typeof entry.size === "number") assertTextSize(relative, entry.size)
+    texts.push(relative)
   }
+  await runWithConcurrency(texts, FILE_READ_CONCURRENCY, async (relative) => {
+    snapshot.set(relative, await readListedFile(read, `${prefix}${relative}`))
+  })
   return snapshot
 }
 
-/** First matching file (by exact name candidates) under `dir`, else null. */
-async function firstRepoFile(
-  ref: GithubPluginRef,
-  dir: string,
+/** Text of the first of `names` the plugin ships at its root, else null. */
+async function firstRootFile(
+  listed: ReadonlyMap<string, GithubTreeEntry>,
+  read: GithubFileReader,
+  snapshot: ReadonlyMap<string, string>,
+  root: string,
   names: string[]
 ): Promise<string | null> {
-  for (const name of names) {
-    const path = dir ? `${dir}/${name}` : name
-    const text = await fetchGithubFile(ref, path)
-    if (text !== null) return text
-  }
-  return null
+  const name = names.find((candidate) => listed.get(joinRepoPath(root, candidate))?.type === "blob")
+  if (!name) return null
+  if (isSnapshotTextFile(name)) return snapshot.get(name) ?? null
+  return readListedFile(read, joinRepoPath(root, name))
 }
 
 /**
  * Fetch a build-free install preview: the manifest plus README / LICENSE
- * text. When `subdir` is omitted and the repo root has no `plugin.json`, one
- * level of sub-directories is probed (monorepo layouts), mirroring the Rust
- * installer's manifest discovery.
+ * text. When `subdir` is omitted and the repo root has no manifest, the whole
+ * repository is searched for the one plugin it holds; several are an error.
  */
 export async function fetchGithubPluginPreview(ref: GithubPluginRef): Promise<GithubPluginPreview> {
+  const requestedRoot = ref.subdir?.replace(/^\/+|\/+$/g, "") ?? ""
+  if (requestedRoot.split(/[\\/]/).includes("..") || requestedRoot.includes("\\"))
+    throw new Error("plugin subdir must stay within the repository")
   // Pin every preview request and the later installer handoff to one commit.
   // Otherwise a mutable branch could change after the user approves the
   // generated manifest but before the Rust installer downloads the archive.
   const pinnedRef = await resolveGithubCommit(ref)
-  const found = await findManifestMarker(pinnedRef)
-  const snapshot = await fetchPluginSnapshot(pinnedRef, found.root, found.marker.path, found.text)
+  const listed = await listGithubSource(pinnedRef, pinnedRef.ref, requestedRoot)
+  const read = githubFileReader(pinnedRef)
+  const found = await findManifestMarker(listed, read, requestedRoot)
+  const snapshot = await readPluginSnapshot(listed, read, found)
   let converted
   try {
     converted = convertPluginBundle(snapshot, "cognia")
@@ -463,8 +541,8 @@ export async function fetchGithubPluginPreview(ref: GithubPluginRef): Promise<Gi
   }
   const generatedFiles = generatedFilesFrom(snapshot, converted.files)
 
-  const readme = await firstRepoFile(pinnedRef, found.root, README_CANDIDATES)
-  const license = await firstRepoFile(pinnedRef, found.root, LICENSE_CANDIDATES)
+  const readme = await firstRootFile(listed, read, snapshot, found.root, README_CANDIDATES)
+  const license = await firstRootFile(listed, read, snapshot, found.root, LICENSE_CANDIDATES)
 
   return {
     manifest: converted.manifest,
