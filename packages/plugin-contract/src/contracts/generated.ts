@@ -534,6 +534,24 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.bots.emit": {
     kind: "none",
   },
+  "ctx.bots.listPeers": {
+    kind: "none",
+  },
+  "ctx.bots.sendPeerMessage": {
+    kind: "none",
+  },
+  "ctx.bots.getPeerMessage": {
+    kind: "none",
+  },
+  "ctx.bots.takePeerNotices": {
+    kind: "none",
+  },
+  "ctx.bots.readPeerMaterial": {
+    kind: "none",
+  },
+  "ctx.bots.cancelPeerRequest": {
+    kind: "none",
+  },
   "ctx.browser.isDomainAuthorized": {
     kind: "none",
   },

@@ -5,6 +5,7 @@ import type {
   PluginBotTriggerDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
+import { PEER_REQUEST_TRIGGER_ID } from "@/lib/bot/peer/contract"
 
 export type BotInputBinding =
   | { kind: "unscoped" }
@@ -54,6 +55,9 @@ export function botInputStillMatches(
   definition: { triggers: readonly PluginBotTriggerDef[]; requires?: PluginBotRequirementsV1 },
   event: BotEventEnvelopeV1
 ): boolean {
+  // A request from another Bot or Squad runs without a declared trigger, and
+  // came through the Host rather than an account that could be rebound.
+  if (event.triggerId === PEER_REQUEST_TRIGGER_ID && event.source === "bot") return true
   const trigger = definition.triggers.find((candidate) => candidate.id === event.triggerId)
   if (!trigger) return false
   const binding = resolveBotInputBinding(installation, definition, trigger)

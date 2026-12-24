@@ -51,6 +51,8 @@ export interface SquadDetailViewProps {
   onEdit: (focus: SquadEditFocus) => void
   /** Phone layout: full-width tabs, and the runs cockpit in its compact form. */
   compact?: boolean
+  /** What the shell adds to a Squad's overview: its connections to other Bots and Squads. */
+  renderExtras?: (squadId: string) => React.ReactNode
   className?: string
 }
 
@@ -69,6 +71,7 @@ function SquadDetailViewContent({
   onBack,
   onEdit,
   compact = false,
+  renderExtras,
   className,
 }: SquadDetailViewProps) {
   const t = useTranslations("squads.fleet")
@@ -158,6 +161,7 @@ function SquadDetailViewContent({
             runHref={route.runHref}
             onOpenBoard={() => route.setTab("board")}
             onEditRoster={() => onEdit("roster")}
+            extras={renderExtras?.(squadId)}
             className={cn(!compact && "max-w-5xl")}
           />
         </TabsContent>

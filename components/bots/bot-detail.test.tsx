@@ -30,7 +30,18 @@ function row(over: Partial<BotConsoleRow> = {}): BotConsoleRow {
   }
 }
 
+jest.mock("./peer/peer-connections-section", () => ({
+  PeerConnectionsSection: ({ party }: { party: string }) => (
+    <div data-testid="peer-section">{party}</div>
+  ),
+}))
+
 describe("BotDetail", () => {
+  it("shows whom the Bot works with", () => {
+    render(<BotDetail row={row()} />)
+    expect(screen.getByTestId("peer-section")).toHaveTextContent("bot:boti_1")
+  })
+
   it("distinguishes no synchronization from a failed or successful synchronization", () => {
     const polling = row({ triggers: [{ id: "poll", kind: "poll", armed: true, everyMs: 60000 }] })
     const { rerender } = render(<BotDetail row={polling} />)

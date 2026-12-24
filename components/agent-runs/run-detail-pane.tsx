@@ -43,6 +43,7 @@ import { cn } from "@/lib/utils"
 import { isSquadRun, RunCoordinationTab } from "./run-coordination-tab"
 import { RunReportTab } from "./run-report-tab"
 import { ManagedDesktopResults } from "./managed-desktop-results"
+import { PeerRequestDetail } from "./peer-request-detail"
 import { SandboxRunReceipts } from "@/components/agent/external-agent/sandbox-run-receipt"
 import { RunOperationsTab } from "./run-operations-tab"
 import { RunNotificationsTab } from "./run-notifications-tab"
@@ -250,6 +251,14 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
       interrupt.status === "pending" &&
       matchesPendingInterrupt(interrupt)
   )
+  // A request one Bot or Squad makes of another (ADR-0278). The bare verbs
+  // above answer it; what is asked has to be readable before that.
+  const pendingPeerRequest = interrupts.find(
+    (interrupt) =>
+      interrupt.type === "delegation_approval" &&
+      interrupt.status === "pending" &&
+      matchesPendingInterrupt(interrupt)
+  )
   // Child `agent-turn` tool approvals parked under a Bot run: answered directly
   // against `interrupt.runId` (never `botRunId`, whose control handler is a no-op).
   const pendingChildToolApprovals = interrupts.filter(
@@ -356,6 +365,20 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
           busy={busy}
           onDecide={(action, answer) => void dispatch(action, undefined, undefined, answer)}
         />
+      )}
+
+      {pendingPeerRequest && (
+        <section
+          className="space-y-2 rounded-md border p-3"
+          aria-label={t("peerRequest.title")}
+          data-testid="peer-request-approval"
+        >
+          <h3 className="text-sm font-medium">{pendingPeerRequest.title}</h3>
+          <PeerRequestDetail
+            message={pendingPeerRequest.approvalMessage}
+            detail={pendingPeerRequest.approvalDetail}
+          />
+        </section>
       )}
 
       {pendingBotApproval && (
@@ -858,6 +881,12 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
                     </span>
                     {interrupt.type === "bot_approval" && interrupt.approvalDetail && (
                       <BotApprovalDetail detail={interrupt.approvalDetail} />
+                    )}
+                    {interrupt.type === "delegation_approval" && (
+                      <PeerRequestDetail
+                        message={interrupt.approvalMessage}
+                        detail={interrupt.approvalDetail}
+                      />
                     )}
                   </li>
                 ))}

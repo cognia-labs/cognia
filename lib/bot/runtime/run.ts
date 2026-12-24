@@ -720,6 +720,7 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
           id: runId,
           ...recordedBotRunMetadata(delivery),
           kind: "bot",
+          ...(delivery.parentRunId ? { parentRunId: delivery.parentRunId } : {}),
           sourceId: resolved.installation.id,
           title: resolved.definition.name,
           status: "running",

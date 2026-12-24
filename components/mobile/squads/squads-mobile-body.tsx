@@ -61,9 +61,11 @@ import { settingsHref } from "@/lib/settings/deep-link"
 
 export interface SquadsMobileBodyProps {
   route: SquadRouteState
+  /** What the shell adds to a Squad's overview: its connections to other Bots and Squads. */
+  renderExtras?: (squadId: string) => React.ReactNode
 }
 
-export function SquadsMobileBody({ route }: SquadsMobileBodyProps) {
+export function SquadsMobileBody({ route, renderExtras }: SquadsMobileBodyProps) {
   const t = useTranslations("squads.fleet")
   const fleet = useSquadFleet({ query: route.query, filter: route.filter })
   const selected = useSelectedSquad(route.selectedId)
@@ -108,6 +110,7 @@ export function SquadsMobileBody({ route }: SquadsMobileBodyProps) {
           onBack={() => route.setSelectedId(undefined)}
           onEdit={route.setEditing}
           compact
+          {...(renderExtras ? { renderExtras } : {})}
         />
         {dialogs}
       </div>

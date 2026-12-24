@@ -430,5 +430,9 @@
     "answered": "Answer recorded.",
     "openRun": "Open the run",
     "close": "Close"
+  },
+  "peerRequest": {
+    "title": "Request from another agent",
+    "materials": "With it: {names}"
   }
 }

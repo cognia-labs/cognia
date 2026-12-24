@@ -141,6 +141,106 @@ export type BotWaitOutcome<T> =
    */
   | { status: "parked"; stepName: string; resumeAt: number; waitingFor?: string }
 
+/**
+ * Another Bot or Squad this installation may contact. Only the user opens a
+ * connection, in the app; a plugin cannot.
+ */
+export interface BotPeer {
+  /** What `sendPeerMessage` takes as `to`. */
+  id: string
+  kind: "bot" | "squad"
+  name: string
+  description?: string
+  capabilities: string[]
+  /** A `notices` peer is informed and never started. */
+  accepts: "notices" | "requests"
+}
+
+export interface BotPeerMaterialInput {
+  name: string
+  /** Default `text/plain`. */
+  mimeType?: string
+  content: string
+}
+
+export interface BotPeerMessageInput {
+  /**
+   * A `request` starts the peer and is answered. A `notice` is stored for the
+   * peer to read the next time it runs.
+   */
+  kind: "notice" | "request"
+  /** A `BotPeer.id`. Left out, the peer that best matches `need` is used. */
+  to?: string
+  need?: string
+  /**
+   * Names this message within the run. A re-entered handler that sends the
+   * same key again gets the first message back, not a second one. Left out,
+   * the content names it.
+   */
+  key?: string
+  /** At most 160 characters. */
+  subject: string
+  /** At most 8,000 characters. Put longer content in `materials`. */
+  text: string
+  /** Small structured content, at most 16 KiB. */
+  data?: Record<string, unknown>
+  /** At most 8, 256 KiB together. Read by the peer only when it needs them. */
+  materials?: BotPeerMaterialInput[]
+  /** How long a request may wait to start. Default and maximum: 24 hours. */
+  expiresInMs?: number
+}
+
+export type BotPeerSendRefusal =
+  /** The run belongs to no Bot or Squad. */
+  | "not_a_party"
+  | "invalid"
+  | "too_large"
+  /** No such peer, or none matches the need. */
+  | "unknown_recipient"
+  /** The user has not connected the two, or only for notices. */
+  | "not_allowed"
+  /** The peer cannot run a request now. */
+  | "unavailable"
+  | "personal_data"
+  /** This key already named a different message. */
+  | "key_reused"
+  | "too_many"
+  /** The peer is already part of this exchange. */
+  | "loop"
+  | "too_deep"
+
+export type BotPeerSendResult =
+  | { status: "sent"; messageId: string; to: { id: string; name: string }; duplicate: boolean }
+  | { status: "refused"; reason: BotPeerSendRefusal }
+
+export type BotPeerRequestOutcome = "completed" | "failed" | "declined" | "expired" | "cancelled"
+
+export interface BotPeerMaterial {
+  name: string
+  mimeType: string
+  bytes: number
+}
+
+export interface BotPeerMessage {
+  id: string
+  kind: "notice" | "request"
+  from: { id: string; name: string }
+  to: { id: string; name: string }
+  subject: string
+  /** Empty once the message is older than 14 days. */
+  text: string
+  data?: Record<string, unknown>
+  materials: BotPeerMaterial[]
+  /**
+   * `stored` and `read` for a notice. A request is `waiting` until the user or
+   * the connection's settings let it start, then `running`, then its outcome.
+   */
+  status: "stored" | "read" | "waiting" | "running" | BotPeerRequestOutcome
+  createdAt: number
+  /** The peer's answer to a settled request. */
+  reply?: { text: string; error?: string; materials: BotPeerMaterial[] }
+}
+
 /** All calls are scoped by a live run owned by the calling plugin. */
 export interface PluginBotsAPI {
   getInstallation(runId: string): Promise<BotInstallationSnapshot>
@@ -247,4 +347,26 @@ export interface PluginBotsAPI {
     runId: string,
     input: { type: string; payload: unknown; resource?: BotEventResource }
   ): Promise<{ matchedInstallations: number }>
+  /**
+   * The Bots and Squads the user connected this installation to, the best
+   * match for `need` first.
+   */
+  listPeers(runId: string, query?: { need?: string }): Promise<BotPeer[]>
+  /**
+   * Send one peer a request or a notice. A refusal is a result, not an error.
+   * To wait for the answer, call `waitForEvent` with the message id as `key`:
+   * it resolves with a `bot.peer.reply` event.
+   */
+  sendPeerMessage(runId: string, input: BotPeerMessageInput): Promise<BotPeerSendResult>
+  /** A message this installation sent or received; `null` for any other id. */
+  getPeerMessage(runId: string, input: { messageId: string }): Promise<BotPeerMessage | null>
+  /** The notices not read yet. Reading marks them read. */
+  takePeerNotices(runId: string): Promise<BotPeerMessage[]>
+  /** One material's content: the answer's, else the message's. `null` when it is not kept. */
+  readPeerMaterial(
+    runId: string,
+    input: { messageId: string; name: string }
+  ): Promise<string | null>
+  /** Call off a request this installation sent. `false` when it already ended. */
+  cancelPeerRequest(runId: string, input: { messageId: string }): Promise<boolean>
 }

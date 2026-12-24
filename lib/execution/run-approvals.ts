@@ -261,8 +261,9 @@ export async function respondRunApproval(
   if (!result.accepted) return { ok: false, reason: result.reason ?? "source_rejected" }
   const status = decision === "approve" ? "approved" : "denied"
   // A parked tool approval announces its own resolution when the turn wakes;
-  // a Bot's approval is only observed at its next re-entry, so say it now.
-  if (interrupt.type === "bot_approval") {
+  // a Bot's approval or a request's is only observed at its next look, so say
+  // it now.
+  if (interrupt.type !== "tool_approval") {
     await (deps.announceResolved ?? announceRunApprovalResolved)({
       interruptId,
       runId: run.id,

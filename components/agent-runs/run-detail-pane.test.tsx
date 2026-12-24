@@ -253,6 +253,35 @@ describe("RunDetailPane", () => {
     expect(screen.getByRole("tablist")).toHaveClass("max-w-full", "overflow-x-auto")
   })
 
+  it("shows what one agent asks of another above the verbs that answer it (ADR-0278)", async () => {
+    detailState.interrupts = [
+      {
+        id: "peer-approval",
+        type: "delegation_approval",
+        status: "pending",
+        title: "Planners → Reviewer: Review",
+        approvalMessage: "Look for races",
+        approvalDetail: { from: "Planners", to: "Reviewer" },
+      },
+    ]
+    detailState.run = {
+      id: "run-1",
+      currentRevision: 2,
+      latestSnapshot: {
+        pendingInterrupt: { id: "peer-approval" },
+        allowedActions: ["approve", "deny"],
+      },
+    }
+    render(<RunDetailPane row={row({ kind: "delegation" })} actions={makeActions()} />)
+    const region = screen.getByRole("region", { name: "peerRequest.title" })
+    expect(within(region).getByText("Planners → Reviewer: Review")).toBeVisible()
+    expect(within(region).getByText("Look for races")).toBeVisible()
+    expect(screen.getAllByRole("button", { name: "actions.approve" })).toHaveLength(1)
+    await userEvent.setup().click(screen.getByRole("tab", { name: /tabs\.approvals/ }))
+    const approvals = screen.getByRole("tabpanel", { name: /tabs\.approvals/ })
+    expect(within(approvals).getByText("Look for races")).toBeVisible()
+  })
+
   it("shows a concrete Bot command request separately from publication approval", () => {
     detailState.interrupts = [
       {

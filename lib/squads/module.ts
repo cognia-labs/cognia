@@ -103,6 +103,7 @@ export default defineHostModule({
     "lib/squads/squad/run-squad-to-end.ts",
     "lib/squads/squad/squad-control.ts",
     "lib/squads/squad/squad-run-records.ts",
+    "lib/squads/squad/squad-run-report.ts",
     "lib/squads/squad/squad-run-steps.ts",
     "lib/squads/squad/squad-stop-status.ts",
     "lib/squads/squad/start-squad-run.ts",

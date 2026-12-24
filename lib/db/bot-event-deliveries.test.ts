@@ -29,6 +29,7 @@ import {
   renewBotDeliveryLease,
   replayBotDelivery,
   takeBotEventReply,
+  wakeParkedBotDelivery,
   type BotDeadletterSettler,
 } from "./bot-event-deliveries"
 import {
@@ -963,6 +964,25 @@ describe("event waits", () => {
     // And the run, re-entering its step, accepts exactly what it was handed.
     expect((await takeBotEventReply(waiter, wait, NOW + 6))?.deliveryId).toBe("answer")
     expect((await getDb().botEventDeliveries.get("del_w"))?.eventWait).toBeUndefined()
+  })
+
+  it("wakes a parked run whose answer is elsewhere, and leaves any other delivery alone", async () => {
+    await enqueueBotDelivery({
+      envelope: envelope({ deliveryId: "del_p" }),
+      parentRunId: "execution:delegation:peer:m1",
+      now: NOW,
+    })
+    await getDb().botEventDeliveries.update("del_p", { runId: "run_p" })
+    await wakeParkedBotDelivery("run_p", NOW + 1)
+    const before = await getDb().botEventDeliveries.get("del_p")
+    // The run it works for travels with it, so its run can be made a child.
+    expect(before).toMatchObject({ status: "pending", parentRunId: "execution:delegation:peer:m1" })
+    expect(before!.updatedAt).toBe(NOW)
+
+    await parkBotDelivery("del_p", NOW + 20_000, NOW)
+    await wakeParkedBotDelivery("run_p", NOW + 5)
+    expect((await getDb().botEventDeliveries.get("del_p"))?.nextAttemptAt).toBe(NOW + 5)
+    await wakeParkedBotDelivery("unknown", NOW + 6)
   })
 })
 

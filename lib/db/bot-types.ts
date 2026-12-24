@@ -295,6 +295,12 @@ export interface BotEventDeliveryRow {
    * successor and can open the run it replaces.
    */
   retryOf?: string
+  /**
+   * The run this delivery's run works for: the commitment that carries a
+   * request from another Bot or Squad (ADR-0278). Host-written, never from an
+   * envelope a source sent.
+   */
+  parentRunId?: string
   /** The delivery id. Also `envelope.deliveryId`. */
   id: string
   eventId: string

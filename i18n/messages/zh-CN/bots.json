@@ -379,5 +379,81 @@
       "invalidInput": "请为此触发器选择已声明的凭据槽位。"
     },
     "bindingHelp": "更改账户或输入槽位会取消已接受任务。"
+  },
+  "peers": {
+    "title": "与其他成员协作",
+    "description": "它可以把工作交给这个工作区里的哪些 Bot 和小队，又可以接谁的工作。",
+    "add": "添加",
+    "allow": "允许",
+    "remove": "断开与 {name} 的连接",
+    "nobody": "这个工作区里没有其他 Bot 或小队。",
+    "deleted": "已删除",
+    "waiting": "等 {name} 允许。",
+    "noticesOnlyNow": "目前只能收通知。",
+    "modeAria": "允许与 {name} 做什么",
+    "saveFailed": "更改没有保存。",
+    "onHost": "连接要在运行它的电脑上设置。需要你同意的请求在“待审批”里。",
+    "noHost": "这里没有设备运行 Bot 和小队，它们无法互相联系。",
+    "out": {
+      "title": "可以联系谁",
+      "add": "添加它可以联系的对象",
+      "empty": "它还没有可以联系的对象。"
+    },
+    "in": {
+      "title": "谁可以联系它",
+      "add": "添加可以联系它的对象",
+      "empty": "还没有谁可以联系它。"
+    },
+    "mode": {
+      "notices": "只发通知",
+      "ask": "可以请求，每次先问我",
+      "automatic": "可以请求，自动开始（每小时最多 {limit} 次）"
+    },
+    "messages": {
+      "title": "消息",
+      "out": "发给",
+      "in": "来自",
+      "kind": {
+        "request": "请求",
+        "notice": "通知"
+      },
+      "state": {
+        "delivered": "已送达",
+        "read": "已读",
+        "needsYou": "等你同意",
+        "waiting": "等待开始",
+        "running": "进行中",
+        "completed": "已完成",
+        "failed": "失败",
+        "declined": "已拒绝",
+        "expired": "已过期",
+        "cancelled": "已取消"
+      },
+      "answer": "{name} 的答复",
+      "purged": "正文已不再保留。",
+      "openRun": "打开运行记录",
+      "approve": "允许开始",
+      "deny": "拒绝",
+      "withdraw": "撤回",
+      "stop": "停止",
+      "gone": "这条请求已经处理过了。",
+      "actionFailed": "操作没有成功，请重试。",
+      "reason": {
+        "not_allowed": "这个连接不允许发请求。",
+        "sender_stopped": "发起请求的运行已被停止。",
+        "busy": "对方还在忙别的工作。",
+        "unavailable": "对方现在无法运行。",
+        "budget_held": "在等发起方的预算空出来。",
+        "budget_exhausted": "发起方的预算不够做这件事。",
+        "deadline_exceeded": "发起方的截止时间已过。",
+        "pricing_unknown": "发起方有费用上限，但所用模型没有价格。",
+        "unmetered": "发起方有费用上限，但这项工作无法计费。",
+        "cancelled_by_sender": "发起方撤回了请求。",
+        "cancelled_by_person": "你撤回了请求。",
+        "personal_data": "答复里有个人数据，没有发出。",
+        "too_large": "答复太大，没有完整发出。",
+        "failed": "对方运行出错。"
+      }
+    }
   }
 }

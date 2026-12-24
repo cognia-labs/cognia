@@ -13,10 +13,19 @@ describe("the bot manifest", () => {
       "cancelConversationDeliveries",
       "connectorInbound",
       "desktopEvent",
+      "hostEvent",
       "watchDesktopEventTypes",
       "workflowCompleted",
     ])
     expect(bot.dependsOn).toEqual(expect.arrayContaining(["connectors", "squads", "workflow"]))
+  })
+
+  it("offers the peer tools behind the route a person opened, and owns what they store", async () => {
+    const { toolFamily } = await bot.tools!.load()
+    expect(Object.keys(bot.tools!.declare).sort()).toEqual(["peer_check", "peer_list", "peer_send"])
+    expect(Object.values(bot.tools!.declare).every(({ consent }) => consent === "allow")).toBe(true)
+    expect(toolFamily.surface).toBeInstanceOf(Function)
+    expect(bot.tables).toEqual(["peerRoutes", "peerMessages"])
   })
 
   it("owns the Bot tables' companion pulls", async () => {

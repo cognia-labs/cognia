@@ -484,6 +484,101 @@ export async function declareRunBudget(
   }
 }
 
+/** A loan to a run outside the tree. Settled by {@link returnRunBudget}, never by recovery. */
+const LOAN_PREFIX = "loan:"
+/** The most of what is left one loan takes, so the lender can still use the answer. */
+const LOAN_SHARE = 0.5
+
+export type LendRunBudgetResult =
+  /** `toRunId` carries a ledger of its own, taken out of the lender's. */
+  | "lent"
+  /** The lender has no budget: nothing bounds the other run from here. */
+  | "unbounded"
+  /** The lender's budget is held by work that will release some. */
+  | "wait"
+  | RunBudgetRefusal
+
+/**
+ * Put part of what `fromRunId` has left on `toRunId`, a root of its own that
+ * does the lender's work under its own authority (a request to another Bot or
+ * Squad, ADR-0278). Both ledgers change in one transaction. The loan outlives
+ * this process, like the work it pays for, so it needs no live claim: it is
+ * returned when the request settles. Repeating a loan changes nothing.
+ */
+export async function lendRunBudget(input: {
+  fromRunId: string
+  toRunId: string
+  caps?: RunBudgetCaps
+}): Promise<LendRunBudgetResult> {
+  const db = getDb()
+  return db.transaction("rw", db.executionRuns, async () => {
+    const holdId = `${LOAN_PREFIX}${input.toRunId}`
+    const found = await poolChain(db, input.fromRunId)
+    if (!found) return "unbounded" as const
+    const ledger = found.root.runLedger
+    if (ledger.holds[holdId]) return "lent" as const
+    const admitted = admission(ledger, found.chain, {})
+    if ("refusal" in admitted) return admitted.refusal
+    if ("waitUntil" in admitted) return "wait" as const
+    const caps = finiteCaps(input.caps ?? {})
+    const amounts: RunBudgetAmountsV1 = {}
+    for (const field of DIMENSIONS) {
+      const bound = Math.min(
+        (admitted.free[field] ?? Infinity) * LOAN_SHARE,
+        caps[field] ?? Infinity
+      )
+      if (Number.isFinite(bound)) amounts[field] = bound
+    }
+    ledger.holds[holdId] = {
+      runId: input.toRunId,
+      amounts,
+      createdAt: Date.now(),
+      ...(admitted.parentHoldId ? { parentHoldId: admitted.parentHoldId } : {}),
+    }
+    const borrower = await db.executionRuns.get(input.toRunId)
+    if (!borrower || borrower.runLedger) throw new RunBudgetError("hold_unavailable")
+    await db.executionRuns.update(found.root.id, { runLedger: ledger })
+    await db.executionRuns.update(input.toRunId, {
+      runLedger: {
+        schemaVersion: 1,
+        limits: amounts,
+        ...(admitted.deadlineAt !== undefined ? { deadlineAt: admitted.deadlineAt } : {}),
+        spent: { tokens: 0, costUsd: 0 },
+        holds: {},
+      },
+    })
+    return "lent" as const
+  })
+}
+
+/**
+ * End a loan: charge the lender what the borrower's tree spent, and give the
+ * rest back. What still runs under the borrower counts as spent. A loan ends
+ * once, and a lender whose row is gone has nothing to charge.
+ */
+export async function returnRunBudget(input: {
+  fromRunId: string
+  toRunId: string
+}): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.executionRuns, async () => {
+    const holdId = `${LOAN_PREFIX}${input.toRunId}`
+    const found = await poolChain(db, input.fromRunId)
+    if (!found?.root.runLedger.holds[holdId]) return
+    const borrowed = (await db.executionRuns.get(input.toRunId))?.runLedger
+    const running = borrowed ? lentFrom(borrowed, undefined) : {}
+    settle(
+      found.root.runLedger,
+      holdId,
+      borrowed && {
+        tokens: borrowed.spent.tokens + (running.tokens ?? 0),
+        costUsd: borrowed.spent.costUsd + (running.costUsd ?? 0),
+      }
+    )
+    await db.executionRuns.update(found.root.id, { runLedger: found.root.runLedger })
+  })
+}
+
 /**
  * Why a reservation for `runId` would be refused right now, for a caller that
  * must refuse before it records something it cannot take back. The
@@ -537,7 +632,7 @@ export async function recoverRunBudgetHolds(): Promise<number> {
       const ledger = (await db.executionRuns.get(root.id))?.runLedger
       if (!ledger) return
       const orphans = Object.keys(root.runLedger!.holds).filter(
-        (id) => ledger.holds[id] && !claims.has(`budget:${id}`)
+        (id) => ledger.holds[id] && !id.startsWith(LOAN_PREFIX) && !claims.has(`budget:${id}`)
       )
       for (const id of orphans) {
         settle(ledger, id, undefined)

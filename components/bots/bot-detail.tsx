@@ -54,8 +54,10 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import type { BotConsoleRow } from "@/lib/bot/console/bot-rows"
 import { missingRequiredBotConfig } from "@/lib/bot/config/resolve-effective"
+import { botPartyKey } from "@/lib/bot/peer/parties"
 
 import { BotHero } from "./bot-hero"
+import { PeerConnectionsSection } from "./peer/peer-connections-section"
 import { BotConfigSection } from "./sections/config-section"
 import { BotRouteSection } from "./sections/route-section"
 import { BotCredentialsSection } from "./sections/credentials-section"
@@ -285,6 +287,9 @@ export function BotDetail({
           >
             <BotOutboundRecipientsSection row={row} />
           </ConsoleSection>
+
+          {/* Full width: two directions side by side, and the messages below. */}
+          <PeerConnectionsSection party={botPartyKey(row.id)} />
 
           {/* Full width: the cockpit is a list beside a detail pane, and half a
               pane seats neither. */}

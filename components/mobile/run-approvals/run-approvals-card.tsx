@@ -31,8 +31,16 @@
 import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { BotIcon, CheckIcon, ClockIcon, ShieldAlertIcon, XIcon } from "lucide-react"
+import {
+  BotIcon,
+  CheckIcon,
+  ClockIcon,
+  HandshakeIcon,
+  ShieldAlertIcon,
+  XIcon,
+} from "lucide-react"
 
+import { PeerRequestDetail } from "@/components/agent-runs/peer-request-detail"
 import { OutboundRecipients } from "@/components/chat/decisions/outbound-recipients"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -144,6 +152,11 @@ export function RunApprovalsCard({ className }: { className?: string }) {
                   <BotIcon className="size-3" aria-hidden="true" />
                   {t("kind.bot")}
                 </Badge>
+              ) : a.type === "delegation_approval" ? (
+                <Badge variant="secondary" className="gap-1 font-normal">
+                  <HandshakeIcon className="size-3" aria-hidden="true" />
+                  {t("kind.peer")}
+                </Badge>
               ) : (
                 <Badge variant="secondary" className="font-normal">
                   {a.permissionClass ? t(`class.${a.permissionClass}`) : t("kind.tool")}
@@ -160,8 +173,12 @@ export function RunApprovalsCard({ className }: { className?: string }) {
             </div>
             <p className="text-sm font-medium leading-tight">{a.title}</p>
             <p className="text-xs text-muted-foreground">{a.runTitle}</p>
-            {a.message ? <p className="line-clamp-4 text-xs">{a.message}</p> : null}
-            {a.detail ? (
+            {a.type === "delegation_approval" ? (
+              <PeerRequestDetail message={a.message} detail={a.detail} />
+            ) : a.message ? (
+              <p className="line-clamp-4 text-xs">{a.message}</p>
+            ) : null}
+            {a.detail && a.type !== "delegation_approval" ? (
               <pre
                 className="max-h-32 overflow-auto rounded bg-muted p-2 text-[11px] leading-snug"
                 data-testid={`run-approval-detail-${a.interruptId}`}

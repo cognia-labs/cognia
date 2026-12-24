@@ -73,9 +73,11 @@ export interface SquadFleetConsoleProps {
    * link opens the same Squad and the same narrowed list on either.
    */
   route: SquadRouteState
+  /** What the shell adds to a Squad's overview: its connections to other Bots and Squads. */
+  renderExtras?: (squadId: string) => React.ReactNode
 }
 
-export function SquadFleetConsole({ route }: SquadFleetConsoleProps) {
+export function SquadFleetConsole({ route, renderExtras }: SquadFleetConsoleProps) {
   const t = useTranslations("squads.fleet")
   const router = useRouter()
   const fleet = useSquadFleet({ query: route.query, filter: route.filter })
@@ -127,6 +129,7 @@ export function SquadFleetConsole({ route }: SquadFleetConsoleProps) {
         route={route}
         tab={resolveSquadTab(route.tab, { selected: true, compact: false }) as SquadDetailTab}
         onEdit={route.setEditing}
+        {...(renderExtras ? { renderExtras } : {})}
       />
     )
   } else if (selected.status === "missing") {

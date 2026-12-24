@@ -128,6 +128,7 @@ function mount(
     tasks?: AgentTeamTask[]
     reviews?: PendingSquadReview[]
     control?: SquadRunControl
+    extras?: React.ReactNode
   } = {}
 ) {
   return render(
@@ -140,6 +141,7 @@ function mount(
       runHref={runHref}
       onOpenBoard={onOpenBoard}
       onEditRoster={onEditRoster}
+      extras={over.extras}
     />
   )
 }
@@ -412,4 +414,9 @@ describe("pure helpers", () => {
     )
     expect(ordered.map((m) => m.id)).toEqual(["b", "x"])
   })
+})
+
+it("puts the sections the shell adds last", () => {
+  mount({ extras: <div data-testid="extras" /> })
+  expect(sectionOrder().at(-1)).toBe("extras")
 })

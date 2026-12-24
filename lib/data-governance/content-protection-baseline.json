@@ -232,6 +232,8 @@
   "orgs": "metadata-only",
   "outboundQueue": "encrypted-content",
   "pairedDevices": "metadata-only",
+  "peerMessages": "encrypted-content",
+  "peerRoutes": "metadata-only",
   "performanceCaptureAttachments": "metadata-only",
   "performanceCaptureChunks": "metadata-only",
   "performanceCaptureGaps": "metadata-only",

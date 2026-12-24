@@ -10,6 +10,7 @@
  */
 
 import { interpolateEnvelopeTemplate } from "@/lib/bot/events/envelope"
+import { peerRequestBriefOf } from "@/lib/bot/peer/prompt"
 import type {
   ConversationAddress,
   ConversationDeliveryTarget,
@@ -44,12 +45,16 @@ export interface AgentTurnExecutorDeps {
 
 /**
  * The prompt a turn is given, with placeholders resolved from the envelope
- * and `{{config.*}}` placeholders from the resolved installation config.
+ * and `{{config.*}}` placeholders from the resolved installation config. A
+ * request from another Bot or Squad follows it, framed as that peer's words:
+ * the template was written for the Bot's own events and names no such field.
  */
 export function agentTurnPrompt(ctx: BotExecutorContext): string {
-  return interpolateEnvelopeTemplate(ctx.definition.prompt ?? "", ctx.event, {
+  const prompt = interpolateEnvelopeTemplate(ctx.definition.prompt ?? "", ctx.event, {
     config: ctx.config,
   })
+  const request = peerRequestBriefOf(ctx.event)
+  return request ? `${prompt}\n\n${request}` : prompt
 }
 
 /**
@@ -238,7 +243,13 @@ export function createAgentTurnBotExecutor(deps: AgentTurnExecutorDeps = {}): Bo
     }
     return {
       summary: result.text.slice(0, 200),
-      output: { sessionId: result.sessionId, status: result.status ?? "completed" },
+      output: {
+        sessionId: result.sessionId,
+        status: result.status ?? "completed",
+        // The answer goes back to whoever asked. For any other event it stays
+        // in the turn's own session.
+        ...(peerRequestBriefOf(ctx.event) ? { text: result.text } : {}),
+      },
     }
   }
 }

@@ -11,9 +11,11 @@ jest.mock("@/lib/usage/pricing", () => ({
 import {
   declareRootRunBudget,
   declareRunBudget,
+  lendRunBudget,
   readRunBudget,
   recoverRunBudgetHolds,
   reserveRunBudget,
+  returnRunBudget,
   runBudgetRefusal,
   RunBudgetError,
 } from "./run-ledger"
@@ -318,5 +320,62 @@ describe("parallel spending in one run (F25)", () => {
       reserveRunBudget("b", { model: { modelId: "unpriced" }, caps: { costUsd: 0.01 } })
     ).rejects.toMatchObject({ reason: "pricing_unknown" })
     await release()
+  })
+})
+
+describe("lending to a run outside the tree", () => {
+  beforeEach(async () => {
+    await mockDb.executionRuns.put(row("other"))
+  })
+
+  it("moves half of what is left, bounds the borrower by it and refunds the rest", async () => {
+    await declareRunBudget("root", { costUsd: 10 })
+    expect(await lendRunBudget({ fromRunId: "a", toRunId: "other" })).toBe("lent")
+    expect((await ledger("other"))?.limits).toEqual({ costUsd: 5 })
+    expect((await readRunBudget("root"))?.costUsd).toBe(5)
+    // The same loan twice is one loan.
+    expect(await lendRunBudget({ fromRunId: "a", toRunId: "other" })).toBe("lent")
+    expect((await readRunBudget("root"))?.costUsd).toBe(5)
+
+    const model = { modelId: "priced" }
+    const work = (await reserveRunBudget("other", { model }))!
+    expect(work.amounts.costUsd).toBe(5)
+    await work.finish({ tokens: 100, costUsd: 2 }, true)
+    await returnRunBudget({ fromRunId: "a", toRunId: "other" })
+    expect((await ledger())?.spent.costUsd).toBe(2)
+    expect((await readRunBudget("root"))?.costUsd).toBe(8)
+    await returnRunBudget({ fromRunId: "a", toRunId: "other" })
+    expect((await ledger())?.spent.costUsd).toBe(2)
+  })
+
+  it("lends from the turn that holds the pool, within the borrower's own cap", async () => {
+    await declareRunBudget("root", { costUsd: 10 })
+    const turn = (await reserveRunBudget("a", { model: { modelId: "priced" } }))!
+    expect(await lendRunBudget({ fromRunId: "a", toRunId: "other", caps: { costUsd: 1 } })).toBe(
+      "lent"
+    )
+    // What was lent is no longer the turn's to spend.
+    expect(await turn.report({ costUsd: 0.5 })).toEqual({ costUsd: 9 })
+    await turn.finish({ costUsd: 0.5 }, true)
+    expect((await readRunBudget("root"))?.costUsd).toBe(8.5)
+  })
+
+  it("survives a restart, and counts what still runs as spent", async () => {
+    await declareRunBudget("root", { costUsd: 10 })
+    await lendRunBudget({ fromRunId: "a", toRunId: "other", caps: { costUsd: 4 } })
+    expect(await recoverRunBudgetHolds()).toBe(0)
+    await reserveRunBudget("other", { caps: { costUsd: 3 }, model: { modelId: "priced" } })
+    await returnRunBudget({ fromRunId: "a", toRunId: "other" })
+    expect((await ledger())?.spent.costUsd).toBe(3)
+  })
+
+  it("says why it cannot lend", async () => {
+    expect(await lendRunBudget({ fromRunId: "a", toRunId: "other" })).toBe("unbounded")
+    await declareRunBudget("root", { costUsd: 1 })
+    const all = (await reserveRunBudget("b"))!
+    expect(await lendRunBudget({ fromRunId: "a", toRunId: "other" })).toBe("wait")
+    await all.finish({ costUsd: 1 }, true)
+    expect(await lendRunBudget({ fromRunId: "a", toRunId: "other" })).toBe("budget_exhausted")
+    expect(await ledger("other")).toBeUndefined()
   })
 })

@@ -30,6 +30,8 @@ import {
   renewBotDeliveryLease,
 } from "@/lib/db/bot-event-deliveries"
 import { getBotInstallation } from "@/lib/db/bot-installations"
+import { prunePeerMessages, sweepPeerRoutes } from "@/lib/db/peer-messages"
+import { reconcilePeerRequests } from "@/lib/bot/peer/requests"
 import { bootReplayAllowed, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 import { awaitsBotRegistration, isRunnableBot, resolveInstalledBot } from "@/lib/bot/installed-bot"
@@ -372,6 +374,17 @@ export function startBotDeliveryRunner(options: BotDeliveryRunnerOptions): BotDe
           })
           .finally(() => passes.delete(pass))
       }
+      // Requests between Bots and Squads move on here, so one that was taken,
+      // approved or answered while no process looked is never left behind. It
+      // starts work, so it waits while boot replays are held (ADR-0260 §4).
+      if (bootReplayAllowed()) {
+        void reconcilePeerRequests(options.now).catch((err: unknown) => {
+          loggers.app.warn("peer request pass failed", {
+            owner: options.owner,
+            error: formatErrorValue(err),
+          })
+        })
+      }
       const now = (options.now ?? Date.now)()
       if (now - lastFlush >= BOT_RUN_PUBLICATION_FLUSH_INTERVAL_MS) {
         lastFlush = now
@@ -380,6 +393,8 @@ export function startBotDeliveryRunner(options: BotDeliveryRunnerOptions): BotDe
       if (now - lastPrune >= BOT_RUNNER_PRUNE_INTERVAL_MS) {
         lastPrune = now
         await pruneSettledBotDeliveries(now)
+        await prunePeerMessages(now)
+        await sweepPeerRoutes(now)
       }
     } catch (err) {
       // A pass that threw must not kill the loop: log and continue so the

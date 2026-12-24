@@ -208,6 +208,8 @@ export interface EnqueueBotDeliveryInput {
   coalesce?: "latest" | "all"
   /** The delivery a Retry mints this one to succeed. See `BotEventDeliveryRow.retryOf`. */
   retryOf?: string
+  /** The run it works for. See `BotEventDeliveryRow.parentRunId`. */
+  parentRunId?: string
   now?: number
 }
 
@@ -277,6 +279,7 @@ export async function enqueueBotDelivery(
       ? { coalesce: input.coalesce, coalesceKey: coalesceGroup(envelope, input.concurrencyKey) }
       : {}),
     ...(input.retryOf ? { retryOf: input.retryOf } : {}),
+    ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
   }
 
   return db.transaction(
@@ -1109,6 +1112,16 @@ export async function closeBotEventWait(runId: string, now = Date.now()): Promis
     const next: BotEventDeliveryRow = { ...row, updatedAt: now }
     delete next.eventWait
     await db.botEventDeliveries.put(next)
+  })
+}
+
+/** Look at a parked run now rather than at its next interval: what it waits for is here. */
+export async function wakeParkedBotDelivery(runId: string, now = Date.now()): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.botEventDeliveries, async () => {
+    const row = await db.botEventDeliveries.where("runId").equals(runId).first()
+    if (row?.status !== "parked" || !isLocallyOwned(row)) return
+    await db.botEventDeliveries.put({ ...row, nextAttemptAt: now, updatedAt: now })
   })
 }
 

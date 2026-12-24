@@ -430,5 +430,9 @@
     "answered": "回答已记录。",
     "openRun": "打开运行",
     "close": "关闭"
+  },
+  "peerRequest": {
+    "title": "来自其他成员的请求",
+    "materials": "附带材料：{names}"
   }
 }

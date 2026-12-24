@@ -118,6 +118,8 @@ export interface SquadOverviewProps {
   onOpenBoard: () => void
   /** Opens the edit drawer on the members. */
   onEditRoster: () => void
+  /** Sections of modules this one may not depend on, passed down by the shell. */
+  extras?: React.ReactNode
   className?: string
 }
 
@@ -130,6 +132,7 @@ export function SquadOverview({
   runHref,
   onOpenBoard,
   onEditRoster,
+  extras,
   className,
 }: SquadOverviewProps) {
   const readiness = useSquadReadiness(squad.id)
@@ -163,6 +166,7 @@ export function SquadOverview({
         <TasksSection tasks={tasks} onOpenBoard={onOpenBoard} />
         <RosterSection squad={squad} members={members} wide={blocked} onEditRoster={onEditRoster} />
         {blocked ? null : readinessSection}
+        {extras}
       </div>
     </div>
   )

@@ -501,6 +501,66 @@ class TestBotRun:
             ("bots.emit", {"args": ["run_1", {"type": "acme.review.ready", "payload": {"pr": 7}}]})
         ]
 
+    def test_peer_calls_forward_only_what_was_given(self, fresh_runtime):
+        sent = {"status": "sent", "messageId": "m1"}
+        calls = _host_recorder(
+            fresh_runtime,
+            {
+                "bots.listPeers": [],
+                "bots.sendPeerMessage": sent,
+                "bots.getPeerMessage": None,
+                "bots.takePeerNotices": [],
+                "bots.readPeerMaterial": "body",
+                "bots.cancelPeerRequest": True,
+            },
+        )
+        run = bot_run(cognia.ctx, SNAPSHOT)
+
+        async def use():
+            assert await run.list_peers() == []
+            assert await run.list_peers(need="review") == []
+            assert await run.send_peer_message("notice", "FYI", "Shipped", to="bot:b") == sent
+            assert (
+                await run.send_peer_message(
+                    "request",
+                    "Review",
+                    "Review it",
+                    need="Rust",
+                    key="r1",
+                    data={"pr": 7},
+                    materials=[{"name": "a.md", "content": "x"}],
+                    expires_in_ms=60_000,
+                )
+                == sent
+            )
+            assert await run.get_peer_message("m1") is None
+            assert await run.take_peer_notices() == []
+            assert await run.read_peer_material("m1", "a.md") == "body"
+            assert await run.cancel_peer_request("m1") is True
+
+        asyncio.run(use())
+        notice = {"kind": "notice", "subject": "FYI", "text": "Shipped", "to": "bot:b"}
+        request = {
+            "kind": "request",
+            "subject": "Review",
+            "text": "Review it",
+            "need": "Rust",
+            "key": "r1",
+            "expiresInMs": 60_000,
+            "data": {"pr": 7},
+            "materials": [{"name": "a.md", "content": "x"}],
+        }
+        assert calls == [
+            ("bots.listPeers", {"args": ["run_1", {}]}),
+            ("bots.listPeers", {"args": ["run_1", {"need": "review"}]}),
+            ("bots.sendPeerMessage", {"args": ["run_1", notice]}),
+            ("bots.sendPeerMessage", {"args": ["run_1", request]}),
+            ("bots.getPeerMessage", {"args": ["run_1", {"messageId": "m1"}]}),
+            ("bots.takePeerNotices", {"args": ["run_1"]}),
+            ("bots.readPeerMaterial", {"args": ["run_1", {"messageId": "m1", "name": "a.md"}]}),
+            ("bots.cancelPeerRequest", {"args": ["run_1", {"messageId": "m1"}]}),
+        ]
+
     def test_emit_includes_a_resource(self, fresh_runtime):
         calls = _host_recorder(fresh_runtime, {"bots.emit": {"matchedInstallations": 1}})
         run = bot_run(cognia.ctx, SNAPSHOT)

@@ -258,6 +258,19 @@ describe("runBotDelivery", () => {
     expect(run?.runLedger).toMatchObject({ limits: { costUsd: 2 } })
   })
 
+  it("runs a peer's request under the commitment that carries it (ADR-0278)", async () => {
+    const { delivery, resolved } = await seed()
+    const { acceptDelegation } = await import("@/lib/execution/delegation")
+    const parent = await acceptDelegation({ delegationId: "peer:m1", title: "Review", now: NOW })
+    const outcome = await runBotDelivery({
+      delivery: { ...delivery, parentRunId: parent.runId },
+      resolved,
+      now,
+      executors: { handler: async () => ({ output: {} }) },
+    })
+    expect((await getExecutionRun(outcome.runId))?.parentRunId).toBe(parent.runId)
+  })
+
   it("records timed triggers without guessing a schedule's authorizer", async () => {
     const { delivery } = await seed()
     const metadata = recordedBotRunMetadata({

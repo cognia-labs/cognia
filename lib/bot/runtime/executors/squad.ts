@@ -16,6 +16,7 @@ import type { BotApprovalDecisionV1, BotStepApiV1 } from "@cognia/plugin-contrac
 import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import type { ApprovalDecision } from "@/lib/runtime/approval-bus"
+import { peerRequestBriefOf } from "@/lib/bot/peer/prompt"
 import { botPermissionCeiling } from "@/lib/bot/policy/ceilings"
 
 import { BotRunCancelledError, BotRunParkedError, BOT_PARK_INTERVAL_MS } from "../step"
@@ -106,6 +107,10 @@ export function squadPlanDecision(decision: BotApprovalDecisionV1): ApprovalDeci
  */
 export function squadObjective(ctx: BotExecutorContext): string {
   const prompt = typeof ctx.config.objective === "string" ? ctx.config.objective.trim() : ""
+  // A request from another Bot or Squad is work someone allowed it to ask for,
+  // and it arrives framed as that peer's words.
+  const request = peerRequestBriefOf(ctx.event)
+  if (request) return prompt ? `${prompt}\n\n${request}` : request
   if (prompt) return prompt
   const resource = ctx.event.resource
   return resource

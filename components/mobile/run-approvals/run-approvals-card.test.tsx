@@ -49,6 +49,19 @@ const toolApproval = {
   expiresAt: 2_000_000_000_000,
 }
 
+const peerApproval = {
+  interruptId: "p1",
+  runId: "execution:delegation:peer:m1",
+  type: "delegation_approval",
+  title: "Planners → Reviewer: Review",
+  runTitle: "Review",
+  runKind: "delegation",
+  message: "Look for races",
+  detail: { from: "Planners", to: "Reviewer", materials: [{ name: "patch.diff", bytes: 12 }] },
+  createdAt: 1,
+  expiresAt: 2_000_000_000_000,
+}
+
 const botApproval = {
   interruptId: "b1",
   runId: "bot-run",
@@ -95,6 +108,17 @@ describe("<RunApprovalsCard />", () => {
     expect(bot).toHaveTextContent("risk.high")
     expect(bot).toHaveTextContent("Post to #releases?")
     expect(screen.getByTestId("run-approval-detail-b1")).toHaveTextContent('"channel": "#releases"')
+  })
+
+  it("shows a request between two agents in its own words, not as raw data (ADR-0278)", async () => {
+    listReturns([peerApproval])
+    render(<RunApprovalsCard />)
+    const card = await screen.findByTestId("run-approval-p1")
+    expect(card).toHaveTextContent("kind.peer")
+    expect(card).toHaveTextContent("Planners → Reviewer: Review")
+    expect(card).toHaveTextContent("Look for races")
+    expect(card).toHaveTextContent("peerRequest.materials")
+    expect(screen.queryByTestId("run-approval-detail-p1")).not.toBeInTheDocument()
   })
 
   it("walks every page the host issues", async () => {

@@ -76,3 +76,11 @@ it("allows one legacy account, refuses ambiguity, and preserves credential-free 
     resolveBotInputBinding({ credentialBindings: {} }, { triggers: [legacy] }, legacy)
   ).toEqual({ kind: "unscoped" })
 })
+
+it("accepts a request from another Bot or Squad, which no declared trigger names", () => {
+  const event = { triggerId: "__host:peer-request", source: "bot" } as BotEventEnvelopeV1
+  expect(botInputStillMatches(installation, definition, event)).toBe(true)
+  expect(
+    botInputStillMatches(installation, definition, { ...event, source: "integration" } as never)
+  ).toBe(false)
+})

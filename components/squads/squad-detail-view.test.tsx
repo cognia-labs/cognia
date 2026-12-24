@@ -48,12 +48,14 @@ jest.mock("@/components/squads/squad-overview", () => ({
     reviews,
     onOpenBoard,
     onEditRoster,
+    extras,
   }: {
     members: unknown[]
     tasks: unknown[]
     reviews: unknown[]
     onOpenBoard: () => void
     onEditRoster: () => void
+    extras?: React.ReactNode
   }) => (
     <div
       data-testid="overview-stub"
@@ -67,6 +69,7 @@ jest.mock("@/components/squads/squad-overview", () => ({
       <button type="button" onClick={onEditRoster}>
         edit roster
       </button>
+      {extras}
     </div>
   ),
 }))
@@ -165,6 +168,20 @@ it("heads the view with the Squad's masthead", () => {
   render(<SquadDetailView squadId="a" route={route()} tab="overview" onEdit={onEdit} />)
   expect(screen.getByTestId("squad-fleet-inspector")).toHaveTextContent("Review Crew")
   expect(screen.getByTestId("squad-fleet-inspector")).toHaveTextContent("2 members")
+})
+
+it("hands what the shell adds for this Squad to its overview", () => {
+  const renderExtras = (id: string) => <div data-testid="extras">{id}</div>
+  render(
+    <SquadDetailView
+      squadId="a"
+      route={route()}
+      tab="overview"
+      onEdit={onEdit}
+      renderExtras={renderExtras}
+    />
+  )
+  expect(screen.getByTestId("extras")).toHaveTextContent("a")
 })
 
 it("keys the masthead's run estimate on this Squad's members' runtimes", () => {

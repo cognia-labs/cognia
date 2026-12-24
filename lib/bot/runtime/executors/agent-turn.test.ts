@@ -335,6 +335,41 @@ describe("agentTurnPrompt", () => {
   })
 })
 
+describe("a request from another Bot or Squad", () => {
+  const asked = () => {
+    const base = ctx()
+    return ctx({
+      event: {
+        ...base.event,
+        source: "bot",
+        type: "bot.peer.request",
+        payload: {
+          messageId: "peer_1",
+          from: { key: "squad:s", name: "Planners" },
+          subject: "Review the patch",
+          text: "Look for races",
+          materials: [{ name: "patch.diff", bytes: 12 }],
+        },
+      },
+    })
+  }
+
+  it("follows the Bot's own prompt, framed as the peer's words, materials by name", () => {
+    const prompt = agentTurnPrompt(asked())
+    expect(prompt.startsWith("Summarise pull request 42 in acme/web.\n\n")).toBe(true)
+    expect(prompt).toContain('"Planners"')
+    expect(prompt).toContain("Look for races")
+    expect(prompt).toContain("- patch.diff (12 bytes)")
+  })
+
+  it("hands the whole answer back, which no other event does", async () => {
+    const run = jest.fn().mockResolvedValue({ sessionId: "s1", text: "x".repeat(500) })
+    const execute = createAgentTurnBotExecutor({ run })
+    expect(await execute(asked())).toMatchObject({ output: { text: "x".repeat(500) } })
+    expect((await execute(ctx())).output).not.toHaveProperty("text")
+  })
+})
+
 describe("createAgentTurnBotExecutor", () => {
   it("scopes the real host adapter by bot installation while preserving grant attribution", async () => {
     const run = jest.mocked(runPluginAgentTurn)

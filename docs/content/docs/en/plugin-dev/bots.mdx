@@ -158,6 +158,40 @@ All methods are gated on the `agent:control` permission and `requireOwnedBotRun`
 | `listDeliveries` | `BotDeliverySummary[]` newest-first; filters: `resourceId`, `triggerId`, `status`; limit ≤ 200, default 50 | no |
 | `getRunResult` | A sibling run's `{status, summary, output}`; `null` for missing or foreign runs | no |
 | `emit` | Publish a `<pluginId>.<type>` event; returns `{matchedInstallations}` | no |
+| `listPeers` | The Bots and Squads the user connected this one to: `{id, kind, name, description, capabilities, accepts}`; `need` puts the best match first | no |
+| `sendPeerMessage` | Send one peer a `request` or a `notice`; returns `{status: "sent", messageId}` or `{status: "refused", reason}` | no |
+| `getPeerMessage` | A message this installation sent or received, with its `reply`; `null` for any other id | no |
+| `takePeerNotices` | The notices not read yet; reading marks them read | no |
+| `readPeerMaterial` | One material's content by name; `null` once it is no longer kept | no |
+| `cancelPeerRequest` | Call off a request this installation sent; stops work that already started | no |
+
+## Working with other Bots and Squads
+
+A Bot can ask another Bot, or a Squad, of the same workspace for work, and be asked. The user connects two of them on the Bot's or the Squad's page; both sides have to allow it, and a plugin cannot open a connection itself.
+
+```ts
+const sent = await ctx.bots.sendPeerMessage(run.runId, {
+  kind: "request",
+  need: "security review",
+  subject: "Review the token refresh change",
+  text: "Look for ways a stale token could still be accepted. Answer with the findings.",
+  materials: [{ name: "change.diff", mimeType: "text/x-diff", content: diff }],
+})
+if (sent.status === "refused") return { summary: `Not reviewed: ${sent.reason}` }
+const answer = await run.step.waitForEvent("review", {
+  key: sent.messageId,
+  timeoutMs: 6 * 60 * 60 * 1000,
+})
+```
+
+- A request waits for the user unless the connection is set to start automatically. An automatic connection starts at most 4 requests an hour; the rest wait for the user.
+- Waiting parks the run. It costs nothing and survives a restart. `answer` is `null` on timeout; otherwise `answer.payload` holds `{requestId, from, outcome, text, error?, materials}`.
+- A notice never starts the peer. It is read the next time the peer runs.
+- To receive requests, a `handler` Bot declares an event trigger with source `bot` and type `bot.peer.request`. A Bot with any other executor needs no declaration: the request is added to its prompt or objective.
+- The peer works under its own permissions and account. Its spending counts against the run that asked.
+- An exchange goes at most two requests deep and never returns to a Bot or Squad that is already part of it. A refusal says `too_deep` or `loop`.
+- Text is redacted before it leaves. A message that still holds personal data is refused, and so is anything a run sends after it used somebody's personal credential.
+- A re-entered handler that sends the same message, or the same `key`, gets the first one back.
 
 ## Lifecycle hooks
 

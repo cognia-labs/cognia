@@ -33,8 +33,9 @@ describe("run approval push", () => {
     expect(runApprovalHref("plugin")).toBe("/bots")
   })
 
-  it("links an Agent Team's held publish to its runs", () => {
+  it("links an Agent Team's held publish, and a request between agents, to the runs", () => {
     expect(runApprovalHref("agent-team")).toBe("/agent-runs")
+    expect(runApprovalHref("peer")).toBe("/agent-runs")
   })
 
   it("ignores interrupt kinds the approvals card does not answer", async () => {
@@ -46,6 +47,7 @@ describe("run approval push", () => {
     )
     expect(publish).not.toHaveBeenCalled()
     expect(isRunApprovalType("bot_approval")).toBe(true)
+    expect(isRunApprovalType("delegation_approval")).toBe(true)
     expect(isRunApprovalType("squad_budget")).toBe(false)
   })
 

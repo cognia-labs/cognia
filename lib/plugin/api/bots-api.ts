@@ -459,5 +459,81 @@ export function createBotsAPI(
       }
       return { matchedInstallations }
     },
+    // `own` rather than `ownLive` below, for the reason `emit` gives. The
+    // peer plane loads with the first call: most handlers never contact one.
+    async listPeers(runId, query) {
+      const { installation } = await own(runId)
+      const { botPartyKey, findPeerContacts } = await import("@/lib/bot/peer/parties")
+      const found = await findPeerContacts(botPartyKey(installation.id), query?.need)
+      return found.map(({ party, accepts }) => ({
+        id: party.key,
+        kind: party.kind,
+        name: party.name,
+        ...(party.description ? { description: party.description } : {}),
+        capabilities: party.capabilities,
+        accepts,
+      }))
+    },
+    async sendPeerMessage(runId, input) {
+      await own(runId)
+      if (input.kind !== "notice" && input.kind !== "request")
+        return { status: "refused", reason: "invalid" }
+      const { sendPeerMessage } = await import("@/lib/bot/peer/send")
+      const sent = await sendPeerMessage({
+        runId,
+        kind: input.kind,
+        ...(input.to ? { to: input.to } : {}),
+        ...(input.need ? { need: input.need } : {}),
+        ...(input.key !== undefined ? { key: input.key } : {}),
+        subject: String(input.subject ?? ""),
+        text: String(input.text ?? ""),
+        ...(input.data ? { data: input.data } : {}),
+        ...(input.materials ? { materials: input.materials } : {}),
+        ...(Number.isFinite(input.expiresInMs) ? { expiresInMs: input.expiresInMs } : {}),
+      })
+      return sent.ok
+        ? {
+            status: "sent",
+            messageId: sent.message.id,
+            to: { id: sent.message.toKey, name: sent.message.toName },
+            duplicate: sent.duplicate,
+          }
+        : { status: "refused", reason: sent.reason }
+    },
+    async getPeerMessage(runId, input) {
+      const { installation } = await own(runId)
+      const { botPartyKey } = await import("@/lib/bot/peer/parties")
+      const { botPeerMessage, getOwnPeerMessage } = await import("@/lib/bot/peer/read")
+      const party = botPartyKey(installation.id)
+      const row = await getOwnPeerMessage(party, input.messageId)
+      return row && row.kind !== "reply" ? botPeerMessage(row, party) : null
+    },
+    async takePeerNotices(runId) {
+      const { installation } = await own(runId)
+      const { botPartyKey } = await import("@/lib/bot/peer/parties")
+      const { botPeerMessage, takePeerNotices } = await import("@/lib/bot/peer/read")
+      const party = botPartyKey(installation.id)
+      return Promise.all((await takePeerNotices(party)).map((row) => botPeerMessage(row, party)))
+    },
+    async readPeerMaterial(runId, input) {
+      const { installation } = await own(runId)
+      const { botPartyKey } = await import("@/lib/bot/peer/parties")
+      const { findPeerMaterial } = await import("@/lib/bot/peer/read")
+      const material = await findPeerMaterial(
+        botPartyKey(installation.id),
+        input.messageId,
+        input.name
+      )
+      return material?.content ?? null
+    },
+    async cancelPeerRequest(runId, input) {
+      const { installation } = await own(runId)
+      const party = (await import("@/lib/bot/peer/parties")).botPartyKey(installation.id)
+      const { getOwnPeerMessage } = await import("@/lib/bot/peer/read")
+      const row = await getOwnPeerMessage(party, input.messageId)
+      if (row?.fromKey !== party) return false
+      const { cancelPeerRequest } = await import("@/lib/bot/peer/requests")
+      return cancelPeerRequest(row.id, "cancelled_by_sender")
+    },
   }
 }

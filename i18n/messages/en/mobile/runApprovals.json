@@ -12,7 +12,8 @@
   "expires": "Denied automatically at {time, time, short}",
   "kind": {
     "bot": "Bot approval",
-    "tool": "Tool request"
+    "tool": "Tool request",
+    "peer": "Request between agents"
   },
   "class": {
     "workspace": "Workspace change",

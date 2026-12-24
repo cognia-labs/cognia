@@ -26,7 +26,7 @@ jest.mock("@/lib/companion/host-event-publisher", () => ({
 
 const NOW = 1_700_000_000_000
 
-async function seedRun(id: string, kind: "bot" | "agent-turn", sessionId?: string) {
+async function seedRun(id: string, kind: "bot" | "agent-turn" | "delegation", sessionId?: string) {
   await createExecutionRun({
     id,
     kind,
@@ -248,6 +248,31 @@ describe("run approvals", () => {
     await expect(
       respondRunApproval({ interruptId: "b1", decision: "deny", callerDeviceId: "phone-1" })
     ).resolves.toEqual({ ok: false, reason: "gone" })
+  })
+
+  it("answers a request between two agents, and says so to the other devices at once", async () => {
+    await seedRun("peer-run", "delegation")
+    await createRunInterrupt({
+      id: "p1",
+      runId: "peer-run",
+      type: "delegation_approval",
+      status: "pending",
+      title: "Planners → Reviewers: Review",
+      createdAt: NOW,
+      expiresAt: Date.now() + 60_000,
+    })
+    const announceResolved = jest.fn(async () => undefined)
+    await expect(
+      respondRunApproval(
+        { interruptId: "p1", decision: "deny", callerDeviceId: "phone-1" },
+        { announceResolved }
+      )
+    ).resolves.toEqual({ ok: true, status: "denied" })
+    expect(announceResolved).toHaveBeenCalledWith({
+      interruptId: "p1",
+      runId: "peer-run",
+      status: "denied",
+    })
   })
 
   it("answers a retry after a revision conflict instead of replaying the refusal (B01)", async () => {

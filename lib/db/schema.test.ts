@@ -6612,3 +6612,24 @@ it("v285 indexes the trail entries the wakeup bridge has not handled", async () 
     await Dexie.delete(name)
   }
 })
+
+it("v288 adds the messages between Bots and Squads", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(288)
+  const name = "peer-messages-v288"
+  const previous = new Dexie(name)
+  const { peerRoutes: _routes, peerMessages: _messages, ...before } = CURRENT_SCHEMA
+  previous.version(287).stores(before)
+  await previous.open()
+  await previous.table("plugins").put({ id: "p1", name: "P1" })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(await current.plugins.get("p1")).toMatchObject({ name: "P1" })
+    expect(await current.peerRoutes.count()).toBe(0)
+    expect(await current.peerMessages.where("status").equals("accepted").count()).toBe(0)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})

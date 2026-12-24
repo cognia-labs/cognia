@@ -39,6 +39,9 @@ import {
 } from "@/lib/bot/runtime/step"
 import { pendingParks } from "@/lib/bot/runtime/host-step"
 import { runEventJournal } from "@/lib/db/execution-runs"
+import { reconcilePeerRequests } from "@/lib/bot/peer/requests"
+import { writePeerRoute, type PeerPartyKey } from "@/lib/db/peer-messages"
+import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { createBotsAPI } from "./bots-api"
 
 const installation = {
@@ -969,5 +972,122 @@ describe("plane read/write", () => {
     await expect(api.emit("run", { type: "acme.bot.x", payload: {} })).rejects.toThrow(
       "no delivery"
     )
+  })
+})
+
+describe("working with other Bots and Squads", () => {
+  const api = () => createBotsAPI("p", () => true)
+  const connect = (fromKey: PeerPartyKey, toKey: PeerPartyKey) =>
+    writePeerRoute({
+      fromKey,
+      toKey,
+      workspaceId: "w1",
+      change: { sendAllowed: true, receiveAllowed: true, accepts: "requests" },
+    })
+
+  beforeEach(async () => {
+    const db = getDb()
+    await Promise.all([db.peerRoutes.clear(), db.peerMessages.clear()])
+    await db.botInstallations.update("install", {
+      projectId: "w1",
+      definitionId: "acme:digest",
+      status: "enabled",
+    } as never)
+    await createExecutionRun({
+      id: "run",
+      kind: "bot",
+      sourceId: "install",
+      status: "running",
+      title: "Digest",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    useAgentTeamStore.setState({
+      teams: { s: { id: "s", name: "Reviewers", description: "reviews code", projectId: "w1" } },
+      teammates: { m: { id: "m", teamId: "s", name: "M", description: "", config: {} } },
+    } as never)
+  })
+
+  it("needs the permission and an owned run like every other call", async () => {
+    await expect(createBotsAPI("p", () => false).listPeers("run")).rejects.toThrow("agent:control")
+    own.mockRejectedValueOnce(new Error("not owned"))
+    await expect(api().takePeerNotices("run")).rejects.toThrow("not owned")
+  })
+
+  it("lists, asks, follows and calls off", async () => {
+    expect(await api().listPeers("run")).toEqual([])
+    const message = {
+      kind: "request",
+      to: "squad:s",
+      subject: "Review",
+      text: "Review it",
+    } as const
+    expect(await api().sendPeerMessage("run", message)).toEqual({
+      status: "refused",
+      reason: "not_allowed",
+    })
+    await connect("bot:install", "squad:s")
+    expect(await api().listPeers("run", { need: "code review" })).toEqual([
+      {
+        id: "squad:s",
+        kind: "squad",
+        name: "Reviewers",
+        description: "reviews code",
+        capabilities: [],
+        accepts: "requests",
+      },
+    ])
+    const sent = await api().sendPeerMessage("run", {
+      ...message,
+      key: "r1",
+      materials: [{ name: "a.md", content: "the diff" }],
+    })
+    if (sent.status !== "sent") throw new Error(sent.reason)
+    expect(sent).toMatchObject({ to: { id: "squad:s", name: "Reviewers" }, duplicate: false })
+    expect(await api().sendPeerMessage("run", { ...message, key: "r1" })).toEqual({
+      status: "refused",
+      reason: "key_reused",
+    })
+    const { messageId } = sent
+    expect(await api().getPeerMessage("run", { messageId })).toMatchObject({
+      kind: "request",
+      status: "waiting",
+      materials: [{ name: "a.md", mimeType: "text/plain", bytes: 8 }],
+    })
+    expect(await api().readPeerMaterial("run", { messageId, name: "a.md" })).toBe("the diff")
+    expect(await api().readPeerMaterial("run", { messageId, name: "b.md" })).toBeNull()
+    await reconcilePeerRequests()
+    expect(await api().cancelPeerRequest("run", { messageId })).toBe(true)
+    expect(await api().cancelPeerRequest("run", { messageId })).toBe(false)
+    expect((await api().getPeerMessage("run", { messageId }))?.status).toBe("cancelled")
+  })
+
+  it("reads what was sent to it, and nothing between others", async () => {
+    await connect("squad:s", "bot:install")
+    const row = {
+      kind: "notice",
+      status: "stored",
+      revision: 1,
+      fromKey: "squad:s",
+      fromName: "Reviewers",
+      toName: "Digest",
+      subject: "FYI",
+      text: "Shipped",
+      materials: [],
+      createdAt: 1,
+    }
+    await getDb().peerMessages.bulkPut([
+      { ...row, id: "mine", toKey: "bot:install" },
+      { ...row, id: "theirs", toKey: "bot:other", kind: "request", status: "running" },
+    ] as never)
+    expect((await api().takePeerNotices("run")).map(({ id }) => id)).toEqual(["mine"])
+    expect(await api().takePeerNotices("run")).toEqual([])
+    expect(await api().getPeerMessage("run", { messageId: "theirs" })).toBeNull()
+    expect(await api().cancelPeerRequest("run", { messageId: "theirs" })).toBe(false)
+    expect(await api().sendPeerMessage("run", { kind: "order" } as never)).toEqual({
+      status: "refused",
+      reason: "invalid",
+    })
   })
 })

@@ -315,6 +315,8 @@ export const CORE_TABLE_NAMES = [
   "orgs",
   "outboundQueue",
   "pairedDevices",
+  "peerMessages",
+  "peerRoutes",
   "performanceCaptureAttachments",
   "performanceCaptureChunks",
   "performanceCaptureGaps",
@@ -2091,6 +2093,13 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
     reason:
       "Journal of always-on work moved to or taken back from a paired host (ADR-0224). It is what makes an interrupted move resumable under its operation id, and the record of where an item went; one row per operation, removed only with the owning account database.",
   },
+  peerMessages: {
+    mode: "ttl",
+    days: 90,
+    enforcement: "domain",
+    reason:
+      "`lib/db/peer-messages.ts` empties a settled message's text and materials after 14 days and deletes the row after 90, on the Bot runner's hourly sweep (ADR-0278).",
+  },
   botRunSteps: {
     mode: "ttl",
     days: 14,
@@ -2399,6 +2408,8 @@ const CONTENT_PROTECTION_OVERRIDES: Partial<Record<CoreTableName, DataContentPro
   // A step's memoized output is whatever the handler returned, stored verbatim
   // because a redacted replay would be corrupted data the handler cannot see.
   botRunSteps: "encrypted-content",
+  // What one Bot or Squad wrote to another, and the materials it handed over.
+  peerMessages: "encrypted-content",
   // An observation carries `Score.reasoning` — a judge's prose about what the
   // user asked and what the agent answered. The name matches none of the
   // content-ish spellings the heuristic looks for, so it would default to

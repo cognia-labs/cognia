@@ -20,7 +20,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.auth` | 10 | `auth:provide`, `network:fetch`, `auth:consume` | frontend, hybrid | secret |
 | `ctx.automation` | 27 | `automation:read`, `automation:screenshot`, `automation:click`, `automation:pointer`, `automation:type`, `automation:window` | frontend, hybrid | internal |
 | `ctx.backup` | 7 | `backup:destination`, `backup:read`, `backup:write` | frontend, hybrid | internal |
-| `ctx.bots` | 16 | `agent:control` | frontend, hybrid, python | sensitive |
+| `ctx.bots` | 22 | `agent:control` | frontend, hybrid, python | sensitive |
 | `ctx.browser` | 9 | `agent:control`, `session:read` | frontend, hybrid | sensitive |
 | `ctx.canvas` | 32 | `canvas:write`, `canvas:collaborate`, `canvas:run`, `canvas:read` | frontend, hybrid | internal |
 | `ctx.capabilities` | 0 | None | frontend, hybrid | internal |
@@ -299,6 +299,12 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `bots.listDeliveries` | `agent:control` | low | Yes | frontend, hybrid, python |
 | `bots.getRunResult` | `agent:control` | low | Yes | frontend, hybrid, python |
 | `bots.emit` | `agent:control` | medium | Yes | frontend, hybrid, python |
+| `bots.listPeers` | `agent:control` | low | Yes | frontend, hybrid, python |
+| `bots.sendPeerMessage` | `agent:control` | medium | Yes | frontend, hybrid, python |
+| `bots.getPeerMessage` | `agent:control` | low | Yes | frontend, hybrid, python |
+| `bots.takePeerNotices` | `agent:control` | low | No | frontend, hybrid, python |
+| `bots.readPeerMaterial` | `agent:control` | low | Yes | frontend, hybrid, python |
+| `bots.cancelPeerRequest` | `agent:control` | medium | Yes | frontend, hybrid, python |
 
 ## `ctx.browser`
 

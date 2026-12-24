@@ -147,6 +147,40 @@ TypeScript 拿到完整的 `BotRunContextV1`（`runId`、`installationId`、`bot
 | `listDeliveries` | `BotDeliverySummary[]` 最新在前；过滤：`resourceId`、`triggerId`、`status`；上限 ≤ 200，默认 50 | 否 |
 | `getRunResult` | 兄弟运行的 `{status, summary, output}`；缺失或他人的运行返回 `null` | 否 |
 | `emit` | 发布 `<pluginId>.<type>` 事件；返回 `{matchedInstallations}` | 否 |
+| `listPeers` | 用户为它连接的 Bot 和小队：`{id, kind, name, description, capabilities, accepts}`；传 `need` 时最匹配的排在前面 | 否 |
+| `sendPeerMessage` | 给其中一个发 `request` 或 `notice`；返回 `{status: "sent", messageId}` 或 `{status: "refused", reason}` | 否 |
+| `getPeerMessage` | 本安装发出或收到的一条消息，连同它的 `reply`；其他 id 返回 `null` | 否 |
+| `takePeerNotices` | 还没读过的通知；读取即标记为已读 | 否 |
+| `readPeerMaterial` | 按名称读取一份材料的内容；不再保留时返回 `null` | 否 |
+| `cancelPeerRequest` | 撤回本安装发出的请求；已经开始的工作会被停止 | 否 |
+
+## 与其他 Bot 和小队协作
+
+同一工作区内，Bot 可以请另一个 Bot 或小队做事，也可以被请。连接由用户在 Bot 或小队页面上建立，双方都要允许；插件不能自己建立连接。
+
+```ts
+const sent = await ctx.bots.sendPeerMessage(run.runId, {
+  kind: "request",
+  need: "security review",
+  subject: "Review the token refresh change",
+  text: "Look for ways a stale token could still be accepted. Answer with the findings.",
+  materials: [{ name: "change.diff", mimeType: "text/x-diff", content: diff }],
+})
+if (sent.status === "refused") return { summary: `Not reviewed: ${sent.reason}` }
+const answer = await run.step.waitForEvent("review", {
+  key: sent.messageId,
+  timeoutMs: 6 * 60 * 60 * 1000,
+})
+```
+
+- 除非连接设为自动开始，请求会先等用户同意。自动连接每小时最多开始 4 个请求，其余的等用户同意。
+- 等待时运行会停泊，不产生费用，重启后继续。超时时 `answer` 为 `null`；否则 `answer.payload` 为 `{requestId, from, outcome, text, error?, materials}`。
+- 通知不会启动对方，对方下次运行时才会读到。
+- `handler` 类型的 Bot 要接收请求，需声明来源为 `bot`、类型为 `bot.peer.request` 的事件触发器。其他执行器的 Bot 无需声明：请求会附加到它的提示词或目标里。
+- 对方以自己的权限和账号工作，花费计入发起请求的那次运行。
+- 一次往来最多连续转交两层请求，也不会回到已经参与其中的 Bot 或小队；拒绝原因分别是 `too_deep` 和 `loop`。
+- 文本发出前会脱敏。仍含个人数据的消息会被拒绝；用过他人个人凭据的运行，之后发出的内容也会被拒绝。
+- 处理函数重入时，再次发送相同内容或相同 `key`，拿到的是第一条消息。
 
 ## 生命周期钩子
 

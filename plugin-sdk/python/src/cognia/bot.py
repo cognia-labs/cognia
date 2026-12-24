@@ -75,6 +75,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Sequence,
     Set,
     TypedDict,
 )
@@ -328,6 +329,62 @@ class BotRun:
         if resource is not None:
             event["resource"] = dict(resource)
         return await self._ctx.bots.emit(self.run_id, event)
+
+    async def list_peers(self, need: Optional[str] = None) -> List[Dict[str, Any]]:
+        """The Bots and Squads the user connected this one to, best match first."""
+        return await self._ctx.bots.listPeers(
+            self.run_id, {} if need is None else {"need": need}
+        )
+
+    async def send_peer_message(
+        self,
+        kind: str,
+        subject: str,
+        text: str,
+        to: Optional[str] = None,
+        need: Optional[str] = None,
+        key: Optional[str] = None,
+        data: Optional[Mapping[str, Any]] = None,
+        materials: Optional[Sequence[Mapping[str, Any]]] = None,
+        expires_in_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Send one peer a ``request`` or a ``notice``; a refusal is a result.
+
+        To wait for the answer, pass the returned ``messageId`` to
+        :meth:`wait_for_event` as ``key``.
+        """
+        message: Dict[str, Any] = {"kind": kind, "subject": subject, "text": text}
+        for name, value in (
+            ("to", to),
+            ("need", need),
+            ("key", key),
+            ("expiresInMs", expires_in_ms),
+        ):
+            if value is not None:
+                message[name] = value
+        if data is not None:
+            message["data"] = dict(data)
+        if materials is not None:
+            message["materials"] = [dict(material) for material in materials]
+        return await self._ctx.bots.sendPeerMessage(self.run_id, message)
+
+    async def get_peer_message(self, message_id: str) -> Optional[Dict[str, Any]]:
+        """A message this installation sent or received, with its answer."""
+        return await self._ctx.bots.getPeerMessage(self.run_id, {"messageId": message_id})
+
+    async def take_peer_notices(self) -> List[Dict[str, Any]]:
+        """The notices not read yet. Reading marks them read."""
+        return await self._ctx.bots.takePeerNotices(self.run_id)
+
+    async def read_peer_material(self, message_id: str, name: str) -> Optional[str]:
+        """One material's content, or ``None`` when it is not kept."""
+        return await self._ctx.bots.readPeerMaterial(
+            self.run_id, {"messageId": message_id, "name": name}
+        )
+
+    async def cancel_peer_request(self, message_id: str) -> bool:
+        """Call off a request this installation sent."""
+        return await self._ctx.bots.cancelPeerRequest(self.run_id, {"messageId": message_id})
 
 
 def bot_run(ctx: Any, snapshot: Mapping[str, Any]) -> BotRun:

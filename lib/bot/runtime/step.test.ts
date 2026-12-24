@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 
+import { settlePeerRequest } from "@/lib/db/peer-messages"
 import "fake-indexeddb/auto"
 
 import { enqueueBotDelivery } from "@/lib/db/bot-event-deliveries"
@@ -500,6 +501,44 @@ describe("step.waitForEvent", () => {
     await expect(
       api(controller.signal).waitForEvent("ci", { key: "k", timeoutMs: 1_000 })
     ).rejects.toThrow(BotRunCancelledError)
+  })
+})
+
+describe("step.waitForEvent on a request this Bot sent (ADR-0278)", () => {
+  const request = (fromKey: string) =>
+    getDb().peerMessages.put({
+      id: "peer_1",
+      kind: "request",
+      status: "running",
+      revision: 1,
+      fromKey,
+      fromName: "Bot",
+      toKey: "squad:s",
+      toName: "Reviewers",
+      depth: 1,
+      subject: "Review",
+      text: "Review it",
+      materials: [],
+    } as never)
+  beforeEach(() => getDb().peerMessages.clear())
+
+  it("resolves with the stored answer, closes the wait, and hands back the same on re-entry", async () => {
+    await request("bot:boti_1")
+    const wait = { key: "peer_1", timeoutMs: 60_000 }
+    await expect(parkingApi().waitForEvent("review", wait)).rejects.toThrow(BotRunParkedError)
+    await settlePeerRequest("peer_1", { outcome: "completed", text: "No issues" }, NOW)
+    const answer = await parkingApi().waitForEvent("review", wait)
+    expect(answer).toMatchObject({
+      type: "bot.peer.reply",
+      payload: { requestId: "peer_1", outcome: "completed", text: "No issues" },
+    })
+    expect(await parkingApi().waitForEvent("review", wait)).toEqual(answer)
+  })
+
+  it("never reads the answer to somebody else's request", async () => {
+    await request("bot:other")
+    await settlePeerRequest("peer_1", { outcome: "completed", text: "No issues" }, NOW)
+    expect(await api().waitForEvent("review", { key: "peer_1", timeoutMs: 1_000 })).toBeNull()
   })
 })
 

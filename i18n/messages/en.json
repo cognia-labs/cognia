@@ -3357,6 +3357,10 @@
       "unsupported": "Nothing is registered to control this kind of run.",
       "unsupported_for_kind": "This kind of run cannot take that action."
     },
+    "peerRequest": {
+      "materials": "With it: {names}",
+      "title": "Request from another agent"
+    },
     "report": {
       "latestForSquad": "The Squad's latest execution report. Reports are kept per Squad, not per run.",
       "none": "This Squad has not produced an execution report yet.",
@@ -7220,6 +7224,82 @@
       "source": "Source",
       "status": "Status",
       "updated": "Updated"
+    },
+    "peers": {
+      "add": "Add",
+      "allow": "Allow",
+      "deleted": "Deleted",
+      "description": "Bots and Squads of this workspace it can hand work to, or take work from.",
+      "in": {
+        "add": "Add someone who can contact it",
+        "empty": "Nobody contacts it yet.",
+        "title": "Can be contacted by"
+      },
+      "messages": {
+        "actionFailed": "That did not work. Try again.",
+        "answer": "Answer from {name}",
+        "approve": "Let it start",
+        "deny": "Decline",
+        "gone": "This was already settled.",
+        "in": "Received from",
+        "kind": {
+          "notice": "Notice",
+          "request": "Request"
+        },
+        "openRun": "Open the run",
+        "out": "Sent to",
+        "purged": "The text is no longer kept.",
+        "reason": {
+          "budget_exhausted": "The asking run has no budget left for this.",
+          "budget_held": "Waiting for part of the asking run's budget to be free.",
+          "busy": "Still busy with other work.",
+          "cancelled_by_person": "Called off by you.",
+          "cancelled_by_sender": "Called off by the one who asked.",
+          "deadline_exceeded": "The asking run's deadline has passed.",
+          "failed": "It ended with an error.",
+          "not_allowed": "The connection does not allow requests.",
+          "personal_data": "The answer holds personal data and was kept back.",
+          "pricing_unknown": "The asking run has a cost limit, and the model has no price.",
+          "sender_stopped": "The run that asked was stopped.",
+          "too_large": "The answer was too large to send whole.",
+          "unavailable": "It cannot run right now.",
+          "unmetered": "The asking run has a cost limit, and this work cannot be metered."
+        },
+        "state": {
+          "cancelled": "Cancelled",
+          "completed": "Done",
+          "declined": "Declined",
+          "delivered": "Delivered",
+          "expired": "Expired",
+          "failed": "Failed",
+          "needsYou": "Needs you",
+          "read": "Read",
+          "running": "Working",
+          "waiting": "Waiting to start"
+        },
+        "stop": "Stop",
+        "title": "Messages",
+        "withdraw": "Withdraw"
+      },
+      "mode": {
+        "ask": "Requests, ask me each time",
+        "automatic": "Requests, start automatically (up to {limit} an hour)",
+        "notices": "Notices only"
+      },
+      "modeAria": "What is allowed with {name}",
+      "noHost": "Nothing runs Bots and Squads here, so they cannot contact each other.",
+      "nobody": "There is no other Bot or Squad in this workspace.",
+      "noticesOnlyNow": "Can only be sent notices right now.",
+      "onHost": "Connections are set on the computer that runs this. Requests that need you are in your approvals.",
+      "out": {
+        "add": "Add someone it can contact",
+        "empty": "It contacts nobody yet.",
+        "title": "Can contact"
+      },
+      "remove": "Disconnect {name}",
+      "saveFailed": "The change was not saved.",
+      "title": "Working with others",
+      "waiting": "Waiting for {name} to allow it."
     },
     "policy": {
       "cost": "${usd} per run",
@@ -35115,6 +35195,7 @@
       "heading": "{count, plural, =1 {1 run is waiting for you} other {# runs are waiting for you}}",
       "kind": {
         "bot": "Bot approval",
+        "peer": "Request between agents",
         "tool": "Tool request"
       },
       "refusedToast": "The host did not accept that answer.",

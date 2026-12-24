@@ -2,11 +2,12 @@
  * Telling paired devices that an unattended run is waiting on a person
  * (ADR-0224).
  *
- * Two kinds of question park a run with nobody watching it: a tool call an
+ * Three kinds of question park a run with nobody watching it: a tool call an
  * unattended turn may only make with approval (`tool_approval`, raised by
- * `lib/ai/agent/execution/permissions/unattended-park.ts`) and a Bot handler's own approval step
- * (`bot_approval`, `lib/bot/runtime/step.ts`). Both are execution-run
- * interrupts, and both are announced the same way:
+ * `lib/ai/agent/execution/permissions/unattended-park.ts`), a Bot handler's own approval step
+ * (`bot_approval`, `lib/bot/runtime/step.ts`), and a request one Bot or Squad
+ * makes of another (`delegation_approval`, `lib/bot/peer/requests.ts`). All are
+ * execution-run interrupts, announced the same way:
  *
  *   - `run://approval-pending` wakes a backgrounded phone (it is in the host's
  *     push trigger table). The payload is ids, the kind, the permission class
@@ -26,7 +27,7 @@ export const RUN_APPROVAL_PENDING_CHANNEL = "run://approval-pending"
 export const RUN_APPROVAL_RESOLVED_CHANNEL = "run://approval-resolved"
 
 /** The interrupt kinds the approvals card answers. */
-export const RUN_APPROVAL_TYPES = ["tool_approval", "bot_approval"] as const
+export const RUN_APPROVAL_TYPES = ["tool_approval", "bot_approval", "delegation_approval"] as const
 export type RunApprovalType = (typeof RUN_APPROVAL_TYPES)[number]
 
 export function isRunApprovalType(type: string): type is RunApprovalType {
@@ -34,12 +35,13 @@ export function isRunApprovalType(type: string): type is RunApprovalType {
 }
 
 /** Where the phone opens the approvals card for each origin. */
-export type RunApprovalOrigin = "bot" | "scheduler" | "plugin" | "agent-team" | "background-wake"
+export type RunApprovalOrigin =
+  "bot" | "scheduler" | "plugin" | "agent-team" | "background-wake" | "peer"
 
 export function runApprovalHref(origin: RunApprovalOrigin): string {
   return origin === "scheduler"
     ? RUN_APPROVAL_HREFS.scheduler
-    : origin === "agent-team" || origin === "background-wake"
+    : origin === "agent-team" || origin === "background-wake" || origin === "peer"
       ? RUN_APPROVAL_HREFS.agentRuns
       : RUN_APPROVAL_HREFS.bots
 }

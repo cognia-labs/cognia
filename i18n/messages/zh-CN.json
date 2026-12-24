@@ -3357,6 +3357,10 @@
       "unsupported": "没有任何处理器可以控制这种运行。",
       "unsupported_for_kind": "这种运行不支持该操作。"
     },
+    "peerRequest": {
+      "materials": "附带材料：{names}",
+      "title": "来自其他成员的请求"
+    },
     "report": {
       "latestForSquad": "小队的最新执行报告。报告按小队保存，不按单次运行保存。",
       "none": "这个小队还没有产出执行报告。",
@@ -7220,6 +7224,82 @@
       "source": "来源",
       "status": "状态",
       "updated": "更新于"
+    },
+    "peers": {
+      "add": "添加",
+      "allow": "允许",
+      "deleted": "已删除",
+      "description": "它可以把工作交给这个工作区里的哪些 Bot 和小队，又可以接谁的工作。",
+      "in": {
+        "add": "添加可以联系它的对象",
+        "empty": "还没有谁可以联系它。",
+        "title": "谁可以联系它"
+      },
+      "messages": {
+        "actionFailed": "操作没有成功，请重试。",
+        "answer": "{name} 的答复",
+        "approve": "允许开始",
+        "deny": "拒绝",
+        "gone": "这条请求已经处理过了。",
+        "in": "来自",
+        "kind": {
+          "notice": "通知",
+          "request": "请求"
+        },
+        "openRun": "打开运行记录",
+        "out": "发给",
+        "purged": "正文已不再保留。",
+        "reason": {
+          "budget_exhausted": "发起方的预算不够做这件事。",
+          "budget_held": "在等发起方的预算空出来。",
+          "busy": "对方还在忙别的工作。",
+          "cancelled_by_person": "你撤回了请求。",
+          "cancelled_by_sender": "发起方撤回了请求。",
+          "deadline_exceeded": "发起方的截止时间已过。",
+          "failed": "对方运行出错。",
+          "not_allowed": "这个连接不允许发请求。",
+          "personal_data": "答复里有个人数据，没有发出。",
+          "pricing_unknown": "发起方有费用上限，但所用模型没有价格。",
+          "sender_stopped": "发起请求的运行已被停止。",
+          "too_large": "答复太大，没有完整发出。",
+          "unavailable": "对方现在无法运行。",
+          "unmetered": "发起方有费用上限，但这项工作无法计费。"
+        },
+        "state": {
+          "cancelled": "已取消",
+          "completed": "已完成",
+          "declined": "已拒绝",
+          "delivered": "已送达",
+          "expired": "已过期",
+          "failed": "失败",
+          "needsYou": "等你同意",
+          "read": "已读",
+          "running": "进行中",
+          "waiting": "等待开始"
+        },
+        "stop": "停止",
+        "title": "消息",
+        "withdraw": "撤回"
+      },
+      "mode": {
+        "ask": "可以请求，每次先问我",
+        "automatic": "可以请求，自动开始（每小时最多 {limit} 次）",
+        "notices": "只发通知"
+      },
+      "modeAria": "允许与 {name} 做什么",
+      "noHost": "这里没有设备运行 Bot 和小队，它们无法互相联系。",
+      "nobody": "这个工作区里没有其他 Bot 或小队。",
+      "noticesOnlyNow": "目前只能收通知。",
+      "onHost": "连接要在运行它的电脑上设置。需要你同意的请求在“待审批”里。",
+      "out": {
+        "add": "添加它可以联系的对象",
+        "empty": "它还没有可以联系的对象。",
+        "title": "可以联系谁"
+      },
+      "remove": "断开与 {name} 的连接",
+      "saveFailed": "更改没有保存。",
+      "title": "与其他成员协作",
+      "waiting": "等 {name} 允许。"
     },
     "policy": {
       "cost": "每次运行 {usd} 美元",
@@ -35115,6 +35195,7 @@
       "heading": "{count, plural, other {# 个运行正在等你审批}}",
       "kind": {
         "bot": "Bot 审批",
+        "peer": "成员之间的请求",
         "tool": "工具请求"
       },
       "refusedToast": "宿主未接受这个答复。",

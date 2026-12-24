@@ -78,6 +78,28 @@ describe("squadObjective", () => {
       "Review for security"
     )
   })
+
+  it("takes a request of another Bot or Squad as the work, after the configured objective", () => {
+    const event = envelope({
+      source: "bot",
+      type: "bot.peer.request",
+      payload: {
+        messageId: "peer_1",
+        from: { key: "bot:b", name: "Watcher" },
+        subject: "Find the cause",
+        text: "The nightly build fails",
+        materials: [],
+      },
+    })
+    const objective = squadObjective(ctx({ event }))
+    expect(objective).toContain('"Watcher"')
+    expect(objective).toContain("The nightly build fails")
+    expect(
+      squadObjective(ctx({ event, config: { objective: "Fix builds" } })).startsWith(
+        "Fix builds\n\n"
+      )
+    ).toBe(true)
+  })
 })
 
 describe("createSquadBotExecutor", () => {

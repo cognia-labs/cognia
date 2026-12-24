@@ -36,6 +36,7 @@ import {
   resolveRunInterruptFromSource,
 } from "@/lib/execution/run-control"
 import { resolveOwnedBotAuthority } from "@/lib/bot/policy/run-authority"
+import { peerReplyEvent } from "@/lib/bot/peer/read"
 import { getActionReviewChannelAdapter } from "@/lib/policy/action-review/registry"
 import { sha256Hex, sha256Uuid } from "@/lib/share/hash"
 import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
@@ -480,7 +481,11 @@ export function createBotStepApi(input: {
 
     for (;;) {
       assertLive(signal, runId)
-      const reply = await takeBotEventReply(waiter, wait, now())
+      // The answer to a request this Bot sent is a stored message, not a
+      // delivery: nothing arrives that could start this Bot a second time.
+      const answer = await peerReplyEvent(waitInput.key, waiter.installationId, now())
+      if (answer) await closeBotEventWait(runId, now())
+      const reply = answer ?? (await takeBotEventReply(waiter, wait, now()))
       if (reply) {
         await completeBotRunStep(runId, name, reply, now())
         await journal("step.completed", name, { eventId: reply.eventId })
