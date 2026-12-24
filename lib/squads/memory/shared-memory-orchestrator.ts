@@ -36,7 +36,7 @@ import type { TeamRunContext } from "../team-run-context"
 
 // Host object identity, never plugin entry fields, proves a live publication's
 // source. Persisted/imported entries without that proof take the legacy rule.
-const taskResultSources = new WeakMap<SharedMemoryEntry, string>()
+const entrySources = new WeakMap<SharedMemoryEntry, string>()
 
 // Re-exported so build-options and other consumers share one ACL predicate.
 export {
@@ -57,6 +57,8 @@ export interface PublishEntryInput {
   tags?: string[]
   /** Access-control allow-list (teammate ids that may read). Empty = all. */
   readableBy?: string[]
+  /** The run the value came from. Without it no run is shown the entry. */
+  executionRunId?: string
 }
 
 export class SharedMemoryPiiError extends Error {
@@ -96,6 +98,7 @@ export function publishEntry(input: PublishEntryInput): SharedMemoryEntry {
     tags: input.tags,
     readableBy: input.readableBy,
   }
+  if (input.executionRunId) entrySources.set(entry, input.executionRunId)
   store.writeSharedMemory(input.teamId, input.key, entry)
   getPluginLifecycleHooks().dispatchOnSharedMemoryWrite({
     teamId: input.teamId,
@@ -167,15 +170,14 @@ export function autoPublishTaskResult(
     if (useAgentTeamStore.getState().sharedMemory[team.id]?.[key]) deleteEntry(team.id, key)
     return undefined
   }
-  const entry = publishEntry({
+  return publishEntry({
     teamId: team.id,
     key: `task:${task.id}`,
     value: trimmed,
     writer,
     tags: [`task:${task.id}`, `taskTitle:${task.title}`],
+    ...(executionRunId ? { executionRunId } : {}),
   })
-  if (executionRunId) taskResultSources.set(entry, executionRunId)
-  return entry
 }
 
 /**
@@ -199,7 +201,7 @@ export async function restoreTaskResults(
     if (task?.teamId !== teamId || !result) continue
     if (task.status !== "completed") continue
     const entry = state.sharedMemory[teamId]?.[`task:${taskId}`]
-    if (entry && taskResultSources.has(entry)) continue
+    if (entry && entrySources.has(entry)) continue
     const { findAgentTeamOutcomeRunId } = await import("@/lib/db/agent-team-runtime")
     const runId = await findAgentTeamOutcomeRunId(taskId, redactText(task.result!).redacted)
     if (!runId) continue
@@ -291,7 +293,7 @@ export async function filterSharedMemoryEntriesForRun<T extends { key: string }>
   return Promise.all(
     entries.map(async (entry) => {
       const canonical = useAgentTeamStore.getState().sharedMemory[teamId]?.[entry.key]
-      const sourceRunId = canonical && taskResultSources.get(canonical)
+      const sourceRunId = canonical && entrySources.get(canonical)
       const content = JSON.stringify(entry)
       const history = await preparePersonalDerivedHistory(
         consumer.sessionId,

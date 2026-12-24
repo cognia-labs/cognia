@@ -167,6 +167,7 @@ export interface TeamToolDeps {
     writer: { id: string; name: string }
     tags?: string[]
     readableBy?: string[]
+    executionRunId?: string
   }) => SharedMemoryEntry
   listMemory: (teamId: string, readerId: string) => SharedMemoryEntry[]
   createConsensus: (input: CreateConsensusInput) => ConsensusRequest
@@ -1147,13 +1148,25 @@ function asString(v: unknown): string {
   return typeof v === "string" ? v : ""
 }
 
-/** Stored tool results have no trustworthy provenance in their plugin fields. */
-async function visibleTeamToolResult(caller: TeamToolCaller, value: unknown): Promise<unknown> {
+/**
+ * What the Squad's records say, as far as the calling turn's readers may see
+ * it. A stored row does not prove whose words it carries, so it counts as its
+ * owner's; what comes from a run (`sourceRunId`) carries that run's marks.
+ */
+async function visibleTeamToolResult(
+  caller: TeamToolCaller,
+  value: unknown,
+  sourceRunId?: string
+): Promise<unknown> {
   const content = JSON.stringify(value)
   const history = await preparePersonalDerivedHistory(
     caller.toolCall?.sessionId,
     [{ id: `team-tool:${caller.teamId}`, content }],
-    { executionRunId: caller.executionRunId }
+    {
+      ...(sourceRunId ? { runIds: [sourceRunId] } : {}),
+      legacyOwnerArtifact: true,
+      executionRunId: caller.executionRunId,
+    }
   )
   return history.messages[0].content === content ? value : history.messages[0].content
 }
@@ -1217,7 +1230,12 @@ export async function runTeamTool(
       const answer = await runSquadTaskTool(name, args, member, desk, {
         tell: (toId, content, taskId) => tellPeer(d, caller, { toId, content, taskId }),
       })
-      return await visibleTeamToolResult(caller, answer)
+      const live = getTeamRunContext(caller.runId!)
+      return await visibleTeamToolResult(
+        caller,
+        answer,
+        live?.personalExecutionRunId ?? `execution:team:${caller.runId}`
+      )
     }
     switch (name) {
       case TEAM_TOOL_NAMES.sendMessage: {
@@ -1284,6 +1302,7 @@ export async function runTeamTool(
             value: args.value,
             writer,
             ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
+            ...(caller.executionRunId ? { executionRunId: caller.executionRunId } : {}),
           })
           return `Published "${key}" (v${entry.version}).`
         } catch (err) {

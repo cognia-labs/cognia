@@ -36,9 +36,8 @@ async function visibleTeamNodeOutput(
   const history = await preparePersonalDerivedHistory(
     undefined,
     [{ id: `team-node:${teamId}:${ctx.stepId}`, content }],
-    {
-      executionRunId,
-    }
+    // A Squad's record does not prove whose words it carries: it counts as its owner's.
+    { legacyOwnerArtifact: true, executionRunId }
   )
   return history.messages[0].content === content
     ? output

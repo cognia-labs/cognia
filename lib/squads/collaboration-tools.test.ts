@@ -251,7 +251,7 @@ describe("runTeamTool", () => {
     expect(preparePersonalDerivedHistory).toHaveBeenLastCalledWith(
       "caller-session",
       [expect.objectContaining({ content: expect.stringContaining("first finding") })],
-      { executionRunId: "execution:actual-tool-run" }
+      { legacyOwnerArtifact: true, executionRunId: "execution:actual-tool-run" }
     )
   })
 
@@ -318,7 +318,7 @@ describe("runTeamTool", () => {
     expect(preparePersonalDerivedHistory).toHaveBeenLastCalledWith(
       undefined,
       [expect.objectContaining({ content: expect.stringContaining("private-twin-title") })],
-      { executionRunId: "execution:actual-tool-run" }
+      { legacyOwnerArtifact: true, executionRunId: "execution:actual-tool-run" }
     )
   })
 
