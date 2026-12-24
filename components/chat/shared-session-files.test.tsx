@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
@@ -158,7 +158,8 @@ describe("SharedSessionFiles", () => {
     expect(listMock).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: "org_1", sessionId: "ses_1" }),
       "fg_1",
-      "/workspace/src"
+      "/workspace/src",
+      { signal: expect.any(AbortSignal) }
     )
     await user.click(screen.getByRole("button", { name: "Download a.txt" }))
     await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(blob, "a.txt"))
@@ -166,12 +167,22 @@ describe("SharedSessionFiles", () => {
 
     await user.click(screen.getByRole("button", { name: "nested" }))
     await waitFor(() =>
-      expect(listMock).toHaveBeenLastCalledWith(expect.anything(), "fg_1", "/workspace/src/nested")
+      expect(listMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        "fg_1",
+        "/workspace/src/nested",
+        expect.anything()
+      )
     )
     await screen.findByTestId("shared-files-entry-a.txt")
     await user.click(screen.getByRole("button", { name: "Up one folder" }))
     await waitFor(() =>
-      expect(listMock).toHaveBeenLastCalledWith(expect.anything(), "fg_1", "/workspace/src")
+      expect(listMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        "fg_1",
+        "/workspace/src",
+        expect.anything()
+      )
     )
   })
 
@@ -288,6 +299,102 @@ describe("SharedSessionFiles", () => {
     await user.click(screen.getByRole("button", { name: "Refresh files" }))
     await waitFor(() => expect(c.listFileGrants).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2))
+  })
+
+  describe("a folder and what is done in it (F01)", () => {
+    const docs = () => grant({ id: "fg_a", label: "Docs", paths: [{ path: "/docs", isDir: true }] })
+    const code = () => grant({ id: "fg_b", label: "Code", paths: [{ path: "/code", isDir: true }] })
+    const listingOf = (...names: string[]) => ({
+      entries: names.map((name) => ({ name, isDir: false, size: 1, modifiedAt: 1 })),
+      truncated: false,
+    })
+    /** Listings that answer when the test says so, by folder. */
+    const held = () => {
+      const asked: Record<string, { answer: (value: unknown) => void; fail: (e: Error) => void }> =
+        {}
+      listMock.mockImplementation(
+        (_target: unknown, _grant: string, path: string) =>
+          new Promise((resolve, reject) => {
+            asked[path] = { answer: resolve, fail: reject }
+          })
+      )
+      return asked
+    }
+    const browse = (user: ReturnType<typeof userEvent.setup>, id: string) =>
+      user.click(
+        within(screen.getByTestId(`shared-files-grant-${id}`)).getByRole("button", {
+          name: "Browse",
+        })
+      )
+    const open = async (grants: CollabFileGrant[]) => {
+      const c = client(online, grants)
+      render(<SharedSessionFiles client={c} orgId="org_1" sessionId="ses_1" role="member" />)
+      await screen.findByTestId(`shared-files-grant-${grants[0]!.id}`)
+      return c
+    }
+
+    it("never lets an older listing fill the folder opened after it", async () => {
+      const user = userEvent.setup()
+      const asked = held()
+      await open([docs(), code()])
+      await browse(user, "fg_a")
+      await browse(user, "fg_b")
+      await act(async () => asked["/code"]!.answer(listingOf("README.md")))
+      await act(async () => asked["/docs"]!.answer(listingOf("README.md", "plan.md")))
+      expect(screen.queryByTestId("shared-files-entry-plan.md")).toBeNull()
+
+      // Both folders have this name: what is deleted is the one on screen.
+      await user.click(screen.getByRole("button", { name: "Delete README.md" }))
+      expect(deleteMemberPath).toHaveBeenCalledWith(expect.anything(), "fg_b", "/code/README.md")
+    })
+
+    it("does not show an older folder's failure over the one opened after it", async () => {
+      const user = userEvent.setup()
+      const asked = held()
+      await open([docs(), code()])
+      await browse(user, "fg_a")
+      await browse(user, "fg_b")
+      await act(async () => asked["/code"]!.answer(listingOf("main.rs")))
+      await act(async () => asked["/docs"]!.fail(new MemberFileError("host_unavailable")))
+      expect(screen.getByTestId("shared-files-entry-main.rs")).toBeInTheDocument()
+      expect(screen.queryByRole("alert")).toBeNull()
+    })
+
+    it("stays where the person went while a change was on its way", async () => {
+      const user = userEvent.setup()
+      const asked = held()
+      let deleted!: () => void
+      ;(deleteMemberPath as jest.Mock).mockImplementationOnce(
+        () => new Promise<void>((resolve) => (deleted = resolve))
+      )
+      await open([docs(), code()])
+      await browse(user, "fg_a")
+      await act(async () => asked["/docs"]!.answer(listingOf("old.md")))
+      await user.click(screen.getByRole("button", { name: "Delete old.md" }))
+      await browse(user, "fg_b")
+      await act(async () => asked["/code"]!.answer(listingOf("main.rs")))
+      await act(async () => deleted())
+      expect(toast.success).toHaveBeenCalledWith("Deleted old.md")
+      expect(screen.getByTestId("shared-files-entry-main.rs")).toBeInTheDocument()
+      expect(listMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("follows what the share allows now, and closes its folder when it ends", async () => {
+      const user = userEvent.setup()
+      const c = await open([docs()])
+      await browse(user, "fg_a")
+      expect(await screen.findByRole("button", { name: "Delete a.txt" })).toBeInTheDocument()
+      c.listFileGrants.mockResolvedValueOnce({
+        host: online,
+        grants: [{ ...docs(), permissions: ["read"] }],
+      })
+      await user.click(screen.getByRole("button", { name: "Refresh files" }))
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Delete a.txt" })).toBeNull())
+      expect(await screen.findByTestId("shared-files-entry-a.txt")).toBeInTheDocument()
+      c.listFileGrants.mockResolvedValueOnce({ host: online, grants: [] })
+      await user.click(screen.getByRole("button", { name: "Refresh files" }))
+      await waitFor(() => expect(screen.queryByTestId("shared-files-browser")).toBeNull())
+    })
   })
 
   it("lets a member who may share remove the sharing device, after confirming", async () => {

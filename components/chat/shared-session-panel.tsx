@@ -998,6 +998,7 @@ export function SharedSessionPanel({
 
               {canReadFiles && session.collaboration ? (
                 <SharedSessionFiles
+                  key={`${session.collaboration.orgId}/${session.collaboration.sessionId}`}
                   client={context.client}
                   orgId={session.collaboration.orgId}
                   sessionId={session.collaboration.sessionId}

@@ -124,10 +124,14 @@ export interface SharedSessionFilesProps {
   canRemoveHost?: boolean
 }
 
-interface Browsing {
+/** An open folder. */
+interface Place {
   grant: CollabFileGrant
   path: string
 }
+
+const samePlace = (a: Place | null, b: Place | null) =>
+  a !== null && a.path === b?.path && a.grant.id === b.grant.id
 
 function errorCode(error: unknown): string {
   if (error instanceof MemberFileError) return error.code
@@ -159,7 +163,7 @@ export function SharedSessionFiles({
     | { kind: "error" }
     | { kind: "ready"; host: CollabFileHost; grants: CollabFileGrant[] }
   >({ kind: "loading" })
-  const [browsing, setBrowsing] = useState<Browsing | null>(null)
+  const [opened, setOpened] = useState<Place | null>(null)
   const [listing, setListing] = useState<
     | { kind: "idle" }
     | { kind: "loading" }
@@ -182,6 +186,17 @@ export function SharedSessionFiles({
   // Bumped to read the shares again.
   const [reads, setReads] = useState(0)
 
+  /**
+   * The folder on screen and the one listing that may fill it. The device may
+   * answer minutes later and in any order, so a listing belongs to the folder it
+   * was asked for: the rows never come from one folder and the path from another.
+   */
+  const shown = useRef<{ place: Place | null; asked: AbortController | null }>({
+    place: null,
+    asked: null,
+  })
+  useEffect(() => () => shown.current.asked?.abort(), [])
+
   useEffect(() => {
     let cancelled = false
     client.listFileGrants(orgId, sessionId).then(
@@ -198,22 +213,36 @@ export function SharedSessionFiles({
   }, [client, orgId, sessionId, reads])
 
   const list = useCallback(
-    async (next: Browsing) => {
-      setBrowsing(next)
+    async (next: Place) => {
+      shown.current.asked?.abort()
+      const asked = new AbortController()
+      shown.current = { place: next, asked }
+      setOpened(next)
       setListing({ kind: "loading" })
       try {
         const result = await listMemberFolder(
           { client, orgId, sessionId },
           next.grant.id,
-          next.path
+          next.path,
+          { signal: asked.signal }
         )
+        if (asked.signal.aborted) return
         setListing({ kind: "ready", entries: result.entries, truncated: result.truncated })
       } catch (error) {
+        if (asked.signal.aborted) return
         setListing({ kind: "error", code: errorCode(error) })
       }
     },
     [client, orgId, sessionId]
   )
+
+  // What the share allows now, not when its folder was opened; a share that
+  // ended has no folder to show.
+  const current =
+    opened && state.kind === "ready"
+      ? state.grants.find((grant) => grant.id === opened.grant.id)
+      : opened?.grant
+  const browsing = opened && current ? { grant: current, path: opened.path } : null
 
   const canWrite = (grant: CollabFileGrant) =>
     grant.permissions.includes("write") && role !== null && role !== "viewer"
@@ -224,7 +253,8 @@ export function SharedSessionFiles({
     try {
       await work()
       toast.success(done)
-      await list(browsing)
+      // Somebody who went on to another folder meanwhile stays there.
+      if (samePlace(shown.current.place, browsing)) await list(browsing)
     } catch (error) {
       toast.error(describe(errorCode(error)))
     } finally {
@@ -315,7 +345,9 @@ export function SharedSessionFiles({
     try {
       await client.unregisterFileHost(orgId, sessionId)
       toast.success(t("removeHost.done"))
-      setBrowsing(null)
+      shown.current.asked?.abort()
+      shown.current = { place: null, asked: null }
+      setOpened(null)
       setListing({ kind: "idle" })
     } catch {
       toast.error(t("removeHost.failed"))
