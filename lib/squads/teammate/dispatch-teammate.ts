@@ -467,6 +467,9 @@ async function runToolEnabled(
     const sendOptions = await buildOpts.resolveSendOptions({
       ...(teamCtx.workflowWorkspace ? { engine: "ai-sdk" as const } : {}),
       personalCredentialContext: { sessionId: session.id, executionRunId: execution.id },
+      // Without it the turn names its session as its run. No such run exists,
+      // so the egress fence closes and the member's file tools are refused.
+      executionIdentity: { sessionId: session.id, runId: execution.id },
       session: sessionRow,
       character,
       appSettings: appSettings ?? null,

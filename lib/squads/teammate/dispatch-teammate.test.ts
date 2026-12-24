@@ -2294,6 +2294,13 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
         },
       })
     )
+    // The turn names the member's own run. Left out, the session id stands in
+    // for it, no such run exists, and the egress fence refuses the file tools.
+    const resolved = resolveSendOptionsMock.mock.calls[0][0]
+    expect(resolved.executionIdentity).toEqual({
+      sessionId: "sess1",
+      runId: resolved.personalCredentialContext.executionRunId,
+    })
 
     // The dispatch names the turn so a lifecycle hook can scope to teammates:
     // without it the run is indistinguishable from the user's own chat turn.
