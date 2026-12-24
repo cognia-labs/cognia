@@ -9,6 +9,7 @@
       "integrations": "集成",
       "knowledge-agents": "知识与 Agent",
       "plugin-runtime": "插件",
+      "selection-toolbar-host": "划词工具栏",
       "workflow-automation": "工作流"
     },
     "capabilitiesReady": "运行时就绪 {ready}/{total}",

@@ -36,6 +36,9 @@ jest.mock("next-intl", () => ({
 
 import { BOOT_ACTIVE_FLOOR } from "@/hooks/boot/use-boot-progress"
 import { __resetBootFillForTesting } from "@/lib/boot/boot-fill"
+import en from "@/i18n/messages/en/loading.json"
+import zh from "@/i18n/messages/zh-CN/loading.json"
+import { BOOT_CAPABILITIES } from "@/lib/boot/capabilities"
 import { BootScreen } from "./boot-screen"
 
 const T = "loading.page."
@@ -193,9 +196,12 @@ describe("BootScreen", () => {
       markBootCapabilityReady("plugin-runtime")
       render(<BootScreen milestone="workspace" />)
 
-      expect(screen.getByText(`${T}capabilitiesReady:{"ready":1,"total":6}`)).toBeInTheDocument()
+      const total = BOOT_CAPABILITIES.length
+      expect(
+        screen.getByText(`${T}capabilitiesReady:{"ready":1,"total":${total}}`)
+      ).toBeInTheDocument()
       const chips = document.querySelectorAll<HTMLElement>('[data-slot="boot-capability"]')
-      expect(chips).toHaveLength(6)
+      expect(chips).toHaveLength(total)
       const ready = Array.from(chips).filter((chip) => chip.dataset.ready === "true")
       expect(ready.map((chip) => chip.dataset.capability)).toEqual(["plugin-runtime"])
       expect(screen.getByText(`${T}capabilities.plugin-runtime`)).toBeInTheDocument()
@@ -293,7 +299,7 @@ describe("BootScreen", () => {
       expect(rows().map((row) => row.dataset.milestone)).toEqual(["workspace"])
     })
 
-    it("advances the workspace lean-in as runtimes report ready, never backwards", () => {
+    it("advances the workspace lean-in as runtimes report ready, never backwards", async () => {
       __resetBootCapabilitiesForTesting("main")
       render(<BootScreen milestone="workspace" />)
       const opening = Number(fill().style.getPropertyValue("--boot-fill"))
@@ -304,7 +310,8 @@ describe("BootScreen", () => {
       })
       expect(Number(fill().style.getPropertyValue("--boot-fill"))).toBeGreaterThanOrEqual(opening)
 
-      act(() => {
+      // A requested runtime settles through its promise, a microtask later.
+      await act(async () => {
         markBootCapabilityReady("core-chat")
         markBootCapabilityReady("plugin-runtime")
       })
@@ -492,4 +499,9 @@ describe("BootScreen", () => {
       "accounts"
     )
   })
+})
+
+it("has a name for every runtime it lists, in both languages", () => {
+  for (const messages of [en, zh])
+    expect(Object.keys(messages.page.capabilities).sort()).toEqual([...BOOT_CAPABILITIES].sort())
 })

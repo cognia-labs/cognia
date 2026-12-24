@@ -29962,6 +29962,7 @@
         "integrations": "Integrations",
         "knowledge-agents": "Knowledge & agents",
         "plugin-runtime": "Plugins",
+        "selection-toolbar-host": "Selection toolbar",
         "workflow-automation": "Workflows"
       },
       "capabilitiesReady": "{ready} of {total} runtimes ready",
