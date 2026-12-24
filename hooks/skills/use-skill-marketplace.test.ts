@@ -140,13 +140,26 @@ describe("useSkillMarketplace — search view", () => {
     expect(fetchSkillsShMock).not.toHaveBeenCalled()
   })
 
-  it("fetch failures are swallowed and produce an empty list", async () => {
-    fetchRegistryMock.mockRejectedValueOnce(new Error("net"))
-    fetchSkillsShMock.mockRejectedValueOnce(new Error("net"))
+  it("reports an error, not an empty result, when no source answered", async () => {
+    fetchRegistryMock.mockRejectedValueOnce(new Error("registry down"))
+    fetchSkillsShMock.mockRejectedValueOnce(new Error("skills.sh down"))
     const { result } = renderHook(() => useSkillMarketplace())
     await waitFor(() => expect(result.current.state.loading).toBe(false))
     expect(result.current.state.items).toEqual([])
+    expect(result.current.state.error).toBe("registry down")
+  })
+
+  it("keeps the answers it has, names the failed source, and clears it on a retry", async () => {
+    fetchRegistryMock.mockResolvedValue([sampleItem({ id: "r-1", source: "registry" })])
+    fetchSkillsShMock.mockRejectedValueOnce(new Error("offline"))
+    const { result } = renderHook(() => useSkillMarketplace())
+    await waitFor(() => expect(result.current.state.loading).toBe(false))
+    expect(result.current.state.items.map((item) => item.id)).toEqual(["r-1"])
     expect(result.current.state.error).toBeNull()
+    expect(result.current.state.failedSources).toEqual(["skillssh"])
+
+    await act(() => result.current.refresh())
+    expect(result.current.state.failedSources).toEqual([])
   })
 })
 

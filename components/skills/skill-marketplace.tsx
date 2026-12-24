@@ -6,7 +6,13 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { LinkIcon, RefreshCwIcon, SearchIcon, ShoppingBagIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  LinkIcon,
+  RefreshCwIcon,
+  SearchIcon,
+  ShoppingBagIcon,
+} from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import {
   useSkillMarketplace,
@@ -94,6 +100,13 @@ export function SkillMarketplace() {
   }
 
   const isInstalled = (item: MarketplaceItem) => m.installed.has(`${item.source}:${item.sourceId}`)
+  const sourceLabel = { registry: t("sourceRegistry"), skillssh: t("sourceSkillssh") }
+  const sourceFailure =
+    m.state.failedSources.length > 0
+      ? t("sourceFailed", {
+          source: m.state.failedSources.map((id) => sourceLabel[id]).join(", "),
+        })
+      : null
   const showTeaser = !m.hasToken && !m.webBlocked && m.view === "search" && !m.query.trim()
 
   const rightPane = m.state.loading ? (
@@ -106,17 +119,23 @@ export function SkillMarketplace() {
       <p className="text-destructive">
         {m.state.tokenError ? t("tokenExpired") : t("errorLoad", { error: m.state.error })}
       </p>
-      {m.state.tokenError && (
+      {m.state.tokenError ? (
         <Button size="sm" variant="outline" onClick={() => m.setView("search")}>
           {t("views.search")}
+        </Button>
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => void m.refresh()}>
+          {t("retry")}
         </Button>
       )}
     </div>
   ) : m.state.items.length === 0 ? (
     <div className="flex flex-1 items-center justify-center p-12 text-center text-xs text-muted-foreground">
-      {m.view === "search" && m.query.trim().length < 2 && !m.webBlocked
-        ? t("searchHint")
-        : t("empty")}
+      {/* With a source unread, "no skills found" would be a guess. */}
+      {sourceFailure ??
+        (m.view === "search" && m.query.trim().length < 2 && !m.webBlocked
+          ? t("searchHint")
+          : t("empty"))}
     </div>
   ) : selectedItem ? (
     <SkillMarketplaceDetailContent
@@ -235,6 +254,24 @@ export function SkillMarketplace() {
             data-testid="skill-marketplace-web-blocked"
           >
             {t("webBlocked")}
+          </div>
+        )}
+        {sourceFailure && (
+          <div
+            role="status"
+            className="flex shrink-0 items-center gap-2 border-b bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground"
+            data-testid="skill-marketplace-source-failed"
+          >
+            <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1">{sourceFailure}</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 shrink-0 text-xs"
+              onClick={() => void m.refresh()}
+            >
+              {t("retry")}
+            </Button>
           </div>
         )}
         <div

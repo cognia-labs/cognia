@@ -15,6 +15,7 @@ type State = {
   hasMore: boolean
   loadingMore: boolean
   tokenError: boolean
+  failedSources: string[]
 }
 type HookShape = {
   state: State
@@ -31,6 +32,7 @@ const baseState = (over: Partial<State> = {}): State => ({
   hasMore: false,
   loadingMore: false,
   tokenError: false,
+  failedSources: [],
   ...over,
 })
 const ref: { current: HookShape } = {
@@ -205,6 +207,16 @@ describe("SkillMarketplace", () => {
     setHook({ state: baseState() })
     render(<SkillMarketplace />)
     expect(screen.getByText("searchHint")).toBeInTheDocument()
+  })
+
+  it("names a source that could not be read instead of claiming nothing matched", () => {
+    setHook({ state: baseState({ failedSources: ["skillssh"] }), query: "react" })
+    render(<SkillMarketplace />)
+    expect(screen.queryByText("empty")).toBeNull()
+    const notice = screen.getByTestId("skill-marketplace-source-failed")
+    expect(notice).toHaveTextContent('sourceFailed:{"source":"sourceSkillssh"}')
+    fireEvent.click(screen.getByRole("button", { name: "retry" }))
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
   it("shows the generic empty message for a real empty result", () => {

@@ -39,6 +39,8 @@ interface State {
   loadingMore: boolean
   /** Set when a token-gated view was rejected (expired/invalid token). */
   tokenError: boolean
+  /** Sources that could not be read while another one answered. */
+  failedSources: MarketplaceSourceId[]
 }
 
 export type AuditEntry = SkillsShAudit | null | "loading"
@@ -87,6 +89,7 @@ export function useSkillMarketplace(): UseSkillMarketplace {
     hasMore: false,
     loadingMore: false,
     tokenError: false,
+    failedSources: [],
   })
   const [installingId, setInstallingId] = useState<string | null>(null)
   const [audits, setAudits] = useState<Record<string, AuditEntry>>({})
@@ -107,7 +110,7 @@ export function useSkillMarketplace(): UseSkillMarketplace {
   }, [skills])
 
   const refresh = useCallback(async () => {
-    setState((s) => ({ ...s, loading: true, error: null, tokenError: false }))
+    setState((s) => ({ ...s, loading: true, error: null, tokenError: false, failedSources: [] }))
     setPage(0)
     try {
       if (view !== "search") {
@@ -123,6 +126,7 @@ export function useSkillMarketplace(): UseSkillMarketplace {
               hasMore: false,
               loadingMore: false,
               tokenError: false,
+              failedSources: [],
             })
           } else {
             const pageData = await fetchSkillsShLeaderboard(view, 0, LEADERBOARD_PAGE_SIZE)
@@ -134,6 +138,7 @@ export function useSkillMarketplace(): UseSkillMarketplace {
               hasMore: pageData.hasMore,
               loadingMore: false,
               tokenError: false,
+              failedSources: [],
             })
           }
         } catch (err) {
@@ -145,6 +150,7 @@ export function useSkillMarketplace(): UseSkillMarketplace {
               hasMore: false,
               loadingMore: false,
               tokenError: true,
+              failedSources: [],
             })
             return
           }
@@ -156,21 +162,21 @@ export function useSkillMarketplace(): UseSkillMarketplace {
       // Search view: curated registry + anonymous skills.sh search, merged.
       const wantsRegistry = source === "all" || source === "registry"
       const wantsSkillsSh = (source === "all" || source === "skillssh") && !webBlocked
-      const [registry, skillsSh] = await Promise.all([
-        wantsRegistry
-          ? fetchRegistryItems().catch((e: unknown) => {
-              console.warn("registry load failed", e)
-              return [] as MarketplaceItem[]
-            })
-          : Promise.resolve([] as MarketplaceItem[]),
-        wantsSkillsSh
-          ? fetchSkillsShItems({ search: query }).catch((e: unknown) => {
-              console.warn("skills.sh search failed", e)
-              return [] as MarketplaceItem[]
-            })
-          : Promise.resolve([] as MarketplaceItem[]),
-      ])
-      let merged = [...registry, ...skillsSh]
+      const requests: Array<{ id: MarketplaceSourceId; items: Promise<MarketplaceItem[]> }> = [
+        ...(wantsRegistry ? [{ id: "registry" as const, items: fetchRegistryItems() }] : []),
+        ...(wantsSkillsSh
+          ? [{ id: "skillssh" as const, items: fetchSkillsShItems({ search: query }) }]
+          : []),
+      ]
+      const answers = await Promise.allSettled(requests.map((request) => request.items))
+      const failures = answers.flatMap((answer, index) =>
+        answer.status === "rejected" ? [{ id: requests[index].id, reason: answer.reason }] : []
+      )
+      // One failed source leaves the other's results standing. When none
+      // answered there are no results, and an empty list would claim nothing
+      // matched.
+      if (failures.length > 0 && failures.length === requests.length) throw failures[0].reason
+      let merged = answers.flatMap((answer) => (answer.status === "fulfilled" ? answer.value : []))
       if (query.trim()) {
         const q = query.trim().toLowerCase()
         merged = merged.filter(
@@ -189,6 +195,7 @@ export function useSkillMarketplace(): UseSkillMarketplace {
         hasMore: false,
         loadingMore: false,
         tokenError: false,
+        failedSources: failures.map((failure) => failure.id),
       })
     } catch (err) {
       setState({
@@ -198,6 +205,7 @@ export function useSkillMarketplace(): UseSkillMarketplace {
         hasMore: false,
         loadingMore: false,
         tokenError: false,
+        failedSources: [],
       })
     }
   }, [source, query, view, webBlocked])
