@@ -19,11 +19,11 @@
  */
 
 import { useMemo } from "react"
-import { useFormatter, useNow, useTranslations } from "next-intl"
+import { useTranslations } from "next-intl"
 import { ActivityIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { Button } from "@/components/ui/button"
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import {
   Select,
   SelectContent,
@@ -31,31 +31,25 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import {
-  FeaturePageHeader,
-  type FeatureHeaderTabs,
-} from "@/components/feature-shell/feature-page-header"
+import { AttentionRows } from "@/components/attention/attention-panel"
+import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
+import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
+import { useAttentionItems } from "@/hooks/attention/use-attention"
+import { liveAttentionCount } from "@/lib/attention/project"
 import { useExecutionCockpit } from "@/hooks/agent-runs/use-agent-runs"
 import { useRunControlActions } from "@/hooks/agent-runs/use-agent-run-actions"
 import {
-  COCKPIT_STATUS_GROUPS,
   filterKindLabelKey,
   nestRunRows,
-  runKindLabelKey,
   type CockpitStatusGroup,
 } from "@/lib/execution/cockpit-model"
-import {
-  EXECUTION_FILTER_KINDS,
-  type ExecutionFilterKind,
-  type UnifiedExecutionRow,
-} from "@/lib/execution/monitor-model"
+import { EXECUTION_FILTER_KINDS, type ExecutionFilterKind } from "@/lib/execution/monitor-model"
 import type { ExecutionRunOrigin } from "@cognia/plugin-contract/types/execution/run"
 import { ResponsiveDetailSheet } from "@/components/shared/responsive-detail-sheet"
+import { useBreakpoint } from "@/hooks/ui/use-breakpoint"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
-import { ExecutionStatusPill } from "./agent-run-status-pill"
 import { RunDetailPane } from "./run-detail-pane"
-
-const LIVE_STATUSES = new Set(["running", "queued", "waiting"])
+import { RunListPane, type WaitingRun } from "./run-list-pane"
 
 export interface AgentRunsPanelProps {
   /** `UnifiedExecutionRow.runId` or `nativeId` — whichever the deep link carried. */
@@ -87,9 +81,13 @@ export interface AgentRunsPanelProps {
   botInstallationId?: string
   /**
    * Hosted inside another page. Drops the page header (the host has one) and
-   * keeps the filter controls and the list/detail split.
+   * keeps the list with its filters beside the detail.
    */
   embedded?: boolean
+  /** The external agent session a link was about, marked among what waits. */
+  highlightedFleetSessionId?: string
+  /** What the host adds above the list: a paired device's approvals. */
+  notice?: React.ReactNode
   /**
    * Overrides the viewport-derived compact layout.
    *
@@ -113,6 +111,8 @@ export function AgentRunsPanel({
   teamId,
   botInstallationId,
   embedded = false,
+  highlightedFleetSessionId,
+  notice,
   compact: compactOverride,
 }: AgentRunsPanelProps) {
   const t = useTranslations("agentRuns")
@@ -137,16 +137,44 @@ export function AgentRunsPanel({
   })
   const actions = useRunControlActions()
   const viewportCompact = useCompactLayout()
-  const compact = compactOverride ?? viewportCompact
+  // The page's rail needs the width every console's rail needs; below it the
+  // list is the page. A host's card is measured by the host.
+  const railFits = useBreakpoint() === "desktop"
+  const compact = compactOverride ?? (embedded ? viewportCompact : !railFits)
 
   /**
    * Deep links carry the RUN id; the row's own key is source-prefixed. Match on
    * either so a `?run=` from an IM card resolves whether the run is currently
    * projected from the journal or from a live broker leg.
    */
+  // What waits for a person comes first. A run of this list is shown as that
+  // run, with its question; anything else (a chat's tool call, a Squad's gate,
+  // an external agent) keeps its own row, and only on the page that counts it.
+  const attention = useAttentionItems()
+  const { waiting, elsewhere } = useMemo(() => {
+    const asked = new Map(
+      attention.flatMap((item) =>
+        item.source === "run" && !item.stale && item.runId ? [[item.runId, item] as const] : []
+      )
+    )
+    const waiting = rows.flatMap((row): WaitingRun[] => {
+      const item = row.runId ? asked.get(row.runId) : undefined
+      return item ? [{ row, interrupt: item.interrupt }] : []
+    })
+    const shown = new Set(waiting.map(({ row }) => row.runId))
+    return {
+      waiting,
+      elsewhere: embedded
+        ? []
+        : attention.filter((item) => item.source !== "run" || !shown.has(item.runId)),
+    }
+  }, [attention, rows, embedded])
   // Each run under the run that started it: a delegation's runs under the
   // delegation, a Squad's teammates under its run.
-  const nestedRows = useMemo(() => nestRunRows(rows), [rows])
+  const nestedRows = useMemo(() => {
+    const first = new Set(waiting.map(({ row }) => row.rowId))
+    return nestRunRows(rows.filter((row) => !first.has(row.rowId)))
+  }, [rows, waiting])
   const selected = useMemo(
     () =>
       selectedId
@@ -176,31 +204,6 @@ export function AgentRunsPanel({
     onOrigin !== undefined &&
     (origin !== "all" || allRows.some((row) => (row.origin ?? "local") !== "local"))
 
-  const selectStatusGroup = onStatusGroup
-    ? (value: string) => onStatusGroup(value as CockpitStatusGroup | "all")
-    : undefined
-
-  /**
-   * The status axis as the header's view tabs. `statusTotal`, never
-   * `allRows.length`: the "all" tab is "release the status axis", not "every
-   * run in the journal". Under a host that pins the kind or the Squad those
-   * are two different numbers, and the second one describes a list this panel
-   * cannot render. A zero count is left off, as the chips always did.
-   */
-  const statusTabs: FeatureHeaderTabs = {
-    items: [
-      { value: "all", label: t("filters.all"), ...(statusTotal > 0 ? { count: statusTotal } : {}) },
-      ...COCKPIT_STATUS_GROUPS.map((group) => ({
-        value: group,
-        label: t(`filters.${group}`),
-        ...(statusCounts[group] > 0 ? { count: statusCounts[group] } : {}),
-      })),
-    ],
-    value: statusGroup,
-    ...(selectStatusGroup ? { onValueChange: selectStatusGroup } : {}),
-    ariaLabel: t("filters.statusLabel"),
-  }
-
   const selects =
     onFilterKind || showOrigin ? (
       <>
@@ -214,7 +217,11 @@ export function AgentRunsPanel({
             value={filterKind}
             onValueChange={(value) => onFilterKind(value as ExecutionFilterKind | "all")}
           >
-            <SelectTrigger size="sm" aria-label={t("filters.kindLabel")} className="w-auto">
+            <SelectTrigger
+              size="sm"
+              aria-label={t("filters.kindLabel")}
+              className="min-w-0 flex-1 text-xs"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -244,7 +251,7 @@ export function AgentRunsPanel({
             <SelectTrigger
               size="sm"
               aria-label={t("filters.originLabel")}
-              className="w-auto"
+              className="min-w-0 flex-1 text-xs"
               data-testid="agent-runs-origin-filter"
             >
               <SelectValue />
@@ -259,218 +266,154 @@ export function AgentRunsPanel({
       </>
     ) : null
 
-  /**
-   * Embedded, there is no page header to carry the view tabs, so the host's
-   * card gets the same status axis as wrapping chips above the list, with the
-   * same counts and the same selects beside them.
-   */
-  const embeddedControls = (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={statusTabs.ariaLabel}>
-        {statusTabs.items.map((tab) => (
-          <FilterChip
-            key={tab.value}
-            label={tab.label}
-            count={tab.count ?? 0}
-            selected={statusGroup === tab.value}
-            onSelect={() => selectStatusGroup?.(tab.value)}
-          />
-        ))}
-      </div>
-      {selects}
-    </div>
-  )
+  const none = !isLoading && rows.length === 0
+  // On a phone there is no detail beside the list to say what fills it, so the
+  // list says it: "No runs yet." alone left the reader guessing what a run is.
+  const emptyText = none
+    ? compact
+      ? t(canWiden ? "detail.filteredPrompt" : "detail.emptyPrompt")
+      : t(canWiden ? "emptyFiltered" : "empty")
+    : undefined
 
-  return (
-    <div className="flex h-full min-h-0 w-full flex-col" data-testid="agent-runs-panel">
-      {embedded ? (
-        <div className="shrink-0 border-b px-3 py-2" data-testid="agent-runs-embedded-controls">
-          {embeddedControls}
-        </div>
-      ) : (
-        <FeaturePageHeader
-          icon={<ActivityIcon />}
-          title={t("title")}
-          description={t("description")}
-          tabs={statusTabs}
-          controls={selects ?? undefined}
-          testId="agent-runs-header"
-        />
-      )}
-
-      <div className="flex min-h-0 flex-1">
-        {/*
-          The list keeps the whole column on a narrow screen. It used to hold
-          `max-w-sm shrink-0` there too, which at 375px meant it took every
-          pixel and left the detail pane sitting off the right edge, scrolling
-          the document sideways to reach 32px of nothing. The detail moves into
-          the drawer below instead.
-        */}
-        <div
-          className={cn("flex w-full min-w-0 flex-col", !compact && "max-w-sm shrink-0 border-r")}
-        >
-          <ul className="min-h-0 flex-1 overflow-y-auto" aria-label={t("title")}>
-            {!isLoading && rows.length === 0 && (
-              <li
-                className="p-4 text-center text-xs text-muted-foreground"
-                data-testid="agent-runs-empty"
-              >
-                {/* On a phone there is no detail pane beside the list to say
-                    what fills it, so the list says it: "No runs yet." alone
-                    left the reader guessing what a run even is. */}
-                {compact
-                  ? canWiden
-                    ? t("detail.filteredPrompt")
-                    : t("detail.emptyPrompt")
-                  : canWiden
-                    ? t("emptyFiltered")
-                    : t("empty")}
-              </li>
-            )}
-            {nestedRows.map(({ row, depth }) => (
-              <li key={row.rowId}>
-                <RunListRow
-                  row={row}
-                  depth={depth}
-                  selected={selected?.rowId === row.rowId}
-                  onSelect={() => onSelect(row.runId ?? row.nativeId)}
+  const list = (
+    <RunListPane
+      rows={nestedRows}
+      waiting={waiting}
+      waitingElsewhere={
+        elsewhere.length > 0
+          ? {
+              content: (
+                <AttentionRows
+                  items={elsewhere}
+                  highlightedFleetSessionId={highlightedFleetSessionId}
                 />
-              </li>
-            ))}
-          </ul>
-          {hasMore && (
-            <div className="border-t p-2">
-              <Button size="sm" variant="ghost" className="w-full" onClick={loadMore}>
-                {t("loadMore")}
-              </Button>
-            </div>
-          )}
-        </div>
+              ),
+              count: liveAttentionCount(elsewhere),
+            }
+          : undefined
+      }
+      selectedRowId={selected?.rowId}
+      onSelect={onSelect}
+      status={{
+        value: statusGroup,
+        // `statusTotal`, never `allRows.length`: "all" is "release the status
+        // axis", not "every run in the journal". Under a host that pins the
+        // kind or the Squad those are two different numbers, and the second
+        // describes a list this panel cannot render.
+        total: statusTotal,
+        counts: statusCounts,
+        ...(onStatusGroup ? { onChange: onStatusGroup } : {}),
+      }}
+      selects={selects}
+      // Every run waits for someone: the group above already is the list.
+      empty={waiting.length > 0 ? undefined : emptyText}
+      hasMore={hasMore}
+      onLoadMore={loadMore}
+      {...(embedded ? { filtersTestId: "agent-runs-embedded-controls" } : {})}
+    />
+  )
 
-        {compact ? null : (
-          <div className="min-w-0 flex-1 overflow-y-auto p-4">
-            {selected ? (
-              <RunDetailPane row={selected} actions={actions} />
-            ) : (
-              <p
-                className="mx-auto max-w-sm pt-8 text-center text-sm text-muted-foreground"
-                data-testid="agent-runs-detail-prompt"
-              >
-                {/* "Select a run" beside an empty list asks for something the
-                    reader cannot do. Say what fills the list, or which knob
-                    hides it, instead. */}
-                {!isLoading && rows.length === 0
+  const detail = (
+    <div className="h-full min-w-0 overflow-y-auto px-4" data-testid="agent-runs-detail">
+      {selected ? (
+        <RunDetailPane key={selected.rowId} row={selected} actions={actions} />
+      ) : (
+        <Empty className="h-full border-none" data-testid="agent-runs-detail-prompt">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <ActivityIcon aria-hidden="true" />
+            </EmptyMedia>
+            {/* "Select a run" beside an empty list asks for something the
+                reader cannot do. Say what fills the list, or which knob hides
+                it, instead. */}
+            <EmptyTitle className="text-sm">
+              {t(none ? (canWiden ? "emptyFiltered" : "empty") : "detail.selectTitle")}
+            </EmptyTitle>
+            <EmptyDescription className="text-xs">
+              {t(
+                none
                   ? canWiden
-                    ? t("detail.filteredPrompt")
-                    : t("detail.emptyPrompt")
-                  : t("detail.selectPrompt")}
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-
-      {compact ? (
-        <ResponsiveDetailSheet
-          open={Boolean(selected)}
-          onOpenChange={(next) => {
-            if (!next) onSelect(null)
-          }}
-          title={selected?.label ?? t("title")}
-        >
-          <div className="min-h-0 overflow-y-auto px-4 pb-4">
-            {selected ? <RunDetailPane row={selected} actions={actions} /> : null}
-          </div>
-        </ResponsiveDetailSheet>
-      ) : null}
+                    ? "detail.filteredPrompt"
+                    : "detail.emptyPrompt"
+                  : "detail.selectPrompt"
+              )}
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )}
     </div>
   )
-}
 
-function FilterChip({
-  label,
-  count,
-  selected,
-  onSelect,
-}: {
-  label: string
-  count: number
-  selected: boolean
-  onSelect: () => void
-}) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={selected}
-      onClick={onSelect}
-      className={cn(
-        "flex items-center gap-1 rounded-pill px-3 py-1 text-xs font-medium transition-colors",
-        selected
-          ? "bg-primary text-primary-foreground"
-          : "bg-muted text-muted-foreground hover:bg-muted/70"
-      )}
+  const drawer = (
+    <ResponsiveDetailSheet
+      open={Boolean(selected)}
+      onOpenChange={(next) => {
+        if (!next) onSelect(null)
+      }}
+      title={selected?.label ?? t("title")}
+      // The run's own masthead names it.
+      headerVisuallyHidden
+      contentClassName="data-[side=right]:sm:max-w-2xl"
     >
-      {label}
-      {count > 0 && <span className="tabular-nums opacity-70">{count}</span>}
-    </button>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4">
+        {selected ? <RunDetailPane key={selected.rowId} row={selected} actions={actions} /> : null}
+      </div>
+    </ResponsiveDetailSheet>
   )
-}
 
-function RunListRow({
-  row,
-  depth,
-  selected,
-  onSelect,
-}: {
-  row: UnifiedExecutionRow
-  /** How many listed runs above it started it; indents the row. */
-  depth: number
-  selected: boolean
-  onSelect: () => void
-}) {
-  const format = useFormatter()
-  const now = useNow({ updateInterval: 60_000 })
-  const t = useTranslations("agentRuns")
+  const live = statusCounts.running
+  const header = embedded ? null : (
+    <FeaturePageHeader
+      variant="management"
+      icon={<ActivityIcon className="size-5" />}
+      title={t("title")}
+      description={t("description")}
+      summary={statusTotal > 0 ? t("summary", { total: statusTotal, live }) : undefined}
+      testId="agent-runs-header"
+    />
+  )
+
+  if (embedded || compact)
+    return (
+      <div
+        className="flex h-full min-h-0 w-full flex-1 flex-col"
+        data-testid="agent-runs-panel"
+        {...(embedded ? {} : { "data-bg-target": "chat" })}
+      >
+        {header}
+        {notice}
+        <div className="flex min-h-0 flex-1">
+          <div className={cn("min-w-0", compact ? "w-full" : "w-76 shrink-0 bg-muted/40")}>
+            {list}
+          </div>
+          {compact ? drawer : <div className="min-w-0 flex-1">{detail}</div>}
+        </div>
+      </div>
+    )
+
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-current={selected}
-      data-depth={depth}
-      className={cn(
-        "flex w-full flex-col gap-1 border-b py-2 pr-3 text-left hover:bg-muted/50",
-        depth > 0 && "border-l-2 border-l-muted",
-        selected && "bg-muted"
-      )}
-      // Capped so a deep tree cannot push the label out of a narrow list.
-      style={{ paddingLeft: `${0.75 + Math.min(depth, 4) * 1}rem` }}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-sm font-medium">{row.label}</span>
-        <ExecutionStatusPill status={row.status} />
-      </div>
-      <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-        <span className="uppercase">{t(`kind.${runKindLabelKey(row)}`)}</span>
-        <span>·</span>
-        <span>{format.relativeTime(new Date(row.startedAt), now)}</span>
-        {row.origin === "gateway-api" && (
-          <>
-            <span>·</span>
-            <span className="truncate">
-              {row.originActorName
-                ? t("originActor", { name: row.originActorName })
-                : t("filters.originGatewayApi")}
-            </span>
-          </>
-        )}
-        {LIVE_STATUSES.has(row.status) && (
-          <span className="ml-auto inline-flex items-center gap-1 text-blue-500">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
-            {t("live")}
-          </span>
-        )}
-      </div>
-    </button>
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col" data-testid="agent-runs-panel">
+      <FeaturePageShell
+        storageId="agent-runs"
+        header={header}
+        leftPane={{
+          label: t("title"),
+          content: (
+            <>
+              {notice}
+              {list}
+            </>
+          ),
+          // A fixed rail, as on `/squads` and `/bots`: a row reads no better
+          // when the window widens, and the detail needs the width.
+          defaultSize: "19rem",
+          minSize: "15rem",
+          maxSize: "26rem",
+        }}
+        centerClassName="min-h-0"
+      >
+        {detail}
+      </FeaturePageShell>
+    </div>
   )
 }

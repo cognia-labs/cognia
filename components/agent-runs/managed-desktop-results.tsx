@@ -54,8 +54,17 @@ function ResultHistory({ stopReceipt, ...props }: ManagedDesktopResultsProps) {
   const t = useTranslations("settings.managedDesktops.results")
   const state = useManagedDesktopResults(props)
   return (
-    <section aria-label={t("title")} className="space-y-3 border-t pt-3">
-      <h3 className="text-sm font-medium">{t("title")}</h3>
+    // Folded until there is a result: most runs have none, and the notes below
+    // are about the feature, not about the run.
+    <details
+      role="region"
+      aria-label={t("title")}
+      open={state.records.length > 0}
+      className="space-y-3 border-t pt-3"
+    >
+      <summary className="cursor-pointer text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+        {t("title")}
+      </summary>
       <p
         className="text-xs text-muted-foreground"
         data-dormant="managed-desktop-acceptance-execution"
@@ -63,9 +72,15 @@ function ResultHistory({ stopReceipt, ...props }: ManagedDesktopResultsProps) {
         {t("dormant")}
       </p>
       <p className="text-xs text-muted-foreground">{t("private")}</p>
-      {state.loading ? <p>{t("loading")}</p> : null}
-      {state.error ? <p role="alert">{t("unavailable")}</p> : null}
-      {!state.loading && !state.error && !state.records.length ? <p>{t("empty")}</p> : null}
+      {state.loading ? <p className="text-xs text-muted-foreground">{t("loading")}</p> : null}
+      {state.error ? (
+        <p role="alert" className="text-xs text-muted-foreground">
+          {t("unavailable")}
+        </p>
+      ) : null}
+      {!state.loading && !state.error && !state.records.length ? (
+        <p className="text-xs text-muted-foreground">{t("empty")}</p>
+      ) : null}
       {state.records.map((result) => (
         <article key={result.binding.acceptanceId} className="space-y-2 rounded border p-3">
           <p className="font-mono text-xs break-all">
@@ -212,6 +227,6 @@ function ResultHistory({ stopReceipt, ...props }: ManagedDesktopResultsProps) {
           </AlertDialog>
         </article>
       ))}
-    </section>
+    </details>
   )
 }

@@ -831,8 +831,12 @@ export async function dispatchCommand(
       return respondRunApproval(payload)
     }
     case "execution_run_detail": {
-      const { readExecutionRunDetailSources } = await import("@/lib/execution/run-detail-source")
-      return readExecutionRunDetailSources(payload.runId as string)
+      const { readExecutionRunDetailForDevice } = await import("@/lib/execution/run-detail-source")
+      return readExecutionRunDetailForDevice({
+        runId: payload.runId as string,
+        collaborationAfter: payload.collaborationAfter as number | undefined,
+        materialId: payload.materialId as string | undefined,
+      })
     }
     case "execution_run_control": {
       // A companion Router + Fusion run has no execution-run projection, so

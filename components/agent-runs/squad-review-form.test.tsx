@@ -173,8 +173,11 @@ describe("SquadReviewForm", () => {
     const approve = screen.getByRole("button", {
       name: "agentRuns.review.kinds.team_recovery.approve",
     })
-    expect(approve).toBeDisabled()
-    await user.click(screen.getByLabelText("agentRuns.review.recovery.choices.restart_run"))
+    // The only way on needs no picking, and ending the run is the other button alone.
+    expect(screen.getAllByRole("radio")).toHaveLength(1)
+    expect(
+      screen.getByRole("radio", { name: "agentRuns.review.recovery.choices.restart_run" })
+    ).toBeChecked()
     await user.click(approve)
     expect(onDecide).toHaveBeenCalledWith("approve", {
       kind: "team_recovery",
@@ -276,15 +279,34 @@ describe("SquadReviewForm", () => {
     const approve = screen.getByRole("button", {
       name: "agentRuns.review.kinds.team_recovery.approve",
     })
-    for (const choice of ["restart_run", "terminate"]) {
-      await user.click(screen.getByLabelText(`agentRuns.review.recovery.choices.${choice}`))
-      await user.click(approve)
-      expect(onDecide).toHaveBeenLastCalledWith("approve", { kind: "team_recovery", choice })
-    }
+    expect(approve).toBeDisabled()
+    await user.click(screen.getByLabelText("agentRuns.review.recovery.choices.restart_run"))
+    expect(screen.getByText("agentRuns.review.recovery.hints.restart_run")).toBeVisible()
+    await user.click(approve)
+    expect(onDecide).toHaveBeenLastCalledWith("approve", {
+      kind: "team_recovery",
+      choice: "restart_run",
+    })
     await user.click(
       screen.getByRole("button", { name: "agentRuns.review.kinds.team_recovery.deny" })
     )
     expect(onDecide).toHaveBeenLastCalledWith("deny", undefined)
+  })
+
+  it("has nothing to pick when a run can only be ended", () => {
+    render(
+      <SquadReviewForm
+        interrupt={interrupt("team_recovery", { choices: ["terminate"] })}
+        onDecide={jest.fn()}
+      />
+    )
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "agentRuns.review.kinds.team_recovery.approve" })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole("button", { name: "agentRuns.review.kinds.team_recovery.deny" })
+    ).toBeEnabled()
   })
 
   it("recovery: refuses retry while child records are missing", () => {

@@ -5,7 +5,7 @@ description: "Bot 或小队可以请同一工作区的其他成员做事，可�
 
 # ADR 0278 — Bot 和小队自己商量，由 Host 仲裁
 
-**状态：** 已接受。运行记录和定向消息已完成。协作地图，任务认领、交接、成员改计划，以及按次记录模型用量随后实现，完成时在此更新。计划与证据见 `docs/plans/2026-12-23-bot-collaboration.md`、`docs/evidence/2026-12-23-bot-collaboration.md`。
+**状态：** 已接受。运行记录、定向消息和协作地图已完成。任务认领、交接、成员改计划，以及按次记录模型用量随后实现，完成时在此更新。计划与证据见 `docs/plans/2026-12-23-bot-collaboration.md`、`docs/evidence/2026-12-23-bot-collaboration.md`。
 **日期：** 2026-12-24
 **依据：** [ADR-0174](./0174-the-bot-control-plane)（Bot、投递和执行器）、[ADR-0252](./0252-a-room-talks-a-squad-works-a-delegation-promises)（委托是一项有独立运行的承诺）、[ADR-0243](./0243-a-run-acts-for-someone-and-says-who)（运行以谁的权限行事，以及运行账本）
 

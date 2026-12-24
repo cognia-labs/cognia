@@ -36,6 +36,8 @@ export interface BotRunCostSummary {
   /** Invocations whose cost is unknown; their spend is not in `spentUsd`. */
   unpricedInvocations: number
   invocations: number
+  /** Input and output tokens over every invocation. */
+  tokens: number
 }
 
 export class BotRunPricingUnknownError extends Error {
@@ -101,12 +103,14 @@ export async function summarizeBotRunCost(runId: string): Promise<BotRunCostSumm
   let spentUsd = 0
   let unpricedInvocations = 0
   let invocations = 0
+  let tokens = 0
   for (const step of steps) {
     if (step.status !== "completed" || !step.name.startsWith(BOT_RUN_COST_STEP_PREFIX)) continue
     invocations += 1
     const cost = step.output as BotRunInvocationCost
+    tokens += (cost?.inputTokens ?? 0) + (cost?.outputTokens ?? 0)
     if (typeof cost?.costUsd === "number") spentUsd += cost.costUsd
     else unpricedInvocations += 1
   }
-  return { spentUsd, unpricedInvocations, invocations }
+  return { spentUsd, unpricedInvocations, invocations, tokens }
 }

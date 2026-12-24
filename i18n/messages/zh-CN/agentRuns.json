@@ -57,7 +57,10 @@
     "receiptsExpired": "已过期／拒绝 {count}",
     "receiptsLabel": "消息与改令回执",
     "receiptsQueued": "排队中 {count}",
-    "unavailable": "本设备没有协同记录。小队运行记录没有同步到这里。"
+    "unavailable": "这台设备和它连接的主机上都没有这次运行的协作记录。",
+    "latestForSquad": "这个小队还没结束的决定和委派，不限于本次运行",
+    "failed": "没有读到这次运行的协作过程。请确认主机能连上，稍后会自动重试。",
+    "loading": "正在读取这次运行的协作过程"
   },
   "degraded": {
     "no_active_run": "没有正在运行的会话可以介入",
@@ -98,7 +101,8 @@
     "waitingReason": "正在等待",
     "modelCost": "模型费用",
     "modelCostValue": "{amount}，共 {count} 次模型调用",
-    "modelCostUnpriced": "{count} 次调用没有已知价格，未计入"
+    "modelCostUnpriced": "{count} 次调用没有已知价格，未计入",
+    "selectTitle": "还没有选中运行"
   },
   "empty": "还没有任何运行。",
   "emptyFiltered": "没有符合当前筛选条件的运行。",
@@ -136,7 +140,6 @@
     "workflowStep": "工作流步骤",
     "pet": "桌宠"
   },
-  "live": "进行中",
   "loadMore": "加载更多",
   "operations": {
     "unavailable": "本设备没有这次小队运行的记录。"
@@ -165,11 +168,6 @@
     "steer_unconfirmed": "宿主已接收该指示（当前宿主未报告具体投递回执状态）。",
     "unsupported": "没有任何处理器可以控制这种运行。",
     "unsupported_for_kind": "这种运行不支持该操作。"
-  },
-  "report": {
-    "latestForSquad": "小队的最新执行报告。报告按小队保存，不按单次运行保存。",
-    "none": "这个小队还没有产出执行报告。",
-    "unavailable": "本设备没有这次小队运行的记录。"
   },
   "review": {
     "kinds": {
@@ -212,7 +210,7 @@
       "team_recovery": {
         "title": "需要恢复决策",
         "description": "此运行无法从已验证的安全点恢复。请选择处理方式。",
-        "approve": "应用",
+        "approve": "继续",
         "deny": "终止"
       }
     },
@@ -261,8 +259,7 @@
       "choices": {
         "retry_same_host": "在原主机重试",
         "retry_host": "在另一台主机重试",
-        "restart_run": "作为新运行重新开始",
-        "terminate": "终止"
+        "restart_run": "作为新运行重新开始"
       },
       "reasons": {
         "missing_checkpoint": "没有写入检查点",
@@ -281,6 +278,11 @@
         "ssh_workspace_untrusted": "SSH 工作区文件夹现处于受限模式；重新信任后再重试",
         "integration_awaiting_approval": "团队的改动正在“源代码管理”中等你批准；批准或放弃后，重试即可集成",
         "integration_blocked": "团队的部分改动没有集成（有冲突、检查未通过或被要求修改）；请先在“源代码管理”中处理或放弃，再重试集成"
+      },
+      "hints": {
+        "retry_same_host": "没做完的任务在原来的主机上继续。",
+        "retry_host": "没做完的任务换到你指定的主机上继续。",
+        "restart_run": "从头开始一次新的关联运行，当前这次停止。"
       }
     }
   },
@@ -337,7 +339,6 @@
     "notifications": "通知",
     "operations": "操作",
     "overview": "概览",
-    "report": "报告",
     "tests": "测试"
   },
   "tests": {
@@ -434,5 +435,15 @@
   "peerRequest": {
     "title": "来自其他成员的请求",
     "materials": "附带材料：{names}"
+  },
+  "needsYou": "等你处理",
+  "otherRuns": "其他运行",
+  "summary": "共 {total, number} 次运行，{live, plural, =0 {没有进行中的} other {# 次进行中}}",
+  "dock": {
+    "question": "等你回答",
+    "label": "和这次运行对话",
+    "collapse": "收起",
+    "expand": "展开",
+    "more": "还有 {count, number} 个"
   }
 }

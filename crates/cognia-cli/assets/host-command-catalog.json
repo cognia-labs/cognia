@@ -26214,6 +26214,17 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256
+          },
+          "collaborationAfter": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Read the Squad run's collaboration instead of its journal, from this trajectory sequence on. 0 reads it from the start."
+          },
+          "materialId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Read the text of one of the Squad run's materials."
           }
         },
         "additionalProperties": false
@@ -26221,7 +26232,7 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "object",
-        "description": "Selected run summary, non-private journal, exact approval artifacts and optional completed Bot result. Read is scoped to the active account and agent.run capability.",
+        "description": "Selected run summary, non-private journal, exact approval artifacts, optional completed Bot result and Bot model spend. With collaborationAfter or materialId: that part of a Squad run alone, absent when the Host does not hold it. Read is scoped to the active account and agent.run capability.",
         "required": [
           "events",
           "interrupts"
@@ -26248,6 +26259,40 @@
           "botResult": {
             "type": "object",
             "additionalProperties": true
+          },
+          "botCost": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "collaboration": {
+            "type": "object",
+            "description": "The Squad run's record from collaborationAfter on, with its attempts, instructions, materials, neighbouring runs and chain usage (lib/execution/run-collaboration-source.ts RunCollaborationSource).",
+            "required": [
+              "run",
+              "events",
+              "cursor",
+              "complete",
+              "attempts",
+              "docks"
+            ],
+            "additionalProperties": true
+          },
+          "material": {
+            "type": "object",
+            "description": "The text of the material materialId named.",
+            "required": [
+              "text",
+              "truncated"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -121689,5 +121734,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "6eb7bb3a55f6d15b2c246be81acf336d997f747e4562a3f402cb39ace68f43e3"
+  "catalogHash": "ff03f9b42abdd40d984daaaa8bff138c5fa8055020cbdd033555e9ad9786cbdd"
 }

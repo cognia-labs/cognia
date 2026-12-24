@@ -464,6 +464,34 @@ describe("dispatchCommand: execution run detail", () => {
       dispatchCommand("execution_run_detail", { runId: "missing-detail-run" })
     ).resolves.toEqual({ events: [], interrupts: [] })
     await expect(dispatchCommand("execution_run_detail", { runId: "" })).rejects.toThrow("runId")
+    await db.agentTeamRuns.put({
+      id: "detail-squad",
+      teamId: "team",
+      objective: "Fix",
+      status: "running",
+      priority: 0,
+      decisionVersion: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await db.executionRuns.put({
+      id: "execution:team:detail-squad",
+      kind: "team",
+      sourceId: "detail-squad",
+      title: "Fix",
+      status: "running",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    await expect(
+      dispatchCommand("execution_run_detail", {
+        runId: "execution:team:detail-squad",
+        collaborationAfter: 0,
+      })
+    ).resolves.toMatchObject({ collaboration: { run: { id: "detail-squad" }, complete: true } })
+    await db.agentTeamRuns.delete("detail-squad")
+    await db.executionRuns.delete("execution:team:detail-squad")
     await db.executionRunInterrupts.delete("detail-approval")
     await db.executionRuns.delete("detail-host-run")
   })

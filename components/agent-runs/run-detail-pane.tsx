@@ -18,7 +18,7 @@
  * second implementation of the same sections.
  */
 
-import { useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import {
   AlertTriangleIcon,
@@ -40,8 +40,10 @@ import { InspectRow } from "@/components/scheduler/details/_shared/inspect-row"
 import { RunImOrigin, useRunImOrigin } from "@/components/execution/run-im-origin"
 import { formatDuration } from "@/lib/scheduler/format-utils"
 import { cn } from "@/lib/utils"
+import type { DecisionTone } from "@/components/shared/decision-dialog-shell"
+import { DecisionDeck } from "./decision-deck"
+import { RunDock } from "./run-dock"
 import { isSquadRun, RunCoordinationTab } from "./run-coordination-tab"
-import { RunReportTab } from "./run-report-tab"
 import { ManagedDesktopResults } from "./managed-desktop-results"
 import { PeerRequestDetail } from "./peer-request-detail"
 import { SandboxRunReceipts } from "@/components/agent/external-agent/sandbox-run-receipt"
@@ -69,7 +71,8 @@ import {
   type RunVerificationConclusion,
   type SquadReviewDecision,
 } from "@cognia/plugin-contract/types/execution/run"
-import { ExecutionStatusPill } from "./agent-run-status-pill"
+import { interruptTitleOf } from "./interrupt-title"
+import { RunMasthead } from "./run-masthead"
 import { SquadReviewForm, isRenderableSquadReview } from "./squad-review-form"
 import {
   DeliveryDecisionForm,
@@ -82,39 +85,8 @@ import { executionRunWorkKey } from "@/lib/island/work-keys"
 import { DiffViewer } from "@/components/source-control/diff-viewer"
 import type { BotWorkspaceSnapshot } from "@/lib/plugin/workspace/bot-run"
 
-/** The kinds of Router + Fusion approval the cockpit has words for. */
-const FUSION_APPROVAL_KINDS = new Set(["scope_expansion", "workspace_apply"])
-
-/**
- * What an interrupt is called in the approvals list.
- *
- * An interrupt's `title` is a closed-vocabulary code its producer chose (a
- * tool name, a Squad review kind), stored untranslated so every surface —
- * cockpit, IM card, island — reads the same thing. A Router + Fusion approval
- * stores its approval kind there; the cockpit translates it, and names it a
- * Router + Fusion approval for a kind this build has no words for.
- */
-export function interruptTitleOf(
-  interrupt: Pick<ExecutionRunInterrupt, "type" | "title" | "subject">,
-  t: ReturnType<typeof useTranslations<"agentRuns">>
-): string {
-  if (interrupt.type !== "fusion_approval") return interrupt.title
-  const kind =
-    typeof interrupt.subject?.kind === "string" ? interrupt.subject.kind : interrupt.title
-  return FUSION_APPROVAL_KINDS.has(kind)
-    ? t(`approvals.fusionApproval.${kind}`)
-    : t("approvals.fusionApproval.other")
-}
-
-/** Verbs the pane offers, in the order they are shown. */
-const CONTROL_ORDER: readonly RunControlAction[] = [
-  "approve",
-  "deny",
-  "pause",
-  "resume",
-  "retry",
-  "stop",
-]
+/** Verbs that steer the run itself. Answering what it asks is the dock's (`run-dock.tsx`). */
+const CONTROL_ORDER: readonly RunControlAction[] = ["pause", "resume", "retry", "stop"]
 
 const CONCLUSION_ICON: Record<RunVerificationConclusion, typeof CheckCircle2Icon> = {
   passed: CheckCircle2Icon,
@@ -146,6 +118,13 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   const [outcome, setOutcome] = useState<RunControlOutcome | null>(null)
   const [lastAction, setLastAction] = useState<RunControlAction | null>(null)
   const [steerText, setSteerText] = useState("")
+  // Folded for the questions it was folded for; another one opens it again.
+  const [foldedFor, setFoldedFor] = useState<string>()
+  const dock = useRef<HTMLDivElement>(null)
+  const toQuestion = useCallback(() => {
+    setFoldedFor(undefined)
+    dock.current?.focus()
+  }, [])
   const [busyChildRunIds, setBusyChildRunIds] = useState<ReadonlySet<string>>(() => new Set())
   const controlRow = run?.latestSnapshot
     ? { ...row, allowedActions: run.latestSnapshot.allowedActions }
@@ -311,154 +290,204 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   const paired = hostProfile === "mobile-companion" || hostProfile === "cloud-companion"
   const changesSessionId = paired ? (run?.sessionId ?? row.sessionId) : undefined
 
+  // The bare verbs, for a question no form of its own answers. A Bot run's own
+  // approve handler is a no-op, so without its approval there is none to offer;
+  // a Router + Fusion approval is answered in its review.
+  const verbs = (["deny", "approve"] as const).filter((action) => actions.can(controlRow, action))
+  const answer = (
+    offered: readonly ("approve" | "deny")[],
+    disabled: boolean,
+    onAnswer: (action: "approve" | "deny") => void
+  ) =>
+    offered.map((action) => (
+      <Button
+        key={action}
+        size="sm"
+        variant={action === "deny" ? "ghost" : "default"}
+        className={cn(action === "deny" && "text-destructive hover:text-destructive")}
+        disabled={disabled}
+        onClick={() => onAnswer(action)}
+      >
+        {t(`actions.${action}`)}
+      </Button>
+    ))
+  const ownAnswer = answer(verbs, busy, (action) => void dispatch(action))
+  const bareQuestion =
+    verbs.length > 0 &&
+    row.kind !== "bot" &&
+    !pendingReview &&
+    !pendingDeliveryDecision &&
+    !pendingPeerRequest &&
+    !pendingBotApproval &&
+    !pendingFusionApproval
+  // A device that never received the question knows only what the snapshot says.
+  const bareTitle = pendingOwnInterrupt
+    ? interruptTitleOf(pendingOwnInterrupt, t)
+    : (run?.latestSnapshot?.pendingInterrupt?.title ?? t("dock.question"))
+  const questions: { id: string; title: string; content: React.ReactNode }[] = [
+    ...(pendingReview?.reviewKind
+      ? [
+          {
+            id: pendingReview.id,
+            title: interruptTitleOf(pendingReview, t),
+            content: (
+              <SquadReviewForm
+                interrupt={pendingReview}
+                busy={busy}
+                onDecide={(action, decision) => void dispatch(action, undefined, decision)}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(pendingDeliveryDecision
+      ? [
+          {
+            id: pendingDeliveryDecision.id,
+            title: t(
+              `deliveryDecision.kinds.${pendingDeliveryDecision.deliveryDecision.kind}.title`
+            ),
+            content: (
+              <DeliveryDecisionForm
+                interrupt={pendingDeliveryDecision}
+                busy={busy}
+                embedded
+                onDecide={(action, given) => void dispatch(action, undefined, undefined, given)}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(pendingPeerRequest
+      ? [
+          {
+            id: pendingPeerRequest.id,
+            title: pendingPeerRequest.title,
+            content: (
+              <DecisionDeck
+                title={pendingPeerRequest.title}
+                description={t("peerRequest.title")}
+                actions={ownAnswer}
+                data-testid="peer-request-approval"
+              >
+                <PeerRequestDetail
+                  message={pendingPeerRequest.approvalMessage}
+                  detail={pendingPeerRequest.approvalDetail}
+                />
+              </DecisionDeck>
+            ),
+          },
+        ]
+      : []),
+    ...(pendingBotApproval
+      ? [
+          {
+            id: pendingBotApproval.id,
+            title: pendingBotApproval.title,
+            content: (
+              <DecisionDeck
+                title={pendingBotApproval.title}
+                description={t(
+                  pendingBotApproval.approvalDetail?.externalAgent
+                    ? "botApproval.commandTitle"
+                    : "botApproval.title"
+                )}
+                {...(pendingBotApproval.approvalRisk
+                  ? {
+                      badge: {
+                        label: t(`botApproval.risk.${pendingBotApproval.approvalRisk}`),
+                        tone: BOT_RISK_TONES[pendingBotApproval.approvalRisk],
+                      },
+                    }
+                  : {})}
+                {...(pendingBotApproval.approvalDetail ? { actions: ownAnswer } : {})}
+                data-testid="bot-approval"
+              >
+                {pendingBotApproval.approvalDetail ? (
+                  <BotApprovalDetail detail={pendingBotApproval.approvalDetail} />
+                ) : (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    {t("botApproval.detailUnavailable")}
+                  </p>
+                )}
+              </DecisionDeck>
+            ),
+          },
+        ]
+      : []),
+    ...(bareQuestion
+      ? [
+          {
+            id: pendingOwnInterrupt?.id ?? pendingSnapshotId ?? "own",
+            title: bareTitle,
+            content: (
+              <DecisionDeck
+                title={bareTitle}
+                {...(pendingOwnInterrupt?.toolName
+                  ? { badge: { label: pendingOwnInterrupt.toolName } }
+                  : {})}
+                actions={ownAnswer}
+                data-testid="run-question"
+              />
+            ),
+          },
+        ]
+      : []),
+    ...pendingChildToolApprovals.map((interrupt) => ({
+      id: interrupt.id,
+      title: interruptTitleOf(interrupt, t),
+      content: (
+        <DecisionDeck
+          title={interruptTitleOf(interrupt, t)}
+          {...(interrupt.toolName ? { badge: { label: interrupt.toolName } } : {})}
+          actions={answer(
+            ["deny", "approve"],
+            busyChildRunIds.has(interrupt.runId),
+            (action) => void dispatchChildApproval(interrupt, action)
+          )}
+          data-testid={`child-tool-approval-${interrupt.id}`}
+        />
+      ),
+    })),
+  ]
+  const said =
+    outcome &&
+    (outcome.accepted
+      ? Boolean(outcome.retryRunId) || lastAction === "steer"
+      : outcome.reason !== undefined)
+  const asked = questions.map(({ id }) => id).join("\n")
+
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <h2 className="min-w-0 break-words text-base font-semibold">{row.label}</h2>
-        <ExecutionStatusPill status={row.status} />
-      </div>
-
-      {(run?.sessionId ?? row.sessionId) && (
-        <Link
-          href={`/${buildSessionHref((run?.sessionId ?? row.sessionId)!)}`}
-          className="text-sm text-primary hover:underline"
-        >
-          {t("actions.openConversation")}
-        </Link>
-      )}
-
-      {row.runId && (
-        <Link
-          className="text-sm text-primary hover:underline"
-          href={perfDashboardHref({ tab: "captures", runId: row.runId })}
-        >
-          {t("actions.performanceEvidence")}
-        </Link>
-      )}
-
-      <ControlBar
-        row={controlRow}
-        actions={actions}
-        busy={busy}
-        hideDecisionVerbs={
-          pendingReview !== undefined ||
-          row.kind === "bot" ||
-          pendingBotApproval !== undefined ||
-          pendingFusionApproval !== undefined ||
-          pendingDeliveryDecision !== undefined
-        }
-        onDispatch={(action) => void dispatch(action)}
-      />
-
-      {pendingReview && (
-        <SquadReviewForm
-          interrupt={pendingReview}
-          busy={busy}
-          onDecide={(action, decision) => void dispatch(action, undefined, decision)}
-        />
-      )}
-
-      {pendingDeliveryDecision && (
-        <DeliveryDecisionForm
-          key={pendingDeliveryDecision.id}
-          interrupt={pendingDeliveryDecision}
-          busy={busy}
-          onDecide={(action, answer) => void dispatch(action, undefined, undefined, answer)}
-        />
-      )}
-
-      {pendingPeerRequest && (
-        <section
-          className="space-y-2 rounded-md border p-3"
-          aria-label={t("peerRequest.title")}
-          data-testid="peer-request-approval"
-        >
-          <h3 className="text-sm font-medium">{pendingPeerRequest.title}</h3>
-          <PeerRequestDetail
-            message={pendingPeerRequest.approvalMessage}
-            detail={pendingPeerRequest.approvalDetail}
+    <div className="flex min-h-full flex-col gap-3 pt-3">
+      <RunMasthead
+        row={row}
+        links={[
+          ...((run?.sessionId ?? row.sessionId)
+            ? [
+                {
+                  href: `/${buildSessionHref((run?.sessionId ?? row.sessionId)!)}`,
+                  label: t("actions.openConversation"),
+                },
+              ]
+            : []),
+          ...(row.runId
+            ? [
+                {
+                  href: perfDashboardHref({ tab: "captures", runId: row.runId }),
+                  label: t("actions.performanceEvidence"),
+                },
+              ]
+            : []),
+        ]}
+        controls={
+          <ControlBar
+            row={controlRow}
+            actions={actions}
+            busy={busy}
+            onDispatch={(action) => void dispatch(action)}
           />
-        </section>
-      )}
-
-      {pendingBotApproval && (
-        <section
-          className="space-y-3 rounded-md border p-3"
-          aria-label={t(
-            pendingBotApproval.approvalDetail?.externalAgent
-              ? "botApproval.commandTitle"
-              : "botApproval.title"
-          )}
-        >
-          <h3 className="text-sm font-medium">{pendingBotApproval.title}</h3>
-          {pendingBotApproval.approvalRisk && (
-            <Badge
-              variant={botApprovalRiskVariant(pendingBotApproval.approvalRisk)}
-              className="text-[10px]"
-            >
-              {t(`botApproval.risk.${pendingBotApproval.approvalRisk}`)}
-            </Badge>
-          )}
-          {pendingBotApproval.approvalDetail ? (
-            <>
-              <BotApprovalDetail detail={pendingBotApproval.approvalDetail} />
-              <div className="flex gap-2">
-                {(["approve", "deny"] as const)
-                  .filter((action) => actions.can(controlRow, action))
-                  .map((action) => (
-                    <Button
-                      key={action}
-                      size="sm"
-                      variant={action === "deny" ? "destructive" : "outline"}
-                      disabled={busy}
-                      onClick={() => void dispatch(action)}
-                    >
-                      {t(`actions.${action}`)}
-                    </Button>
-                  ))}
-              </div>
-            </>
-          ) : (
-            <p role="status" className="text-sm text-muted-foreground">
-              {t("botApproval.detailUnavailable")}
-            </p>
-          )}
-        </section>
-      )}
-
-      {pendingChildToolApprovals.map((interrupt) => {
-        const itemBusy = busyChildRunIds.has(interrupt.runId)
-        return (
-          <section
-            key={interrupt.id}
-            data-testid={`child-tool-approval-${interrupt.id}`}
-            className="space-y-2 rounded-md border p-3"
-            aria-label={t("botApproval.commandTitle")}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-medium">{interruptTitleOf(interrupt, t)}</h3>
-              {interrupt.toolName ? (
-                <Badge variant="outline" className="text-[10px]">
-                  {interrupt.toolName}
-                </Badge>
-              ) : null}
-            </div>
-            <div className="flex gap-2">
-              {(["approve", "deny"] as const).map((action) => (
-                <Button
-                  key={action}
-                  size="sm"
-                  variant={action === "deny" ? "destructive" : "outline"}
-                  disabled={itemBusy}
-                  onClick={() => void dispatchChildApproval(interrupt, action)}
-                >
-                  {t(`actions.${action}`)}
-                </Button>
-              ))}
-            </div>
-          </section>
-        )
-      })}
+        }
+      />
 
       {/* A Router + Fusion run (`kind: "fusion"`), or a workflow / Squad run
           one of whose delegate steps raised its approval here. The pane
@@ -474,66 +503,23 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
         />
       )}
 
-      {actions.can(controlRow, "steer") && (
-        <form
-          className="flex gap-2"
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (steerText.trim()) void dispatch("steer", steerText.trim())
-          }}
-        >
-          <Input
-            value={steerText}
-            onChange={(event) => setSteerText(event.target.value)}
-            placeholder={t("actions.steerPlaceholder")}
-            aria-label={t("actions.steerPlaceholder")}
-            className="h-8 text-sm"
-          />
-          <Button type="submit" size="sm" variant="outline" disabled={busy || !steerText.trim()}>
-            {t("actions.steer")}
-          </Button>
-        </form>
-      )}
-
-      {outcome && !outcome.accepted && outcome.reason && (
-        <p
-          role="status"
-          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs text-amber-700 dark:text-amber-400"
-        >
-          {t(`outcome.${outcome.reason}`)}
-          {outcome.degradedReason ? ` (${t(`degraded.${outcome.degradedReason}`)})` : ""}
-          {outcome.consentCode && (
-            <span className="block">
-              {t("outcome.consentCode")} <code>{outcome.consentCode}</code>
-            </span>
-          )}
-        </p>
-      )}
-      {outcome?.accepted && outcome.retryRunId && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {t("outcome.retried")}
-        </p>
-      )}
-      {outcome?.accepted && lastAction === "steer" && (
-        <p role="status" data-testid="run-steer-status" className="text-xs text-muted-foreground">
-          {outcome.steerDelivery?.status === "delivered"
-            ? t("outcome.steer_delivered")
-            : outcome.steerDelivery?.status === "queued"
-              ? t("outcome.steer_queued")
-              : outcome.steerDelivery?.status === "partial"
-                ? t("outcome.steer_partial", {
-                    delivered: outcome.steerDelivery.deliveredCount,
-                    queued: outcome.steerDelivery.queuedCount,
-                    total: outcome.steerDelivery.totalTargets,
-                  })
-                : t("outcome.steer_unconfirmed")}
-        </p>
-      )}
-
-      <Tabs defaultValue="overview" className="min-h-0">
+      <Tabs defaultValue="overview" className="min-h-0 pb-4">
         {/* Seven or more tabs: on a phone the strip scrolls, not the page. */}
-        <TabsList className="max-w-full justify-start overflow-x-auto overflow-y-hidden">
+        <TabsList
+          variant="line"
+          // Stays in reach while a long tab is read; the pane's own padding is
+          // undone so its rule runs edge to edge.
+          className="sticky top-0 z-10 -mx-4 h-9 w-auto max-w-none justify-start overflow-x-auto overflow-y-hidden border-b bg-background px-4 [&>[data-slot=tabs-trigger]]:flex-none [&>[data-slot=tabs-trigger]]:px-2.5"
+        >
           <TabsTrigger value="overview">{t("tabs.overview")}</TabsTrigger>
+          {/*
+            Only a Squad run has coordination. Offering the tab on a direct-chat
+            or workflow run would be a permanently empty section rather than a
+            capability.
+          */}
+          {squadRun ? (
+            <TabsTrigger value="coordination">{t("tabs.coordination")}</TabsTrigger>
+          ) : null}
           <TabsTrigger value="activity">
             {t("tabs.activity")}
             <SectionCount value={detail.activities.length} />
@@ -557,42 +543,24 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
           {/* External notification deliveries for this run — the V2 ledger.
               Always offered: any run kind can fan out to a configured target. */}
           <TabsTrigger value="notifications">{t("tabs.notifications")}</TabsTrigger>
-          {/*
-            Only a Squad run has coordination. Offering the tab on a direct-chat
-            or workflow run would be a permanently empty section rather than a
-            capability.
-          */}
-          {squadRun ? (
-            <>
-              <TabsTrigger value="coordination">{t("tabs.coordination")}</TabsTrigger>
-              <TabsTrigger value="report">{t("tabs.report")}</TabsTrigger>
-              <TabsTrigger value="operations">{t("tabs.operations")}</TabsTrigger>
-            </>
-          ) : null}
+          {squadRun ? <TabsTrigger value="operations">{t("tabs.operations")}</TabsTrigger> : null}
         </TabsList>
 
         {squadRun ? (
           <>
             <TabsContent value="coordination" className="pt-2">
-              <RunCoordinationTab row={row} />
+              <RunCoordinationTab row={row} interrupts={interrupts} onAttend={toQuestion} />
             </TabsContent>
-            {/* The report and durable-operations halves of the retired
-                workspace's activity and operations tabs. ADR-0140 moved
-                coordination here and left these two behind, so the execution
-                report, the `agent.team.report` plugin slot, and every durable
-                control a running Squad has had no host at all. */}
-            <TabsContent value="report" className="pt-2">
-              <RunReportTab row={row} />
-            </TabsContent>
+            {/* The durable-operations half of the retired workspace's
+                operations tab (ADR-0140): every durable control a running
+                Squad has. */}
             <TabsContent value="operations" className="pt-2">
               <RunOperationsTab row={row} />
             </TabsContent>
           </>
         ) : null}
 
-        <TabsContent value="overview" className="pt-2">
-          <ManagedDesktopResults runId={row.runId} taskId={row.taskId} />
-          <SandboxRunReceipts runId={row.runId} />
+        <TabsContent value="overview" className="max-w-3xl pt-2">
           <InspectRow label={t("detail.kind")} value={t(`kind.${runKindLabelKey(row)}`)} />
           <InspectRow label={t("detail.status")} value={t(`status.${row.status}`)} />
           <InspectRow
@@ -653,6 +621,8 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
           {row.source !== "journal" && (
             <p className="pt-2 text-xs text-muted-foreground">{t("detail.notJournalled")}</p>
           )}
+          <SandboxRunReceipts runId={row.runId} />
+          <ManagedDesktopResults runId={row.runId} taskId={row.taskId} />
         </TabsContent>
 
         <TabsContent value="activity" className="pt-2">
@@ -899,14 +869,44 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
           <RunNotificationsTab row={row} />
         </TabsContent>
       </Tabs>
+
+      <RunDock
+        ref={dock}
+        questions={questions}
+        collapsed={asked !== "" && foldedFor === asked}
+        onCollapsed={(folded) => setFoldedFor(folded ? asked : undefined)}
+        receipt={said ? <Receipt outcome={outcome!} steered={lastAction === "steer"} /> : undefined}
+        composer={
+          actions.can(controlRow, "steer") ? (
+            <form
+              className="flex items-center gap-2 p-1.5"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (steerText.trim()) void dispatch("steer", steerText.trim())
+              }}
+            >
+              <Input
+                value={steerText}
+                onChange={(event) => setSteerText(event.target.value)}
+                placeholder={t("actions.steerPlaceholder")}
+                aria-label={t("actions.steerPlaceholder")}
+                className="h-9 border-0 bg-transparent text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
+              />
+              <Button type="submit" size="sm" disabled={busy || !steerText.trim()}>
+                {t("actions.steer")}
+              </Button>
+            </form>
+          ) : undefined
+        }
+      />
     </div>
   )
 }
 
-function botApprovalRiskVariant(
-  risk: NonNullable<ExecutionRunInterrupt["approvalRisk"]>
-): "secondary" | "outline" | "destructive" {
-  return risk === "high" ? "destructive" : risk === "medium" ? "outline" : "secondary"
+const BOT_RISK_TONES: Record<NonNullable<ExecutionRunInterrupt["approvalRisk"]>, DecisionTone> = {
+  low: "neutral",
+  medium: "warning",
+  high: "danger",
 }
 
 function botDetailRecord(value: unknown): Record<string, unknown> | undefined {
@@ -1108,34 +1108,65 @@ function Unavailable({
   return <>{children}</>
 }
 
+/** Whether the last answer or instruction was taken, and what became of it. */
+function Receipt({ outcome, steered }: { outcome: RunControlOutcome; steered: boolean }) {
+  const t = useTranslations("agentRuns")
+  if (!outcome.accepted)
+    return (
+      <p role="status" className="text-warning-ink">
+        {t(`outcome.${outcome.reason!}`)}
+        {outcome.degradedReason ? ` (${t(`degraded.${outcome.degradedReason}`)})` : ""}
+        {outcome.consentCode && (
+          <span className="block">
+            {t("outcome.consentCode")} <code>{outcome.consentCode}</code>
+          </span>
+        )}
+      </p>
+    )
+  const delivery = outcome.steerDelivery
+  return (
+    <div className="space-y-1 text-muted-foreground">
+      {outcome.retryRunId && <p role="status">{t("outcome.retried")}</p>}
+      {steered && (
+        <p role="status" data-testid="run-steer-status">
+          {delivery?.status === "delivered"
+            ? t("outcome.steer_delivered")
+            : delivery?.status === "queued"
+              ? t("outcome.steer_queued")
+              : delivery?.status === "partial"
+                ? t("outcome.steer_partial", {
+                    delivered: delivery.deliveredCount,
+                    queued: delivery.queuedCount,
+                    total: delivery.totalTargets,
+                  })
+                : t("outcome.steer_unconfirmed")}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function ControlBar({
   row,
   actions,
   busy,
-  hideDecisionVerbs = false,
   onDispatch,
 }: {
   row: UnifiedExecutionRow
   actions: RunControlActions
   busy: boolean
-  /** True while a typed review form owns approve / deny. */
-  hideDecisionVerbs?: boolean
   onDispatch: (action: RunControlAction) => void
 }) {
   const t = useTranslations("agentRuns")
-  const available = CONTROL_ORDER.filter(
-    (action) =>
-      actions.can(row, action) &&
-      !(hideDecisionVerbs && (action === "approve" || action === "deny"))
-  )
+  const available = CONTROL_ORDER.filter((action) => actions.can(row, action))
   if (available.length === 0) return null
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex shrink-0 flex-wrap items-center gap-2">
       {available.map((action) => (
         <Button
           key={action}
           size="sm"
-          variant={action === "stop" || action === "deny" ? "destructive" : "outline"}
+          variant="outline"
           disabled={busy}
           onClick={() => onDispatch(action)}
         >

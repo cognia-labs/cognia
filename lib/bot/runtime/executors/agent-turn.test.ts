@@ -366,7 +366,7 @@ describe("a request from another Bot or Squad", () => {
     const run = jest.fn().mockResolvedValue({ sessionId: "s1", text: "x".repeat(500) })
     const execute = createAgentTurnBotExecutor({ run })
     expect(await execute(asked())).toMatchObject({ output: { text: "x".repeat(500) } })
-    expect((await execute(ctx())).output).not.toHaveProperty("text")
+    expect(await execute(ctx())).not.toHaveProperty("output.text")
   })
 })
 

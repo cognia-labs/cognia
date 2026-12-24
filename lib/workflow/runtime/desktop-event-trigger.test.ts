@@ -327,6 +327,8 @@ describe("Bot desktop events", () => {
       workflowCompleted: async () => undefined,
       hostEvent: async () => ({ delivered: false }),
       cancelConversationDeliveries: async () => 0,
+      runExchanges: async () => [],
+      runSpend: async () => ({ tokens: 0, costUsd: 0, partial: false }),
       watchDesktopEventTypes: (listener) => {
         botListener = listener
         return stopBotWatch

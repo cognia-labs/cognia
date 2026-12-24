@@ -25,15 +25,8 @@
  * that case, and the panel says so instead of showing a confident zero.
  */
 
-import { useEffect, useState, useSyncExternalStore } from "react"
+import { useEffect, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
-import { getCompanionConfigGeneration } from "@/lib/tauri/transport-companion"
-import { useHostProfile } from "@/hooks/use-host-profile"
-import { transport } from "@/lib/tauri"
-import {
-  getActiveRemoteTransport,
-  subscribeActiveRemoteTransport,
-} from "@/lib/tauri/transport-routing"
 import {
   readExecutionRunDetailSources,
   type ExecutionRunDetailSources,
@@ -45,6 +38,7 @@ import type {
 } from "@cognia/plugin-contract/types/execution/run"
 import type { BotHandlerResultV1 } from "@cognia/plugin-contract/types/bot/run"
 import type { BotRunCostSummary } from "@/lib/bot/runtime/run-cost"
+import { isCurrentPairing, readRunDetailFromHost, useRunHost, type RunHost } from "./use-run-host"
 
 export interface ExecutionRunDetailState {
   run?: ExecutionRun
@@ -62,28 +56,15 @@ const EMPTY_DETAIL: RunDetailProjection = {
   verifications: [],
   changes: [],
 }
-const serverTransport = () => null
-function subscribePairing(listener: () => void) {
-  window.addEventListener("cognia:companion-config-changed", listener)
-  return () => window.removeEventListener("cognia:companion-config-changed", listener)
-}
-
 export function useExecutionRunDetail(runId: string | undefined): ExecutionRunDetailState {
-  const profile = useHostProfile()
-  const pairing = useSyncExternalStore(subscribePairing, getCompanionConfigGeneration, () => 0)
-  const target = useSyncExternalStore(
-    subscribeActiveRemoteTransport,
-    getActiveRemoteTransport,
-    serverTransport
-  )
-  const remote = Boolean(target) || profile === "mobile-companion" || profile === "cloud-companion"
+  const { remote, target, pairing } = useRunHost()
   const local = useLiveQuery<ExecutionRunDetailSources | null>(
     async () => (runId ? readExecutionRunDetailSources(runId, !remote) : null),
     [runId, remote]
   )
   const [received, setReceived] = useState<{
     runId: string
-    target: typeof target
+    target: RunHost["target"]
     pairing: number
     data?: ExecutionRunDetailSources
     failed?: boolean
@@ -96,10 +77,7 @@ export function useExecutionRunDetail(runId: string | undefined): ExecutionRunDe
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = async () => {
       try {
-        const data = await (target ?? transport).call<ExecutionRunDetailSources>(
-          "execution_run_detail",
-          { runId }
-        )
+        const data = await readRunDetailFromHost(target, { runId })
         if (
           !data ||
           !Array.isArray(data.events) ||
@@ -107,11 +85,10 @@ export function useExecutionRunDetail(runId: string | undefined): ExecutionRunDe
           (data.run && data.run.id !== runId)
         )
           throw new Error("Invalid run detail response")
-        if (!stopped && pairing === getCompanionConfigGeneration())
-          setReceived({ runId, target, pairing, data })
+        if (!stopped && isCurrentPairing(pairing)) setReceived({ runId, target, pairing, data })
       } catch {
         // No stale approval buttons when the host disconnects or does not support this read.
-        if (!stopped && pairing === getCompanionConfigGeneration())
+        if (!stopped && isCurrentPairing(pairing))
           setReceived({ runId, target, pairing, failed: true })
       } finally {
         if (!stopped) timer = setTimeout(read, 3000)

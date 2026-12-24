@@ -1,115 +1,146 @@
 "use client"
 
 /**
- * Consensus and delegations for a Squad run, inside the run cockpit.
+ * How a Squad run was carried out together, inside the run cockpit: the
+ * collaboration atlas of the run, then what the Squad has open whichever run
+ * it came from (consensus, delegations).
  *
- * Both panels were tabs of `/agent-teams/workspace`, a route ADR-0140 retired
- * and took out of navigation. They describe one run's coordination, so the run
- * detail is where they belong.
- *
- * # Keyed on `sourceId`, never `runId`
+ * # Keyed on `sourceId`, never on `runId` alone
  *
  * `lib/execution/monitor-model.ts` documents the trap: while a team run is live
  * the row can arrive as `source: "broker"` with NO `runId` and no
  * `allowedActions`. A section keyed on `row.runId` is therefore blank exactly
  * while the run is worth looking at. `sourceId` is the native id the producing
- * engine knows, which for a team run is the `agentTeamRuns` row, and that row
- * is what names the team.
+ * engine knows, and the execution run's id follows from it.
  *
- * # Says "not here" rather than showing an empty list
+ * # Says "not here" rather than showing an empty picture
  *
- * Mobile syncs `executionRuns` and nothing else, so on a phone the team-run
- * record is simply absent. An empty consensus list there would claim the run
- * reached no decisions, which is a different statement from "this device does
- * not carry them".
+ * A paired device syncs run summaries and asks its Host for the rest. When
+ * neither holds the record, an empty map would claim nobody did anything,
+ * which is a different statement from "it cannot be read here".
  */
 
+import dynamic from "next/dynamic"
 import { useTranslations } from "next-intl"
 
 import { Badge } from "@/components/ui/badge"
+import { Skeleton } from "@/components/ui/skeleton"
+import { ReportPluginSlot } from "@/components/squads/activity-report/report-plugin-slot"
 import { ConsensusPanel } from "@/components/squads/consensus-panel"
 import { DelegationsPanel } from "@/components/squads/delegations-panel"
-import { useClientLiveQuery } from "@/hooks/data"
-import { getAgentTeamRun, listAgentTeamSteeringReceipts } from "@/lib/db/agent-team-runtime"
+import { useRunCollaboration } from "@/hooks/agent-runs/use-run-collaboration"
+import { useIsMobile } from "@/hooks/ui/use-mobile"
+import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
-import type { AgentTeamSteeringStatus } from "@cognia/agent-orchestration/records"
+import type { RunAttempt, RunInstruction } from "@/lib/execution/run-collaboration-source"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
+
+const RunAtlas = dynamic(() => import("./atlas/run-atlas").then((module) => module.RunAtlas), {
+  ssr: false,
+  loading: () => <Skeleton className="h-[560px] w-full" />,
+})
 
 /** Whether a row is a Squad run at all. Nothing else has coordination. */
 export function isSquadRun(row: UnifiedExecutionRow): boolean {
   return row.kind === "team"
 }
 
+/** Tasks someone finished, from the attempts themselves. */
+const finishedTasks = (attempts: readonly RunAttempt[]): number =>
+  new Set(attempts.filter((item) => item.status === "completed").map((item) => item.taskId)).size
+
 export interface RunCoordinationTabProps {
   row: UnifiedExecutionRow
+  /** The run's questions for a person, asked and answered. */
+  interrupts?: readonly ExecutionRunInterrupt[]
+  /** Lead the user to the question that is open. */
+  onAttend?: () => void
 }
 
-export function RunCoordinationTab({ row }: RunCoordinationTabProps) {
+export function RunCoordinationTab({ row, interrupts, onAttend }: RunCoordinationTabProps) {
   const t = useTranslations("agentRuns")
+  const isMobile = useIsMobile()
+  const runId = row.sourceId ? agentTeamExecutionRunId(row.sourceId) : row.runId
+  const collaboration = useRunCollaboration(runId)
 
-  const teamRun = useClientLiveQuery(
-    () => (row.sourceId ? getAgentTeamRun(row.sourceId) : Promise.resolve(undefined)),
-    [row.sourceId],
-    undefined
-  )
-  const steeringReceipts = useClientLiveQuery(
-    () => (teamRun?.id ? listAgentTeamSteeringReceipts(teamRun.id) : Promise.resolve([])),
-    [teamRun?.id],
-    []
-  )
-
-  // `undefined` while the query is in flight AND when the record is genuinely
-  // absent. Both read the same to a user, and both mean "nothing to show yet"
-  // rather than "there was nothing", which is why the copy says unavailable.
-  if (!teamRun) {
+  if (collaboration.status === "loading")
+    return (
+      <div role="status" aria-label={t("coordination.loading")}>
+        <Skeleton className="h-[560px] w-full" />
+      </div>
+    )
+  if (collaboration.status === "absent" || collaboration.status === "failed" || !runId)
     return (
       <p
+        role="status"
         className="py-4 text-center text-xs text-muted-foreground"
         data-testid="run-coordination-unavailable"
       >
-        {t("coordination.unavailable")}
+        {t(collaboration.status === "failed" ? "coordination.failed" : "coordination.unavailable")}
       </p>
     )
-  }
 
-  const receiptsList = Array.isArray(steeringReceipts) ? steeringReceipts : []
-  const countOf = (status: AgentTeamSteeringStatus) =>
-    receiptsList.filter((r) => r.status === status).length
-  // `applied` is a delivered message the teammate then acted on, not a refusal.
-  const appliedCount = countOf("applied")
-  const deliveredCount = countOf("delivered")
-  const queuedCount = countOf("queued")
-  const rejectedCount = countOf("rejected")
-
+  const { source } = collaboration
   return (
     <div className="flex flex-col gap-3" data-testid="run-coordination">
-      {receiptsList.length > 0 ? (
-        <div
-          className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
-          data-testid="run-coordination-receipts"
-        >
-          <span className="font-medium">{t("coordination.receiptsLabel")}</span>
-          {appliedCount > 0 ? (
-            <Badge variant="secondary" className="text-[10px]">
-              {t("coordination.receiptsApplied", { count: appliedCount })}
-            </Badge>
-          ) : null}
-          <Badge variant="secondary" className="text-[10px]">
-            {t("coordination.receiptsDelivered", { count: deliveredCount })}
-          </Badge>
-          {queuedCount > 0 ? (
-            <Badge variant="outline" className="text-[10px]">
-              {t("coordination.receiptsQueued", { count: queuedCount })}
-            </Badge>
-          ) : null}
-          {rejectedCount > 0 ? (
-            <Badge variant="outline" className="text-[10px] text-muted-foreground">
-              {t("coordination.receiptsExpired", { count: rejectedCount })}
-            </Badge>
-          ) : null}
-        </div>
+      <RunAtlas
+        key={runId}
+        runId={runId}
+        source={source}
+        approvals={interrupts}
+        stale={collaboration.status === "stale"}
+        initialView={isMobile ? "list" : "map"}
+        onAttend={onAttend}
+      />
+      <InstructionReceipts instructions={source.instructions} />
+      <ReportPluginSlot
+        teamId={source.run.teamId}
+        runId={source.run.id}
+        status={source.run.status}
+        completedTasks={finishedTasks(source.attempts)}
+        totalTokens={source.run.tokens}
+      />
+      <p className="text-xs text-muted-foreground">{t("coordination.latestForSquad")}</p>
+      <ConsensusPanel teamId={source.run.teamId} />
+      <DelegationsPanel teamId={source.run.teamId} />
+    </div>
+  )
+}
+
+/** What became of the messages and instructions sent to working members. */
+function InstructionReceipts({ instructions }: { instructions: readonly RunInstruction[] }) {
+  const t = useTranslations("agentRuns")
+  if (instructions.length === 0) return null
+  const countOf = (status: RunInstruction["status"]) =>
+    instructions.filter((item) => item.status === status).length
+  // `applied` is a delivered message the teammate then acted on, not a refusal.
+  const applied = countOf("applied")
+  const queued = countOf("queued")
+  const rejected = countOf("rejected")
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
+      data-testid="run-coordination-receipts"
+    >
+      <span className="font-medium">{t("coordination.receiptsLabel")}</span>
+      {applied > 0 ? (
+        <Badge variant="secondary" className="text-[10px]">
+          {t("coordination.receiptsApplied", { count: applied })}
+        </Badge>
       ) : null}
-      <ConsensusPanel teamId={teamRun.teamId} />
-      <DelegationsPanel teamId={teamRun.teamId} />
+      <Badge variant="secondary" className="text-[10px]">
+        {t("coordination.receiptsDelivered", { count: countOf("delivered") })}
+      </Badge>
+      {queued > 0 ? (
+        <Badge variant="outline" className="text-[10px]">
+          {t("coordination.receiptsQueued", { count: queued })}
+        </Badge>
+      ) : null}
+      {rejected > 0 ? (
+        <Badge variant="outline" className="text-[10px] text-muted-foreground">
+          {t("coordination.receiptsExpired", { count: rejected })}
+        </Badge>
+      ) : null}
     </div>
   )
 }

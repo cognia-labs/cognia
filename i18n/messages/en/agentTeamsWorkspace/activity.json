@@ -40,31 +40,5 @@
     "running": "working",
     "start": "starting"
   },
-  "report": {
-    "checkpoints": {
-      "toggle": "Checkpoint timeline"
-    },
-    "emptyCheckpoints": "No checkpoints recorded for this run yet.",
-    "kpi": {
-      "duration": "Duration",
-      "escalations": "Escalations",
-      "successRate": "Success rate",
-      "tokens": "Total tokens"
-    },
-    "pluginSlot": {
-      "placeholder": "Plugins can render custom analytics here. Install one from the Plugin Marketplace."
-    },
-    "status": "Status: {status}",
-    "taskline": {
-      "empty": "No delegation segments recorded.",
-      "title": "Task timeline",
-      "tooltip": "{title} · {start} → {end}"
-    },
-    "title": "Execution report",
-    "tokenBurn": {
-      "empty": "No token usage recorded yet.",
-      "title": "Token burn"
-    }
-  },
   "runsTitle": "Runs"
 }

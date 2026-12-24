@@ -11,31 +11,11 @@
 
 import type { RFWorkflowEdge, RFWorkflowNode } from "./react-flow-converter"
 import type { EditorStore } from "./store"
+import { loadElk, type ElkNodeShape } from "@/lib/utils/elk"
 import type { AutoLayoutDirection } from "@cognia/plugin-contract/lib/workflow/editor/auto-layout"
 import { ELK_DIRECTIONS } from "@cognia/plugin-contract/lib/workflow/editor/auto-layout"
 export { ELK_DIRECTIONS } from "@cognia/plugin-contract/lib/workflow/editor/auto-layout"
 export type { AutoLayoutDirection } from "@cognia/plugin-contract/lib/workflow/editor/auto-layout"
-
-interface ElkNodeShape {
-  id: string
-  width?: number
-  height?: number
-  children?: ElkNodeShape[]
-  edges?: ElkEdgeShape[]
-  layoutOptions?: Record<string, string>
-  x?: number
-  y?: number
-}
-
-interface ElkEdgeShape {
-  id: string
-  sources: string[]
-  targets: string[]
-}
-
-interface ElkInstance {
-  layout(graph: ElkNodeShape): Promise<ElkNodeShape>
-}
 
 const DEFAULT_LAYOUT_OPTIONS = {
   "elk.algorithm": "layered",
@@ -52,22 +32,6 @@ const DEFAULT_NODE_HEIGHT = 80
 export interface AutoLayoutOptions {
   /** Flow direction. Omit for the project default (LR / `RIGHT`). */
   direction?: AutoLayoutDirection
-}
-
-let cachedElk: ElkInstance | null = null
-
-async function loadElk(): Promise<ElkInstance | null> {
-  if (cachedElk) return cachedElk
-  try {
-    const mod = await import("elkjs/lib/elk.bundled.js")
-    type ElkCtor = new () => ElkInstance
-    const ElkCtor = ((mod as unknown as { default?: ElkCtor }).default ??
-      (mod as unknown as ElkCtor)) as ElkCtor
-    cachedElk = new ElkCtor()
-    return cachedElk
-  } catch {
-    return null
-  }
 }
 
 /**

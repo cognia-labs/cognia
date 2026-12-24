@@ -53,7 +53,6 @@ test.describe("agent runs — goal fan-in and control", () => {
       name: new RegExp(OBJECTIVE),
     })
     await expect(runRow).toContainText("Running")
-    await expect(runRow).toContainText("Live")
     await runRow.click()
 
     await expect(page).toHaveURL(/kind=goal.*run=|run=.*kind=goal/)

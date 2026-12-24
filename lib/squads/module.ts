@@ -58,10 +58,7 @@ export default defineHostModule({
   // and the context workbench show, the launch seam and run context, template
   // and readiness helpers, and the Squad widgets other screens embed.
   api: [
-    "components/squads/activity-report/report-kpi-cards.tsx",
     "components/squads/activity-report/report-plugin-slot.tsx",
-    "components/squads/activity-report/report-taskline.tsx",
-    "components/squads/activity-report/report-token-burn.tsx",
     "components/squads/agent-mention-picker.tsx",
     "components/squads/agent-team-avatar.tsx",
     "components/squads/auto-compose-dialog.tsx",

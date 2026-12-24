@@ -7741,6 +7741,17 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256
+        },
+        "collaborationAfter": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Read the Squad run's collaboration instead of its journal, from this trajectory sequence on. 0 reads it from the start."
+        },
+        "materialId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Read the text of one of the Squad run's materials."
         }
       },
       "additionalProperties": false

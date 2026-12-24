@@ -1,0 +1,92 @@
+/*
+ * The sea and its islands. These colours belong to the illustration only:
+ * states, text and controls use the app's own tokens.
+ */
+.sea {
+  --atlas-paper: #fff;
+  --atlas-ink: #152f39;
+  --atlas-ocean: #d5efef;
+  --atlas-shallow: #f0faf7;
+  --atlas-surf: #fff;
+  --atlas-coast: #78bbba;
+  --atlas-route: #397981;
+  --atlas-talk: #7d479e;
+  --atlas-shade: #1d5a6429;
+  --atlas-pine: #287260;
+  --atlas-leaf: #52a57b;
+  --atlas-hill: #95cd8e;
+  --atlas-stone: #889d9a;
+  --atlas-sand: #f6dc9d;
+  --atlas-land: #c7e79b;
+  --atlas-tile: #e8774f;
+  --atlas-darktile: #b9493b;
+  --atlas-sun: #ffbf55;
+  --atlas-wall: #fff5da;
+  --atlas-side: #ded2b9;
+  --atlas-beam: #284f57;
+  --atlas-glaze: #6bb3ce;
+  --atlas-roof: #376c8b;
+  background: radial-gradient(circle at 36% 25%, var(--atlas-shallow), var(--atlas-ocean) 75%);
+}
+
+:global(.dark) .sea {
+  --atlas-paper: #171e24;
+  --atlas-ink: #ecf5f7;
+  --atlas-ocean: #153339;
+  --atlas-shallow: #234549;
+  --atlas-surf: #569596;
+  --atlas-coast: #366266;
+  --atlas-route: #91ced3;
+  --atlas-talk: #cfaaee;
+  --atlas-shade: #0005;
+  --atlas-pine: #247061;
+  --atlas-leaf: #389b80;
+  --atlas-hill: #559478;
+  --atlas-stone: #607477;
+  --atlas-sand: #bc996b;
+  --atlas-land: #8dbc84;
+  --atlas-tile: #df7651;
+  --atlas-darktile: #a9473b;
+  --atlas-sun: #ffc56d;
+  --atlas-wall: #f4e3b9;
+  --atlas-side: #bca784;
+  --atlas-beam: #183940;
+  --atlas-glaze: #62b4d0;
+  --atlas-roof: #386379;
+}
+
+.island {
+  overflow: visible;
+  filter: drop-shadow(0 5px 4px var(--atlas-shade));
+}
+
+.label {
+  background: var(--atlas-paper);
+  color: var(--atlas-ink);
+  box-shadow: 0 2px 5px var(--atlas-shade);
+}
+
+/* A member walks to the next island; everything else keeps its place. */
+.sea :global(.react-flow__node-member) {
+  transition: transform calc(700ms * var(--motion-duration-scale, 1)) ease;
+}
+
+.talk {
+  stroke-dasharray: 7 5;
+  animation: atlas-talk 1.2s linear 4;
+}
+
+@keyframes atlas-talk {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sea :global(.react-flow__node-member) {
+    transition: none;
+  }
+  .talk {
+    animation: none;
+  }
+}

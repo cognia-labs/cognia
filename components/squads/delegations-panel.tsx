@@ -23,7 +23,6 @@ import { SendIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import type { TeamDelegationStatus } from "@cognia/plugin-contract/types/agent/agent-team"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
@@ -124,15 +123,21 @@ export function DelegationsPanel({ teamId }: DelegationsPanelProps = {}) {
     status === "active" || status === "awaiting_approval" || status === "pending"
 
   return (
-    <Card className="space-y-3 p-4" data-testid="delegations-panel">
-      <p className="flex items-center gap-2 text-sm font-medium">
-        <SendIcon className="size-4 text-muted-foreground" aria-hidden />
-        {t("title")}
-      </p>
-      <p className="text-xs text-muted-foreground">{t("description")}</p>
-      {ordered.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{t("empty")}</p>
-      ) : (
+    <section
+      aria-label={t("title")}
+      className="space-y-2 rounded-md border px-3 py-2"
+      data-testid="delegations-panel"
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h3 className="flex items-center gap-1.5 text-xs font-medium">
+          <SendIcon className="size-3.5 text-muted-foreground" aria-hidden />
+          {t("title")}
+        </h3>
+        <p className="text-xs text-muted-foreground">
+          {t(ordered.length === 0 ? "empty" : "description")}
+        </p>
+      </div>
+      {ordered.length > 0 && (
         <ScrollArea className="max-h-[420px] pr-1">
           <div className="space-y-3">
             {ordered.map((row: TeamDelegationView) => (
@@ -204,6 +209,6 @@ export function DelegationsPanel({ teamId }: DelegationsPanelProps = {}) {
           </div>
         </ScrollArea>
       )}
-    </Card>
+    </section>
   )
 }

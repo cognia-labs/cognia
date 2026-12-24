@@ -14,19 +14,28 @@
  */
 
 import { useRouter } from "next/navigation"
-import { BellRingIcon, ExternalLinkIcon, FileTextIcon, TerminalIcon, XIcon } from "lucide-react"
+import {
+  ActivityIcon,
+  BellRingIcon,
+  ExternalLinkIcon,
+  FileTextIcon,
+  MessageSquareIcon,
+  TerminalIcon,
+  UsersIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useId } from "react"
 
 import { useAttentionItems, useAttentionCount } from "@/hooks/attention/use-attention"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
+import { interruptTitleOf } from "@/components/agent-runs/interrupt-title"
 import { IslandPermissionActions } from "@/components/fleet/island-permission-actions"
 import { activityLine } from "@/lib/fleet/format"
 import { fleetFocusTerminal, fleetRevealTranscript } from "@/lib/tauri/fleet"
-import type { AttentionItem } from "@/lib/attention/types"
+import type { AttentionItem, AttentionSource } from "@/lib/attention/types"
 import { CHAT_ROUTE, focusSessionInItsWorkspace } from "@/lib/chat/focus-session"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -41,6 +50,13 @@ import {
 import { cn } from "@/lib/utils"
 import { isOverdueOnlyInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
+const SOURCE_ICONS: Record<AttentionSource, LucideIcon> = {
+  chat: MessageSquareIcon,
+  team: UsersIcon,
+  fleet: TerminalIcon,
+  run: ActivityIcon,
+}
+
 function AttentionRow({
   item,
   onNavigated,
@@ -51,7 +67,10 @@ function AttentionRow({
   highlighted?: boolean
 }) {
   const t = useTranslations("attention")
+  const tRuns = useTranslations("agentRuns")
   const router = useRouter()
+  const SourceIcon = SOURCE_ICONS[item.source]
+  const title = item.interrupt ? interruptTitleOf(item.interrupt, tRuns) : item.title
 
   /**
    * The conversation that asked, in its own workspace and guild. A fixed
@@ -119,19 +138,22 @@ function AttentionRow({
       data-testid={`attention-row-${item.id}`}
       data-highlighted={highlighted ? "true" : undefined}
       className={cn(
-        "flex items-start gap-2 rounded-md border p-2 text-sm",
-        highlighted && "border-primary ring-2 ring-primary/30",
+        "flex items-start gap-2.5 rounded-md px-2.5 py-2 text-sm",
+        highlighted && "bg-accent ring-2 ring-ring",
         item.stale && "opacity-60"
       )}
     >
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex items-center gap-1.5">
-          <Badge variant="outline" className="shrink-0 text-[10px]">
-            {t(`source.${item.source}`)}
-          </Badge>
-          <span className="truncate font-medium">{item.title}</span>
-        </div>
-        <p className="truncate text-xs text-muted-foreground">
+      <span
+        aria-hidden="true"
+        className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"
+      >
+        <SourceIcon className="size-4" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <span className="block truncate font-medium">{title}</span>
+        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+          {t(`source.${item.source}`)}
+          {" · "}
           {item.stale
             ? t("interrupted")
             : (item.detail ??
@@ -235,49 +257,24 @@ function AttentionRow({
 }
 
 /**
- * The same items inline, on the page the navigation's Agent Runs badge sends
- * people to (`lib/shell/nav-badges.ts`: the badge counts these, and
- * `/agent-runs` is where runs are). The run list there shows runs, not chat
- * approvals, team gates or waiting fleet agents, so a badge of 3 opened onto
- * a list with none of the three in it (sidebar audit item 13). Same rows, same
- * actions as the sheet; nothing at all while nothing waits.
+ * The same items inline, in the run list of the page the navigation's Agent
+ * Runs badge sends people to (`lib/shell/nav-badges.ts`: the badge counts
+ * these, and `/agent-runs` is where runs are). A chat approval, a team gate or
+ * a waiting fleet agent is no run of that list, so a badge of 3 opened onto a
+ * list with none of the three in it (sidebar audit item 13).
  */
-export function AttentionSection({
-  className,
+export function AttentionRows({
+  items,
   highlightedFleetSessionId,
 }: {
-  className?: string
+  items: readonly AttentionItem[]
   highlightedFleetSessionId?: string
 }) {
-  const t = useTranslations("attention")
-  const items = useAttentionItems()
-  const count = useAttentionCount()
-  const headingId = useId()
-  if (items.length === 0) return null
   return (
-    <section
-      aria-labelledby={headingId}
-      data-testid="attention-section"
-      className={cn("flex min-h-0 flex-col gap-2", className)}
-    >
-      <div className="flex items-baseline gap-2">
-        <h2 id={headingId} className="text-sm font-medium">
-          {t("section.title")}
-        </h2>
-        {count > 0 ? (
-          <span
-            className="text-xs font-medium text-amber-600"
-            data-testid="attention-section-count"
-          >
-            {count}
-          </span>
-        ) : null}
-      </div>
-      <p className="text-xs text-muted-foreground">{t("section.description")}</p>
-      <div className="grid min-h-0 gap-2 overflow-y-auto md:grid-cols-2">
-        {items.map((item) => (
+    <ul className="space-y-0.5" data-testid="attention-rows">
+      {items.map((item) => (
+        <li key={item.id}>
           <AttentionRow
-            key={item.id}
             item={item}
             highlighted={
               Boolean(highlightedFleetSessionId) &&
@@ -286,9 +283,9 @@ export function AttentionSection({
             }
             onNavigated={() => {}}
           />
-        ))}
-      </div>
-    </section>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -344,11 +341,7 @@ export function AttentionPanel() {
           </Empty>
         ) : (
           <ScrollArea className="min-h-0 flex-1">
-            <div className="space-y-2 pr-3">
-              {items.map((item) => (
-                <AttentionRow key={item.id} item={item} onNavigated={() => {}} />
-              ))}
-            </div>
+            <AttentionRows items={items} />
           </ScrollArea>
         )}
       </SheetContent>

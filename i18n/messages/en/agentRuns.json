@@ -57,7 +57,10 @@
     "receiptsExpired": "{count} expired/refused",
     "receiptsLabel": "Message & steer receipts",
     "receiptsQueued": "{count} queued",
-    "unavailable": "Coordination is not available on this device. The squad run record is not synced here."
+    "unavailable": "There is no collaboration record of this run, neither on this device nor on its Host.",
+    "latestForSquad": "This Squad's open decisions and hand-offs, whichever run they came from",
+    "failed": "The collaboration of this run could not be read. Check that the Host is reachable; it is tried again on its own.",
+    "loading": "Reading the collaboration of this run"
   },
   "degraded": {
     "no_active_run": "no live run to steer",
@@ -98,7 +101,8 @@
     "waitingReason": "Waiting on",
     "modelCost": "Model cost",
     "modelCostValue": "{amount} over {count, plural, one {# model call} other {# model calls}}",
-    "modelCostUnpriced": "{count, plural, one {# call has} other {# calls have}} no known price and {count, plural, one {is} other {are}} not counted"
+    "modelCostUnpriced": "{count, plural, one {# call has} other {# calls have}} no known price and {count, plural, one {is} other {are}} not counted",
+    "selectTitle": "No run selected"
   },
   "empty": "No runs yet.",
   "emptyFiltered": "No runs match these filters.",
@@ -136,7 +140,6 @@
     "workflowStep": "Workflow step",
     "pet": "Desktop pet"
   },
-  "live": "Live",
   "loadMore": "Load more",
   "operations": {
     "unavailable": "This device does not carry this Squad run's record."
@@ -165,11 +168,6 @@
     "steer_unconfirmed": "The Host accepted the instruction (delivery receipt status is not reported by this Host).",
     "unsupported": "Nothing is registered to control this kind of run.",
     "unsupported_for_kind": "This kind of run cannot take that action."
-  },
-  "report": {
-    "latestForSquad": "The Squad's latest execution report. Reports are kept per Squad, not per run.",
-    "none": "This Squad has not produced an execution report yet.",
-    "unavailable": "This device does not carry this Squad run's record."
   },
   "review": {
     "kinds": {
@@ -212,7 +210,7 @@
       "team_recovery": {
         "title": "Recovery required",
         "description": "This run cannot be resumed from a verified safe point. Choose how to proceed.",
-        "approve": "Apply",
+        "approve": "Continue",
         "deny": "Terminate"
       }
     },
@@ -261,8 +259,7 @@
       "choices": {
         "retry_same_host": "Retry where it ran",
         "retry_host": "Retry on another host",
-        "restart_run": "Restart as a new run",
-        "terminate": "Terminate"
+        "restart_run": "Restart as a new run"
       },
       "reasons": {
         "missing_checkpoint": "no checkpoint was written",
@@ -281,6 +278,11 @@
         "ssh_workspace_untrusted": "the SSH workspace folder is restricted now; trust it again, then retry",
         "integration_awaiting_approval": "the team's changes wait for your approval in Source Control; approve or abandon them, then retry to integrate",
         "integration_blocked": "some of the team's changes were not integrated (a conflict, a failed check or a requested change); fix or abandon them in Source Control, then retry to integrate"
+      },
+      "hints": {
+        "retry_same_host": "The unfinished tasks continue on the host they were on.",
+        "retry_host": "The unfinished tasks continue on a host you name.",
+        "restart_run": "A new, linked run starts from the beginning. This one stops."
       }
     }
   },
@@ -337,7 +339,6 @@
     "notifications": "Notifications",
     "operations": "Operations",
     "overview": "Overview",
-    "report": "Report",
     "tests": "Tests"
   },
   "tests": {
@@ -434,5 +435,15 @@
   "peerRequest": {
     "title": "Request from another agent",
     "materials": "With it: {names}"
+  },
+  "needsYou": "Needs you",
+  "otherRuns": "Other runs",
+  "summary": "{live, plural, =0 {none running} one {# running} other {# running}} of {total, plural, one {# run} other {# runs}}",
+  "dock": {
+    "question": "Waiting for your answer",
+    "label": "Talk to this run",
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "more": "{count, number} more"
   }
 }

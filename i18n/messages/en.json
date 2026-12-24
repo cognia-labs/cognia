@@ -3144,12 +3144,15 @@
       "resync": "Resynced"
     },
     "coordination": {
+      "failed": "The collaboration of this run could not be read. Check that the Host is reachable; it is tried again on its own.",
+      "latestForSquad": "This Squad's open decisions and hand-offs, whichever run they came from",
+      "loading": "Reading the collaboration of this run",
       "receiptsApplied": "{count} acted on",
       "receiptsDelivered": "{count} delivered",
       "receiptsExpired": "{count} expired/refused",
       "receiptsLabel": "Message & steer receipts",
       "receiptsQueued": "{count} queued",
-      "unavailable": "Coordination is not available on this device. The squad run record is not synced here."
+      "unavailable": "There is no collaboration record of this run, neither on this device nor on its Host."
     },
     "degraded": {
       "no_active_run": "no live run to steer",
@@ -3249,10 +3252,18 @@
       "notJournalled": "This run predates the execution journal, so it cannot be controlled from here.",
       "progress": "Progress",
       "selectPrompt": "Select a run to see its details.",
+      "selectTitle": "No run selected",
       "sensitive": "Sensitive",
       "started": "Started",
       "status": "Status",
       "waitingReason": "Waiting on"
+    },
+    "dock": {
+      "collapse": "Collapse",
+      "expand": "Expand",
+      "label": "Talk to this run",
+      "more": "{count, number} more",
+      "question": "Waiting for your answer"
     },
     "empty": "No runs yet.",
     "emptyFiltered": "No runs match these filters.",
@@ -3290,8 +3301,8 @@
       "workflow": "Workflow",
       "workflowStep": "Workflow step"
     },
-    "live": "Live",
     "loadMore": "Load more",
+    "needsYou": "Needs you",
     "notifications": {
       "actions": {
         "cancel": "Cancel",
@@ -3332,6 +3343,7 @@
       "unavailable": "This device does not carry this Squad run's record."
     },
     "originActor": "key {name}",
+    "otherRuns": "Other runs",
     "outcome": {
       "action_unavailable": "That action is no longer available — the run has moved on.",
       "already_retried": "This run has already been retried.",
@@ -3360,11 +3372,6 @@
     "peerRequest": {
       "materials": "With it: {names}",
       "title": "Request from another agent"
-    },
-    "report": {
-      "latestForSquad": "The Squad's latest execution report. Reports are kept per Squad, not per run.",
-      "none": "This Squad has not produced an execution report yet.",
-      "unavailable": "This device does not carry this Squad run's record."
     },
     "review": {
       "budget": {
@@ -3409,7 +3416,7 @@
           "title": "Re-plan"
         },
         "team_recovery": {
-          "approve": "Apply",
+          "approve": "Continue",
           "deny": "Terminate",
           "description": "This run cannot be resumed from a verified safe point. Choose how to proceed.",
           "title": "Recovery required"
@@ -3431,11 +3438,15 @@
         "choices": {
           "restart_run": "Restart as a new run",
           "retry_host": "Retry on another host",
-          "retry_same_host": "Retry where it ran",
-          "terminate": "Terminate"
+          "retry_same_host": "Retry where it ran"
         },
         "detailsUnavailable": "Attempt details are unavailable; stop proof cannot be verified.",
         "epoch": "Epoch: {value}",
+        "hints": {
+          "restart_run": "A new, linked run starts from the beginning. This one stops.",
+          "retry_host": "The unfinished tasks continue on a host you name.",
+          "retry_same_host": "The unfinished tasks continue on the host they were on."
+        },
         "host": "Host: {value}",
         "hostRefPlaceholder": "Host to retry on",
         "label": "Recovery choice",
@@ -3487,6 +3498,7 @@
       "running": "Running",
       "waiting": "Waiting"
     },
+    "summary": "{live, plural, =0 {none running} one {# running} other {# running}} of {total, plural, one {# run} other {# runs}}",
     "tabs": {
       "activity": "Activity",
       "approvals": "Approvals",
@@ -3496,7 +3508,6 @@
       "notifications": "Notifications",
       "operations": "Operations",
       "overview": "Overview",
-      "report": "Report",
       "tests": "Tests"
     },
     "tests": {
@@ -3775,32 +3786,6 @@
         "failed": "failed",
         "running": "working",
         "start": "starting"
-      },
-      "report": {
-        "checkpoints": {
-          "toggle": "Checkpoint timeline"
-        },
-        "emptyCheckpoints": "No checkpoints recorded for this run yet.",
-        "kpi": {
-          "duration": "Duration",
-          "escalations": "Escalations",
-          "successRate": "Success rate",
-          "tokens": "Total tokens"
-        },
-        "pluginSlot": {
-          "placeholder": "Plugins can render custom analytics here. Install one from the Plugin Marketplace."
-        },
-        "status": "Status: {status}",
-        "taskline": {
-          "empty": "No delegation segments recorded.",
-          "title": "Task timeline",
-          "tooltip": "{title} · {start} → {end}"
-        },
-        "title": "Execution report",
-        "tokenBurn": {
-          "empty": "No token usage recorded yet.",
-          "title": "Token burn"
-        }
       },
       "runsTitle": "Runs"
     },
@@ -6000,10 +5985,6 @@
     },
     "openOwner": "Open",
     "revealTranscript": "Reveal transcript",
-    "section": {
-      "description": "The approvals, Squad gates and waiting agents the Agent Runs badge counts, from every surface.",
-      "title": "Waiting on you"
-    },
     "source": {
       "chat": "Conversation",
       "fleet": "Fleet",
@@ -48266,6 +48247,213 @@
       "direct": "One routed model call, reserved and settled on the ledger.",
       "panel": "Several models answer, a judge compares them, and the checked answer is returned."
     }
+  },
+  "runAtlas": {
+    "approvalSpan": "Waited for a person, {from} to {to}",
+    "approvalSpanOpen": "Waiting for a person since {from}",
+    "atTheEnd": "The end",
+    "attempt": {
+      "completed": "{member} finished it, {from} to {to}",
+      "failed": "{member} failed, {from} to {to}",
+      "paused": "{member} was paused, {from} to {to}",
+      "queued": "{member} has been queued since {from}",
+      "running": "{member} has been working since {from}"
+    },
+    "attempts": "Attempts",
+    "backToEnd": "Back to the end",
+    "backToNow": "Back to now",
+    "chain": "Everything linked to it: {tokens} tokens, {cost}",
+    "chainAtLeast": "Everything linked to it: at least {tokens} tokens, {cost}",
+    "chainHint": "{count, plural, one {# Bot or Squad run} other {# Bot and Squad runs}} counted",
+    "closeInspector": "Close details",
+    "columns": {
+      "owner": "Who",
+      "stage": "Stage",
+      "state": "Status",
+      "task": "Task",
+      "tokens": "Tokens",
+      "waiting": "Waiting for"
+    },
+    "countAtLeast": "≥ {tokens}",
+    "delivery": {
+      "blocked": "Not sent: it may contain personal data",
+      "delivered": "Delivered",
+      "nobody": "Nobody was working to receive it",
+      "partial": "Reached some of the members",
+      "queued": "Queued for the next step",
+      "unknown": "Delivery unknown"
+    },
+    "dockAt": "Sent or started",
+    "dockLabel": {
+      "downstream": "After this run: {name}, {status}",
+      "upstream": "Before this run: {name}, {status}"
+    },
+    "dockLink": {
+      "downstream_notice": "This Squad sent {name} a notice.",
+      "downstream_request": "This Squad asked {name} for work.",
+      "downstream_started": "This run started {name}.",
+      "upstream_notice": "{name} sent this Squad a notice.",
+      "upstream_request": "{name} asked this Squad for the work.",
+      "upstream_started": "This run was started from {name}."
+    },
+    "dockSettledAt": "Finished",
+    "dockStatus": {
+      "approval": "Waiting for approval",
+      "attention": "Waiting for a person",
+      "cancelled": "Cancelled",
+      "completed": "Done",
+      "declined": "Declined",
+      "delivered": "Delivered",
+      "expired": "Expired",
+      "failed": "Failed",
+      "running": "In progress",
+      "unknown": "Unknown",
+      "waiting": "Waiting to start"
+    },
+    "dockSubject": "About",
+    "everyone": "Everyone",
+    "exitFull": "Leave full screen",
+    "foldDone": "Hide {count, plural, one {# finished task} other {# finished tasks}}",
+    "fullDescription": "The collaboration of this Squad run, filling the screen.",
+    "happened": {
+      "approval_answered": "The question was answered.",
+      "approval_answered_task": "The question about “{task}” was answered.",
+      "approval_asked": "The run is waiting for a person.",
+      "approval_asked_task": "“{task}” is waiting for a person.",
+      "attempt_completed": "{member} finished “{task}”.",
+      "attempt_failed": "{member} failed on “{task}”.",
+      "attempt_paused": "{member} paused “{task}”.",
+      "attempt_retried": "{member} started “{task}” again, start {number, number}.",
+      "attempt_started": "{member} started “{task}”.",
+      "control_other": "The Host changed how the run proceeds.",
+      "control_pause": "The run was paused.",
+      "control_resume": "The run was resumed.",
+      "control_steer": "An instruction was sent to the members.",
+      "control_stop": "The run was stopped.",
+      "control_terminate": "The run was ended.",
+      "handoff": "{from} handed “{task}” over to {to}.",
+      "message": "{from} wrote to {to}.",
+      "message_all": "{from} wrote to everyone.",
+      "plan_resumed": "The run resumed with {count, plural, one {# task} other {# tasks}}.",
+      "plan_started": "The run started with {count, plural, one {# task} other {# tasks}}.",
+      "task_added": "“{task}” was added.",
+      "task_assigned": "{member} took “{task}”.",
+      "task_removed": "“{task}” was removed.",
+      "task_status": "“{task}”: {state}."
+    },
+    "history": "What happened",
+    "hostLane": "Decisions",
+    "inspectorLabel": "Details of {name}",
+    "materialAbsent": "This cannot be shown as text, or is no longer kept.",
+    "materialFailed": "It could not be read. Try again later.",
+    "materialKind": {
+      "activity": "Activity",
+      "ci": "CI",
+      "command": "Command",
+      "commit": "Commit",
+      "diff": "Changes",
+      "log": "Log",
+      "outcome": "Result",
+      "pull_request": "Pull request",
+      "recording": "Recording",
+      "screenshot": "Screenshot",
+      "test": "Test"
+    },
+    "materialStatus": {
+      "failed": "Failed",
+      "passed": "Passed",
+      "unknown": "Not certain"
+    },
+    "materialTruncated": "Shortened. The whole text is on the computer that ran it.",
+    "materials": "Results",
+    "memberFilter": "Member",
+    "memberLabel": "{member}: {state}",
+    "memberLabelTask": "{member}: {state}, on “{task}”",
+    "memberState": {
+      "idle": "Idle",
+      "needs_person": "Needs you",
+      "waiting": "Waiting",
+      "working": "Working"
+    },
+    "messageWithheld": "The text is withheld: it may contain personal data.",
+    "noTasks": "No tasks yet.",
+    "nobody": "Nobody yet",
+    "nothingFound": "No task matches.",
+    "nothingYet": "Nothing has happened yet.",
+    "now": "Now",
+    "only": {
+      "active": "In progress",
+      "blocked": "Held up",
+      "handoffs": "Handed over"
+    },
+    "openFull": "Fill the screen",
+    "openRun": "Open that run",
+    "partial": "This run is from before plans were recorded. Task names and links come from the Squad's board as it is now.",
+    "pauseReplay": "Pause the replay",
+    "playReplay": "Play from the start",
+    "progress": "Progress",
+    "replay": "Replay",
+    "roleLead": "Lead",
+    "roleTeammate": "Member",
+    "runtime": "Runs on",
+    "search": "Find a task or member",
+    "showTokens": "Tokens",
+    "span": {
+      "completed": "{task}, start {number, number}, finished, {from} to {to}",
+      "failed": "{task}, start {number, number}, failed, {from} to {to}",
+      "paused": "{task}, start {number, number}, paused, {from} to {to}",
+      "queued": "{task}, waiting to start since {from}",
+      "running": "{task}, start {number, number}, since {from}"
+    },
+    "stageCount": "{done, number}/{total, number}",
+    "stageLabel": "{stage}: {state}, {progress}",
+    "stageNotYet": "Not planned yet",
+    "stageProgress": "{done, number}/{total, number} done",
+    "stageStep": "Step {number, number}",
+    "stale": "The Host is not answering. This is the last thing it said.",
+    "state": {
+      "blocked": "Waiting for other tasks",
+      "claimed": "Claimed",
+      "done": "Done",
+      "failed": "Failed",
+      "needs_person": "Needs you",
+      "paused": "Paused",
+      "queued": "Queued",
+      "ready": "Ready",
+      "review": "In review",
+      "running": "In progress",
+      "stopped": "Stopped"
+    },
+    "stateCount": "{state} {count, number}",
+    "taskLabel": "{task}: {state}, {member}",
+    "taskNotThen": "This task did not exist at this moment.",
+    "tasks": "Tasks",
+    "tasksDone": "Tasks finished",
+    "timelineEmpty": "Nobody has started working yet.",
+    "title": "Collaboration",
+    "tokens": "{tokens} tokens",
+    "tokensAtLeast": "at least {tokens} tokens",
+    "tokensOfBudget": "Usage: {used}, limit {budget}",
+    "tokensPending": "counted when it finishes",
+    "tokensUnknown": "tokens not reported",
+    "tokensUsed": "Usage: {used}",
+    "unfoldDone": "Show {count, plural, one {# finished task} other {# finished tasks}}",
+    "unknownMember": "Someone outside this run",
+    "unknownTask": "A task that is no longer recorded",
+    "views": {
+      "graph": "Dependencies",
+      "list": "List",
+      "map": "Map",
+      "timeline": "Timeline"
+    },
+    "viewsLabel": "View",
+    "waitingFor": "Waiting for {tasks}",
+    "waitingForYou": "{count, plural, one {# question waits for you} other {# questions wait for you}}",
+    "withoutTask": "Without a task",
+    "you": "You",
+    "zoomFit": "Show everything",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out"
   },
   "runEstimate": {
     "confidence": {

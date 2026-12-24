@@ -18,9 +18,17 @@ import { useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 
+import { DecisionCallout } from "@/components/shared/decision-dialog-shell"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldLabel,
+  FieldTitle,
+} from "@/components/ui/field"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
@@ -34,6 +42,7 @@ import type {
   SquadReviewKind,
   TeamRecoveryChoice,
 } from "@cognia/plugin-contract/types/execution/run"
+import { DecisionDeck } from "./decision-deck"
 
 export interface SquadReviewFormProps {
   interrupt: Pick<ExecutionRunInterrupt, "id" | "reviewKind" | "subject" | "expiresAt">
@@ -41,12 +50,9 @@ export interface SquadReviewFormProps {
   onDecide: (action: "approve" | "deny", decision: SquadReviewDecision | undefined) => void
 }
 
-const RECOVERY_CHOICES: readonly TeamRecoveryChoice[] = [
-  "retry_same_host",
-  "retry_host",
-  "restart_run",
-  "terminate",
-]
+/** Ending the run is not among them: that is what the form's other button does. */
+const RECOVERY_CHOICES = ["retry_same_host", "retry_host", "restart_run"] as const
+type OfferedRecovery = (typeof RECOVERY_CHOICES)[number]
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []
@@ -84,10 +90,17 @@ export function SquadReviewForm({ interrupt, busy = false, onDecide }: SquadRevi
   const [teammateIds, setTeammateIds] = useState<string[]>([])
   const [resetAll, setResetAll] = useState(false)
   const [repair, setRepair] = useState<"rejoin" | "skip">("rejoin")
-  const [choice, setChoice] = useState<TeamRecoveryChoice | undefined>(undefined)
+  const [picked, setPicked] = useState<OfferedRecovery | undefined>(undefined)
   const [hostRef, setHostRef] = useState("")
 
   if (!kind) return null
+
+  const offeredChoices = stringList(subject.choices) as TeamRecoveryChoice[]
+  const choices = RECOVERY_CHOICES.filter(
+    (c) => offeredChoices.length === 0 || offeredChoices.includes(c)
+  )
+  // The only way on needs no picking.
+  const choice = picked ?? (choices.length === 1 ? choices[0] : undefined)
 
   const decision = (): SquadReviewDecision | undefined => {
     switch (kind) {
@@ -114,28 +127,50 @@ export function SquadReviewForm({ interrupt, busy = false, onDecide }: SquadRevi
     approveDecision !== undefined &&
     isWellFormedSquadReviewDecision(approveDecision) &&
     !(retryBlocked && (choice === "retry_host" || choice === "retry_same_host"))
-  const offeredChoices = stringList(subject.choices) as TeamRecoveryChoice[]
-  const choices = RECOVERY_CHOICES.filter(
-    (c) => offeredChoices.length === 0 || offeredChoices.includes(c)
-  )
   const deadlockTeammates = stringList(subject.teammateIds)
   const missingCapabilities = stringList(subject.missingCapabilities)
 
   return (
-    <form
-      className="flex flex-col gap-3 rounded-md border p-3 text-sm"
-      data-testid="squad-review-form"
-      data-review-kind={kind}
-      onSubmit={(event) => {
-        event.preventDefault()
+    <DecisionDeck
+      title={t(`kinds.${kind}.title`)}
+      description={
+        <>
+          {t(`kinds.${kind}.description`)}
+          {typeof subject.reason === "string" && (
+            <p className="text-foreground">
+              {t("recovery.reason", { reason: t(`recovery.reasons.${subject.reason}`) })}
+            </p>
+          )}
+        </>
+      }
+      onSubmit={() => {
         if (canApprove) onDecide("approve", approveDecision)
       }}
+      data-testid="squad-review-form"
+      data-review-kind={kind}
+      actions={
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            disabled={busy}
+            onClick={() =>
+              onDecide(
+                "deny",
+                kind === "plan" && feedback.trim() ? { kind, feedback: feedback.trim() } : undefined
+              )
+            }
+          >
+            {t(`kinds.${kind}.deny`)}
+          </Button>
+          <Button type="submit" size="sm" disabled={busy || !canApprove}>
+            {t(`kinds.${kind}.approve`)}
+          </Button>
+        </>
+      }
     >
-      <div>
-        <p className="font-medium">{t(`kinds.${kind}.title`)}</p>
-        <p className="text-xs text-muted-foreground">{t(`kinds.${kind}.description`)}</p>
-      </div>
-
       {kind === "plan" && (
         <Textarea
           value={feedback}
@@ -207,33 +242,28 @@ export function SquadReviewForm({ interrupt, busy = false, onDecide }: SquadRevi
       )}
 
       {kind === "teammate_repair" && (
-        <RadioGroup
+        <ChoiceCards
+          id={interrupt.id}
+          label={t("teammateRepair.label")}
           value={repair}
-          onValueChange={(value) => setRepair(value === "skip" ? "skip" : "rejoin")}
-          aria-label={t("teammateRepair.label")}
-          className="gap-1"
-        >
-          {(["rejoin", "skip"] as const).map((action) => (
-            <label key={action} className="flex items-center gap-2 text-xs">
-              <RadioGroupItem value={action} aria-label={t(`teammateRepair.${action}`)} />
-              {t(`teammateRepair.${action}`)}
-            </label>
-          ))}
-        </RadioGroup>
+          onChange={setRepair}
+          options={(["rejoin", "skip"] as const).map((value) => ({
+            value,
+            title: t(`teammateRepair.${value}`),
+          }))}
+        />
       )}
 
       {kind === "team_recovery" && (
-        <div className="flex flex-col gap-2">
-          {typeof subject.reason === "string" && (
-            <p className="text-xs text-muted-foreground">
-              {t("recovery.reason", { reason: t(`recovery.reasons.${subject.reason}`) })}
-            </p>
-          )}
+        <div className="flex flex-col gap-3">
           {uncertainChildIds.map((id, index) => {
             const child = recoveryChildren?.[index]
             const stop = child ? deriveSquadChildStop(child, now) : undefined
             return (
-              <div key={id} className="space-y-1 rounded border p-2 text-xs">
+              <div
+                key={id}
+                className="flex flex-wrap gap-x-3 gap-y-0.5 rounded-md bg-muted/60 px-2.5 py-2 text-xs"
+              >
                 <p className="font-mono">{id}</p>
                 {child && stop ? (
                   <>
@@ -261,32 +291,26 @@ export function SquadReviewForm({ interrupt, busy = false, onDecide }: SquadRevi
             )
           })}
           {retryBlocked ? (
-            <p id={`${interrupt.id}-retry-blocked`} className="text-xs">
-              {t("recovery.stop.retryBlocked")}
-            </p>
+            <DecisionCallout>
+              <p id={`${interrupt.id}-retry-blocked`}>{t("recovery.stop.retryBlocked")}</p>
+            </DecisionCallout>
           ) : null}
-          <RadioGroup
-            value={choice ?? ""}
-            onValueChange={(value) => setChoice(value as TeamRecoveryChoice)}
-            aria-label={t("recovery.label")}
-            className="gap-1"
-          >
-            {choices.map((c) => (
-              <label key={c} className="flex items-center gap-2 text-xs">
-                <RadioGroupItem
-                  value={c}
-                  aria-label={t(`recovery.choices.${c}`)}
-                  disabled={retryBlocked && (c === "retry_host" || c === "retry_same_host")}
-                  aria-describedby={
-                    retryBlocked && (c === "retry_host" || c === "retry_same_host")
-                      ? `${interrupt.id}-retry-blocked`
-                      : undefined
-                  }
-                />
-                {t(`recovery.choices.${c}`)}
-              </label>
-            ))}
-          </RadioGroup>
+          {choices.length > 0 && (
+            <ChoiceCards
+              id={interrupt.id}
+              label={t("recovery.label")}
+              value={choice}
+              onChange={setPicked}
+              options={choices.map((value) => ({
+                value,
+                title: t(`recovery.choices.${value}`),
+                hint: t(`recovery.hints.${value}`),
+                ...(retryBlocked && value !== "restart_run"
+                  ? { blockedBy: `${interrupt.id}-retry-blocked` }
+                  : {}),
+              }))}
+            />
+          )}
           {choice === "retry_host" && (
             <Input
               value={hostRef}
@@ -298,26 +322,58 @@ export function SquadReviewForm({ interrupt, busy = false, onDecide }: SquadRevi
           )}
         </div>
       )}
+    </DecisionDeck>
+  )
+}
 
-      <div className="flex gap-2">
-        <Button type="submit" size="sm" disabled={busy || !canApprove}>
-          {t(`kinds.${kind}.approve`)}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="destructive"
-          disabled={busy}
-          onClick={() =>
-            onDecide(
-              "deny",
-              kind === "plan" && feedback.trim() ? { kind, feedback: feedback.trim() } : undefined
-            )
-          }
+/** One answer out of a few, each with what follows from it. */
+function ChoiceCards<T extends string>({
+  id,
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  id: string
+  label: string
+  value: T | undefined
+  onChange: (value: T) => void
+  options: readonly {
+    value: T
+    title: string
+    hint?: string
+    /** The element that says why this one cannot be picked now. */
+    blockedBy?: string
+  }[]
+}) {
+  return (
+    <RadioGroup
+      value={value ?? ""}
+      onValueChange={(next) => onChange(next as T)}
+      aria-label={label}
+      className="grid grid-cols-[repeat(auto-fit,minmax(min(13rem,100%),1fr))] gap-2"
+    >
+      {options.map(({ value: option, title, hint, blockedBy }) => (
+        <FieldLabel
+          key={option}
+          htmlFor={`${id}-${option}`}
+          className="cursor-pointer hover:bg-accent/50 has-[>[data-slot=field]]:rounded-lg has-[>[data-disabled=true]]:cursor-not-allowed has-[>[data-disabled=true]]:hover:bg-transparent [&>*]:data-[slot=field]:p-3"
         >
-          {t(`kinds.${kind}.deny`)}
-        </Button>
-      </div>
-    </form>
+          <Field orientation="horizontal" data-disabled={blockedBy ? "true" : undefined}>
+            <RadioGroupItem
+              id={`${id}-${option}`}
+              value={option}
+              aria-label={title}
+              disabled={blockedBy !== undefined}
+              aria-describedby={blockedBy}
+            />
+            <FieldContent className="gap-0.5">
+              <FieldTitle className="text-[13px]">{title}</FieldTitle>
+              {hint && <FieldDescription className="text-xs">{hint}</FieldDescription>}
+            </FieldContent>
+          </Field>
+        </FieldLabel>
+      ))}
+    </RadioGroup>
   )
 }

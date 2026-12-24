@@ -37,7 +37,9 @@ jest.mock("@/lib/chat/focus-session", () => ({
   focusSessionInItsWorkspace: (id: string) => focusInWorkspaceMock(id),
 }))
 
-import { AttentionPanel, AttentionSection } from "./attention-panel"
+import { AttentionPanel, AttentionRows } from "./attention-panel"
+import { useAttentionItems } from "@/hooks/attention/use-attention"
+import type { AttentionItem } from "@/lib/attention/types"
 import { resetAttentionForTests } from "@/lib/attention/attention-store"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
@@ -299,25 +301,20 @@ describe("AttentionPanel", () => {
 
 /**
  * Sidebar audit item 13: the navigation's Agent Runs badge counts these items
- * and opens `/agent-runs`, whose run list has no row for a chat approval, a
- * team gate or a waiting fleet agent. The page draws them inline.
+ * and opens `/agent-runs`, whose run list has no run for a chat approval, a
+ * team gate or a waiting fleet agent. Its list draws these rows for them.
  */
-describe("AttentionSection", () => {
-  const renderSection = () =>
-    render(
+describe("AttentionRows", () => {
+  function Rows({ highlighted }: { highlighted?: string }) {
+    return (
       <NextIntlClientProvider locale="en" messages={en}>
-        <AttentionSection />
+        <AttentionRows items={useAttentionItems()} highlightedFleetSessionId={highlighted} />
       </NextIntlClientProvider>
     )
+  }
 
-  it("draws nothing while nothing waits", async () => {
-    renderSection()
-    await flush()
-    expect(screen.queryByTestId("attention-section")).toBeNull()
-  })
-
-  it("lists what the badge counts, with the same row actions as the sheet", async () => {
-    renderSection()
+  it("lists the items with the same row actions as the sheet", async () => {
+    render(<Rows />)
     await flush()
     act(() => {
       useChatStore.getState().pushApproval(approval("r1"))
@@ -329,13 +326,51 @@ describe("AttentionSection", () => {
         teamId: "team-9",
       })
     })
-    const section = screen.getByRole("region", { name: "Waiting on you" })
-    expect(section).toBeInTheDocument()
-    expect(screen.getByTestId("attention-section-count")).toHaveTextContent("2")
     expect(screen.getByTestId("attention-row-chat:r1")).toBeInTheDocument()
     const opens = screen.getAllByRole("button", { name: "Open" })
     expect(opens).toHaveLength(2)
     fireEvent.click(opens[1])
     expect(pushMock).toHaveBeenCalledWith("/squads?id=team-9")
+  })
+
+  it("calls a run's question by its words, not its code, and marks a linked agent", () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <AttentionRows
+          highlightedFleetSessionId="f1"
+          items={
+            [
+              {
+                id: "run:r:i",
+                source: "run",
+                kind: "run-approval",
+                title: "team_recovery",
+                runId: "r",
+                interrupt: {
+                  id: "i",
+                  runId: "r",
+                  type: "team_recovery",
+                  title: "team_recovery",
+                  reviewKind: "team_recovery",
+                },
+              },
+              {
+                id: "fleet:claude-code:f1",
+                source: "fleet",
+                kind: "fleet-input",
+                title: "proj",
+                fleetSession: { agent: "claude-code", sessionId: "f1", capabilities: {} },
+              },
+            ] as unknown as AttentionItem[]
+          }
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByText("team_recovery")).not.toBeInTheDocument()
+    expect(screen.getByText(en.agentRuns.review.kinds.team_recovery.title)).toBeInTheDocument()
+    expect(screen.getByTestId("attention-row-fleet:claude-code:f1")).toHaveAttribute(
+      "data-highlighted",
+      "true"
+    )
   })
 })

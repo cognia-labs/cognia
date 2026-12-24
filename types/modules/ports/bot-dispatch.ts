@@ -7,7 +7,9 @@
 // the pet hands it its lifecycle events, so none of them imports the bot module
 // (which itself drives connectors, workflows and squads). With no provider
 // there are no bots: inbound and event hand-offs are no-ops, there is nothing
-// to cancel, and no desktop event is watched for bots.
+// to cancel, and no desktop event is watched for bots. A run's own view also
+// reads through it which Bots and Squads the run exchanged messages with and
+// what a Bot run spent.
 
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { BotEventProvenanceV1 } from "@cognia/plugin-contract/types/bot/event"
@@ -68,6 +70,32 @@ export interface BotConversationCancelInput {
   cutoff: number
 }
 
+/** One message between Bots and Squads (ADR-0278), as another run's view may know it: no text. */
+export interface BotRunExchange {
+  id: string
+  kind: "request" | "notice"
+  status: string
+  from: { kind: "bot" | "squad"; name: string }
+  to: { kind: "bot" | "squad"; name: string }
+  subject?: string
+  /** The Bot or Squad run that sent it. */
+  sourceRunId?: string
+  /** On a request: the commitment run that carries it. */
+  delegationRunId?: string
+  /** On a request: the receiver's run, once it started. */
+  targetRunId?: string
+  createdAt: number
+  settledAt?: number
+}
+
+/** What a Bot run's model calls used, as far as its ledger knows. */
+export interface BotRunSpend {
+  tokens: number
+  costUsd: number
+  /** Some calls could not be priced: the cost is a floor. */
+  partial: boolean
+}
+
 export interface BotDispatchPort {
   /**
    * Route an admitted inbound IM message to the installed bots. `deferred`
@@ -100,6 +128,9 @@ export interface BotDispatchPort {
    * started, up to `cutoff`; resolves with how many were cancelled.
    */
   cancelConversationDeliveries(input: BotConversationCancelInput): Promise<number>
+  /** The requests and notices these runs sent, received or carry, oldest first. */
+  runExchanges(runIds: readonly string[]): Promise<BotRunExchange[]>
+  runSpend(runId: string): Promise<BotRunSpend>
 }
 
 declare module "@/lib/modules/ports" {

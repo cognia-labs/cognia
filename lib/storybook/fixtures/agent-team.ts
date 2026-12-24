@@ -5,8 +5,6 @@ import type {
   AgentTeam,
   AgentTeamConfig,
   AgentTeammate,
-  TeamExecutionCheckpoint,
-  TeamExecutionReport,
 } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const ZERO_TOKENS = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
@@ -53,80 +51,6 @@ export function buildTeam(over: Partial<AgentTeam> = {}): AgentTeam {
     progress: 20,
     totalTokenUsage: { ...ZERO_TOKENS },
     createdAt: CREATED_AT,
-    ...over,
-  }
-}
-
-const T0 = Date.UTC(2026, 5, 29, 10, 0, 0)
-const min = (n: number) => new Date(T0 + n * 60_000)
-
-const REPORT_CHECKPOINTS: TeamExecutionCheckpoint[] = [
-  { id: "cp-1", type: "pattern_selected", timestamp: min(0), summary: "Selected manager/worker" },
-  {
-    id: "cp-2",
-    type: "delegation_started",
-    timestamp: min(1),
-    summary: "Reproduce the failing test",
-    teammateId: "tm-coder",
-    delegationId: "d-1",
-    data: { tokens: 1200 },
-  },
-  {
-    id: "cp-3",
-    type: "delegation_completed",
-    timestamp: min(4),
-    summary: "Reproduced",
-    teammateId: "tm-coder",
-    delegationId: "d-1",
-    data: { tokens: 2400 },
-  },
-  {
-    id: "cp-4",
-    type: "budget_escalated",
-    timestamp: min(5),
-    summary: "Requested more budget",
-    data: { tokens: 800 },
-  },
-  {
-    id: "cp-5",
-    type: "delegation_started",
-    timestamp: min(5),
-    summary: "Patch the reducer",
-    teammateId: "tm-coder",
-    delegationId: "d-2",
-    data: { tokens: 1500 },
-  },
-  {
-    id: "cp-6",
-    type: "delegation_failed",
-    timestamp: min(9),
-    summary: "Patch failed a test",
-    teammateId: "tm-coder",
-    delegationId: "d-2",
-  },
-]
-
-export function buildReport(over: Partial<TeamExecutionReport> = {}): TeamExecutionReport {
-  return {
-    id: "report-1",
-    teamId: "team-1",
-    status: "completed",
-    checkpoints: REPORT_CHECKPOINTS,
-    summary: {
-      completedTasks: 3,
-      failedTasks: 1,
-      cancelledTasks: 0,
-      blockedTasks: 0,
-      delegatedTasks: 2,
-      approvalsRequested: 1,
-      retries: 1,
-      totalTokens: 5900,
-      nextActions: ["Re-run the suite", "Open a PR"],
-    },
-    traceSessionId: "trace-1",
-    createdAt: min(0),
-    updatedAt: min(9),
-    completedAt: min(9),
     ...over,
   }
 }

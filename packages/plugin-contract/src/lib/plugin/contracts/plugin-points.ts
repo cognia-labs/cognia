@@ -278,11 +278,11 @@ export const CANONICAL_EXTENSION_POINTS = [
   // `teamId` / `status` / `teammateCount` / `taskCount` / `completedTaskCount`
   // (ids + aggregates only).
   "agent.team.panel",
-  // Agent-Team execution report — plugins mount a custom analytics section
-  // beneath the native KPI / taskline / token-burn cards in the activity
-  // report. Companion to `agent.team.panel` (governance) but report-scoped.
-  // Context bag: `teamId` / `reportId` / `status` / `traceSessionId` /
-  // `completedTasks` / `totalTokens` (ids + redacted aggregates only).
+  // Agent-Team run report — plugins mount a custom analytics section beneath a
+  // Squad run's collaboration in the run detail. Companion to
+  // `agent.team.panel` (governance) but scoped to one run. Context bag:
+  // `teamId` / `reportId` (the run's id) / `status` / `completedTasks` /
+  // `totalTokens` (ids + aggregates only).
   "agent.team.report",
   // Per-teammate action row — plugins mount teammate-scoped controls inside
   // each member's dropdown menu in the members panel (e.g. open transcript /

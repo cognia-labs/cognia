@@ -3144,12 +3144,15 @@
       "resync": "已重新同步"
     },
     "coordination": {
+      "failed": "没有读到这次运行的协作过程。请确认主机能连上，稍后会自动重试。",
+      "latestForSquad": "这个小队还没结束的决定和委派，不限于本次运行",
+      "loading": "正在读取这次运行的协作过程",
       "receiptsApplied": "已采纳 {count}",
       "receiptsDelivered": "已送达 {count}",
       "receiptsExpired": "已过期／拒绝 {count}",
       "receiptsLabel": "消息与改令回执",
       "receiptsQueued": "排队中 {count}",
-      "unavailable": "本设备没有协同记录。小队运行记录没有同步到这里。"
+      "unavailable": "这台设备和它连接的主机上都没有这次运行的协作记录。"
     },
     "degraded": {
       "no_active_run": "没有正在运行的会话可以介入",
@@ -3249,10 +3252,18 @@
       "notJournalled": "该运行早于执行日志，无法在这里控制。",
       "progress": "进度",
       "selectPrompt": "选择一个运行查看详情。",
+      "selectTitle": "还没有选中运行",
       "sensitive": "敏感",
       "started": "开始于",
       "status": "状态",
       "waitingReason": "正在等待"
+    },
+    "dock": {
+      "collapse": "收起",
+      "expand": "展开",
+      "label": "和这次运行对话",
+      "more": "还有 {count, number} 个",
+      "question": "等你回答"
     },
     "empty": "还没有任何运行。",
     "emptyFiltered": "没有符合当前筛选条件的运行。",
@@ -3290,8 +3301,8 @@
       "workflow": "工作流",
       "workflowStep": "工作流步骤"
     },
-    "live": "进行中",
     "loadMore": "加载更多",
+    "needsYou": "等你处理",
     "notifications": {
       "actions": {
         "cancel": "取消",
@@ -3332,6 +3343,7 @@
       "unavailable": "本设备没有这次小队运行的记录。"
     },
     "originActor": "密钥 {name}",
+    "otherRuns": "其他运行",
     "outcome": {
       "action_unavailable": "该操作已失效——运行状态已经变化。",
       "already_retried": "该运行已经重试过了。",
@@ -3360,11 +3372,6 @@
     "peerRequest": {
       "materials": "附带材料：{names}",
       "title": "来自其他成员的请求"
-    },
-    "report": {
-      "latestForSquad": "小队的最新执行报告。报告按小队保存，不按单次运行保存。",
-      "none": "这个小队还没有产出执行报告。",
-      "unavailable": "本设备没有这次小队运行的记录。"
     },
     "review": {
       "budget": {
@@ -3409,7 +3416,7 @@
           "title": "重新规划"
         },
         "team_recovery": {
-          "approve": "应用",
+          "approve": "继续",
           "deny": "终止",
           "description": "此运行无法从已验证的安全点恢复。请选择处理方式。",
           "title": "需要恢复决策"
@@ -3431,11 +3438,15 @@
         "choices": {
           "restart_run": "作为新运行重新开始",
           "retry_host": "在另一台主机重试",
-          "retry_same_host": "在原主机重试",
-          "terminate": "终止"
+          "retry_same_host": "在原主机重试"
         },
         "detailsUnavailable": "无法获取尝试详情，无法验证停止证明。",
         "epoch": "执行代次：{value}",
+        "hints": {
+          "restart_run": "从头开始一次新的关联运行，当前这次停止。",
+          "retry_host": "没做完的任务换到你指定的主机上继续。",
+          "retry_same_host": "没做完的任务在原来的主机上继续。"
+        },
         "host": "执行主机：{value}",
         "hostRefPlaceholder": "要重试的主机",
         "label": "恢复方式",
@@ -3487,6 +3498,7 @@
       "running": "进行中",
       "waiting": "等待中"
     },
+    "summary": "共 {total, number} 次运行，{live, plural, =0 {没有进行中的} other {# 次进行中}}",
     "tabs": {
       "activity": "活动",
       "approvals": "审批",
@@ -3496,7 +3508,6 @@
       "notifications": "通知",
       "operations": "操作",
       "overview": "概览",
-      "report": "报告",
       "tests": "测试"
     },
     "tests": {
@@ -3775,32 +3786,6 @@
         "failed": "失败",
         "running": "工作中",
         "start": "启动中"
-      },
-      "report": {
-        "checkpoints": {
-          "toggle": "检查点时间线"
-        },
-        "emptyCheckpoints": "本次运行尚未记录任何检查点。",
-        "kpi": {
-          "duration": "时长",
-          "escalations": "升级次数",
-          "successRate": "成功率",
-          "tokens": "总 Token"
-        },
-        "pluginSlot": {
-          "placeholder": "插件可在此渲染自定义分析。可从插件市场安装。"
-        },
-        "status": "状态：{status}",
-        "taskline": {
-          "empty": "未记录委派分段。",
-          "title": "任务时间线",
-          "tooltip": "{title} · {start} → {end}"
-        },
-        "title": "执行报告",
-        "tokenBurn": {
-          "empty": "尚未记录 Token 使用。",
-          "title": "Token 消耗"
-        }
       },
       "runsTitle": "运行记录"
     },
@@ -6000,10 +5985,6 @@
     },
     "openOwner": "打开",
     "revealTranscript": "在文件管理器中显示会话记录",
-    "section": {
-      "description": "Agent Runs 角标统计的审批、小队关卡和等待中的 Agent，来自所有界面。",
-      "title": "等待你处理"
-    },
     "source": {
       "chat": "对话",
       "fleet": "舰队",
@@ -48266,6 +48247,213 @@
       "direct": "一次经路由的模型调用，在账本上预留并结算。",
       "panel": "多个模型分别作答，由裁判比较后返回通过校验的答案。"
     }
+  },
+  "runAtlas": {
+    "approvalSpan": "等人确认，{from} 到 {to}",
+    "approvalSpanOpen": "从 {from} 起等人确认",
+    "atTheEnd": "结束时",
+    "attempt": {
+      "completed": "{member} 完成，{from} 到 {to}",
+      "failed": "{member} 失败，{from} 到 {to}",
+      "paused": "{member} 被暂停，{from} 到 {to}",
+      "queued": "{member} 从 {from} 起排队",
+      "running": "{member} 从 {from} 起在做"
+    },
+    "attempts": "执行记录",
+    "backToEnd": "回到结束时",
+    "backToNow": "回到现在",
+    "chain": "连同上下游共 {tokens} Token，{cost}",
+    "chainAtLeast": "连同上下游至少 {tokens} Token，{cost}",
+    "chainHint": "合计 {count, number} 次 Bot 和小队运行",
+    "closeInspector": "关闭详情",
+    "columns": {
+      "owner": "谁在做",
+      "stage": "阶段",
+      "state": "状态",
+      "task": "任务",
+      "tokens": "Token",
+      "waiting": "在等"
+    },
+    "countAtLeast": "≥ {tokens}",
+    "delivery": {
+      "blocked": "未发送，里面可能有个人信息",
+      "delivered": "已送达",
+      "nobody": "当时没有成员在工作，未送达",
+      "partial": "只送到一部分成员",
+      "queued": "排队中，下一步时送达",
+      "unknown": "送达情况未知"
+    },
+    "dockAt": "发出或开始",
+    "dockLabel": {
+      "downstream": "下游：{name}，{status}",
+      "upstream": "上游：{name}，{status}"
+    },
+    "dockLink": {
+      "downstream_notice": "这个小队给 {name} 发了通知。",
+      "downstream_request": "这个小队请 {name} 帮忙。",
+      "downstream_started": "这次运行启动了“{name}”。",
+      "upstream_notice": "{name} 给这个小队发了通知。",
+      "upstream_request": "{name} 请求这个小队完成这项工作。",
+      "upstream_started": "这次运行由“{name}”启动。"
+    },
+    "dockSettledAt": "结束",
+    "dockStatus": {
+      "approval": "等待同意",
+      "attention": "等人处理",
+      "cancelled": "已取消",
+      "completed": "已完成",
+      "declined": "被拒绝",
+      "delivered": "已送达",
+      "expired": "已过期",
+      "failed": "失败",
+      "running": "进行中",
+      "unknown": "未知",
+      "waiting": "等待开始"
+    },
+    "dockSubject": "事由",
+    "everyone": "所有成员",
+    "exitFull": "退出全屏",
+    "foldDone": "收起 {count, number} 个已完成的任务",
+    "fullDescription": "铺满屏幕的小队协作过程。",
+    "happened": {
+      "approval_answered": "等待确认的事已有答复。",
+      "approval_answered_task": "“{task}”的确认已有答复。",
+      "approval_asked": "运行在等人确认。",
+      "approval_asked_task": "“{task}”在等人确认。",
+      "attempt_completed": "{member} 做完了“{task}”。",
+      "attempt_failed": "{member} 做“{task}”失败。",
+      "attempt_paused": "{member} 暂停了“{task}”。",
+      "attempt_retried": "{member} 第 {number, number} 次做“{task}”。",
+      "attempt_started": "{member} 开始做“{task}”。",
+      "control_other": "主机调整了这次运行。",
+      "control_pause": "运行被暂停。",
+      "control_resume": "运行被恢复。",
+      "control_steer": "给成员发了补充指示。",
+      "control_stop": "运行被停止。",
+      "control_terminate": "运行被终止。",
+      "handoff": "{from} 把“{task}”交给了 {to}。",
+      "message": "{from} 给 {to} 发了消息。",
+      "message_all": "{from} 给所有人发了消息。",
+      "plan_resumed": "运行恢复，共 {count, number} 个任务。",
+      "plan_started": "运行开始，共 {count, number} 个任务。",
+      "task_added": "新增了任务“{task}”。",
+      "task_assigned": "{member} 接下了“{task}”。",
+      "task_removed": "移除了任务“{task}”。",
+      "task_status": "“{task}”：{state}。"
+    },
+    "history": "经过",
+    "hostLane": "等待确认",
+    "inspectorLabel": "{name} 的详情",
+    "materialAbsent": "这项内容不是文字，或者已经清理掉了。",
+    "materialFailed": "没有读到内容，请稍后再试。",
+    "materialKind": {
+      "activity": "活动",
+      "ci": "CI",
+      "command": "命令",
+      "commit": "提交",
+      "diff": "改动",
+      "log": "日志",
+      "outcome": "结果",
+      "pull_request": "合并请求",
+      "recording": "录屏",
+      "screenshot": "截图",
+      "test": "测试"
+    },
+    "materialStatus": {
+      "failed": "未通过",
+      "passed": "通过",
+      "unknown": "不确定"
+    },
+    "materialTruncated": "内容太长，只显示了前面一部分，完整内容在运行它的电脑上。",
+    "materials": "产出",
+    "memberFilter": "成员",
+    "memberLabel": "{member}：{state}",
+    "memberLabelTask": "{member}：{state}，任务“{task}”",
+    "memberState": {
+      "idle": "空闲",
+      "needs_person": "等你处理",
+      "waiting": "等待中",
+      "working": "工作中"
+    },
+    "messageWithheld": "内容未显示，里面可能有个人信息。",
+    "noTasks": "还没有任务。",
+    "nobody": "还没有人",
+    "nothingFound": "没有符合条件的任务。",
+    "nothingYet": "还没有发生任何事。",
+    "now": "现在",
+    "only": {
+      "active": "进行中",
+      "blocked": "受阻",
+      "handoffs": "有交接"
+    },
+    "openFull": "展开到全屏",
+    "openRun": "打开那次运行",
+    "partial": "这次运行较早，当时没有记录计划。任务名和依赖取自小队现在的看板。",
+    "pauseReplay": "暂停播放",
+    "playReplay": "从头播放",
+    "progress": "进度",
+    "replay": "回放",
+    "roleLead": "负责人",
+    "roleTeammate": "成员",
+    "runtime": "运行方式",
+    "search": "查找任务或成员",
+    "showTokens": "Token",
+    "span": {
+      "completed": "{task}，第 {number, number} 次，已完成，{from} 到 {to}",
+      "failed": "{task}，第 {number, number} 次，失败，{from} 到 {to}",
+      "paused": "{task}，第 {number, number} 次，已暂停，{from} 到 {to}",
+      "queued": "{task}，从 {from} 起排队",
+      "running": "{task}，第 {number, number} 次，从 {from} 起"
+    },
+    "stageCount": "{done, number}/{total, number}",
+    "stageLabel": "{stage}：{state}，{progress}",
+    "stageNotYet": "还没有任务",
+    "stageProgress": "完成 {done, number}/{total, number}",
+    "stageStep": "第 {number, number} 步",
+    "stale": "连不上主机，显示的是最后一次读到的内容。",
+    "state": {
+      "blocked": "等其他任务",
+      "claimed": "已认领",
+      "done": "已完成",
+      "failed": "失败",
+      "needs_person": "等你处理",
+      "paused": "已暂停",
+      "queued": "排队中",
+      "ready": "可开始",
+      "review": "评审中",
+      "running": "进行中",
+      "stopped": "已停止"
+    },
+    "stateCount": "{state} {count, number}",
+    "taskLabel": "{task}：{state}，{member}",
+    "taskNotThen": "这个时刻还没有这个任务。",
+    "tasks": "任务",
+    "tasksDone": "完成的任务",
+    "timelineEmpty": "还没有成员开始工作。",
+    "title": "协作过程",
+    "tokens": "{tokens} Token",
+    "tokensAtLeast": "至少 {tokens} Token",
+    "tokensOfBudget": "用量：{used}，上限 {budget}",
+    "tokensPending": "做完后统计",
+    "tokensUnknown": "用量未上报",
+    "tokensUsed": "用量：{used}",
+    "unfoldDone": "显示 {count, number} 个已完成的任务",
+    "unknownMember": "不在这次运行里的成员",
+    "unknownTask": "已没有记录的任务",
+    "views": {
+      "graph": "依赖",
+      "list": "列表",
+      "map": "地图",
+      "timeline": "时间线"
+    },
+    "viewsLabel": "视图",
+    "waitingFor": "在等 {tasks}",
+    "waitingForYou": "有 {count, number} 件事等你处理",
+    "withoutTask": "没有任务",
+    "you": "你",
+    "zoomFit": "显示全部",
+    "zoomIn": "放大",
+    "zoomOut": "缩小"
   },
   "runEstimate": {
     "confidence": {

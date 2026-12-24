@@ -1,5 +1,11 @@
-import type { BotDispatchPort } from "@/types/modules/ports/bot-dispatch"
+import type { BotDispatchPort, BotRunExchange } from "@/types/modules/ports/bot-dispatch"
+import { listPeerMessagesOfRuns, type PeerPartyKey } from "@/lib/db/peer-messages"
 import { getDb } from "@/lib/db/schema"
+
+const party = (key: PeerPartyKey, name: string): BotRunExchange["from"] => ({
+  kind: key.startsWith("bot:") ? "bot" : "squad",
+  name,
+})
 
 // The bot module's `bot-dispatch` provider. Each method imports its source on
 // first use, so a deployment with no bot installed does not load the control
@@ -67,5 +73,33 @@ export const port: BotDispatchPort = {
     for (const row of deliveries)
       cancelled += await cancelAcceptedBotDeliveries(row.installationId, row.id)
     return cancelled
+  },
+
+  // A reply is left out: its request already says how it ended.
+  runExchanges: async (runIds) =>
+    (await listPeerMessagesOfRuns(runIds)).flatMap((row) =>
+      row.kind === "reply"
+        ? []
+        : [
+            {
+              id: row.id,
+              kind: row.kind,
+              status: row.status,
+              from: party(row.fromKey, row.fromName),
+              to: party(row.toKey, row.toName),
+              ...(row.subject ? { subject: row.subject } : {}),
+              ...(row.sourceRunId ? { sourceRunId: row.sourceRunId } : {}),
+              ...(row.delegationRunId ? { delegationRunId: row.delegationRunId } : {}),
+              ...(row.targetRunId ? { targetRunId: row.targetRunId } : {}),
+              createdAt: row.createdAt,
+              ...(row.settledAt !== undefined ? { settledAt: row.settledAt } : {}),
+            },
+          ]
+    ),
+
+  runSpend: async (runId) => {
+    const { summarizeBotRunCost } = await import("../runtime/run-cost")
+    const { tokens, spentUsd, unpricedInvocations } = await summarizeBotRunCost(runId)
+    return { tokens, costUsd: spentUsd, partial: unpricedInvocations > 0 }
   },
 }

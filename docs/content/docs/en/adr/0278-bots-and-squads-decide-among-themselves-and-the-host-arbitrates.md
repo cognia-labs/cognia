@@ -5,7 +5,7 @@ description: "A Bot or Squad may ask another of its workspace for work, claim an
 
 # ADR 0278 — Bots and Squads decide among themselves, and the Host arbitrates
 
-**Status:** Accepted. The run record and directed messages are built. The collaboration map, task claiming, handovers and plan changes by members, and usage per model call follow; each says so here when it lands. Plan and evidence: `docs/plans/2026-12-23-bot-collaboration.md`, `docs/evidence/2026-12-23-bot-collaboration.md`.
+**Status:** Accepted. The run record, directed messages and the collaboration map are built. Task claiming, handovers and plan changes by members, and usage per model call follow; each says so here when it lands. Plan and evidence: `docs/plans/2026-12-23-bot-collaboration.md`, `docs/evidence/2026-12-23-bot-collaboration.md`.
 **Date:** 2026-12-24
 **Builds on:** [ADR-0174](./0174-the-bot-control-plane) (Bots, deliveries, executors), [ADR-0252](./0252-a-room-talks-a-squad-works-a-delegation-promises) (a delegation is a promise with its own run), [ADR-0243](./0243-a-run-acts-for-someone-and-says-who) (whose authority a run holds, and the run ledger)
 

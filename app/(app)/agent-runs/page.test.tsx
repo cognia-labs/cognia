@@ -16,10 +16,6 @@ jest.mock("@/components/agent-runs/agent-runs-panel", () => ({
   },
 }))
 
-jest.mock("@/components/attention/attention-panel", () => ({
-  AttentionSection: () => <div data-testid="attention-section">waiting</div>,
-}))
-
 beforeEach(() => {
   replace.mockReset()
   searchParams = new URLSearchParams()
@@ -32,18 +28,13 @@ describe("AgentRunsPage", () => {
     expect(screen.getByTestId("panel")).toBeInTheDocument()
   })
 
-  /**
-   * The navigation's badge on this page counts chat approvals, team gates and
-   * waiting fleet agents, none of which is a row of the run list (sidebar
-   * audit item 13): they are drawn above it, ahead of the runs.
-   */
-  it("draws what the badge counts above the run list", () => {
-    render(<AgentRunsPage />)
-    const waiting = screen.getByTestId("attention-section")
-    expect(
-      waiting.compareDocumentPosition(screen.getByTestId("panel")) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy()
+  /** The panel lists what waits; the page only says which agent a link was about. */
+  it("is the panel and nothing else, with the linked agent passed on", () => {
+    searchParams = new URLSearchParams("fleet=f1")
+    const { container } = render(<AgentRunsPage />)
+    expect(container.childElementCount).toBe(1)
+    expect(container.firstElementChild).toBe(screen.getByTestId("panel"))
+    expect(lastProps.highlightedFleetSessionId).toBe("f1")
   })
 
   it("passes ?run= / ?kind= / ?status= through to the panel", () => {

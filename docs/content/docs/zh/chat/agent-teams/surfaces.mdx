@@ -10,13 +10,13 @@ ADR-0140 移除了 `/agent-teams/workspace` 工作区。小队作为对话的执
 <TLDR>
 - **配置面**在设置的 Squads 小节：库导航条、带花名册与溯源与派生动作的详情面板，以及模板画廊。
 - **运行面**在 `/squads`：一个舰队控制台，选中的小队有自己的视图（带启动、暂停、恢复与停止的页眉，然后是 Overview、Runs、Board 标签页）。编辑小队会在页面上的抽屉里打开同一个设置面板。
-- **单次运行的详情**在 `/agent-runs`，当该行是一次小队运行时会多出三个仅限小队的标签页（Coordination、Report、Operations）。
+- **单次运行的详情**在 `/agent-runs`，当该行是一次小队运行时会多出两个仅限小队的标签页（Coordination、Operations）。
 - **组合器芯片**把一段对话绑定到某支小队，存在 `sessions.squadId` 上。
 - `/agent-teams` 和 `/agent-teams/workspace` 是指向 `/squads` 的客户端跳转，自身什么都不渲染。
 </TLDR>
 
 <StatGrid>
-  <Stat label="运行详情标签页" value="6 + 3" hint="overview · activity · changes · tests · artifacts · approvals，小队运行行上再加 coordination · report · operations" />
+  <Stat label="运行详情标签页" value="6 + 2" hint="overview · activity · changes · tests · artifacts · approvals，小队运行行上再加 coordination · operations" />
   <Stat label="选中小队的标签页" value="3" hint="overview、runs 与 board；未选中时手机端提供 overview 与 squads" />
   <Stat label="模板行动作" value="7" hint="Use · Edit · Duplicate · Publish · Export package · Fork · Delete" />
   <Stat label="墓碑路由" value="3" hint="/agent-teams、/agent-teams/workspace 与 /me/agent-teams-settings，全部跳到 /squads" />
@@ -150,17 +150,45 @@ flowchart TD
 
 ## `/agent-runs`
 
-运行驾驶舱列出每一次执行运行，并在详情窗格中打开其中一次。六个标签页恒定存在：Overview、Activity、Changes、Tests、Artifacts 和 Approvals。另外三个只在该行是一次小队运行时出现，由 `isSquadRun` 依据 `row.kind === "team"` 判定。把它们提供给一次直聊或工作流运行，得到的是一个永远为空的小节，而不是一项能力。
+运行驾驶舱列出每一次执行运行，并在详情窗格中打开其中一次。六个标签页恒定存在：Overview、Activity、Changes、Tests、Artifacts 和 Approvals。另外两个只在该行是一次小队运行时出现，由 `isSquadRun` 依据 `row.kind === "team"` 判定。把它们提供给一次直聊或工作流运行，得到的是一个永远为空的小节，而不是一项能力。
 
 | 小队标签页 | 渲染什么 | 复用什么 |
 | --- | --- | --- |
-| **Coordination** | 该小队进行中的共识轮次与委派 | `ConsensusPanel` 与 `DelegationsPanel`，两者都显式传入 `teamId` |
-| **Report** | KPI 卡片、token 消耗、任务时间线与一个插件槽位 | `activity-report` 下的四个组件 |
+| **Coordination** | 这次运行的协作过程（地图、依赖图、时间线或列表）、发给成员的指令后来怎样了、一个插件槽位，以及该小队进行中的共识轮次与委派 | 基于 `useRunCollaboration` 的 `RunAtlas`；`ConsensusPanel` 与 `DelegationsPanel`，两者都显式传入 `teamId` |
 | **Operations** | 持久运行时的操作，并链接到编辑器、终端与浏览器 | `DurableOperations`，显式传入 `runId` |
 
-三者都通过 `row.sourceId` 而不是 `runId` 解析小队运行。团队运行还活着的时候，那一行可能是从 broker 来的，既没有 `runId` 也没有任何允许的动作。三者也都带有一个独立的「不在这台设备上」空状态，因为手机只同步 `executionRuns`，别的都不同步。
+两者都通过 `row.sourceId` 而不是 `runId` 解析小队运行。团队运行还活着的时候，那一行可能是从 broker 来的，既没有 `runId` 也没有任何允许的动作。读不到这次运行的记录时，两者都会明说，而不是画出一张空图：空图等于说没有人做过任何事。
 
-Report 标签页会明说它展示的报告是该小队的最新一份，而不是钉在这次运行上的那一份，因为运行时目前还不会为单次运行盖出报告。
+共识轮次与委派的上方有一行说明，指出它们是该小队最新的内容，因为两者都不钉在某一次运行上。
+
+### 页面与答复区
+
+页面布局与 `/squads`、`/bots` 一致：一个管理页头、一条 `19rem` 的列表栏和一个详情窗格（`components/agent-runs/`）。
+
+- **列表栏**（`RunListPane`）先列等你处理的运行，归在「等你处理」下，问题写在运行名称下面。其余运行排在后面。每一行的类型、状态和开始时间各只说一次。不属于列表中任何运行的决定，例如某个对话的工具调用，也放在这一组（`AttentionRows`）。
+- **页眉**（`RunMasthead`）写出运行名称，并带有它此刻接受的操作：暂停、恢复、重试和停止。标签页紧贴在下面。
+- **答复区**（`RunDock`）在每个标签页上都停在窗格底部。运行要问的都在这里：小队审阅、交付决定、其他 Bot 和小队的请求、Bot 审批、工具审批，以及普通提问。给运行中的任务发消息的输入框也在这里，处理结果的回执也在这里。答复区可以收成一行，那一行仍会写出问题。
+
+问题里的每个选项是一张卡片，附一句它会做什么（`DecisionDeck`）。只剩一个选项时会直接选中。恢复决策里只有**终止**这一个结束运行的入口，因为对运行时来说，拒绝和终止是同一个结果。
+
+### 一次运行的协作过程
+
+`RunAtlas`（`components/agent-runs/atlas/`）用四种视图展示一次小队运行，它们共用选中项、搜索、筛选和所看的时刻。
+
+| 视图 | 展示什么 |
+| --- | --- |
+| **地图** | 每个工作阶段一座岛。成员站在自己工作的阶段上，没有任务的成员站在一旁。连线是刚说过的话和刚完成的交接。边缘的码头是这次运行的来源，以及它请求过的 Bot 与小队 |
+| **依赖** | 哪个任务在等哪个任务，由 ELK 排布。已完成的分支可以收起，任务超过 40 个时默认收起 |
+| **时间线** | 每位成员一条泳道，每次开始单独一段；上方是等人处理的时间，泳道之间是消息与交接 |
+| **列表** | 同样的内容排成表格，窄窗格里是卡片。手机默认打开这一视图 |
+
+- **阶段** 来自计划：统筹成员拆分任务时为阶段命名。没有阶段名的运行按依赖深度显示为「第 1 步」等。
+- **画出来的都是记录。** 视图是这次运行自身事件日志（`agentTeamTrajectory`）、各次尝试与成果的投影，不调用任何模型。`lib/execution/atlas/model.ts` 负责构建，`atlasFrame(atlas, at)` 回答运行在任一时刻的样子，**回放** 就是沿着它一步步走。回放只移动画面，不会重新执行任何东西。
+- **不知道的就说不知道。** 某个运行时没有上报的用量写作「至少」，进行中的尝试写作「做完后统计」；早于计划记录的运行会说明任务名取自现在的看板。
+- **总花费** 写在本次用量旁边：这次运行加上与它相连的每一次 Bot 与小队运行，每个只算一次。
+- **成果** 按任务列出，打开时才读取正文，最多 60,000 个字符。
+
+在宿主上，hook 从已知的最后一条记录开始实时读取数据库。已配对设备通过现有的 `execution_run_detail` 命令向宿主询问，运行进行中每 3 秒一次，页面隐藏时不询问。宿主不再应答时，最后的画面会保留，并有一行说明。一次运行与哪些 Bot、小队交换过消息，由 Bot 平面经 `bot-dispatch` 端口回答（ADR-0278）。
 
 上面点到的两个面板正是为此才接受 `teamId` prop。省略它时它们会退回 `activeTeamId`，而那个字段只有 `createTeam` 会写、又没有任何东西持久化它，于是驾驶舱会渲染出本次会话中恰好最后创建的那支小队。参见 [数据模型与 Store](./data-model) 里的 selector 说明。
 

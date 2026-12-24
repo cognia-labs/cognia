@@ -3,7 +3,8 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { completeBotRunStep } from "@/lib/db/bot-run-steps"
 import { recordBotInvocationCost } from "@/lib/bot/runtime/run-cost"
-import { readExecutionRunDetailSources } from "./run-detail-source"
+import { createAgentTeamRun, putAgentTeamEvidenceContent } from "@/lib/db/agent-team-runtime"
+import { readExecutionRunDetailForDevice, readExecutionRunDetailSources } from "./run-detail-source"
 
 const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(restoreDb)
@@ -110,6 +111,62 @@ it("summarizes a Bot run's model spend from its cost ledger, and omits it when n
     spentUsd: 0.25,
     unpricedInvocations: 1,
     invocations: 2,
+    tokens: 1212,
+  })
+})
+
+describe("a paired device's read", () => {
+  beforeEach(async () => {
+    await createAgentTeamRun({
+      id: "run",
+      teamId: "team",
+      objective: "Fix",
+      status: "running",
+      priority: 0,
+      decisionVersion: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await getDb().executionRuns.put({
+      id: "execution:team:run",
+      kind: "team",
+      sourceId: "run",
+      title: "Fix",
+      status: "running",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+  })
+
+  it("is the run detail unless it asks for the collaboration", async () => {
+    await expect(readExecutionRunDetailForDevice({ runId: "execution:team:run" })).resolves.toEqual(
+      expect.objectContaining({ run: expect.objectContaining({ id: "execution:team:run" }) })
+    )
+    const answer = await readExecutionRunDetailForDevice({
+      runId: "execution:team:run",
+      collaborationAfter: 0,
+    })
+    expect(answer).toEqual({
+      events: [],
+      interrupts: [],
+      collaboration: expect.objectContaining({ cursor: 0, complete: true }),
+    })
+  })
+
+  it("opens a material, and answers an unknown one or run with nothing", async () => {
+    await putAgentTeamEvidenceContent(
+      { id: "e1", runId: "run", taskId: "t1", kind: "outcome", title: "Done", createdAt: 1 },
+      "Fixed"
+    )
+    const open = (runId: string, materialId: string) =>
+      readExecutionRunDetailForDevice({ runId, materialId })
+    await expect(open("execution:team:run", "e1")).resolves.toMatchObject({
+      material: { text: "Fixed", truncated: false },
+    })
+    await expect(open("execution:team:run", "e2")).resolves.toEqual({ events: [], interrupts: [] })
+    await expect(open("missing", "e1")).resolves.toEqual({ events: [], interrupts: [] })
+    await expect(open("", "e1")).rejects.toThrow("runId")
   })
 })
 

@@ -14,6 +14,8 @@ describe("the bot manifest", () => {
       "connectorInbound",
       "desktopEvent",
       "hostEvent",
+      "runExchanges",
+      "runSpend",
       "watchDesktopEventTypes",
       "workflowCompleted",
     ])

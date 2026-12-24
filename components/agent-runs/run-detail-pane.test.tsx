@@ -23,7 +23,7 @@ jest.mock("@/components/agent/external-agent/sandbox-run-receipt", () => ({
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import { interruptTitleOf, RunDetailPane } from "./run-detail-pane"
+import { RunDetailPane } from "./run-detail-pane"
 import type { RunControlActions } from "@/hooks/agent-runs/use-agent-run-actions"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 import type { RunDetailProjection } from "@/lib/execution/run-detail-model"
@@ -248,9 +248,62 @@ describe("RunDetailPane", () => {
     expect(screen.getByText("detail.noTests")).toBeVisible()
     expect(screen.queryByText("tests.passed")).not.toBeInTheDocument()
   })
+  /** It used to stand between the masthead and the tabs, and scrolled away with them. */
+  it("answers questions in the dock under every tab, and opens it again for another one", async () => {
+    const ask = (id: string) => {
+      detailState.interrupts = [
+        { id, type: "tool_approval", status: "pending", title: `Run ${id}`, toolName: "Bash" },
+      ]
+      detailState.run = {
+        id: "run-1",
+        currentRevision: 1,
+        latestSnapshot: { pendingInterrupt: { id }, allowedActions: ["approve", "deny", "stop"] },
+      }
+    }
+    ask("one")
+    const actions = makeActions()
+    const { rerender } = render(<RunDetailPane row={row()} actions={actions} />)
+    const dock = screen.getByTestId("run-dock")
+    const question = within(dock).getByRole("region", { name: "Run one" })
+    expect(question).toHaveTextContent("Bash")
+    // The masthead keeps only what controls the run.
+    const masthead = screen.getByTestId("run-masthead")
+    expect(within(masthead).getAllByRole("button")).toHaveLength(1)
+    expect(within(masthead).getByRole("button", { name: "actions.stop" })).toBeEnabled()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("tab", { name: /tabs\.changes/ }))
+    expect(question).toBeVisible()
+    await user.click(within(dock).getByRole("button", { name: "dock.collapse" }))
+    expect(question).not.toBeVisible()
+
+    ask("two")
+    rerender(<RunDetailPane row={row()} actions={actions} />)
+    expect(within(dock).getByRole("region", { name: "Run two" })).toBeVisible()
+    await user.click(within(dock).getByRole("button", { name: "actions.deny" }))
+    expect(actions.dispatch).toHaveBeenCalledWith(expect.anything(), "deny", {
+      reviewedRun: detailState.run,
+    })
+  })
+
+  it("names a question this device never received by what the snapshot says", () => {
+    detailState.run = {
+      id: "run-1",
+      currentRevision: 1,
+      latestSnapshot: {
+        pendingInterrupt: { id: "x", title: "Approval required" },
+        allowedActions: ["approve"],
+      },
+    }
+    render(<RunDetailPane row={row()} actions={makeActions()} />)
+    const question = screen.getByTestId("run-question")
+    expect(question).toHaveTextContent("Approval required")
+    expect(within(question).getAllByRole("button")).toHaveLength(1)
+  })
+
   it("scrolls the tab strip on a narrow screen instead of widening the page", () => {
     render(<RunDetailPane row={row()} actions={makeActions()} />)
-    expect(screen.getByRole("tablist")).toHaveClass("max-w-full", "overflow-x-auto")
+    expect(screen.getByRole("tablist")).toHaveClass("sticky", "overflow-x-auto")
   })
 
   it("shows what one agent asks of another above the verbs that answer it (ADR-0278)", async () => {
@@ -273,7 +326,7 @@ describe("RunDetailPane", () => {
       },
     }
     render(<RunDetailPane row={row({ kind: "delegation" })} actions={makeActions()} />)
-    const region = screen.getByRole("region", { name: "peerRequest.title" })
+    const region = screen.getByRole("region", { name: "Planners → Reviewer: Review" })
     expect(within(region).getByText("Planners → Reviewer: Review")).toBeVisible()
     expect(within(region).getByText("Look for races")).toBeVisible()
     expect(screen.getAllByRole("button", { name: "actions.approve" })).toHaveLength(1)
@@ -305,7 +358,8 @@ describe("RunDetailPane", () => {
       },
     }
     render(<RunDetailPane row={row({ kind: "bot" })} actions={makeActions()} />)
-    const region = screen.getByRole("region", { name: "botApproval.commandTitle" })
+    const region = screen.getByRole("region", { name: "Run tests" })
+    expect(within(region).getByText("botApproval.commandTitle")).toBeVisible()
     expect(within(region).getByText(/pnpm test --runInBand/)).toBeVisible()
     expect(within(region).getByText("botApproval.command")).toBeVisible()
     expect(within(region).queryByText("botApproval.publication")).not.toBeInTheDocument()
@@ -397,7 +451,7 @@ describe("RunDetailPane", () => {
     }
     const actions = makeActions()
     render(<RunDetailPane row={row({ kind: "bot", allowedActions: ["stop"] })} actions={actions} />)
-    const region = screen.getByRole("region", { name: "botApproval.title" })
+    const region = screen.getByTestId("bot-approval")
     expect(within(region).getByTestId("approval-diff")).toHaveTextContent("old codenew code")
     expect(within(region).getByText("swe-2-medium")).toBeVisible()
     expect(within(region).getByText(/Exact review text/)).toBeVisible()
@@ -460,9 +514,9 @@ describe("RunDetailPane", () => {
       },
     }
     const { unmount } = render(<RunDetailPane row={row({ kind: "bot" })} actions={makeActions()} />)
-    const region = screen.getByRole("region", { name: "botApproval.title" })
+    const region = screen.getByTestId("bot-approval")
     const badge = within(region).getByText("botApproval.risk.high")
-    expect(badge).toHaveAttribute("data-variant", "destructive")
+    expect(badge).toHaveAttribute("data-tone", "danger")
     unmount()
 
     const [first] = detailState.interrupts as Array<Record<string, unknown>>
@@ -1149,32 +1203,6 @@ it("formats past start and completion timestamps as elapsed time", () => {
   )
   expect(screen.getAllByText(/5 minutes ago/).length).toBeGreaterThanOrEqual(2)
   expect(screen.queryByText(/Overdue/)).not.toBeInTheDocument()
-})
-
-describe("interruptTitleOf", () => {
-  const t = ((key: string) => `t:${key}`) as never
-
-  it("translates a Router + Fusion approval by its kind", () => {
-    expect(
-      interruptTitleOf(
-        { type: "fusion_approval", title: "workspace_apply", subject: { kind: "workspace_apply" } },
-        t
-      )
-    ).toBe("t:approvals.fusionApproval.workspace_apply")
-    expect(interruptTitleOf({ type: "fusion_approval", title: "scope_expansion" }, t)).toBe(
-      "t:approvals.fusionApproval.scope_expansion"
-    )
-  })
-
-  it("names a kind this build has no words for, instead of showing the code", () => {
-    expect(interruptTitleOf({ type: "fusion_approval", title: "future_kind" }, t)).toBe(
-      "t:approvals.fusionApproval.other"
-    )
-  })
-
-  it("shows every other interrupt's own title", () => {
-    expect(interruptTitleOf({ type: "tool_approval", title: "Bash" }, t)).toBe("Bash")
-  })
 })
 
 test("mounts private acceptance history for the selected source run", () => {

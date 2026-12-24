@@ -40,31 +40,5 @@
     "running": "工作中",
     "start": "启动中"
   },
-  "report": {
-    "checkpoints": {
-      "toggle": "检查点时间线"
-    },
-    "emptyCheckpoints": "本次运行尚未记录任何检查点。",
-    "kpi": {
-      "duration": "时长",
-      "escalations": "升级次数",
-      "successRate": "成功率",
-      "tokens": "总 Token"
-    },
-    "pluginSlot": {
-      "placeholder": "插件可在此渲染自定义分析。可从插件市场安装。"
-    },
-    "status": "状态：{status}",
-    "taskline": {
-      "empty": "未记录委派分段。",
-      "title": "任务时间线",
-      "tooltip": "{title} · {start} → {end}"
-    },
-    "title": "执行报告",
-    "tokenBurn": {
-      "empty": "尚未记录 Token 使用。",
-      "title": "Token 消耗"
-    }
-  },
   "runsTitle": "运行记录"
 }

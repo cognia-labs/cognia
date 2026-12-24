@@ -1,21 +1,21 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
-import { ReportPluginSlot, PluginReportSlotPlaceholder } from "./report-plugin-slot"
-import { buildReport } from "@/lib/storybook/fixtures/agent-team"
+import { ReportPluginSlot } from "./report-plugin-slot"
 
 const meta = {
   title: "Agent/Workspace/ActivityReport/ReportPluginSlot",
   component: ReportPluginSlot,
-  args: { report: buildReport() },
+  args: {
+    teamId: "team-1",
+    runId: "run-1",
+    status: "completed",
+    completedTasks: 3,
+    totalTokens: 5900,
+  },
 } satisfies Meta<typeof ReportPluginSlot>
 
 export default meta
 type Story = StoryObj<typeof meta>
 
-// No plugin contributes to the slot → muted placeholder fallback.
+// Empty until a plugin contributes to the slot.
 export const Default: Story = {}
-
-// The standalone fallback card on its own.
-export const Placeholder: Story = {
-  render: () => <PluginReportSlotPlaceholder />,
-}

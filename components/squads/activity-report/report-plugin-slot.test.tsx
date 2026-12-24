@@ -1,71 +1,38 @@
 /**
  * @jest-environment jsdom
  */
-import React from "react"
 import { render, screen } from "@testing-library/react"
-
-jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 
 jest.mock("@/components/plugins/plugin-extension-slot", () => ({
   PluginExtensionSlot: ({
     point,
     context,
-    fallback,
   }: {
     point: string
     context?: Record<string, unknown>
-    fallback?: React.ReactNode
-  }) => (
-    <div data-testid={`slot-${point}`} data-context={JSON.stringify(context)}>
-      {fallback}
-    </div>
-  ),
+  }) => <div data-testid={`slot-${point}`} data-context={JSON.stringify(context)} />,
 }))
 
 import { ReportPluginSlot } from "./report-plugin-slot"
-import type { TeamExecutionReport } from "@cognia/plugin-contract/types/agent/agent-team"
 
-const baseReport = {
-  id: "r1",
+const run = {
   teamId: "t1",
+  runId: "r1",
   status: "completed",
-  checkpoints: [],
-  createdAt: new Date(),
-  updatedAt: new Date(),
-} as TeamExecutionReport
+  completedTasks: 3,
+  totalTokens: 4200,
+} as const
 
 describe("ReportPluginSlot", () => {
-  it("mounts the agent.team.report extension slot with ids + redacted aggregates", () => {
-    const report = {
-      ...baseReport,
-      traceSessionId: "trace_9",
-      summary: {
-        completedTasks: 3,
-        failedTasks: 0,
-        cancelledTasks: 0,
-        delegatedTasks: 0,
-        blockedTasks: 0,
-        approvalsRequested: 0,
-        retries: 0,
-        totalTokens: 4200,
-        nextActions: [],
-      },
-    } as TeamExecutionReport
-    render(<ReportPluginSlot report={report} />)
+  it("mounts the agent.team.report extension slot with ids and aggregates of the run", () => {
+    render(<ReportPluginSlot {...run} />)
     const slot = screen.getByTestId("slot-agent.team.report")
-    const ctx = JSON.parse(slot.getAttribute("data-context") ?? "{}")
-    expect(ctx).toMatchObject({
+    expect(JSON.parse(slot.getAttribute("data-context") ?? "{}")).toEqual({
       teamId: "t1",
       reportId: "r1",
       status: "completed",
-      traceSessionId: "trace_9",
       completedTasks: 3,
       totalTokens: 4200,
     })
-  })
-
-  it("renders the placeholder fallback when no analytics renderer is registered", () => {
-    render(<ReportPluginSlot report={baseReport} />)
-    expect(screen.getByTestId("report-plugin-slot-placeholder")).toBeInTheDocument()
   })
 })

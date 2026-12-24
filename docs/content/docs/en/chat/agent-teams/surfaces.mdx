@@ -12,13 +12,13 @@ Its six tabs moved to the surfaces that already owned those responsibilities.
 <TLDR>
 - **Configuration** lives in the Squads section of Settings: the library rail, a detail panel with roster, provenance and derive actions, and the template gallery.
 - **Runtime** lives on `/squads`: a fleet console whose selected Squad gets its own view (masthead with start, pause, resume and stop, then Overview, Runs and Board tabs). Editing a Squad opens the same Settings panel in a drawer over the page.
-- **Per-run detail** lives on `/agent-runs`, which gains three Squad-only tabs (Coordination, Report, Operations) when the row is a Squad run.
+- **Per-run detail** lives on `/agent-runs`, which gains two Squad-only tabs (Coordination, Operations) when the row is a Squad run.
 - **The composer chip** binds a conversation to a Squad, stored on `sessions.squadId`.
 - `/agent-teams` and `/agent-teams/workspace` are client-side redirects to `/squads` and render nothing.
 </TLDR>
 
 <StatGrid>
-  <Stat label="Run-detail tabs" value="6 + 3" hint="overview · activity · changes · tests · artifacts · approvals, plus coordination · report · operations on a Squad run" />
+  <Stat label="Run-detail tabs" value="6 + 2" hint="overview · activity · changes · tests · artifacts · approvals, plus coordination · operations on a Squad run" />
   <Stat label="Selected Squad tabs" value="3" hint="overview, runs and board; with nothing selected the phone offers overview and squads" />
   <Stat label="Template row actions" value="7" hint="Use · Edit · Duplicate · Publish · Export package · Fork · Delete" />
   <Stat label="Tombstone routes" value="3" hint="/agent-teams, /agent-teams/workspace and /me/agent-teams-settings, all redirecting to /squads" />
@@ -152,17 +152,45 @@ The phone (`SquadsMobileBody`) has two levels. With nothing selected it is the l
 
 ## `/agent-runs`
 
-The run cockpit lists every execution run and opens one in a detail pane. Six tabs are always present: Overview, Activity, Changes, Tests, Artifacts and Approvals. Three more appear only when the row is a Squad run, which `isSquadRun` decides by `row.kind === "team"`. Offering them on a direct-chat or workflow run would be a permanently empty section rather than a capability.
+The run cockpit lists every execution run and opens one in a detail pane. Six tabs are always present: Overview, Activity, Changes, Tests, Artifacts and Approvals. Two more appear only when the row is a Squad run, which `isSquadRun` decides by `row.kind === "team"`. Offering them on a direct-chat or workflow run would be a permanently empty section rather than a capability.
 
 | Squad tab | Renders | Reuses |
 | --- | --- | --- |
-| **Coordination** | The open consensus rounds and delegations for the Squad | `ConsensusPanel` and `DelegationsPanel`, both given an explicit `teamId` |
-| **Report** | KPI cards, token burn, the task line and a plugin slot | The four `activity-report` components |
+| **Coordination** | The collaboration of this run as a map, a dependency graph, a timeline or a list, what became of the instructions sent to its members, a plugin slot, then the Squad's open consensus rounds and delegations | `RunAtlas` over `useRunCollaboration`; `ConsensusPanel` and `DelegationsPanel`, both given an explicit `teamId` |
 | **Operations** | Durable-runtime operations, with links out to the editor, terminal and browser | `DurableOperations`, given an explicit `runId` |
 
-All three resolve the Squad run by `row.sourceId`, never by `runId`. While a team run is live the row can arrive from the broker with no `runId` and no allowed actions at all. All three also carry a distinct "not on this device" empty state, because a phone syncs `executionRuns` and nothing else.
+Both resolve the Squad run by `row.sourceId`, never by `runId`. While a team run is live the row can arrive from the broker with no `runId` and no allowed actions at all. Both say so when the run's record cannot be read, instead of showing an empty picture: an empty map would claim nobody did anything.
 
-The Report tab says out loud that the report it shows is the latest for the Squad rather than one pinned to this run, because the runtime does not yet stamp a per-run report.
+The consensus rounds and delegations stand under a line saying they are the Squad's latest, because neither is pinned to a run.
+
+### The page and its answer dock
+
+The page is laid out like `/squads` and `/bots`: a management header, a `19rem` rail and a detail pane (`components/agent-runs/`).
+
+- **The rail** (`RunListPane`) lists what waits for a person first, under **Needs you**, with the question under the run's name. The other runs follow. A row names the kind, the state and the start once each. Decisions that belong to no run of this list, such as a chat's tool call, stand in the same group (`AttentionRows`).
+- **The masthead** (`RunMasthead`) names the run and carries the verbs it accepts now: pause, resume, retry and stop. The tabs hang from it.
+- **The answer dock** (`RunDock`) stays at the bottom of the pane on every tab. Everything a run asks stands there: Squad reviews, delivery decisions, requests from other Bots and Squads, Bot approvals, tool approvals and plain questions. The box that sends a message to a running run is in the same place, as is the receipt of what was done. The dock can be folded to one line that still names the question.
+
+A choice inside a question is a card with a line on what it does (`DecisionDeck`). When only one choice is left it is already picked. **Terminate** is the one way to end a run from a recovery decision, because declining and terminating are the same outcome to the runtime.
+
+### The collaboration of a run
+
+`RunAtlas` (`components/agent-runs/atlas/`) shows one Squad run in four views that share their selection, search, filters and moment in time.
+
+| View | Shows |
+| --- | --- |
+| **Map** | One island per work stage. Members stand on the stage they work on, and those without a task stand apart. Lines are what was just said or handed over. Docks at the edge are the runs this one came from and the Bots and Squads it asked |
+| **Dependencies** | Which task waits for which, laid out by ELK. Finished branches can be folded, and are folded from 40 tasks on |
+| **Timeline** | A lane per member with every start on its own, what waited for a person above them, messages and handovers between lanes |
+| **List** | The same facts as a table, or as cards in a narrow pane. A phone starts here |
+
+- **Stages** come from the plan. The Lead names a stage when it splits the work. A run without stage names shows its steps by dependency depth, as "Step 1" and so on.
+- **Everything drawn is a record.** The view is a projection of the run's own event log (`agentTeamTrajectory`), its attempts and its results. No model is called. `lib/execution/atlas/model.ts` builds it and `atlasFrame(atlas, at)` answers how the run stood at any moment, which is what **Replay** steps through. Replay moves the picture only and runs nothing again.
+- **Unknown stays unknown.** An amount some runtime did not report reads "at least", a running attempt reads "counted when it finishes", and a run from before plans were recorded says that its task names come from the board as it is now.
+- **What it all cost** stands beside the run's own usage: the run together with every Bot and Squad run linked to it, each counted once.
+- **Results** are listed by task. Their text is read when one is opened, up to 60,000 characters.
+
+On the Host the hook reads the database live, from the last record it knows. A paired device asks its Host through the existing `execution_run_detail` command, every 3 seconds while the run is going, and not while the page is hidden. When the Host stops answering, the last picture stays with a line saying so. Which Bots and Squads a run exchanged messages with is answered by the Bot plane through the `bot-dispatch` port (ADR-0278).
 
 Both panels named above take a `teamId` prop for exactly this reason. Omitted, they fall back to `activeTeamId`, which only `createTeam` writes and nothing persists, so the cockpit would otherwise render whatever Squad happened to be created last in the session. See the selector notes in [Data Model & Store](./data-model).
 

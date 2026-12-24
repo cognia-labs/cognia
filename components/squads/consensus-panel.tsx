@@ -25,7 +25,6 @@ import { VoteIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
@@ -131,43 +130,53 @@ export function ConsensusPanel({ teamId }: ConsensusPanelProps = {}) {
   )
 
   return (
-    <Card className="space-y-3 p-4" data-testid="consensus-panel">
-      <p className="flex items-center gap-2 text-sm font-medium">
-        <VoteIcon className="size-4 text-muted-foreground" aria-hidden />
-        {t("title")}
-      </p>
-      <p className="text-xs text-muted-foreground">{t("description")}</p>
-      {/* Rendered, not hidden, when the roster is empty: "there is nobody to
-          vote as" and "this panel has no voter concept" look identical once the
-          control disappears, and the first is the one an operator can fix. */}
-      <div className="flex items-center gap-2">
-        <Label htmlFor="consensus-voter" className="shrink-0 text-xs text-muted-foreground">
-          {t("voteAs")}
-        </Label>
-        <Select
-          value={voterId ?? ""}
-          onValueChange={setVoterOverride}
-          disabled={roster.length === 0}
-        >
-          <SelectTrigger
-            id="consensus-voter"
-            className="h-8 w-56"
-            data-testid="consensus-voter-picker"
-          >
-            <SelectValue placeholder={t("voteAsEmpty")} />
-          </SelectTrigger>
-          <SelectContent>
-            {roster.map((tm) => (
-              <SelectItem key={tm.id} value={tm.id}>
-                {tm.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+    <section
+      aria-label={t("title")}
+      className="space-y-2 rounded-md border px-3 py-2"
+      data-testid="consensus-panel"
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h3 className="flex items-center gap-1.5 text-xs font-medium">
+          <VoteIcon className="size-3.5 text-muted-foreground" aria-hidden />
+          {t("title")}
+        </h3>
+        <p className="text-xs text-muted-foreground">
+          {t(ordered.length === 0 ? "empty" : "description")}
+        </p>
+        {/* Only where there is something to vote on, and then also with an empty
+            roster: "there is nobody to vote as" and "this panel has no voter
+            concept" look identical once the control disappears, and the first
+            is the one an operator can fix. */}
+        {ordered.some((row) => row.status === "open") ? (
+          <div className="ml-auto flex items-center gap-2">
+            <Label htmlFor="consensus-voter" className="shrink-0 text-xs text-muted-foreground">
+              {t("voteAs")}
+            </Label>
+            <Select
+              value={voterId ?? ""}
+              onValueChange={setVoterOverride}
+              disabled={roster.length === 0}
+            >
+              <SelectTrigger
+                id="consensus-voter"
+                size="sm"
+                className="w-48 text-xs"
+                data-testid="consensus-voter-picker"
+              >
+                <SelectValue placeholder={t("voteAsEmpty")} />
+              </SelectTrigger>
+              <SelectContent>
+                {roster.map((tm) => (
+                  <SelectItem key={tm.id} value={tm.id}>
+                    {tm.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        ) : null}
       </div>
-      {ordered.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{t("empty")}</p>
-      ) : (
+      {ordered.length > 0 && (
         <ScrollArea className="max-h-[420px] pr-1">
           <div className="space-y-3">
             {ordered.map((row) => (
@@ -262,6 +271,6 @@ export function ConsensusPanel({ teamId }: ConsensusPanelProps = {}) {
           setPendingResolve(null)
         }}
       />
-    </Card>
+    </section>
   )
 }

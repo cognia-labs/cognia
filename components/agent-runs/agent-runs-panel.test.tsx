@@ -6,6 +6,7 @@ import {
   buildCockpitFacets,
   type CockpitFilter,
 } from "@/lib/execution/cockpit-model"
+import type { AttentionItem } from "@/lib/attention/types"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 
 // Namespace-aware so the status pill (which scopes to `agentRuns.status`)
@@ -41,6 +42,31 @@ jest.mock("./run-detail-pane", () => ({
 let compact = false
 jest.mock("@/hooks/ui/use-compact-layout", () => ({
   useCompactLayout: () => compact,
+}))
+let tablet = false
+jest.mock("@/hooks/ui/use-breakpoint", () => ({
+  ...jest.requireActual("@/hooks/ui/use-breakpoint"),
+  useBreakpoint: () => (compact ? "mobile" : tablet ? "tablet" : "desktop"),
+}))
+
+let attention: AttentionItem[] = []
+jest.mock("@/hooks/attention/use-attention", () => ({
+  useAttentionItems: () => attention,
+}))
+jest.mock("@/components/attention/attention-panel", () => ({
+  AttentionRows: ({
+    items,
+    highlightedFleetSessionId,
+  }: {
+    items: AttentionItem[]
+    highlightedFleetSessionId?: string
+  }) => (
+    <ul data-testid="attention-rows" data-highlighted={highlightedFleetSessionId}>
+      {items.map((item) => (
+        <li key={item.id}>{item.title}</li>
+      ))}
+    </ul>
+  ),
 }))
 
 // The real one is a Drawer below `md`; the point under test is which surface
@@ -114,6 +140,8 @@ beforeEach(() => {
   cockpit = state()
   lastOptions = undefined
   compact = false
+  tablet = false
+  attention = []
 })
 
 describe("AgentRunsPanel", () => {
@@ -121,8 +149,8 @@ describe("AgentRunsPanel", () => {
     render(<AgentRunsPanel onSelect={jest.fn()} />)
     const list = screen.getByRole("list", { name: "title" })
     expect(within(list).getByText("Chat run")).toBeInTheDocument()
-    expect(within(list).getByText("status.running")).toBeInTheDocument()
-    expect(within(list).getByText("kind.agentTurn")).toBeInTheDocument()
+    const item = within(list).getByRole("button", { name: /Chat run/ })
+    expect(item).toHaveTextContent("status.running · kind.agentTurn · 5 minutes ago")
   })
 
   /** The whole point of the rewrite: kinds the old view model could not carry. */
@@ -135,8 +163,8 @@ describe("AgentRunsPanel", () => {
     render(<AgentRunsPanel onSelect={jest.fn()} />)
     // Scoped to the list: the kind dropdown offers every filter kind too.
     const list = screen.getByRole("list", { name: "title" })
-    expect(within(list).getByText("kind.delegation")).toBeInTheDocument()
-    expect(within(list).getByText("kind.job")).toBeInTheDocument()
+    expect(within(list).getByRole("button", { name: /Deleg.*kind\.delegation/ })).toBeVisible()
+    expect(within(list).getByRole("button", { name: /Job.*kind\.job/ })).toBeVisible()
   })
 
   it("lists a delegation's attempts under the delegation, indented", () => {
@@ -164,7 +192,7 @@ describe("AgentRunsPanel", () => {
       .getAllByText(/Fix it|Attempt 1\/2/)
       .map((label) => label.closest("[data-depth]")!)
     expect(items.map((item) => item.getAttribute("data-depth"))).toEqual(["0", "1"])
-    expect(within(items[0] as HTMLElement).getByText("kind.delegation")).toBeInTheDocument()
+    expect(items[0]).toHaveTextContent("kind.delegation")
     expect((items[1] as HTMLElement).style.paddingLeft).toBe("1.75rem")
   })
 
@@ -181,7 +209,7 @@ describe("AgentRunsPanel", () => {
     cockpit = state({ rows: [scheduled], allRows: [scheduled] })
     render(<AgentRunsPanel onSelect={jest.fn()} />)
     const list = screen.getByRole("list", { name: "title" })
-    expect(within(list).getByText("kind.scheduled")).toBeInTheDocument()
+    expect(list).toHaveTextContent("kind.scheduled")
     expect(screen.queryByText("some-product-task-type")).not.toBeInTheDocument()
   })
 
@@ -198,30 +226,30 @@ describe("AgentRunsPanel", () => {
   it("reports the status counts on the filter chips", () => {
     cockpit = state({ statusCounts: { running: 2, waiting: 1, failed: 3, finished: 0 } })
     render(<AgentRunsPanel onSelect={jest.fn()} />)
-    const failedTab = screen.getByRole("tab", { name: /filters\.failed/ })
-    expect(failedTab).toHaveTextContent("3")
+    expect(screen.getByRole("radio", { name: /filters\.failed/ })).toHaveTextContent("3")
   })
 
-  it("puts the status axis in the page header's view tabs", () => {
+  it("filters from the rail, under the console header the other pages have", () => {
     const onStatusGroup = jest.fn()
-    render(<AgentRunsPanel onSelect={jest.fn()} onStatusGroup={onStatusGroup} />)
+    render(
+      <AgentRunsPanel
+        onSelect={jest.fn()}
+        onStatusGroup={onStatusGroup}
+        onFilterKind={jest.fn()}
+        statusGroup="failed"
+      />
+    )
     const header = screen.getByTestId("agent-runs-header")
     expect(header).toHaveAttribute("data-variant", "management")
-    const tabs = within(header).getByRole("tablist", { name: "filters.statusLabel" })
-    expect(within(tabs).getByRole("tab", { name: /^filters\.all/ })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
-    // Radix tabs activate on mouse-down, not click.
-    fireEvent.mouseDown(within(tabs).getByRole("tab", { name: /filters\.failed/ }))
-    expect(onStatusGroup).toHaveBeenCalledWith("failed")
-  })
-
-  it("keeps the kind select in the header's view bar", () => {
-    render(<AgentRunsPanel onSelect={jest.fn()} onFilterKind={jest.fn()} />)
-    expect(
-      within(screen.getByTestId("agent-runs-header")).getByLabelText("filters.kindLabel")
-    ).toBeInTheDocument()
+    expect(header).toHaveTextContent('summary:{"total":1,"live":1}')
+    const rail = screen.getByTestId("run-list-pane")
+    const status = within(rail).getByRole("radiogroup", { name: "filters.statusLabel" })
+    expect(within(status).getByRole("radio", { name: /filters\.failed/ })).toBeChecked()
+    expect(within(rail).getByLabelText("filters.kindLabel")).toBeInTheDocument()
+    fireEvent.click(within(status).getByRole("radio", { name: /filters\.waiting/ }))
+    // Pressing the pressed one again releases the axis.
+    fireEvent.click(within(status).getByRole("radio", { name: /filters\.failed/ }))
+    expect(onStatusGroup.mock.calls).toEqual([["waiting"], ["all"]])
   })
 
   it("selects by RUN id so an IM card's deep link resolves", () => {
@@ -284,15 +312,16 @@ describe("AgentRunsPanel", () => {
   it("blames a filter only when the reader can release one", () => {
     cockpit = state({ rows: [], allRows: [] })
     const { rerender } = render(<AgentRunsPanel onSelect={jest.fn()} />)
-    expect(screen.getByText("empty")).toBeInTheDocument()
+    const said = () => screen.getByTestId("agent-runs-empty").textContent
+    expect(said()).toBe("empty")
 
     cockpit = state({ rows: [], allRows: [row()] })
     rerender(<AgentRunsPanel onSelect={jest.fn()} statusGroup="failed" onStatusGroup={jest.fn()} />)
-    expect(screen.getByText("emptyFiltered")).toBeInTheDocument()
+    expect(said()).toBe("emptyFiltered")
 
     // Same empty list, but the kind is pinned by the host and has no control.
     rerender(<AgentRunsPanel onSelect={jest.fn()} filterKind="team" />)
-    expect(screen.getByText("empty")).toBeInTheDocument()
+    expect(said()).toBe("empty")
   })
 
   /** "Select a run" beside an empty list asks for something nobody can do. */
@@ -367,7 +396,7 @@ describe("AgentRunsPanel", () => {
         />
       )
 
-      const chip = screen.getByRole("tab", { name: new RegExp(`^filters\\.${group}`) })
+      const chip = screen.getByRole("radio", { name: new RegExp(`^filters\\.${group}`) })
       const shown = Number(/(\d+)$/.exec(chip.textContent ?? "")?.[1] ?? 0)
       const rendered = within(screen.getByRole("list", { name: "title" })).queryAllByRole(
         "button"
@@ -387,8 +416,10 @@ describe("AgentRunsPanel", () => {
     cockpit = fromJournal(journal, { kind: "team" })
     render(<AgentRunsPanel onSelect={jest.fn()} filterKind="team" />)
 
-    expect(screen.getByRole("tab", { name: /^filters\.all/ })).toHaveTextContent(/^filters\.all$/)
-    expect(screen.getByText("empty")).toBeInTheDocument()
+    expect(screen.getByRole("radio", { name: /^filters\.all/ })).toHaveTextContent(
+      /^filters\.all0$/
+    )
+    expect(screen.getByTestId("agent-runs-empty")).toHaveTextContent("empty")
   })
 
   it("explains an empty journal in the list itself on a narrow screen", () => {
@@ -461,14 +492,92 @@ describe("AgentRunsPanel", () => {
     expect(onSelect).toHaveBeenCalledWith(null)
   })
 
-  it("shows a live marker for queued and waiting work, not only running", () => {
-    const rows = [
-      row({ rowId: "a", nativeId: "a", status: "queued", label: "Queued run" }),
-      row({ rowId: "b", nativeId: "b", status: "done", label: "Finished run" }),
-    ]
-    cockpit = state({ rows, allRows: rows })
+  it("is the list alone on a tablet, where a rail would starve the detail", () => {
+    tablet = true
+    cockpit = state({ selectedRow: row() })
+    render(<AgentRunsPanel selectedId="run-1" onSelect={jest.fn()} />)
+    expect(within(screen.getByTestId("detail-drawer")).getByTestId("detail")).toBeInTheDocument()
+    expect(screen.queryByTestId("agent-runs-detail")).not.toBeInTheDocument()
+  })
+
+  it("puts what the host adds above the list", () => {
+    render(<AgentRunsPanel onSelect={jest.fn()} notice={<p>Approve on this phone</p>} />)
+    const notice = screen.getByText("Approve on this phone")
+    expect(
+      notice.compareDocumentPosition(screen.getByTestId("run-list-pane")) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+})
+
+/**
+ * The navigation's badge on this page counts chat approvals, team gates and
+ * waiting fleet agents too, none of which is a run of the list (sidebar audit
+ * item 13). They used to be a block of cards above the page's own header.
+ */
+describe("what waits for a person", () => {
+  const asking = row({ rowId: "journal:ask", nativeId: "ask", runId: "ask", label: "Ship it" })
+  const runItem = {
+    id: "run:ask:i1",
+    source: "run",
+    kind: "run-approval",
+    title: "budget_extension",
+    runId: "ask",
+    interrupt: {
+      id: "i1",
+      type: "squad_budget",
+      title: "budget_extension",
+      reviewKind: "budget_extension",
+    },
+  } as unknown as AttentionItem
+  const chatItem = {
+    id: "chat:r1",
+    source: "chat",
+    kind: "chat-tool-approval",
+    title: "Bash",
+  } as unknown as AttentionItem
+
+  beforeEach(() => {
+    cockpit = state({ rows: [row(), asking], allRows: [row(), asking] })
+    attention = [runItem, chatItem]
+  })
+
+  it("comes first, each run once, with its question under its name", () => {
+    const onSelect = jest.fn()
+    render(<AgentRunsPanel onSelect={onSelect} highlightedFleetSessionId="f1" />)
+    const group = screen.getByRole("region", { name: "needsYou" })
+    expect(within(group).getByRole("heading")).toHaveTextContent("needsYou2")
+    const question = within(group).getByRole("button", { name: /Ship it/ })
+    expect(question).toHaveTextContent("review.kinds.budget_extension.title")
+    fireEvent.click(question)
+    expect(onSelect).toHaveBeenCalledWith("ask")
+    // What is no run of this list keeps its own row, and is not repeated.
+    const others = within(group).getByTestId("attention-rows")
+    expect(others).toHaveTextContent(/^Bash$/)
+    expect(others).toHaveAttribute("data-highlighted", "f1")
+    expect(screen.getAllByText("Ship it")).toHaveLength(1)
+    expect(within(screen.getByRole("list", { name: "title" })).getAllByRole("button")).toHaveLength(
+      1
+    )
+  })
+
+  it("keeps a waiting run's row when a filter hides it from the list", () => {
+    cockpit = state({ rows: [row()], allRows: [row(), asking] })
     render(<AgentRunsPanel onSelect={jest.fn()} />)
-    expect(screen.getAllByText("live")).toHaveLength(1)
+    expect(screen.getByTestId("attention-rows")).toHaveTextContent("budget_extensionBash")
+  })
+
+  it("leaves what is not of this Squad or Bot to the page that counts it", () => {
+    render(<AgentRunsPanel onSelect={jest.fn()} embedded filterKind="team" teamId="t1" />)
+    expect(screen.queryByTestId("attention-rows")).not.toBeInTheDocument()
+    expect(screen.getByRole("region", { name: "needsYou" })).toHaveTextContent("Ship it")
+  })
+
+  it("does not say the list is empty when every run is waiting", () => {
+    cockpit = state({ rows: [asking], allRows: [asking] })
+    render(<AgentRunsPanel onSelect={jest.fn()} />)
+    expect(screen.queryByTestId("agent-runs-empty")).not.toBeInTheDocument()
+    expect(screen.queryByText("otherRuns")).not.toBeInTheDocument()
   })
 })
 
@@ -532,18 +641,18 @@ describe("the origin filter", () => {
     cockpit = state({ rows: [remote], allRows: [remote] })
     render(<AgentRunsPanel onSelect={jest.fn()} />)
     const list = screen.getByRole("list", { name: "title" })
-    expect(within(list).getByText(/originActor/)).toBeInTheDocument()
+    expect(list).toHaveTextContent(/originActor/)
   })
 })
 
 it("renders past run starts as elapsed time instead of overdue deadlines", () => {
   cockpit.rows = [row({ startedAt: Date.now() - 300_000 })]
   render(<AgentRunsPanel onSelect={jest.fn()} />)
-  expect(screen.getByText("5 minutes ago")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: /5 minutes ago/ })).toBeInTheDocument()
   expect(screen.queryByText("Overdue")).not.toBeInTheDocument()
 })
 
-it("wraps the shared status filters inside a narrow embedded Bot panel", () => {
+it("keeps the shared status filters inside a narrow embedded Bot panel", () => {
   const onStatusGroup = jest.fn()
   render(
     <AgentRunsPanel
@@ -554,8 +663,8 @@ it("wraps the shared status filters inside a narrow embedded Bot panel", () => {
       onSelect={jest.fn()}
     />
   )
-  const tabs = screen.getByRole("tablist", { name: "filters.statusLabel" })
-  expect(tabs).toHaveClass("flex-wrap")
-  fireEvent.click(within(tabs).getByRole("tab", { name: /filters.failed/ }))
+  const controls = screen.getByTestId("agent-runs-embedded-controls")
+  expect(screen.queryByTestId("agent-runs-header")).not.toBeInTheDocument()
+  fireEvent.click(within(controls).getByRole("radio", { name: /filters.failed/ }))
   expect(onStatusGroup).toHaveBeenCalledWith("failed")
 })

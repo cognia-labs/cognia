@@ -1,41 +1,46 @@
 /** @jest-environment jsdom */
-
 import { render, screen } from "@testing-library/react"
 
-jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
-    vars ? `${key}:${JSON.stringify(vars)}` : key,
-}))
+import type { RunCollaborationState } from "@/hooks/agent-runs/use-run-collaboration"
+import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
+import { atlasApprovalFixture, atlasSourceFixture } from "./atlas/atlas-fixture"
+import { isSquadRun, RunCoordinationTab } from "./run-coordination-tab"
 
-let teamRun: { id: string; teamId: string } | undefined
-let receipts: Array<{ id: string; status: string }> = []
-jest.mock("@/hooks/data", () => ({
-  useClientLiveQuery: (_fn: unknown, _deps: unknown, fallback: unknown) =>
-    Array.isArray(fallback) ? receipts : teamRun,
+const mockCollaboration = jest.fn<RunCollaborationState, [string | undefined]>()
+jest.mock("@/hooks/agent-runs/use-run-collaboration", () => ({
+  useRunCollaboration: (runId?: string) => mockCollaboration(runId),
 }))
-jest.mock("@/lib/db/agent-team-runtime", () => ({
-  getAgentTeamRun: jest.fn(),
-  listAgentTeamSteeringReceipts: jest.fn(),
+let mockMobile = false
+jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => mockMobile }))
+const mockAtlas = jest.fn()
+jest.mock("./atlas/run-atlas", () => ({
+  RunAtlas: (props: object) => {
+    mockAtlas(props)
+    return <div data-testid="atlas" />
+  },
 }))
-
-const consensusTeamIds: (string | undefined)[] = []
-const delegationTeamIds: (string | undefined)[] = []
+const mockTeams = jest.fn()
 jest.mock("@/components/squads/consensus-panel", () => ({
   ConsensusPanel: ({ teamId }: { teamId?: string }) => {
-    consensusTeamIds.push(teamId)
-    return <div data-testid="consensus-panel" />
+    mockTeams("consensus", teamId)
+    return null
   },
 }))
 jest.mock("@/components/squads/delegations-panel", () => ({
   DelegationsPanel: ({ teamId }: { teamId?: string }) => {
-    delegationTeamIds.push(teamId)
-    return <div data-testid="delegations-panel" />
+    mockTeams("delegations", teamId)
+    return null
+  },
+}))
+const mockReport = jest.fn()
+jest.mock("@/components/squads/activity-report/report-plugin-slot", () => ({
+  ReportPluginSlot: (props: object) => {
+    mockReport(props)
+    return null
   },
 }))
 
-import { isSquadRun, RunCoordinationTab } from "./run-coordination-tab"
-
-const row = (over: Record<string, unknown> = {}) =>
+const row = (over: Partial<UnifiedExecutionRow> = {}) =>
   ({
     rowId: "r1",
     kind: "team",
@@ -45,70 +50,99 @@ const row = (over: Record<string, unknown> = {}) =>
     source: "broker",
     sourceId: "atr-1",
     ...over,
-  }) as never
+  }) as UnifiedExecutionRow
+const ready = (patch = {}): RunCollaborationState => ({
+  status: "ready",
+  source: atlasSourceFixture(patch),
+})
 
-describe("isSquadRun", () => {
-  it("is true only for a team run", () => {
-    expect(isSquadRun(row())).toBe(true)
-    expect(isSquadRun(row({ kind: "workflow" }))).toBe(false)
-    expect(isSquadRun(row({ kind: "chat" }))).toBe(false)
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockMobile = false
+  mockCollaboration.mockReturnValue(ready())
+})
+
+it("only a Squad run has coordination", () => {
+  expect(isSquadRun(row())).toBe(true)
+  expect(isSquadRun(row({ kind: "workflow" }))).toBe(false)
+})
+
+/** While a run is live its row can come from the broker, which knows no execution run id. */
+it("finds the run from a row that has no runId", async () => {
+  const onAttend = jest.fn()
+  render(
+    <RunCoordinationTab
+      row={row({ runId: undefined })}
+      interrupts={[atlasApprovalFixture] as never}
+      onAttend={onAttend}
+    />
+  )
+  expect(mockCollaboration).toHaveBeenCalledWith("execution:team:atr-1")
+  await screen.findByTestId("atlas")
+  expect(mockAtlas).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      runId: "execution:team:atr-1",
+      initialView: "map",
+      stale: false,
+      approvals: [atlasApprovalFixture],
+      onAttend,
+    })
+  )
+  expect(mockTeams.mock.calls).toEqual([
+    ["consensus", "team-1"],
+    ["delegations", "team-1"],
+  ])
+  expect(mockReport).toHaveBeenCalledWith({
+    teamId: "team-1",
+    runId: "run-1",
+    status: "running",
+    completedTasks: 1,
+    totalTokens: 2_100,
   })
 })
 
-describe("RunCoordinationTab", () => {
-  beforeEach(() => {
-    consensusTeamIds.length = 0
-    delegationTeamIds.length = 0
-    teamRun = { id: "atr-1", teamId: "team-9" }
-    receipts = []
-  })
+it("a phone starts with the list", async () => {
+  mockMobile = true
+  render(<RunCoordinationTab row={row()} />)
+  await screen.findByTestId("atlas")
+  expect(mockAtlas).toHaveBeenLastCalledWith(expect.objectContaining({ initialView: "list" }))
+})
 
-  /**
-   * The trap `monitor-model` documents: while a team run is live the row can be
-   * `source: "broker"` with no `runId` at all, so a section keyed on `runId` is
-   * blank exactly while the run is worth looking at.
-   */
-  it("names the team from the run record, on a row that has no runId", () => {
-    render(<RunCoordinationTab row={row({ runId: undefined })} />)
-    expect(consensusTeamIds).toEqual(["team-9"])
-    expect(delegationTeamIds).toEqual(["team-9"])
-  })
+it("keeps showing what was read when the Host stops answering", async () => {
+  mockCollaboration.mockReturnValue({ status: "stale", source: atlasSourceFixture() })
+  render(<RunCoordinationTab row={row()} />)
+  await screen.findByTestId("atlas")
+  expect(mockAtlas).toHaveBeenLastCalledWith(expect.objectContaining({ stale: true }))
+})
 
-  /**
-   * Mobile syncs `executionRuns` and nothing else, so the team-run record is
-   * simply absent there. An empty consensus list would claim the run reached no
-   * decisions, which is a different statement.
-   */
-  it("says the record is not here rather than rendering an empty list", () => {
-    teamRun = undefined
-    render(<RunCoordinationTab row={row()} />)
-    expect(screen.getByTestId("run-coordination-unavailable")).toBeInTheDocument()
-    expect(screen.queryByTestId("consensus-panel")).not.toBeInTheDocument()
-  })
+/** An empty map would claim nobody did anything, which is a different statement. */
+it.each([
+  ["absent", /./],
+  ["failed", /./],
+] as const)("says why there is nothing to show: %s", (status, message) => {
+  mockCollaboration.mockReturnValue({ status } as RunCollaborationState)
+  render(<RunCoordinationTab row={row()} />)
+  expect(screen.getByTestId("run-coordination-unavailable")).toHaveTextContent(message)
+  expect(screen.queryByTestId("atlas")).not.toBeInTheDocument()
+})
 
-  it("renders durable message & steer receipt counts when receipts exist (F09/F12)", () => {
-    receipts = [
-      { id: "sr-1", status: "delivered" },
-      { id: "sr-2", status: "queued" },
-      { id: "sr-3", status: "rejected" },
-    ]
-    render(<RunCoordinationTab row={row()} />)
-    const banner = screen.getByTestId("run-coordination-receipts")
-    expect(banner.textContent).toContain('coordination.receiptsDelivered:{"count":1}')
-    expect(banner.textContent).toContain('coordination.receiptsQueued:{"count":1}')
-    expect(banner.textContent).toContain('coordination.receiptsExpired:{"count":1}')
-  })
-
-  it("counts a message the teammate acted on as acted on, not as refused", () => {
-    receipts = [
-      { id: "sr-1", status: "applied" },
-      { id: "sr-2", status: "applied" },
-      { id: "sr-3", status: "delivered" },
-    ]
-    render(<RunCoordinationTab row={row()} />)
-    const banner = screen.getByTestId("run-coordination-receipts")
-    expect(banner.textContent).toContain('coordination.receiptsApplied:{"count":2}')
-    expect(banner.textContent).toContain('coordination.receiptsDelivered:{"count":1}')
-    expect(banner.textContent).not.toContain("coordination.receiptsExpired")
-  })
+it("counts an instruction that was acted on as acted on, not as refused", () => {
+  const instruction = (id: string, status: string) => ({ id, status, at: 0 })
+  mockCollaboration.mockReturnValue(
+    ready({
+      instructions: [
+        instruction("1", "applied"),
+        instruction("2", "applied"),
+        instruction("3", "delivered"),
+        instruction("4", "queued"),
+      ],
+    })
+  )
+  render(<RunCoordinationTab row={row()} />)
+  const banner = screen.getByTestId("run-coordination-receipts")
+  expect([...banner.querySelectorAll('[data-slot="badge"]')].map((it) => it.textContent)).toEqual([
+    expect.stringContaining("2"),
+    expect.stringContaining("1"),
+    expect.stringContaining("1"),
+  ])
 })

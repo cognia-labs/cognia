@@ -22,9 +22,5 @@
     "run": "Run",
     "team": "Squad"
   },
-  "title": "Attention",
-  "section": {
-    "title": "Waiting on you",
-    "description": "The approvals, Squad gates and waiting agents the Agent Runs badge counts, from every surface."
-  }
+  "title": "Attention"
 }
