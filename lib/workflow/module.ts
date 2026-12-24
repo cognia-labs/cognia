@@ -90,6 +90,7 @@ export default defineHostModule({
     // sync-pull guard that prevents stale pulls from overwriting queued edits.
     "lib/workflow/remote/host-commands.ts",
     "lib/workflow/remote/host-writes.ts",
+    "lib/workflow/runs/human-input-source.ts",
     "lib/workflow/runs/run-href.ts",
     "lib/workflow/runs/run-inputs-request.ts",
     "lib/workflow/runs/step-breakdown.ts",

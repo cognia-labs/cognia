@@ -39,7 +39,7 @@ describe("human-input-notify", () => {
         body: "Contains foreground-only detail",
         dedupeKey: "hir_1",
         // The static run-detail route; `/workflows/<id>/runs/<runId>` is gone.
-        href: "/workflows/run?id=wf_1&runId=run_1",
+        href: "/workflows?form=hir_1",
       }),
       expect.objectContaining({ personalContext: expect.any(Object) })
     )

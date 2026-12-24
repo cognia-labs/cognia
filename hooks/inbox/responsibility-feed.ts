@@ -33,6 +33,7 @@ import { getRuntimeSnapshot, subscribeRuntimeSnapshot } from "@/lib/runtime/runt
 import { collectPages, isPage, type Page } from "@/lib/tauri/companion-paging"
 import { onTransportChange, transport } from "@/lib/tauri/transport-instance"
 import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
+import { listHostHumanInputRequests } from "@/lib/db/workflow-human-input"
 import {
   listPendingApprovals,
   listStoredApprovals,
@@ -366,6 +367,9 @@ class ResponsibilityFeed {
     this.query("workflowApprovals", listStoredApprovals, (rows) =>
       this.settle("workflowApprovals", rows)
     )
+    this.query("workflowForms", listHostHumanInputRequests, (rows) =>
+      this.settle("workflowForms", rows)
+    )
     this.query(
       "recoveries",
       () => getDb().connectorInboundJobs.where("status").equals("recovery_required").toArray(),
@@ -507,7 +511,7 @@ class ResponsibilityFeed {
     const local: ReadSource[] = ["drafts", "conversations", "goals"]
     return this.remote
       ? [...local, ...HOST_SOURCE_IDS]
-      : [...local, "tasks", "recoveries", "suggestions", "workflowApprovals"]
+      : [...local, "tasks", "recoveries", "suggestions", "workflowApprovals", "workflowForms"]
   }
 
   private rebuild(): void {

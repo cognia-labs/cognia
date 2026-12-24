@@ -8,6 +8,7 @@ import {
   registerPendingApproval,
   respondToApproval,
 } from "@/lib/workflow/runtime/approval-registry"
+import { localHumanInputSource } from "@/lib/workflow/runs/human-input-source"
 import {
   getResponsibilities,
   refreshResponsibilities,
@@ -73,6 +74,7 @@ beforeEach(async () => {
       db.connectorInboundJobs,
       db.radarReports,
       db.workflowWaitpoints,
+      db.workflowHumanInputRequests,
       db.sessions,
     ].map((table) => table.clear())
   )
@@ -157,6 +159,35 @@ describe("this device's queues", () => {
     open(local)
     await until(() => expect(ids(local)).toEqual(["hitl:workflow-approval:apr"]))
     await respondToApproval("apr", { decision: "approved", respondedBy: "me" })
+    await until(() => expect(ids(local)).toEqual([]))
+  })
+
+  it("lists the forms this device's workflows wait on, and only those for its person", async () => {
+    const form = (id: string, over: object = {}) => ({
+      id,
+      accountId: "a",
+      waitpointId: id,
+      status: "pending" as const,
+      runId: "run",
+      workflowId: "wf",
+      stepId: "ask",
+      title: "Release notes",
+      fields: [],
+      actions: [{ id: "send", label: "Send" }],
+      assignees: [{ kind: "initiator" as const }],
+      completionPolicy: { mode: "any" as const },
+      createdAt: 1,
+      expiresAt: Date.now() + 60_000,
+      updatedAt: 1,
+      ...over,
+    })
+    await getDb().workflowHumanInputRequests.bulkPut([
+      form("here"),
+      form("portal", { initiatorId: "someone" }),
+    ])
+    open(local)
+    await until(() => expect(ids(local)).toEqual(["hitl:workflow-form:here"]))
+    await localHumanInputSource.submit({ requestId: "here", actionId: "send", values: {} })
     await until(() => expect(ids(local)).toEqual([]))
   })
 

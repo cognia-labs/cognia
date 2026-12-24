@@ -15,35 +15,19 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
-import { uploadSessionAttachment } from "@/lib/companion/attachment-upload-client"
-import { transport } from "@/lib/tauri/transport-instance"
+import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
+import {
+  localHumanInputSource,
+  pairedHumanInputSource,
+  type HumanInputSource,
+} from "@/lib/workflow/runs/human-input-source"
 import { cn } from "@/lib/utils"
 import type {
+  AssignedHumanInputRequest,
   HumanInputAction,
   HumanInputField,
   HumanInputValue,
 } from "@/types/workflow/human-input"
-
-export interface PendingHumanInputRow {
-  id: string
-  status: "pending"
-  responded?: boolean
-  runId: string
-  workflowId: string
-  stepId: string
-  title: string
-  message?: string
-  fields: HumanInputField[]
-  actions: HumanInputAction[]
-  completionPolicy: { mode: "any" | "all" | "quorum"; count?: number }
-  createdAt: number
-  expiresAt: number
-}
-
-export const HUMAN_INPUT_EVENT_CHANNELS = [
-  "workflow://human-input-request",
-  "workflow://human-input-resolved",
-] as const
 
 function initialValue(field: HumanInputField): HumanInputValue {
   if (field.type === "boolean") return false
@@ -116,7 +100,9 @@ export function PendingHumanInputCard({
   linkedId?: string
 }) {
   const t = useTranslations("mobile.workflow.humanInput")
-  const [requests, setRequests] = useState<PendingHumanInputRow[]>([])
+  // The machine that runs the workflows holds the forms: a paired Host, or this one.
+  const source = useInboxWriteRoute() === "remote" ? pairedHumanInputSource : localHumanInputSource
+  const [requests, setRequests] = useState<AssignedHumanInputRequest[]>([])
   const [stale, setStale] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<Date>()
   // Answered on this card, so its absence from the list needs no explaining.
@@ -128,15 +114,9 @@ export function PendingHumanInputCard({
     const turn = Symbol()
     currentLoad.current = turn
     try {
-      const result = (await transport.call("workflow_human_input_list", {})) as {
-        requests: PendingHumanInputRow[]
-      }
+      const rows = await source.list()
       if (turn !== currentLoad.current) return
-      if (!Array.isArray(result?.requests)) {
-        setStale(true)
-        return
-      }
-      setRequests(result.requests)
+      setRequests(rows)
       setUpdatedAt(new Date())
       setStale(false)
     } catch {
@@ -144,21 +124,19 @@ export function PendingHumanInputCard({
     } finally {
       if (turn === currentLoad.current) currentLoad.current = null
     }
-  }, [])
+  }, [source])
 
   useEffect(() => {
     const kickoff = setTimeout(() => void reload(), 0)
-    const unsubs = HUMAN_INPUT_EVENT_CHANNELS.map((channel) =>
-      transport.subscribe(channel, () => void reload())
-    )
+    const unsubscribe = source.subscribe(() => void reload())
     window.addEventListener("online", reload)
     return () => {
       currentLoad.current = null
       clearTimeout(kickoff)
       window.removeEventListener("online", reload)
-      for (const unsubscribe of unsubs) unsubscribe()
+      unsubscribe()
     }
-  }, [reload])
+  }, [reload, source])
 
   // Opening the app from a notification can get here before the Host link is up,
   // and `online` does not fire then: the network was there all along.
@@ -168,7 +146,7 @@ export function PendingHumanInputCard({
     return () => clearTimeout(catchUp)
   }, [connected, reload])
 
-  const isLinked = (request: PendingHumanInputRow) => request.id === linkedId
+  const isLinked = (request: AssignedHumanInputRequest) => request.id === linkedId
   // A list that could not be read has its own message below.
   const linkedSettled =
     linkedId !== undefined &&
@@ -217,36 +195,37 @@ export function PendingHumanInputCard({
               linked={isLinked(request)}
               className={cn("space-y-3", isLinked(request) && "p-2")}
             >
-            {isLinked(request) ? <Badge variant="secondary">{t("linked")}</Badge> : null}
-            <div className="space-y-1">
-              <p className="text-sm font-medium leading-tight">{request.title}</p>
-              {request.message && (
-                <p className="text-xs text-muted-foreground whitespace-pre-wrap">
-                  {request.message}
-                </p>
+              {isLinked(request) ? <Badge variant="secondary">{t("linked")}</Badge> : null}
+              <div className="space-y-1">
+                <p className="text-sm font-medium leading-tight">{request.title}</p>
+                {request.message && (
+                  <p className="text-xs text-muted-foreground whitespace-pre-wrap">
+                    {request.message}
+                  </p>
+                )}
+              </div>
+              {request.responded ? (
+                <p className="text-xs font-medium text-muted-foreground">{t("responded")}</p>
+              ) : (
+                <HumanInputForm
+                  source={source}
+                  request={request}
+                  stale={stale}
+                  onResponse={(completed) => {
+                    // A pending snapshot taken before the mutation cannot undo its receipt.
+                    if (currentLoad.current) void reload()
+                    setAnsweredId(request.id)
+                    setRequests((current) =>
+                      completed
+                        ? current.filter((item) => item.id !== request.id)
+                        : current.map((item) =>
+                            item.id === request.id ? { ...item, responded: true } : item
+                          )
+                    )
+                  }}
+                  reload={reload}
+                />
               )}
-            </div>
-            {request.responded ? (
-              <p className="text-xs font-medium text-muted-foreground">{t("responded")}</p>
-            ) : (
-              <HumanInputForm
-                request={request}
-                stale={stale}
-                onResponse={(completed) => {
-                  // A pending snapshot taken before the mutation cannot undo its receipt.
-                  if (currentLoad.current) void reload()
-                  setAnsweredId(request.id)
-                  setRequests((current) =>
-                    completed
-                      ? current.filter((item) => item.id !== request.id)
-                      : current.map((item) =>
-                          item.id === request.id ? { ...item, responded: true } : item
-                        )
-                  )
-                }}
-                reload={reload}
-              />
-            )}
             </LinkedRow>
           </li>
         ))}
@@ -256,12 +235,14 @@ export function PendingHumanInputCard({
 }
 
 function HumanInputForm({
+  source,
   request,
   stale,
   onResponse,
   reload,
 }: {
-  request: PendingHumanInputRow
+  source: HumanInputSource
+  request: AssignedHumanInputRequest
   stale: boolean
   onResponse: (completed: boolean) => void
   reload: () => Promise<void>
@@ -289,7 +270,7 @@ function HumanInputForm({
     })
 
   const uploadFiles = useCallback(
-    async (request: PendingHumanInputRow, field: HumanInputField, input: HTMLInputElement) => {
+    async (request: AssignedHumanInputRequest, field: HumanInputField, input: HTMLInputElement) => {
       const files = input.files
       if (!files || files.length === 0) return
       const selected = Array.from(files).slice(0, field.type === "file-list" ? field.maxFiles : 1)
@@ -299,12 +280,10 @@ function HumanInputForm({
         const uploaded: string[] = []
         for (const file of selected) {
           const bytes = await readFileBytes(file)
-          const result = await uploadSessionAttachment(
-            `human-input:${request.id}`,
-            { name: file.name, mediaType: file.type || "application/octet-stream", bytes },
-            { onProgress: () => undefined }
+          const mediaType = file.type || "application/octet-stream"
+          uploaded.push(
+            await source.upload(request.id, field.id, { name: file.name, mediaType, bytes })
           )
-          uploaded.push(result.ref)
         }
         setValue(field.id, field.type === "file-list" ? uploaded : (uploaded[0] ?? null))
         clearUpload(field.id)
@@ -314,11 +293,11 @@ function HumanInputForm({
         toast.error(t("uploadFailedToast"))
       }
     },
-    [setValue, t]
+    [setValue, source, t]
   )
 
   const submit = useCallback(
-    async (request: PendingHumanInputRow, actionId: string) => {
+    async (request: AssignedHumanInputRequest, actionId: string) => {
       const values = Object.fromEntries(
         request.fields.map((field) => [field.id, requestValues[field.id] ?? initialValue(field)])
       ) as Record<string, HumanInputValue>
@@ -330,23 +309,19 @@ function HumanInputForm({
 
       setBusy(true)
       try {
-        const result = (await transport.call("workflow_human_input_submit", {
-          requestId: request.id,
-          actionId,
-          values,
-        })) as { ok?: boolean; completed?: boolean; reason?: string; message?: string } | null
-        if (!result?.ok) {
-          if (result?.reason === "not-found" || result?.reason === "not-pending") {
+        const result = await source.submit({ requestId: request.id, actionId, values })
+        if (!result.ok) {
+          if (result.reason === "not-found" || result.reason === "not-pending") {
             toast.info(t("goneToast"))
             void reload()
-          } else if (result?.reason === "already-submitted") {
+          } else if (result.reason === "already-submitted") {
             onResponse(false)
           } else {
-            toast.error(result?.message || t("submitRejectedToast"))
+            toast.error(result.message || t("submitRejectedToast"))
           }
           return
         }
-        onResponse(Boolean(result.completed))
+        onResponse(result.completed)
         if (result.completed) {
           toast.success(t("submittedToast"))
         } else {
@@ -358,7 +333,7 @@ function HumanInputForm({
         setBusy(false)
       }
     },
-    [reload, t, requestValues, onResponse]
+    [reload, source, t, requestValues, onResponse]
   )
 
   return (

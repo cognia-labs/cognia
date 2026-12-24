@@ -103,14 +103,14 @@
     "requiredError": "{field} is required.",
     "responded": "Response recorded; waiting for the remaining responders.",
     "selectPlaceholder": "Select an option",
-    "submitFailedToast": "Couldn't reach the desktop — try again.",
+    "submitFailedToast": "Couldn't send the response. Try again.",
     "submitRejectedToast": "The response was rejected.",
     "submittedToast": "Response submitted.",
     "uploadFailedToast": "The file failed validation or upload.",
     "uploading": "Scanning and uploading…",
     "waitingForOthersToast": "Response recorded; waiting for others.",
-    "linked": "From the notification you tapped",
-    "linkedSettled": "The form from the notification was already answered or has expired."
+    "linked": "The form you opened",
+    "linkedSettled": "The form you opened was already answered or has expired."
   },
   "landscapeHint": "Rotate for full graph",
   "libraryRun": {

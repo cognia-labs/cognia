@@ -3069,37 +3069,12 @@ async function workflowHumanInputList(
   payload: Record<string, unknown>
 ): Promise<{ requests: unknown[] }> {
   const callerDeviceId = callerDeviceIdFor("workflow_human_input_list", payload)
-  const { isHumanInputAssigned, listPendingHumanInputRequests } =
-    await import("@/lib/db/workflow-human-input")
-  const db = getDb()
-  const assigned = (await listPendingHumanInputRequests()).filter((request) =>
-    isHumanInputAssigned(request, companionHumanInputActor(callerDeviceId, request.initiatorId))
-  )
-  // Read only the verified caller's index keys. No submission values or identities
-  // of other responders travel with the form.
-  const actorId = companionHumanInputActor(callerDeviceId).id
-  // Dexie types keys() as scalar keys even for a compound index.
-  const keys = (await db.workflowHumanInputSubmissions
-    .where("[requestId+responderId]")
-    .anyOf(assigned.map((request) => [request.id, actorId]))
-    .keys()) as unknown as [string, string][]
-  const answered = new Set(keys.map(([requestId]) => requestId))
+  const { listAssignedHumanInputRequests } = await import("@/lib/db/workflow-human-input")
   return {
-    requests: assigned.map((request) => ({
-      id: request.id,
-      responded: answered.has(request.id),
-      status: request.status,
-      runId: request.runId,
-      workflowId: request.workflowId,
-      stepId: request.stepId,
-      title: request.title,
-      ...(request.message ? { message: request.message } : {}),
-      fields: request.fields,
-      actions: request.actions,
-      completionPolicy: request.completionPolicy,
-      createdAt: request.createdAt,
-      expiresAt: request.expiresAt,
-    })),
+    requests: await listAssignedHumanInputRequests(
+      companionHumanInputActor(callerDeviceId).id,
+      (request) => companionHumanInputActor(callerDeviceId, request.initiatorId)
+    ),
   }
 }
 

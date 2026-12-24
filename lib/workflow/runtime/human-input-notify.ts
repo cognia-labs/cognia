@@ -1,6 +1,6 @@
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 
-import { workflowRunHref } from "@/lib/workflow/runs/run-href"
+import { workflowRequestHref } from "@/lib/workflow/runs/workflow-push-tap"
 import type { WorkflowHumanInputRequest } from "@/types/workflow/human-input"
 import { emitCompanionEvent } from "./companion-run-events"
 
@@ -44,9 +44,9 @@ export async function notifyHumanInputRequested(
         level: "warning",
         title: request.title,
         ...(request.message ? { body: request.message } : {}),
-        // The run the request belongs to; paired devices answer it from their
-        // pending list, which the companion channels below keep current.
-        href: workflowRunHref(request.workflowId, request.runId),
+        // The form itself, on the Host as on a paired device, whose list of forms
+        // the companion channels below keep current.
+        href: workflowRequestHref("form", request.id),
         dedupeKey: request.id,
         directed: true,
         sourceRef: { kind: "workflow-human-input", id: request.id },

@@ -43,12 +43,18 @@ jest.mock("@/lib/companion/attachment-upload-client", () => ({
   uploadSessionAttachment: (...args: unknown[]) => uploadSessionAttachment(...args),
 }))
 
+let mockRoute = "remote"
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
+  useInboxWriteRoute: () => mockRoute,
+}))
+
 let mockConnection: string | null = null
 jest.mock("@/hooks/companion/use-connection-state", () => ({
   useConnectionState: () => mockConnection,
 }))
 
 import { PendingHumanInputCard } from "./pending-human-input-card"
+import { localHumanInputSource } from "@/lib/workflow/runs/human-input-source"
 
 const request = {
   id: "hir_1",
@@ -95,6 +101,7 @@ const request = {
 beforeEach(() => {
   jest.clearAllMocks()
   mockConnection = null
+  mockRoute = "remote"
   Element.prototype.scrollIntoView = jest.fn()
   subscriptions.clear()
   mockCall.mockImplementation(async (name: string) =>
@@ -179,8 +186,7 @@ describe("<PendingHumanInputCard />", () => {
     )
     expect(uploadSessionAttachment).toHaveBeenCalledWith(
       "human-input:hir_1",
-      expect.objectContaining({ name: "proof.png", mediaType: "image/png" }),
-      expect.any(Object)
+      expect.objectContaining({ name: "proof.png", mediaType: "image/png" })
     )
     expect(toastSuccess).toHaveBeenCalledWith("submittedToast")
     await waitFor(() => expect(screen.queryByText("Release review")).not.toBeInTheDocument())
@@ -362,5 +368,30 @@ describe("the form a tapped notification was about", () => {
     const view = render(<PendingHumanInputCard linkedId="hir_1" />)
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }))
     await waitFor(() => expect(view.container).toBeEmptyDOMElement())
+  })
+})
+
+describe("on the machine that runs the workflows", () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  it.each(["local", "unavailable"])("answers its own forms (%s)", async (route) => {
+    mockRoute = route
+    const waiting = { ...request, responded: false, fields: request.fields.slice(0, 1) }
+    jest.spyOn(localHumanInputSource, "list").mockResolvedValue([waiting])
+    jest.spyOn(localHumanInputSource, "subscribe").mockReturnValue(() => {})
+    const submit = jest
+      .spyOn(localHumanInputSource, "submit")
+      .mockResolvedValue({ ok: true, completed: true })
+    const user = userEvent.setup()
+    render(<PendingHumanInputCard linkedId="hir_1" />)
+    await user.type(await screen.findByLabelText(/Summary/), "Ready")
+    await user.click(screen.getByRole("button", { name: "Approve" }))
+    await waitFor(() => expect(screen.queryByText("Release review")).not.toBeInTheDocument())
+    expect(submit).toHaveBeenCalledWith({
+      requestId: "hir_1",
+      actionId: "approve",
+      values: { summary: "Ready" },
+    })
+    expect(mockCall).not.toHaveBeenCalled()
   })
 })

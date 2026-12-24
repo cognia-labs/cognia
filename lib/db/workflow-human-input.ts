@@ -1,4 +1,5 @@
 import type {
+  AssignedHumanInputRequest,
   HumanInputActor,
   HumanInputAssignee,
   HumanInputField,
@@ -138,6 +139,62 @@ export function getHumanInputRequest(id: string): Promise<WorkflowHumanInputRequ
 
 export async function listPendingHumanInputRequests(): Promise<WorkflowHumanInputRequest[]> {
   return getDb().workflowHumanInputRequests.where("status").equals("pending").sortBy("createdAt")
+}
+
+/** Who the person at the Host itself is on a request ({@link hostHumanInputActor}). */
+export const HOST_HUMAN_INPUT_RESPONDER = "local-user"
+
+/**
+ * The person at the Host itself. A run records who started it only when that
+ * came in from outside; one without such a record was started here, by hand, by
+ * a schedule or by an event, and "whoever started the run" is then this person.
+ */
+export function hostHumanInputActor(
+  request: Pick<WorkflowHumanInputRequest, "initiatorId">
+): HumanInputActor {
+  return {
+    id: HOST_HUMAN_INPUT_RESPONDER,
+    ...(request.initiatorId === undefined ? { isInitiator: true } : {}),
+  }
+}
+
+/**
+ * The pending requests `responderId` may answer, as they may see them: no
+ * values and no identities of other responders.
+ */
+export async function listAssignedHumanInputRequests(
+  responderId: string,
+  actorFor: (request: WorkflowHumanInputRequest) => HumanInputActor
+): Promise<AssignedHumanInputRequest[]> {
+  const assigned = (await listPendingHumanInputRequests()).filter((request) =>
+    isHumanInputAssigned(request, actorFor(request))
+  )
+  // Dexie types keys() as scalar keys even for a compound index.
+  const keys = (await getDb()
+    .workflowHumanInputSubmissions.where("[requestId+responderId]")
+    .anyOf(assigned.map((request) => [request.id, responderId]))
+    .keys()) as unknown as [string, string][]
+  const answered = new Set(keys.map(([requestId]) => requestId))
+  return assigned.map((request) => ({
+    id: request.id,
+    responded: answered.has(request.id),
+    status: "pending",
+    runId: request.runId,
+    workflowId: request.workflowId,
+    stepId: request.stepId,
+    title: request.title,
+    ...(request.message ? { message: request.message } : {}),
+    fields: request.fields,
+    actions: request.actions,
+    completionPolicy: request.completionPolicy,
+    createdAt: request.createdAt,
+    expiresAt: request.expiresAt,
+  }))
+}
+
+/** The forms the person at the Host itself may answer. */
+export function listHostHumanInputRequests(): Promise<AssignedHumanInputRequest[]> {
+  return listAssignedHumanInputRequests(HOST_HUMAN_INPUT_RESPONDER, hostHumanInputActor)
 }
 
 export async function listHumanInputSubmissions(

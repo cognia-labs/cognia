@@ -71,6 +71,26 @@ export interface WorkflowHumanInputRequest {
   finalActionId?: string
 }
 
+/** A pending request as one person who may answer it sees it: nothing about the others. */
+export interface AssignedHumanInputRequest extends Pick<
+  WorkflowHumanInputRequest,
+  | "id"
+  | "runId"
+  | "workflowId"
+  | "stepId"
+  | "title"
+  | "message"
+  | "fields"
+  | "actions"
+  | "completionPolicy"
+  | "createdAt"
+  | "expiresAt"
+> {
+  status: "pending"
+  /** They answered already; the request still waits for others. */
+  responded: boolean
+}
+
 export interface WorkflowHumanInputSubmission {
   id: string
   requestId: string

@@ -207,7 +207,24 @@ export async function uploadPortalHumanInputFile(input: {
   bytes: Uint8Array
   now?: number
 }) {
-  const request = await ownedRequest(input)
+  return storeHumanInputUpload({
+    ...input,
+    request: await ownedRequest(input),
+    responderId: input.actor.subjectId ?? input.actor.externalSubjectKey,
+  })
+}
+
+/** Inspect, encrypt and keep a file for one field; the `ref` is what a submission carries. */
+export async function storeHumanInputUpload(input: {
+  request: WorkflowHumanInputRequest
+  responderId: string
+  fieldId: string
+  name: string
+  declaredMediaType: string
+  bytes: Uint8Array
+  now?: number
+}) {
+  const { request, responderId } = input
   const field = request.fields.find((candidate) => candidate.id === input.fieldId)
   if (!field || (field.type !== "file" && field.type !== "file-list")) {
     throw new PortalHumanInputError(
@@ -237,10 +254,9 @@ export async function uploadPortalHumanInputFile(input: {
     throw new PortalHumanInputError("file_not_allowed", 415, "Human Input file type is not allowed")
   }
   const now = input.now ?? Date.now()
-  const responderId = input.actor.subjectId ?? input.actor.externalSubjectKey
   const retentionDays = field.sensitive ? (request.sensitiveRetentionDays ?? 30) : 30
   const promoted = await promoteHumanInputFile({
-    accountId: input.accountId,
+    accountId: request.accountId,
     requestId: request.id,
     responderId,
     fieldId: field.id,
