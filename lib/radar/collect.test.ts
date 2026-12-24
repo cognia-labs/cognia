@@ -340,6 +340,15 @@ describe("collectLocalObligations", () => {
       ["task:t1", "Scheduled task failed: Nightly — no disk"],
       ["task:t2", "Scheduled task stopped for an approval: Digest"],
     ])
+    // What a report tells a change by (G03): the state, not a text or time that moves on.
+    expect(items.map((item) => item.rev)).toEqual([
+      undefined,
+      "open",
+      "paused",
+      "acceptance",
+      "failed",
+      "approval",
+    ])
     expect(coverage).toEqual({ source: "obligation", status: "ok" })
   })
 

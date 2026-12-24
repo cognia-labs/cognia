@@ -1,12 +1,19 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
-import { render, screen } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { toast } from "sonner"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { RadarScheduleStatus } from "./radar-schedule-status"
 
 jest.mock("@/lib/scheduler/scheduler-db", () => ({
   schedulerDb: { getTask: jest.fn(), getTaskExecutions: jest.fn() },
 }))
+const mockResume = jest.fn()
+jest.mock("@/lib/scheduler/task-scheduler", () => ({
+  getTaskScheduler: () => ({ resumeTask: mockResume }),
+}))
+jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 const mockTask = schedulerDb.getTask as jest.Mock
 const mockRuns = schedulerDb.getTaskExecutions as jest.Mock
 
@@ -41,4 +48,33 @@ it("shows how the last run ended, and why it made no report (R13)", async () => 
     `Last run ${date} failed: no key`
   )
   expect(await show(task, [{ status: "running", startedAt: AT }])).toContain("in progress")
+})
+
+// G03: a schedule that did what it was asked to is not one somebody paused.
+it("says that it stopped because nothing was left, and turns on again", async () => {
+  const done = { ...run, output: { skipped: true, reason: "all-clear", coverage: [] } }
+  const text = await show({ ...task, status: "paused" }, [done])
+  expect(text).toContain(`Stopped ${date}: nothing was left open.`)
+  expect(text).not.toContain("paused in the scheduler")
+  expect(text).not.toContain("Last run")
+
+  render(<RadarScheduleStatus epoch={1} />)
+  mockResume.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("runs elsewhere"))
+  const button = await screen.findByRole("button", { name: "Turn on again" })
+  await userEvent.click(button)
+  expect(mockResume).toHaveBeenCalledWith("radar-report::singleton")
+  expect(toast.error).not.toHaveBeenCalled()
+  await userEvent.click(button)
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("Could not turn the schedule on again: runs elsewhere")
+  )
+})
+
+it("names what a run without a report could not read", async () => {
+  const coverage = [{ source: "gmail", status: "unavailable", reason: "not-connected" }]
+  const text = await show(task, [
+    { ...run, output: { skipped: true, reason: "unchanged", coverage } },
+  ])
+  expect(text).toContain("nothing was new since the last report")
+  expect(text).toContain("Gmail could not be read: it is not connected")
 })

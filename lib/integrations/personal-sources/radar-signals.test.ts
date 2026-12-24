@@ -539,6 +539,26 @@ describe("what a source gave, and what it did not (R03-R07)", () => {
     ])
   })
 
+  // G03: a report is made for what is new, and the time of an item alone is not.
+  it("gives a meeting the same state until its time or its conflicts change", async () => {
+    const read = async (events: unknown[], now = NOW) =>
+      (
+        await collectExternalRadarSignals({
+          enabledSources: { "google-calendar": true },
+          now,
+          timeZone: "Asia/Shanghai",
+          deps: gcalEvents(events as never),
+        })
+      ).items.map((item) => item.rev)
+    const call = { id: "g1", summary: "Board call", start: at(11), end: at(13) }
+    const [before] = await read([call])
+    expect(before).toEqual(expect.any(String))
+    expect(await read([{ ...call, summary: "Renamed" }], NOW + 60_000)).toEqual([before])
+    expect(await read([{ ...call, end: at(14) }])).not.toEqual([before])
+    const other = { id: "g2", summary: "Clash", start: at(12), end: at(14) }
+    expect((await read([call, other]))[0]).not.toBe(before)
+  })
+
   it("looks for conflicts in everything it read, then cuts the list and says by how much", async () => {
     const events = Array.from({ length: 14 }, (_, i) => ({
       id: `e${i}`,

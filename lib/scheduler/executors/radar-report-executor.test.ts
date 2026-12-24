@@ -1,9 +1,12 @@
 import { executeRadarReportTask, resendRadarNotice } from "./radar-report-executor"
-import { sendBriefingNotice } from "@/lib/radar/briefing-notice"
+import { sendAllClearNotice, sendBriefingNotice } from "@/lib/radar/briefing-notice"
 import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 
-jest.mock("@/lib/radar/briefing-notice", () => ({ sendBriefingNotice: jest.fn() }))
+jest.mock("@/lib/radar/briefing-notice", () => ({
+  sendAllClearNotice: jest.fn(),
+  sendBriefingNotice: jest.fn(),
+}))
 jest.mock("@/lib/radar/radar-runner", () => {
   class NoRadarModelError extends Error {}
   return { runRadarReport: jest.fn(), NoRadarModelError }
@@ -14,6 +17,7 @@ jest.mock("@cognia/logging", () => ({
 
 const mockRun = runRadarReport as jest.Mock
 const mockNotice = sendBriefingNotice as jest.Mock
+const mockAllClear = sendAllClearNotice as jest.Mock
 const task = { id: "t1" } as ScheduledTask
 const execution = { id: "e1", triggerSource: "schedule" } as TaskExecution
 const signal = new AbortController().signal
@@ -22,6 +26,7 @@ const delivery = { status: "delivered", eventType: "complete", updatedAt: 1, cha
 beforeEach(() => {
   jest.clearAllMocks()
   mockNotice.mockResolvedValue(delivery)
+  mockAllClear.mockResolvedValue(delivery)
 })
 
 describe("executeRadarReportTask", () => {
@@ -52,6 +57,21 @@ describe("executeRadarReportTask", () => {
       success: true,
       output: { skipped: true, reason: "sources-unavailable", coverage },
     })
+    expect(mockNotice).not.toHaveBeenCalled()
+  })
+
+  // G03: the scheduler stops the task on this output, and says nothing itself.
+  it("says that nothing is left open, now and when the notice is sent again", async () => {
+    mockRun.mockResolvedValue({ status: "skipped", reason: "all-clear" })
+    const result = await executeRadarReportTask(task, execution, signal)
+    expect(result).toEqual({
+      success: true,
+      output: { skipped: true, reason: "all-clear" },
+      delivery,
+    })
+    expect(mockAllClear).toHaveBeenCalledWith("e1", "t1")
+    await resendRadarNotice({ id: "e1", taskId: "t1", output: result.output } as TaskExecution)
+    expect(mockAllClear).toHaveBeenCalledTimes(2)
     expect(mockNotice).not.toHaveBeenCalled()
   })
 

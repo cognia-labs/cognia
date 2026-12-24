@@ -10,7 +10,12 @@ import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { saveManagedTask } from "@/lib/scheduler/managed-tasks"
 import { validateCronExpression } from "@/lib/scheduler/cron-parser"
-import type { ScheduledTask, TaskExecutionConfig, TaskNotificationConfig } from "@/types/scheduler"
+import type {
+  ScheduledTask,
+  TaskExecutionConfig,
+  TaskNotificationConfig,
+  TaskStopCondition,
+} from "@/types/scheduler"
 import {
   RADAR_REPORT_TASK_ID,
   type RadarScheduleSettings,
@@ -51,13 +56,40 @@ function defaultConfig(): TaskExecutionConfig {
   }
 }
 
+/** Met by a run that found nothing left to do (`all-clear` in `radar-runner.ts`). */
+const STOP_WHEN_CLEAR: TaskStopCondition = {
+  mode: "output-matches",
+  pattern: '"reason":"all-clear"',
+  matchCount: 1,
+}
+
+/** Paused by that condition, which saving the settings takes back; a pause by the person stays. */
+function stoppedWhenClear(task: ScheduledTask): boolean {
+  return (
+    task.status === "paused" &&
+    task.lastTerminalReason === "condition-met" &&
+    task.config?.stopCondition?.pattern === STOP_WHEN_CLEAR.pattern
+  )
+}
+
+/** The row's settings with the radar's own stop condition on or off; one the person set stays. */
+function configFor(
+  existing: ScheduledTask | null,
+  stopWhenClear: boolean | undefined
+): TaskExecutionConfig {
+  const { stopCondition, ...config } = existing?.config ?? defaultConfig()
+  const theirs = stopCondition?.pattern === STOP_WHEN_CLEAR.pattern ? undefined : stopCondition
+  const next = stopWhenClear ? STOP_WHEN_CLEAR : theirs
+  return next ? { ...config, stopCondition: next } : config
+}
+
 function defaultNotification(): TaskNotificationConfig {
   return { onStart: false, onComplete: false, onError: true }
 }
 
 function buildTask(
   cronExpression: string,
-  schedule: RadarScheduleSettings,
+  { schedule, stopWhenClear }: { schedule: RadarScheduleSettings; stopWhenClear?: boolean },
   existing: ScheduledTask | null
 ): ScheduledTask {
   const now = new Date()
@@ -69,8 +101,8 @@ function buildTask(
     trigger: { type: "cron", cronExpression, timezone: schedule.timezone },
     // What the row was built from, so a start can tell a setting that never
     // reached it from a time the person changed in the scheduler.
-    payload: { schedule },
-    config: existing?.config ?? defaultConfig(),
+    payload: { schedule, ...(stopWhenClear ? { stopWhenClear } : {}) },
+    config: configFor(existing, stopWhenClear),
     notification: existing?.notification ?? defaultNotification(),
     status: "active",
     tags: existing?.tags ?? ["radar", "insights"],
@@ -91,7 +123,7 @@ export interface SyncRadarCronResult {
 }
 
 export async function syncRadarCronToScheduler(
-  schedule: RadarScheduleSettings | undefined,
+  { schedule, stopWhenClear }: Pick<RadarSettings, "schedule" | "stopWhenClear">,
   enabled = true,
   scope: DatabaseScopeSnapshot = captureDatabaseScope()
 ): Promise<SyncRadarCronResult> {
@@ -121,10 +153,11 @@ export async function syncRadarCronToScheduler(
   const cronExpression = resolveRadarCron(schedule)
   if (cronExpression === null) return { action: "skipped" }
 
-  const next = buildTask(cronExpression, schedule, existing)
+  const next = buildTask(cronExpression, { schedule, stopWhenClear }, existing)
   scope.assertActive()
   if (existing) {
     await saveManagedTask(getTaskScheduler(), next, existing)
+    if (stoppedWhenClear(existing)) await getTaskScheduler().resumeTask(RADAR_REPORT_TASK_ID)
     return { action: "updated" }
   }
   await saveManagedTask(getTaskScheduler(), next, null)
@@ -148,12 +181,15 @@ export async function saveRadarSettings(
     { attentionRadar: settings },
     { scope: { db: getDb(), assertActive: () => scope.assertActive() } }
   )
-  return syncRadarCronToScheduler(schedule, settings.enabled, scope)
+  return syncRadarCronToScheduler(settings, settings.enabled, scope)
 }
 
-function sameSchedule(applied: unknown, wanted: RadarScheduleSettings | undefined): boolean {
-  const row = (applied ?? {}) as Partial<RadarScheduleSettings>
-  return (["mode", "customCron", "timezone"] as const).every((key) => row[key] === wanted?.[key])
+function builtFrom(row: ScheduledTask, { schedule, stopWhenClear }: RadarSettings): boolean {
+  const applied = (row.payload?.schedule ?? {}) as Partial<RadarScheduleSettings>
+  return (
+    (["mode", "customCron", "timezone"] as const).every((k) => applied[k] === schedule?.[k]) &&
+    (row.payload?.stopWhenClear === true) === (stopWhenClear === true)
+  )
 }
 
 /**
@@ -169,8 +205,8 @@ export async function reconcileRadarSchedule(): Promise<SyncRadarCronResult> {
   const db =
     typeof schedulerDb.pinned === "function" ? schedulerDb.pinned(scope.databaseName) : schedulerDb
   const existing = await db.getTask(RADAR_REPORT_TASK_ID)
-  if (wanted && existing && sameSchedule(existing.payload?.schedule, radar.schedule)) {
+  if (wanted && existing && builtFrom(existing, radar)) {
     return { action: "skipped" }
   }
-  return syncRadarCronToScheduler(radar?.schedule, wanted, scope)
+  return syncRadarCronToScheduler(radar ?? {}, wanted, scope)
 }

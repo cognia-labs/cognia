@@ -200,6 +200,7 @@
     },
     "reasons": {
       "already-sent": "该事件已通知过",
+      "already-told": "这些建议在之前的报告中已经提醒过",
       "delivery-target-missing": "该会话还没有可用的投递地址，需要机器人先在其中收到一条消息",
       "expired": "消息在发送前已过期",
       "held-as-draft": "已存为草稿，等待你批准",

@@ -1,4 +1,5 @@
-import { sendBriefingNotice } from "./briefing-notice"
+import { sendAllClearNotice, sendBriefingNotice } from "./briefing-notice"
+import { askedBefore } from "./suggestions"
 import { getRadarReport } from "@/lib/db/radar-reports"
 import { captureDatabaseScope } from "@/lib/db/schema"
 import { notifyWithReceipt } from "@/lib/notifications/runtime"
@@ -10,6 +11,10 @@ jest.mock("@/lib/i18n/runtime-translator", () => ({
     async () => (key: string, values?: { count?: number }) =>
       values?.count === undefined ? key : `${key}:${values.count}`
   ),
+}))
+jest.mock("./suggestions", () => ({
+  ...jest.requireActual("./suggestions"),
+  askedBefore: jest.fn(),
 }))
 jest.mock("@/lib/notifications/runtime", () => ({ notifyWithReceipt: jest.fn() }))
 jest.mock("@/lib/execution/personal-sink", () => ({
@@ -36,6 +41,7 @@ beforeEach(() => {
     .mocked(captureDatabaseScope)
     .mockReturnValue({ isActive: () => true, assertActive: () => undefined } as never)
   mockReport.mockResolvedValue(report)
+  jest.mocked(askedBefore).mockResolvedValue(new Map())
   mockNotify.mockResolvedValue({ id: "n", channels: { center: { status: "delivered" } } })
 })
 
@@ -96,6 +102,44 @@ it("sends nothing when no suggestion waits, or the report is gone", async () => 
     })
   }
   expect(mockNotify).not.toHaveBeenCalled()
+})
+
+// G03: the same reminder once, however many reports make the suggestion again.
+it("does not announce what already waits from an earlier report", async () => {
+  mockReport.mockResolvedValue({
+    ...report,
+    generatedAt: 9,
+    actionEvidence: [[0], [1], [2]],
+    sources: ["a", "b", "c"].map((id) => ({ id, source: "obligation", at: 1 })),
+  })
+  jest.mocked(askedBefore).mockResolvedValue(new Map([["obligation|a|1", "open"]]))
+  await sendBriefingNotice("r/1", "t1")
+  expect(mockNotify.mock.calls[0][0].title).toBe("notify.briefingTitle:1")
+  expect(askedBefore).toHaveBeenCalledWith(9)
+
+  mockNotify.mockClear()
+  jest.mocked(askedBefore).mockResolvedValue(
+    new Map([
+      ["obligation|a|1", "open"],
+      ["obligation|b|1", "open"],
+    ])
+  )
+  expect(await sendBriefingNotice("r/1", "t1")).toMatchObject({
+    status: "skipped",
+    channels: [{ reason: "already-told" }],
+  })
+  expect(mockNotify).not.toHaveBeenCalled()
+})
+
+it("says that the schedule stopped, where it is turned on again", async () => {
+  await sendAllClearNotice("e1", "t1")
+  expect(mockNotify.mock.calls[0][0]).toMatchObject({
+    title: "notify.allClearTitle",
+    body: "notify.allClearBody",
+    directed: true,
+    href: "/settings?section=radar",
+    dedupeKey: "radar-report:all-clear:e1",
+  })
 })
 
 it("sends nothing from an account that is no longer open", async () => {

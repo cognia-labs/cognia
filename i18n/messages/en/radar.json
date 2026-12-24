@@ -49,6 +49,8 @@
     "viewSource": "Show current source"
   },
   "notify": {
+    "allClearBody": "Every source was read and nothing is left to do. Turn the schedule on again whenever you want it back.",
+    "allClearTitle": "Assistant briefing stopped: nothing is left open",
     "briefingBody": "Open Needs me to review the suggestions and what they are based on.",
     "briefingTitle": "Assistant briefing: {count, plural, one {# new suggestion} other {# new suggestions}}"
   },
@@ -83,6 +85,8 @@
     },
     "externalSourcesDesc": "Choose which connected external sources contribute read-only schedule, mail, and task summaries. Raw messages are never copied into reports.",
     "externalSourcesTitle": "External Radar sources",
+    "onlyWhenNew": "Only when something is new",
+    "onlyWhenNewDesc": "The schedule makes a report when something new needs you, or when enough new material was saved. Otherwise it makes none, sends no notice and calls no model.",
     "personalSourcesAction": "Configure sources",
     "personalSourcesDesc": "Connect Lark, Gmail, Google Calendar, or Outlook so your assistant can inspect schedules, mail, and tasks.",
     "personalSourcesLabel": "Personal data sources",
@@ -103,6 +107,8 @@
     },
     "scheduleModeLabel": "Schedule",
     "scheduleSaveAria": "Save radar settings",
+    "stopWhenClear": "Stop when nothing is left open",
+    "stopWhenClearDesc": "Once every source was read and none holds anything left to do, the schedule tells you and stops. Meetings do not keep it going.",
     "windowDays": "Window (days)"
   },
   "toast": {
@@ -139,17 +145,22 @@
     }
   },
   "schedule": {
+    "allClear": "Stopped {date}: nothing was left open.",
     "failed": "Last run {date} failed: {error}",
+    "incomplete": "The last run did not read everything",
     "made": "Last run {date} made a report.",
     "next": "Next report: {date}",
     "none": "Nothing is scheduled. Reports are made only when you run one.",
     "notActive": "The schedule is paused in the scheduler.",
     "notPlanned": "The schedule has no next run.",
     "open": "Open in the scheduler",
+    "resume": "Turn on again",
+    "resumeFailed": "Could not turn the schedule on again: {message}",
     "running": "A run is in progress.",
     "skipped": "Last run {date} made no report: {reason}"
   },
   "skip": {
+    "all-clear": "nothing is left open.",
     "disabled": "the radar was off.",
     "empty-result": "the model answered without content.",
     "nothing-to-report": "nothing is open, and nothing was saved recently.",
@@ -157,6 +168,19 @@
     "schedule-off": "the schedule was off.",
     "sources-changed": "what it was written from was deleted meanwhile.",
     "sources-unavailable": "some sources could not be read, and nothing was found in the others.",
-    "too-few-items": "nothing is open, and too little was saved recently."
+    "too-few-items": "nothing is open, and too little was saved recently.",
+    "unchanged": "nothing was new since the last report."
+  },
+  "preview": {
+    "action": "See what is new",
+    "actionAria": "Look at what is new since the last report, without calling a model",
+    "failed": "Could not look: {message}",
+    "incomplete": "Not everything could be read",
+    "news": "{source}: {count}",
+    "none": "Nothing is new since the last report.",
+    "saved": "Saved memories and captures",
+    "sources": "New since the last report",
+    "would": "If the schedule ran now, it would make a report.",
+    "wouldNot": "If the schedule ran now, it would make no report: {reason}"
   }
 }

@@ -10,10 +10,13 @@ import {
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { validateCronExpression } from "@/lib/scheduler/cron-parser"
+import { evaluateMonitorOutcome } from "@/lib/scheduler/runtime-policy"
 
 it("removes an existing schedule when the master switch is disabled", async () => {
   ;(schedulerDb.getTask as jest.Mock).mockResolvedValue({ id: RADAR_REPORT_TASK_ID })
-  expect((await syncRadarCronToScheduler({ mode: "daily" }, false)).action).toBe("deleted")
+  expect((await syncRadarCronToScheduler({ schedule: { mode: "daily" } }, false)).action).toBe(
+    "deleted"
+  )
 })
 
 jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn(), saveSettings: jest.fn() }))
@@ -29,11 +32,13 @@ jest.mock("@/lib/scheduler/cron-parser", () => ({ validateCronExpression: jest.f
 const mockArmRadar = jest.fn()
 const mockCreateRadar = jest.fn()
 const mockDeleteRadar = jest.fn()
+const mockResumeRadar = jest.fn()
 jest.mock("@/lib/scheduler/task-scheduler", () => ({
   getTaskScheduler: () => ({
     updateTask: (...args: unknown[]) => mockArmRadar(...args),
     createTask: mockCreateRadar,
     deleteTask: mockDeleteRadar,
+    resumeTask: mockResumeRadar,
   }),
 }))
 
@@ -59,7 +64,7 @@ describe("resolveRadarCron", () => {
 describe("syncRadarCronToScheduler", () => {
   it("creates a daily task", async () => {
     db.getTask.mockResolvedValue(null)
-    const r = await syncRadarCronToScheduler({ mode: "daily" })
+    const r = await syncRadarCronToScheduler({ schedule: { mode: "daily" } })
     expect(r.action).toBe("created")
     expect(mockCreateRadar).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -77,19 +82,19 @@ describe("syncRadarCronToScheduler", () => {
 
   it("deletes on off when a row exists", async () => {
     db.getTask.mockResolvedValue({ id: RADAR_REPORT_TASK_ID } as never)
-    expect((await syncRadarCronToScheduler({ mode: "off" })).action).toBe("deleted")
+    expect((await syncRadarCronToScheduler({ schedule: { mode: "off" } })).action).toBe("deleted")
   })
 
   it("reports an invalid custom cron", async () => {
     db.getTask.mockResolvedValue(null)
     mockValidate.mockReturnValue({ valid: false })
-    const r = await syncRadarCronToScheduler({ mode: "custom", customCron: "nope" })
+    const r = await syncRadarCronToScheduler({ schedule: { mode: "custom", customCron: "nope" } })
     expect(r.action).toBe("invalid")
   })
 
   it("skips when off and no row", async () => {
     db.getTask.mockResolvedValue(null)
-    expect((await syncRadarCronToScheduler(undefined)).action).toBe("skipped")
+    expect((await syncRadarCronToScheduler({})).action).toBe("skipped")
   })
 
   it("keeps what the person set on the task itself, and the time it runs from the settings", async () => {
@@ -99,7 +104,7 @@ describe("syncRadarCronToScheduler", () => {
       notification: { onStart: false, onComplete: false, onError: false },
     } as never)
     const schedule = { mode: "weekly" as const, timezone: "Asia/Tokyo" }
-    expect((await syncRadarCronToScheduler(schedule)).action).toBe("updated")
+    expect((await syncRadarCronToScheduler({ schedule })).action).toBe("updated")
     expect(mockArmRadar).toHaveBeenCalledWith(
       RADAR_REPORT_TASK_ID,
       expect.objectContaining({
@@ -109,6 +114,64 @@ describe("syncRadarCronToScheduler", () => {
         notification: { onStart: false, onComplete: false, onError: false },
       })
     )
+  })
+})
+
+// G03: the scheduler pauses the task once a run answers that nothing is left open.
+describe("stopping when nothing is left open", () => {
+  const schedule = { mode: "daily" as const }
+  const ours = { mode: "output-matches", pattern: '"reason":"all-clear"', matchCount: 1 }
+  const theirs = { mode: "on-success" }
+  const row = (over: object) =>
+    db.getTask.mockResolvedValue({ id: RADAR_REPORT_TASK_ID, ...over } as never)
+  const saved = () => mockArmRadar.mock.calls.at(-1)![1]
+
+  it("is a stop condition of the task, taken off again without touching one set there", async () => {
+    row({ config: { timeout: 1 } })
+    await syncRadarCronToScheduler({ schedule, stopWhenClear: true })
+    expect(saved()).toMatchObject({
+      config: { timeout: 1, stopCondition: ours },
+      payload: { schedule, stopWhenClear: true },
+    })
+    row({ config: { timeout: 1, stopCondition: ours } })
+    await syncRadarCronToScheduler({ schedule })
+    expect(saved().config).toEqual({ timeout: 1 })
+    row({ config: { timeout: 1, stopCondition: theirs } })
+    await syncRadarCronToScheduler({ schedule })
+    expect(saved().config).toEqual({ timeout: 1, stopCondition: theirs })
+  })
+
+  it("matches the output of the run that stops it, and no other", () => {
+    const run = (output: Record<string, unknown>) =>
+      evaluateMonitorOutcome({
+        task: { config: { stopCondition: ours }, notification: {} } as never,
+        output,
+      }).stopTriggered
+    expect(run({ skipped: true, reason: "all-clear", coverage: [] })).toBe(true)
+    expect(run({ skipped: true, reason: "unchanged" })).toBe(false)
+    expect(run({ reportId: "r1", itemCount: 1 })).toBe(false)
+  })
+
+  it("starts again when the settings are saved, unless the person paused it", async () => {
+    const stopped = { status: "paused", lastTerminalReason: "condition-met" }
+    row({ ...stopped, config: { stopCondition: ours } })
+    await syncRadarCronToScheduler({ schedule, stopWhenClear: true })
+    expect(mockResumeRadar).toHaveBeenCalledWith(RADAR_REPORT_TASK_ID)
+    mockResumeRadar.mockClear()
+    row({ status: "paused", config: { stopCondition: ours } })
+    await syncRadarCronToScheduler({ schedule, stopWhenClear: true })
+    row({ ...stopped, config: { stopCondition: theirs } })
+    await syncRadarCronToScheduler({ schedule, stopWhenClear: true })
+    expect(mockResumeRadar).not.toHaveBeenCalled()
+  })
+
+  it("is applied at start when the last save did not get through", async () => {
+    const radar = { enabled: true, windowDays: 14, schedule, stopWhenClear: true }
+    jest.mocked(getSettings).mockResolvedValue({ attentionRadar: radar } as never)
+    row({ payload: { schedule } })
+    expect((await reconcileRadarSchedule()).action).toBe("updated")
+    row({ payload: { schedule, stopWhenClear: true } })
+    expect((await reconcileRadarSchedule()).action).toBe("skipped")
   })
 })
 

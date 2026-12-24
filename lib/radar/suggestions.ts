@@ -4,6 +4,7 @@ import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/d
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { DEFAULT_EXECUTION_CONFIG, type ScheduledTask } from "@/types/scheduler"
 import type { RadarReport, RadarSuggestion } from "@cognia/plugin-contract/types/radar/index"
+import { sourceRefKey } from "./news"
 
 export function radarSuggestions(report: RadarReport): RadarSuggestion[] {
   return (
@@ -17,6 +18,37 @@ export function radarSuggestions(report: RadarReport): RadarSuggestion[] {
 }
 
 export type RadarSourceRef = NonNullable<RadarReport["sources"]>[number]
+
+/**
+ * What tells two reports' suggestions about the same thing: what they rest on,
+ * as it stood. `null` for one without a source, which is like no other.
+ */
+export function suggestionKey(
+  report: Pick<RadarReport, "actionEvidence" | "sources">,
+  actionIndex: number
+): string | null {
+  const keys = suggestionSources(report, actionIndex).map(sourceRefKey)
+  return keys.length > 0 ? [...new Set(keys)].sort().join("\n") : null
+}
+
+/**
+ * What the person was already asked, by {@link suggestionKey}, as the newest
+ * report that asked left it: `open` while one of its suggestions waits.
+ */
+export async function askedBefore(at: number): Promise<ReadonlyMap<string, "open" | "decided">> {
+  const reports = await getDb().radarReports.where("generatedAt").below(at).sortBy("generatedAt")
+  const asked = new Map<string, "open" | "decided">()
+  for (const report of reports.reverse()) {
+    const here = new Map<string, "open" | "decided">()
+    for (const { actionIndex, status } of radarSuggestions(report)) {
+      const key = suggestionKey(report, actionIndex)
+      if (key === null) continue
+      here.set(key, status === "pending" || here.get(key) === "open" ? "open" : "decided")
+    }
+    for (const [key, state] of here) if (!asked.has(key)) asked.set(key, state)
+  }
+  return asked
+}
 
 /** What a suggestion rests on, as references into the report's own sources. */
 export function suggestionSources(
@@ -57,11 +89,18 @@ export interface OpenRadarSuggestion {
   state: "pending" | "dispatch-failed"
 }
 
-/** Every suggestion that still wants something of the person, newest report first. */
+/**
+ * Every suggestion that still wants something of the person, newest report
+ * first. One a newer report made again, on the same grounds, is listed there.
+ */
 export async function listOpenRadarSuggestions(): Promise<OpenRadarSuggestion[]> {
   const reports = await getDb().radarReports.orderBy("generatedAt").toArray()
-  return reports.reverse().flatMap((report) =>
-    radarSuggestions(report).flatMap((suggestion): OpenRadarSuggestion[] => {
+  const newer = new Set<string>()
+  return reports.reverse().flatMap((report) => {
+    const keys = radarSuggestions(report).map((row) => suggestionKey(report, row.actionIndex))
+    const open = radarSuggestions(report).flatMap((suggestion, index): OpenRadarSuggestion[] => {
+      const key = keys[index]
+      if (key !== null && newer.has(key)) return []
       const state =
         suggestion.status === "pending"
           ? "pending"
@@ -81,7 +120,9 @@ export async function listOpenRadarSuggestions(): Promise<OpenRadarSuggestion[]>
         },
       ]
     })
-  )
+    for (const key of keys) if (key !== null) newer.add(key)
+    return open
+  })
 }
 
 /** Leaves out what was settled since the report, and what a restart started after all. */
@@ -170,7 +211,9 @@ export async function decideRadarSuggestion(
       const text = options.instruction?.trim() || report.actions[suggestion.actionIndex]?.trim()
       if (!text) throw new Error("Radar suggestion has no instruction")
       const taskId = radarTaskId(suggestion.id)
-      const sources = suggestionSources(report, suggestion.actionIndex)
+      const sources = suggestionSources(report, suggestion.actionIndex).map(
+        ({ id, source, at }) => ({ id, source, at })
+      )
       const task: ScheduledTask = {
         id: taskId,
         name: text.slice(0, 120),

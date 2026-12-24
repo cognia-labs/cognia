@@ -381,6 +381,7 @@ function addMails(
       at: received?.at ?? now,
       importance: 8,
       kind: "external-email",
+      rev: "unread",
     }
     return [item]
   })
@@ -414,6 +415,7 @@ function addTasks(
       at: overdue ? overdueAt : now,
       importance: overdue ? 9 : 8,
       kind: "external-task",
+      rev: stableExternalItemKey(`${overdue}|${due?.raw ?? ""}`),
     }
     return [{ item, dueAt: overdueAt ?? Infinity }]
   })
@@ -612,6 +614,7 @@ function agendaItems(
       at: event.startsAt !== undefined && event.startsAt <= now ? event.startsAt : now,
       importance: conflict ? 9 : 7,
       kind: conflict ? "external-calendar-conflict" : "external-calendar",
+      rev: stableExternalItemKey(JSON.stringify([event.when, event.overlaps])),
     })
   }
   return { items, omitted }

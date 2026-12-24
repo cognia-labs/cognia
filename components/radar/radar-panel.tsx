@@ -52,6 +52,7 @@ import {
   type RadarReportHistory,
 } from "@/lib/db/radar-reports"
 import { RadarCoverageNotice } from "./radar-coverage"
+import { RadarNewsPreview } from "./radar-news-preview"
 import { RadarScheduleStatus } from "./radar-schedule-status"
 import { RadarSource, RadarSuggestions } from "./radar-suggestions"
 import { RadarReportSkeleton } from "./radar-report-skeleton"
@@ -426,6 +427,33 @@ export function RadarPanel() {
                 />
               </Field>
             ) : null}
+
+            <Field orientation="responsive">
+              <FieldContent>
+                <FieldLabel htmlFor="radar-only-when-new">{t("settings.onlyWhenNew")}</FieldLabel>
+                <FieldDescription>{t("settings.onlyWhenNewDesc")}</FieldDescription>
+              </FieldContent>
+              <Switch
+                id="radar-only-when-new"
+                checked={settings.onlyWhenNew !== false}
+                onCheckedChange={(onlyWhenNew) => setSettings({ ...settings, onlyWhenNew })}
+              />
+            </Field>
+            <Field orientation="responsive">
+              <FieldContent>
+                <FieldLabel htmlFor="radar-stop-when-clear">
+                  {t("settings.stopWhenClear")}
+                </FieldLabel>
+                <FieldDescription>{t("settings.stopWhenClearDesc")}</FieldDescription>
+              </FieldContent>
+              <Switch
+                id="radar-stop-when-clear"
+                checked={settings.stopWhenClear === true}
+                onCheckedChange={(stopWhenClear) => setSettings({ ...settings, stopWhenClear })}
+              />
+            </Field>
+            <RadarNewsPreview key={dbEpoch} settings={settings} />
+
             <Field orientation="responsive">
               <FieldContent>
                 <FieldLabel>{t("settings.personalSourcesLabel")}</FieldLabel>

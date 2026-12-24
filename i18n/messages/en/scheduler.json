@@ -200,6 +200,7 @@
     },
     "reasons": {
       "already-sent": "This event was already announced",
+      "already-told": "The suggestions were already waiting from an earlier report",
       "delivery-target-missing": "The conversation has no delivery address yet. The bot has to receive a message there first",
       "expired": "The message was out of date before it could be sent",
       "held-as-draft": "Held as a draft for you to approve",

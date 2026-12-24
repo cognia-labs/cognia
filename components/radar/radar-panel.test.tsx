@@ -227,6 +227,24 @@ describe("RadarPanel", () => {
     )
   })
 
+  // G03
+  it("reports only what is new unless told otherwise, and stops only when told to", async () => {
+    render(<RadarPanel />)
+    const onlyNew = await screen.findByRole("switch", { name: "Only when something is new" })
+    const stop = screen.getByRole("switch", { name: "Stop when nothing is left open" })
+    expect(onlyNew).toBeChecked()
+    expect(stop).not.toBeChecked()
+    await userEvent.click(onlyNew)
+    await userEvent.click(stop)
+    await userEvent.click(screen.getByTestId("radar-settings-save"))
+    await waitFor(() =>
+      expect(mockSave).toHaveBeenCalledWith(
+        expect.objectContaining({ onlyWhenNew: false, stopWhenClear: true }),
+        expect.anything()
+      )
+    )
+  })
+
   it("picks a past report from the shared Select, dated in the app locale", async () => {
     const past = { ...report(), id: "r0", generatedAt: Date.UTC(2026, 6, 1, 9, 30) }
     mockHistory.mockResolvedValue({ rows: [past], total: 1 })

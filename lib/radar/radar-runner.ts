@@ -11,10 +11,13 @@ import { activeDatabaseEpoch, activeDatabaseName, onActiveDatabaseChange } from 
 import { getSettings } from "@/lib/db/settings"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { readOpenObligation } from "@/lib/db/obligations"
+import { parseExternalRadarSource } from "@/lib/integrations/personal-sources/radar-signals"
 import { resolveFormattingTimeZone } from "@/lib/profile/timezone"
-import { collectRadarItems, computeHeatmap } from "./collect"
+import { collectRadarItems, computeHeatmap, type RadarCollection } from "./collect"
 import { generateRadarReport } from "./generate"
+import { isAllClear, isNews, newSince } from "./news"
 import { isCommitment } from "./prefilter"
+import { askedBefore, suggestionKey } from "./suggestions"
 import {
   getLatestRadarReport,
   saveRadarReport,
@@ -27,6 +30,7 @@ import {
   type RadarDataItem,
   type RadarLlmOutput,
   type RadarReport,
+  type RadarSettings,
   type RadarSourceCoverage,
 } from "@cognia/plugin-contract/types/radar/index"
 
@@ -72,6 +76,10 @@ export type RadarSkipReason =
   | "sources-unavailable"
   /** Nothing is open, and too little was saved to say anything about. */
   | "too-few-items"
+  /** Nothing is new since the last report. */
+  | "unchanged"
+  /** Every source answered and nothing is left to do; the schedule was to stop then. */
+  | "all-clear"
   /** What the report was written from was deleted meanwhile. */
   | "sources-changed"
   /** The model answered without content. */
@@ -120,16 +128,66 @@ function reasonToSkip(
   return items.length === 0 ? "nothing-to-report" : "too-few-items"
 }
 
+/** Why the schedule makes no report of what it found, if so. The person asking always gets one. */
+function reasonForScheduleToSkip(
+  radar: RadarSettings,
+  last: RadarReport | undefined,
+  found: RadarCollection
+): RadarSkipReason | null {
+  if (radar.stopWhenClear && isAllClear(found.items, found.coverage)) return "all-clear"
+  const reason = reasonToSkip(found.items, found.coverage)
+  if (reason) return reason
+  return radar.onlyWhenNew !== false && !isNews(newSince(last, found)) ? "unchanged" : null
+}
+
+export interface RadarPreview {
+  /** Why the schedule would make no report of it now; `null` when it would. */
+  reason: RadarSkipReason | null
+  /** What is new since the last report, by where it is. */
+  news: { source: RadarSourceCoverage["source"] | "saved"; count: number }[]
+  coverage: RadarSourceCoverage[]
+}
+
+/** What a scheduled run with these settings would find now. Reads the sources, asks no model. */
+export async function previewRadarReport(
+  radar: RadarSettings,
+  signal?: AbortSignal
+): Promise<RadarPreview> {
+  const [settings, last] = await Promise.all([getSettings(), getLatestRadarReport("self")])
+  const found = await collectRadarItems({
+    windowDays: radar.windowDays,
+    timeZone: resolveFormattingTimeZone(settings?.profile),
+    ...(radar.externalSources ? { externalSources: radar.externalSources } : {}),
+    ...(signal ? { signal } : {}),
+  })
+  const { commitments, saved } = newSince(last, found)
+  const counts = new Map<RadarPreview["news"][number]["source"], number>()
+  for (const { source, id } of commitments) {
+    const from = source === "external" ? parseExternalRadarSource(id)?.sourceId : "obligation"
+    if (from) counts.set(from, (counts.get(from) ?? 0) + 1)
+  }
+  if (saved > 0) counts.set("saved", saved)
+  return {
+    reason: reasonForScheduleToSkip(radar, last, found),
+    news: [...counts].map(([source, count]) => ({ source, count })),
+    coverage: found.coverage,
+  }
+}
+
 /**
- * The actions still worth offering: one that rests only on obligations the
- * person has settled while the model wrote is left out. An obligation that
- * cannot be read counts as open.
+ * The actions still worth offering. Left out is one that rests only on
+ * obligations the person has settled while the model wrote (an obligation that
+ * cannot be read counts as open), and one they already accepted or dismissed
+ * while what it rests on has not changed since.
  */
 async function openActionIndexes(
   out: RadarLlmOutput,
-  items: readonly RadarDataItem[]
+  items: readonly RadarDataItem[],
+  generatedAt: number
 ): Promise<number[]> {
   const now = Date.now()
+  const asked = await askedBefore(generatedAt)
+  const grounds = { actionEvidence: out.actionEvidence, sources: [...items] }
   const settled = async (item: RadarDataItem | undefined) =>
     item?.source === "obligation" &&
     (await readOpenObligation(item.id, now).catch(() => undefined)) === null
@@ -137,6 +195,7 @@ async function openActionIndexes(
     out.actions.map(async (_, index) => {
       const evidence = out.actionEvidence?.[index] ?? []
       if (evidence.length === 0) return true
+      if (asked.get(suggestionKey(grounds, index) ?? "") === "decided") return false
       const done = await Promise.all(evidence.map((source) => settled(items[source])))
       return !done.every(Boolean)
     })
@@ -194,6 +253,15 @@ function awaitWithCallerSignal(
   })
 }
 
+/** Share a run in progress. One that only the schedule had no use for is made after all when asked. */
+async function joinRun(flight: InFlightRadarRun, opts: RunRadarOptions): Promise<RadarRunOutcome> {
+  const outcome = await awaitWithCallerSignal(flight, opts.signal)
+  const scheduleOnly =
+    outcome.status === "skipped" &&
+    (outcome.reason === "unchanged" || outcome.reason === "all-clear")
+  return opts.trigger === "manual" && scheduleOnly ? runRadarReport(opts) : outcome
+}
+
 /**
  * Generate a radar report. Returns the saved report, or why none was made.
  * Throws {@link NoRadarModelError} when no model key is available.
@@ -220,7 +288,7 @@ export async function runRadarReport(opts: RunRadarOptions): Promise<RadarRunOut
       supersedeErr.name = "AbortError"
       existing.controller.abort(supersedeErr)
     } else {
-      return awaitWithCallerSignal(existing, opts.signal)
+      return joinRun(existing, opts)
     }
   }
 
@@ -234,10 +302,11 @@ export async function runRadarReport(opts: RunRadarOptions): Promise<RadarRunOut
   const windowDays = radar.windowDays ?? DEFAULT_RADAR_SETTINGS.windowDays
   const timeZone = resolveFormattingTimeZone(settings?.profile)
 
+  let latest: RadarReport | undefined
   if (opts.trigger === "schedule") {
     if (!radar.enabled) return skipped("disabled")
     if ((radar.schedule?.mode ?? "off") === "off") return skipped("schedule-off")
-    const latest = await getLatestRadarReport("self", dbGuard)
+    latest = await getLatestRadarReport("self", dbGuard)
     if (opts.signal?.aborted) throwIfAborted(opts.signal)
     if (activeDatabaseName() !== expectedDatabase || activeDatabaseEpoch() !== expectedEpoch) {
       throw new RadarAccountChangedError(expectedDatabase, activeDatabaseName())
@@ -258,7 +327,7 @@ export async function runRadarReport(opts: RunRadarOptions): Promise<RadarRunOut
       supersedeErr.name = "AbortError"
       raced.controller.abort(supersedeErr)
     } else {
-      return awaitWithCallerSignal(raced, opts.signal)
+      return joinRun(raced, opts)
     }
   }
 
@@ -295,7 +364,7 @@ export async function runRadarReport(opts: RunRadarOptions): Promise<RadarRunOut
       // once from surviving sources when the live corpus actually changed.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         assertActiveAndNotAborted()
-        const { items, coverage, activity } = await collectRadarItems({
+        const found = await collectRadarItems({
           windowDays,
           now,
           timeZone,
@@ -303,7 +372,11 @@ export async function runRadarReport(opts: RunRadarOptions): Promise<RadarRunOut
           signal: runController.signal,
         })
         assertActiveAndNotAborted()
-        const reason = reasonToSkip(items, coverage)
+        const { items, coverage, activity } = found
+        const reason =
+          opts.trigger === "schedule"
+            ? reasonForScheduleToSkip(radar, latest, found)
+            : reasonToSkip(items, coverage)
         if (reason) return skipped(reason, coverage)
 
         const corpusKey = items.map((item) => `${item.source}:${item.id}:${item.at}`).join("|")
@@ -331,7 +404,7 @@ export async function runRadarReport(opts: RunRadarOptions): Promise<RadarRunOut
         ) {
           return skipped("empty-result", coverage)
         }
-        const actionIndexes = await openActionIndexes(out, items)
+        const actionIndexes = await openActionIndexes(out, items, now)
         assertActiveAndNotAborted()
         const reportId = newReportId(now)
         const report: RadarReport = {
@@ -343,7 +416,12 @@ export async function runRadarReport(opts: RunRadarOptions): Promise<RadarRunOut
           heatmap: computeHeatmap(activity, windowDays, now, timeZone),
           ...out,
           coverage,
-          sources: items.map(({ id, source, at }) => ({ id, source, at })),
+          sources: items.map(({ id, source, at, rev }) => ({
+            id,
+            source,
+            at,
+            ...(rev !== undefined ? { rev } : {}),
+          })),
           suggestions: actionIndexes.map((actionIndex) => ({
             id: `${reportId}:action:${actionIndex}`,
             actionIndex,

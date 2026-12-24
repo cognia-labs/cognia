@@ -28,6 +28,12 @@ export interface RadarDataItem {
   importance?: number
   /** Sub-kind, e.g. the memory type or capture kind. */
   kind?: string
+  /**
+   * The state it is in, for telling whether it changed since an earlier report:
+   * a due date moved, a meeting now overlaps another. A fixed word or a hash,
+   * never content. Without one, `at` says it.
+   */
+  rev?: string
 }
 
 /** Why a source gave less than it holds, or nothing. */
@@ -103,7 +109,7 @@ export interface RadarLlmOutput {
 /** A persisted radar report (one row in the `radarReports` table). */
 export interface RadarReport extends RadarLlmOutput {
   /** References only: deleted source text is never retained here as a second copy. */
-  sources?: Array<Pick<RadarDataItem, "id" | "source" | "at">>
+  sources?: Array<Pick<RadarDataItem, "id" | "source" | "at" | "rev">>
   /** What each source gave this report. */
   coverage?: RadarSourceCoverage[]
   suggestions?: RadarSuggestion[]
@@ -147,6 +153,13 @@ export interface RadarSettings {
   schedule?: RadarScheduleSettings
   /** Per-source opt-in switches for external calendar, mail, and task summaries (F6). */
   externalSources?: RadarExternalSourcesSettings
+  /**
+   * The schedule makes a report only when something is new since the last one.
+   * On unless it is `false`.
+   */
+  onlyWhenNew?: boolean
+  /** The schedule stops by itself once every source answered and nothing is left to do. */
+  stopWhenClear?: boolean
 }
 
 export const DEFAULT_RADAR_SETTINGS: RadarSettings = {

@@ -74,6 +74,14 @@ from a connected account. A run that makes no report says why (`RadarSkipReason`
 runner resolves its model through `buildUtilityLlmClient()`, as the conversation-title generator does, so a background
 report never silently consumes the main chat provider.
 
+A scheduled run also makes no report when nothing is new since the last one (`unchanged`), unless the person switched
+`onlyWhenNew` off. `news.ts` decides that from the stored sources without a model: a commitment is new when its state
+(`rev`) is not the one the last report listed, and saved items count once there are `RADAR_MIN_ITEMS` of them. With
+`stopWhenClear`, a scheduled run that read every source and found nothing left to do ends as `all-clear`. That is the
+stop condition `radar-cron-bridge.ts` puts on the task, so the scheduler pauses it, and saving the settings or "Turn on
+again" resumes it. `previewRadarReport()` answers the same questions for the settings on screen. A person who asks for a
+report always gets one.
+
 `collect.ts` returns the items together with the coverage of each source: read, cut short or failed. The prompt and the
 stored report carry the coverage too. Obligations come from `lib/db/obligations.ts`, the same reading the Needs me
 list uses. They keep their own seats and are never merged with one another, however alike they read. The remaining seats
@@ -84,6 +92,7 @@ chosen, so the work grows with the seats and not with the square of everything c
 lib/radar/
   radar-runner.ts     # collect → generate → persist, with the guards
   collect.ts          # gather items + computeHeatmap
+  news.ts             # what is new since the last report, and whether anything is left
   prefilter.ts        # importance · near-duplicates · selection
   generate.ts  prompts.ts
   radar-cron-bridge.ts   # saves the settings and keeps the scheduled task in step
@@ -98,7 +107,9 @@ The report has its own Settings section, Settings → Attention Radar, which the
 (`components/radar/module.ui.ts`) contributes. `radar-panel.tsx` shows the latest report, a "Run now" trigger and the
 capture and schedule settings. It used to fill the pet console's Extensions tab, and a new report used to raise a pet
 bubble; ADR-0273 deleted both. A scheduled run whose report has actions now raises one content-free notification that
-opens that report's suggestions in Needs me (`briefing-notice.ts`); the report's prose never goes into it.
+opens that report's suggestions in Needs me (`briefing-notice.ts`); the report's prose never goes into it. What tells two suggestions apart is what they rest on, as
+it stood (`suggestionKey()`). One that was decided is not offered again on the same grounds, and one that still waits is
+listed in the newest report that made it and announced once.
 
 ## Related
 

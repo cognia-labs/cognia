@@ -3,12 +3,14 @@ import "fake-indexeddb/auto"
 import { getDb } from "@/lib/db/schema"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import {
+  askedBefore,
   decideRadarSuggestion,
   dropSettledSuggestions,
   listOpenRadarSuggestions,
   radarSuggestions,
   RadarSuggestionNeedsReviewError,
   RadarSuggestionSettledError,
+  suggestionKey,
 } from "./suggestions"
 import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 
@@ -91,6 +93,7 @@ it("lists only pending Radar suggestions newest-first and drops decided ones (F1
     id: "r2",
     generatedAt: 200,
     verdict: "Fresh verdict",
+    sources: [{ id: "m2", source: "memory", at: 1 }],
     actions: ["Follow up design doc", "Already dismissed"],
     suggestions: [
       { id: "r2:action:0", actionIndex: 0, status: "pending" },
@@ -106,11 +109,51 @@ it("lists only pending Radar suggestions newest-first and drops decided ones (F1
 // N07: the list used to stop at the tenth report and the 25th suggestion.
 it("lists what is undecided in every report, however old", async () => {
   await getDb().radarReports.bulkPut(
-    Array.from({ length: 30 }, (_, i) => ({ ...report, id: `x${i}`, generatedAt: 10 + i }))
+    Array.from({ length: 30 }, (_, i) => ({
+      ...report,
+      id: `x${i}`,
+      generatedAt: 10 + i,
+      sources: [{ id: `m${i}`, source: "memory" as const, at: 1 }],
+    }))
   )
   const open = await listOpenRadarSuggestions()
   expect(open).toHaveLength(31)
   expect(open.at(-1)?.reportId).toBe("r")
+})
+
+// G03: a daily report on the same draft used to add the same suggestion each day.
+describe("a suggestion a newer report made again", () => {
+  const again = (id: string, generatedAt: number, over: Partial<RadarReport> = {}) =>
+    getDb().radarReports.put({ ...report, id, generatedAt, actions: ["Say it anew"], ...over })
+
+  it("is listed once, in the newest report", async () => {
+    await again("r2", 2)
+    expect((await listOpenRadarSuggestions()).map((row) => row.reportId)).toEqual(["r2"])
+    await decideRadarSuggestion("r2", "r2:action:0", "dismissed")
+    expect(await listOpenRadarSuggestions()).toEqual([])
+  })
+
+  it("is another one when what it rests on changed, or when it rests on nothing", async () => {
+    await again("r2", 2, { sources: [{ id: "m", source: "memory", at: 2 }] })
+    await again("r3", 3, { actionEvidence: [[]] })
+    await again("r4", 4, { actionEvidence: [[]] })
+    expect((await listOpenRadarSuggestions()).map((row) => row.reportId)).toEqual([
+      "r4",
+      "r3",
+      "r2",
+      "r",
+    ])
+  })
+
+  it("counts as asked, as the newest report before that time left it", async () => {
+    const key = suggestionKey(report, 0)!
+    expect(await askedBefore(1)).toEqual(new Map())
+    expect(await askedBefore(2)).toEqual(new Map([[key, "open"]]))
+    await again("r2", 2)
+    await decideRadarSuggestion("r2", "r2:action:0", "accepted")
+    expect(await askedBefore(3)).toEqual(new Map([[key, "decided"]]))
+    expect(await askedBefore(2)).toEqual(new Map([[key, "open"]]))
+  })
 })
 
 // N10: an accepted suggestion whose task never started still needs the person.

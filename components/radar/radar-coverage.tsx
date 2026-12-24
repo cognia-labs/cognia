@@ -6,19 +6,22 @@ import type { RadarSourceCoverage } from "@cognia/plugin-contract/types/radar/in
 
 /**
  * What a report could not show: a source it failed to read, or items that did
- * not fit. Renders nothing when everything was read.
+ * not fit. Renders nothing when everything was read. `title` names what is
+ * incomplete when it is not a report.
  */
 export function RadarCoverageNotice({
   coverage,
+  title,
 }: {
   coverage: readonly RadarSourceCoverage[] | undefined
+  title?: string
 }) {
   const t = useTranslations("radar.coverage")
   const gaps = (coverage ?? []).filter((row) => row.status !== "ok")
   if (gaps.length === 0) return null
   return (
     <Alert data-testid="radar-coverage">
-      <AlertTitle>{t("title")}</AlertTitle>
+      <AlertTitle>{title ?? t("title")}</AlertTitle>
       <AlertDescription>
         <ul className="list-disc space-y-0.5 pl-4">
           {gaps.flatMap((row) => {

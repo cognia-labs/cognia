@@ -1,28 +1,28 @@
 /**
- * Tells the person a scheduled briefing has suggestions for them. The notice
- * is content-free: what the model wrote stays out of lock screens and paired
+ * Tells the person a scheduled briefing has suggestions for them, or that the
+ * schedule stopped because nothing is left open. The notice is content-free: what the model wrote stays out of lock screens and paired
  * device feeds (F6, B8). It opens the report's own suggestions.
  */
 
 import { getRadarReport } from "@/lib/db/radar-reports"
 import { captureDatabaseScope } from "@/lib/db/schema"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
-import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
+import { getRuntimeTranslator, type RuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { notifyWithReceipt } from "@/lib/notifications/runtime"
 import { aggregateDeliveryStatus } from "@/lib/scheduler/delivery-status"
 import { channelRecord } from "@/lib/scheduler/notification-integration"
+import { settingsHref } from "@/lib/settings/deep-link"
+import type { NotificationInput } from "@/types/notifications"
 import type { TaskChannelDeliveryRecord, TaskExecutionDeliverySummary } from "@/types/scheduler"
 import { briefingHref } from "./briefing-link"
-import { radarSuggestions } from "./suggestions"
+import { askedBefore, radarSuggestions, suggestionKey } from "./suggestions"
 
-/**
- * Send the notice of a stored report, and say what became of it as the ledger
- * entry of the run that made it. The desktop is the channel that reaches a
- * person who is not looking.
- */
-export async function sendBriefingNotice(
-  reportId: string,
-  taskId: string
+type Notice = Pick<NotificationInput, "title" | "body" | "href" | "dedupeKey" | "sourceRef">
+
+/** Send what `compose` answers, or keep why it answers with a reason instead, as a ledger entry. */
+async function sendNotice(
+  taskId: string,
+  compose: (t: RuntimeTranslator) => Promise<Notice | string>
 ): Promise<TaskExecutionDeliverySummary> {
   const scope = captureDatabaseScope()
   const at = Date.now()
@@ -32,28 +32,16 @@ export async function sendBriefingNotice(
     updatedAt: at,
     channels,
   })
+  // The desktop is the channel that reaches a person who is not looking.
   const row = { channel: "desktop", eventType: "complete", attemptedAt: at } as const
   try {
-    const report = await getRadarReport(reportId)
+    const notice = await compose(await getRuntimeTranslator("radar"))
     scope.assertActive()
-    const count = report ? radarSuggestions(report).filter((s) => s.status === "pending").length : 0
-    if (count === 0) {
-      return summary([{ ...row, status: "skipped", attempts: 0, reason: "nothing-to-decide" }])
+    if (typeof notice === "string") {
+      return summary([{ ...row, status: "skipped", attempts: 0, reason: notice }])
     }
-    const t = await getRuntimeTranslator("radar")
-    scope.assertActive()
     const { channels } = await notifyWithReceipt(
-      {
-        source: "scheduler",
-        level: "info",
-        directed: true,
-        title: t("notify.briefingTitle", { count }),
-        body: t("notify.briefingBody"),
-        href: briefingHref(reportId),
-        dedupeKey: `radar-report:actionable:${reportId}`,
-        groupKey: `task:${taskId}`,
-        sourceRef: { kind: "radar-report", id: reportId },
-      },
+      { source: "scheduler", level: "info", directed: true, groupKey: `task:${taskId}`, ...notice },
       { personalContext: explicitHostPersonalSinkContext("fixed-notice") }
     )
     return summary([
@@ -75,4 +63,46 @@ export async function sendBriefingNotice(
       },
     ])
   }
+}
+
+/**
+ * Send the notice of a stored report, and say what became of it as the ledger
+ * entry of the run that made it. A suggestion that already waits from an
+ * earlier report is not announced twice.
+ */
+export function sendBriefingNotice(
+  reportId: string,
+  taskId: string
+): Promise<TaskExecutionDeliverySummary> {
+  return sendNotice(taskId, async (t) => {
+    const report = await getRadarReport(reportId)
+    const waiting = report ? radarSuggestions(report).filter((s) => s.status === "pending") : []
+    if (!report || waiting.length === 0) return "nothing-to-decide"
+    const asked = await askedBefore(report.generatedAt)
+    const count = waiting.filter(
+      (row) => asked.get(suggestionKey(report, row.actionIndex) ?? "") !== "open"
+    ).length
+    if (count === 0) return "already-told"
+    return {
+      title: t("notify.briefingTitle", { count }),
+      body: t("notify.briefingBody"),
+      href: briefingHref(reportId),
+      dedupeKey: `radar-report:actionable:${reportId}`,
+      sourceRef: { kind: "radar-report", id: reportId },
+    }
+  })
+}
+
+/** Say that the schedule found nothing left open and stopped, as the person asked it to. */
+export function sendAllClearNotice(
+  executionId: string,
+  taskId: string
+): Promise<TaskExecutionDeliverySummary> {
+  return sendNotice(taskId, async (t) => ({
+    title: t("notify.allClearTitle"),
+    body: t("notify.allClearBody"),
+    href: settingsHref("radar"),
+    dedupeKey: `radar-report:all-clear:${executionId}`,
+    sourceRef: { kind: "scheduled-task", id: taskId },
+  }))
 }

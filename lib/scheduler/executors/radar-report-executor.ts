@@ -13,7 +13,7 @@ import type {
   TaskExecutionDeliverySummary,
   TaskExecutorResult,
 } from "@/types/scheduler"
-import { sendBriefingNotice } from "@/lib/radar/briefing-notice"
+import { sendAllClearNotice, sendBriefingNotice } from "@/lib/radar/briefing-notice"
 import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
 import { loggers } from "@cognia/logging"
 
@@ -26,12 +26,13 @@ export async function reconcileRadarTask(): Promise<void> {
   await reconcileRadarSchedule()
 }
 
-/** Send the notice of the report this run made once more; null when it made none. */
+/** Send the notice of this run once more; null when it had none to send. */
 export async function resendRadarNotice(
-  execution: Pick<TaskExecution, "output" | "taskId">
+  execution: Pick<TaskExecution, "id" | "output" | "taskId">
 ): Promise<TaskExecutionDeliverySummary | null> {
-  const reportId = execution.output?.reportId
-  return typeof reportId === "string" ? sendBriefingNotice(reportId, execution.taskId) : null
+  const { reportId, reason } = execution.output ?? {}
+  if (typeof reportId === "string") return sendBriefingNotice(reportId, execution.taskId)
+  return reason === "all-clear" ? sendAllClearNotice(execution.id, execution.taskId) : null
 }
 
 export async function executeRadarReportTask(
@@ -60,6 +61,9 @@ export async function executeRadarReportTask(
           reason: outcome.reason,
           ...(outcome.coverage ? { coverage: outcome.coverage } : {}),
         },
+        ...(outcome.reason === "all-clear"
+          ? { delivery: await sendAllClearNotice(execution.id, task.id) }
+          : {}),
       }
     }
     const { report } = outcome

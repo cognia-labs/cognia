@@ -177,6 +177,7 @@ export async function collectLocalObligations(
         at: draft.updatedAt ?? draft.createdAt,
         importance: 8,
         kind: "pending-draft",
+        rev: "open",
       }))
     ),
     listStalledGoals().then((rows) =>
@@ -191,6 +192,7 @@ export async function collectLocalObligations(
         at: goal.updatedAt ?? goal.createdAt,
         importance: 8,
         kind: `goal-${goal.status}`,
+        rev: goal.awaitingAcceptance ? "acceptance" : goal.status,
       }))
     ),
     listFailedTasks().then((rows) =>
@@ -203,6 +205,7 @@ export async function collectLocalObligations(
         at: taskUpdatedAt(task) || now,
         importance: 8,
         kind: awaitsApproval(task) ? "task-needs-approval" : "failed-task",
+        rev: awaitsApproval(task) ? "approval" : "failed",
       }))
     ),
   ])

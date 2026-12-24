@@ -46991,6 +46991,8 @@
       "viewSource": "显示当前来源"
     },
     "notify": {
+      "allClearBody": "所有数据源都已读取，没有待处理的事项。需要时可以重新开启排期。",
+      "allClearTitle": "个人助理简报已停止：没有待处理的事项",
       "briefingBody": "打开“待我处理”，查看建议及其依据。",
       "briefingTitle": "个人助理简报：{count} 项待处理建议"
     },
@@ -47004,14 +47006,30 @@
       "runAria": "生成新的雷达报告",
       "title": "注意力雷达"
     },
+    "preview": {
+      "action": "查看新内容",
+      "actionAria": "查看上一份报告之后的新内容，不调用模型",
+      "failed": "无法查看：{message}",
+      "incomplete": "有内容未能读取",
+      "news": "{source}：{count} 项",
+      "none": "上一份报告之后没有新内容。",
+      "saved": "新保存的记忆和采集内容",
+      "sources": "上一份报告之后的新内容",
+      "would": "如果排期现在运行，会生成报告。",
+      "wouldNot": "如果排期现在运行，不会生成报告：{reason}"
+    },
     "schedule": {
+      "allClear": "排期已于 {date} 停止：没有待处理的事项。",
       "failed": "上次运行（{date}）失败：{error}",
+      "incomplete": "上次运行有内容未能读取",
       "made": "上次运行（{date}）生成了报告。",
       "next": "下一份报告：{date}",
       "none": "目前没有排期，只有手动运行时才会生成报告。",
       "notActive": "排期已在定时任务中暂停。",
       "notPlanned": "排期没有下一次运行时间。",
       "open": "在定时任务中打开",
+      "resume": "重新开启",
+      "resumeFailed": "无法重新开启排期：{message}",
       "running": "正在运行。",
       "skipped": "上次运行（{date}）没有生成报告：{reason}"
     },
@@ -47036,6 +47054,8 @@
       },
       "externalSourcesDesc": "按数据源勾选是否将只读日程、待回复邮件与外部任务摘要纳入注意力雷达。不会把邮件或日程原文副本保存到报告中。",
       "externalSourcesTitle": "纳入雷达的外部数据源",
+      "onlyWhenNew": "仅在有新内容时生成",
+      "onlyWhenNewDesc": "出现新的待处理事项，或新保存的内容足够多时，才按排期生成报告。否则不生成、不通知，也不调用模型。",
       "personalSourcesAction": "配置数据源",
       "personalSourcesDesc": "接入飞书日历与任务、Gmail、Google Calendar 或 Outlook，让助理可读取日程、邮件与待办变化。",
       "personalSourcesLabel": "个人数据源",
@@ -47056,6 +47076,8 @@
       },
       "scheduleModeLabel": "排期",
       "scheduleSaveAria": "保存雷达设置",
+      "stopWhenClear": "全部处理完后停止",
+      "stopWhenClearDesc": "所有数据源都读取成功且没有待处理事项时，通知你并停止排期。普通会议不算待处理事项。",
       "windowDays": "窗口（天）"
     },
     "settingsSection": {
@@ -47063,6 +47085,7 @@
       "label": "注意力雷达"
     },
     "skip": {
+      "all-clear": "没有待处理的事项。",
       "disabled": "雷达已关闭。",
       "empty-result": "模型返回的内容为空。",
       "nothing-to-report": "没有未处理的事项，近期也没有保存内容。",
@@ -47070,7 +47093,8 @@
       "schedule-off": "排期已关闭。",
       "sources-changed": "生成期间，报告所依据的内容被删除了。",
       "sources-unavailable": "部分来源无法读取，其余来源中没有发现内容。",
-      "too-few-items": "没有未处理的事项，近期保存的内容也太少。"
+      "too-few-items": "没有未处理的事项，近期保存的内容也太少。",
+      "unchanged": "上一份报告之后没有新内容。"
     },
     "toast": {
       "failed": "雷达运行失败：{message}",
@@ -49445,6 +49469,7 @@
       },
       "reasons": {
         "already-sent": "该事件已通知过",
+        "already-told": "这些建议在之前的报告中已经提醒过",
         "delivery-target-missing": "该会话还没有可用的投递地址，需要机器人先在其中收到一条消息",
         "expired": "消息在发送前已过期",
         "held-as-draft": "已存为草稿，等待你批准",
