@@ -128,7 +128,8 @@ export function useAtlasText(atlas: Atlas, frame: AtlasFrame): AtlasText {
             state: taskState(BOARD_STATUSES[item.status] ?? "ready"),
           })
         case "handoff":
-          return t("happened.handoff", {
+        case "task_offered":
+          return t(`happened.${item.kind}`, {
             from: member(item.memberId),
             to: member(item.toId),
             task: task(item.taskId),

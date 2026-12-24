@@ -2,7 +2,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import type { RunCollaborationSource } from "@/lib/execution/run-collaboration-source"
-import { atlasApprovalFixture, atlasSourceFixture } from "./atlas-fixture"
+import { atlasApprovalFixture, atlasSourceFixture, minute } from "./atlas-fixture"
 import { RunAtlas, type RunAtlasProps } from "./run-atlas"
 
 const mockMaterial = jest.fn()
@@ -49,7 +49,7 @@ describe("the island map", () => {
     fireEvent.click(inspector().getByRole("button", { name: /Fix the font loading/ }))
     expect(inspector().getByText(/Runs on/)).toBeInTheDocument()
     expect(
-      inspector().getByText("Front end handed “Fix the font loading” over to Renderer.")
+      inspector().getByText("“Fix the font loading” passed from Front end to Renderer.")
     ).toBeInTheDocument()
     fireEvent.click(inspector().getByRole("button", { name: "Renderer" }))
     expect(screen.getByRole("region", { name: "Details of Renderer" })).toBeInTheDocument()
@@ -301,5 +301,29 @@ describe("around the run", () => {
     expect(screen.getByText("No tasks yet.")).toBeInTheDocument()
     expect(screen.getByText("Nothing has happened yet.")).toBeInTheDocument()
     expect(screen.queryByRole("slider")).not.toBeInTheDocument()
+  })
+})
+
+describe("giving a task to another member", () => {
+  const onGive: RunAtlasProps["onGive"] = async () => ({ ok: true })
+  const openTask = (props: Parameters<typeof atlas>[0]) => {
+    open({ initialView: "list", onGive, ...props })
+    fireEvent.click(screen.getAllByRole("button", { name: /Run the export samples/ })[0])
+  }
+
+  it("is there while the run works", () => {
+    openTask({})
+    expect(inspector().getByRole("combobox")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["is over", { source: atlasSourceFixture() }],
+    ["is no longer answering", { stale: true }],
+  ])("is not there when the run %s", (name, props) => {
+    const { source } = props as { source?: RunCollaborationSource }
+    openTask(
+      source ? { source: { ...source, run: { ...source.run, completedAt: minute(9) } } } : props
+    )
+    expect(inspector().queryByRole("combobox")).not.toBeInTheDocument()
   })
 })

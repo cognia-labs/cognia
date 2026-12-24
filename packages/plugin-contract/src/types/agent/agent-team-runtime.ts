@@ -31,7 +31,7 @@ export const AGENT_TEAM_SECURITY_CONFIG_KEYS = [
   "githubDeliveryPolicy",
   "resourcePolicy",
   "userConstraints",
-  "allowTaskSelfClaim",
+  "executionMode",
 ] as const satisfies readonly (keyof import("./agent-team").AgentTeamConfig)[]
 
 /** Serializable launch authority. Missing snapshots must never resume with wider defaults. */
@@ -64,9 +64,8 @@ export interface AgentTeamExecutionConstraints {
    * board. Absent: the whole board.
    */
   taskScope?: string[]
-  teamConfig?: Pick<
-    import("./agent-team").AgentTeamConfig,
-    (typeof AGENT_TEAM_SECURITY_CONFIG_KEYS)[number]
+  teamConfig?: Partial<
+    Pick<import("./agent-team").AgentTeamConfig, (typeof AGENT_TEAM_SECURITY_CONFIG_KEYS)[number]>
   >
 }
 

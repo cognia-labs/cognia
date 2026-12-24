@@ -23078,8 +23078,7 @@
       "type": "object",
       "required": [
         "teamId",
-        "taskId",
-        "to"
+        "taskId"
       ],
       "properties": {
         "teamId": {
@@ -23100,8 +23099,25 @@
             "failed",
             "cancelled"
           ]
+        },
+        "assignedTo": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Give a task nobody started to this member, instead of moving it to a column."
         }
       },
+      "anyOf": [
+        {
+          "required": [
+            "to"
+          ]
+        },
+        {
+          "required": [
+            "assignedTo"
+          ]
+        }
+      ],
       "additionalProperties": false
     },
     "terminal_complete_paths": {

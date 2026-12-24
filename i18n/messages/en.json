@@ -3432,6 +3432,24 @@
         "feedbackLabel": "Feedback for the lead",
         "feedbackPlaceholder": "Optional. What should change? Personal data is redacted before it is stored."
       },
+      "planChange": {
+        "access": {
+          "read": "Reads only",
+          "write": "May change files"
+        },
+        "added": "{count, plural, one {# new task} other {# new tasks}}",
+        "approve": "Accept the change",
+        "beyond": {
+          "budget": "With these tasks the run will probably use more than its token limit. Accepting does not raise the limit: when the run reaches it, no new task starts and you are asked again.",
+          "write_access": "It adds work that may change files, and the member who asks may only read."
+        },
+        "deny": "Keep the plan",
+        "dropped": "{count, plural, one {# task dropped} other {# tasks dropped}}",
+        "holdsUp": "Has to finish before {tasks}",
+        "nameSeparator": ", ",
+        "title": "{member} wants to change the plan",
+        "waitsFor": "Starts after {tasks}"
+      },
       "recovery": {
         "attempt": "Latest attempt: #{value}",
         "attemptStatus": "Latest attempt status: {value}",
@@ -4418,6 +4436,7 @@
         "worktrees": "Worktree isolation"
       },
       "autoShutdown": "Auto-shutdown on completion",
+      "autonomyNeedsBudget": "This Squad runs as Coordinated until it has a token budget. Set one below to let its members decide for themselves.",
       "awaitingExternalPickup": "Awaiting external pickup",
       "cancel": "Cancel",
       "capabilityWarnings": {
@@ -4477,10 +4496,13 @@
         "title": "Execution"
       },
       "executionMode": "Execution mode",
+      "executionModeHint": {
+        "autonomous": "Members claim tasks, hand them over and change the plan themselves, within the token budget. Anything beyond it waits for you.",
+        "coordinated": "The lead plans the work, and tasks start in that order."
+      },
       "executionModeOption": {
         "autonomous": "Autonomous",
-        "coordinated": "Coordinated",
-        "delegate": "Delegate"
+        "coordinated": "Coordinated"
       },
       "executionPattern": "Execution pattern",
       "executionPatternOption": {
@@ -4493,6 +4515,7 @@
       "externalClaimedBy": "Claimed by {claimer}",
       "governance": {
         "adaptiveReplan": {
+          "autonomous": "Not used in Autonomous mode: members change the plan themselves.",
           "description": "Between waves of a run, the lead reviews results and can inject, cancel, reorder, or finish the remaining tasks.",
           "enabled": "Enable adaptive re-planning",
           "heading": "Adaptive re-planning",
@@ -4510,6 +4533,7 @@
           "taskReviewRequiredHint": "Teammates write in parallel worktrees, so this review is always on."
         },
         "budget": {
+          "autonomous": "In Autonomous mode no new task starts once the budget is used up. Running tasks finish, and you are asked whether to raise it.",
           "criticalThreshold": "Critical threshold (0–1)",
           "heading": "Token budget",
           "legacyConflictHint": "Active cap is {active} tokens from Overview (Governance had {governance}). Saving syncs both fields.",
@@ -4540,6 +4564,7 @@
         "progressLedger": {
           "allowAutonomousConsensus": "Allow autonomously opening a consensus on stall",
           "allowAutonomousDelegation": "Allow autonomously delegating work on stall",
+          "autonomous": "Not used in Autonomous mode: a member who is stuck asks another one or changes the plan.",
           "description": "After a wave stalls (no new completed tasks or output), a judge diagnoses the run and can re-plan, open a consensus, or delegate to break the stall. A task that adds nothing new for several minutes while a wave runs is reported to you; it is never stopped for that.",
           "enabled": "Enable progress ledger",
           "heading": "Autonomous progress ledger"
@@ -48315,6 +48340,16 @@
     "exitFull": "Leave full screen",
     "foldDone": "Hide {count, plural, one {# finished task} other {# finished tasks}}",
     "fullDescription": "The collaboration of this Squad run, filling the screen.",
+    "give": {
+      "consentCode": "Host authorization code:",
+      "label": "Give it to…",
+      "refused": {
+        "consent": "The Host asks for your permission first. Approve it there, then try again.",
+        "failed": "The Host did not take the change. Try again.",
+        "started": "Somebody already started it, so it stays with them."
+      },
+      "sending": "Giving it…"
+    },
     "happened": {
       "approval_answered": "The question was answered.",
       "approval_answered_task": "The question about “{task}” was answered.",
@@ -48331,13 +48366,14 @@
       "control_steer": "An instruction was sent to the members.",
       "control_stop": "The run was stopped.",
       "control_terminate": "The run was ended.",
-      "handoff": "{from} handed “{task}” over to {to}.",
+      "handoff": "“{task}” passed from {from} to {to}.",
       "message": "{from} wrote to {to}.",
       "message_all": "{from} wrote to everyone.",
       "plan_resumed": "The run resumed with {count, plural, one {# task} other {# tasks}}.",
       "plan_started": "The run started with {count, plural, one {# task} other {# tasks}}.",
       "task_added": "“{task}” was added.",
-      "task_assigned": "{member} took “{task}”.",
+      "task_assigned": "“{task}” went to {member}.",
+      "task_offered": "{from} asked {to} to take “{task}”.",
       "task_removed": "“{task}” was removed.",
       "task_status": "“{task}”: {state}."
     },
@@ -48381,6 +48417,7 @@
     "nothingFound": "No task matches.",
     "nothingYet": "Nothing has happened yet.",
     "now": "Now",
+    "offeredTo": "Offered to",
     "only": {
       "active": "In progress",
       "blocked": "Held up",

@@ -23,7 +23,7 @@ describe("readCollaborationRecord", () => {
       at: 42,
       payload: plan,
     })
-    const change = { change: "updated", task, fields: ["status"] }
+    const change = { change: "updated", task: { ...task, offeredTo: "b" }, fields: ["status"] }
     expect(readCollaborationRecord(event("task_changed", change))?.payload).toEqual(change)
     const message = { messageId: "m1", fromId: "a", messageType: "direct", withheld: true }
     expect(readCollaborationRecord(event("peer_message", message))?.payload).toEqual(message)
@@ -46,6 +46,11 @@ describe("readCollaborationRecord", () => {
     expect(
       readCollaborationRecord(
         event("task_changed", { task: { ...task, dependencies: [1] }, fields: [] })
+      )
+    ).toBeUndefined()
+    expect(
+      readCollaborationRecord(
+        event("task_changed", { change: "updated", task: { ...task, offeredTo: 1 }, fields: [] })
       )
     ).toBeUndefined()
     expect(readCollaborationRecord(event("peer_message", { messageId: "m1" }))).toBeUndefined()

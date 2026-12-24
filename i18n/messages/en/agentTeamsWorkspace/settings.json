@@ -72,9 +72,13 @@
   "executionMode": "Execution mode",
   "executionModeOption": {
     "autonomous": "Autonomous",
-    "coordinated": "Coordinated",
-    "delegate": "Delegate"
+    "coordinated": "Coordinated"
   },
+  "executionModeHint": {
+    "coordinated": "The lead plans the work, and tasks start in that order.",
+    "autonomous": "Members claim tasks, hand them over and change the plan themselves, within the token budget. Anything beyond it waits for you."
+  },
+  "autonomyNeedsBudget": "This Squad runs as Coordinated until it has a token budget. Set one below to let its members decide for themselves.",
   "executionPattern": "Execution pattern",
   "executionPatternOption": {
     "backgroundHandoff": "Background handoff",
@@ -89,7 +93,8 @@
       "description": "Between waves of a run, the lead reviews results and can inject, cancel, reorder, or finish the remaining tasks.",
       "enabled": "Enable adaptive re-planning",
       "heading": "Adaptive re-planning",
-      "requireApproval": "Require approval before applying a re-plan"
+      "requireApproval": "Require approval before applying a re-plan",
+      "autonomous": "Not used in Autonomous mode: members change the plan themselves."
     },
     "approval": {
       "heading": "Approvals",
@@ -108,7 +113,8 @@
       "legacyConflictHint": "Active cap is {active} tokens from Overview (Governance had {governance}). Saving syncs both fields.",
       "onCritical": "On critical",
       "tokenBudget": "Token budget (0 = unlimited)",
-      "warningThreshold": "Warning threshold (0–1)"
+      "warningThreshold": "Warning threshold (0–1)",
+      "autonomous": "In Autonomous mode no new task starts once the budget is used up. Running tasks finish, and you are asked whether to raise it."
     },
     "description": "Approval gates, budget thresholds, escalation behavior, and refusal detection.",
     "escalation": {
@@ -135,7 +141,8 @@
       "allowAutonomousDelegation": "Allow autonomously delegating work on stall",
       "description": "After a wave stalls (no new completed tasks or output), a judge diagnoses the run and can re-plan, open a consensus, or delegate to break the stall. A task that adds nothing new for several minutes while a wave runs is reported to you; it is never stopped for that.",
       "enabled": "Enable progress ledger",
-      "heading": "Autonomous progress ledger"
+      "heading": "Autonomous progress ledger",
+      "autonomous": "Not used in Autonomous mode: a member who is stuck asks another one or changes the plan."
     },
     "refusal": {
       "detect": "Detect refusal patterns in teammate output",

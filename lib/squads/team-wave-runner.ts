@@ -53,13 +53,17 @@ export interface TeamWaveRunnerResult {
   error?: { message: string; nodeId?: string; code?: string }
 }
 
-export async function runTeamWaves(deps: TeamWaveRunnerDeps): Promise<TeamWaveRunnerResult> {
+/** Hold a run made of several workflows to one wall-clock limit. */
+export async function withinWallClock(
+  input: { wallClockTimeoutMs?: number; signal: AbortSignal },
+  run: (signal: AbortSignal, deadline: number | undefined) => Promise<TeamWaveRunnerResult>
+): Promise<TeamWaveRunnerResult> {
   const deadline =
-    deps.wallClockTimeoutMs && deps.wallClockTimeoutMs > 0
-      ? Date.now() + deps.wallClockTimeoutMs
+    input.wallClockTimeoutMs && input.wallClockTimeoutMs > 0
+      ? Date.now() + input.wallClockTimeoutMs
       : undefined
   const controller = new AbortController()
-  const signal = AbortSignal.any([deps.signal, controller.signal])
+  const signal = AbortSignal.any([input.signal, controller.signal])
   const timeout =
     deadline === undefined
       ? undefined
@@ -68,7 +72,7 @@ export async function runTeamWaves(deps: TeamWaveRunnerDeps): Promise<TeamWaveRu
           Math.max(0, deadline - Date.now())
         )
   try {
-    const result = await runWaves({ ...deps, signal }, deadline)
+    const result = await run(signal, deadline)
     if (controller.signal.aborted) {
       return {
         ...result,
@@ -80,6 +84,10 @@ export async function runTeamWaves(deps: TeamWaveRunnerDeps): Promise<TeamWaveRu
   } finally {
     if (timeout !== undefined) clearTimeout(timeout)
   }
+}
+
+export async function runTeamWaves(deps: TeamWaveRunnerDeps): Promise<TeamWaveRunnerResult> {
+  return withinWallClock(deps, (signal, deadline) => runWaves({ ...deps, signal }, deadline))
 }
 
 async function runWaves(

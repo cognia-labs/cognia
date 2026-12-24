@@ -128,6 +128,19 @@ describe("startCollaborationRecorder", () => {
     ])
   })
 
+  it("records whom a holder asked to take a task, and when that ended", async () => {
+    const held = { status: "claimed", claimedBy: "a", assignedTo: "a" } as const
+    const h = harness({ tasks: byId([task("t1", held)]) })
+    const recorder = startCollaborationRecorder(input, h)
+    h.set({ tasks: byId([task("t1", { ...held, offer: { fromId: "a", toId: "b" } })]) })
+    h.set({ tasks: byId([task("t1", held)]) })
+    await recorder.stop()
+    expect(h.events.slice(1).map(({ payload }) => payload)).toMatchObject([
+      { task: { id: "t1", offeredTo: "b" }, fields: ["offeredTo"] },
+      { task: { id: "t1" }, fields: ["offeredTo"] },
+    ])
+  })
+
   it("names a member that holds a task, never the scheduler's own reservation", async () => {
     const h = harness({ tasks: byId([task("t1")]) })
     const recorder = startCollaborationRecorder(input, h)

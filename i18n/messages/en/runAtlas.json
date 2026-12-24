@@ -112,9 +112,10 @@
     "plan_resumed": "The run resumed with {count, plural, one {# task} other {# tasks}}.",
     "task_added": "“{task}” was added.",
     "task_removed": "“{task}” was removed.",
-    "task_assigned": "{member} took “{task}”.",
+    "task_assigned": "“{task}” went to {member}.",
     "task_status": "“{task}”: {state}.",
-    "handoff": "{from} handed “{task}” over to {to}.",
+    "handoff": "“{task}” passed from {from} to {to}.",
+    "task_offered": "{from} asked {to} to take “{task}”.",
     "message": "{from} wrote to {to}.",
     "message_all": "{from} wrote to everyone.",
     "attempt_started": "{member} started “{task}”.",
@@ -138,6 +139,17 @@
   "progress": "Progress",
   "tasks": "Tasks",
   "taskNotThen": "This task did not exist at this moment.",
+  "offeredTo": "Offered to",
+  "give": {
+    "label": "Give it to…",
+    "sending": "Giving it…",
+    "refused": {
+      "started": "Somebody already started it, so it stays with them.",
+      "consent": "The Host asks for your permission first. Approve it there, then try again.",
+      "failed": "The Host did not take the change. Try again."
+    },
+    "consentCode": "Host authorization code:"
+  },
   "runtime": "Runs on",
   "attempts": "Attempts",
   "materials": "Results",

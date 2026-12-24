@@ -41,6 +41,7 @@ import {
   isTaskReviewEnabled,
   MAX_TASK_REVIEW_REVISIONS,
 } from "@/lib/squads/gates/task-review-policy"
+import { isAutonomousSquad } from "@/lib/squads/autonomy/mode"
 import { resolveEffectiveSquadBudget } from "@/lib/squads/gates/budget-guard"
 import { markSettingsSaved } from "./settings-save-indicator"
 import { ConfirmActionDialog } from "@/components/shared/confirm-action-dialog"
@@ -86,6 +87,13 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
     isTaskReviewEnabled(team.config) && team.config.taskReview?.enabled !== true
 
   const effectiveBudget = useMemo(() => resolveEffectiveSquadBudget(team.config), [team.config])
+  // Members change an autonomous plan themselves, and its limit is a hard one
+  // (ADR-0278). What was set for coordinated runs is kept, shown as not in use.
+  const autonomous = isAutonomousSquad(team.config)
+  const savedBudget = useMemo(
+    () => resolveEffectiveSquadBudget({ ...team.config, executionMode: "coordinated" }),
+    [team.config]
+  )
   const policy: TeamGovernancePolicy = useMemo(() => {
     const raw = team.config.governancePolicy
     return {
@@ -100,8 +108,8 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
       budget: {
         tokenBudget: effectiveBudget.limit,
         warningThreshold: effectiveBudget.warnAt,
-        criticalThreshold: effectiveBudget.critAt,
-        onCritical: effectiveBudget.onCritical,
+        criticalThreshold: savedBudget.critAt,
+        onCritical: savedBudget.onCritical,
       },
       escalation: raw?.escalation ?? {
         allowOperatorPatternOverride: true,
@@ -109,7 +117,7 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
       },
       ...(raw?.delivery ? { delivery: raw.delivery } : {}),
     }
-  }, [effectiveBudget, team.config.governancePolicy, team.config.requirePlanApproval])
+  }, [effectiveBudget, savedBudget, team.config.governancePolicy, team.config.requirePlanApproval])
 
   const patchConfig = useCallback(
     (patch: Partial<AgentTeamConfig>) => {
@@ -298,7 +306,8 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
               min={0}
               max={1}
               step={0.05}
-              value={policy.budget.criticalThreshold}
+              value={effectiveBudget.critAt}
+              disabled={autonomous}
               onChange={(e) =>
                 patchPolicy({
                   ...policy,
@@ -329,7 +338,11 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
         ) : null}
         <div className="space-y-1">
           <Label className="text-xs">{t("budget.onCritical")}</Label>
-          <Select value={policy.budget.onCritical} onValueChange={handleOnCriticalChange}>
+          <Select
+            value={effectiveBudget.onCritical}
+            onValueChange={handleOnCriticalChange}
+            disabled={autonomous}
+          >
             <SelectTrigger className="h-8 text-xs">
               <SelectValue />
             </SelectTrigger>
@@ -341,6 +354,9 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
               ))}
             </SelectContent>
           </Select>
+          {autonomous && (
+            <p className="text-[11px] text-muted-foreground">{t("budget.autonomous")}</p>
+          )}
         </div>
       </div>
 
@@ -376,11 +392,14 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
       {/* Adaptive re-planning (config-level) */}
       <div className="space-y-2">
         <p className="text-xs font-medium">{t("adaptiveReplan.heading")}</p>
-        <p className="text-[11px] text-muted-foreground">{t("adaptiveReplan.description")}</p>
+        <p className="text-[11px] text-muted-foreground">
+          {t(autonomous ? "adaptiveReplan.autonomous" : "adaptiveReplan.description")}
+        </p>
         <div className="flex items-center justify-between">
           <Label className="text-xs">{t("adaptiveReplan.enabled")}</Label>
           <Switch
             checked={team.config.adaptiveReplan?.enabled === true}
+            disabled={autonomous}
             onCheckedChange={(v) =>
               patchConfig({ adaptiveReplan: { ...team.config.adaptiveReplan, enabled: v } })
             }
@@ -390,6 +409,7 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
           <Label className="text-xs">{t("adaptiveReplan.requireApproval")}</Label>
           <Switch
             checked={team.config.adaptiveReplan?.requireApproval === true}
+            disabled={autonomous}
             onCheckedChange={(v) =>
               patchConfig({ adaptiveReplan: { ...team.config.adaptiveReplan, requireApproval: v } })
             }
@@ -400,11 +420,14 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
       {/* Autonomous progress ledger (stall detection + escalation) */}
       <div className="space-y-2">
         <p className="text-xs font-medium">{t("progressLedger.heading")}</p>
-        <p className="text-[11px] text-muted-foreground">{t("progressLedger.description")}</p>
+        <p className="text-[11px] text-muted-foreground">
+          {t(autonomous ? "progressLedger.autonomous" : "progressLedger.description")}
+        </p>
         <div className="flex items-center justify-between">
           <Label className="text-xs">{t("progressLedger.enabled")}</Label>
           <Switch
             checked={team.config.progressLedger?.enabled === true}
+            disabled={autonomous}
             onCheckedChange={(v) =>
               patchConfig({ progressLedger: { ...team.config.progressLedger, enabled: v } })
             }
@@ -414,7 +437,7 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
           <Label className="text-xs">{t("progressLedger.allowAutonomousConsensus")}</Label>
           <Switch
             checked={team.config.progressLedger?.allowAutonomousConsensus === true}
-            disabled={team.config.progressLedger?.enabled !== true}
+            disabled={autonomous || team.config.progressLedger?.enabled !== true}
             onCheckedChange={(v) =>
               patchConfig({
                 progressLedger: { ...team.config.progressLedger, allowAutonomousConsensus: v },
@@ -426,7 +449,7 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
           <Label className="text-xs">{t("progressLedger.allowAutonomousDelegation")}</Label>
           <Switch
             checked={team.config.progressLedger?.allowAutonomousDelegation === true}
-            disabled={team.config.progressLedger?.enabled !== true}
+            disabled={autonomous || team.config.progressLedger?.enabled !== true}
             onCheckedChange={(v) =>
               patchConfig({
                 progressLedger: { ...team.config.progressLedger, allowAutonomousDelegation: v },

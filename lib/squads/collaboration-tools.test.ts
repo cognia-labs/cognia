@@ -25,6 +25,13 @@ import {
   type TeamToolDeps,
 } from "./collaboration-tools"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
+import { openSquadPlanDesk } from "./autonomy/desk"
+import { SQUAD_TASK_TOOL_NAMES } from "./autonomy/task-tools"
+import {
+  registerTeamRunContext,
+  unregisterTeamRunContext,
+  type TeamRunContext,
+} from "./team-run-context"
 import type {
   ConsensusRequest,
   SharedMemoryEntry,
@@ -199,10 +206,9 @@ describe("collaboration tool entries", () => {
   })
 
   it("every entry is named and described, and every name is routable", () => {
-    // With optional twin-knowledge and task-self-claim tools enabled, the manifest covers every canonical name.
+    // With the optional twin-knowledge tool, the manifest covers every canonical name.
     const entries = buildTeamToolEntries({
       includeTwinKnowledgeSearch: true,
-      includeTaskSelfClaim: true,
     })
     const names = entries.map((e) => e.name).sort()
     expect(names).toEqual(Object.values(TEAM_TOOL_NAMES).sort())
@@ -212,18 +218,13 @@ describe("collaboration tool entries", () => {
     }
   })
 
-  it("gates twin_knowledge_search and task_list/task_claim behind their feature flags", () => {
-    const without = buildTeamToolEntries().map((e) => e.name)
-    expect(without).not.toContain(TEAM_TOOL_NAMES.twinKnowledgeSearch)
-    expect(without).not.toContain(TEAM_TOOL_NAMES.listTasks)
-    expect(without).not.toContain(TEAM_TOOL_NAMES.claimTask)
-    const withTool = buildTeamToolEntries({
-      includeTwinKnowledgeSearch: true,
-      includeTaskSelfClaim: true,
-    }).map((e) => e.name)
-    expect(withTool).toContain(TEAM_TOOL_NAMES.twinKnowledgeSearch)
-    expect(withTool).toContain(TEAM_TOOL_NAMES.listTasks)
-    expect(withTool).toContain(TEAM_TOOL_NAMES.claimTask)
+  it("offers twin_knowledge_search only when asked for", () => {
+    const names = (opts?: Parameters<typeof buildTeamToolEntries>[0]) =>
+      buildTeamToolEntries(opts).map((e) => e.name)
+    expect(names()).not.toContain(TEAM_TOOL_NAMES.twinKnowledgeSearch)
+    expect(names({ includeTwinKnowledgeSearch: true })).toContain(
+      TEAM_TOOL_NAMES.twinKnowledgeSearch
+    )
   })
 })
 
@@ -1399,6 +1400,38 @@ describe("teamToolFamily", () => {
     expect(names).not.toContain(TEAM_TOOL_NAMES.twinKnowledgeSearch)
   })
 
+  it("offers an autonomous Squad's member the task tools without the app-wide switch", async () => {
+    registerTeamDispatchContext("team-sess", {
+      teamId: "team-1",
+      teammateId: "tm-a",
+      teammateName: "Ada",
+      runId: "run-1",
+    })
+    const off = surfaceCtx({ settings: {} as ToolSurfaceContext["settings"] })
+    expect(await teamToolFamily.surface(off)).toBeNull()
+    registerTeamRunContext({ runId: "run-1", team: {}, desk: {} } as unknown as TeamRunContext)
+    try {
+      const own = await teamToolFamily.surface(off)
+      expect(own!.tools.map((t) => t.name).sort()).toEqual(
+        [
+          ...Object.values(SQUAD_TASK_TOOL_NAMES),
+          "task_add_comment",
+          "task_get",
+          "team_publish_memory",
+          "team_read_memory",
+          "team_send_message",
+        ].sort()
+      )
+      expect(own!.instructions).toContain("DECIDING AS A TEAM")
+      const all = await teamToolFamily.surface(surfaceCtx())
+      expect(all!.tools.map((t) => t.name)).toEqual(
+        expect.arrayContaining(["task_claim", TEAM_TOOL_NAMES.delegate])
+      )
+    } finally {
+      unregisterTeamRunContext("run-1")
+    }
+  })
+
   it("offers twin_knowledge_search to a twin-bound teammate", async () => {
     dispatched()
     const surface = await teamToolFamily.surface(
@@ -1592,115 +1625,98 @@ describe("F09 durable teammate messaging & opt-in atomic task self-claim", () =>
     expect(await listAgentTeamSteeringReceipts(runId)).toHaveLength(1)
   })
 
-  it("gates task_list/task_claim behind allowTaskSelfClaim and enforces single-winner atomic claiming, idempotent reuse, and dependency checks", async () => {
+  it("lets the members of an autonomous run claim and hand over tasks on the live board", async () => {
     const store = useAgentTeamStore.getState()
-    const teamDisabled = store.createTeam({
-      name: "Locked Squad",
-      task: "Work",
-      config: { allowTaskSelfClaim: false },
-    })
-    const w1Disabled = store.addTeammate({
-      teamId: teamDisabled.id,
-      name: "Worker1",
-      description: "W1",
-    })
-    const lockedTask = store.createTask({
-      teamId: teamDisabled.id,
-      title: "Locked task",
-      description: "Do not self-claim",
-    })
-    const realDeps = await defaultTeamToolDeps()
-
-    // Disabled by default (Q3) → refused with self_claim_disabled, task stays pending
-    const refused = await runTeamTool(
-      TEAM_TOOL_NAMES.claimTask,
-      { taskId: lockedTask.id },
-      { teamId: teamDisabled.id, teammateId: w1Disabled.id, teammateName: "Worker1" },
-      realDeps
-    )
-    expect(String(refused)).toContain("self_claim_disabled")
-    expect(useAgentTeamStore.getState().tasks[lockedTask.id].status).toBe("pending")
-
-    // Enabled Squad → competing claims, dependency check, and idempotent re-claim
-    const teamEnabled = store.createTeam({
+    const team = store.createTeam({
       name: "Open Squad",
       task: "Work",
-      config: { allowTaskSelfClaim: true },
+      config: { executionMode: "autonomous", tokenBudget: 50_000 },
     })
-    const alice = store.addTeammate({ teamId: teamEnabled.id, name: "Alice", description: "A" })
-    const bob = store.addTeammate({ teamId: teamEnabled.id, name: "Bob", description: "B" })
-
-    const openTask = store.createTask({
-      teamId: teamEnabled.id,
-      title: "Claimable task",
-      description: "Unassigned ready work",
+    const alice = store.addTeammate({ teamId: team.id, name: "Alice", description: "A" })
+    const bob = store.addTeammate({ teamId: team.id, name: "Bob", description: "B" })
+    const open = store.createTask({ teamId: team.id, title: "Open task", description: "" })
+    const caller = (member: { id: string; name: string }): TeamToolCaller => ({
+      teamId: team.id,
+      teammateId: member.id,
+      teammateName: member.name,
+      runId: "run-open",
     })
-    const blockedTask = store.createTask({
-      teamId: teamEnabled.id,
-      title: "Downstream task",
-      description: "Depends on openTask",
-      dependencies: [openTask.id],
-    })
-    const cancelledTask = store.createTask({
-      teamId: teamEnabled.id,
-      title: "Cancelled task",
-      description: "Already cancelled",
-    })
-    store.setTaskStatus(cancelledTask.id, "cancelled")
-
-    // Dependency-unmet task is refused with 0 side effects
-    const unmetRes = await runTeamTool(
-      TEAM_TOOL_NAMES.claimTask,
-      { taskId: blockedTask.id },
-      { teamId: teamEnabled.id, teammateId: alice.id, teammateName: "Alice" },
-      realDeps
+    const deliver = jest.fn<
+      ReturnType<NonNullable<TeamToolDeps["deliverPeerMessage"]>>,
+      [{ recipientId?: string }]
+    >(async () => ({
+      status: "delivered",
+      receipts: [],
+    }))
+    const deps: TeamToolDeps = {
+      ...(await defaultTeamToolDeps()),
+      verifyCaller: () => ({ ok: true }),
+      deliverPeerMessage: deliver,
+    }
+    // No run of this Squad is live yet, so nobody can move its tasks.
+    expect(await runTeamTool("task_claim", { taskId: open.id }, caller(alice), deps)).toContain(
+      "only available while an autonomous Squad runs"
     )
-    expect(String(unmetRes)).toContain("dependencies_unmet")
-    expect(useAgentTeamStore.getState().tasks[blockedTask.id].status).toBe("pending")
 
-    // Cancelled task is refused
-    const cancelledRes = await runTeamTool(
-      TEAM_TOOL_NAMES.claimTask,
-      { taskId: cancelledTask.id },
-      { teamId: teamEnabled.id, teammateId: alice.id, teammateName: "Alice" },
-      realDeps
-    )
-    expect(String(cancelledRes)).toContain("cancelled")
+    const desk = openSquadPlanDesk({
+      runId: "run-open",
+      team: useAgentTeamStore.getState().teams[team.id]!,
+      storeReader: { getTeamTasks: (id) => useAgentTeamStore.getState().getTeamTasks(id) },
+      storeWriter: {
+        addMessage: () => undefined,
+        setTaskStatus: () => undefined,
+        updateTeammate: () => undefined,
+        addTask: (input) => useAgentTeamStore.getState().createTask(input),
+        updateTask: (id, updates) => useAgentTeamStore.getState().updateTask(id, updates),
+      },
+      pool: { members: () => [alice, bob] },
+      budget: { status: () => ({ used: 0, limit: 50_000, level: "ok" }) },
+      notifier: { notify: () => undefined },
+      attended: true,
+      signal: new AbortController().signal,
+    })!
+    registerTeamRunContext({
+      runId: "run-open",
+      teamId: team.id,
+      team,
+      desk,
+    } as unknown as TeamRunContext)
+    try {
+      // Both ask in the same moment: one gets it, the other is told who has it.
+      const answers = await Promise.all([
+        runTeamTool("task_claim", { taskId: open.id }, caller(alice), deps),
+        runTeamTool("task_claim", { taskId: open.id }, caller(bob), deps),
+      ])
+      expect(answers[0]).toContain("is yours")
+      expect(answers[1]).toContain("Alice holds it")
 
-    // Concurrent race between Alice and Bob → exactly ONE wins, ONE gets already_active!
-    const [claimA, claimB] = await Promise.all([
-      runTeamTool(
-        TEAM_TOOL_NAMES.claimTask,
-        { taskId: openTask.id },
-        { teamId: teamEnabled.id, teammateId: alice.id, teammateName: "Alice" },
-        realDeps
-      ),
-      runTeamTool(
-        TEAM_TOOL_NAMES.claimTask,
-        { taskId: openTask.id },
-        { teamId: teamEnabled.id, teammateId: bob.id, teammateName: "Bob" },
-        realDeps
-      ),
-    ])
-    const successes = [claimA, claimB].filter((r) => typeof r === "object" && r !== null)
-    const failures = [claimA, claimB].filter((r) => typeof r === "string")
-    expect(successes).toHaveLength(1)
-    expect(failures).toHaveLength(1)
-    expect(failures[0]).toContain("already_active")
+      const offer = { taskId: open.id, to: "Bob", note: "you know it" }
+      expect(await runTeamTool("task_hand_over", offer, caller(alice), deps)).toContain(
+        "Offered to Bob"
+      )
+      expect(deliver.mock.calls[0]![0].recipientId).toBe(bob.id)
+      expect(useAgentTeamStore.getState().getTeamMessages(team.id)).toEqual([
+        expect.objectContaining({ recipientId: bob.id, taskId: open.id }),
+      ])
+      await runTeamTool(
+        "task_answer_handover",
+        { taskId: open.id, accept: true },
+        caller(bob),
+        deps
+      )
+      expect(useAgentTeamStore.getState().tasks[open.id]).toMatchObject({
+        status: "claimed",
+        claimedBy: bob.id,
+      })
+      expect(String(await runTeamTool("task_list", {}, caller(bob), deps))).toContain("yours")
 
-    // Idempotent repeat claim by the winner reuses the existing claim (`reused: true`)
-    const winnerId = (successes[0] as { claimedBy: string }).claimedBy
-    const repeat = await runTeamTool(
-      TEAM_TOOL_NAMES.claimTask,
-      { taskId: openTask.id },
-      { teamId: teamEnabled.id, teammateId: winnerId, teammateName: "Winner" },
-      realDeps
-    )
-    expect(repeat).toMatchObject({
-      taskId: openTask.id,
-      claimedBy: winnerId,
-      reused: true,
-    })
+      // The scheduler starts it with the member who holds it.
+      expect(
+        store.claimTaskForDispatch(team.id, open.id, { claimantId: "scheduler:run-open" })
+      ).toMatchObject({ ok: true, task: { assignedTo: bob.id, status: "in_progress" } })
+    } finally {
+      unregisterTeamRunContext("run-open")
+    }
   })
 
   it("uses caller.taskId as sourceTaskId and exposes team_delegation_status / team_collect_delegation", async () => {

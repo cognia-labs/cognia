@@ -395,7 +395,7 @@ it.each(["cost", "tokens"])(
   }
 )
 
-it.each(["external", "tools", "execution", "plugin", "approval", "selfClaim"])(
+it.each(["external", "tools", "execution", "plugin", "approval", "autonomous"])(
   "refuses the %s capability profile before model spend",
   async (kind) => {
     const source = definition()
@@ -407,7 +407,8 @@ it.each(["external", "tools", "execution", "plugin", "approval", "selfClaim"])(
       >
     if (kind === "plugin") source.team.config.capabilities = { skillIds: ["fixture-skill"] }
     if (kind === "approval") source.team.config.requirePlanApproval = true
-    if (kind === "selfClaim") source.team.config.allowTaskSelfClaim = true
+    if (kind === "autonomous")
+      Object.assign(source.team.config, { executionMode: "autonomous", tokenBudget: 50_000 })
     const runMember = jest.fn(async () => result("never"))
     const run = await runIsolatedTeamEval(
       { teamId: "source", prompt: "goal", traceId: "capability" },

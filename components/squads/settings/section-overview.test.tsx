@@ -332,6 +332,28 @@ describe("OverviewSection", () => {
     )
   })
 
+  it("offers the two modes that differ, and reads any other stored one as coordinated", () => {
+    render(<OverviewSection team={makeTeam({ executionMode: "delegate" })} />)
+    expect(screen.getByText("executionModeHint.coordinated")).toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole("combobox")[0])
+    expect(screen.getAllByRole("option").map((item) => item.textContent)).toEqual([
+      "coordinated",
+      "autonomous",
+    ])
+  })
+
+  it("says that autonomy waits for a token budget, until there is one", () => {
+    const { rerender } = render(
+      <OverviewSection team={makeTeam({ executionMode: "autonomous", tokenBudget: 0 })} />
+    )
+    expect(screen.getByTestId("overview-autonomy-needs-budget")).toBeInTheDocument()
+    rerender(
+      <OverviewSection team={makeTeam({ executionMode: "autonomous", tokenBudget: 5_000 })} />
+    )
+    expect(screen.getByText("executionModeHint.autonomous")).toBeInTheDocument()
+    expect(screen.queryByTestId("overview-autonomy-needs-budget")).not.toBeInTheDocument()
+  })
+
   it("executionPattern select calls updateTeamConfig via onValueChange", () => {
     render(<OverviewSection team={makeTeam()} />)
     const comboboxes = screen.getAllByRole("combobox")

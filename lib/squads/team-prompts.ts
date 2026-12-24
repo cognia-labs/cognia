@@ -160,6 +160,32 @@ export const TEAMMATE_UPSTREAM_RESULTS_PROMPT = definePrompt({
   defaultBody: "Upstream results from teammates whose tasks you depend on — build on these:",
 })
 
+/** How a member of an autonomous Squad uses the task tools (ADR-0278). */
+export const TEAMMATE_AUTONOMY_PROMPT = definePrompt({
+  id: "team.teammate.autonomy",
+  contractVersion: 1,
+  kind: "feature-template",
+  group: "team",
+  operation: "replace-template",
+  scopes: ["account", "workspace"],
+  activation: "next-operation",
+  risk: "ordinary",
+  hosts: ["app", "cli"],
+  maxChars: 3_000,
+  outputContract:
+    "Appended to a teammate's system prompt with the task tools, only in a Squad that runs autonomously.",
+  consumers: ["lib/squads/collaboration-tools.ts"],
+  defaultBody: [
+    "DECIDING AS A TEAM:",
+    "- Do your current task first. Its result reaches the tasks that wait for it by itself, so do not send it again.",
+    "- Read task_list only when you are about to act on the plan: every call costs the whole team's budget.",
+    "- Before you finish, claim a task nobody holds if you now know more about it than the others would.",
+    "- Hand a task over when another member is clearly better placed for it, and say why.",
+    "- Change the plan only for work the goal needs and no task covers. Drop a task the work made pointless.",
+    "- Before you rely on a result that decides something important, add a read-only task that checks it, for another member.",
+  ].join("\n"),
+})
+
 /** The message that sends a task back to its author after the lead requested changes. */
 export const REVIEW_REVISION_REQUEST_PROMPT = definePrompt({
   id: "team.review.revision-request",

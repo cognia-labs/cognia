@@ -240,6 +240,24 @@ describe("a frame", () => {
     expect(atlas.happenings.filter((item) => item.kind === "handoff")).toHaveLength(1)
   })
 
+  it("tells who was asked to take a task, once, while nobody answered", () => {
+    const held = { assignedTo: "fe", status: "claimed" }
+    const offered = buildAtlas({
+      source: source([
+        plan([task("t1", held)]),
+        changed(2, task("t1", { ...held, offeredTo: "rd" })),
+        changed(3, task("t1", { ...held, offeredTo: "rd", title: "Renamed" })),
+        changed(4, task("t1", { assignedTo: "rd", status: "claimed" })),
+      ]),
+    })
+    expect(offered.happenings.filter((item) => item.kind === "task_offered")).toMatchObject([
+      { at: 2, taskId: "t1", memberId: "fe", toId: "rd" },
+    ])
+    expect(atlasFrame(offered, 3).tasks[0]).toMatchObject({ ownerId: "fe", offeredTo: "rd" })
+    expect(atlasFrame(offered).tasks[0].offeredTo).toBeUndefined()
+    expect(atlasFrame(offered).handoffs).toMatchObject([{ fromId: "fe", toId: "rd" }])
+  })
+
   it("tells the last moment in as few words as it takes", () => {
     const told = (at: number) =>
       latestHappenings(atlas, atlasFrame(atlas, at)).map((item) => item.kind)

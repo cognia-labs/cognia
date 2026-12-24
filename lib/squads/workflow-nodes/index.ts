@@ -213,10 +213,11 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
   // the teammate builds on prior work instead of starting cold. Dependency
   // nodes always finish first (they're DAG predecessors), so their
   // `task:<id>` entries are on the board by the time this node runs.
-  const depIds = Array.isArray(params.dependencies)
+  let depIds = Array.isArray(params.dependencies)
     ? params.dependencies.filter((d): d is string => typeof d === "string" && d.length > 0)
     : []
-  for (const depId of depIds) {
+  // An autonomous run reads them from the live plan below instead.
+  for (const depId of teamCtx.desk ? [] : depIds) {
     const depUpstream = ctx.upstream[depId] as
       { cancelled?: boolean; blockedByCancelledDependency?: string } | undefined
     const depCancelled =
@@ -241,12 +242,22 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
   // execute, while claiming transitions pending -> in_progress (`runtime-owned`).
   const schedulerClaimId = `scheduler:${ctx.runId}:${taskId}`
   let releaseReservation: (() => void) | undefined
+  let assignedTo = params.assignedTo
   if (teamCtx.storeWriter.claimTaskForDispatch) {
     const [{ getDurableTeamCoordinator }, { waitForSquadDispatch }] = await Promise.all([
       import("../durable/durable-runtime"),
       import("../durable/durable-dispatch"),
     ])
     await waitForSquadDispatch(getDurableTeamCoordinator().store, teamCtx.runId, ctx.signal)
+    // Members change an autonomous run's plan while it runs (ADR-0278): what
+    // the task waits for is what the board says, read in the tick of the claim
+    // so that no change lands between the two.
+    const planned = teamCtx.desk?.tasks().find((row) => row.id === taskId)
+    if (planned) {
+      if (teamCtx.desk!.unmetDependencies(planned).length > 0)
+        return { output: { putOff: true, taskId }, putOff: true }
+      depIds = planned.dependencies
+    }
     const claim = teamCtx.storeWriter.claimTaskForDispatch(teamId, taskId, {
       claimantId: schedulerClaimId,
       allowSameClaimant: true,
@@ -264,6 +275,9 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
       )
     }
     releaseReservation = claim.releaseReservation
+    // It may have changed hands since the graph was built: a member claimed it,
+    // or a person gave it to someone.
+    if (claim.task) assignedTo = claim.task.assignedTo
   } else if (teamCtx.storeWriter.getTaskStatus?.(teamId, taskId) === "cancelled") {
     teamCtx.cancelledTaskIds?.add(taskId)
     return { output: { cancelled: true, taskId } }
@@ -333,7 +347,7 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
       ...(repositoryId ? { repositoryId } : {}),
       ...(fileOwnership ? { fileOwnership } : {}),
       // Skill-aware claim: prefer the teammate the task was assigned to.
-      ...(params.assignedTo ? { preferTeammateId: params.assignedTo } : {}),
+      ...(assignedTo ? { preferTeammateId: assignedTo } : {}),
     })
   } catch (error) {
     releaseReservation?.()
@@ -504,9 +518,12 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
         fileOwnership?: unknown
         cancelled?: boolean
         skipped?: boolean
+        putOff?: boolean
         blockedByCancelledDependency?: string
       }
     | undefined
+  // The task did not run in this pass, so there is nothing to review yet.
+  if (upstream?.putOff === true) return { output: upstream, putOff: true }
   if (
     upstream?.cancelled === true ||
     upstream?.skipped === true ||

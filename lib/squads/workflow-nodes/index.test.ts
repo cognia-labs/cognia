@@ -586,6 +586,63 @@ describe("dispatchTeamTask", () => {
     expect(prompt).toContain("### dep\n(The result of this finished task is not available to you.")
   })
 
+  describe("on a plan its members change", () => {
+    const retryRun = createDbTestFixture()
+    beforeAll(retryRun.initialize)
+    afterAll(retryRun.dispose)
+    beforeEach(async () => {
+      await retryRun.restore()
+      await retryStore.createRun({
+        ...contractRun({ status: "running" }),
+        executionConstraints: undefined,
+      })
+    })
+    const planned = (waitsFor: string[]) => {
+      const claimTaskForDispatch = jest.fn(() => ({ ok: true, task: { assignedTo: "bo" } }))
+      getTeamRunContext.mockReturnValue({
+        team,
+        runId: "run-1",
+        teamId: "team-1",
+        storeWriter: { claimTaskForDispatch },
+        desk: {
+          tasks: () => [{ id: "t1", dependencies: ["new"] }],
+          unmetDependencies: () => waitsFor,
+        },
+      })
+      dispatchTeammate.mockResolvedValue({ text: "done", teammateId: "bo", teammateName: "Bo" })
+      return claimTaskForDispatch
+    }
+    const start = () =>
+      dispatchTeamTask(
+        ctx({ teamId: "team-1", taskId: "t1", dependencies: ["old"], assignedTo: "ann" })
+      )
+
+    it("puts a task off while the plan holds something it now waits for", async () => {
+      const claim = planned(["new"])
+      await expect(start()).resolves.toEqual({
+        output: { putOff: true, taskId: "t1" },
+        putOff: true,
+      })
+      expect(claim).not.toHaveBeenCalled()
+      expect(dispatchTeammate).not.toHaveBeenCalled()
+      // Its review has nothing to read in this pass either.
+      getTeamRunContext.mockReturnValue({ team, runLeadReview: jest.fn(), lead: { id: "lead" } })
+      await expect(
+        reviewTeamTask({
+          ...ctx({ teamId: "team-1", taskId: "t1", dispatchNodeId: "dispatch" }),
+          upstream: { dispatch: { putOff: true, taskId: "t1" } },
+        })
+      ).resolves.toMatchObject({ putOff: true })
+    })
+
+    it("starts it with the inputs and the member the plan names by then", async () => {
+      planned([])
+      await start()
+      expect(readDependencyResults).toHaveBeenCalledWith("team-1", ["new"])
+      expect(dispatchTeammate.mock.calls[0][1]).toMatchObject({ preferTeammateId: "bo" })
+    })
+  })
+
   it("asks a UI task for the screenshot its evidence gate requires", async () => {
     dispatchTeammate.mockResolvedValue({ text: "done", teammateId: "m", teammateName: "M" })
     const promptFor = async (taskKind: string, config: Record<string, unknown> = {}) => {

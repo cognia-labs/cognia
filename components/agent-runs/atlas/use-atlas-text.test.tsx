@@ -37,7 +37,7 @@ it("has a sentence for every kind of event", () => {
   const said = atlas.happenings.map(happening)
   expect(said).toContain("Renderer started “Fix the font loading”.")
   expect(said).toContain("Tester started “Reproduce the blank page” again, start 2.")
-  expect(said).toContain("Front end handed “Fix the font loading” over to Renderer.")
+  expect(said).toContain("“Fix the font loading” passed from Front end to Renderer.")
   expect(said).toContain("Tester wrote to Front end.")
   for (const action of ["pause", "resume", "stop", "terminate", "steer", "something_new"])
     said.push(happening({ kind: "control", id: action, at: 0, action } as AtlasHappening))

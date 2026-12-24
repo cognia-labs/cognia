@@ -82,8 +82,12 @@ export function resolveEffectiveSquadBudget(
   const hasConflict = legacyRaw > 0 && govRaw > 0 && legacyRaw !== govRaw
   const limit = hasConflict ? legacyRaw : govRaw > 0 ? govRaw : legacyRaw
   const warnAt = clampRatio(govBudget?.warningThreshold, 0.8)
-  const critAt = Math.max(warnAt, clampRatio(govBudget?.criticalThreshold, 0.95))
-  const onCritical = govBudget?.onCritical ?? "notify"
+  // Members of an autonomous Squad decide what is started, so its limit always
+  // holds: nothing new starts at it, what runs finishes, and the owner may raise
+  // it (ADR-0278).
+  const binding = config?.executionMode === "autonomous" && limit > 0
+  const critAt = binding ? 1 : Math.max(warnAt, clampRatio(govBudget?.criticalThreshold, 0.95))
+  const onCritical = binding ? "pause_for_review" : (govBudget?.onCritical ?? "notify")
   return {
     limit,
     warnAt,

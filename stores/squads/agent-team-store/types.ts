@@ -142,7 +142,8 @@ export interface AgentTeamState {
   reorderTask: (taskId: string, targetIndex: number) => void
   assignTask: (taskId: string, teammateId: string) => void
   /**
-   * Atomically claim a task for dispatch (`pending | failed -> in_progress`).
+   * Atomically claim a task for dispatch (`pending | claimed | failed ->
+   * in_progress`). A task a teammate claimed becomes that teammate's.
    * Rejects missing/cross-team tasks, cancelled/completed/review tasks, and
    * tasks already active under another claimant.
    */

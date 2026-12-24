@@ -216,7 +216,7 @@ function NeedsYouSection({
   runHref: (runId: string) => string
 }) {
   const t = useTranslations("squads.overview")
-  const tKinds = useTranslations("agentRuns.review.kinds")
+  const tReview = useTranslations("agentRuns.review")
   const format = useFormatter()
   const now = useNow({ updateInterval: 60_000 })
   return (
@@ -241,9 +241,13 @@ function NeedsYouSection({
             >
               <AlertCircleIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
               <span className="min-w-0 flex-1">
-                <span className="block text-sm font-medium">{tKinds(`${review.kind}.title`)}</span>
+                <span className="block text-sm font-medium">
+                  {tReview(`kinds.${review.kind}.title`)}
+                </span>
                 <span className="mt-0.5 block line-clamp-2 text-xs text-muted-foreground">
-                  {tKinds(`${review.kind}.description`)}
+                  {review.askedBy
+                    ? tReview("planChange.title", { member: review.askedBy })
+                    : tReview(`kinds.${review.kind}.description`)}
                 </span>
                 <span className="mt-0.5 block text-[11px] text-muted-foreground">
                   {t("needsYou.asked", { when: format.relativeTime(review.createdAt, now) })}

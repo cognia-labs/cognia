@@ -42,7 +42,7 @@ description: packages/plugin-contract/src/types/agent/agent-team.ts 中的小队
 | `TeamStatus` | `:62` | idle、planning、executing、paused、completed、failed、cancelled |
 | `TeammateStatus` | `:68` | idle、planning、awaiting_approval、executing、paused、completed、failed、cancelled、shutdown |
 | `TeamDisplayMode` | `:82` | compact / expanded / split。已休眠，见下方惰性状态一节 |
-| `TeamExecutionMode` | `:87` | coordinated、autonomous、delegate |
+| `TeamExecutionMode` | `:87` | coordinated、autonomous（[由成员决定](./lifecycle-and-synthesis#由成员决定时adr-0278)）、delegate（按 coordinated 运行） |
 | `TEAM_EXECUTION_PATTERNS` | `:107` | `TeamExecutionPattern`（`:117`）由它派生的有序模式列表 |
 | `AgentTeamWorkspaceTab` | `:137` | 已退役工作区的标签页联合类型。刻意休眠，见下文 |
 | `AgentTeamWorkspaceFocus` | `:159` | 类型还在，它对应的 store 字段已经没有了 |

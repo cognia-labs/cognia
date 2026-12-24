@@ -790,6 +790,35 @@ describe("useAgentTeamStore Task CRUD", () => {
     expect(useAgentTeamStore.getState().tasks[t.id].assignedTo).toBe(tm.id)
     useAgentTeamStore.getState().assignTask("missing", tm.id)
   })
+
+  it("a person's choice ends a claim and an offer; a claimed task starts with its claimant", () => {
+    const store = useAgentTeamStore.getState()
+    const team = store.createTeam({ name: "T", task: "" })
+    const [ann, bo] = ["Ann", "Bo"].map((name) => store.addTeammate({ teamId: team.id, name }))
+    const { id } = store.createTask({ teamId: team.id, title: "X", description: "" })
+    const row = () => useAgentTeamStore.getState().tasks[id]
+    const claimed = { status: "claimed", claimedBy: ann.id, assignedTo: ann.id } as const
+
+    store.updateTask(id, { ...claimed, offer: { fromId: ann.id, toId: bo.id } })
+    store.assignTask(id, bo.id)
+    expect(row()).toMatchObject({ status: "pending", assignedTo: bo.id })
+    expect(row().claimedBy).toBeUndefined()
+    expect(row().offer).toBeUndefined()
+
+    store.updateTask(id, { ...claimed, offer: { fromId: ann.id, toId: bo.id } })
+    const started = store.claimTaskForDispatch(team.id, id, { claimantId: "scheduler:r:x" })
+    expect(started).toMatchObject({ ok: true, task: { assignedTo: ann.id } })
+    expect(row()).toMatchObject({
+      status: "in_progress",
+      assignedTo: ann.id,
+      claimedBy: "scheduler:r:x",
+    })
+    expect(row().offer).toBeUndefined()
+
+    // Once it runs, only who the board names changes.
+    store.assignTask(id, bo.id)
+    expect(row()).toMatchObject({ status: "in_progress", assignedTo: bo.id })
+  })
 })
 
 describe("useAgentTeamStore moveTask / reorderTask", () => {

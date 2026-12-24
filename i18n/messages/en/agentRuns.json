@@ -218,6 +218,24 @@
       "feedbackLabel": "Feedback for the lead",
       "feedbackPlaceholder": "Optional. What should change? Personal data is redacted before it is stored."
     },
+    "planChange": {
+      "title": "{member} wants to change the plan",
+      "approve": "Accept the change",
+      "deny": "Keep the plan",
+      "beyond": {
+        "budget": "With these tasks the run will probably use more than its token limit. Accepting does not raise the limit: when the run reaches it, no new task starts and you are asked again.",
+        "write_access": "It adds work that may change files, and the member who asks may only read."
+      },
+      "added": "{count, plural, one {# new task} other {# new tasks}}",
+      "dropped": "{count, plural, one {# task dropped} other {# tasks dropped}}",
+      "access": {
+        "read": "Reads only",
+        "write": "May change files"
+      },
+      "waitsFor": "Starts after {tasks}",
+      "holdsUp": "Has to finish before {tasks}",
+      "nameSeparator": ", "
+    },
     "capabilityAudit": {
       "missingLabel": "Missing capabilities"
     },

@@ -53,6 +53,7 @@ import {
   squadReviewInterruptType,
   type ExecutionRunInterrupt,
   type RunControlCommand,
+  type SquadPlanChange,
   type SquadReviewDecision,
   type SquadReviewKind,
 } from "@cognia/plugin-contract/types/execution/run"
@@ -94,6 +95,8 @@ export interface OpenSquadReviewInput {
   instance: string
   /** Structured, non-sensitive context for the decision form. */
   subject?: Record<string, unknown>
+  /** `replan` a teammate asked for: the change, already redacted. */
+  planChange?: SquadPlanChange
   /** Aborts the wait (the run was stopped or paused). The interrupt stays. */
   signal?: AbortSignal
   /**
@@ -314,6 +317,7 @@ export async function armSquadReview(
       reviewKind: input.kind,
       ...(childRunId ? { childRunId, dispatchEpoch } : {}),
       ...(input.subject ? { subject: input.subject } : {}),
+      ...(input.planChange ? { planChange: input.planChange } : {}),
     })
   }
   // The gate-wait span. Opened here (also for a re-armed row after a

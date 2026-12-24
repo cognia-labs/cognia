@@ -234,6 +234,57 @@ export interface InterruptApprovalDispatch {
   hostProfile: HostProfile
 }
 
+export interface TaskHandoverDispatch {
+  /** The Squad, its task nobody started, and the member who gets it. */
+  teamId: string
+  taskId: string
+  teammateId: string
+  hostProfile: HostProfile
+}
+
+export type TaskHandoverOutcome =
+  { ok: true } | { ok: false; reason: "started" | "consent" | "failed"; consentCode?: string }
+
+/**
+ * A person gives a Squad's task to a member (ADR-0278), on the Host that runs
+ * the Squad: here, or through the board command a paired device already has.
+ */
+export async function dispatchTaskHandover(
+  input: TaskHandoverDispatch
+): Promise<TaskHandoverOutcome> {
+  const { teamId, taskId, teammateId } = input
+  const { initialTransport, initialRemote, sameHost, remoteHost } = captureDispatchTransport(
+    input.hostProfile
+  )
+  try {
+    let result: { ok: boolean; reason?: string } | null
+    if (remoteHost) {
+      const target = initialRemote ?? initialTransport
+      const lease = await issueHostAdminLease(["team_task_move"], 120, target)
+      if (!sameHost()) return { ok: false, reason: "failed" }
+      result = (await target.call("team_task_move", {
+        teamId,
+        taskId,
+        assignedTo: teammateId,
+        adminLease: lease.token,
+      })) as typeof result
+    } else {
+      const { giveTeamTask } = await import("@/lib/companion/agent-team-write-handlers")
+      result = giveTeamTask({ teamId, taskId, teammateId })
+    }
+    if (result?.ok) return { ok: true }
+    return { ok: false, reason: result?.reason === "already-started" ? "started" : "failed" }
+  } catch (error) {
+    if (error instanceof HostConsentRequiredError)
+      return {
+        ok: false,
+        reason: "consent",
+        ...(error.consentCode ? { consentCode: error.consentCode } : {}),
+      }
+    return { ok: false, reason: "failed" }
+  }
+}
+
 const KNOWN_CONTROL_OUTCOME_REASONS: ReadonlySet<RunControlOutcomeReason> = new Set([
   "run_not_found",
   "forbidden",

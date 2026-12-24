@@ -133,6 +133,7 @@ function bindSquadStoreWriter(): RunTeamLifecycleDeps["storeWriter"] {
           // Only reverse the claim's own fields. Preserve concurrent edits.
           live.updateTask(taskId, {
             status: previous.status,
+            assignedTo: previous.assignedTo,
             claimedBy: previous.claimedBy,
             startedAt: previous.startedAt,
             completedAt: previous.completedAt,

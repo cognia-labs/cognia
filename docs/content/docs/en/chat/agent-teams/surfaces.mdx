@@ -188,6 +188,7 @@ A choice inside a question is a card with a line on what it does (`DecisionDeck`
 - **Everything drawn is a record.** The view is a projection of the run's own event log (`agentTeamTrajectory`), its attempts and its results. No model is called. `lib/execution/atlas/model.ts` builds it and `atlasFrame(atlas, at)` answers how the run stood at any moment, which is what **Replay** steps through. Replay moves the picture only and runs nothing again.
 - **Unknown stays unknown.** An amount some runtime did not report reads "at least", a running attempt reads "counted when it finishes", and a run from before plans were recorded says that its task names come from the board as it is now.
 - **What it all cost** stands beside the run's own usage: the run together with every Bot and Squad run linked to it, each counted once.
+- **A task nobody started can be given to another member** from its details. Everything else that steers the run stays in its masthead and its answer dock.
 - **Results** are listed by task. Their text is read when one is opened, up to 60,000 characters.
 
 On the Host the hook reads the database live, from the last record it knows. A paired device asks its Host through the existing `execution_run_detail` command, every 3 seconds while the run is going, and not while the page is hidden. When the Host stops answering, the last picture stays with a line saying so. Which Bots and Squads a run exchanged messages with is answered by the Bot plane through the `bot-dispatch` port (ADR-0278).

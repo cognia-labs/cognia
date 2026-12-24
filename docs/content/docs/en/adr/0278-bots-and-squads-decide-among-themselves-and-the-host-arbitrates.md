@@ -5,7 +5,7 @@ description: "A Bot or Squad may ask another of its workspace for work, claim an
 
 # ADR 0278 — Bots and Squads decide among themselves, and the Host arbitrates
 
-**Status:** Accepted. The run record, directed messages and the collaboration map are built. Task claiming, handovers and plan changes by members, and usage per model call follow; each says so here when it lands. Plan and evidence: `docs/plans/2026-12-23-bot-collaboration.md`, `docs/evidence/2026-12-23-bot-collaboration.md`.
+**Status:** Accepted. The run record, directed messages, the collaboration map, and task claiming, handovers and plan changes by members are built. Usage per model call follows and says so here when it lands. Plan and evidence: `docs/plans/2026-12-23-bot-collaboration.md`, `docs/evidence/2026-12-23-bot-collaboration.md`.
 **Date:** 2026-12-24
 **Builds on:** [ADR-0174](./0174-the-bot-control-plane) (Bots, deliveries, executors), [ADR-0252](./0252-a-room-talks-a-squad-works-a-delegation-promises) (a delegation is a promise with its own run), [ADR-0243](./0243-a-run-acts-for-someone-and-says-who) (whose authority a run holds, and the run ledger)
 
@@ -35,6 +35,8 @@ Two shortcuts were ruled out early. Letting agents talk freely makes models wake
 - The Bot runner carries requests forward on each of its ticks. A request therefore needs a shell that runs Bots; a paired device sees and answers approvals through its Host.
 - `lib/bot/peer/` belongs to the bot module, since Bots may start Squads and not the other way round. The Squad page receives its section from the app shell.
 - The plan foresaw two new tables. There are three, because a connection outlives any message.
+- The workflow engine fixes its graph when it starts, so an autonomous plan runs in passes. A task members add starts in the next pass, not in the middle of the current one.
+- Taking a task, offering it and changing the plan ask for no consent per call. The owner consented by turning the mode on, and the Host checks each change.
 - Lending half of what is left means a run with a small budget can ask few times in depth. That is intended.
 - Agents in chat conversations keep the session messaging they have. They are not parties here.
 - Two Hosts cannot exchange these messages yet.

@@ -49,6 +49,11 @@ import {
 } from "./gates/message-guard"
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 import { filterSharedMemoryEntriesForRun } from "@/lib/squads/memory/shared-memory-orchestrator"
+import { resolvePromptAsync } from "@/lib/prompts/resolve"
+import type { SquadPlanDesk } from "./autonomy/desk"
+import { isSquadTaskTool, runSquadTaskTool, SQUAD_TASK_TOOLS } from "./autonomy/task-tools"
+import { TEAMMATE_AUTONOMY_PROMPT, teamPromptContext } from "./team-prompts"
+import { getTeamRunContext } from "./team-run-context"
 
 /**
  * The collaboration tools' instructions, appended to the system prompt with
@@ -77,18 +82,25 @@ export const TEAM_TOOL_NAMES = {
   listMembers: "team_list_members",
   addTaskComment: "task_add_comment",
   getTask: "task_get",
-  listTasks: "task_list",
-  claimTask: "task_claim",
   twinKnowledgeSearch: "twin_knowledge_search",
   postToChat: "team_post_to_chat",
   proposeDecision: "team_propose_decision",
 } as const
 
-const ALL_TEAM_TOOL_NAMES: ReadonlySet<string> = new Set(Object.values(TEAM_TOOL_NAMES))
+const COLLABORATION_TOOL_NAMES: ReadonlySet<string> = new Set(Object.values(TEAM_TOOL_NAMES))
+
+/** What an autonomous Squad's member is offered besides the task tools (ADR-0278). */
+const AUTONOMOUS_TOOL_NAMES: ReadonlySet<string> = new Set([
+  TEAM_TOOL_NAMES.sendMessage,
+  TEAM_TOOL_NAMES.publishMemory,
+  TEAM_TOOL_NAMES.readMemory,
+  TEAM_TOOL_NAMES.addTaskComment,
+  TEAM_TOOL_NAMES.getTask,
+])
 
 /** Is this tool name one of the collaboration tools? */
 export function isTeamTool(name: string): boolean {
-  return ALL_TEAM_TOOL_NAMES.has(name)
+  return COLLABORATION_TOOL_NAMES.has(name) || isSquadTaskTool(name)
 }
 
 /** Identity of the teammate making the call, resolved from the session registry. */
@@ -128,6 +140,7 @@ export interface TeamToolDeps {
     type: "direct" | "broadcast"
     content: string
     recipientId?: string
+    taskId?: string
     metadata?: Record<string, unknown>
   }) => { id: string } | void
   deliverPeerMessage?: (input: {
@@ -142,47 +155,8 @@ export interface TeamToolDeps {
     status: "delivered" | "queued" | "partial" | "no_active_target" | "pii_blocked"
     receipts: Array<{ id: string; recipientId: string; status: "delivered" | "queued" }>
   }>
-  listClaimableTasks?: (
-    teamId: string,
-    claimantId: string
-  ) => Array<{
-    id: string
-    title: string
-    status: string
-    assignedTo?: string
-    claimedBy?: string
-    dependencies: string[]
-    claimable: boolean
-  }>
-  claimTask?: (input: { teamId: string; taskId: string; claimantId: string; runId?: string }) =>
-    | Promise<
-        | { ok: true; taskId: string; title: string; reused: boolean }
-        | {
-            ok: false
-            reason:
-              | "self_claim_disabled"
-              | "not_found"
-              | "cancelled"
-              | "already_terminal"
-              | "already_active"
-              | "assigned_to_other"
-              | "dependencies_unmet"
-            detail?: string
-          }
-      >
-    | { ok: true; taskId: string; title: string; reused: boolean }
-    | {
-        ok: false
-        reason:
-          | "self_claim_disabled"
-          | "not_found"
-          | "cancelled"
-          | "already_terminal"
-          | "already_active"
-          | "assigned_to_other"
-          | "dependencies_unmet"
-        detail?: string
-      }
+  /** The run's plan desk, present only while an autonomous Squad runs. */
+  planDesk?: (runId: string) => Promise<SquadPlanDesk | undefined>
   publishEntry: (input: {
     teamId: string
     key: string
@@ -477,27 +451,6 @@ const GET_TASK_SCHEMA = {
   required: ["taskId"],
 } as const
 
-const LIST_TASKS_SCHEMA = {
-  type: "object",
-  properties: {
-    claimableOnly: {
-      type: "boolean",
-      description: "When true, return only tasks currently eligible for task_claim.",
-    },
-  },
-} as const
-
-const CLAIM_TASK_SCHEMA = {
-  type: "object",
-  properties: {
-    taskId: {
-      type: "string",
-      description: "The unassigned, dependency-ready task id to atomically claim.",
-    },
-  },
-  required: ["taskId"],
-} as const
-
 const POST_TO_CHAT_SCHEMA = {
   type: "object",
   properties: {
@@ -558,11 +511,6 @@ export interface BuildTeamToolEntriesOptions {
    * ({@link teamHasKnowledgeTwins}).
    */
   includeTwinKnowledgeSearch?: boolean
-  /**
-   * Append `task_list` and atomic `task_claim` when the Squad operator enabled
-   * `config.allowTaskSelfClaim === true`.
-   */
-  includeTaskSelfClaim?: boolean
 }
 
 /** The collaboration tools a team dispatch session is offered. */
@@ -638,20 +586,6 @@ export function buildTeamToolEntries(opts: BuildTeamToolEntriesOptions = {}): Mo
       "Submit an evidence-backed durable decision proposal for Lead review.",
       PROPOSE_DECISION_SCHEMA as unknown as Record<string, unknown>
     ),
-    ...(opts.includeTaskSelfClaim
-      ? [
-          entry(
-            TEAM_TOOL_NAMES.listTasks,
-            "List Squad tasks and their claimability status before calling task_claim.",
-            LIST_TASKS_SCHEMA as unknown as Record<string, unknown>
-          ),
-          entry(
-            TEAM_TOOL_NAMES.claimTask,
-            "Atomically claim an unassigned, dependency-ready task on this Squad.",
-            CLAIM_TASK_SCHEMA as unknown as Record<string, unknown>
-          ),
-        ]
-      : []),
     ...(opts.includeTwinKnowledgeSearch
       ? [
           entry(
@@ -719,6 +653,7 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
         type: input.type,
         content: input.content,
         ...(input.recipientId ? { recipientId: input.recipientId } : {}),
+        ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.metadata ? { metadata: input.metadata } : {}),
       })
       return { id: created.id }
@@ -862,80 +797,9 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
       }
       return { status, receipts }
     },
-    listClaimableTasks: (teamId, claimantId) => {
-      const state = useAgentTeamStore.getState()
-      const team = state.teams[teamId]
-      const selfClaimEnabled = team?.config.allowTaskSelfClaim === true
-      return Object.values(state.tasks)
-        .filter((t) => t.teamId === teamId)
-        .map((t) => {
-          const depsReady = (t.dependencies ?? []).every(
-            (depId) => state.tasks[depId]?.status === "completed"
-          )
-          const assigneeOk = !t.assignedTo || t.assignedTo === claimantId
-          const claimable =
-            selfClaimEnabled &&
-            (t.status === "pending" ||
-              ((t.status === "in_progress" || t.status === "claimed") &&
-                t.claimedBy === claimantId)) &&
-            assigneeOk &&
-            depsReady
-          return {
-            id: t.id,
-            title: t.title,
-            status: t.status,
-            ...(t.assignedTo ? { assignedTo: t.assignedTo } : {}),
-            ...(t.claimedBy ? { claimedBy: t.claimedBy } : {}),
-            dependencies: t.dependencies ?? [],
-            claimable,
-          }
-        })
-    },
-    claimTask: ({ teamId, taskId, claimantId }) => {
-      const state = useAgentTeamStore.getState()
-      const team = state.teams[teamId]
-      if (!team || team.config.allowTaskSelfClaim !== true) {
-        return { ok: false, reason: "self_claim_disabled" }
-      }
-      const task = state.tasks[taskId]
-      if (!task || task.teamId !== teamId) {
-        return { ok: false, reason: "not_found" }
-      }
-      if (
-        (task.status === "in_progress" || task.status === "claimed") &&
-        task.claimedBy === claimantId
-      ) {
-        return { ok: true, taskId: task.id, title: task.title, reused: true }
-      }
-      if (task.assignedTo && task.assignedTo !== claimantId) {
-        return {
-          ok: false,
-          reason: "assigned_to_other",
-          detail: `assigned to ${task.assignedTo}`,
-        }
-      }
-      const unmet = (task.dependencies ?? []).filter(
-        (depId) => state.tasks[depId]?.status !== "completed"
-      )
-      if (unmet.length > 0) {
-        return {
-          ok: false,
-          reason: "dependencies_unmet",
-          detail: `waiting on ${unmet.join(", ")}`,
-        }
-      }
-      const claimed = state.claimTaskForDispatch(teamId, taskId, {
-        claimantId,
-        allowSameClaimant: true,
-      })
-      if (!claimed.ok) {
-        return {
-          ok: false,
-          reason: claimed.reason,
-          ...(claimed.status ? { detail: `status=${claimed.status}` } : {}),
-        }
-      }
-      return { ok: true, taskId: claimed.task.id, title: claimed.task.title, reused: false }
+    planDesk: async (runId) => {
+      const { getTeamRunContext } = await import("@/lib/squads/team-run-context")
+      return getTeamRunContext(runId)?.desk
     },
     publishEntry: (input) => sharedMemory.publishEntry(input),
     listMemory: (teamId, readerId) =>
@@ -1285,6 +1149,33 @@ async function visibleTeamToolResult(caller: TeamToolCaller, value: unknown): Pr
   return history.messages[0].content === content ? value : history.messages[0].content
 }
 
+/** Send one member a message in its running turn; whether anyone will read it. */
+async function tellPeer(
+  d: TeamToolDeps,
+  caller: TeamToolCaller,
+  message: { toId: string; content: string; taskId: string }
+): Promise<boolean> {
+  if (!caller.runId || !d.deliverPeerMessage) return false
+  const stored = d.addMessage({
+    teamId: caller.teamId,
+    senderId: caller.teammateId,
+    type: "direct",
+    content: message.content,
+    recipientId: message.toId,
+    taskId: message.taskId,
+  })
+  const { status } = await d.deliverPeerMessage({
+    runId: caller.runId,
+    teamId: caller.teamId,
+    senderId: caller.teammateId,
+    senderName: caller.teammateName,
+    ...(stored ? { messageId: stored.id } : {}),
+    recipientId: message.toId,
+    content: message.content,
+  })
+  return status === "delivered" || status === "queued" || status === "partial"
+}
+
 /**
  * Execute a team-collaboration tool host-side. `caller` binds the call to the
  * teammate that issued it (resolved from the session registry by
@@ -1306,6 +1197,19 @@ export async function runTeamTool(
   }
   const writer = { id: caller.teammateId, name: caller.teammateName }
   try {
+    if (isSquadTaskTool(name)) {
+      const desk = caller.runId ? await d.planDesk?.(caller.runId) : undefined
+      if (!desk) return `Error: ${name} is only available while an autonomous Squad runs.`
+      const member = {
+        id: caller.teammateId,
+        name: caller.teammateName,
+        ...(caller.taskId ? { taskId: caller.taskId } : {}),
+      }
+      const answer = await runSquadTaskTool(name, args, member, desk, {
+        tell: (toId, content, taskId) => tellPeer(d, caller, { toId, content, taskId }),
+      })
+      return await visibleTeamToolResult(caller, answer)
+    }
     switch (name) {
       case TEAM_TOOL_NAMES.sendMessage: {
         const content = asString(args.content).trim()
@@ -1546,33 +1450,6 @@ export async function runTeamTool(
         const task = d.getTask(taskId, caller.teamId)
         return task ? await visibleTeamToolResult(caller, task) : `Error: task ${taskId} not found.`
       }
-      case TEAM_TOOL_NAMES.listTasks: {
-        if (!d.listClaimableTasks) return "Error: task_list is unavailable."
-        const rows = d.listClaimableTasks(caller.teamId, caller.teammateId)
-        const filtered = args.claimableOnly === true ? rows.filter((r) => r.claimable) : rows
-        return await visibleTeamToolResult(caller, filtered)
-      }
-      case TEAM_TOOL_NAMES.claimTask: {
-        const taskId = asString(args.taskId).trim()
-        if (!taskId) return "Error: task_claim requires a `taskId`."
-        if (!d.claimTask) return "Error: task_claim is unavailable."
-        const outcome = await d.claimTask({
-          teamId: caller.teamId,
-          taskId,
-          claimantId: caller.teammateId,
-          ...(caller.runId ? { runId: caller.runId } : {}),
-        })
-        if (!outcome.ok) {
-          return `Error: cannot claim task ${taskId} (${outcome.reason}${outcome.detail ? `: ${outcome.detail}` : ""}).`
-        }
-        return await visibleTeamToolResult(caller, {
-          taskId: outcome.taskId,
-          title: outcome.title,
-          claimedBy: caller.teammateId,
-          reused: outcome.reused,
-          status: "in_progress",
-        })
-      }
       case TEAM_TOOL_NAMES.postToChat: {
         const conversationKey = asString(args.conversationKey).trim()
         const message = asString(args.message).trim()
@@ -1707,17 +1584,6 @@ export async function teamHasKnowledgeTwins(
   }
 }
 
-export async function teamAllowsTaskSelfClaim(sessionId: string): Promise<boolean> {
-  try {
-    const teamId = getTeamDispatchContext(sessionId)?.teamId
-    if (!teamId) return false
-    const { useAgentTeamStore } = await import("@/stores/squads/agent-team-store/store")
-    return useAgentTeamStore.getState().teams[teamId]?.config.allowTaskSelfClaim === true
-  } catch {
-    return false
-  }
-}
-
 let depsOverride: (() => Promise<TeamToolDeps> | TeamToolDeps) | null = null
 
 /** Inject collaboration-tool deps (tests). Pass `null` to restore the default. */
@@ -1730,9 +1596,11 @@ export function __setTeamToolDepsForTesting(
 /**
  * The collaboration tools as one half of the squads module's tool family.
  * Offered to a team dispatch session (a teammate's own turn) once the user
- * turned `selfInvokeTools.teamCollaboration` on. A call is bound to the
- * teammate the session was dispatched as; from any other session it is
- * refused rather than mis-attributed.
+ * turned `selfInvokeTools.teamCollaboration` on. A member of an autonomous
+ * Squad (ADR-0278) has the task tools and the few it needs with them either
+ * way: its Squad's own setting asked for them. A call is bound to the teammate
+ * the session was dispatched as; from any other session it is refused rather
+ * than mis-attributed.
  *
  * A character-team room is a `kind: "team"` session too, but no teammate is
  * dispatched in it, so it is offered none of them (ADR-0252 §4): every call
@@ -1742,16 +1610,23 @@ export function __setTeamToolDepsForTesting(
 export const teamToolFamily: ModuleToolFamily = {
   async surface(ctx: ToolSurfaceContext) {
     if (ctx.session?.kind !== "team") return null
-    if (ctx.settings?.selfInvokeTools?.teamCollaboration !== true) return null
     // Registered by `dispatchTeammate` before it resolves the run's options.
-    if (!getTeamDispatchContext(ctx.session.id)) return null
-    const [includeTwinKnowledgeSearch, includeTaskSelfClaim] = await Promise.all([
-      teamHasKnowledgeTwins(ctx.session.id, ctx.agent?.twinId),
-      teamAllowsTaskSelfClaim(ctx.session.id),
-    ])
+    const dispatch = getTeamDispatchContext(ctx.session.id)
+    if (!dispatch) return null
+    const all = ctx.settings?.selfInvokeTools?.teamCollaboration === true
+    const run = dispatch.runId ? getTeamRunContext(dispatch.runId) : undefined
+    if (!all && !run?.desk) return null
+    const tools = buildTeamToolEntries({
+      includeTwinKnowledgeSearch:
+        all && (await teamHasKnowledgeTwins(ctx.session.id, ctx.agent?.twinId)),
+    }).filter((tool) => all || AUTONOMOUS_TOOL_NAMES.has(tool.name))
+    if (!run?.desk) return { tools, instructions: TEAM_MESSAGING_PROTOCOL }
+    const { text } = await resolvePromptAsync(TEAMMATE_AUTONOMY_PROMPT, {
+      context: teamPromptContext(run.team),
+    })
     return {
-      tools: buildTeamToolEntries({ includeTwinKnowledgeSearch, includeTaskSelfClaim }),
-      instructions: TEAM_MESSAGING_PROTOCOL,
+      tools: [...tools, ...SQUAD_TASK_TOOLS],
+      instructions: `${TEAM_MESSAGING_PROTOCOL}\n\n${text}`,
     }
   },
   async run(name: string, args: Record<string, unknown>, call: ToolCallContext) {

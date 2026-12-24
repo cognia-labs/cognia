@@ -23,6 +23,7 @@ describe("team prompt definitions (ADR-0236)", () => {
         "team.review.revision-request",
         "team.structured.json-instruction",
         "team.structured.retry-note",
+        "team.teammate.autonomy",
         "team.teammate.task",
         "team.teammate.upstream-results",
         "team.ultracode.plan-hint",

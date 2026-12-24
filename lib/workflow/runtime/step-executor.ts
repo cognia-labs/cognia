@@ -473,12 +473,13 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
           await logger.log(l.level, l.message, l.payload, node.id, executionMeta)
         }
       }
-      cache.set(cacheKey, result.output, { decision: result.decision })
+      if (!result.putOff) cache.set(cacheKey, result.output, { decision: result.decision })
       if (breaker) recordCircuitSuccess(input.workflow.id, node.id)
       // The decision is written WITH the output: a resume that replays this
       // step must route exactly as this execution did.
       await logger.stepCompleted(node.id, result.output, executionMeta, {
-        ...replayKey,
+        // Work put off is recorded under a key no later pass looks up.
+        ...(result.putOff ? { cacheKey: `${stepKey}#put-off` } : replayKey),
         ...(result.decision !== undefined ? { decision: result.decision } : {}),
       })
       return exec

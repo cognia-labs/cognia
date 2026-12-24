@@ -102,6 +102,46 @@ describe("handleTeamTaskMove", () => {
   })
 })
 
+describe("giving a task to a member", () => {
+  it("moves a task nobody started, over a member's own claim", async () => {
+    const { team, mate } = seed()
+    const state = useAgentTeamStore.getState()
+    const other = state.addTeammate({ teamId: team.id, name: "Other", description: "" })
+    const task = state.createTask({ teamId: team.id, title: "T", description: "" })
+    state.updateTask(task.id, {
+      status: "claimed",
+      claimedBy: mate.id,
+      assignedTo: mate.id,
+      offer: { fromId: mate.id, toId: "someone" },
+    })
+    const payload = { teamId: team.id, taskId: task.id, assignedTo: other.id }
+    expect(await handleTeamTaskMove(payload)).toEqual({ ok: true })
+    expect(useAgentTeamStore.getState().tasks[task.id]).toMatchObject({
+      status: "pending",
+      assignedTo: other.id,
+      claimedBy: undefined,
+      offer: undefined,
+    })
+    // A column and a member at once is two gestures.
+    expect(await handleTeamTaskMove({ ...payload, to: "pending" })).toEqual({
+      ok: false,
+      reason: "invalid-payload",
+    })
+  })
+
+  it("refuses the lead, a stranger, and a task that started", async () => {
+    const { team, mate, failed } = seed()
+    const give = (assignedTo: string) =>
+      handleTeamTaskMove({ teamId: team.id, taskId: failed.id, assignedTo })
+    expect(await give(team.leadId)).toEqual({ ok: false, reason: "assignee-not-on-team" })
+    expect(await give("stranger")).toEqual({ ok: false, reason: "assignee-not-on-team" })
+    expect(await give(mate.id)).toEqual({ ok: false, reason: "already-started" })
+    expect(
+      await handleTeamTaskMove({ teamId: team.id, taskId: "gone", assignedTo: mate.id })
+    ).toEqual({ ok: false, reason: "task-not-found" })
+  })
+})
+
 describe("handleTeamTaskCreate", () => {
   it("creates a task with validated priority/assignee/tags", async () => {
     const { team, mate } = seed()

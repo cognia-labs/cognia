@@ -30,6 +30,8 @@ export interface PendingSquadReview {
   runId: string
   teamId: string
   kind: SquadReviewKind
+  /** The member who asked, for a plan change that is not the lead's. */
+  askedBy?: string
   createdAt: number
   expiresAt: number
   /** Always `"open"`: a durable row is answerable from wherever it is read. */
@@ -62,6 +64,7 @@ export function projectPendingSquadReviews(
       runId,
       teamId,
       kind: interrupt.reviewKind,
+      ...(interrupt.planChange ? { askedBy: interrupt.planChange.byName } : {}),
       createdAt: interrupt.createdAt,
       expiresAt: interrupt.expiresAt,
       status: "open",

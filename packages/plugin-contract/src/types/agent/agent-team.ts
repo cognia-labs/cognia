@@ -87,8 +87,10 @@ export type TeamDisplayMode = "compact" | "expanded" | "split"
  * Team execution mode
  */
 export type TeamExecutionMode =
-  | "coordinated" // Lead coordinates all work
-  | "autonomous" // Teammates self-claim tasks
+  | "coordinated" // The plan decides who does what
+  // Teammates claim tasks, hand them over and change the plan (ADR-0278).
+  // Takes effect only with a token budget; without one the Squad runs coordinated.
+  | "autonomous"
   | "delegate" // Lead only delegates, never implements
 
 /**
@@ -513,12 +515,6 @@ export interface AgentTeamConfig {
   enableMessaging?: boolean
   /** Enable shared task list */
   enableSharedTaskList?: boolean
-  /**
-   * Opt-in peer task self-claiming (`task_list` + atomic `task_claim`).
-   * Default `false` (Q3): Lead/DAG assignment remains authoritative unless the
-   * operator explicitly enables teammate self-claiming for the Squad.
-   */
-  allowTaskSelfClaim?: boolean
   /** Maximum retries for failed tasks (0 = no retry) */
   maxRetries?: number
   /** Maximum plan revision rounds before auto-approve (1-5) */
@@ -777,7 +773,6 @@ export const DEFAULT_TEAM_CONFIG: AgentTeamConfig = {
   autoShutdown: true,
   enableMessaging: true,
   enableSharedTaskList: true,
-  allowTaskSelfClaim: false,
   maxRetries: 1,
   maxPlanRevisions: 3,
   enableTaskRetry: true,
@@ -1090,6 +1085,12 @@ export type TeamTaskStatus =
   | "failed"
   | "cancelled"
 
+/** A handover one teammate proposed to another. It ends with the answer, or when the task starts. */
+export interface AgentTeamTaskOffer {
+  fromId: string
+  toId: string
+}
+
 /**
  * Shared task definition
  */
@@ -1110,6 +1111,8 @@ export interface AgentTeamTask {
   assignedTo?: string
   /** Claimed by teammate ID */
   claimedBy?: string
+  /** A handover its holder proposed and the other teammate has not answered. */
+  offer?: AgentTeamTaskOffer
   /** Dependencies - task IDs that must complete first */
   dependencies: string[]
   /** Tags for categorization */
@@ -1914,7 +1917,7 @@ export const BUILT_IN_TEAM_TEMPLATES: AgentTeamTemplate[] = [
       },
     ],
     config: {
-      executionMode: "autonomous",
+      executionMode: "coordinated",
       enableMessaging: true,
     },
     icon: "FlaskConical",
@@ -2089,7 +2092,7 @@ export const BUILT_IN_TEAM_TEMPLATES: AgentTeamTemplate[] = [
       },
     ],
     config: {
-      executionMode: "autonomous",
+      executionMode: "coordinated",
     },
     icon: "ShieldAlert",
     isBuiltIn: true,

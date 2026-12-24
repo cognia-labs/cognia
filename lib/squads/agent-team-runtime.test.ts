@@ -308,6 +308,7 @@ import {
 import { __setSquadReviewTestHooksForTesting, settleSquadReview } from "./gates/squad-review-gate"
 import type { SquadReviewKind } from "@cognia/plugin-contract/types/execution/run"
 import { getTeamRunContext } from "./team-run-context"
+import { runSquadTaskTool } from "./autonomy/task-tools"
 import type {
   AgentTeam,
   AgentTeammate,
@@ -2804,6 +2805,127 @@ describe("runTeamLifecycle — task cancellation & atomic dispatch boundary (F02
     expect(openWorkspaceDispatchMock.mock.calls.map(([i]) => i.taskId)).toEqual(["t1-first"])
     expect(useAgentTeamStore.getState().tasks["t1-first"].status).toBe("completed")
     expect(useAgentTeamStore.getState().tasks["t2-cancel-wins"].status).toBe("cancelled")
+  })
+})
+
+describe("runTeamLifecycle — a Squad whose members decide (ADR-0278)", () => {
+  const autonomousTeam: AgentTeam = {
+    ...baseTeam,
+    config: { ...baseTeam.config, executionMode: "autonomous", tokenBudget: 10_000 },
+  }
+  const members = [lead, worker("w1"), worker("w2")]
+  const RUN_ID = "run-autonomous"
+  const board = () => useAgentTeamStore.getState().tasks
+  const asMember = (id: string, taskId: string) => {
+    const { desk } = getTeamRunContext(RUN_ID)!
+    return (tool: Parameters<typeof runSquadTaskTool>[0], args: Record<string, unknown>) =>
+      runSquadTaskTool(tool, args, { id, name: id, taskId }, desk!, { tell: async () => true })
+  }
+  /** Which task a turn works on, from the prompt it was given. */
+  const turns = (byTask: Record<string, () => Promise<void>>) => {
+    const order: string[] = []
+    ;(executeAgent as jest.Mock).mockImplementation(async (prompt: string) => {
+      const row = Object.values(board()).find(
+        (item) => item.status === "in_progress" && prompt.includes(item.description!)
+      )!
+      order.push(row.title)
+      await byTask[row.id]?.()
+      return {
+        channel: "text",
+        text: `${row.title} done`,
+        usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 },
+      }
+    })
+    return order
+  }
+  const run = async (team: AgentTeam, tasks: AgentTeamTask[]) => {
+    useAgentTeamStore.setState({
+      teams: { [team.id]: { ...team, taskIds: tasks.map((t) => t.id) } },
+      teammates: Object.fromEntries(members.map((m) => [m.id, m])),
+      tasks: Object.fromEntries(tasks.map((t) => [t.id, t])),
+    })
+    await createSquadRunRecords({
+      runId: RUN_ID,
+      teamId: team.id,
+      objective: team.task,
+      origin: "chat",
+      startedAt: Date.now(),
+      executionConstraints: {
+        version: 1,
+        teamConfig: team.config,
+        origin: "interactive",
+        triggeredFrom: { source: "ui" },
+        requirePlanApprovalFloor: false,
+      },
+    })
+    return runSquadLifecycle(
+      { teamId: team.id, runId: RUN_ID },
+      { runtimeDeps: buildDeps(team, tasks, members) }
+    )
+  }
+
+  it("a task added in front of another runs first, and a claimed one goes to its claimant", async () => {
+    const order = turns({
+      t1: async () => {
+        await asMember("w2", "elsewhere")("task_claim", { taskId: "t2" })
+        const act = asMember("w1", "t1")
+        const planVersion = /Plan (\S+)/.exec(await act("task_list", {}))![1]
+        const answer = await act("task_change_plan", {
+          planVersion,
+          reason: "The export needs a font first",
+          add: [{ title: "Fetch the font", description: "Get it", blocks: ["t2"] }],
+        })
+        expect(answer).toMatch(/^Done\./)
+      },
+    })
+    const result = await run(autonomousTeam, [task("t1"), task("t2", ["t1"])])
+    expect(result.status).toBe("completed")
+    expect(order).toEqual(["t1", "Fetch the font", "t2"])
+    expect(Object.values(board()).map((row) => row.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+    ])
+    expect(openWorkspaceDispatchMock.mock.calls.at(-1)![0]).toMatchObject({
+      taskId: "t2",
+      teammateId: "w2",
+    })
+  })
+
+  it("a change beyond what the member may do waits for a person, and the run waits for it", async () => {
+    const reads = { ...task("t1"), metadata: { access: "read" } } as AgentTeamTask
+    const order = turns({
+      t1: async () => {
+        const act = asMember("w1", "t1")
+        const planVersion = /Plan (\S+)/.exec(await act("task_list", {}))![1]
+        const answer = await act("task_change_plan", {
+          planVersion,
+          reason: "It has to be fixed too",
+          add: [{ title: "Fix it", description: "Write the fix", access: "write" }],
+        })
+        expect(answer).toMatch(/A person decides/)
+      },
+    })
+    const running = run(autonomousTeam, [reads])
+    await answerPendingReview("replan", "approve")
+    expect((await running).status).toBe("completed")
+    expect(order).toEqual(["t1", "Fix it"])
+  })
+
+  it("without a token budget it runs as the plan says, and members have no desk", async () => {
+    let desk: unknown = "not read"
+    const order = turns({
+      t1: async () => {
+        desk = getTeamRunContext(RUN_ID)!.desk
+      },
+    })
+    const unlimited = {
+      ...autonomousTeam,
+      config: { ...autonomousTeam.config, tokenBudget: 0 },
+    }
+    expect((await run(unlimited, [task("t1"), task("t2", ["t1"])])).status).toBe("completed")
+    expect(desk).toBeUndefined()
+    expect(order).toEqual(["t1", "t2"])
   })
 })
 

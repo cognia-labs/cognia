@@ -56,6 +56,9 @@ import { classifyRisk } from "@/lib/policy/risk/classify-risk"
 import { requiredCeremony } from "@/lib/policy/risk/ceremony"
 import { createDeadlockHandler } from "./gates/deadlock-gate"
 import { runTeamWaves } from "./team-wave-runner"
+import { openSquadPlanDesk } from "./autonomy/desk"
+import { runSquadPasses } from "./autonomy/run-passes"
+import { isNotStarted } from "./autonomy/task-board"
 import { createLedgerCheckpoint } from "./ledger/progress-ledger-checkpoint"
 import {
   RateLimitResumeController,
@@ -1328,6 +1331,21 @@ export async function runTeamLifecycle(
       })
     }
 
+    const desk = ultracodeActive
+      ? undefined
+      : openSquadPlanDesk({
+          runId,
+          team,
+          ...(deps.taskScope ? { taskScope: deps.taskScope } : {}),
+          storeReader: deps.storeReader,
+          storeWriter: deps.storeWriter,
+          pool,
+          budget,
+          notifier,
+          attended: gatePolicy.replan === "block",
+          signal: ac.signal,
+        })
+
     // ── Register the per-run context FIRST ──
     // Ultracode planning + every pattern/dispatch node reads it via
     // getTeamRunContext(runId); registering before synthesis lets the planner
@@ -1374,6 +1392,7 @@ export async function runTeamLifecycle(
       // teammates — see `lib/squads/resolve-external-backing.ts`.
       externalAgentInstances: new Map(),
       ...(workspaceController ? { workspaceController } : {}),
+      ...(desk ? { desk } : {}),
       // Every member of a run in a lightweight SSH workspace runs on this
       // desktop, bound to its worktree on the host: no worker host can reach it.
       ...(sshController && deps.remoteWorkspace
@@ -1392,6 +1411,12 @@ export async function runTeamLifecycle(
       ...(workspaceController ? { workspaceController } : {}),
     })
 
+    // Plan changes an earlier leg left waiting or approved: with one of them
+    // open, a run whose tasks are all done is not done.
+    if (deps.resume) await desk?.resume()
+    const nothingLeft =
+      workDone && !(desk && (desk.waiting() > 0 || desk.tasks().some(isNotStarted)))
+
     // ── Synthesize the VisualWorkflow (ultracode patterns vs. flat task DAG) ──
     // The per-wave path (synthesized inside `runTeamWaves`) is engaged by EITHER
     // adaptive re-planning OR the progress ledger — both need the between-wave
@@ -1399,8 +1424,10 @@ export async function runTeamLifecycle(
     // enabling the progress ledger alone is sufficient (it does not silently
     // require `adaptiveReplan.enabled`).
     const adaptiveFlat =
-      !ultracodeActive &&
-      (team.config.adaptiveReplan?.enabled === true || team.config.progressLedger?.enabled === true)
+      desk !== undefined ||
+      (!ultracodeActive &&
+        (team.config.adaptiveReplan?.enabled === true ||
+          team.config.progressLedger?.enabled === true))
     let workflow: VisualWorkflow | undefined
 
     // Run one synthesized workflow with the stable runId + trigger binding.
@@ -1493,7 +1520,7 @@ export async function runTeamLifecycle(
           initialConcurrency: concurrency.get(),
           wallClockTimeoutMs: team.config.defaultTimeout,
         }))
-      } else if (!adaptiveFlat && !workDone) {
+      } else if (!adaptiveFlat && !nothingLeft) {
         try {
           ;({ workflow } = synthesizeTeamWorkflow({
             team,
@@ -1517,7 +1544,7 @@ export async function runTeamLifecycle(
       }
 
       let result: Awaited<ReturnType<typeof runWorkflow>>
-      if (workDone) {
+      if (nothingLeft) {
         const { getDb } = await import("@/lib/db/schema")
         // The answers of the tasks are on the run's row from the earlier leg.
         const earlier = (await getDb().workflowRuns.get(runId))?.output
@@ -1596,16 +1623,23 @@ export async function runTeamLifecycle(
           mergeWaveOutput(executedWaves, waveResult.output)
           return waveResult
         }
-        const waveRes = await runTeamWaves({
+        const waveInput = {
           teamCtx: waveCtx,
-          tasks,
           ...(externallySatisfiedIds ? { satisfiedDependencyIds: externallySatisfiedIds } : {}),
           initialConcurrency: concurrency.get(),
           ...(team.config.defaultTimeout ? { wallClockTimeoutMs: team.config.defaultTimeout } : {}),
           signal: ac.signal,
           runWave: runWaveReentrant,
-          ...(ledgerCheckpoint ? { checkpoint: ledgerCheckpoint } : {}),
-        })
+        }
+        // The members of an autonomous run change its plan themselves, so the
+        // lead's checkpoints between waves have nothing to decide (ADR-0278).
+        const waveRes = desk
+          ? await runSquadPasses({ ...waveInput, desk })
+          : await runTeamWaves({
+              ...waveInput,
+              tasks,
+              ...(ledgerCheckpoint ? { checkpoint: ledgerCheckpoint } : {}),
+            })
         // A no-task run (or one with no executed wave) has no lastResult; the
         // wave status is authoritative. Preserve outputs across all executed waves
         // so `readSquadRunReport` retains earlier waves' answers (F05).
@@ -1646,7 +1680,11 @@ export async function runTeamLifecycle(
         if (blockedByCancelledTaskIds.size > 0) {
           finalStatus = "failed"
           finalReason = `Tasks blocked by cancelled dependencies: ${[...blockedByCancelledTaskIds].join(", ")}`
-        } else if (tasks.length > 0 && tasks.every((t) => cancelledTaskIds.has(t.id))) {
+        } else if (
+          desk
+            ? desk.tasks().every((t) => t.status === "cancelled")
+            : tasks.length > 0 && tasks.every((t) => cancelledTaskIds.has(t.id))
+        ) {
           finalStatus = "cancelled"
           finalReason = "All tasks were cancelled"
         }

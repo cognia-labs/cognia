@@ -70,4 +70,31 @@ export const RecoveryHostRequired: Story = {
     },
   },
 }
+export const MemberPlanChange: Story = {
+  args: {
+    interrupt: {
+      id: "storybook-plan-change",
+      reviewKind: "replan",
+      expiresAt: 1_700_000_000_000,
+      planChange: {
+        id: "change",
+        byId: "ann",
+        byName: "Ann",
+        reason: "The export fails because the font is not in the bundle.",
+        add: [
+          {
+            title: "Bundle the font",
+            description: "Add the font file and load it before the export starts.",
+            dependsOn: ["cause"],
+            blocks: ["Run the export samples"],
+            access: "write",
+          },
+        ],
+        titles: { cause: "Find the cause" },
+        drop: [{ id: "old", title: "Compare browser versions" }],
+        beyond: ["budget", "write_access"],
+      },
+    },
+  },
+}
 export const Busy: Story = { args: { busy: true } }

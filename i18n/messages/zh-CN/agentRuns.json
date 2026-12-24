@@ -218,6 +218,24 @@
       "feedbackLabel": "给队长的反馈",
       "feedbackPlaceholder": "可选。需要改什么？个人信息会在存储前脱敏。"
     },
+    "planChange": {
+      "title": "{member} 想调整计划",
+      "approve": "同意调整",
+      "deny": "保持原计划",
+      "beyond": {
+        "budget": "加上这些任务，这次运行很可能超出 Token 上限。同意不会提高上限：用到上限后不再开始新任务，并会再来问你。",
+        "write_access": "新增的任务可能修改文件，而提出调整的成员只有读取权限。"
+      },
+      "added": "新增 {count, number} 个任务",
+      "dropped": "去掉 {count, number} 个任务",
+      "access": {
+        "read": "只读",
+        "write": "可能修改文件"
+      },
+      "waitsFor": "在 {tasks} 之后开始",
+      "holdsUp": "完成后才能开始 {tasks}",
+      "nameSeparator": "、"
+    },
     "capabilityAudit": {
       "missingLabel": "缺失的能力"
     },

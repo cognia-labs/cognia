@@ -1,3 +1,4 @@
+import { SQUAD_TASK_TOOL_NAMES } from "./autonomy/task-tools"
 import { TEAM_TOOL_NAMES } from "./collaboration-tools"
 import { SQUAD_TOOL_NAMES } from "./template-tools"
 import squads from "./module"
@@ -87,6 +88,7 @@ describe("squads module manifest", () => {
     expect(Object.keys(declare).sort()).toEqual(
       [
         ...Object.values(TEAM_TOOL_NAMES),
+        ...Object.values(SQUAD_TASK_TOOL_NAMES),
         ...Object.values(SQUAD_TOOL_NAMES),
         "room_handoff_to_squad",
       ].sort()
@@ -97,13 +99,20 @@ describe("squads module manifest", () => {
       TEAM_TOOL_NAMES.collectDelegation,
       TEAM_TOOL_NAMES.listMembers,
       TEAM_TOOL_NAMES.getTask,
-      TEAM_TOOL_NAMES.listTasks,
       TEAM_TOOL_NAMES.twinKnowledgeSearch,
     ])
     for (const name of Object.values(TEAM_TOOL_NAMES)) {
       expect(declare[name]).toEqual({
         consent: "default",
         effect: teamReads.has(name) ? "read" : "write",
+        cancellable: false,
+      })
+    }
+    // An autonomous Squad's own setting is the consent for its task tools.
+    for (const name of Object.values(SQUAD_TASK_TOOL_NAMES)) {
+      expect(declare[name]).toEqual({
+        consent: "allow",
+        effect: name === SQUAD_TASK_TOOL_NAMES.listTasks ? "read" : "write",
         cancellable: false,
       })
     }

@@ -23,6 +23,8 @@ export interface CollaborationTask {
   assignedTo?: string
   /** The teammate that reserved or holds it. Scheduler claims are not people. */
   claimedBy?: string
+  /** The teammate its holder asked to take it, until that one answers. */
+  offeredTo?: string
   status: string
   order: number
 }
@@ -106,7 +108,8 @@ function isTask(value: unknown): value is CollaborationTask {
     value.dependencies.every(isText) &&
     optionalText(value.stage) &&
     optionalText(value.assignedTo) &&
-    optionalText(value.claimedBy)
+    optionalText(value.claimedBy) &&
+    optionalText(value.offeredTo)
   )
 }
 

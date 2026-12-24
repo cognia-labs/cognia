@@ -35,7 +35,7 @@ description: 基于 Action Review 契约的小队审批（ADR-0169）。Executio
 | `budget_extension` | `squad_budget` | `{ kind: "budget_extension", extraTokens }` | 预算守卫，每次触及临界值 |
 | `deadlock` | `squad_deadlock` | `{ kind: "deadlock", teammateIds?, resetAll? }` | 队员池，所有队员都不可用时 |
 | `teammate_repair` | `squad_teammate_repair` | `{ kind: "teammate_repair", action: "rejoin" \| "skip" }` | 队员池，某个队员被取消资格时 |
-| `replan` | `squad_replan` | `{ kind: "replan", edited? }` | 队长在运行中提出重新规划时 |
+| `replan` | `squad_replan` | `{ kind: "replan", edited? }` | 队长在运行中提出重新规划时，或自主运行的成员所提的计划改动越界时（`planChange` 带有改动内容） |
 | `team_recovery` | `team_recovery` | `{ kind: "team_recovery", choice, hostRef? }` | 控制状态机，运行无法安全重放时 |
 
 任何种类的 `deny` 都不需要载荷。只有 `plan` 与 `capability_audit` 的 `approve` 不需要载荷。

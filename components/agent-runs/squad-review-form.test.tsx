@@ -408,4 +408,53 @@ describe("SquadReviewForm", () => {
       screen.getByRole("button", { name: "agentRuns.review.kinds.replan.deny" })
     ).toBeDisabled()
   })
+
+  it("re-plan: a member's change shows its words, its tasks and the limit it goes beyond", async () => {
+    const onDecide = jest.fn()
+    const K = "agentRuns.review.planChange"
+    render(
+      <SquadReviewForm
+        interrupt={{
+          ...interrupt("replan"),
+          planChange: {
+            id: "c1",
+            byId: "w1",
+            byName: "Ann",
+            reason: "The font is missing",
+            add: [
+              {
+                title: "Fetch the font",
+                description: "Download and check it",
+                dependsOn: ["t1"],
+                blocks: ["Export"],
+                access: "write",
+              },
+            ],
+            titles: { t1: "Find the cause" },
+            drop: [{ id: "t9", title: "Old check" }],
+            beyond: ["write_access"],
+          },
+        }}
+        onDecide={onDecide}
+      />
+    )
+    expect(screen.getByRole("form", { name: `${K}.title:{"member":"Ann"}` })).toBeInTheDocument()
+    for (const text of [
+      "The font is missing",
+      "Fetch the font",
+      "Download and check it",
+      `${K}.access.write`,
+      `${K}.beyond.write_access`,
+      `${K}.waitsFor:{"tasks":"“Find the cause”"}`,
+      `${K}.holdsUp:{"tasks":"“Export”"}`,
+      "Old check",
+    ])
+      expect(screen.getByText(text)).toBeInTheDocument()
+    expect(screen.queryByText("agentRuns.review.kinds.replan.description")).not.toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: `${K}.approve` }))
+    expect(onDecide).toHaveBeenLastCalledWith("approve", { kind: "replan" })
+    await user.click(screen.getByRole("button", { name: `${K}.deny` }))
+    expect(onDecide).toHaveBeenLastCalledWith("deny", undefined)
+  })
 })

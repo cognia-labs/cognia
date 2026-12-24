@@ -73,6 +73,7 @@ export default defineHostModule({
     "hooks/squads/use-pending-squad-reviews.ts",
     "lib/squads/agent-team-runtime.ts",
     "lib/squads/apply-squad-template.ts",
+    "lib/squads/autonomy/mode.ts",
     "lib/squads/binding-candidates.ts",
     "lib/squads/bootstrap.ts",
     "lib/squads/collaboration-tools.ts",
@@ -133,6 +134,11 @@ export default defineHostModule({
   // external-send (every headless IM team run would fail closed, ADR-0070).
   // The outbound engine still reviews it by name (`OUTBOUND_TOOLS_OUTSIDE_RISK`).
   //
+  // The five `task_*` tools a member of an autonomous Squad decides with
+  // (ADR-0278). The Squad's own setting is the consent, and the run's plan desk
+  // asks a person when a change goes beyond the run's limits, so the tier
+  // allows the calls. No other session is offered them.
+  //
   // The Squad template tools, switched on with the template tools by
   // `selfInvokeTools.templates`. Listing is free. Applying and saving a
   // template ask the plugin consent broker inside the runner, under the
@@ -156,8 +162,11 @@ export default defineHostModule({
       team_list_members: { consent: "default", effect: "read", cancellable: false },
       task_add_comment: { consent: "default", effect: "write", cancellable: false },
       task_get: { consent: "default", effect: "read", cancellable: false },
-      task_list: { consent: "default", effect: "read", cancellable: false },
-      task_claim: { consent: "default", effect: "write", cancellable: false },
+      task_list: { consent: "allow", effect: "read", cancellable: false },
+      task_claim: { consent: "allow", effect: "write", cancellable: false },
+      task_hand_over: { consent: "allow", effect: "write", cancellable: false },
+      task_answer_handover: { consent: "allow", effect: "write", cancellable: false },
+      task_change_plan: { consent: "allow", effect: "write", cancellable: false },
       twin_knowledge_search: { consent: "default", effect: "read", cancellable: false },
       team_post_to_chat: { consent: "default", effect: "write", cancellable: false },
       team_propose_decision: { consent: "default", effect: "write", cancellable: false },

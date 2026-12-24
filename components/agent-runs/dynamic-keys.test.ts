@@ -125,8 +125,12 @@ const REVIEW_KINDS = [
 ] as const
 const _reviewKinds: Covers<SquadReviewKind, typeof REVIEW_KINDS> = true
 
-const RECOVERY_CHOICES = ["retry_same_host", "retry_host", "restart_run", "terminate"] as const
-const _recoveryChoices: Covers<TeamRecoveryChoice, typeof RECOVERY_CHOICES> = true
+/** Ending the run is the form's other button, so it is no choice to name. */
+const RECOVERY_CHOICES = ["retry_same_host", "retry_host", "restart_run"] as const
+const _recoveryChoices: Covers<
+  Exclude<TeamRecoveryChoice, "terminate">,
+  typeof RECOVERY_CHOICES
+> = true
 
 /** The reason codes `run-reducer.ts` writes into `waitingReason`. */
 const WAITING_REASONS = ["waiting_review", "recovery_required"] as const

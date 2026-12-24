@@ -19,6 +19,7 @@ import {
   type TeamDelegationRecord,
 } from "@cognia/plugin-contract/types/agent/agent-team"
 import { normalizeAgentTeamConfig, normalizeAgentTeamTask } from "@/lib/squads/agent-team-normalize"
+import { giveTask } from "@/lib/squads/autonomy/task-board"
 import { canMoveTask, reorderColumn, sortColumn } from "@/lib/squads/gates/task-move-guard"
 import { assignAgentTeamAvatarId, resolveAgentTeamAvatarId } from "@/lib/squads/avatar"
 import { loggers } from "@cognia/logging"
@@ -974,10 +975,12 @@ export const createAgentTeamActionsSlice = (
     set((state) => {
       const task = state.tasks[taskId]
       if (!task) return state
+      // Before it starts, a person's choice ends a member's claim and offer too.
+      const given = giveTask([task], taskId, teammateId)
       return {
         tasks: {
           ...state.tasks,
-          [taskId]: { ...task, assignedTo: teammateId },
+          [taskId]: { ...task, ...(given.ok ? given.patch : { assignedTo: teammateId }) },
         },
       }
     })
@@ -1002,7 +1005,7 @@ export const createAgentTeamActionsSlice = (
         outcome = { ok: false, reason: "already_terminal", status: current.status }
         return state
       }
-      if (current.status === "in_progress" || current.status === "claimed") {
+      if (current.status === "in_progress") {
         if (
           options?.allowSameClaimant &&
           options.claimantId &&
@@ -1017,6 +1020,11 @@ export const createAgentTeamActionsSlice = (
       const nextTask: AgentTeamTask = {
         ...current,
         status: "in_progress",
+        // A teammate's own claim decides who does it (ADR-0278).
+        ...(current.status === "claimed" && current.claimedBy
+          ? { assignedTo: current.claimedBy }
+          : {}),
+        offer: undefined,
         claimedBy: options?.claimantId ?? current.claimedBy,
         startedAt: current.startedAt ?? new Date(),
         completedAt: undefined,

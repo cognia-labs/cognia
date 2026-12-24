@@ -36,7 +36,7 @@ export interface TeamStoreWriter {
   updateTeammate(teammateId: string, updates: Partial<AgentTeammate>): void
   /** Read live board task status before claiming or projecting completion/failure. */
   getTaskStatus?(teamId: string, taskId: string): TeamTaskStatus | undefined
-  /** Atomically claim a task for dispatch (`pending | failed -> in_progress`). */
+  /** Atomically claim a task for dispatch (`pending | claimed | failed -> in_progress`). */
   claimTaskForDispatch?(
     teamId: string,
     taskId: string,
@@ -45,6 +45,8 @@ export interface TeamStoreWriter {
     ok: boolean
     reason?: "not_found" | "cancelled" | "already_terminal" | "already_active"
     status?: TeamTaskStatus
+    /** The row as claimed: who the board says does it. */
+    task?: Pick<AgentTeamTask, "assignedTo">
     /** Undo a scheduler reservation only while it has not passed to a teammate. */
     releaseReservation?: () => void
   }
@@ -181,6 +183,8 @@ export interface TeamRunContext {
    */
   readonly executionOrigin?: import("@/types/execution/origin").ExecutionOrigin
   readonly storeWriter: TeamStoreWriter
+  /** Where members claim tasks and change the plan: an autonomous run's only (ADR-0278). */
+  readonly desk?: import("./autonomy/desk").SquadPlanDesk
   /**
    * Per-teammate cache of capability resolution. Populated lazily by the
    * dispatch executor on first claim so each teammate's plugin capability

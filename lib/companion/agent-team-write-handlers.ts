@@ -19,6 +19,7 @@ import { loggers } from "@cognia/logging"
 import type { SubAgentPriority } from "@cognia/plugin-contract/types/agent/sub-agent"
 import type { TeamTaskStatus } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { StartSquadRunResult } from "@/lib/squads/squad/start-squad-run"
+import { isNotStarted } from "@/lib/squads/autonomy/task-board"
 import { sha256Hex } from "@/lib/share/hash"
 
 const log = loggers.agent.child("team-rpc")
@@ -102,14 +103,38 @@ function taskInTeam(teamId: string, taskId: string) {
   return task && task.teamId === teamId ? task : null
 }
 
+/**
+ * A person gives a task nobody started to a member, over the plan and any claim
+ * (ADR-0278). The desktop's own press takes this path too.
+ */
+export function giveTeamTask(input: {
+  teamId: string
+  taskId: string
+  teammateId: string
+}): TeamCommandResult {
+  const task = taskInTeam(input.teamId, input.taskId)
+  if (!task) return { ok: false, reason: "task-not-found" }
+  const state = useAgentTeamStore.getState()
+  const member = state.teammates[input.teammateId]
+  if (member?.teamId !== input.teamId || member.role !== "teammate")
+    return { ok: false, reason: "assignee-not-on-team" }
+  if (!isNotStarted(task)) return { ok: false, reason: "already-started" }
+  state.assignTask(input.taskId, input.teammateId)
+  return { ok: true }
+}
+
 export async function handleTeamTaskMove(
   payload: Record<string, unknown>
 ): Promise<TeamCommandResult> {
   const teamId = readString(payload, "teamId")
   const taskId = readString(payload, "taskId")
   const to = readString(payload, "to")
-  if (!teamId || !taskId || !to) return { ok: false, reason: "invalid-payload" }
-  if (!TASK_STATUSES.has(to)) return { ok: false, reason: "invalid-status" }
+  const assignedTo = readString(payload, "assignedTo")
+  // To another column, or to another member: one gesture is one move.
+  if (!teamId || !taskId || (to === null) === (assignedTo === null))
+    return { ok: false, reason: "invalid-payload" }
+  if (assignedTo !== null) return giveTeamTask({ teamId, taskId, teammateId: assignedTo })
+  if (to === null || !TASK_STATUSES.has(to)) return { ok: false, reason: "invalid-status" }
   if (!taskInTeam(teamId, taskId)) return { ok: false, reason: "task-not-found" }
   // moveTask re-runs canMoveTask against the LIVE team status — the phone's
   // snapshot may be stale, so the guard here is authoritative.

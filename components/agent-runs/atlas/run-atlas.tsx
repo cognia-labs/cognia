@@ -5,8 +5,8 @@
  * map, a dependency graph, a timeline and a list. What is selected, filtered
  * and replayed is shared, so changing the view never loses the place.
  *
- * It only reads. Pausing, stopping and approving stay with the controls of the
- * run around it, and `onAttend` leads there.
+ * It acts on one thing: who does a task nobody started. Pausing, stopping and
+ * approving stay with the controls of the run around it; `onAttend` leads there.
  */
 
 import {
@@ -62,7 +62,7 @@ import AtlasList from "./atlas-list"
 import { AtlasReplay } from "./atlas-replay"
 import AtlasTimeline from "./atlas-timeline"
 import { TaskStateLabel } from "./atlas-tones"
-import type { AtlasSelection, AtlasViewProps } from "./atlas-view"
+import type { AtlasSelection, AtlasViewProps, GiveTask } from "./atlas-view"
 import { countStates, useAtlasText } from "./use-atlas-text"
 
 const loading = () => <Skeleton className="size-full rounded-none" />
@@ -96,6 +96,7 @@ export interface RunAtlasProps {
   initialView?: AtlasView
   /** Take the user to what waits for them. */
   onAttend?: () => void
+  onGive?: GiveTask
 }
 
 const drawnApproval = (approval: AtlasApproval): AtlasApproval => ({
@@ -186,6 +187,7 @@ function AtlasPanel({
   onFull,
   fullButton,
   onAttend,
+  onGive,
 }: Omit<RunAtlasProps, "initialView"> & {
   state: AtlasState
   onState: React.Dispatch<React.SetStateAction<AtlasState>>
@@ -438,6 +440,7 @@ function AtlasPanel({
               {...viewProps}
               selection={selection}
               runId={runId}
+              {...(running && !stale && onGive ? { onGive } : {})}
               onClose={() => patch({ selection: undefined })}
             />
           </div>

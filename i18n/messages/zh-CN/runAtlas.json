@@ -112,9 +112,10 @@
     "plan_resumed": "运行恢复，共 {count, number} 个任务。",
     "task_added": "新增了任务“{task}”。",
     "task_removed": "移除了任务“{task}”。",
-    "task_assigned": "{member} 接下了“{task}”。",
+    "task_assigned": "“{task}”由 {member} 负责。",
     "task_status": "“{task}”：{state}。",
-    "handoff": "{from} 把“{task}”交给了 {to}。",
+    "handoff": "“{task}”从 {from} 转给了 {to}。",
+    "task_offered": "{from} 想把“{task}”交给 {to}。",
     "message": "{from} 给 {to} 发了消息。",
     "message_all": "{from} 给所有人发了消息。",
     "attempt_started": "{member} 开始做“{task}”。",
@@ -138,6 +139,17 @@
   "progress": "进度",
   "tasks": "任务",
   "taskNotThen": "这个时刻还没有这个任务。",
+  "offeredTo": "想转交给",
+  "give": {
+    "label": "转交给…",
+    "sending": "正在转交…",
+    "refused": {
+      "started": "已经有成员开始做了，不能再转交。",
+      "consent": "主机需要你先同意。请在主机上批准，然后重试。",
+      "failed": "主机没有接受这次转交，请重试。"
+    },
+    "consentCode": "主机授权码："
+  },
   "runtime": "运行方式",
   "attempts": "执行记录",
   "materials": "产出",

@@ -3432,6 +3432,24 @@
         "feedbackLabel": "给队长的反馈",
         "feedbackPlaceholder": "可选。需要改什么？个人信息会在存储前脱敏。"
       },
+      "planChange": {
+        "access": {
+          "read": "只读",
+          "write": "可能修改文件"
+        },
+        "added": "新增 {count, number} 个任务",
+        "approve": "同意调整",
+        "beyond": {
+          "budget": "加上这些任务，这次运行很可能超出 Token 上限。同意不会提高上限：用到上限后不再开始新任务，并会再来问你。",
+          "write_access": "新增的任务可能修改文件，而提出调整的成员只有读取权限。"
+        },
+        "deny": "保持原计划",
+        "dropped": "去掉 {count, number} 个任务",
+        "holdsUp": "完成后才能开始 {tasks}",
+        "nameSeparator": "、",
+        "title": "{member} 想调整计划",
+        "waitsFor": "在 {tasks} 之后开始"
+      },
       "recovery": {
         "attempt": "最近一次尝试：第 {value} 次",
         "attemptStatus": "最近一次尝试状态：{value}",
@@ -4418,6 +4436,7 @@
         "worktrees": "工作树隔离"
       },
       "autoShutdown": "完成后自动关闭",
+      "autonomyNeedsBudget": "还没有设置 Token 预算，这个小队仍按“协同”模式运行。在下面设置预算后，成员才能自主决定。",
       "awaitingExternalPickup": "等待外部认领",
       "cancel": "取消",
       "capabilityWarnings": {
@@ -4477,10 +4496,13 @@
         "title": "执行"
       },
       "executionMode": "执行模式",
+      "executionModeHint": {
+        "autonomous": "成员在 Token 预算内自己认领任务、互相转交、调整计划，超出范围的事会等你决定。",
+        "coordinated": "由组长安排计划，任务按计划依次开始。"
+      },
       "executionModeOption": {
         "autonomous": "自主",
-        "coordinated": "协同",
-        "delegate": "委派"
+        "coordinated": "协同"
       },
       "executionPattern": "执行策略",
       "executionPatternOption": {
@@ -4493,6 +4515,7 @@
       "externalClaimedBy": "已由 {claimer} 认领",
       "governance": {
         "adaptiveReplan": {
+          "autonomous": "自主模式下不使用：成员会自己调整计划。",
           "description": "在每一波运行之间，组长会复盘结果，并可对剩余任务进行新增、取消、重排或提前结束。",
           "enabled": "启用自适应重规划",
           "heading": "自适应重规划",
@@ -4510,6 +4533,7 @@
           "taskReviewRequiredHint": "成员在各自的工作树中并行写入，因此始终启用此评审。"
         },
         "budget": {
+          "autonomous": "自主模式下，预算用完就不再开始新任务，正在做的会做完，并询问你是否提高预算。",
           "criticalThreshold": "严重阈值（0–1）",
           "heading": "Token 预算",
           "legacyConflictHint": "当前生效上限为概览中的 {active} tokens（治理中为 {governance}），保存后将自动同步两处配置。",
@@ -4540,6 +4564,7 @@
         "progressLedger": {
           "allowAutonomousConsensus": "停滞时允许自主发起共识",
           "allowAutonomousDelegation": "停滞时允许自主委派任务",
+          "autonomous": "自主模式下不使用：成员遇到困难会请其他成员帮忙，或者自己调整计划。",
           "description": "当某一波停滞（无新完成任务或新产出）时，由判断器诊断运行状态，并可重新规划、发起共识或委派以打破停滞。一波运行期间，若某个任务连续几分钟没有新产出，会提醒你，但不会因此停止它。",
           "enabled": "启用进度账本",
           "heading": "自主进度账本"
@@ -48315,6 +48340,16 @@
     "exitFull": "退出全屏",
     "foldDone": "收起 {count, number} 个已完成的任务",
     "fullDescription": "铺满屏幕的小队协作过程。",
+    "give": {
+      "consentCode": "主机授权码：",
+      "label": "转交给…",
+      "refused": {
+        "consent": "主机需要你先同意。请在主机上批准，然后重试。",
+        "failed": "主机没有接受这次转交，请重试。",
+        "started": "已经有成员开始做了，不能再转交。"
+      },
+      "sending": "正在转交…"
+    },
     "happened": {
       "approval_answered": "等待确认的事已有答复。",
       "approval_answered_task": "“{task}”的确认已有答复。",
@@ -48331,13 +48366,14 @@
       "control_steer": "给成员发了补充指示。",
       "control_stop": "运行被停止。",
       "control_terminate": "运行被终止。",
-      "handoff": "{from} 把“{task}”交给了 {to}。",
+      "handoff": "“{task}”从 {from} 转给了 {to}。",
       "message": "{from} 给 {to} 发了消息。",
       "message_all": "{from} 给所有人发了消息。",
       "plan_resumed": "运行恢复，共 {count, number} 个任务。",
       "plan_started": "运行开始，共 {count, number} 个任务。",
       "task_added": "新增了任务“{task}”。",
-      "task_assigned": "{member} 接下了“{task}”。",
+      "task_assigned": "“{task}”由 {member} 负责。",
+      "task_offered": "{from} 想把“{task}”交给 {to}。",
       "task_removed": "移除了任务“{task}”。",
       "task_status": "“{task}”：{state}。"
     },
@@ -48381,6 +48417,7 @@
     "nothingFound": "没有符合条件的任务。",
     "nothingYet": "还没有发生任何事。",
     "now": "现在",
+    "offeredTo": "想转交给",
     "only": {
       "active": "进行中",
       "blocked": "受阻",

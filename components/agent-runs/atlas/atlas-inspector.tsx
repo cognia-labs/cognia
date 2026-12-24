@@ -8,18 +8,34 @@ import { useTranslations } from "next-intl"
 import { FileTextIcon, LinkIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import type { RunMaterial } from "@/lib/execution/run-collaboration-source"
-import { happeningsAbout, materialsOf, usageOf } from "@/lib/execution/atlas/model"
+import {
+  happeningsAbout,
+  materialsOf,
+  usageOf,
+  type AtlasTask,
+  type AtlasTaskState,
+} from "@/lib/execution/atlas/model"
+import type { TaskHandoverOutcome } from "@/lib/execution/run-control-dispatch"
 import { openExternal } from "@/lib/tauri/opener"
 import { AtlasMaterialDialog } from "./atlas-material-dialog"
 import { MemberAvatar, TaskStateLabel } from "./atlas-tones"
-import type { AtlasSelection, AtlasViewProps } from "./atlas-view"
+import type { AtlasSelection, AtlasViewProps, GiveTask } from "./atlas-view"
 import { dockStatusLabel } from "./dock-status"
 
 type InspectorProps = Omit<AtlasViewProps, "kept" | "showTokens"> & {
   selection: AtlasSelection
   runId: string
   onClose: () => void
+  /** Give a task to another member. Absent when the run is over. */
+  onGive?: GiveTask
 }
 
 export function AtlasInspector(props: InspectorProps) {
@@ -236,11 +252,17 @@ function TaskDetail(props: InspectorProps) {
               t("nobody")
             ),
           ],
+          ...(task.offeredTo
+            ? ([[t("offeredTo"), text.member(task.offeredTo)]] as [string, string][])
+            : []),
           [t("columns.stage"), text.stageOf(task.stageId)],
           [t("columns.tokens"), text.tokens(task)],
           ...(attempt?.runtime ? ([[t("runtime"), attempt.runtime]] as [string, string][]) : []),
         ]}
       />
+      {props.onGive && frame.live && NOT_STARTED.has(task.state) && (
+        <GiveTo key={task.id} {...props} task={task} onGive={props.onGive} />
+      )}
       {task.waitingFor.length > 0 && (
         <Section title={t("columns.waiting")}>
           <TaskRows {...props} ids={task.waitingFor} />
@@ -287,6 +309,57 @@ function TaskDetail(props: InspectorProps) {
         <AtlasMaterialDialog runId={runId} material={opened} onClose={() => setOpened(undefined)} />
       )}
     </>
+  )
+}
+
+/** Nobody works on it yet, so it can still change hands. */
+const NOT_STARTED: ReadonlySet<AtlasTaskState> = new Set(["ready", "claimed", "blocked"])
+
+/** Who else could do it. A choice is sent at once; the board's answer moves the task. */
+function GiveTo({
+  atlas,
+  task,
+  onGive,
+}: Pick<InspectorProps, "atlas"> & { task: AtlasTask; onGive: GiveTask }) {
+  const t = useTranslations("runAtlas.give")
+  const [sending, setSending] = useState(false)
+  const [refusal, setRefusal] = useState<Exclude<TaskHandoverOutcome, { ok: true }>>()
+  const others = atlas.members.filter(
+    (member) => member.role === "teammate" && member.id !== task.ownerId
+  )
+  if (others.length === 0) return null
+  const give = async (memberId: string) => {
+    setSending(true)
+    setRefusal(undefined)
+    const outcome = await onGive(task.id, memberId)
+    setSending(false)
+    if (!outcome.ok) setRefusal(outcome)
+  }
+  return (
+    <div className="space-y-1.5">
+      <Select value="" disabled={sending} onValueChange={(memberId) => void give(memberId)}>
+        <SelectTrigger size="sm" className="w-full text-xs" aria-label={t("label")}>
+          <SelectValue placeholder={t(sending ? "sending" : "label")} />
+        </SelectTrigger>
+        <SelectContent>
+          {others.map((member) => (
+            <SelectItem key={member.id} value={member.id}>
+              {member.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {refusal && (
+        <p role="status" className="text-xs text-warning-ink">
+          {t(`refused.${refusal.reason}`)}
+          {refusal.consentCode && (
+            <span className="block">
+              {t("consentCode")} <code>{refusal.consentCode}</code>
+            </span>
+          )}
+        </p>
+      )}
+    </div>
   )
 }
 

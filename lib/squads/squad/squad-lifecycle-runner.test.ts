@@ -160,15 +160,20 @@ beforeEach(() => {
 describe("runSquadLifecycle", () => {
   it("releases only a scheduler reservation still owned by that dispatch", async () => {
     useAgentTeamStore.setState({
-      teams: { t1: makeTeam({ taskIds: ["a", "b", "c"] }) },
-      tasks: { a: makeTask("a"), b: makeTask("b"), c: makeTask("c") },
+      teams: { t1: makeTeam({ taskIds: ["a", "b", "c", "d"] }) },
+      tasks: {
+        a: makeTask("a"),
+        b: makeTask("b"),
+        c: makeTask("c"),
+        d: { ...makeTask("d"), status: "claimed", claimedBy: "mate", assignedTo: "planned" },
+      },
     })
     configureAgentTeamRuntime({ runLeadPlanning: jest.fn(), notifierDeps: {} })
     await runSquadLifecycle(
       { teamId: "t1", runId: "run-1" },
       {
         run: async (teamId, { storeWriter }) => {
-          const claims = ["a", "b", "c"].map((id) =>
+          const claims = ["a", "b", "c", "d"].map((id) =>
             storeWriter.claimTaskForDispatch!(teamId, id, { claimantId: `scheduler:run-1:${id}` })
           )
           storeWriter.updateTask!("b", { claimedBy: "mate" })
@@ -182,6 +187,12 @@ describe("runSquadLifecycle", () => {
     expect(tasks.a).toMatchObject({ status: "pending", claimedBy: undefined, startedAt: undefined })
     expect(tasks.b).toMatchObject({ status: "in_progress", claimedBy: "mate" })
     expect(tasks.c.status).toBe("cancelled")
+    // A member's own claim is what it was before the scheduler took it.
+    expect(tasks.d).toMatchObject({
+      status: "claimed",
+      claimedBy: "mate",
+      assignedTo: "planned",
+    })
   })
 
   it.each(["pausing", "paused", "sleeping", "needs_input"])(

@@ -30,9 +30,11 @@ import { ConsensusPanel } from "@/components/squads/consensus-panel"
 import { DelegationsPanel } from "@/components/squads/delegations-panel"
 import { useRunCollaboration } from "@/hooks/agent-runs/use-run-collaboration"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
+import { useHostProfile } from "@/hooks/use-host-profile"
 import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 import type { RunAttempt, RunInstruction } from "@/lib/execution/run-collaboration-source"
+import { dispatchTaskHandover } from "@/lib/execution/run-control-dispatch"
 import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 const RunAtlas = dynamic(() => import("./atlas/run-atlas").then((module) => module.RunAtlas), {
@@ -62,6 +64,7 @@ export function RunCoordinationTab({ row, interrupts, onAttend }: RunCoordinatio
   const isMobile = useIsMobile()
   const runId = row.sourceId ? agentTeamExecutionRunId(row.sourceId) : row.runId
   const collaboration = useRunCollaboration(runId)
+  const hostProfile = useHostProfile()
 
   if (collaboration.status === "loading")
     return (
@@ -91,6 +94,9 @@ export function RunCoordinationTab({ row, interrupts, onAttend }: RunCoordinatio
         stale={collaboration.status === "stale"}
         initialView={isMobile ? "list" : "map"}
         onAttend={onAttend}
+        onGive={(taskId, teammateId) =>
+          dispatchTaskHandover({ teamId: source.run.teamId, taskId, teammateId, hostProfile })
+        }
       />
       <InstructionReceipts instructions={source.instructions} />
       <ReportPluginSlot

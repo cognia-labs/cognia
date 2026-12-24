@@ -99,7 +99,7 @@ export type AtlasHappening = { id: string; at: number } & (
   | { kind: "task_added" | "task_removed"; taskId: string }
   | { kind: "task_status"; taskId: string; status: string; memberId?: string }
   | { kind: "task_assigned"; taskId: string; memberId: string }
-  | { kind: "handoff"; taskId: string; memberId: string; toId: string }
+  | { kind: "handoff" | "task_offered"; taskId: string; memberId: string; toId: string }
   | { kind: "message"; messageId: string; memberId: string; toId?: string; taskId?: string }
   | {
       kind: "attempt"
@@ -156,6 +156,8 @@ export interface AtlasTask extends AtlasUsage {
   /** Dependencies that are not done yet. */
   waitingFor: string[]
   ownerId?: string
+  /** Whom its owner asked to take it. */
+  offeredTo?: string
   state: AtlasTaskState
   attempts: number
   order: number
@@ -320,6 +322,15 @@ function collectHappenings(
           happenings.push({ ...base, kind: "handoff", taskId: task.id, memberId: from, toId: to })
         else if (to && !from)
           happenings.push({ ...base, kind: "task_assigned", taskId: task.id, memberId: to })
+        if (to && task.offeredTo && task.offeredTo !== before?.offeredTo)
+          happenings.push({
+            ...base,
+            id: `${base.id}:offer`,
+            kind: "task_offered",
+            taskId: task.id,
+            memberId: to,
+            toId: task.offeredTo,
+          })
         if (before?.status !== task.status)
           happenings.push({
             ...base,
@@ -631,6 +642,7 @@ export function atlasFrame(atlas: Atlas, at?: number): AtlasFrame {
         dependencies,
         waitingFor,
         ...(ownerId ? { ownerId } : {}),
+        ...(task.offeredTo ? { offeredTo: task.offeredTo } : {}),
         state: taskState({
           task,
           span,

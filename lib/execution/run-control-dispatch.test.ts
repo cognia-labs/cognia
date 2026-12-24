@@ -3,6 +3,7 @@
 import {
   dispatchInterruptApproval,
   dispatchRunControl,
+  dispatchTaskHandover,
   type RunControlDispatch,
 } from "./run-control-dispatch"
 import { LOCAL_CONSOLE_ACTOR_ID } from "@/lib/execution/local-operator"
@@ -20,6 +21,10 @@ jest.mock("@/lib/db/execution-runs", () => ({
 const executeRunControlCommand = jest.fn()
 jest.mock("@/lib/execution/run-control", () => ({
   executeRunControlCommand: (...args: unknown[]) => executeRunControlCommand(...args),
+}))
+const giveTeamTask = jest.fn()
+jest.mock("@/lib/companion/agent-team-write-handlers", () => ({
+  giveTeamTask: (...args: unknown[]) => giveTeamTask(...args),
 }))
 import {
   RoutingTransport,
@@ -281,5 +286,53 @@ describe("dispatchInterruptApproval", () => {
       })
     ).resolves.toEqual({ accepted: false, reason: "source_rejected" })
     setActiveRemoteTransport(null)
+  })
+})
+
+describe("dispatchTaskHandover", () => {
+  const move = { teamId: "team", taskId: "t1", teammateId: "mate" }
+  const give = (hostProfile: "desktop" | "mobile-companion" = "desktop") =>
+    dispatchTaskHandover({ ...move, hostProfile })
+
+  it("writes this Host's own board, without a lease", async () => {
+    giveTeamTask.mockReturnValueOnce({ ok: true })
+    await expect(give()).resolves.toEqual({ ok: true })
+    expect(giveTeamTask).toHaveBeenCalledWith(move)
+    expect(issueHostAdminLease).not.toHaveBeenCalled()
+  })
+
+  it("asks the Host that runs the Squad, under a lease for this one command", async () => {
+    setActiveRemoteTransport(remoteTransport)
+    jest.mocked(issueHostAdminLease).mockResolvedValue({ token: "lease" } as never)
+    transportCall.mockResolvedValueOnce({ ok: true })
+    await expect(give("mobile-companion")).resolves.toEqual({ ok: true })
+    expect(issueHostAdminLease).toHaveBeenCalledWith(["team_task_move"], 120, remoteTransport)
+    expect(transportCall).toHaveBeenCalledWith("team_task_move", {
+      teamId: "team",
+      taskId: "t1",
+      assignedTo: "mate",
+      adminLease: "lease",
+    })
+    expect(giveTeamTask).not.toHaveBeenCalled()
+  })
+
+  it("says why it did not happen", async () => {
+    giveTeamTask.mockReturnValueOnce({ ok: false, reason: "already-started" })
+    await expect(give()).resolves.toEqual({ ok: false, reason: "started" })
+    giveTeamTask.mockReturnValueOnce({ ok: false, reason: "task-not-found" })
+    await expect(give()).resolves.toEqual({ ok: false, reason: "failed" })
+
+    setActiveRemoteTransport(remoteTransport)
+    jest
+      .mocked(issueHostAdminLease)
+      .mockRejectedValueOnce(new HostConsentRequiredError("consent", "ABC"))
+    await expect(give("mobile-companion")).resolves.toEqual({
+      ok: false,
+      reason: "consent",
+      consentCode: "ABC",
+    })
+    jest.mocked(issueHostAdminLease).mockResolvedValue({ token: "lease" } as never)
+    transportCall.mockRejectedValueOnce(new Error("offline"))
+    await expect(give("mobile-companion")).resolves.toEqual({ ok: false, reason: "failed" })
   })
 })

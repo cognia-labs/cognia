@@ -1496,6 +1496,12 @@ export interface StepExecutionResult<TOutput = unknown> {
   output: TOutput
   /** Branch name(s) the orchestrator should follow. Used by branch/switch. */
   decision?: string | string[]
+  /**
+   * The step found nothing to do yet and left its work for a later pass under
+   * the same run id. It completes this pass, and the next one runs it again
+   * instead of replaying it.
+   */
+  putOff?: boolean
   /** Optional structured log entries. */
   logs?: Array<{ level: RunEventLogLevel; message: string; payload?: unknown }>
 }

@@ -112728,8 +112728,7 @@
         "type": "object",
         "required": [
           "teamId",
-          "taskId",
-          "to"
+          "taskId"
         ],
         "properties": {
           "teamId": {
@@ -112750,8 +112749,25 @@
               "failed",
               "cancelled"
             ]
+          },
+          "assignedTo": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Give a task nobody started to this member, instead of moving it to a column."
           }
         },
+        "anyOf": [
+          {
+            "required": [
+              "to"
+            ]
+          },
+          {
+            "required": [
+              "assignedTo"
+            ]
+          }
+        ],
         "additionalProperties": false
       },
       "outputSchemaSource": "contract",
@@ -121734,5 +121750,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "ff03f9b42abdd40d984daaaa8bff138c5fa8055020cbdd033555e9ad9786cbdd"
+  "catalogHash": "b9fbb05698203e33c8da4546921d9582048423d422580f133d0730f4e511d5b0"
 }

@@ -896,7 +896,8 @@ async function runExternalBacked(
   // both `team_*` collaboration tools and policy-filtered upstream MCP servers.
   const mcpScope = teamCtx.team.projectId ? { scope: { projectId: teamCtx.team.projectId } } : {}
   const appSettings = useSettingsStore.getState().settings
-  const wantsTeamTools = appSettings?.selfInvokeTools?.teamCollaboration === true
+  const wantsTeamTools =
+    appSettings?.selfInvokeTools?.teamCollaboration === true || teamCtx.desk !== undefined
   const { buildDeclaredCapabilityProfile } =
     await import("@/lib/ai/agent/external/capability/capability-profile")
   const agentProtocol = manager.getAgent?.(agentId)?.config?.protocol

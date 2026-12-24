@@ -291,6 +291,33 @@ the **same** worktree with the feedback; approval sets the task `completed` (or
 unresolved — exhausted budget, missing worker, reviewer failure — fails the task
 and the run. See [ADR-0071](../adr/0071-blocking-lead-task-review).
 
+## When members decide (ADR-0278)
+
+`executionMode: "autonomous"` lets the members of a run decide who does what. It is off by default and takes effect only with a token budget (`isAutonomousSquad`, `lib/squads/autonomy/mode.ts`). Without one the Squad runs as `coordinated`, and its settings say so. `delegate` is a stored value with no behaviour of its own and also runs as `coordinated`.
+
+Members get five tools (`lib/squads/autonomy/task-tools.ts`):
+
+| Tool | Does |
+| --- | --- |
+| `task_list` | The plan in one line per task, its version, the tokens left and who is there |
+| `task_claim` | Takes a task nobody holds. A member holds one task that has not started at a time |
+| `task_hand_over` | Offers a held task to another member, or puts it back for anyone |
+| `task_answer_handover` | Accepts or declines an offer |
+| `task_change_plan` | Adds up to five tasks, drops tasks that have not started, or both |
+
+The Host decides every call at the run's `SquadPlanDesk` (`desk.ts`). The board store is synchronous, so reading the board, applying the rule and writing the answer happen in one tick, and two members cannot both get a task. No model settles a conflict.
+
+- **Holding is not starting.** A claim says who does a task. Starting it stays with the scheduler, which gives a claimed task to its claimant. An offer nobody answers never holds a task up, because starting the task ends it.
+- **A plan change names the version it read.** On another version it is refused together with the current plan, so the member can decide again.
+- **Within its lines a change applies at once.** It is refused when it would form a circle, leave a task waiting for a dropped one, or touch a task that has started. It waits for a person when the run would probably exceed its token limit, or when a member who may only read adds work that may write. A person answers in the same `replan` review as a re-plan of the lead. In an unattended run it is declined.
+- **At the token limit no new task starts.** Running tasks finish, and the `budget_extension` review asks whether to raise it. The critical threshold and its action, adaptive re-planning and the progress ledger belong to coordinated runs and are not used here.
+
+The workflow engine fixes its graph when it starts, so `runSquadPasses` (`run-passes.ts`) runs the plan in passes. Each pass takes every open task as the board has it. A task that gained a dependency during the pass is put off, and it starts in the next one together with the tasks that were added. An added task therefore starts after the current pass ends, not in the middle of it.
+
+The five tools do not ask for consent per call: they change the plan of a run whose owner turned the mode on, and the desk checks each change. Every claim, offer and change is in the run's record. After a restart the run continues with its claims and with the changes that still wait for a person.
+
+A person can give any task nobody started to another member, in both modes: open it in the run's **Coordination** tab and use **Give it to…**. That ends a claim and an offer. A paired device does the same through its Host (`team_task_move` with `assignedTo`).
+
 ## Per-run shared state — `lib/squads/team-run-context.ts`
 
 The synthesizer registers an immutable `TeamRunContext` keyed by `runId` before calling `runWorkflow`, so the dispatch executor can recover the live pool / budget / notifier from inside a node. The interface is verbatim:

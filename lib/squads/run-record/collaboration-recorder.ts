@@ -100,6 +100,7 @@ function recordTask(task: AgentTeamTask): CollaborationTask {
     dependencies: [...task.dependencies],
     ...(task.assignedTo ? { assignedTo: task.assignedTo } : {}),
     ...(holder ? { claimedBy: holder } : {}),
+    ...(task.offer ? { offeredTo: task.offer.toId } : {}),
     status: task.status,
     order: task.order,
   }
@@ -111,6 +112,7 @@ const TASK_FIELDS = [
   "dependencies",
   "assignedTo",
   "claimedBy",
+  "offeredTo",
   "status",
   "order",
 ] as const satisfies readonly (keyof CollaborationTask)[]

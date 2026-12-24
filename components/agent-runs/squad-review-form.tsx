@@ -18,7 +18,7 @@ import { useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 
-import { DecisionCallout } from "@/components/shared/decision-dialog-shell"
+import { DecisionCallout, DecisionPill } from "@/components/shared/decision-dialog-shell"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -38,6 +38,7 @@ import { useNowTicker } from "@/hooks/fleet/use-now-ticker"
 import { deriveSquadChildStop } from "@/lib/squads/squad/squad-stop-status"
 import type {
   ExecutionRunInterrupt,
+  SquadPlanChange,
   SquadReviewDecision,
   SquadReviewKind,
   TeamRecoveryChoice,
@@ -45,7 +46,10 @@ import type {
 import { DecisionDeck } from "./decision-deck"
 
 export interface SquadReviewFormProps {
-  interrupt: Pick<ExecutionRunInterrupt, "id" | "reviewKind" | "subject" | "expiresAt">
+  interrupt: Pick<
+    ExecutionRunInterrupt,
+    "id" | "reviewKind" | "subject" | "expiresAt" | "planChange"
+  >
   busy?: boolean
   onDecide: (action: "approve" | "deny", decision: SquadReviewDecision | undefined) => void
 }
@@ -129,13 +133,22 @@ export function SquadReviewForm({ interrupt, busy = false, onDecide }: SquadRevi
     !(retryBlocked && (choice === "retry_host" || choice === "retry_same_host"))
   const deadlockTeammates = stringList(subject.teammateIds)
   const missingCapabilities = stringList(subject.missingCapabilities)
+  // A re-plan is the lead's, or a change one member asked for.
+  const { planChange } = interrupt
+  const wording = kind === "replan" && planChange ? "planChange" : (`kinds.${kind}` as const)
 
   return (
     <DecisionDeck
-      title={t(`kinds.${kind}.title`)}
+      title={
+        planChange ? t("planChange.title", { member: planChange.byName }) : t(`kinds.${kind}.title`)
+      }
       description={
         <>
-          {t(`kinds.${kind}.description`)}
+          {planChange ? (
+            <p className="break-words whitespace-pre-wrap text-foreground">{planChange.reason}</p>
+          ) : (
+            t(`kinds.${kind}.description`)
+          )}
           {typeof subject.reason === "string" && (
             <p className="text-foreground">
               {t("recovery.reason", { reason: t(`recovery.reasons.${subject.reason}`) })}
@@ -163,10 +176,10 @@ export function SquadReviewForm({ interrupt, busy = false, onDecide }: SquadRevi
               )
             }
           >
-            {t(`kinds.${kind}.deny`)}
+            {t(`${wording}.deny`)}
           </Button>
           <Button type="submit" size="sm" disabled={busy || !canApprove}>
-            {t(`kinds.${kind}.approve`)}
+            {t(`${wording}.approve`)}
           </Button>
         </>
       }
@@ -254,6 +267,8 @@ export function SquadReviewForm({ interrupt, busy = false, onDecide }: SquadRevi
         />
       )}
 
+      {planChange && <PlanChangeDetail change={planChange} />}
+
       {kind === "team_recovery" && (
         <div className="flex flex-col gap-3">
           {uncertainChildIds.map((id, index) => {
@@ -323,6 +338,64 @@ export function SquadReviewForm({ interrupt, busy = false, onDecide }: SquadRevi
         </div>
       )}
     </DecisionDeck>
+  )
+}
+
+/** The limit it goes beyond, then what it adds to the plan and takes out of it. */
+function PlanChangeDetail({ change }: { change: SquadPlanChange }) {
+  const t = useTranslations("agentRuns.review.planChange")
+  const names = (refs: readonly string[]) =>
+    refs.map((ref) => `“${change.titles?.[ref] ?? ref}”`).join(t("nameSeparator"))
+  return (
+    <div className="space-y-3" data-testid="plan-change-detail">
+      {change.beyond.map((limit) => (
+        <DecisionCallout key={limit}>
+          <p>{t(`beyond.${limit}`)}</p>
+        </DecisionCallout>
+      ))}
+      {change.add.length > 0 && (
+        <section className="space-y-1.5">
+          <h4 className="text-xs font-medium text-muted-foreground">
+            {t("added", { count: change.add.length })}
+          </h4>
+          <ul className="space-y-1.5">
+            {change.add.map((task) => (
+              <li key={task.title} className="space-y-1 rounded-md border px-2.5 py-2 text-xs">
+                <p className="flex flex-wrap items-center gap-1.5">
+                  <span className="min-w-0 font-medium break-words">{task.title}</span>
+                  <DecisionPill tone={task.access === "write" ? "warning" : undefined}>
+                    {t(`access.${task.access}`)}
+                  </DecisionPill>
+                </p>
+                <p className="break-words whitespace-pre-wrap text-muted-foreground">
+                  {task.description}
+                </p>
+                {task.dependsOn.length > 0 && (
+                  <p className="break-words">{t("waitsFor", { tasks: names(task.dependsOn) })}</p>
+                )}
+                {task.blocks.length > 0 && (
+                  <p className="break-words">{t("holdsUp", { tasks: names(task.blocks) })}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {change.drop.length > 0 && (
+        <section className="space-y-1.5">
+          <h4 className="text-xs font-medium text-muted-foreground">
+            {t("dropped", { count: change.drop.length })}
+          </h4>
+          <ul className="list-disc space-y-0.5 pl-5 text-xs">
+            {change.drop.map((task) => (
+              <li key={task.id} className="break-words">
+                {task.title}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
   )
 }
 

@@ -12,6 +12,11 @@ jest.mock("@/hooks/agent-runs/use-run-collaboration", () => ({
 }))
 let mockMobile = false
 jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => mockMobile }))
+jest.mock("@/hooks/use-host-profile", () => ({ useHostProfile: () => "mobile-companion" }))
+const mockHandover = jest.fn()
+jest.mock("@/lib/execution/run-control-dispatch", () => ({
+  dispatchTaskHandover: (input: object) => mockHandover(input),
+}))
 const mockAtlas = jest.fn()
 jest.mock("./atlas/run-atlas", () => ({
   RunAtlas: (props: object) => {
@@ -145,4 +150,17 @@ it("counts an instruction that was acted on as acted on, not as refused", () => 
     expect.stringContaining("1"),
     expect.stringContaining("1"),
   ])
+})
+
+it("gives a task on the Host that runs the Squad", async () => {
+  mockHandover.mockResolvedValue({ ok: true })
+  render(<RunCoordinationTab row={row()} />)
+  await screen.findByTestId("atlas")
+  await expect(mockAtlas.mock.lastCall![0].onGive("t3", "rd")).resolves.toEqual({ ok: true })
+  expect(mockHandover).toHaveBeenCalledWith({
+    teamId: atlasSourceFixture().run.teamId,
+    taskId: "t3",
+    teammateId: "rd",
+    hostProfile: "mobile-companion",
+  })
 })

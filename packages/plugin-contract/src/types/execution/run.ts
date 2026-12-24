@@ -774,6 +774,38 @@ export interface ExecutionRunInterrupt {
   decision?: SquadReviewDecision & { outcome: "approve" | "deny" }
   /** `delivery_decision` only: what is asked, and once settled, the answer. */
   deliveryDecision?: DeliveryDecision
+  /** A `replan` a teammate asked for: the change itself, redacted (ADR-0278). */
+  planChange?: SquadPlanChange
+}
+
+/** Why a teammate's plan change needs a person: what it goes beyond. */
+export type SquadPlanLimit = "budget" | "write_access"
+
+export interface SquadPlanChangeTask {
+  title: string
+  description: string
+  expectedOutput?: string
+  stage?: string
+  /** Ids or titles of tasks of the plan, or titles of others in the same change. */
+  dependsOn: string[]
+  /** Ids or titles of tasks that have not started and must wait for this one. */
+  blocks: string[]
+  access: "read" | "write"
+}
+
+/** Tasks a teammate wants added to its run's plan, and ones it wants dropped. */
+export interface SquadPlanChange {
+  id: string
+  byId: string
+  byName: string
+  /** The task it worked on when it asked. */
+  taskId?: string
+  reason: string
+  add: SquadPlanChangeTask[]
+  /** Titles of the plan's tasks that `add` names by id. */
+  titles?: Record<string, string>
+  drop: Array<{ id: string; title: string }>
+  beyond: SquadPlanLimit[]
 }
 
 /** What a delivery decision asks a person (ADR-0264 §4). */

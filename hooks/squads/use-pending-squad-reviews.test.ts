@@ -36,7 +36,16 @@ describe("projectPendingSquadReviews", () => {
           id: "new",
           createdAt: 5,
           runId: "execution:team:run_b",
-          reviewKind: "deadlock",
+          reviewKind: "replan",
+          planChange: {
+            id: "c",
+            byId: "w1",
+            byName: "Ann",
+            reason: "",
+            add: [],
+            drop: [],
+            beyond: [],
+          },
         }),
         interrupt({ id: "settled", status: "approved" }),
         interrupt({ id: "tool", reviewKind: undefined, type: "tool_approval" }),
@@ -50,9 +59,11 @@ describe("projectPendingSquadReviews", () => {
       teamId: "team-b",
       runId: "run_b",
       executionRunId: "execution:team:run_b",
-      kind: "deadlock",
+      kind: "replan",
+      askedBy: "Ann",
       status: "open",
     })
+    expect(rows[1]).not.toHaveProperty("askedBy")
   })
 
   it("parses the Squad run id out of the execution run id", () => {

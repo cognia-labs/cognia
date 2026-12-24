@@ -19,6 +19,7 @@ import type { EvalSample } from "@cognia/plugin-contract/types/eval/eval"
 import type { EvalPersistenceScope } from "@/lib/db/eval-lab"
 import { startSquadRun } from "@/lib/squads/squad/start-squad-run"
 import { buildSquadStartInput } from "@/lib/squads/squad/build-start-input"
+import { isAutonomousSquad } from "@/lib/squads/autonomy/mode"
 import { runTeamWaves } from "@/lib/squads/team-wave-runner"
 import type { TeamRunContext } from "@/lib/squads/team-run-context"
 import { buildLeadExecutionConfig } from "@/lib/squads/squad/lead-execution"
@@ -234,7 +235,7 @@ function unsupported(definition: TeamEvalDefinition): string | undefined {
     team.config.taskReview?.enabled ||
     team.config.adaptiveReplan?.enabled ||
     team.config.progressLedger?.enabled ||
-    team.config.allowTaskSelfClaim
+    isAutonomousSquad(team.config)
   )
     return "unsupported_evaluation_interactive_or_adaptive_profile"
   const capabilities = team.config.capabilities

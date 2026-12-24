@@ -42,7 +42,7 @@ A review raised on desktop can be answered from a phone, an IM card, the CLI, or
 | `budget_extension` | `squad_budget` | `{ kind: "budget_extension", extraTokens }` | the budget guard at each critical crossing |
 | `deadlock` | `squad_deadlock` | `{ kind: "deadlock", teammateIds? , resetAll? }` | the pool when every teammate is unavailable |
 | `teammate_repair` | `squad_teammate_repair` | `{ kind: "teammate_repair", action: "rejoin" \| "skip" }` | the pool when one teammate is disqualified |
-| `replan` | `squad_replan` | `{ kind: "replan", edited? }` | the lead when it proposes a mid-run re-plan |
+| `replan` | `squad_replan` | `{ kind: "replan", edited? }` | the lead when it proposes a mid-run re-plan, or a member of an autonomous run whose plan change goes beyond its limits (`planChange` carries the change) |
 | `team_recovery` | `team_recovery` | `{ kind: "team_recovery", choice, hostRef? }` | the control machine when a run cannot be replayed safely |
 
 `deny` needs no payload for any kind. `approve` needs none for `plan` and `capability_audit` only.

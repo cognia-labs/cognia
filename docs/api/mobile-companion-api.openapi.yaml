@@ -159369,7 +159369,6 @@ paths:
               required:
                 - teamId
                 - taskId
-                - to
                 - adminLease
               properties:
                 teamId:
@@ -159387,9 +159386,18 @@ paths:
                     - completed
                     - failed
                     - cancelled
+                assignedTo:
+                  type: string
+                  minLength: 1
+                  description: Give a task nobody started to this member, instead of moving it to a column.
                 adminLease:
                   type: string
                   minLength: 1
+              anyOf:
+                - required:
+                    - to
+                - required:
+                    - assignedTo
               additionalProperties: false
       responses:
         "200":

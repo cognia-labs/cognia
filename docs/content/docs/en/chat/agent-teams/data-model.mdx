@@ -46,7 +46,7 @@ The `localStorage` blob contains only templates, the default config, and a few v
 | `TeamStatus` | `:62` | idle, planning, executing, paused, completed, failed, cancelled |
 | `TeammateStatus` | `:68` | idle, planning, awaiting_approval, executing, paused, completed, failed, cancelled, shutdown |
 | `TeamDisplayMode` | `:82` | compact / expanded / split. Dormant, see the inert-state note below |
-| `TeamExecutionMode` | `:87` | coordinated, autonomous, delegate |
+| `TeamExecutionMode` | `:87` | coordinated, autonomous ([members decide](./lifecycle-and-synthesis#when-members-decide-adr-0278)), delegate (runs as coordinated) |
 | `TEAM_EXECUTION_PATTERNS` | `:107` | the ordered pattern list `TeamExecutionPattern` (`:117`) is derived from |
 | `AgentTeamWorkspaceTab` | `:137` | the retired workspace's tab union. Dormant on purpose, see below |
 | `AgentTeamWorkspaceFocus` | `:159` | the type survives, its store field does not |

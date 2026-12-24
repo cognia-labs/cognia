@@ -125,6 +125,26 @@ describe("squad review gate", () => {
     })
   })
 
+  it("keeps the plan change a member asked for with its question", async () => {
+    const planChange = {
+      id: "c1",
+      byId: "mate",
+      byName: "Mate",
+      reason: "The font is missing",
+      add: [],
+      drop: [{ id: "t2", title: "Old" }],
+      beyond: ["budget" as const],
+    }
+    const { interruptId } = await armSquadReview(
+      { runId: RUN, teamId: "team-1", kind: "replan", instance: "change-c1", planChange },
+      deps
+    )
+    expect(await getDb().executionRunInterrupts.get(interruptId)).toMatchObject({
+      reviewKind: "replan",
+      planChange,
+    })
+  })
+
   it("opens one durable interrupt with the review kind and subject, parking the run", async () => {
     const pending = openSquadReview(
       {

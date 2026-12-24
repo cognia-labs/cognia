@@ -10,6 +10,7 @@
 
 import { useTranslations } from "next-intl"
 
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -23,6 +24,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
+import { isAutonomousSquad } from "@/lib/squads/autonomy/mode"
 import { resolveEffectiveSquadBudget } from "@/lib/squads/gates/budget-guard"
 import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
@@ -31,7 +33,6 @@ import { EditableSettingRow } from "./editable-setting-row"
 const EXECUTION_MODES: ReadonlyArray<{ value: string; labelKey: string }> = [
   { value: "coordinated", labelKey: "coordinated" },
   { value: "autonomous", labelKey: "autonomous" },
-  { value: "delegate", labelKey: "delegate" },
 ]
 
 const EXECUTION_PATTERNS: ReadonlyArray<{ value: string; labelKey: string }> = [
@@ -57,6 +58,11 @@ export function OverviewSection({ team }: OverviewSectionProps) {
   const patchConfig = (patch: Partial<AgentTeam["config"]>): void => {
     updateTeamConfig(team.id, { ...team.config, ...patch })
   }
+
+  // Anything else a Squad was saved with has always run as coordinated.
+  const executionMode =
+    team.config.executionMode === "autonomous" ? "autonomous" : ("coordinated" as const)
+  const autonomyWaitsForBudget = executionMode === "autonomous" && !isAutonomousSquad(team.config)
 
   return (
     <div className="space-y-4">
@@ -129,7 +135,8 @@ export function OverviewSection({ team }: OverviewSectionProps) {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <EditableSettingRow<string>
             label={t("executionMode")}
-            value={team.config.executionMode ?? "coordinated"}
+            value={executionMode}
+            hint={t(`executionModeHint.${executionMode}`)}
             onCommit={(v) =>
               patchConfig({ executionMode: v as AgentTeam["config"]["executionMode"] })
             }
@@ -174,6 +181,11 @@ export function OverviewSection({ team }: OverviewSectionProps) {
             )}
           />
         </div>
+        {autonomyWaitsForBudget && (
+          <Alert data-testid="overview-autonomy-needs-budget">
+            <AlertDescription className="text-xs">{t("autonomyNeedsBudget")}</AlertDescription>
+          </Alert>
+        )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <EditableSettingRow<string>
             label={t("maxConcurrent")}

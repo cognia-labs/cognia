@@ -772,4 +772,45 @@ describe("GovernanceSection", () => {
       )
     })
   })
+
+  it("in autonomous mode shows what does not apply, and keeps what was saved for coordinated runs", () => {
+    render(
+      <GovernanceSection
+        team={makeTeam(
+          {
+            approval: { requirePlanApproval: false, requireDelegationApproval: false },
+            budget: {
+              tokenBudget: 5_000,
+              warningThreshold: 0.5,
+              criticalThreshold: 0.7,
+              onCritical: "notify",
+            },
+            escalation: { allowOperatorPatternOverride: true, pauseOnHighRisk: false },
+          },
+          { executionMode: "autonomous", progressLedger: { enabled: true } }
+        )}
+      />
+    )
+    for (const key of [
+      "budget.autonomous",
+      "adaptiveReplan.autonomous",
+      "progressLedger.autonomous",
+    ])
+      expect(screen.getByText(key)).toBeInTheDocument()
+    expect(screen.getByDisplayValue("1")).toBeDisabled()
+    fireEvent.change(screen.getByDisplayValue("0.5"), { target: { value: "0.6" } })
+    expect(updateTeamConfigMock).toHaveBeenLastCalledWith(
+      "t1",
+      expect.objectContaining({
+        governancePolicy: expect.objectContaining({
+          budget: {
+            tokenBudget: 5_000,
+            warningThreshold: 0.6,
+            criticalThreshold: 0.7,
+            onCritical: "notify",
+          },
+        }),
+      })
+    )
+  })
 })

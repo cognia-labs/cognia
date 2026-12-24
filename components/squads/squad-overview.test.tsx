@@ -160,6 +160,18 @@ describe("triage order", () => {
     expect(link).toHaveAttribute("href", "/squads?id=a&tab=runs&run=execution%3Ateam%3Ar1")
   })
 
+  it("says which member asked for a plan change, and that the lead did when no member is named", () => {
+    mount({
+      reviews: [
+        { ...review, kind: "replan", askedBy: "Ann" },
+        { ...review, interruptId: "int_2", kind: "replan" },
+      ],
+    })
+    const [member, lead] = screen.getAllByTestId("squad-overview-review")
+    expect(member).toHaveTextContent("Ann wants to change the plan")
+    expect(lead).toHaveTextContent("The lead wants to change the plan mid-run.")
+  })
+
   it("has no Needs you section when nothing is waiting", () => {
     mount()
     expect(screen.queryByTestId("squad-overview-needs-you")).not.toBeInTheDocument()

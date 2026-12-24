@@ -1132,6 +1132,25 @@ describe("runStep routing replay (resume)", () => {
     expect(replayed).toMatchObject({ fromCache: true, decision: "false" })
   })
 
+  it("runs work that was put off again, now and after a restart", async () => {
+    const runId = "run_put_off"
+    const execute = jest
+      .fn()
+      .mockResolvedValueOnce({ output: { putOff: true }, putOff: true })
+      .mockResolvedValue({ output: "done" })
+    registerNodeExecutor({ ...branchExecutor, execute })
+    const cache = await IdempotencyCache.hydrate(runId)
+    expect(await runStep(await branchInput(runId, cache))).toMatchObject({ fromCache: false })
+    // The next pass of the same process, then one that read the durable log.
+    expect(cache.get("n_branch")).toBeUndefined()
+    const reread = await IdempotencyCache.hydrate(runId)
+    expect(await runStep(await branchInput(runId, reread))).toMatchObject({
+      fromCache: false,
+      output: "done",
+    })
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
   it("replays a handled failure's route from the cache", async () => {
     const runId = "run_route_replay"
     const cache = await IdempotencyCache.hydrate(runId)
