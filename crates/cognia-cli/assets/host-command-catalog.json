@@ -16705,6 +16705,9 @@
         "properties": {
           "changed": {
             "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -121756,5 +121759,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "4095fa38030ef2dd0bc18fe9358d3fd7f4fd81c53b32088af0f0d86a7a6ebddf"
+  "catalogHash": "16a45516af64213be30a8662c5b084cf7c06b3a5edec49a4b08620997b3201d4"
 }

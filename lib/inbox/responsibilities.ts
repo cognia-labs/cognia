@@ -314,7 +314,6 @@ export function buildPersonalResponsibilities(
       kind: "blocked_commitment",
       priority: "high",
       title: titles?.get(job.conversationKey) ?? job.conversationKey,
-      subtitle: job.recoveryReason,
       createdAt: job.updatedAt,
       commitment: { kind: "inbound_recovery", job },
     })

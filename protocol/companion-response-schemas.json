@@ -18795,6 +18795,9 @@
       "properties": {
         "changed": {
           "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
         }
       },
       "additionalProperties": false

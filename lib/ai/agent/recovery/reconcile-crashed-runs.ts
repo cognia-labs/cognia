@@ -31,7 +31,7 @@ import {
   CanonicalLogCorruptionError,
   readCanonicalEnvelopes,
 } from "./canonical-log"
-import { recoverRun, type RecoverRunOutcome } from "./recover-run"
+import { recoverRun, type RecoverRunOutcome, type RecoveryRequiredReason } from "./recover-run"
 import { sidecarNativeId } from "@/lib/chat/engine-session"
 import { restorePermissionState, type RestoredPermission } from "./permission-restore"
 import { planTicketRemint, type TicketRemintSpec } from "./ticket-remint"
@@ -228,8 +228,17 @@ export interface ResumeCrashedAgentRunDeps {
   ) => Promise<boolean>
 }
 
+/** Why a run was not continued. Every surface that offers "continue" says which. */
+export type ResumeRefusalReason =
+  | RecoveryRequiredReason
+  | "missing-run-id"
+  | "lease-held"
+  | "inbound-jobs-unavailable"
+  | "inbound-job-not-recoverable"
+  | "sdk-session-drift"
+
 export type ResumeCrashedAgentRunOutcome =
-  { resumed: true; inboundJobId: string } | { resumed: false; reason: string }
+  { resumed: true; inboundJobId: string } | { resumed: false; reason: ResumeRefusalReason }
 
 /** Single validated entrance shared by Inbox and agent-turn resume controls. */
 export async function resumeCrashedAgentRun(

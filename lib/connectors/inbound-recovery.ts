@@ -11,6 +11,12 @@ export type InboundRecoveryJob = Pick<
   "id" | "conversationKey" | "sourceMessageId" | "executionRunId" | "recoveryReason" | "updatedAt"
 >
 
+/** What became of a decision. A Host older than the codes sends no `reason`. */
+export interface InboundRecoveryOutcome {
+  changed: boolean
+  reason?: string
+}
+
 const listeners = new Set<() => void>()
 
 /** Told after each decision: the Host pushes no event for one. */
@@ -21,14 +27,14 @@ export function onRemoteRecoveryResolved(listener: () => void): () => void {
   }
 }
 
-/** Whether the Host took the decision; `false` when the job had already moved on. */
+/** Whether the Host took the decision, and why not when it refused. */
 export async function resolveRemoteRecovery(
   job: InboundRecoveryJob,
   action: "continue" | "retry" | "dismiss"
-): Promise<boolean> {
+): Promise<InboundRecoveryOutcome> {
   const { id, conversationKey, updatedAt } = job
   try {
-    const result = await transport.call<{ changed: boolean }>(
+    return await transport.call<InboundRecoveryOutcome>(
       "connector_inbound_recovery_resolve",
       {
         id,
@@ -39,7 +45,6 @@ export async function resolveRemoteRecovery(
       },
       { idempotencyKey: crypto.randomUUID() }
     )
-    return result.changed
   } finally {
     for (const listener of [...listeners]) listener()
   }

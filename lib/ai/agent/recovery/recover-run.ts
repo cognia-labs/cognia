@@ -15,9 +15,15 @@ import { runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
 
 import { planRecovery, type RecoveryCandidate, type RecoveryPlan } from "./recovery-planner"
 
+/** Why a run cannot continue on its own. */
+export type RecoveryRequiredReason =
+  | Extract<RecoveryPlan, { action: "recovery_required" }>["reason"]
+  | "missing-recovery-anchor"
+  | "canonical-log-corrupt"
+
 export type RecoverRunOutcome =
   | { status: "recovered"; candidateId: string }
-  | { status: "recovery_required"; reason: string; detail: string[] }
+  | { status: "recovery_required"; reason: RecoveryRequiredReason; detail: string[] }
   | { status: "lease-held" }
 
 export interface RecoverRunDeps {

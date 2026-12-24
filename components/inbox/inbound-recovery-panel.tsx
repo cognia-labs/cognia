@@ -19,19 +19,47 @@ import {
 import { resumeCrashedAgentRun } from "@/lib/ai/agent/recovery/reconcile-crashed-runs"
 import { getBus } from "@/lib/connectors/bus"
 import { toast } from "sonner"
+import { useInboundRecoveryText } from "./use-inbound-recovery-text"
 import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
-import { resolveRemoteRecovery, type InboundRecoveryJob } from "@/lib/connectors/inbound-recovery"
+import {
+  resolveRemoteRecovery,
+  type InboundRecoveryJob,
+  type InboundRecoveryOutcome,
+} from "@/lib/connectors/inbound-recovery"
 import { NoticeItem } from "./notices/notice-item"
 
 export interface InboundRecoveryNoticeProps {
   jobs: InboundRecoveryJob[]
 }
 
+/** Decide on a job this device's own runtime keeps. */
+async function resolveLocalRecovery(
+  job: InboundRecoveryJob,
+  action: "continue" | "retry" | "dismiss"
+): Promise<InboundRecoveryOutcome> {
+  if (action === "continue") {
+    const outcome = await resumeCrashedAgentRun(job.executionRunId ?? "")
+    if (!outcome.resumed) return { changed: false, reason: outcome.reason }
+  } else {
+    const changed =
+      action === "retry"
+        ? await retryConnectorInboundJobFromStart(job.id, { confirmed: true })
+        : await dismissConnectorInboundJobRecovery(job.id)
+    if (!changed) return { changed: false, reason: "inbound-job-not-recoverable" }
+  }
+  if (action !== "dismiss") await getBus().resumeInboundJob(job.id)
+  return { changed: true }
+}
+
 export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
   const t = useTranslations("inbox.inboundRecovery")
   const route = useInboxWriteRoute()
   const resultText = useTranslations("inbox.needsMe")
+  const reasonText = useInboundRecoveryText()
   const [workingId, setWorkingId] = useState<string>()
+  // Kept beside the message rather than only in a toast: it says what the
+  // other two buttons are for.
+  const [refusals, setRefusals] = useState<Record<string, string | undefined>>({})
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
   if (jobs.length === 0) return null
@@ -47,7 +75,10 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
         description: t("retryWarning"),
         details: (
           <p className="truncate text-muted-foreground">
-            {t("message", { id: job.sourceMessageId, reason: job.recoveryReason ?? t("unknown") })}
+            {t("message", {
+              id: job.sourceMessageId,
+              reason: reasonText.parked(job.recoveryReason),
+            })}
           </p>
         ),
         confirmLabel: t("retryConfirmAction"),
@@ -57,24 +88,30 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
       if (!confirmed) return
     }
     setWorkingId(id)
+    setRefusals((current) => ({ ...current, [id]: undefined }))
     try {
-      if (route === "remote") {
-        if (!(await resolveRemoteRecovery(job, action))) toast.info(resultText("toasts.refused"))
-        return
+      const outcome =
+        route === "remote"
+          ? await resolveRemoteRecovery(job, action)
+          : await resolveLocalRecovery(job, action)
+      if (outcome.changed) return
+      // A message that moved on leaves the list, and its row with it.
+      if (action !== "continue" || outcome.reason === "inbound-job-not-recoverable") {
+        toast.info(reasonText.refused(outcome.reason ?? "inbound-job-not-recoverable"))
+      } else {
+        const refusal = reasonText.refused(outcome.reason)
+        setRefusals((current) => ({ ...current, [id]: refusal }))
       }
-      const changed =
-        action === "continue"
-          ? (await resumeCrashedAgentRun(job.executionRunId ?? "")).resumed
-          : action === "retry"
-            ? await retryConnectorInboundJobFromStart(id, { confirmed: true })
-            : await dismissConnectorInboundJobRecovery(id)
-      if (changed && action !== "dismiss") await getBus().resumeInboundJob(id)
     } catch {
       toast.error(resultText("actionFailed"))
     } finally {
       setWorkingId(undefined)
     }
   }
+
+  const refusalId = (job: InboundRecoveryJob) => `inbound-recovery-refusal-${job.id}`
+  const refusalOf = (job: InboundRecoveryJob) =>
+    job.executionRunId ? refusals[job.id] : reasonText.refused("missing-run-id")
 
   return (
     <NoticeItem severity="warning" title={t("title")} data-testid="inbound-recovery-panel">
@@ -85,14 +122,15 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
             <span className="min-w-0 flex-1 truncate">
               {t("message", {
                 id: job.sourceMessageId,
-                reason: job.recoveryReason ?? t("unknown"),
+                reason: reasonText.parked(job.recoveryReason),
               })}
             </span>
             <Button
               size="sm"
               variant="outline"
               className="h-6 px-2 text-[11px]"
-              disabled={route === "unavailable" || workingId === job.id}
+              disabled={route === "unavailable" || workingId === job.id || !job.executionRunId}
+              aria-describedby={refusalOf(job) ? refusalId(job) : undefined}
               onClick={() => void resolve(job, "continue")}
             >
               {t("continueSafely")}
@@ -115,6 +153,11 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
             >
               {t("dismiss")}
             </Button>
+            {refusalOf(job) ? (
+              <p id={refusalId(job)} className="basis-full text-muted-foreground">
+                {refusalOf(job)}
+              </p>
+            ) : null}
           </div>
         ))}
       </div>

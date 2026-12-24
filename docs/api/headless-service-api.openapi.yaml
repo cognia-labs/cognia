@@ -39755,6 +39755,8 @@ paths:
                 properties:
                   changed:
                     type: boolean
+                  reason:
+                    type: string
                 additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.

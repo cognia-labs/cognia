@@ -16,8 +16,10 @@ import {
 } from "@/lib/db/conversation-overrides"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { ResumeRefusalReason } from "@/lib/ai/agent/recovery/reconcile-crashed-runs"
 import { parseAdapterPolicyRelay } from "./adapter-policy-relay"
 import { isConnectorRuntimeOwnedHere } from "./bootstrap/install-connector-runtime"
+import type { InboundRecoveryOutcome } from "./inbound-recovery"
 
 /**
  * ADR-0131 §2.7 — refuse a relayed Inbox write when THIS process does not own
@@ -217,7 +219,9 @@ async function connectorInboundRecoveryGet(payload: Record<string, unknown>) {
   }
 }
 
-async function connectorInboundRecoveryResolve(payload: Record<string, unknown>) {
+async function connectorInboundRecoveryResolve(
+  payload: Record<string, unknown>
+): Promise<InboundRecoveryOutcome> {
   requireConnectorRuntimeOwnership("connector_inbound_recovery_resolve")
   const { id, conversationKey, updatedAt, action, confirmed, callerDeviceId } = payload
   if (
@@ -236,7 +240,7 @@ async function connectorInboundRecoveryResolve(payload: Record<string, unknown>)
     job.status !== "recovery_required" ||
     job.updatedAt !== updatedAt
   )
-    return { changed: false }
+    return refusedRecovery("inbound-job-not-recoverable")
   const {
     continueConnectorInboundJobSafely,
     retryConnectorInboundJobFromStart,
@@ -246,29 +250,32 @@ async function connectorInboundRecoveryResolve(payload: Record<string, unknown>)
     expectedUpdatedAt: updatedAt,
     audit: { callerDeviceId: typeof callerDeviceId === "string" ? callerDeviceId : undefined },
   }
-  let changed: boolean
   if (action === "continue") {
-    if (!job.executionRunId) return { changed: false }
     const { resumeCrashedAgentRun } = await import("@/lib/ai/agent/recovery/reconcile-crashed-runs")
-    changed = (
-      await resumeCrashedAgentRun(job.executionRunId, {
-        continueInboundJob: (target, anchor) =>
-          target === id
-            ? continueConnectorInboundJobSafely(id, { ...options, ...anchor })
-            : Promise.resolve(false),
-      })
-    ).resumed
+    const outcome = await resumeCrashedAgentRun(job.executionRunId ?? "", {
+      continueInboundJob: (target, anchor) =>
+        target === id
+          ? continueConnectorInboundJobSafely(id, { ...options, ...anchor })
+          : Promise.resolve(false),
+    })
+    if (!outcome.resumed) return refusedRecovery(outcome.reason)
   } else {
-    changed =
+    const changed =
       action === "retry"
         ? await retryConnectorInboundJobFromStart(id, { ...options, confirmed: true })
         : await dismissConnectorInboundJobRecovery(id, options)
+    if (!changed) return refusedRecovery("inbound-job-not-recoverable")
   }
-  if (changed && action !== "dismiss") {
+  if (action !== "dismiss") {
     const { getBus } = await import("./bus")
     await getBus().resumeInboundJob(id)
   }
-  return { changed }
+  return { changed: true }
+}
+
+/** The device that asked shows the reason in its own language, so only the code crosses. */
+function refusedRecovery(reason: ResumeRefusalReason): InboundRecoveryOutcome {
+  return { changed: false, reason }
 }
 
 export const hostWriteCommands: ModuleHostWriteCommandsModule["hostWriteCommands"] = {

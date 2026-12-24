@@ -153,6 +153,10 @@ jest.mock("@/lib/db/schema", () => ({
 jest.mock("@/lib/db/connector-inbound-jobs", () => ({
   retryConnectorInboundJobFromStart: (...args: unknown[]) => mockRetry(...(args as [])),
 }))
+const mockResumeRun = jest.fn()
+jest.mock("@/lib/ai/agent/recovery/reconcile-crashed-runs", () => ({
+  resumeCrashedAgentRun: (...args: unknown[]) => mockResumeRun(...args),
+}))
 jest.mock("./bus", () => ({ getBus: () => ({ resumeInboundJob: mockResume }) }))
 
 it("discloses only the recovery summary and resolves a confirmed current job on its Host", async () => {
@@ -175,6 +179,7 @@ it("discloses only the recovery summary and resolves a confirmed current job on 
   await expect(resolve(args, context)).rejects.toThrow(/confirmed/)
   await expect(resolve({ ...args, confirmed: true, updatedAt: 7 }, context)).resolves.toEqual({
     changed: false,
+    reason: "inbound-job-not-recoverable",
   })
   expect(mockRetry).not.toHaveBeenCalled()
   await expect(resolve({ ...args, confirmed: true }, context)).resolves.toEqual({ changed: true })
@@ -184,5 +189,21 @@ it("discloses only the recovery summary and resolves a confirmed current job on 
     audit: { callerDeviceId: "phone" },
   })
   expect(mockResume).toHaveBeenCalledTimes(1)
+  expect(mockResume).toHaveBeenCalledWith("job")
+})
+
+it("answers a refused continuation with its reason and runs nothing", async () => {
+  mockResume.mockClear()
+  const resolve = hostWriteCommands.connector_inbound_recovery_resolve!
+  const args = { id: "job", action: "continue", conversationKey: "room", updatedAt: 8 }
+  mockResumeRun.mockResolvedValueOnce({ resumed: false, reason: "missing-recovery-anchor" })
+  await expect(resolve(args, context)).resolves.toEqual({
+    changed: false,
+    reason: "missing-recovery-anchor",
+  })
+  expect(mockResume).not.toHaveBeenCalled()
+
+  mockResumeRun.mockResolvedValueOnce({ resumed: true, inboundJobId: "job" })
+  await expect(resolve(args, context)).resolves.toEqual({ changed: true })
   expect(mockResume).toHaveBeenCalledWith("job")
 })
