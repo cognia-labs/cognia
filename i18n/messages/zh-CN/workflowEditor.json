@@ -247,7 +247,12 @@
       "publishStaging": "发布到 Staging",
       "publishVersion": "发布此版本",
       "stagingBadge": "Staging",
-      "stagingSummary": "Staging 版本 v{sequence} · 修订 {revision}"
+      "stagingSummary": "Staging 版本 v{sequence} · 修订 {revision}",
+      "onHost": "该工作流在已配对的 Host 上运行。请在此保存修改，然后到 Host 上发布。",
+      "savedElsewhere": "打开之后，该工作流又在其他地方保存过，因此没有发布任何内容。请先重新加载最新版本并确认。",
+      "reloadLatest": "重新加载最新版本",
+      "triggersNotRegistered": "变更已生效，但触发器未能更新：{error}",
+      "retryTriggers": "重新更新触发器"
     },
     "retention": {
       "failureDetailDays": "失败日志留存（天）",

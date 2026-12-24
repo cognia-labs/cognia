@@ -22,9 +22,19 @@
 import { getDb } from "@/lib/db/schema"
 import { enqueueOnChannel } from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow, MobileOutboundStatus } from "@/lib/db/mobile-outbound-types"
-import { createWorkflow, type CreateWorkflowOptions, type WorkflowDraft } from "@/lib/db/workflows"
+import {
+  buildWorkflowRow,
+  getWorkflow,
+  projectPersistedWorkflowTriggers,
+  type WorkflowDraft,
+} from "@/lib/db/workflows"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import type { VisualWorkflow, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
+
+import type {
+  WorkflowMutationOptions,
+  WorkflowMutationResult,
+} from "@/lib/workflow/publish/publication-lifecycle"
 
 import { workflowWriteAuthority } from "./write-authority"
 
@@ -110,32 +120,90 @@ export async function queueWorkflowCreateOnHost(
   })
 }
 
+/** A workflow to create, under an id its creator already refers to it by, or a new one. */
+export interface AuthoredWorkflow {
+  id?: string
+  draft: WorkflowDraft
+}
+
 /**
- * Create a workflow the user authored in this process, wherever it belongs.
+ * Create workflows the user authored in this process, wherever they belong:
+ * all of them, or none.
  *
  * Every authoring surface that adds a workflow (the create dialog, import, a
- * template, extract-to-subworkflow) goes through here. Off a paired client it
- * is `createWorkflow`. On one, the mirror row is created first, so the editor
- * opens on it at once, and the same row, under the same id, is queued to the
- * Host. If the queue will not take it, the mirror row is removed again: a
- * workflow the Host never hears of would accept saves that all fail.
+ * template, extract-to-subworkflow) goes through here. On a paired client the
+ * mirror rows, which the editor opens on at once, and the same rows queued to
+ * the Host are one transaction: a workflow the Host never hears of would accept
+ * saves that all fail.
  */
+export async function createAuthoredWorkflows(
+  workflows: readonly AuthoredWorkflow[]
+): Promise<WorkflowRow[]> {
+  const rows = workflows.map(({ draft, id }) => buildWorkflowRow(draft, id))
+  const paired = workflowWriteAuthority() === "host"
+  const db = getDb()
+  await db.transaction("rw", db.workflows, db.mobileOutboundQueue, async () => {
+    await db.workflows.bulkAdd(rows)
+    if (!paired) return
+    for (const row of rows) await queueWorkflowCreateOnHost(row, row.name)
+  })
+  if (!paired) await Promise.all(rows.map(projectPersistedWorkflowTriggers))
+  return rows
+}
+
+/** {@link createAuthoredWorkflows} for one workflow. */
 export async function createAuthoredWorkflow(
   draft: WorkflowDraft,
-  options?: CreateWorkflowOptions
+  { id }: Pick<AuthoredWorkflow, "id"> = {}
 ): Promise<WorkflowRow> {
-  const row = await createWorkflow(draft, options)
-  if (workflowWriteAuthority() !== "host") return row
-  try {
-    await queueWorkflowCreateOnHost(row, row.name)
-  } catch (error) {
-    // Only this call's fresh row; nothing references it yet.
-    await getDb()
-      .workflows.delete(row.id)
-      .catch(() => undefined)
-    throw error
-  }
+  const [row] = await createAuthoredWorkflows([{ draft, id }])
   return row
+}
+
+/**
+ * Copy a workflow (built-in or otherwise) into a new editable one. The copy is
+ * its own workflow: unpublished, and, of a workflow compiled from a playbook,
+ * detached from it (ADR-0254 §2). Its steps keep their ids.
+ */
+export const duplicateAuthoredWorkflow = (id: string): Promise<WorkflowRow> =>
+  copyAuthoredWorkflow(id, (name) => ({ name: `${name} (copy)`, isTemplate: false }))
+
+/** Copy a workflow into a reusable template: the same copy, marked as one. */
+export const saveAuthoredWorkflowAsTemplate = (id: string): Promise<WorkflowRow> =>
+  copyAuthoredWorkflow(id, (name) => ({ name: `${name} (template)`, isTemplate: true }))
+
+async function copyAuthoredWorkflow(
+  id: string,
+  as: (name: string) => Pick<WorkflowDraft, "name" | "isTemplate">
+): Promise<WorkflowRow> {
+  const source = await getWorkflow(id)
+  if (!source) throw new Error(`Workflow ${id} not found`)
+  return createAuthoredWorkflow({ ...source, ...as(source.name) })
+}
+
+/**
+ * Save the editor's definition on a paired client: into the mirror, and queued
+ * to the Host that owns the workflow, in one transaction. A mirror that moved
+ * on without its Host write would make the editor's retry of the same save a
+ * conflict with itself. The Host registers the triggers; this client never does.
+ */
+export async function saveWorkflowThroughHost(
+  workflow: VisualWorkflow,
+  options: Pick<WorkflowMutationOptions, "expectedUpdatedAt"> = {}
+): Promise<WorkflowMutationResult> {
+  // Resolved first: a transaction ends while an import is pending.
+  const { replaceWorkflowWithPublication } =
+    await import("@/lib/workflow/publish/publication-lifecycle")
+  const db = getDb()
+  return db.transaction("rw", db.workflows, db.skills, db.mobileOutboundQueue, async () => {
+    const saved = await replaceWorkflowWithPublication(workflow, Date.now(), {
+      ...options,
+      monotonic: true,
+    })
+    if (!saved) throw new Error(`Workflow ${workflow.id} not found`)
+    await queueWorkflowSaveOnHost(saved.workflow, saved.workflow.name)
+    return saved
+  })
 }
 
 /** Queue a save of the whole definition to the Host, dropping any unsent older save. */

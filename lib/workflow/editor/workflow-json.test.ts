@@ -4,13 +4,71 @@
 import {
   downloadWorkflowJson,
   downloadWorkflowsBundle,
+  importWorkflowJson,
   parseWorkflowImport,
   parseWorkflowsImport,
   prepareImportedWorkflowsForCreation,
 } from "./workflow-json"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
+import { createEditorStore } from "./store"
 
 describe("workflow-json", () => {
+  describe("importWorkflowJson", () => {
+    const open = (): VisualWorkflow => ({
+      id: "wf_open",
+      schemaVersion: 2,
+      name: "Open",
+      createdAt: 1,
+      updatedAt: 5,
+      folderId: "folder_reports",
+      published: { at: 3, toolName: "wf_open" },
+      nodes: [
+        {
+          id: "mine",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "Mine", params: {} },
+        },
+      ],
+      edges: [],
+      settings: DEFAULT_WORKFLOW_SETTINGS,
+    })
+    const file = JSON.stringify({
+      ...open(),
+      id: "wf_file",
+      name: "From a file",
+      folderId: "folder_elsewhere",
+      published: { at: 9, toolName: "wf_file" },
+      nodes: [{ ...open().nodes[0], id: "theirs" }],
+    })
+
+    it("replaces the graph, keeps what the open workflow is, and can be undone", () => {
+      const store = createEditorStore(open())
+      importWorkflowJson(store, file)
+      expect(store.getState().toWorkflow()).toMatchObject({
+        id: "wf_open",
+        name: "From a file",
+        folderId: "folder_reports",
+        published: { toolName: "wf_open" },
+        updatedAt: 5,
+        nodes: [{ id: "theirs" }],
+      })
+      expect(store.getState().dirty).toBe(true)
+
+      store.temporal.getState().undo()
+      expect(store.getState().nodes.map((node) => node.id)).toEqual(["mine"])
+    })
+
+    it("leaves the open workflow alone when the file is no workflow", () => {
+      const store = createEditorStore(open())
+      expect(() => importWorkflowJson(store, "{}")).toThrow()
+      expect(store.getState().nodes.map((node) => node.id)).toEqual(["mine"])
+      expect(store.getState().dirty).toBe(false)
+    })
+  })
+
   describe("parseWorkflowImport", () => {
     it("returns the parsed workflow when nodes + edges arrays are present", () => {
       const parsed = parseWorkflowImport(JSON.stringify({ name: "X", nodes: [], edges: [] }))
@@ -155,7 +213,7 @@ describe("workflow-json", () => {
   })
 
   describe("prepareImportedWorkflowsForCreation (ADV-09)", () => {
-    it("remaps in-bundle parent→child workflow references to fresh ids and orders children first", () => {
+    it("remaps in-bundle parent→child workflow references to fresh ids and groups the two", () => {
       let counter = 0
       const allocate = () => `wf_new_${++counter}`
       const parent: Partial<VisualWorkflow> = {
@@ -193,12 +251,16 @@ describe("workflow-json", () => {
         edges: [],
       }
 
-      const plan = prepareImportedWorkflowsForCreation([parent, child], allocate)
+      const plan = prepareImportedWorkflowsForCreation(
+        [parent, { id: "wf_old_other", name: "Unrelated", nodes: [], edges: [] }, child],
+        allocate
+      )
 
-      // Child is ordered before parent.
-      expect(plan.entries.map((e) => e.draft.name)).toEqual(["Child", "Parent"])
-      const childEntry = plan.entries[0]!
-      const parentEntry = plan.entries[1]!
+      expect(plan.groups.map((group) => group.map((entry) => entry.draft.name))).toEqual([
+        ["Parent", "Child"],
+        ["Unrelated"],
+      ])
+      const [parentEntry, childEntry] = plan.groups[0]
       expect(childEntry.id).not.toBe("wf_old_child")
       expect(parentEntry.id).not.toBe("wf_old_parent")
 
@@ -209,7 +271,6 @@ describe("workflow-json", () => {
       expect((trigNode.data.params as Record<string, unknown>).workflowId).toBe(childEntry.id)
 
       // Out-of-bundle reference is left intact and surfaced in externalReferences.
-      expect(plan.remappedReferences).toBe(2)
       expect(plan.externalReferences).toEqual(["wf_external_only"])
     })
   })

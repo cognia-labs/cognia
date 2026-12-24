@@ -81,7 +81,7 @@ export function CanvasContextMenu({
     updateNodeData,
     addNode,
     groupSelected,
-    updateEdgeData,
+    updateEdge,
     replaceEdge,
     removeEdges,
   } = store(
@@ -95,7 +95,7 @@ export function CanvasContextMenu({
       updateNodeData: s.updateNodeData,
       addNode: s.addNode,
       groupSelected: s.groupSelected,
-      updateEdgeData: s.updateEdgeData,
+      updateEdge: s.updateEdge,
       replaceEdge: s.replaceEdge,
       removeEdges: s.removeEdges,
     }))
@@ -303,7 +303,7 @@ export function CanvasContextMenu({
                     {t("edge.editLabel")}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onSelect={fire(() => updateEdgeData(activeEdge.id, { kind: "then" }))}
+                    onSelect={fire(() => updateEdge(activeEdge.id, { kind: "conditional" }))}
                     data-testid="ctx-edge-to-conditional"
                   >
                     {t("edge.toConditional")}

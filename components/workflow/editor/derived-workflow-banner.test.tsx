@@ -8,11 +8,11 @@ import { DerivedWorkflowBanner } from "./derived-workflow-banner"
 
 const push = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
-jest.mock("@/lib/db/workflows", () => ({ duplicateWorkflow: jest.fn() }))
+jest.mock("@/lib/workflow/remote/host-writes", () => ({ duplicateAuthoredWorkflow: jest.fn() }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 import { toast } from "sonner"
-import { duplicateWorkflow } from "@/lib/db/workflows"
+import { duplicateAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 
 const derivedFrom = {
   kind: "playbook" as const,
@@ -39,18 +39,21 @@ describe("DerivedWorkflowBanner", () => {
   })
 
   it("detaches into an editable copy and opens it", async () => {
-    ;(duplicateWorkflow as jest.Mock).mockResolvedValue({ id: "wf_copy", name: "Review (copy)" })
+    ;(duplicateAuthoredWorkflow as jest.Mock).mockResolvedValue({
+      id: "wf_copy",
+      name: "Review (copy)",
+    })
     render(<DerivedWorkflowBanner workflow={{ id: "wf_pb", derivedFrom }} />)
 
     fireEvent.click(screen.getByTestId("derived-workflow-detach"))
 
     await waitFor(() => expect(push).toHaveBeenCalledWith("/workflows/editor?id=wf_copy"))
-    expect(duplicateWorkflow).toHaveBeenCalledWith("wf_pb")
+    expect(duplicateAuthoredWorkflow).toHaveBeenCalledWith("wf_pb")
     expect(toast.success).toHaveBeenCalledWith("Detached into “Review (copy)”.")
   })
 
   it("says why a detach failed and lets the person try again", async () => {
-    ;(duplicateWorkflow as jest.Mock).mockRejectedValue(new Error("disk full"))
+    ;(duplicateAuthoredWorkflow as jest.Mock).mockRejectedValue(new Error("disk full"))
     render(<DerivedWorkflowBanner workflow={{ id: "wf_pb", derivedFrom }} />)
 
     fireEvent.click(screen.getByTestId("derived-workflow-detach"))

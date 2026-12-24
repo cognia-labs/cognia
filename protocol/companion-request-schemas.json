@@ -24550,6 +24550,11 @@
           "type": "object",
           "additionalProperties": true,
           "description": "Start inputs, read by nodes as fields of $trigger.payload."
+        },
+        "pinData": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Step outputs by step id, used in place of running those steps, for this run only."
         }
       },
       "additionalProperties": false

@@ -1,0 +1,6 @@
+{
+  "failed": "无法开始运行：{message}",
+  "hostPending": "桌面端尚未收到最新保存，请稍后再运行。",
+  "refused": "桌面端无法开始这次运行：{detail}",
+  "saveRefused": "桌面端未接受最新保存，因此没有运行：{detail}"
+}

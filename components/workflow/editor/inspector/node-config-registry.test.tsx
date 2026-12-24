@@ -4,6 +4,7 @@
 import "@testing-library/jest-dom"
 import { useState } from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import {
   WORKFLOW_NODE_KINDS,
   type WorkflowNodeKind,
@@ -11,10 +12,10 @@ import {
 import { __resetPluginI18nForTesting, registerPluginI18n } from "@/lib/i18n/plugin-i18n-registry"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import {
-  getNodeConfigComponent,
-  getNodeConfigComponentForEntry,
+  NodeConfigForm,
   hasDedicatedConfig,
   hasDedicatedConfigForEntry,
+  type NodeConfigFormProps,
 } from "./node-config-registry"
 
 // Kinds that intentionally fall back to the raw-JSON editor (no dedicated form).
@@ -107,12 +108,17 @@ jest.mock("@/hooks/sandbox/use-computer-use-targets", () => ({
 
 describe("node-config-registry", () => {
   it("preserves incomplete desktop JSON until the target can change without losing edits", async () => {
-    const Form = getNodeConfigComponentForEntry(nodeCatalogEntry("action.desktop.getAppState"))
     function Editor() {
       const [params, setParams] = useState<Record<string, unknown>>({
         locator: { displayName: "Notes" },
       })
-      return <Form params={params} onChange={setParams} />
+      return (
+        <NodeConfigForm
+          entry={nodeCatalogEntry("action.desktop.getAppState")}
+          params={params}
+          onChange={setParams}
+        />
+      )
     }
     render(<Editor />)
     const editor = screen.getByRole("textbox")
@@ -137,10 +143,9 @@ describe("node-config-registry", () => {
   it.each(DESKTOP_KINDS)(
     "selects a GUI target independently of action parameters for %s",
     async (kind) => {
-      const Form = getNodeConfigComponentForEntry(nodeCatalogEntry(kind))
       const change = jest.fn()
       const params = { request: { target: { kind: "element" } } }
-      render(<Form params={params} onChange={change} />)
+      render(<NodeConfigForm entry={nodeCatalogEntry(kind)} params={params} onChange={change} />)
       fireEvent.click(screen.getByRole("combobox"))
       fireEvent.click(await screen.findByRole("option", { name: "Dev desktop" }))
       await waitFor(() =>
@@ -186,27 +191,46 @@ describe("node-config-registry", () => {
     }
   })
 
-  it("returns a component for every kind (fallback never throws)", () => {
-    for (const kind of WORKFLOW_NODE_KINDS) {
-      expect(typeof getNodeConfigComponent(kind)).toBe("function")
+  describe("a plugin step's schema form", () => {
+    function Editor({ entry }: { entry: NodeConfigFormProps["entry"] }) {
+      const [params, setParams] = useState<Record<string, unknown>>({})
+      // The panel resolves the entry again whenever the step's params change.
+      return <NodeConfigForm entry={{ ...entry }} params={params} onChange={setParams} />
     }
-  })
 
-  it("prefers a paramsSchema-driven SchemaForm for plugin kinds without a built-in", () => {
-    const builtIn = getNodeConfigComponentForEntry({
-      kind: "myplugin.action.fetch" as WorkflowNodeKind,
-      paramsSchema: { type: "object", properties: { url: { type: "string" } } },
+    // The form type used to be made anew on every render: after one character
+    // the field on screen was another one, and the rest went nowhere.
+    it("keeps the field, its focus and every character while typing", async () => {
+      const user = userEvent.setup()
+      render(
+        <Editor
+          entry={{
+            kind: "myplugin.action.fetch" as WorkflowNodeKind,
+            pluginId: "myplugin",
+            paramsSchema: { type: "object", properties: { url: { type: "string", title: "URL" } } },
+          }}
+        />
+      )
+      const field = screen.getByLabelText("URL")
+      await user.click(field)
+      await user.keyboard("abc")
+      expect(screen.getByLabelText("URL")).toBe(field)
+      expect(field).toHaveFocus()
+      expect(field).toHaveValue("abc")
     })
-    expect(typeof builtIn).toBe("function")
-    expect(builtIn.displayName).toContain("SchemaFormFor")
   })
 
   describe("schema form field text", () => {
     afterEach(() => __resetPluginI18nForTesting())
 
     it("localizes a built-in node's fields from workflows.nodes.<kind>.fields", () => {
-      const Form = getNodeConfigComponentForEntry(nodeCatalogEntry("action.fs.write"))
-      render(<Form params={{ rootMode: "host-default", mode: "append" }} onChange={() => {}} />)
+      render(
+        <NodeConfigForm
+          entry={nodeCatalogEntry("action.fs.write")}
+          params={{ rootMode: "host-default", mode: "append" }}
+          onChange={() => {}}
+        />
+      )
       // The option labels differ from the raw values the schema lists.
       const selects = screen.getAllByRole("combobox")
       expect(selects[0]).toHaveTextContent("Host default")
@@ -223,7 +247,7 @@ describe("node-config-registry", () => {
           },
         },
       })
-      const Form = getNodeConfigComponentForEntry({
+      const entry = {
         kind: "myplugin.action.fetch" as WorkflowNodeKind,
         pluginId: "myplugin",
         paramsSchema: {
@@ -233,8 +257,8 @@ describe("node-config-registry", () => {
             method: { type: "string", title: "Method" },
           },
         },
-      })
-      render(<Form params={{}} onChange={() => {}} />)
+      }
+      render(<NodeConfigForm entry={entry} params={{}} onChange={() => {}} />)
       expect(screen.getByLabelText("Endpoint address")).toBeInTheDocument()
       expect(screen.getByLabelText("Method")).toBeInTheDocument()
     })

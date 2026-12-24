@@ -18,8 +18,8 @@ jest.mock("next/navigation", () => ({
 }))
 
 const mockCreateWorkflow = jest.fn()
-jest.mock("@/lib/db/workflows", () => ({
-  createWorkflow: (...args: unknown[]) => mockCreateWorkflow(...args),
+jest.mock("@/lib/workflow/remote/host-writes", () => ({
+  createAuthoredWorkflow: (...args: unknown[]) => mockCreateWorkflow(...args),
 }))
 
 jest.mock("next-intl", () => ({

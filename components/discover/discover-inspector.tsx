@@ -79,7 +79,7 @@ import { listAdapterInstancesByType } from "@/lib/db/adapter-instances"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { enqueue } from "@/lib/db/mobile-outbound-queue"
 import { listPlugins } from "@/lib/db/plugins"
-import { createWorkflow } from "@/lib/db/workflows"
+import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { getDb } from "@/lib/db/schema"
 import { setPluginEnabledForHost } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 import { setSkillStatus } from "@/lib/db/skills"
@@ -1011,7 +1011,7 @@ function WorkflowTemplateInspector({ template }: { template: WorkflowCopilotTemp
     if (opening) return
     setOpening(true)
     try {
-      const workflow = await createWorkflow({
+      const workflow = await createAuthoredWorkflow({
         name: template.label[key] ?? template.label.en,
         nodes: [],
         edges: [],

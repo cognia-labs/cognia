@@ -112,13 +112,54 @@ describe("envelope serialise / parse round-trip", () => {
       [edge("e1", "a", "b")],
       ["a", "b"]
     )
-    const out = rehydrateFromEnvelope(env)
+    const out = rehydrateFromEnvelope(env, [])
     expect(out.nodes).toHaveLength(2)
     expect(out.nodes.every((n) => n.id !== "a" && n.id !== "b")).toBe(true)
     expect(out.edges).toHaveLength(1)
     expect(out.edges[0].source).toBe(out.idMap.get("a"))
     // Default offset applied
     expect(out.nodes[0].position).toEqual({ x: 34, y: 34 })
+  })
+})
+
+describe("containers and references", () => {
+  const inside = (id: string, parentId: string, template = "") => ({
+    ...node(id, 5, 5),
+    parentId,
+    data: { ...node(id).data, params: { template } },
+  })
+  const graph = [
+    node("outer"),
+    node("loop"),
+    inside("a", "loop", "{{ $node['outer'] }}"),
+    inside("b", "loop", "{{ $node['a'].x }}"),
+  ]
+
+  it("copies a container with its contents, in their place", () => {
+    const env = buildClipboardEnvelope(
+      graph,
+      [edge("ab", "a", "b"), edge("o", "outer", "loop")],
+      ["loop"]
+    )
+    expect(env.nodes.map((n) => n.id)).toEqual(["loop", "a", "b"])
+    expect(env.edges.map((e) => e.id)).toEqual(["ab"])
+    const { nodes, idMap } = rehydrateFromEnvelope(parseClipboard(serializeClipboard(env))!, [])
+    expect(nodes.slice(1)).toMatchObject([
+      { parentId: idMap.get("loop"), position: { x: 5, y: 5 } },
+      { parentId: idMap.get("loop"), position: { x: 5, y: 5 } },
+    ])
+    // A copied step is read from its copy, any other from where it was.
+    expect(nodes.map((n) => n.data.params.template)).toEqual([
+      undefined,
+      "{{ $node['outer'] }}",
+      `{{ $node['${idMap.get("a")}'].x }}`,
+    ])
+  })
+
+  it("puts a step copied out of a container back, or on a canvas without it on its own", () => {
+    const env = buildClipboardEnvelope(graph, [], ["b"])
+    expect(rehydrateFromEnvelope(env, graph).nodes[0].parentId).toBe("loop")
+    expect(rehydrateFromEnvelope(env, []).nodes[0]).not.toHaveProperty("parentId")
   })
 })
 

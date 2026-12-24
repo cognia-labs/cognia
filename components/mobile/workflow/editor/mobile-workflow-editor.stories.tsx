@@ -1,13 +1,15 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import { useWorkflowEditorStore } from "@/hooks/workflow/use-workflow-editor-store"
 import { MobileWorkflowEditor } from "./mobile-workflow-editor"
 import { editorWorkflow } from "@/lib/storybook/fixtures/mobile-workflow-editor"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
 
 // The full touch-first editor: top bar + React Flow canvas + node palette FAB
-// + inspector drawer. Self-contained (builds its own per-workflow store and
-// wraps itself in ReactFlowProvider) — it only needs a workflow. The embedded
+// + inspector drawer. It wraps itself in ReactFlowProvider and works on the
+// editor store its route owns. The embedded
 // inspector reads through the data-hooks adapter, so the story supplies an
 // empty mock.
 const mockAdapter: DataAdapter = {
@@ -20,9 +22,13 @@ const mockAdapter: DataAdapter = {
   recordPresetUsage: async () => {},
 }
 
+function Editor({ workflow }: { workflow: VisualWorkflow }) {
+  return <MobileWorkflowEditor store={useWorkflowEditorStore({ workflow })} />
+}
+
 const meta = {
   title: "Mobile/Workflow/Editor/MobileWorkflowEditor",
-  component: MobileWorkflowEditor,
+  component: Editor,
   parameters: { layout: "fullscreen" },
   args: { workflow: editorWorkflow },
   decorators: [
@@ -34,7 +40,7 @@ const meta = {
       </DataAdapterProvider>
     ),
   ],
-} satisfies Meta<typeof MobileWorkflowEditor>
+} satisfies Meta<typeof Editor>
 
 export default meta
 type Story = StoryObj<typeof meta>

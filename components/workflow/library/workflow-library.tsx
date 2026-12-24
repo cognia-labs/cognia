@@ -37,7 +37,7 @@ import {
   parseWorkflowsImport,
   prepareImportedWorkflowsForCreation,
 } from "@/lib/workflow/editor/workflow-json"
-import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
+import { createAuthoredWorkflows } from "@/lib/workflow/remote/host-writes"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import {
   countActiveFacetFilters,
@@ -212,33 +212,34 @@ export function WorkflowLibrary() {
       if (files.length === 0) return
     }
     let imported = 0
-    let failed = 0
+    const failed: string[] = []
     const allParsed: ReturnType<typeof parseWorkflowsImport> = []
     for (const file of files) {
       try {
         const text = await readFileText(file)
         allParsed.push(...parseWorkflowsImport(text))
       } catch {
-        failed += 1
+        failed.push(file.name)
       }
     }
     const plan = prepareImportedWorkflowsForCreation(allParsed, newWorkflowId)
-    for (const entry of plan.entries) {
+    for (const group of plan.groups) {
+      const workflows = group.map(({ id, draft }) => ({
+        id,
+        draft: {
+          ...draft,
+          name: draft.name ?? "Imported workflow",
+          folderId: currentFolderId,
+          // A publication belongs to the exported workflow id/tool name.
+          // Import the callable interface, then require an explicit publish
+          // for the fresh row to avoid two definitions claiming one tool.
+        },
+      }))
       try {
-        await createAuthoredWorkflow(
-          {
-            ...entry.draft,
-            name: entry.draft.name ?? "Imported workflow",
-            folderId: currentFolderId,
-            // A publication belongs to the exported workflow id/tool name.
-            // Import the callable interface, then require an explicit publish
-            // for the fresh row to avoid two definitions claiming one tool.
-          },
-          { id: entry.id }
-        )
-        imported += 1
+        await createAuthoredWorkflows(workflows)
+        imported += workflows.length
       } catch {
-        failed += 1
+        failed.push(...workflows.map((workflow) => workflow.draft.name))
       }
     }
     if (imported > 0) toast.success(t("import.success", { count: imported }))
@@ -249,8 +250,10 @@ export function WorkflowLibrary() {
         toast.warning(t("import.unresolvedReferences", { count: missingCount }))
       }
     }
-    if (failed > 0) toast.error(t("import.failed", { count: failed }))
-    if (imported === 0 && failed === 0) toast.message(t("import.empty"))
+    if (failed.length > 0) {
+      toast.error(t("import.failed", { count: failed.length }), { description: failed.join(", ") })
+    }
+    if (imported === 0 && failed.length === 0) toast.message(t("import.empty"))
   }
 
   const handleDragStart = (event: DragStartEvent) => {

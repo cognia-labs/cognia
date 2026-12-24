@@ -6,6 +6,7 @@ import { render, screen } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import { validateWorkflow } from "@/lib/workflow/definition/validate"
 import { CanvasContextMenu, type ContextTarget } from "./canvas-context-menu"
 
 function makeWorkflow(): VisualWorkflow {
@@ -160,12 +161,13 @@ describe("CanvasContextMenu — edge", () => {
     expect(screen.getByTestId("ctx-edge-reverse")).toHaveAttribute("data-disabled")
   })
 
-  it("'Convert to conditional' tags the edge with data.kind = 'then'", () => {
+  it("'Convert to conditional' makes the edge a conditional one a save keeps", () => {
     const { store, edgeId } = buildSeeded()
     renderMenu({ kind: "edge", edgeId }, store)
     screen.getByTestId("ctx-edge-to-conditional").click()
-    const edge = store.getState().edges.find((e) => e.id === edgeId)
-    expect((edge?.data as { kind?: string } | undefined)?.kind).toBe("then")
+    const saved = store.getState().toWorkflow()
+    expect(saved.edges.find((e) => e.id === edgeId)?.data).toEqual({ kind: "conditional" })
+    expect(validateWorkflow(saved).ok).toBe(true)
   })
 
   it("Delete removes the edge", () => {

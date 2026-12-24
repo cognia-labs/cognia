@@ -134,7 +134,7 @@ function createState() {
     removeNodes: jest.fn(),
     removeEdges: jest.fn(),
     connect: jest.fn(() => "edge-1"),
-    updateEdgeData: jest.fn(() => true),
+    updateEdge: jest.fn(() => true),
     updateNodeData: jest.fn(),
     revalidateNode: jest.fn(() => ({ valid: true, errors: [] })),
     applyProposalOps: jest.fn(() => ({ applied: 2 })),

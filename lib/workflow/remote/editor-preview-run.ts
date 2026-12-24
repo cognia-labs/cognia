@@ -1,17 +1,16 @@
 /**
- * The mobile editor's Run, "Run from here" and "Run only this node" (WF-10,
- * WF-15): a draft PREVIEW of what the user saved, with the desktop canvas's
- * semantics, started wherever the workflow lives and answered with a run id
- * the client can open.
+ * An editor's Run, "Run from here" and "Run only this node" (WF-10, WF-15), on
+ * either canvas: a draft PREVIEW of what the user saved, started wherever the
+ * workflow lives and answered with a run id the client can open.
  *
- * The steps, in the order the desktop canvas takes them:
+ * The steps:
  *
  *  1. Blocking diagnostics stop the run before anything is saved or sent, and
  *     so does closing the form that asks for the workflow's start inputs.
  *  2. A dirty editor is saved first, so the run executes what is on screen.
  *     An edit made while that save was in flight is saved once more.
- *  3. Where this process owns its workflows (a standalone phone), the preview
- *     runs here, on the copy just saved.
+ *  3. Where this process owns its workflows (the desktop app, a standalone
+ *     phone), the preview runs here, on the copy just saved.
  *  4. On a paired client the save went to the Host through the outbound
  *     queue. The preview waits for the Host to have applied every queued
  *     write for this workflow, then asks the Host to run ITS saved copy
@@ -19,13 +18,13 @@
  *     not landed in time, is reported instead of running an older copy.
  *
  * A Host refusal (not found, invalid graph, unknown step) comes back as
- * `refused` with the Host's reason; anything else is thrown, the way the
- * desktop canvas surfaces an unexpected failure.
+ * `refused` with the Host's reason; anything else is thrown.
  */
 
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import { transport } from "@/lib/tauri/transport-instance"
+import type { RunWorkflowResult } from "@/lib/workflow/runtime/orchestrator"
 import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 
 import type { startWorkflowPreviewRun, WorkflowPreviewMode } from "./host-commands"
@@ -43,6 +42,8 @@ export type EditorPreviewOutcome =
       workflowId: string
       runId: string
       where: "host" | "local"
+      /** How a run in this process ended, or that it stopped to wait. */
+      completion?: Promise<RunWorkflowResult>
       /** Non-blocking diagnostics the run started with. */
       warningCount: number
     }
@@ -102,7 +103,6 @@ export async function startEditorPreviewRun(
 
   const inputs = await deps.askInputs(request.mode === "full" ? "full" : "partial")
   if (!inputs) return { status: "cancelled" }
-  const carried = Object.keys(inputs).length > 0 ? { inputs } : {}
 
   for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS && store.getState().dirty; attempt++) {
     const saved = await deps.persist(store)
@@ -110,11 +110,17 @@ export async function startEditorPreviewRun(
   }
 
   const workflow = store.getState().toWorkflow()
+  // The pins of a repro session are laid over the saved copy for this run only.
+  const pinData = store.getState().reproSession?.pinData
+  const carried = {
+    ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+    ...(pinData ? { pinData } : {}),
+  }
   const mode: WorkflowPreviewMode = request.mode
   const stepId = request.mode === "full" ? undefined : request.stepId
 
   if (deps.authority() === "local") {
-    const { runId } = await deps.startLocal(
+    const { runId, completion } = await deps.startLocal(
       {
         workflowId: workflow.id,
         mode,
@@ -129,6 +135,7 @@ export async function startEditorPreviewRun(
       workflowId: workflow.id,
       runId,
       where: "local",
+      completion,
       warningCount: diagnostics.warningCount,
     }
   }

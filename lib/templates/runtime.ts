@@ -10,7 +10,6 @@ import {
 } from "@/lib/db/characters"
 import { createSkill, getSkill, updateSkill, type SkillDraft } from "@/lib/db/skills"
 import {
-  createWorkflow,
   getWorkflow,
   listWorkflowRuns,
   updateWorkflow,
@@ -25,6 +24,7 @@ import {
 import { isPublisherTrusted } from "@/lib/db/trusted-publishers"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import { loadPort } from "@/lib/modules/ports"
+import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { createFullDomainAdapters, type FullDomainTemplatePorts } from "./adapters"
 import { type AgentTeamTemplatePort } from "@/types/modules/ports/squad-templates"
 import { templateCatalog, type TemplateCatalog } from "./catalog"
@@ -120,7 +120,7 @@ export function createProductionTemplatePorts(): FullDomainTemplatePorts {
     agentTeam: squadTemplatesAgentTeam(),
     workflow: {
       create: async (payload) => {
-        const workflow = await createWorkflow(payload as unknown as WorkflowDraft)
+        const workflow = await createAuthoredWorkflow(payload as unknown as WorkflowDraft)
         return { id: workflow.id }
       },
       snapshot: async (resourceIds) => {

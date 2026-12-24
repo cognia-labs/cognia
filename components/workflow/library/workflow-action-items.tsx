@@ -22,7 +22,10 @@ import {
   TagIcon,
   Trash2Icon,
 } from "lucide-react"
-import { duplicateWorkflow, saveWorkflowAsTemplate } from "@/lib/db/workflows"
+import {
+  duplicateAuthoredWorkflow,
+  saveAuthoredWorkflowAsTemplate,
+} from "@/lib/workflow/remote/host-writes"
 import { isWorkflowReadOnly } from "@/lib/workflow/definition/read-only"
 import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
@@ -69,7 +72,7 @@ export function WorkflowActionItems({
 
   const handleDuplicate = async () => {
     try {
-      const copy = await duplicateWorkflow(workflow.id)
+      const copy = await duplicateAuthoredWorkflow(workflow.id)
       toast.success(t("duplicated"))
       router.push(`/workflows/editor?id=${encodeURIComponent(copy.id)}`)
     } catch (err) {
@@ -79,7 +82,7 @@ export function WorkflowActionItems({
 
   const handleSaveAsTemplate = async () => {
     try {
-      await saveWorkflowAsTemplate(workflow.id)
+      await saveAuthoredWorkflowAsTemplate(workflow.id)
       toast.success(t("savedAsTemplate"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("saveAsTemplateFailed"))

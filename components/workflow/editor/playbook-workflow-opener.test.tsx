@@ -11,15 +11,15 @@ const replace = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }))
 jest.mock("@/lib/playbooks/derived-workflow", () => ({ syncPlaybookWorkflow: jest.fn() }))
 jest.mock("@/lib/db/skills", () => ({ getSkill: jest.fn() }))
-jest.mock("@/lib/db/workflows", () => ({ createWorkflow: jest.fn() }))
+jest.mock("@/lib/workflow/remote/host-writes", () => ({ createAuthoredWorkflow: jest.fn() }))
 jest.mock("@/lib/workflow/editor/copilot-handoff", () => ({ queueCopilotRequest: jest.fn() }))
 jest.mock("sonner", () => ({ toast: { info: jest.fn() } }))
 
 import { toast } from "sonner"
 import { getSkill } from "@/lib/db/skills"
-import { createWorkflow } from "@/lib/db/workflows"
 import { syncPlaybookWorkflow } from "@/lib/playbooks/derived-workflow"
 import { queueCopilotRequest } from "@/lib/workflow/editor/copilot-handoff"
+import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 
 const sync = syncPlaybookWorkflow as jest.Mock
 
@@ -39,7 +39,7 @@ describe("PlaybookWorkflowOpener", () => {
       expect(replace).toHaveBeenCalledWith("/workflows/editor?id=wf_playbook_review")
     )
     expect(sync).toHaveBeenCalledWith("review")
-    expect(createWorkflow).not.toHaveBeenCalled()
+    expect(createAuthoredWorkflow).not.toHaveBeenCalled()
   })
 
   it("starts a Copilot draft for a skill without a flow, once", async () => {
@@ -50,7 +50,7 @@ describe("PlaybookWorkflowOpener", () => {
       description: "Writes release notes",
       content: "1. Read the merged PRs.",
     })
-    ;(createWorkflow as jest.Mock).mockResolvedValue({ id: "wf_draft" })
+    ;(createAuthoredWorkflow as jest.Mock).mockResolvedValue({ id: "wf_draft" })
 
     render(
       <StrictMode>
@@ -59,8 +59,8 @@ describe("PlaybookWorkflowOpener", () => {
     )
 
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/workflows/editor?id=wf_draft"))
-    expect(createWorkflow).toHaveBeenCalledTimes(1)
-    expect(createWorkflow).toHaveBeenCalledWith({
+    expect(createAuthoredWorkflow).toHaveBeenCalledTimes(1)
+    expect(createAuthoredWorkflow).toHaveBeenCalledWith({
       name: "Release notes",
       description: "Writes release notes",
     })

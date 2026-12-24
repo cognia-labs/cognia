@@ -170092,6 +170092,11 @@ paths:
                   additionalProperties: {}
                   description: Start inputs, read by nodes as fields of $trigger.payload.
                   example: {}
+                pinData:
+                  type: object
+                  additionalProperties: {}
+                  description: Step outputs by step id, used in place of running those steps, for this run only.
+                  example: {}
               additionalProperties: false
       responses:
         "200":

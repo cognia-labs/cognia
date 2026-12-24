@@ -61,7 +61,7 @@ export function useNodeDecoration(nodeId: string): NodeDecoration {
     runStatus: s.runStatusByStepId[nodeId],
     validation: s.validationByStepId[nodeId],
     lastRun: s.lastRunByStepId[nodeId],
-    pinned: s.baseWorkflow.pinData?.[nodeId] !== undefined,
+    pinned: (s.reproSession?.pinData[nodeId] ?? s.baseWorkflow.pinData?.[nodeId]) !== undefined,
     referenced: !!(s.referencedNodeIds[nodeId] || s.highlightedNodeIds[nodeId]),
   }))
   // `store` is itself a hook (Zustand `useBoundStore`), so we either call

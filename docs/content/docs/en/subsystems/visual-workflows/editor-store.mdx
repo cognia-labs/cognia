@@ -71,7 +71,7 @@ The canonical graph type is `VisualWorkflow` (`packages/plugin-contract/src/type
 | `updateNodeData` | `store.ts:551` | Shallow-merge `data` for one node |
 | `updateNodeDataBatch` | `store.ts:560` | Multi-node data patch in one set |
 | `connect` | `store.ts:571` | Add edge; id prefix `e_` + `nanoid(8)` `store.ts:572` |
-| `updateEdgeData` / `replaceEdge` / `removeEdges` | `store.ts:585` / `598` / `608` | Edge edits |
+| `updateEdge` / `replaceEdge` / `removeEdges` | `store.ts:585` / `598` / `608` | Edge edits |
 | `duplicateNodes` / `pasteFromEnvelope` | `store.ts:692` / `706` | Productivity inserts |
 | `applyProposalOps` | `store.ts:719` | Apply an AI batch (see [./expressions-copilot](./expressions-copilot)) |
 | `groupSelected` | `store.ts:880` | Wrap selection; inserts group node **first** `store.ts:905` |
@@ -143,7 +143,7 @@ flowchart LR
 
 ## Envelope, lifecycle & runtime status
 
-Envelope mutators `setName`/`setDescription`/`setSettings`/`setVariables`/`setCredentials` span `store.ts:622-649`; `pinNodeData`/`unpinNodeData` (`store.ts:650-665`) store fixtures on `baseWorkflow.pinData`. Lifecycle: `loadWorkflow` `store.ts:667` (resets + clears history), `toWorkflow` `store.ts:684`, `markSaved`/`resetDirty` `store.ts:689-690`. Runtime status setters are **not** undoable: `setRunStatus`/`setRunStatusBatch`/`clear` `store.ts:920-926`, `setValidation`/`Batch`/`clear` `store.ts:928-938`, `setLastRunByStepId` `store.ts:939`, `revalidateNode` `store.ts:947`, `revalidateAll` `store.ts:967`. Selection lives at `store.ts:618-620` and `selectAll` at `store.ts:912`.
+Envelope mutators `setName`/`setDescription`/`setSettings`/`setVariables`/`setCredentials` span `store.ts:622-649`; `pinNodeData`/`unpinNodeData` (`store.ts:650-665`) store fixtures on `baseWorkflow.pinData`; while a run is being reproduced, a step's pinned sample belongs to `reproSession`, which previews use and a save never writes. Lifecycle: `loadWorkflow` `store.ts:667` (resets + clears history), `toWorkflow` `store.ts:684`, `markSaved`/`resetDirty` `store.ts:689-690`. Runtime status setters are **not** undoable: `setRunStatus`/`setRunStatusBatch`/`clear` `store.ts:920-926`, `setValidation`/`Batch`/`clear` `store.ts:928-938`, `setLastRunByStepId` `store.ts:939`, `revalidateNode` `store.ts:947`, `revalidateAll` `store.ts:967`. Selection lives at `store.ts:618-620` and `selectAll` at `store.ts:912`.
 
 ## Per-workflow store registration
 
@@ -208,7 +208,7 @@ if (target.data.kind.startsWith("trigger."))
 
 ## Clipboard, align & lasso
 
-`clipboard.ts` uses format `cognia.workflow.clipboard.v1` (`clipboard.ts:16`). `cloneNodesAndEdges(...,offset={x:24,y:24})` (`clipboard.ts:46`) remaps ids, drops out-of-subset edges, and strips `selected`/`dragging`; `buildClipboardEnvelope` (`:89`), `serializeClipboard` (`:106`), `parseClipboard` (`:116`, `null` on malformed), `rehydrateFromEnvelope` (`:134`), `selectionBounds` (`:151`).
+`clipboard.ts` uses format `cognia.workflow.clipboard.v1` (`clipboard.ts:16`). `cloneNodesAndEdges(...,offset={x:24,y:24})` (`clipboard.ts:46`) copies a container with its contents, remaps ids along with the expressions that name them (`definition/node-references.ts`), drops out-of-subset edges, and strips `selected`/`dragging`; `buildClipboardEnvelope` (`:89`), `serializeClipboard` (`:106`), `parseClipboard` (`:116`, `null` on malformed), `rehydrateFromEnvelope` (`:134`), `selectionBounds` (`:151`).
 
 `align-distribute.ts`: `computeAlign(rects,op)` (`align-distribute.ts:29`) needs ≥2 and aligns to the bounding box; `computeDistribute(rects,axis)` (`:68`) needs ≥3 and equalizes gaps.
 
@@ -246,7 +246,7 @@ export function resolveEffectiveTier(tier, opts): ResolvedPerformanceTier {
 
 `viewport-bookmarks-db.ts`: `WorkflowViewportBookmarkRow` (`:20`, id `vb_` + `nanoid`) with `listBookmarks` (`:34`, `[workflowId+createdAt]` index), `saveBookmark` (`:45`), `deleteBookmark` (`:63`), `renameBookmark` (`:67`). `node-icons.ts` maps ~40 kinds (`ICONS` `:40`) with `FALLBACK_NODE_ICON = WorkflowIcon` (`:82`) and `getNodeIcon` (`:84`). `export-image.ts` clamps to `MIN_DIMENSION 512` / `MAX_DIMENSION 4096` (`:16-17`); `renderWorkflowImageCanvas` (`:39`) chains `getNodesBounds → getViewportForBounds → html2canvas` on `.react-flow__viewport`, applying the fit transform on a **cloned** DOM via `onclone` (default padding `0.12`); `exportWorkflowImage` (`:69`), `renderWorkflowImageBlob` (`:83`).
 
-`persistEditorWorkflow(store)` (`persist-workflow.ts:19`) runs `toWorkflow → replaceWorkflow → syncWorkflowTriggers` (Tauri-only no-op) `→ markSaved → revalidateAll`, and is **never** blocked on validation. `workflow-json.ts`: `safeFileName` (`:9`), `downloadWorkflowJson` (`:14`), `parseWorkflowImport` (`:31`, shallow validation that throws readable errors and preserves the existing id).
+`persistEditorWorkflow(store)` (`persist-workflow.ts:19`) runs `toWorkflow → replaceWorkflow → markSaved → revalidateAll` (`saveWorkflowThroughHost` instead of `replaceWorkflow` on a paired client), returns the saved revision, and is **never** blocked on validation. Publishing names that revision (`expectedUpdatedAt`): a draft saved elsewhere since is refused, and `syncPublication` moves the editor to the revision the publication wrote. `workflow-json.ts`: `safeFileName` (`:9`), `downloadWorkflowJson` (`:14`), `parseWorkflowImport` (shallow validation that throws readable errors), `importWorkflowJson` (replaces the open graph and settings as one step Undo takes back; the workflow keeps its identity).
 
 ## Gotchas
 

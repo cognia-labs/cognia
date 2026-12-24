@@ -50,7 +50,7 @@ export interface LibraryRunDeps {
   askInputs: typeof askRunInputs
   enqueueUnlessQueued: typeof enqueueUnlessQueued
   triggerPublished: typeof triggerPublishedWorkflowRun
-  startPreview: typeof startWorkflowPreviewRun
+  startPreview: (input: Parameters<typeof startWorkflowPreviewRun>[0]) => Promise<{ runId: string }>
 }
 
 const defaultDeps: LibraryRunDeps = {

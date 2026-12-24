@@ -2,8 +2,8 @@
 
 /**
  * Mobile workflow editor — the touch-first counterpart to the desktop
- * `WorkflowEditorCanvas`. It mounts the *same* per-workflow editor store
- * (createEditorStore + providers) and reuses the node/edge renderers,
+ * `WorkflowEditorCanvas`. It works on the *same* editor store
+ * (`useWorkflowEditorStore`) and reuses the node/edge renderers,
  * inspector, catalog, and persist path; only the chrome is mobile-specific:
  *
  *   • a slim top bar (back / name / read·edit toggle / Save / Run / overflow)
@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ReactFlowProvider, type ReactFlowInstance } from "@xyflow/react"
+import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -29,10 +30,11 @@ import {
 import { Button } from "@/components/ui/button"
 import { FloatingActionButton } from "@/components/ui/floating-action-button"
 import { RightSidebar } from "@/components/workflow/editor/right-sidebar"
-import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
+import type { EditorStore } from "@/lib/workflow/editor/store"
 import { EditorStoreProvider } from "@/lib/workflow/editor/store-context"
+import { impact } from "@/lib/capacitor/haptics"
+import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import type { NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
-import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   buildClipboardEnvelope,
@@ -42,6 +44,8 @@ import {
 
 import { SelectionToolbar } from "@/components/workflow/editor/selection-toolbar"
 import { DerivedWorkflowBanner } from "@/components/workflow/editor/derived-workflow-banner"
+import { ReproSessionBanner } from "@/components/workflow/editor/repro-session-banner"
+import { usePreviewRun } from "@/components/workflow/editor/use-preview-run"
 import { useRunInputs } from "@/components/workflow/editor/run-inputs"
 import { Surface } from "@/components/surface/surface"
 
@@ -54,7 +58,6 @@ import { MobileNodeSearchSheet } from "./mobile-node-search-sheet"
 import { MobileNodeInspectorDrawer } from "./mobile-node-inspector-drawer"
 import { MobileWorkflowCopilotSheet } from "./mobile-workflow-copilot-sheet"
 import { useTapConnect } from "./use-tap-connect"
-import { useMobilePreviewRun } from "./use-mobile-preview-run"
 
 function MobileEditorInner({ store, onReady }: { store: EditorStore; onReady?: () => void }) {
   const t = useTranslations("mobile.workflow.editor")
@@ -83,10 +86,24 @@ function MobileEditorInner({ store, onReady }: { store: EditorStore; onReady?: (
   // all previews of the saved workflow, started here or on the paired Host.
   // Blocking diagnostics open the Workbench, whose Problems tab lists them.
   const runInputs = useRunInputs(store)
-  const previewRun = useMobilePreviewRun(store, {
+  const router = useRouter()
+  const previewRun = usePreviewRun(store, {
     onBlocked: () => setWorkbenchOpen(true),
     askInputs: runInputs.ask,
+    onStarted: ({ workflowId, runId }) => {
+      void impact("light")
+      toast.success(t("previewStarted"))
+      router.push(workflowRunHref(workflowId, runId))
+    },
   })
+  const reproSession = store((s) => s.reproSession)
+  // The Templates panel opens the requested form; here it lives in the drawer.
+  const requestedTemplateId = store((s) => s.requestedTemplateId)
+  const [revealedTemplateId, setRevealedTemplateId] = useState<string | null>(null)
+  if (requestedTemplateId !== revealedTemplateId) {
+    setRevealedTemplateId(requestedTemplateId)
+    if (requestedTemplateId !== null) setWorkbenchOpen(true)
+  }
   const selectedId = store((s) => s.selectedNodeIds[0] ?? null)
   const selectedEdgeId = store((s) => s.selectedEdgeIds[0] ?? null)
   const workflowId = store((s) => s.baseWorkflow.id)
@@ -254,6 +271,13 @@ function MobileEditorInner({ store, onReady }: { store: EditorStore; onReady?: (
         running={previewRun.running}
       />
       {derivedWorkflow.derivedFrom ? <DerivedWorkflowBanner workflow={derivedWorkflow} /> : null}
+      {reproSession ? (
+        <ReproSessionBanner
+          session={reproSession}
+          onRunPreview={() => void previewRun.run({ mode: "full" })}
+          onExit={() => store.getState().clearReproSession()}
+        />
+      ) : null}
       <div ref={canvasAreaRef} className="relative min-h-0 flex-1">
         <MobileCanvas
           store={store}
@@ -385,10 +409,9 @@ function MobileEditorInner({ store, onReady }: { store: EditorStore; onReady?: (
           if (created.length > 0) store.getState().setSelectedNodes(created)
         }}
         onCopy={(id) => {
-          const node = store.getState().nodes.find((n) => n.id === id)
-          if (!node) return
+          const { nodes, edges } = store.getState()
           void navigator.clipboard
-            ?.writeText(serializeClipboard(buildClipboardEnvelope([node], [], [node.id])))
+            ?.writeText(serializeClipboard(buildClipboardEnvelope(nodes, edges, [id])))
             .catch(() => {})
         }}
         onPaste={() => {
@@ -453,19 +476,10 @@ function MobileEditorInner({ store, onReady }: { store: EditorStore; onReady?: (
 
 export interface MobileWorkflowEditorProps {
   onReady?: () => void
-  workflow: VisualWorkflow
+  store: EditorStore
 }
 
-export function MobileWorkflowEditor({ workflow, onReady }: MobileWorkflowEditorProps) {
-  // One store per (component instance × workflow id) — mirrors the desktop
-  // canvas so navigating between workflows rebuilds the store + history.
-  const [store, setStore] = useState<EditorStore>(() => createEditorStore(workflow))
-  const [storedWorkflowId, setStoredWorkflowId] = useState(workflow.id)
-  if (storedWorkflowId !== workflow.id) {
-    setStoredWorkflowId(workflow.id)
-    setStore(createEditorStore(workflow))
-  }
-
+export function MobileWorkflowEditor({ store, onReady }: MobileWorkflowEditorProps) {
   return (
     <ReactFlowProvider>
       <EditorStoreProvider store={store}>

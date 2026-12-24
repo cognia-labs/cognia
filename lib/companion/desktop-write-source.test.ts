@@ -1206,6 +1206,19 @@ describe("dispatchCommand: workflow_preview_run", () => {
     expect(startWorkflowPreviewRun).not.toHaveBeenCalled()
   })
 
+  it("passes the pins of a repro session on and refuses any that are not an object", async () => {
+    const request = { workflowId: "wf1", mode: "full", callerDeviceId: "dev-42" }
+    await dispatchCommand("workflow_preview_run", { ...request, pinData: { n_1: "out" } })
+    expect(startWorkflowPreviewRun).toHaveBeenCalledWith(
+      expect.objectContaining({ pinData: { n_1: "out" } })
+    )
+    for (const pinData of ["V", ["V"], null]) {
+      await expect(
+        dispatchCommand("workflow_preview_run", { ...request, pinData })
+      ).rejects.toThrow(/pinData must be an object/)
+    }
+  })
+
   it("refuses a malformed request and a caller the RPC layer did not identify", async () => {
     await expect(
       dispatchCommand("workflow_preview_run", { mode: "full", callerDeviceId: "d" })

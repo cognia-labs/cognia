@@ -2,24 +2,25 @@
 
 import { WorkflowEditorCanvas } from "@/components/workflow/editor/canvas"
 import { MobileWorkflowEditor } from "@/components/mobile/workflow/editor/mobile-workflow-editor"
-import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
+import {
+  useWorkflowEditorStore,
+  type WorkflowEditorSeed,
+} from "@/hooks/workflow/use-workflow-editor-store"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
 
-export interface RouteBodyProps {
-  workflow: WorkflowRow
+export interface RouteBodyProps extends WorkflowEditorSeed {
   onReady?: () => void
-  initialTemplateId?: string
-  initialReproRunId?: string
 }
-export default function RouteBody(props: RouteBodyProps) {
+export default function RouteBody({ onReady, ...seed }: RouteBodyProps) {
+  const store = useWorkflowEditorStore(seed)
   const compact = useIsMobile()
   return compact ? (
     <div className="min-h-0 w-full flex-1 overflow-hidden">
-      <MobileWorkflowEditor workflow={props.workflow} onReady={props.onReady} />
+      <MobileWorkflowEditor store={store} onReady={onReady} />
     </div>
   ) : (
     <div className="h-full w-full overflow-hidden" data-bg-target="canvas">
-      <WorkflowEditorCanvas {...props} />
+      <WorkflowEditorCanvas store={store} onReady={onReady} />
     </div>
   )
 }

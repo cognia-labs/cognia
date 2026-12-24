@@ -96,7 +96,7 @@ describe("startWorkflowPreviewRun", () => {
     const deps = previewDeps()
     await expect(
       startWorkflowPreviewRun({ workflowId: "wf_preview", mode: "full", triggeredBy }, deps)
-    ).resolves.toEqual({ runId: "run_preview" })
+    ).resolves.toMatchObject({ runId: "run_preview" })
     expect(deps.runWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
         runId: "run_preview",
@@ -136,6 +136,36 @@ describe("startWorkflowPreviewRun", () => {
     const triggers = jest.mocked(deps.runWorkflow).mock.calls.map(([run]) => run.trigger.payload)
     expect(triggers).toEqual([inputs, inputs])
     expect(deps.runSingleNode).toHaveBeenCalledWith(expect.objectContaining({ inputs }))
+  })
+
+  it("lays a repro session's pins over the saved copy, for this run only", async () => {
+    const saved = workflow({ pinData: { n_start: "saved", n_set: "saved" } })
+    const deps = previewDeps({ getWorkflow: async () => saved })
+    const target = { workflowId: "wf_preview", pinData: { n_set: "historical" }, triggeredBy }
+    await startWorkflowPreviewRun({ ...target, mode: "full" }, deps)
+    await startWorkflowPreviewRun({ ...target, mode: "single-step", stepId: "n_set" }, deps)
+    const pinData = { n_start: "saved", n_set: "historical" }
+    for (const start of [deps.runWorkflow, deps.runSingleNode]) {
+      expect(start).toHaveBeenCalledWith(
+        expect.objectContaining({ workflow: expect.objectContaining({ pinData }) })
+      )
+    }
+    expect(saved.pinData).toEqual({ n_start: "saved", n_set: "saved" })
+  })
+
+  it("reports how the run ended to the process that started it", async () => {
+    const ended: RunWorkflowResult = { runId: "run_preview", status: "succeeded" }
+    const deps = previewDeps({
+      runWorkflow: jest.fn(async (input) => {
+        input.onPersisted?.(input.runId!)
+        return ended
+      }),
+    })
+    const run = await startWorkflowPreviewRun(
+      { workflowId: "wf_preview", mode: "full", triggeredBy },
+      deps
+    )
+    await expect(run.completion).resolves.toBe(ended)
   })
 
   it("refuses a workflow the Host does not have", async () => {
@@ -196,7 +226,7 @@ describe("startWorkflowPreviewRun", () => {
     })
     await expect(
       startWorkflowPreviewRun({ workflowId: "wf_preview", mode: "full", triggeredBy }, recorded)
-    ).resolves.toEqual({ runId: "run_preview" })
+    ).resolves.toMatchObject({ runId: "run_preview" })
 
     const unrecorded = previewDeps({ runWorkflow: jest.fn(async () => failed) })
     const error = await rejection(

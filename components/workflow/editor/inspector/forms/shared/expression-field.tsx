@@ -53,7 +53,11 @@ import { flattenSchema } from "@/lib/workflow/editor/node-io-data"
 import { buildNodeRef, EXPR_DRAG_MIME, parseExprDrag } from "@/lib/workflow/editor/expr-ref"
 import { resolveExpression } from "@/lib/workflow/runtime/expression"
 import { useLatestRunOutputs } from "@/hooks/workflow/use-latest-run-outputs"
-import type { EditorStore, EditorState as WfEditorState } from "@/lib/workflow/editor/store"
+import {
+  activePins,
+  type EditorStore,
+  type EditorState as WfEditorState,
+} from "@/lib/workflow/editor/store"
 import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import { cn } from "@/lib/utils"
 import { useInspectorExpressionCtx } from "./inspector-context"
@@ -111,7 +115,8 @@ export function ExpressionField({
     edges: s.edges,
     workflowId: s.baseWorkflow.id,
     variables: s.baseWorkflow.variables,
-    pinData: s.baseWorkflow.pinData,
+    draftPins: s.baseWorkflow.pinData,
+    reproSession: s.reproSession,
     staticData: s.baseWorkflow.staticData,
     workflowInputSchema: s.baseWorkflow.interface?.inputSchema,
     isDraggingAny: s.isDraggingAny,
@@ -150,7 +155,9 @@ export function ExpressionField({
   )
   const workflowId = editorState?.workflowId
   const varKeys = useMemo(() => Object.keys(editorState?.variables ?? {}), [editorState?.variables])
-  const pinData = editorState?.pinData
+  const draftPins = editorState?.draftPins
+  const reproSession = editorState?.reproSession ?? null
+  const pinData = useMemo(() => activePins(draftPins, reproSession), [draftPins, reproSession])
   const staticData = editorState?.staticData
   const isDraggingAny = editorState?.isDraggingAny ?? false
   // Gate the live-query on the resolved tier's `liveQueryWhileDragging` flag.

@@ -59,6 +59,7 @@ function deps(overrides: Partial<EditorPreviewDeps> = {}) {
       revision: store.getState().editRevision,
     })
     return {
+      updatedAt: 2,
       issueCount: 0,
       publicationInvalidated: false,
       editedDuringSave: false,
@@ -81,7 +82,10 @@ function deps(overrides: Partial<EditorPreviewDeps> = {}) {
         runId: "run_host",
       })
     ),
-    startLocal: jest.fn(async (_input: unknown, _overrides?: unknown) => ({ runId: "run_local" })),
+    startLocal: jest.fn(async (_input: unknown, _overrides?: unknown) => ({
+      runId: "run_local",
+      completion: Promise.resolve({ runId: "run_local", status: "succeeded" as const }),
+    })),
   } satisfies EditorPreviewDeps
   // An override replaces its mock; the tests only inspect the ones they keep.
   return { ...base, ...overrides } as typeof base
@@ -156,6 +160,35 @@ describe("startEditorPreviewRun", () => {
     expect(askInputs.mock.calls).toEqual([["full"], ["partial"]])
   })
 
+  // U03: the historical samples used to be written into the draft, saved with
+  // it, and only so reach the run.
+  it("sends a repro session's pins with the run and never with the save", async () => {
+    const store = createEditorStore(buildWorkflow())
+    const pinData = { n_end: { historical: true } }
+    store.getState().applyReproSession({
+      workflowId: "wf_mobile",
+      sourceRunId: "run_old",
+      sourceRunStatus: "failed",
+      sourceRunStartedAt: 1,
+      pinnedNodeIds: ["n_end"],
+      pinData,
+      redactedCount: 0,
+      redactionConfirmed: true,
+      stagedAt: 1,
+    })
+    expect(store.getState().dirty).toBe(false)
+    store.getState().setName("Edited while reproducing")
+    const paired = deps()
+    await startEditorPreviewRun(store, { mode: "full" }, paired)
+    expect(paired.callHost.mock.calls[0][1]).toMatchObject({ mode: "full", pinData })
+    expect(store.getState().toWorkflow().pinData).toBeUndefined()
+
+    const local = deps({ authority: () => "local" })
+    const outcome = await startEditorPreviewRun(store, { mode: "full" }, local)
+    expect(local.startLocal.mock.calls[0][0]).toMatchObject({ pinData })
+    expect(outcome).toMatchObject({ where: "local", completion: expect.any(Promise) })
+  })
+
   it("saves and starts nothing when the start input form was closed", async () => {
     const store = createEditorStore(buildWorkflow())
     store.getState().setName("Edited on the phone")
@@ -176,6 +209,7 @@ describe("startEditorPreviewRun", () => {
       s.getState().setName("two")
       s.getState().markSaved(s.getState().toWorkflow(), { revision })
       return {
+        updatedAt: 2,
         issueCount: 0,
         publicationInvalidated: false,
         editedDuringSave: true,
@@ -192,7 +226,7 @@ describe("startEditorPreviewRun", () => {
 
     const outcome = await startEditorPreviewRun(store, { mode: "single-step", stepId: "n_end" }, d)
 
-    expect(outcome).toEqual({
+    expect(outcome).toMatchObject({
       status: "started",
       workflowId: "wf_mobile",
       runId: "run_local",

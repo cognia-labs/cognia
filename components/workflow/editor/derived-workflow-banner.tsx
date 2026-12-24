@@ -14,7 +14,7 @@ import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { duplicateWorkflow } from "@/lib/db/workflows"
+import { duplicateAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { workflowEditorHref } from "./playbook-workflow-opener"
@@ -32,7 +32,7 @@ export function DerivedWorkflowBanner({
   const detach = async () => {
     setDetaching(true)
     try {
-      const copy = await duplicateWorkflow(workflow.id)
+      const copy = await duplicateAuthoredWorkflow(workflow.id)
       toast.success(t("detached", { name: copy.name }))
       router.push(workflowEditorHref(copy.id))
     } catch (error) {

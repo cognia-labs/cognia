@@ -254,7 +254,7 @@ Phase 1 ships **150 tests across 14 suites**, all green:
 | Suite                                              | Coverage                                               |
 | -------------------------------------------------- | ------------------------------------------------------ |
 | `types/workflow/visual.test.ts`                    | catalog completeness, defaults                         |
-| `lib/db/workflows.test.ts`                         | CRUD, duplicate, seed-built-ins, regenerateNodeIds     |
+| `lib/db/workflows.test.ts`                         | CRUD, seed-built-ins     |
 | `lib/workflow/definition/validate.test.ts`         | zod envelope, integrity (cycles, duplicate ids)        |
 | `lib/workflow/definition/seed.test.ts`             | every template validates; idempotent reseed            |
 | `lib/workflow/runtime/expression.test.ts`          | tokenize / evalToken / resolveExpression / resolveDeep |

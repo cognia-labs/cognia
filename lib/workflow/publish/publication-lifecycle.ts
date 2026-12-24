@@ -55,28 +55,6 @@ export function toolNameForWorkflow(workflow: Pick<VisualWorkflow, "name">): str
   return `wf_${slug || "workflow"}`
 }
 
-function normalizeStoredValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalizeStoredValue)
-  if (!value || typeof value !== "object") return value
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .filter(([, nested]) => nested !== undefined)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, nested]) => [key, normalizeStoredValue(nested)])
-  )
-}
-
-/** Key-order-independent equality matching the JSON value Dexie persists. */
-export function workflowInterfacesEqual(
-  left: WorkflowInterface | undefined,
-  right: WorkflowInterface | undefined
-): boolean {
-  return (
-    JSON.stringify(normalizeStoredValue(left ?? {})) ===
-    JSON.stringify(normalizeStoredValue(right ?? {}))
-  )
-}
-
 function workflowSkillDescription(workflow: Pick<VisualWorkflow, "name" | "description">): string {
   return workflow.description?.trim() || `Run the "${workflow.name}" workflow.`
 }
@@ -126,6 +104,16 @@ async function findWorkflowSkill(workflowId: string): Promise<Skill | undefined>
   return (await getDb().skills.toArray()).find((skill) => skill.canonicalId === canonicalId)
 }
 
+/**
+ * The draft row's `updatedAt` before and after a publication change. The change
+ * is written on the draft, so an editor that holds `from` holds `to` now, and
+ * one that holds anything else has missed somebody else's save.
+ */
+export interface DraftRevisionStep {
+  from: number
+  to: number
+}
+
 export interface PublishWorkflowResult {
   toolName: string
   workflowInterface: WorkflowInterface
@@ -134,134 +122,128 @@ export interface PublishWorkflowResult {
   versionId: string
   deploymentId: string
   deploymentRevision: number
+  draft: DraftRevisionStep
 }
+
+export interface PublishOptions {
+  versionName?: string
+  releaseNotes?: string
+  createdBy?: string
+  /**
+   * The draft revision the caller means to publish. A draft saved elsewhere
+   * since is refused with {@link WorkflowSaveConflictError}.
+   */
+  expectedUpdatedAt?: number
+}
+
+/** The saved draft a version is minted from, once it may be. */
+function assertPublishableDraft(
+  workflow: VisualWorkflow,
+  expectedUpdatedAt: number | undefined
+): void {
+  // A derived workflow is not its own definition: publishing it would mint a
+  // second skill for the playbook skill it came from.
+  assertWorkflowWritable(workflow)
+  if (expectedUpdatedAt !== undefined && workflow.updatedAt !== expectedUpdatedAt) {
+    throw new WorkflowSaveConflictError(
+      workflow.id,
+      expectedUpdatedAt,
+      workflow.updatedAt,
+      workflow
+    )
+  }
+  assertWorkflowPublishable(workflow)
+}
+
+const nextRevision = (workflow: VisualWorkflow): DraftRevisionStep => ({
+  from: workflow.updatedAt,
+  to: Math.max(Date.now(), workflow.updatedAt + 1),
+})
 
 /** Explicitly publish or re-publish a workflow and its generated Skill. */
 export async function publishWorkflowLifecycle(
   workflowId: string,
   at: number,
-  metadata: { versionName?: string; releaseNotes?: string; createdBy?: string } = {}
+  { expectedUpdatedAt, ...metadata }: PublishOptions = {}
 ): Promise<PublishWorkflowResult> {
-  const skillBeforePublish = await findWorkflowSkill(workflowId)
   const localAccountId = getActiveAccountId()
-  try {
-    return await withDbReopenRetry(() => {
-      const db = getDb()
-      return db.transaction(
-        "rw",
-        db.workflows,
-        db.skills,
-        db.skillResources,
-        db.workflowVersions,
-        db.workflowDeployments,
-        () =>
-          Promise.all([
-            db.workflows.get(workflowId),
-            db.skills.toArray(),
-            db.workflowVersions.where("workflowId").equals(workflowId).sortBy("sequence"),
-            db.workflowDeployments
-              .where("[accountId+workflowId+environment]")
-              .equals([localAccountId, workflowId, "production"])
-              .first(),
-          ]).then(([existing, skills, versions, existingDeployment]) => {
-            if (!existing) throw new Error(`publishWorkflow: workflow ${workflowId} not found`)
-            // A derived workflow is not its own definition: publishing it would
-            // mint a second skill for the playbook skill it came from.
-            assertWorkflowWritable(existing)
-
-            // The saved row is what becomes the version, so the gate runs on
-            // it — never on an editor buffer the write may not have carried.
-            assertWorkflowPublishable(existing)
-            const workflowInterface = derivePublishedInterface(existing)
-            const toolName = toolNameForWorkflow(existing)
-            const sequence = (versions.at(-1)?.sequence ?? 0) + 1
-            const version = createWorkflowVersion({
-              workflow: existing,
-              workflowInterface,
-              accountId: localAccountId,
-              sequence,
-              createdAt: at,
-              ...metadata,
-            })
-            const deploymentId =
-              existingDeployment?.id ??
-              workflowDeploymentId(localAccountId, workflowId, "production")
-            const deploymentRevision = (existingDeployment?.revision ?? 0) + 1
-            const workflow: VisualWorkflow = {
-              ...existing,
-              interface: workflowInterface,
-              published: {
-                at,
-                toolName,
-                versionId: version.id,
-                deploymentId,
-                deploymentRevision,
-              },
-              updatedAt: Date.now(),
-            }
-            const canonicalId = workflowSkillCanonicalId(workflowId)
-            const existingSkill = skills.find((skill) => skill.canonicalId === canonicalId)
-            return Promise.all([
-              db.workflowVersions.add(version),
-              db.workflowDeployments.put({
-                id: deploymentId,
-                accountId: localAccountId,
-                workflowId,
-                environment: "production",
-                versionId: version.id,
-                revision: deploymentRevision,
-                status: "active",
-                createdAt: existingDeployment?.createdAt ?? at,
-                updatedAt: at,
-              }),
-              db.workflows.put(workflow),
-            ])
-              .then(() => syncWorkflowSkill(workflow, existingSkill))
-              .then(({ skill, created }) => ({
-                toolName,
-                workflowInterface,
-                skillId: skill.id,
-                created,
-                versionId: version.id,
-                deploymentId,
-                deploymentRevision,
-              }))
-          })
-      )
-    })
-  } catch (error) {
-    // fake-indexeddb can report a late PrematureCommitError after both writes
-    // are already durable. Accept that race only when the full publication
-    // projection (workflow contract + generated Skill) is present and exact.
+  return withDbReopenRetry(() => {
     const db = getDb()
-    const [workflow, skill] = await Promise.all([
-      db.workflows.get(workflowId),
-      findWorkflowSkill(workflowId),
-    ])
-    if (!workflow || !skill) throw error
-    const workflowInterface = derivePublishedInterface(workflow)
-    const toolName = toolNameForWorkflow(workflow)
-    if (
-      workflow.published?.at !== at ||
-      workflow.published.toolName !== toolName ||
-      !workflow.published.versionId ||
-      !workflow.published.deploymentId ||
-      workflow.published.deploymentRevision === undefined ||
-      !workflowInterfacesEqual(workflow.interface, workflowInterface) ||
-      workflowSkillNeedsSync(skill, workflow)
-    ) {
-      throw error
-    }
-    return {
-      toolName,
-      workflowInterface,
-      skillId: skill.id,
-      created: skillBeforePublish === undefined,
-      versionId: workflow.published.versionId,
-      deploymentId: workflow.published.deploymentId,
-      deploymentRevision: workflow.published.deploymentRevision,
-    }
-  }
+    return db.transaction(
+      "rw",
+      db.workflows,
+      db.skills,
+      db.skillResources,
+      db.workflowVersions,
+      db.workflowDeployments,
+      async () => {
+        const [existing, versions, existingDeployment, existingSkill] = await Promise.all([
+          db.workflows.get(workflowId),
+          db.workflowVersions.where("workflowId").equals(workflowId).sortBy("sequence"),
+          db.workflowDeployments
+            .where("[accountId+workflowId+environment]")
+            .equals([localAccountId, workflowId, "production"])
+            .first(),
+          findWorkflowSkill(workflowId),
+        ])
+        if (!existing) throw new Error(`publishWorkflow: workflow ${workflowId} not found`)
+        assertPublishableDraft(existing, expectedUpdatedAt)
+
+        const workflowInterface = derivePublishedInterface(existing)
+        const toolName = toolNameForWorkflow(existing)
+        const version = createWorkflowVersion({
+          workflow: existing,
+          workflowInterface,
+          accountId: localAccountId,
+          sequence: (versions.at(-1)?.sequence ?? 0) + 1,
+          createdAt: at,
+          ...metadata,
+        })
+        const deploymentId =
+          existingDeployment?.id ?? workflowDeploymentId(localAccountId, workflowId, "production")
+        const deploymentRevision = (existingDeployment?.revision ?? 0) + 1
+        const draft = nextRevision(existing)
+        const workflow: VisualWorkflow = {
+          ...existing,
+          interface: workflowInterface,
+          published: {
+            at,
+            toolName,
+            versionId: version.id,
+            deploymentId,
+            deploymentRevision,
+          },
+          updatedAt: draft.to,
+        }
+        await Promise.all([
+          db.workflowVersions.add(version),
+          db.workflowDeployments.put({
+            id: deploymentId,
+            accountId: localAccountId,
+            workflowId,
+            environment: "production",
+            versionId: version.id,
+            revision: deploymentRevision,
+            status: "active",
+            createdAt: existingDeployment?.createdAt ?? at,
+            updatedAt: at,
+          }),
+          db.workflows.put(workflow),
+        ])
+        const { skill, created } = await syncWorkflowSkill(workflow, existingSkill)
+        return {
+          toolName,
+          workflowInterface,
+          skillId: skill.id,
+          created,
+          versionId: version.id,
+          deploymentId,
+          deploymentRevision,
+          draft,
+        }
+      }
+    )
+  })
 }
 
 /**
@@ -275,11 +257,16 @@ async function deleteGeneratedSkill(skillId: string): Promise<void> {
   await getDb().skills.delete(skillId)
 }
 
-/** Explicitly remove a workflow's callable contract and generated Skill. */
-export async function unpublishWorkflowLifecycle(workflowId: string): Promise<void> {
+/**
+ * Explicitly remove a workflow's callable contract and generated Skill.
+ * `undefined` when the workflow has no draft row to write that on.
+ */
+export async function unpublishWorkflowLifecycle(
+  workflowId: string
+): Promise<DraftRevisionStep | undefined> {
   const localAccountId = getActiveAccountId()
   const db = getDb()
-  await db.transaction(
+  return db.transaction(
     "rw",
     db.workflows,
     db.skills,
@@ -293,12 +280,13 @@ export async function unpublishWorkflowLifecycle(workflowId: string): Promise<vo
           .equals([localAccountId, workflowId, "production"])
           .first(),
       ])
-      if (stored) {
+      const draft = stored && nextRevision(stored)
+      if (draft) {
         await db.workflows.put({
           ...stored,
           interface: undefined,
           published: undefined,
-          updatedAt: Date.now(),
+          updatedAt: draft.to,
         })
       }
       if (deployment) {
@@ -311,6 +299,7 @@ export async function unpublishWorkflowLifecycle(workflowId: string): Promise<vo
       }
       const skill = await findWorkflowSkill(workflowId)
       if (skill) await deleteGeneratedSkill(skill.id)
+      return draft
     }
   )
 }
@@ -341,7 +330,7 @@ export interface PromoteStagingToProductionResult extends PublishWorkflowResult 
 export async function publishWorkflowToStagingLifecycle(
   workflowId: string,
   at: number,
-  metadata: { versionName?: string; releaseNotes?: string; createdBy?: string } = {}
+  { expectedUpdatedAt, ...metadata }: PublishOptions = {}
 ): Promise<PublishWorkflowToStagingResult> {
   const localAccountId = getActiveAccountId()
   return withDbReopenRetry(() => {
@@ -361,8 +350,7 @@ export async function publishWorkflowToStagingLifecycle(
             .first(),
         ])
         if (!existing) throw new Error(`publishWorkflowToStaging: workflow ${workflowId} not found`)
-        assertWorkflowWritable(existing)
-        assertWorkflowPublishable(existing)
+        assertPublishableDraft(existing, expectedUpdatedAt)
 
         const workflowInterface = derivePublishedInterface(existing)
         const sequence = (versions.at(-1)?.sequence ?? 0) + 1
@@ -483,11 +471,12 @@ export async function promoteWorkflowStagingToProductionLifecycle(
           interface: version.interface,
           published,
         }
+        const draft = nextRevision(currentDraft)
         const nextDraft: VisualWorkflow = {
           ...currentDraft,
           interface: version.interface,
           published,
-          updatedAt: Math.max(Date.now(), currentDraft.updatedAt + 1),
+          updatedAt: draft.to,
         }
         await Promise.all([
           db.workflowDeployments.put({
@@ -512,6 +501,7 @@ export async function promoteWorkflowStagingToProductionLifecycle(
           versionId: version.id,
           deploymentId,
           deploymentRevision,
+          draft,
         }
       }
     )
@@ -573,12 +563,7 @@ export async function rollbackWorkflowLifecycle(
         interface: version.interface,
         published,
       }
-      const draft: VisualWorkflow = {
-        ...stored,
-        interface: version.interface,
-        published,
-        updatedAt: Date.now(),
-      }
+      const draft = nextRevision(stored)
 
       await Promise.all([
         db.workflowDeployments.put({
@@ -588,7 +573,12 @@ export async function rollbackWorkflowLifecycle(
           status: "active",
           updatedAt: at,
         }),
-        db.workflows.put(draft),
+        db.workflows.put({
+          ...stored,
+          interface: version.interface,
+          published,
+          updatedAt: draft.to,
+        }),
       ])
       const synced = await syncWorkflowSkill(projection, skill)
       return {
@@ -599,6 +589,7 @@ export async function rollbackWorkflowLifecycle(
         versionId: version.id,
         deploymentId: deployment.id,
         deploymentRevision,
+        draft,
       }
     }
   )
@@ -802,90 +793,43 @@ export async function reconcileWorkflowPublications(): Promise<WorkflowPublicati
         const canonicalId = workflowSkillCanonicalId(workflow.id)
         const existingSkill = skillByCanonicalId.get(canonicalId)
 
-        if (workflow.published.versionId) {
-          const version = versionById.get(workflow.published.versionId)
-          const deployment = workflow.published.deploymentId
-            ? deploymentById.get(workflow.published.deploymentId)
-            : undefined
-          if (
-            version &&
-            version.workflowId === workflow.id &&
-            deployment?.status === "active" &&
-            deployment.workflowId === workflow.id &&
-            deployment.versionId === version.id
-          ) {
-            activePublishedIds.add(workflow.id)
-            const canonicalWorkflow: VisualWorkflow = {
-              ...version.definition,
-              interface: version.interface,
-              published: workflow.published,
-            }
-            if (workflowSkillNeedsSync(existingSkill, canonicalWorkflow)) {
-              const synced = await syncWorkflowSkill(canonicalWorkflow, existingSkill)
-              skillByCanonicalId.set(canonicalId, synced.skill)
-              result.synchronized += 1
-            }
-            continue
-          }
-
-          const invalidated: VisualWorkflow = {
-            ...workflow,
-            interface: undefined,
-            published: undefined,
-            updatedAt: Date.now(),
-          }
-          await db.workflows.put(invalidated)
-          workflowById.set(workflow.id, invalidated)
-          if (existingSkill) {
-            await deleteGeneratedSkill(existingSkill.id)
-            deletedSkillIds.add(existingSkill.id)
-          }
-          result.invalidated += 1
-          continue
-        }
-
-        // Compatibility path for a pre-v144 publication that has not yet been
-        // backfilled. Only legacy rows derive their contract from the live graph.
-        const derivedInterface = derivePublishedInterface(workflow)
-
-        if (!workflowInterfacesEqual(workflow.interface, derivedInterface)) {
-          const invalidated: VisualWorkflow = {
-            ...workflow,
-            interface: undefined,
-            published: undefined,
-            updatedAt: Date.now(),
-          }
-          await db.workflows.put(invalidated)
-          workflowById.set(workflow.id, invalidated)
-          if (existingSkill) {
-            await deleteGeneratedSkill(existingSkill.id)
-            deletedSkillIds.add(existingSkill.id)
-          }
-          result.invalidated += 1
-          continue
-        }
-
-        activePublishedIds.add(workflow.id)
-        const canonicalWorkflow: VisualWorkflow = {
-          ...workflow,
-          interface: derivedInterface,
-          published: {
-            at: workflow.published.at,
-            toolName: toolNameForWorkflow(workflow),
-          },
-        }
+        const { versionId, deploymentId } = workflow.published
+        const version = versionId ? versionById.get(versionId) : undefined
+        const deployment = deploymentId ? deploymentById.get(deploymentId) : undefined
         if (
-          !workflowInterfacesEqual(workflow.interface, canonicalWorkflow.interface) ||
-          workflow.published.toolName !== canonicalWorkflow.published?.toolName
+          version &&
+          version.workflowId === workflow.id &&
+          deployment?.status === "active" &&
+          deployment.workflowId === workflow.id &&
+          deployment.versionId === version.id
         ) {
-          await db.workflows.put(canonicalWorkflow)
-          workflowById.set(workflow.id, canonicalWorkflow)
+          activePublishedIds.add(workflow.id)
+          const canonicalWorkflow: VisualWorkflow = {
+            ...version.definition,
+            interface: version.interface,
+            published: workflow.published,
+          }
+          if (workflowSkillNeedsSync(existingSkill, canonicalWorkflow)) {
+            const synced = await syncWorkflowSkill(canonicalWorkflow, existingSkill)
+            skillByCanonicalId.set(canonicalId, synced.skill)
+            result.synchronized += 1
+          }
+          continue
         }
-        if (workflowSkillNeedsSync(existingSkill, canonicalWorkflow)) {
-          const synced = await syncWorkflowSkill(canonicalWorkflow, existingSkill)
-          skillByCanonicalId.set(canonicalId, synced.skill)
-          result.synchronized += 1
+
+        const invalidated: VisualWorkflow = {
+          ...workflow,
+          interface: undefined,
+          published: undefined,
+          updatedAt: nextRevision(workflow).to,
         }
+        await db.workflows.put(invalidated)
+        workflowById.set(workflow.id, invalidated)
+        if (existingSkill) {
+          await deleteGeneratedSkill(existingSkill.id)
+          deletedSkillIds.add(existingSkill.id)
+        }
+        result.invalidated += 1
       }
 
       for (const skill of skills) {

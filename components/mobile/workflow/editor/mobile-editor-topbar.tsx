@@ -14,7 +14,7 @@
  *   • overflow: Save, Undo, Redo, Auto-layout, Fit view, Snap, Export, Import
  *
  * Save/Export/Import reuse the shared helpers (`persistEditorWorkflow`,
- * `downloadWorkflowJson`, `parseWorkflowImport`) so there's no second copy of
+ * `downloadWorkflowJson`, `importWorkflowJson`) so there's no second copy of
  * that logic.
  */
 
@@ -58,9 +58,8 @@ import { WorkflowSaveConflictError } from "@/lib/db/workflows"
 import { runAutoLayoutForStore } from "@/lib/workflow/editor/auto-layout"
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
 import type { MobileCanvasMode } from "./mobile-canvas"
-import { downloadWorkflowJson, parseWorkflowImport } from "@/lib/workflow/editor/workflow-json"
+import { downloadWorkflowJson, importWorkflowJson } from "@/lib/workflow/editor/workflow-json"
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import type { WorkflowFlowInstance } from "./mobile-canvas"
 
@@ -199,28 +198,16 @@ export function MobileEditorTopbar({
       reader.onload = () => {
         try {
           const text = typeof reader.result === "string" ? reader.result : ""
-          const parsed = parseWorkflowImport(text)
-          const current = store.getState()
-          store.getState().loadWorkflow(
-            {
-              ...current.toWorkflow(),
-              ...parsed,
-              id: current.baseWorkflow.id,
-              createdAt: current.baseWorkflow.createdAt,
-              updatedAt: current.baseWorkflow.updatedAt,
-              published: current.baseWorkflow.published,
-              interface: current.baseWorkflow.interface,
-            } as VisualWorkflow,
-            { dirty: true }
-          )
+          importWorkflowJson(store, text)
           toast.success(t("imported"))
+          requestAnimationFrame(() => reactFlowInstance?.fitView({ duration: 240, padding: 0.2 }))
         } catch (err) {
           toast.error(err instanceof Error ? `${t("importFailed")}: ${err.message}` : t("importFailed"))
         }
       }
       reader.readAsText(file)
     },
-    [store, t]
+    [store, reactFlowInstance, t]
   )
 
   return (

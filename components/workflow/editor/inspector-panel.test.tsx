@@ -19,38 +19,37 @@ import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visu
 // CodeMirror builds `.cm-content` in an effect.
 const mockConfigChanges = jest.fn()
 jest.mock("./inspector/node-config-registry", () => ({
-  getNodeConfigComponentForEntry: () =>
-    function MockNodeConfig({
-      params,
-      onChange,
-    }: {
-      params: Record<string, unknown>
-      onChange: (next: Record<string, unknown>) => void
-    }) {
-      mockConfigChanges(params)
-      const { Field } = jest.requireActual("./inspector/forms/shared") as {
-        Field: typeof import("./inspector/forms/shared").Field
-      }
-      return (
-        <>
-          <button
-            type="button"
-            data-testid="mock-node-config-trigger"
-            onClick={() =>
-              onChange({ ...params, userPrompt: "filled", hit: (Number(params.hit) || 0) + 1 })
-            }
-          >
-            edit-config
-          </button>
-          <Field label="System prompt" htmlFor="mock-system" name="systemPrompt">
-            <input id="mock-system" data-testid="mock-system-input" />
-          </Field>
-          <Field label="User prompt" htmlFor="mock-user-prompt" name="userPrompt" required>
-            <MockLateExpressionField />
-          </Field>
-        </>
-      )
-    },
+  NodeConfigForm: function MockNodeConfig({
+    params,
+    onChange,
+  }: {
+    params: Record<string, unknown>
+    onChange: (next: Record<string, unknown>) => void
+  }) {
+    mockConfigChanges(params)
+    const { Field } = jest.requireActual("./inspector/forms/shared") as {
+      Field: typeof import("./inspector/forms/shared").Field
+    }
+    return (
+      <>
+        <button
+          type="button"
+          data-testid="mock-node-config-trigger"
+          onClick={() =>
+            onChange({ ...params, userPrompt: "filled", hit: (Number(params.hit) || 0) + 1 })
+          }
+        >
+          edit-config
+        </button>
+        <Field label="System prompt" htmlFor="mock-system" name="systemPrompt">
+          <input id="mock-system" data-testid="mock-system-input" />
+        </Field>
+        <Field label="User prompt" htmlFor="mock-user-prompt" name="userPrompt" required>
+          <MockLateExpressionField />
+        </Field>
+      </>
+    )
+  },
   hasDedicatedConfigForEntry: () => true,
 }))
 

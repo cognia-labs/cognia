@@ -19,8 +19,7 @@ export type RFWorkflowNode = RFNode<
   "workflowNode" | "loopContainer" | "groupContainer"
 >
 
-export interface RFWorkflowEdgeData extends Record<string, unknown> {
-  workflowKind?: NonNullable<WorkflowEdge["data"]>["kind"]
-}
+/** The edge's persisted `data`, unchanged. Its label is the edge's own `label`. */
+export type RFWorkflowEdgeData = Record<string, unknown> & NonNullable<WorkflowEdge["data"]>
 
 export type RFWorkflowEdge = RFEdge<RFWorkflowEdgeData>

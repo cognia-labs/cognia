@@ -1239,6 +1239,9 @@
         "label": "数据集 ID",
         "placeholder": "evds_…"
       },
+      "judgeModel": {
+        "hint": "留空时使用评测设置中的裁判模型。"
+      },
       "k": {
         "hint": "每个用例的重复次数，用于 pass^k 可靠性。",
         "label": "重复次数（k）"
@@ -1248,9 +1251,8 @@
         "label": "运行标签"
       },
       "model": {
-        "hint": "聊天目标的模型 ID。",
-        "label": "模型",
-        "placeholder": "claude-opus-4-8"
+        "hint": "回答用例的模型。没有默认值，必须选择。",
+        "label": "模型"
       },
       "scorerIds": {
         "hint": "逗号分隔的评分器 ID。留空 = 全部评分器。",

@@ -92,7 +92,7 @@ e.dataTransfer.setData("text/plain", entry.kind);
 
 ### The config dispatcher
 
-`getNodeConfigComponentForEntry` (`inspector/node-config-registry.tsx:198`) is the canonical dispatcher: a built-in `REGISTRY` (`Partial<Record<WorkflowNodeKind, NodeConfigComponent>>`, ~70 mappings, `inspector/node-config-registry.tsx:97`) wins first; else a `paramsSchema` drives `SchemaForm` (`inspector/node-config-registry.tsx:205`); else `GenericJsonConfig`. `getNodeConfigComponent(kind)` (`:188`) and `hasDedicatedConfig` (`:215`) are the lookup helpers.
+`NodeConfigForm` (`inspector/node-config-registry.tsx`) renders the form for a step from its catalog entry: a built-in `REGISTRY` (`Partial<Record<WorkflowNodeKind, NodeConfigComponent>>`, ~70 mappings, `inspector/node-config-registry.tsx:97`) wins first; else a `paramsSchema` drives `SchemaForm` ; else `GenericJsonConfig`. It is one component, keyed by step, so a field keeps its focus while its params change. `hasDedicatedConfig` / `hasDedicatedConfigForEntry` answer whether a kind or an entry has a form.
 
 ```ts
 // node-config-registry.tsx:201
@@ -127,7 +127,7 @@ flowchart LR
 
 `inspector/forms/index.tsx` (2538 lines) holds ~70 co-located per-kind config components (e.g. `ManualTriggerConfig` `:54`, `CronConfig` `:60`). `inspector/forms/shared.tsx` provides `Field` (stamps `data-invalid`, `:53`/`:81`), `FieldErrorProvider`/`useFieldError`/`useTranslatedError` (`:16`/`:36`), coercers `readString`/`readNumber`/`readBoolean` (`:115-134`), and `patchParam` (`:140`). `inspector/forms/schema-form.tsx` turns JSON-Schema into a form for plugin nodes — `SchemaForm` (`:521`), `StringField` (`:99`, enum→Select, format expression/textarea/password/url/email), `NumberField` (`:217`), `BooleanField` (`:262`), `StringArrayField` (`:295`), `JsonFallbackField` (`:350`), `ObjectFields` (`:400`, recurses + seeds defaults `:412-426`). The expression-field and other shared widgets live under `inspector/forms/shared/*` (expression-field documented on [./expressions-copilot](./expressions-copilot)).
 
-`EdgeInspector` (memo, `edge-inspector.tsx:264`) edits label + kind (`EDGE_KINDS` `:40`), reverse, and delete. It performs a **dual-field write** — top-level `label` + `data.label`, and `data.kind` + `data.workflowKind` (`edge-inspector.tsx:9-15`) — so live-render and save both survive; `setLabel` (`:95`), `setKind` (`:108`), multi-edge bulk delete (`:133`). `BulkNodeInspector` (memo, `bulk-node-inspector.tsx:196`) is cross-kind-safe only: tri-state disabled (`:55-68`) + notes apply/clear via `updateNodeDataBatch` (single undo, `:70`); params are **not** bulk-editable by design, and bulk delete is `AlertDialog`-confirmed (`:149`).
+`EdgeInspector` (memo, `edge-inspector.tsx:264`) edits label + kind (`EDGE_KINDS` `:40`), reverse, and delete. Both go through `updateEdge`, which keeps the label on the edge and the kind and comment in `data`; `setLabel` (`:95`), `setKind` (`:108`), multi-edge bulk delete (`:133`). `BulkNodeInspector` (memo, `bulk-node-inspector.tsx:196`) is cross-kind-safe only: tri-state disabled (`:55-68`) + notes apply/clear via `updateNodeDataBatch` (single undo, `:70`); params are **not** bulk-editable by design, and bulk delete is `AlertDialog`-confirmed (`:149`).
 
 ## Right sidebar
 
@@ -144,7 +144,7 @@ flowchart LR
 
 ## Library
 
-`WorkflowLibrary` (`workflow-library.tsx:56`) is the page orchestrator. UI state comes from `useWorkflowLibraryStore` (`currentFolderId`/`viewMode`/`sort`/`filters`/`query`, `:58-64`); live data uses the folder-scoped `listChildFolders`/`getFolderPath`/`listWorkflowsInFolder` plus `getRecentlyFailedWorkflowIds`/`getRunCounts` (`:66-87`) — folder scoping is the main perf lever. The visible set is `filterWorkflows` + `sortWorkflows` (`:89`). Folder drag-and-drop is `@dnd-kit/core` `DndContext` with `pointerWithin` (`:165`); `handleDragEnd` reads `over.folderId`, runs `resolveDragMoveIds`, then `moveWorkflowsToFolder` (`:140-153`), with a `DragOverlay` (`:209`). The create-dialog is driven by `useUIStore.pendingCreateRequest` (`:114-122`).
+`WorkflowLibrary` (`workflow-library.tsx:56`) is the page orchestrator. UI state comes from `useWorkflowLibraryStore` (`currentFolderId`/`viewMode`/`sort`/`filters`/`query`, `:58-64`); live data uses the folder-scoped `listChildFolders`/`getFolderPath`/`listWorkflowsInFolder` plus `getRecentlyFailedWorkflowIds`/`getRunCounts` (`:66-87`) — folder scoping is the main perf lever. Importing files creates workflows that refer to one another together or not at all. The visible set is `filterWorkflows` + `sortWorkflows` (`:89`). Folder drag-and-drop is `@dnd-kit/core` `DndContext` with `pointerWithin` (`:165`); `handleDragEnd` reads `over.folderId`, runs `resolveDragMoveIds`, then `moveWorkflowsToFolder` (`:140-153`), with a `DragOverlay` (`:209`). The create-dialog is driven by `useUIStore.pendingCreateRequest` (`:114-122`).
 
 ```mermaid
 flowchart TD

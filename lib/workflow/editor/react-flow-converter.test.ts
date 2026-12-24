@@ -1,5 +1,6 @@
 import {
   reactFlowToWorkflow,
+  rendererFor,
   workflowToReactFlow,
   type RFWorkflowEdge,
   type RFWorkflowNode,
@@ -93,7 +94,24 @@ describe("workflowToReactFlow → reactFlowToWorkflow round-trip", () => {
     const e2 = converted.edges.find((e) => e.id === "e2")!
     expect(e1.type).toBe("default")
     expect(e2.type).toBe("conditional")
-    expect(e2.data?.workflowKind).toBe("conditional")
+    expect(e2.data?.kind).toBe("conditional")
+  })
+
+  it("keeps an edge's label and note through a round-trip (U08)", () => {
+    const base = sample()
+    base.edges[0] = {
+      ...base.edges[0],
+      label: "first",
+      data: { kind: "parallel", comment: "both at once" },
+    }
+    const { nodes, edges, viewport } = workflowToReactFlow(base)
+    expect(reactFlowToWorkflow(base, nodes, edges, viewport).edges[0]).toEqual(base.edges[0])
+  })
+
+  it("draws containers with their own renderer and everything else as a card", () => {
+    expect(rendererFor("flow.loop")).toBe("loopContainer")
+    expect(rendererFor("annotation.group")).toBe("groupContainer")
+    expect(rendererFor("ai.prompt")).toBe("workflowNode")
   })
 
   it("falls back to a zero viewport when the workflow lacks one", () => {

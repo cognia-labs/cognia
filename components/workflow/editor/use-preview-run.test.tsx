@@ -13,8 +13,10 @@ jest.mock("@/lib/workflow/remote/editor-preview-run", () => ({
   startEditorPreviewRun: (...a: unknown[]) => startEditorPreviewRun(...a),
 }))
 
-const push = jest.fn()
-jest.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
+const persistEditorWorkflow = jest.fn()
+jest.mock("@/lib/workflow/editor/persist-workflow", () => ({
+  persistEditorWorkflow: (...a: unknown[]) => persistEditorWorkflow(...a),
+}))
 
 const toast = { success: jest.fn(), error: jest.fn(), warning: jest.fn(), message: jest.fn() }
 jest.mock("sonner", () => ({
@@ -25,13 +27,12 @@ jest.mock("sonner", () => ({
     message: (...a: unknown[]) => toast.message(...a),
   },
 }))
-jest.mock("@/lib/capacitor/haptics", () => ({ impact: jest.fn(async () => ({ kind: "ok" })) }))
 jest.mock("next-intl", () => ({
   useTranslations: (ns: string) => (key: string, vars?: Record<string, unknown>) =>
     vars ? `${ns}.${key}:${JSON.stringify(vars)}` : `${ns}.${key}`,
 }))
 
-import { useMobilePreviewRun } from "./use-mobile-preview-run"
+import { usePreviewRun } from "./use-preview-run"
 
 function buildWorkflow(): VisualWorkflow {
   return {
@@ -68,51 +69,50 @@ const started: EditorPreviewOutcome = {
 }
 
 const askInputs = jest.fn(async () => ({}))
+const onStarted = jest.fn()
+const deps = expect.objectContaining({ askInputs })
 
 beforeEach(() => {
   startEditorPreviewRun.mockReset()
-  push.mockReset()
+  onStarted.mockReset()
   for (const fn of Object.values(toast)) fn.mockReset()
 })
 
-describe("useMobilePreviewRun", () => {
-  it("opens the run a full preview started", async () => {
+describe("usePreviewRun", () => {
+  it("hands the shell the run a full preview started", async () => {
     startEditorPreviewRun.mockResolvedValue(started)
     const store = createEditorStore(buildWorkflow())
-    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
+    const { result } = renderHook(() => usePreviewRun(store, { askInputs, onStarted }))
 
     await act(() => result.current.run({ mode: "full" }))
 
-    expect(startEditorPreviewRun).toHaveBeenCalledWith(store, { mode: "full" }, { askInputs })
-    expect(toast.success).toHaveBeenCalledWith("mobile.workflow.editor.previewStarted")
-    expect(push).toHaveBeenCalledWith("/workflows/run?id=wf_phone&runId=run_1")
+    expect(startEditorPreviewRun).toHaveBeenCalledWith(store, { mode: "full" }, deps)
+    expect(onStarted).toHaveBeenCalledWith(started)
     expect(result.current.running).toBe(false)
   })
 
-  // These requests come from the long-press sheet and the Inspector's Run
-  // step; on a phone nothing consumed them before.
   it("consumes the editor's run-from-here and run-only-this-node requests", async () => {
     startEditorPreviewRun.mockResolvedValue(started)
     const store = createEditorStore(buildWorkflow())
-    renderHook(() => useMobilePreviewRun(store, { askInputs }))
+    renderHook(() => usePreviewRun(store, { askInputs, onStarted }))
 
     act(() => store.getState().requestRunFromStep("n_start"))
     await waitFor(() =>
       expect(startEditorPreviewRun).toHaveBeenCalledWith(
         store,
         { mode: "from-step", stepId: "n_start" },
-        { askInputs }
+        deps
       )
     )
     expect(store.getState().requestedRunFromStepId).toBeNull()
 
-    await waitFor(() => expect(push).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(1))
     act(() => store.getState().requestRunSingleStep("n_start"))
     await waitFor(() =>
       expect(startEditorPreviewRun).toHaveBeenCalledWith(
         store,
         { mode: "single-step", stepId: "n_start" },
-        { askInputs }
+        deps
       )
     )
     expect(store.getState().requestedRunSingleStepId).toBeNull()
@@ -121,10 +121,10 @@ describe("useMobilePreviewRun", () => {
   it("says nothing when the start input form was closed", async () => {
     startEditorPreviewRun.mockResolvedValue({ status: "cancelled" })
     const store = createEditorStore(buildWorkflow())
-    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
+    const { result } = renderHook(() => usePreviewRun(store, { askInputs, onStarted }))
     await act(() => result.current.run({ mode: "full" }))
     expect(result.current.running).toBe(false)
-    expect(push).not.toHaveBeenCalled()
+    expect(onStarted).not.toHaveBeenCalled()
     for (const fn of Object.values(toast)) expect(fn).not.toHaveBeenCalled()
   })
 
@@ -134,7 +134,7 @@ describe("useMobilePreviewRun", () => {
       () => new Promise<EditorPreviewOutcome>((resolve) => (finish = resolve))
     )
     const store = createEditorStore(buildWorkflow())
-    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
+    const { result } = renderHook(() => usePreviewRun(store, { askInputs, onStarted }))
 
     let first: Promise<void> = Promise.resolve()
     act(() => {
@@ -154,7 +154,7 @@ describe("useMobilePreviewRun", () => {
     startEditorPreviewRun.mockResolvedValue({ status: "blocked", errorCount: 2, warningCount: 0 })
     const store = createEditorStore(buildWorkflow())
     const onBlocked = jest.fn()
-    const { result } = renderHook(() => useMobilePreviewRun(store, { onBlocked, askInputs }))
+    const { result } = renderHook(() => usePreviewRun(store, { onBlocked, askInputs, onStarted }))
 
     await act(() => result.current.run({ mode: "full" }))
 
@@ -163,44 +163,75 @@ describe("useMobilePreviewRun", () => {
     })
     expect(store.getState().requestedProblemsPanel).toBe(true)
     expect(onBlocked).toHaveBeenCalledTimes(1)
-    expect(push).not.toHaveBeenCalled()
+    expect(onStarted).not.toHaveBeenCalled()
   })
 
   it.each([
-    [{ status: "host-pending" } as const, "message", "mobile.workflow.editor.previewHostPending"],
+    [{ status: "host-pending" } as const, "message", "workflows.previewRun.hostPending"],
     [
       { status: "refused", reason: "host_write_refused", detail: "not found" } as const,
       "error",
-      'mobile.workflow.editor.previewSaveRefused:{"detail":"not found"}',
+      'workflows.previewRun.saveRefused:{"detail":"not found"}',
     ],
     [
       { status: "refused", reason: "step_not_found", detail: "Step n_x" } as const,
       "error",
-      'mobile.workflow.editor.previewRefused:{"detail":"Step n_x"}',
+      'workflows.previewRun.refused:{"detail":"Step n_x"}',
     ],
   ])("says why nothing ran (%o)", async (outcome, channel, text) => {
     startEditorPreviewRun.mockResolvedValue(outcome)
     const store = createEditorStore(buildWorkflow())
-    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
+    const { result } = renderHook(() => usePreviewRun(store, { askInputs, onStarted }))
 
     await act(() => result.current.run({ mode: "full" }))
 
     expect(toast[channel as keyof typeof toast]).toHaveBeenCalledWith(text)
-    expect(push).not.toHaveBeenCalled()
+    expect(onStarted).not.toHaveBeenCalled()
   })
 
   it("warns about non-blocking diagnostics and reports a failure to start", async () => {
     startEditorPreviewRun.mockResolvedValueOnce({ ...started, warningCount: 3 })
     const store = createEditorStore(buildWorkflow())
-    const { result } = renderHook(() => useMobilePreviewRun(store, { askInputs }))
+    const { result } = renderHook(() => usePreviewRun(store, { askInputs, onStarted }))
     await act(() => result.current.run({ mode: "full" }))
     expect(toast.warning).toHaveBeenCalledWith('workflows.diagnostics.runWithWarnings:{"count":3}')
 
     startEditorPreviewRun.mockRejectedValueOnce(new Error("offline"))
     await act(() => result.current.run({ mode: "full" }))
-    expect(toast.error).toHaveBeenCalledWith(
-      'mobile.workflow.editor.previewFailed:{"message":"offline"}'
-    )
+    expect(toast.error).toHaveBeenCalledWith('workflows.previewRun.failed:{"message":"offline"}')
     expect(result.current.running).toBe(false)
+  })
+
+  it("counts as running until the shell is done with the run", async () => {
+    startEditorPreviewRun.mockResolvedValue({ ...started, where: "local" })
+    let end = () => {}
+    onStarted.mockImplementation(() => new Promise<void>((resolve) => (end = resolve)))
+    const store = createEditorStore(buildWorkflow())
+    const { result } = renderHook(() => usePreviewRun(store, { askInputs, onStarted }))
+    let first: Promise<void> = Promise.resolve()
+    act(() => {
+      first = result.current.run({ mode: "full" })
+    })
+    await waitFor(() => expect(onStarted).toHaveBeenCalled())
+    expect(result.current.running).toBe(true)
+    await act(async () => {
+      end()
+      await first
+    })
+    expect(result.current.running).toBe(false)
+  })
+
+  it("says so when the save before the run could not register its triggers", async () => {
+    startEditorPreviewRun.mockImplementation(async (store, _request, overrides) => {
+      await (overrides as { persist: (s: unknown) => Promise<unknown> }).persist(store)
+      return started
+    })
+    persistEditorWorkflow.mockResolvedValue({ triggerRegistration: { ok: false } })
+    const store = createEditorStore(buildWorkflow())
+    const { result } = renderHook(() => usePreviewRun(store, { askInputs, onStarted }))
+    await act(() => result.current.run({ mode: "full" }))
+    expect(persistEditorWorkflow).toHaveBeenCalledWith(store)
+    expect(toast.error).toHaveBeenCalledWith("workflows.canvasToast.triggerRegistrationFailed")
+    expect(onStarted).toHaveBeenCalled()
   })
 })

@@ -1,5 +1,6 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { Component, type ReactNode } from "react"
+import type { EditorStore } from "@/lib/workflow/editor/store"
 import WorkflowEditorPage from "./page"
 
 const mockReadyCanvas = jest.fn()
@@ -26,25 +27,23 @@ jest.mock("next/navigation", () => ({
   }),
   notFound: () => mockNotFound(),
 }))
-jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => false }))
+const mockCompact = jest.fn(() => false)
+jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => mockCompact() }))
 jest.mock("@/lib/playbooks/derived-workflow", () => ({ loadFreshWorkflow: jest.fn() }))
 jest.mock("sonner", () => ({ toast: { warning: jest.fn(), error: jest.fn() } }))
 jest.mock("@/components/workflow/editor/canvas", () => ({
-  WorkflowEditorCanvas: ({
-    workflow,
-    onReady,
-  }: {
-    workflow: { id: string }
-    onReady: () => void
-  }) => (
-    <div
-      data-testid="canvas"
-      ref={(node) => {
-        if (node) onReady()
-      }}
-    >
-      {workflow.id}
-    </div>
+  WorkflowEditorCanvas: ({ store, onReady }: { store: EditorStore; onReady: () => void }) => (
+    <>
+      <div
+        data-testid="canvas"
+        ref={(node) => {
+          if (node) onReady()
+        }}
+      >
+        {store((s) => s.baseWorkflow.id)}
+      </div>
+      <button onClick={() => store.getState().setName("Edited")}>rename</button>
+    </>
   ),
 }))
 jest.mock("@/components/workflow/editor/playbook-workflow-opener", () => ({
@@ -53,7 +52,9 @@ jest.mock("@/components/workflow/editor/playbook-workflow-opener", () => ({
   ),
 }))
 jest.mock("@/components/mobile/workflow/editor/mobile-workflow-editor", () => ({
-  MobileWorkflowEditor: () => <div data-testid="mobile-editor" />,
+  MobileWorkflowEditor: ({ store }: { store: EditorStore }) => (
+    <div data-testid="mobile-editor">{store((s) => s.baseWorkflow.name)}</div>
+  ),
 }))
 
 import { toast } from "sonner"
@@ -74,8 +75,20 @@ class Boundary extends Component<{ children: ReactNode }, { errored: boolean }> 
   }
 }
 
+const workflow = (id: string) => ({
+  id,
+  name: "X",
+  schemaVersion: 2,
+  createdAt: 1,
+  updatedAt: 1,
+  nodes: [],
+  edges: [],
+  settings: {},
+})
+
 beforeEach(() => {
   jest.clearAllMocks()
+  mockCompact.mockReturnValue(false)
   mockPlaybook.mockReturnValue(null)
 })
 
@@ -83,7 +96,7 @@ test("renders the canvas for the workflow id from ?id=", async () => {
   mockGet.mockReturnValue("wf-123")
   getWorkflow.mockResolvedValue({
     status: "ready",
-    workflow: { id: "wf-123", name: "X" },
+    workflow: workflow("wf-123"),
     dormant: [],
   })
   render(<WorkflowEditorPage />)
@@ -93,13 +106,24 @@ test("renders the canvas for the workflow id from ?id=", async () => {
   expect(toast.warning).not.toHaveBeenCalled()
 })
 
+// U10: each layout had a store of its own, so crossing the breakpoint threw the
+// unsaved edits away.
+test("carries unsaved edits over when the window crosses the phone breakpoint", async () => {
+  mockGet.mockReturnValue("wf-123")
+  getWorkflow.mockResolvedValue({ status: "ready", workflow: workflow("wf-123"), dormant: [] })
+  const { rerender } = render(<WorkflowEditorPage />)
+  fireEvent.click(await screen.findByRole("button", { name: "rename" }))
+  mockCompact.mockReturnValue(true)
+  rerender(<WorkflowEditorPage />)
+  expect(screen.getByTestId("mobile-editor")).toHaveTextContent("Edited")
+})
+
 test("opens the last compiled copy of a playbook workflow whose source is gone, with a warning", async () => {
   mockGet.mockReturnValue("wf_playbook_x")
   getWorkflow.mockResolvedValue({
     status: "source-unavailable",
     workflow: {
-      id: "wf_playbook_x",
-      name: "X",
+      ...workflow("wf_playbook_x"),
       derivedFrom: { kind: "playbook", skillId: "review" },
     },
     problem: { status: "missing" },

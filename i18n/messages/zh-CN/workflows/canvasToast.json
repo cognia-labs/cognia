@@ -1,7 +1,18 @@
 {
   "completed": "工作流执行完成",
   "exported": "已下载工作流 JSON",
-  "extracted": "已将选中节点提取为新的子工作流",
+  "extractRefused": {
+    "between": "“{step}”在选中的步骤之间运行，请一并选中。",
+    "empty": "请至少选中一个要提取的步骤。触发器和输出步骤会留在当前工作流中。",
+    "entry": "“{step}”不一定与其他选中的步骤同时运行，请把它前面的分支步骤一并选中。",
+    "exit": "“{step}”之后只有部分分支会继续运行，请把该分支的其余步骤一并选中。",
+    "loopControl": "“{step}”控制着它所在的循环，不能移出该循环。",
+    "loops": "选中的步骤分属不同的循环，请只选择同一个循环里的步骤。",
+    "previous": "“{step}”直接处理上一步的结果，请将这两个步骤一起提取，或都不提取。",
+    "trigger": "“{step}”的脚本读取了当前工作流的触发器，子工作流中没有这个触发器。"
+  },
+  "extracted": "已提取为“{name}”。请先发布它，再运行当前工作流。",
+  "extractedName": "{name}（提取）",
   "imageExportFailed": "导出工作流图片失败",
   "imageExported": "已下载工作流图片",
   "importFailed": "导入工作流 JSON 失败",
@@ -17,7 +28,7 @@
   "saveConflict": "该工作流已在其他编辑器中被保存。请先重新加载最新版本，避免覆盖他人改动。",
   "saveFailed": "保存工作流失败",
   "savedOk": "工作流已保存",
-  "startFailed": "启动运行失败",
+  "startedOnHost": "已在桌面端开始运行",
   "triggerRegistrationFailed": "工作流已保存，但触发器注册失败。启动时将重新尝试注册。",
   "waitingForHuman": "正在等待审批或人工输入"
 }

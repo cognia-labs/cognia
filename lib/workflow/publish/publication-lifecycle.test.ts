@@ -3,13 +3,13 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
   createWorkflow,
   deleteWorkflow,
-  duplicateWorkflow,
   getWorkflow,
   replaceWorkflow,
   updateWorkflow,
   type WorkflowPatch,
 } from "@/lib/db/workflows"
 import { createSkill } from "@/lib/db/skills"
+import { duplicateAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { createResource } from "@/lib/db/skill-resources"
 import {
   promoteWorkflowStagingToProduction,
@@ -201,7 +201,7 @@ describe("workflow publication lifecycle", () => {
     })
     await publishWorkflow(workflow.id, 123)
 
-    const duplicate = await duplicateWorkflow(workflow.id)
+    const duplicate = await duplicateAuthoredWorkflow(workflow.id)
 
     expect(duplicate.published).toBeUndefined()
     expect(
@@ -358,6 +358,26 @@ describe("workflow publication lifecycle", () => {
     })
   })
 
+  it("clears a publication that names no version, with its Skill", async () => {
+    const workflow = await createWorkflow({
+      name: "No version",
+      nodes: nodesWithInputSchema({ type: "object" }),
+      edges: [],
+    })
+    const { skillId } = await publishWorkflow(workflow.id, 10)
+    await getDb().workflowVersions.clear()
+    await getDb().workflowDeployments.clear()
+    await getDb().workflows.update(workflow.id, { published: { at: 10, toolName: "wf_x" } })
+
+    expect(await reconcileWorkflowPublications()).toEqual({
+      synchronized: 0,
+      invalidated: 1,
+      removedSkills: 0,
+    })
+    expect((await getWorkflow(workflow.id))?.published).toBeUndefined()
+    expect(await getDb().skills.get(skillId)).toBeUndefined()
+  })
+
   it("rolls back publication metadata when its Skill update fails", async () => {
     const workflow = await createWorkflow({
       name: "Atomic publication",
@@ -464,6 +484,55 @@ describe("workflow publication lifecycle", () => {
   })
 })
 
+describe("the draft revision a version is minted from", () => {
+  const draft = () =>
+    createWorkflow({
+      name: "Shown",
+      nodes: nodesWithInputSchema({ type: "object" }),
+      edges: [],
+    })
+
+  it("mints nothing from a draft saved after the revision the caller shows", async () => {
+    const shown = await draft()
+    const elsewhere = await replaceWorkflow({ ...shown, name: "Saved elsewhere" })
+    const revision = { expectedUpdatedAt: shown.updatedAt }
+
+    for (const publish of [publishWorkflow, publishWorkflowToStaging]) {
+      await expect(publish(shown.id, 10, revision)).rejects.toMatchObject({
+        name: "WorkflowSaveConflictError",
+        currentWorkflow: elsewhere.workflow,
+      })
+    }
+    expect(await getDb().workflowVersions.count()).toBe(0)
+    expect(await getDb().workflowDeployments.count()).toBe(0)
+
+    const { versionId } = await publishWorkflow(shown.id, 10, {
+      expectedUpdatedAt: elsewhere.workflow.updatedAt,
+    })
+    expect((await getDb().workflowVersions.get(versionId))?.definition.name).toBe("Saved elsewhere")
+  })
+
+  it("reports the step every publication change takes the draft", async () => {
+    const { id, updatedAt } = await draft()
+    const published = await publishWorkflow(id, 10)
+    expect(published.draft).toEqual({ from: updatedAt, to: (await getWorkflow(id))!.updatedAt })
+    expect(published.draft.to).toBeGreaterThan(updatedAt)
+
+    const back = await rollbackWorkflow(id, published.versionId, 20)
+    expect(back.draft.from).toBe(published.draft.to)
+
+    const { draft: step } = await unpublishWorkflow(id)
+    expect(step).toEqual({ from: back.draft.to, to: (await getWorkflow(id))!.updatedAt })
+  })
+
+  it("moves the revision forward when the clock is behind it", async () => {
+    const { id } = await draft()
+    const ahead = Date.now() + 60_000
+    await getDb().workflows.update(id, { updatedAt: ahead })
+    expect((await publishWorkflow(id, 10)).draft).toEqual({ from: ahead, to: ahead + 1 })
+  })
+})
+
 describe("workflows derived from a playbook (ADR-0254)", () => {
   const derivedFrom = {
     kind: "playbook" as const,
@@ -529,7 +598,7 @@ describe("workflows derived from a playbook (ADR-0254)", () => {
   it("detaches by duplicating into an ordinary, editable workflow", async () => {
     const derived = await seedDerived()
 
-    const copy = await duplicateWorkflow(derived.id)
+    const copy = await duplicateAuthoredWorkflow(derived.id)
 
     expect(copy.id).not.toBe(derived.id)
     expect(copy.derivedFrom).toBeUndefined()

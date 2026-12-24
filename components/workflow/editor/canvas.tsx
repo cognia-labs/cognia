@@ -17,24 +17,20 @@ import { ReactFlowProvider, type ReactFlowInstance, type Viewport } from "@xyflo
 import "@xyflow/react/dist/style.css"
 import { useShallow } from "zustand/react/shallow"
 import { toast } from "sonner"
+import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import type {
-  VisualWorkflow,
-  WorkflowNodeKind,
-} from "@cognia/plugin-contract/types/workflow/visual"
-import { getWorkflow, regenerateNodeIds, WorkflowSaveConflictError } from "@/lib/db/workflows"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
+import { getWorkflow, WorkflowSaveConflictError } from "@/lib/db/workflows"
 import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
-import { reactFlowToWorkflow } from "@/lib/workflow/editor/react-flow-converter"
-import { planExtraction } from "@/lib/workflow/editor/extract-subworkflow"
+import { extractSubworkflow } from "@/lib/workflow/editor/extract-subworkflow"
 import { runAutoLayoutForStore } from "@/lib/workflow/editor/auto-layout"
-import { createEditorStore, type EditorStore, type EditorState } from "@/lib/workflow/editor/store"
+import { defaultLabelFor, type EditorStore, type EditorState } from "@/lib/workflow/editor/store"
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
-import { downloadWorkflowJson, parseWorkflowImport } from "@/lib/workflow/editor/workflow-json"
-import { defaultTypeVersionFor, outputHandlesFor } from "@/lib/workflow/editor/node-handles"
-import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
-import { runSingleNode } from "@/lib/workflow/runtime/run-single-node"
+import { downloadWorkflowJson, importWorkflowJson } from "@/lib/workflow/editor/workflow-json"
+import { outputHandlesFor } from "@/lib/workflow/editor/node-handles"
 import { useRunStatusBridge } from "@/lib/workflow/runtime/run-status-bridge"
 import { useLastRunSummaryByStep } from "@/lib/workflow/runtime/last-run-summary"
+import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
 import {
   buildClipboardEnvelope,
@@ -50,7 +46,6 @@ import { CanvasContextMenu, type ContextTarget } from "./canvas-context-menu"
 import { SpotlightSearch } from "./spotlight-search"
 import { ConnectionLineGhostFactory } from "./connection-overlay"
 import { FlowCanvas } from "./flow-canvas"
-import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
 import { EditorToolbar } from "./toolbar"
 import { CanvasToolbar, type CanvasBackgroundVariant } from "./canvas-toolbar"
 import { SelectionToolbar } from "./selection-toolbar"
@@ -84,7 +79,7 @@ import { takeCopilotRequest } from "@/lib/workflow/editor/copilot-handoff"
 import { DerivedWorkflowBanner } from "./derived-workflow-banner"
 import { ReproSessionBanner } from "./repro-session-banner"
 import { useRunInputs } from "./run-inputs"
-import { consumeRunReproHandoff } from "@/lib/workflow/runs/run-repro"
+import { usePreviewRun } from "./use-preview-run"
 
 /** The right rail's shipped width and floor, as percentages of the editor. */
 const WORKFLOW_RIGHT_DEFAULT_PERCENT = 28
@@ -107,15 +102,13 @@ const WORKFLOW_RIGHT_MIN_PX = 300
 
 interface CanvasInnerProps {
   store: EditorStore
-  onRequestRun: () => void
   onReady?: () => void
 }
 
-function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
+function CanvasInner({ store, onReady }: CanvasInnerProps) {
   const useStore = store
   const t = useTranslations("workflows.canvasToast")
   const tValidation = useTranslations("workflows.validation")
-  const tDiag = useTranslations("workflows.diagnostics")
   const tToolbar = useTranslations("workflows.toolbar")
   const tPlaybook = useTranslations("workflows.playbook")
   // The editor route forks to `MobileWorkflowEditor` below `md`, so this
@@ -477,15 +470,11 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
     (_e: React.MouseEvent, node: { id: string }) => ctxConfigureNode(node.id),
     [ctxConfigureNode]
   )
-  // Forward-declared via ref so the call sites below can reach the
-  // post-declaration `handleRun`. The ref is wired by a `useEffect` after
-  // handleRun is declared.
-  const handleRunRef = useRef<((options?: { startStepId?: string }) => Promise<void>) | null>(null)
-  const ctxRunFromNode = useCallback((nodeId: string) => {
-    void handleRunRef.current?.({ startStepId: nodeId })
-  }, [])
-  // "Run this step" routes through the store signal so the canvas effect runs
-  // it (keeps the single source of truth for run gating).
+  // Both go through the store's request slots, which `usePreviewRun` consumes.
+  const ctxRunFromNode = useCallback(
+    (nodeId: string) => useStore.getState().requestRunFromStep(nodeId),
+    [useStore]
+  )
   const ctxRunSingleNode = useCallback(
     (nodeId: string) => {
       useStore.getState().requestRunSingleStep(nodeId)
@@ -495,9 +484,8 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
   const ctxCopyNode = useCallback(
     async (nodeId: string) => {
       const state = useStore.getState()
-      const node = state.nodes.find((n) => n.id === nodeId)
-      if (!node) return
-      const envelope = buildClipboardEnvelope([node], [], [node.id])
+      const envelope = buildClipboardEnvelope(state.nodes, state.edges, [nodeId])
+      if (envelope.nodes.length === 0) return
       try {
         await writeTextToClipboardOrThrow(serializeClipboard(envelope))
       } catch {
@@ -563,80 +551,38 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
     }
   }, [saving, readOnly, useStore, t, tValidation, tPlaybook])
 
-  const [running, setRunning] = useState(false)
+  const router = useRouter()
   const { ask: askRunInputs, dialog: runInputsDialog } = useRunInputs(useStore)
-  const handleRun = useCallback(
-    async (options?: { startStepId?: string }) => {
-      if (running) return
-      // Block runs on blocking (error-severity) diagnostics — the superset of
-      // param errors PLUS expression-ref / orphan / credential / structural
-      // problems. Warnings are surfaced but don't block (n8n / Dify parity).
-      // The Problems panel + node/edge badges show the actual issues.
-      const diagnostics = useStore.getState().recomputeDiagnostics()
-      if (diagnostics.errorCount > 0) {
-        toast.error(tDiag("blockedRunTitle"), {
-          description: tDiag("blockedRunSummary", { count: diagnostics.errorCount }),
+  const { running, run } = usePreviewRun(useStore, {
+    askInputs: askRunInputs,
+    onBlocked: () => {
+      if (rightPanelRef.current?.isCollapsed()) rightPanelRef.current.expand()
+    },
+    onStarted: async ({ workflowId: startedId, runId, completion }) => {
+      if (!completion) {
+        toast.success(t("startedOnHost"), {
+          action: {
+            label: t("openRun"),
+            onClick: () => router.push(workflowRunHref(startedId, runId)),
+          },
         })
-        if (rightPanelRef.current?.isCollapsed()) rightPanelRef.current.expand()
-        useStore.getState().requestProblemsPanel()
         return
       }
-      const inputs = await askRunInputs(options?.startStepId ? "partial" : "full")
-      if (!inputs) return
-      if (diagnostics.warningCount > 0) {
-        toast.warning(tDiag("runWithWarnings", { count: diagnostics.warningCount }))
-      }
-      setRunning(true)
-      let toastId: string | number | undefined
+      const toastId = toast.loading(`${t("running")} ${useStore.getState().baseWorkflow.name}`)
       try {
-        // Save dirty changes first so the run executes against what the user sees.
-        if (dirty) {
-          const saved = await persistEditorWorkflow(useStore)
-          if (saved.triggerRegistration && !saved.triggerRegistration.ok) {
-            toast.error(t("triggerRegistrationFailed"))
-          }
-        }
-        const wf = toWorkflow()
-        toastId = toast.loading(`${t("running")} ${wf.name}`)
-        const trigger: TriggerEvent = {
-          workflowId: wf.id,
-          kind: "trigger.manual",
-          payload: inputs,
-          originAt: Date.now(),
-        }
-        const result = await runWorkflow({
-          workflow: wf,
-          trigger,
-          startStepId: options?.startStepId,
-          // Editor manual runs honor pinned node data (test fixtures); never
-          // production triggers.
-          honorPinData: true,
-        })
-        const feedback = classifyRunResultFeedback(result.status)
-        if (feedback.tone === "success") {
-          toast.success(t(feedback.key), { id: toastId })
-        } else if (feedback.tone === "info") {
-          const detail = result.error?.message
-          toast.info(detail ? `${t(feedback.key)}: ${detail}` : t(feedback.key), { id: toastId })
-        } else if (feedback.tone === "message") {
-          toast.message(t(feedback.key), { id: toastId })
-        } else {
-          toast.error(`${t("runFailed")}: ${result.error?.message ?? "unknown error"}`, {
-            id: toastId,
-          })
-        }
-        // The parent (e.g., the editor page) can hook in to navigate to /runs.
-        onRequestRun()
+        const { status, error } = await completion
+        const { tone, key } = classifyRunResultFeedback(status)
+        const text =
+          error?.message && (tone === "info" || tone === "error")
+            ? `${t(key)}: ${error.message}`
+            : t(key)
+        toast[tone](text, { id: toastId })
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : t("startFailed"), {
-          id: toastId,
-        })
-      } finally {
-        setRunning(false)
+        toast.error(err instanceof Error ? err.message : t("runFailed"), { id: toastId })
       }
     },
-    [running, dirty, toWorkflow, onRequestRun, t, tDiag, useStore, askRunInputs]
-  )
+  })
+  const handleRun = useCallback(() => void run({ mode: "full" }), [run])
 
   const handleRevert = useCallback(async () => {
     const row = await getWorkflow(workflowId)
@@ -651,109 +597,30 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
   // and replace the selection on this canvas with one flow.subworkflow node
   // that rewires the boundary edges.
   const handleExtractToSubworkflow = useCallback(async () => {
-    const state = useStore.getState()
-    const selectedIds = state.selectedNodeIds
-    const hasExecutable = selectedIds.some((id) => {
-      const kind = (state.nodes.find((n) => n.id === id)?.data.kind as string) ?? ""
-      return kind && !kind.startsWith("annotation.")
+    const workflow = useStore.getState().toWorkflow()
+    const extraction = extractSubworkflow(workflow, useStore.getState().selectedNodeIds, {
+      trigger: defaultLabelFor("trigger.manual"),
+      output: defaultLabelFor("io.output"),
     })
-    if (!hasExecutable) return
-    const plan = planExtraction(
-      selectedIds,
-      state.nodes.map((n) => ({ id: n.id, position: n.position })),
-      state.edges.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        sourceHandle: e.sourceHandle,
-        targetHandle: e.targetHandle,
-      }))
-    )
-    if (!plan) return
-    const selectedSet = new Set(plan.selectedIds)
-    // Selected nodes → child, flattened: drop parentId/extent so the child has
-    // no dangling container references (regenerateNodeIds doesn't remap
-    // parentId). Container nesting isn't preserved across extraction.
-    const childNodes = state.nodes
-      .filter((n) => selectedSet.has(n.id))
-      .map((n) => {
-        const { parentId: _p, extent: _e, ...rest } = n
-        return { ...rest, selected: false }
-      })
-    const internalSet = new Set(plan.internalEdgeIds)
-    const childEdges = state.edges
-      .filter((e) => internalSet.has(e.id))
-      .map((e) => ({ ...e, selected: false }))
-    const parent = state.toWorkflow()
-    const base: VisualWorkflow = {
-      ...parent,
-      id: "",
-      name: "",
-      nodes: [],
-      edges: [],
-      pinData: undefined,
-      staticData: undefined,
-      viewport: undefined,
-      createdAt: 0,
-      updatedAt: 0,
+    if ("reason" in extraction) {
+      const stepId = "stepId" in extraction ? extraction.stepId : undefined
+      const step = workflow.nodes.find((node) => node.id === stepId)?.data.label ?? ""
+      toast.error(t(`extractRefused.${extraction.reason}`, { step }))
+      return
     }
-    let child = reactFlowToWorkflow(base, childNodes, childEdges, { x: 0, y: 0, zoom: 1 })
-    // Inject a manual trigger wired to the child's root nodes if it has none,
-    // BEFORE regenerating ids so the trigger + its edges get fresh ids too.
-    if (!child.nodes.some((n) => n.type.startsWith("trigger."))) {
-      const targets = new Set(child.edges.map((e) => e.target))
-      const roots = child.nodes.filter(
-        (n) => !targets.has(n.id) && !n.type.startsWith("annotation.")
-      )
-      const trigId = "__extract_trigger__"
-      child = {
-        ...child,
-        nodes: [
-          {
-            id: trigId,
-            type: "trigger.manual",
-            // Latest-version metadata — never hardcode 1; a future
-            // trigger.manual@2 must not regress bootstrap nodes.
-            typeVersion: defaultTypeVersionFor("trigger.manual"),
-            position: { x: -200, y: 0 },
-            data: { label: "Manual trigger", params: {} },
-          },
-          ...child.nodes,
-        ],
-        edges: [
-          ...child.edges,
-          ...roots.map((r, i) => ({ id: `__extract_e${i}__`, source: trigId, target: r.id })),
-        ],
-      }
-    }
-    child = regenerateNodeIds(child)
     try {
-      const childRow = await createAuthoredWorkflow({
-        name: `${workflowName} (extracted)`,
-        nodes: child.nodes,
-        edges: child.edges,
-        settings: child.settings,
+      const child = await createAuthoredWorkflow({
+        name: t("extractedName", { name: workflowName }),
+        ...extraction.child,
       })
-      useStore.getState().replaceSelectionWithNode(
-        selectedIds,
-        {
-          kind: "flow.subworkflow",
-          params: { workflowId: childRow.id },
-          position: plan.center,
-          label: `${workflowName} (sub)`,
-        },
-        {
-          inbound: plan.inbound.map((i) => ({
-            source: i.externalSource,
-            sourceHandle: i.sourceHandle,
-          })),
-          outbound: plan.outbound.map((o) => ({
-            target: o.externalTarget,
-            targetHandle: o.targetHandle,
-          })),
-        }
-      )
-      toast.success(t("extracted"))
+      const state = useStore.getState()
+      const { workflow: parent, callId } = extraction.replaceIn(state.toWorkflow(), {
+        workflowId: child.id,
+        label: child.name,
+      })
+      state.applyWorkflowTransaction(parent)
+      state.setSelectedNodes([callId])
+      toast.success(t("extracted", { name: child.name }))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("saveFailed"))
     }
@@ -761,91 +628,6 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
 
   const handleUndo = useCallback(() => useStore.temporal.getState().undo(), [useStore])
   const handleRedo = useCallback(() => useStore.temporal.getState().redo(), [useStore])
-
-  // Wire the forward-declared `handleRunRef` to the latest `handleRun`
-  // closure so the mini-toolbar / context-menu "Run from here" handlers
-  // declared earlier in the body can invoke it.
-  useEffect(() => {
-    handleRunRef.current = handleRun
-    return () => {
-      handleRunRef.current = null
-    }
-  }, [handleRun])
-
-  // Mini-toolbar "Run from here" signal → kicks off `handleRun` with a
-  // start step id so the orchestrator scopes the run to the descendant
-  // subgraph. Clearing the request before awaiting `handleRun` keeps the
-  // slot ready for a follow-up request from a different node.
-  const requestedRunFromStepId = useStore((s) => s.requestedRunFromStepId)
-  useEffect(() => {
-    if (!requestedRunFromStepId) return
-    const stepId = requestedRunFromStepId
-    useStore.getState().clearRequestedRunFromStep()
-    void handleRun({ startStepId: stepId })
-  }, [requestedRunFromStepId, useStore, handleRun])
-
-  // "Run this step" — execute ONLY the target node (reusing pinned / last-run
-  // upstream). Distinct from "Run from here" (target + downstream). Saves dirty
-  // changes first, like handleRun.
-  const handleRunSingleStep = useCallback(
-    async (nodeId: string) => {
-      if (running) return
-      const diagnostics = useStore.getState().recomputeDiagnostics()
-      if (diagnostics.errorCount > 0) {
-        toast.error(tDiag("blockedRunTitle"), {
-          description: tDiag("blockedRunSummary", { count: diagnostics.errorCount }),
-        })
-        if (rightPanelRef.current?.isCollapsed()) rightPanelRef.current.expand()
-        useStore.getState().requestProblemsPanel()
-        return
-      }
-      const inputs = await askRunInputs("partial")
-      if (!inputs) return
-      if (diagnostics.warningCount > 0) {
-        toast.warning(tDiag("runWithWarnings", { count: diagnostics.warningCount }))
-      }
-      setRunning(true)
-      let toastId: string | number | undefined
-      try {
-        if (dirty) {
-          const saved = await persistEditorWorkflow(useStore)
-          if (saved.triggerRegistration && !saved.triggerRegistration.ok) {
-            toast.error(t("triggerRegistrationFailed"))
-          }
-        }
-        const wf = toWorkflow()
-        toastId = toast.loading(`${t("running")} ${wf.name}`)
-        const result = await runSingleNode({ workflow: wf, nodeId, inputs })
-        const feedback = classifyRunResultFeedback(result.status)
-        if (feedback.tone === "success") {
-          toast.success(t(feedback.key), { id: toastId })
-        } else if (feedback.tone === "info") {
-          const detail = result.error?.message
-          toast.info(detail ? `${t(feedback.key)}: ${detail}` : t(feedback.key), { id: toastId })
-        } else if (feedback.tone === "message") {
-          toast.message(t(feedback.key), { id: toastId })
-        } else {
-          toast.error(`${t("runFailed")}: ${result.error?.message ?? "unknown error"}`, {
-            id: toastId,
-          })
-        }
-        onRequestRun()
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : t("startFailed"), { id: toastId })
-      } finally {
-        setRunning(false)
-      }
-    },
-    [running, dirty, toWorkflow, onRequestRun, t, tDiag, useStore, askRunInputs]
-  )
-
-  const requestedRunSingleStepId = useStore((s) => s.requestedRunSingleStepId)
-  useEffect(() => {
-    if (!requestedRunSingleStepId) return
-    const stepId = requestedRunSingleStepId
-    useStore.getState().clearRequestedRunSingleStep()
-    void handleRunSingleStep(stepId)
-  }, [requestedRunSingleStepId, useStore, handleRunSingleStep])
 
   const handleAutoLayout = useCallback(async () => {
     const outcome = await runAutoLayoutForStore(useStore)
@@ -896,30 +678,16 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
   const handleImportJson = useCallback(
     (jsonText: string) => {
       try {
-        const parsed = parseWorkflowImport(jsonText)
-        const current = useStore.getState()
-        useStore.getState().loadWorkflow(
-          {
-            ...current.toWorkflow(),
-            ...parsed,
-            // Preserve current identity and persistence envelope so we don't
-            // overwrite another workflow or break optimistic concurrency on save.
-            id: current.baseWorkflow.id,
-            createdAt: current.baseWorkflow.createdAt,
-            updatedAt: current.baseWorkflow.updatedAt,
-            published: current.baseWorkflow.published,
-            interface: current.baseWorkflow.interface,
-          } as VisualWorkflow,
-          { dirty: true }
-        )
+        importWorkflowJson(useStore, jsonText)
         toast.success(t("imported"))
+        requestAnimationFrame(() => reactFlowInstance?.fitView({ duration: 240, padding: 0.2 }))
       } catch (err) {
         toast.error(
           err instanceof Error ? `${t("importFailed")}: ${err.message}` : t("importFailed")
         )
       }
     },
-    [useStore, t]
+    [useStore, reactFlowInstance, t]
   )
 
   const handleAddFromPalette = useCallback(
@@ -1232,7 +1000,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
       {reproSession ? (
         <ReproSessionBanner
           session={reproSession}
-          onRunPreview={() => void handleRun()}
+          onRunPreview={handleRun}
           onExit={clearReproSession}
         />
       ) : null}
@@ -1421,54 +1189,15 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
 
 export interface WorkflowEditorCanvasProps {
   onReady?: () => void
-  workflow: VisualWorkflow
-  onRequestRun?: () => void
-  /** Open this copilot template's slot form in the Templates panel on load. */
-  initialTemplateId?: string
-  /** Consume a staged isolated reproduction session from a historical run (Gap 1). */
-  initialReproRunId?: string
+  store: EditorStore
 }
 
-export function WorkflowEditorCanvas({
-  workflow,
-  onReady,
-  onRequestRun,
-  initialTemplateId,
-  initialReproRunId,
-}: WorkflowEditorCanvasProps) {
-  // One store per (component instance × workflow id). When the user navigates
-  // to a different workflow the lazy initializer + render-time reset rebuild
-  // the store + history stack.
-  const [store, setStore] = useState<EditorStore>(() =>
-    seedEditorStore(workflow, initialTemplateId, initialReproRunId)
-  )
-  const [storedWorkflowId, setStoredWorkflowId] = useState(workflow.id)
-  if (storedWorkflowId !== workflow.id) {
-    setStoredWorkflowId(workflow.id)
-    setStore(seedEditorStore(workflow, initialTemplateId, initialReproRunId))
-  }
-  const noop = useMemo(() => () => undefined, [])
-
+export function WorkflowEditorCanvas({ store, onReady }: WorkflowEditorCanvasProps) {
   return (
     <ReactFlowProvider>
       <EditorStoreProvider store={store}>
-        <CanvasInner store={store} onReady={onReady} onRequestRun={onRequestRun ?? noop} />
+        <CanvasInner store={store} onReady={onReady} />
       </EditorStoreProvider>
     </ReactFlowProvider>
   )
-}
-
-/** A fresh editor store, optionally seeded with a template or isolated repro session. */
-function seedEditorStore(
-  workflow: VisualWorkflow,
-  templateId: string | undefined,
-  reproRunId?: string
-): EditorStore {
-  const store = createEditorStore(workflow)
-  if (templateId) store.getState().requestTemplate(templateId)
-  if (reproRunId) {
-    const staged = consumeRunReproHandoff(workflow.id, reproRunId)
-    if (staged) store.getState().applyReproSession(staged)
-  }
-  return store
 }

@@ -9,6 +9,8 @@
  */
 
 import { nanoid } from "nanoid"
+import { subtreeOf } from "@/lib/workflow/definition/graph-scope"
+import { remapNodeReferences } from "@/lib/workflow/definition/node-references"
 import type { RFWorkflowEdge, RFWorkflowNode } from "./react-flow-converter"
 
 /** Distinct envelope marker so we can tell our own clipboard payloads apart
@@ -35,13 +37,15 @@ const newNodeId = () => "n_" + nanoid(8)
 const newEdgeId = () => "e_" + nanoid(8)
 
 /**
- * Clone the given subset of nodes (by id) plus the edges that wholly live
- * inside the subset (both endpoints selected). Edges that dangle out of
- * the subset are dropped — pasting only-some-nodes shouldn't carry over
- * connections to nodes that aren't being pasted.
+ * Clone the given nodes, with everything the containers among them hold, plus
+ * the edges that wholly live inside the subset. Edges that dangle out of the
+ * subset are dropped — pasting only-some-nodes shouldn't carry over
+ * connections to nodes that aren't being pasted. Expressions that read a cloned
+ * step read its clone.
  *
  * Positions are offset by `offset` (default `{x:24,y:24}`) so the user
- * visually sees the new copies separately from the originals.
+ * visually sees the new copies separately from the originals. A clone inside a
+ * cloned container keeps its place there.
  */
 export function cloneNodesAndEdges(
   allNodes: ReadonlyArray<RFWorkflowNode>,
@@ -49,25 +53,25 @@ export function cloneNodesAndEdges(
   selectedIds: ReadonlyArray<string>,
   offset: { x: number; y: number } = { x: 24, y: 24 }
 ): CloneResult {
-  const selectedSet = new Set(selectedIds)
-  const idMap = new Map<string, string>()
-  const nodes: RFWorkflowNode[] = []
-  for (const n of allNodes) {
-    if (!selectedSet.has(n.id)) continue
-    const fresh = newNodeId()
-    idMap.set(n.id, fresh)
-    nodes.push({
+  const cloned = subtreeOf(allNodes, selectedIds)
+  const originals = allNodes.filter((n) => cloned.has(n.id))
+  const idMap = new Map(originals.map((n) => [n.id, newNodeId()]))
+  const nodes = originals.map((n): RFWorkflowNode => {
+    const clonedParent = n.parentId === undefined ? undefined : idMap.get(n.parentId)
+    return {
       ...n,
-      id: fresh,
-      position: { x: n.position.x + offset.x, y: n.position.y + offset.y },
+      id: idMap.get(n.id)!,
+      ...(clonedParent
+        ? { parentId: clonedParent }
+        : { position: { x: n.position.x + offset.x, y: n.position.y + offset.y } }),
+      data: { ...n.data, params: remapNodeReferences(n.data.params, idMap) },
       // Drop runtime-only state that should NEVER carry across paste.
       selected: false,
       dragging: false,
-    })
-  }
+    }
+  })
   const edges: RFWorkflowEdge[] = []
   for (const e of allEdges) {
-    if (!selectedSet.has(e.source) || !selectedSet.has(e.target)) continue
     const newSource = idMap.get(e.source)
     const newTarget = idMap.get(e.target)
     if (!newSource || !newTarget) continue
@@ -83,17 +87,18 @@ export function cloneNodesAndEdges(
 }
 
 /**
- * Build a clipboard envelope ready to write to the system clipboard. The
- * envelope is JSON-serialisable and small (positions + data only).
+ * Build a clipboard envelope ready to write to the system clipboard. A
+ * container is copied with what it holds. The envelope is JSON-serialisable
+ * and small (positions + data only).
  */
 export function buildClipboardEnvelope(
   nodes: ReadonlyArray<RFWorkflowNode>,
   edges: ReadonlyArray<RFWorkflowEdge>,
   selectedIds: ReadonlyArray<string>
 ): ClipboardEnvelope {
-  const selectedSet = new Set(selectedIds)
-  const filteredNodes = nodes.filter((n) => selectedSet.has(n.id))
-  const filteredEdges = edges.filter((e) => selectedSet.has(e.source) && selectedSet.has(e.target))
+  const copied = subtreeOf(nodes, selectedIds)
+  const filteredNodes = nodes.filter((n) => copied.has(n.id))
+  const filteredEdges = edges.filter((e) => copied.has(e.source) && copied.has(e.target))
   return {
     format: CLIPBOARD_FORMAT,
     version: 1,
@@ -129,14 +134,22 @@ export function parseClipboard(text: string | null | undefined): ClipboardEnvelo
 /**
  * Hydrate an envelope into fresh React-Flow nodes/edges with NEW ids. Mirrors
  * `cloneNodesAndEdges` but works on a serialised input. The same `offset` is
- * applied so multiple Ctrl+V calls in a row visibly cascade.
+ * applied so multiple Ctrl+V calls in a row visibly cascade. A step copied out
+ * of a container goes back into it where `into` still has it, and lands on the
+ * canvas itself anywhere else, such as in another workflow.
  */
 export function rehydrateFromEnvelope(
   envelope: ClipboardEnvelope,
+  into: ReadonlyArray<RFWorkflowNode>,
   offset: { x: number; y: number } = { x: 24, y: 24 }
 ): CloneResult {
+  const containers = new Set([...into, ...envelope.nodes].map((n) => n.id))
   return cloneNodesAndEdges(
-    envelope.nodes,
+    envelope.nodes.map((n) => {
+      if (n.parentId === undefined || containers.has(n.parentId)) return n
+      const { parentId: _parentId, extent: _extent, ...free } = n
+      return free
+    }),
     envelope.edges,
     envelope.nodes.map((n) => n.id),
     offset

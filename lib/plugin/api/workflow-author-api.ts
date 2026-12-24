@@ -264,7 +264,7 @@ export function createWorkflowAuthorAPI(pluginId?: string): PluginWorkflowAuthor
         case "connect":
           return { kind: command.kind, edgeId: state.connect(command) }
         case "update-edge":
-          return { kind: command.kind, updated: state.updateEdgeData(command.id, command.patch) }
+          return { kind: command.kind, updated: state.updateEdge(command.id, command.patch) }
         case "update-node":
           state.updateNodeData(command.id, command.patch)
           return { kind: command.kind }

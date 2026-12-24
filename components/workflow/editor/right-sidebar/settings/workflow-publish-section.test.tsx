@@ -8,7 +8,10 @@ import * as promotion from "@/lib/workflow/publish/promotion-preflight"
 import { loadPort } from "@/lib/modules/ports"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import enMessages from "@/i18n/messages/en.json"
-import type { WorkflowPublication } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowPublication,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.mock("@/lib/workflow/publish/promotion-preflight", () => ({
   ...jest.requireActual("@/lib/workflow/publish/promotion-preflight"),
@@ -39,6 +42,8 @@ jest.mock("dexie-react-hooks", () => {
 })
 
 const publishWorkflow = jest.fn()
+const publishWorkflowToStaging = jest.fn()
+const registerDeployedTriggers = jest.fn()
 const unpublishWorkflow = jest.fn()
 const rollbackWorkflow = jest.fn()
 const getWorkflowDeployment = jest.fn()
@@ -49,6 +54,8 @@ const exportWorkflowVersion = jest.fn()
 const deleteWorkflowVersion = jest.fn()
 jest.mock("@/lib/workflow/publish/publish-workflow", () => ({
   publishWorkflow: (...a: unknown[]) => publishWorkflow(...a),
+  publishWorkflowToStaging: (...a: unknown[]) => publishWorkflowToStaging(...a),
+  registerDeployedTriggers: (...a: unknown[]) => registerDeployedTriggers(...a),
   unpublishWorkflow: (...a: unknown[]) => unpublishWorkflow(...a),
   rollbackWorkflow: (...a: unknown[]) => rollbackWorkflow(...a),
 }))
@@ -63,6 +70,12 @@ jest.mock("@/lib/workflow/versioning/version-workbench", () => ({
   deleteWorkflowVersion: (...a: unknown[]) => deleteWorkflowVersion(...a),
 }))
 
+let writeAuthority: "local" | "host" = "local"
+jest.mock("@/lib/workflow/remote/write-authority", () => ({
+  workflowWriteAuthority: () => writeAuthority,
+}))
+
+import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import { WorkflowPublishSection } from "./workflow-publish-section"
 import { WorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
 
@@ -90,7 +103,10 @@ function ControlledPublishSection({
 }
 
 beforeEach(() => {
+  writeAuthority = "local"
   publishWorkflow.mockReset()
+  publishWorkflowToStaging.mockReset()
+  registerDeployedTriggers.mockReset()
   unpublishWorkflow.mockReset()
   rollbackWorkflow.mockReset()
   getWorkflowDeployment.mockResolvedValue(undefined)
@@ -116,7 +132,7 @@ describe("WorkflowPublishSection", () => {
   })
 
   it("shows the published state up front and can unpublish", async () => {
-    unpublishWorkflow.mockResolvedValue(undefined)
+    unpublishWorkflow.mockResolvedValue({})
     wrap(<ControlledPublishSection initialPublished={{ at: 1, toolName: "wf_demo" }} />)
     expect(screen.getByText("wf_demo")).toBeInTheDocument()
     fireEvent.click(screen.getByText("Unpublish"))
@@ -300,7 +316,7 @@ describe("WorkflowPublishSection", () => {
     const order: string[] = []
     const saveDraft = jest.fn(async () => {
       order.push("save")
-      return { editedDuringSave: false }
+      return { editedDuringSave: false, updatedAt: 2 }
     })
     publishWorkflow.mockImplementation(async () => {
       order.push("publish")
@@ -318,8 +334,94 @@ describe("WorkflowPublishSection", () => {
     await waitFor(() => expect(order).toEqual(["save", "publish"]))
   })
 
+  it("names the revision on screen, the one just saved when it had edits", async () => {
+    publishWorkflow.mockResolvedValue({ toolName: "wf_demo", workflowInterface: {} })
+    const section = (dirty: boolean) => (
+      <WorkflowPublishSection
+        workflowId="wf1"
+        dirty={dirty}
+        savedAt={7}
+        saveDraft={async () => ({ editedDuringSave: false, updatedAt: 9 })}
+        onPublicationChange={() => undefined}
+      />
+    )
+    const { unmount } = wrap(section(false))
+    fireEvent.click(screen.getByTestId("workflow-publish-button"))
+    await waitFor(() =>
+      expect(publishWorkflow).toHaveBeenLastCalledWith("wf1", expect.any(Number), {
+        expectedUpdatedAt: 7,
+      })
+    )
+    unmount()
+
+    wrap(section(true))
+    fireEvent.click(screen.getByTestId("workflow-publish-button"))
+    await waitFor(() =>
+      expect(publishWorkflow).toHaveBeenLastCalledWith("wf1", expect.any(Number), {
+        expectedUpdatedAt: 9,
+      })
+    )
+    fireEvent.click(screen.getByTestId("workflow-publish-staging-button"))
+    await waitFor(() =>
+      expect(publishWorkflowToStaging).toHaveBeenCalledWith("wf1", expect.any(Number), {
+        expectedUpdatedAt: 9,
+      })
+    )
+  })
+
+  it("offers the latest version when the workflow was saved somewhere else", async () => {
+    const latest = { id: "wf1", name: "Saved elsewhere" } as VisualWorkflow
+    publishWorkflow.mockRejectedValue(new WorkflowSaveConflictError("wf1", 7, 8, latest))
+    const onReload = jest.fn()
+    wrap(
+      <WorkflowPublishSection
+        workflowId="wf1"
+        savedAt={7}
+        onReload={onReload}
+        onPublicationChange={() => undefined}
+      />
+    )
+    fireEvent.click(screen.getByTestId("workflow-publish-button"))
+    expect(await screen.findByTestId("workflow-publish-conflict")).toHaveTextContent(
+      "nothing was published"
+    )
+    fireEvent.click(screen.getByText("Reload latest"))
+    expect(onReload).toHaveBeenCalledWith(latest)
+    expect(screen.queryByTestId("workflow-publish-conflict")).not.toBeInTheDocument()
+  })
+
+  it("keeps the publication and retries only the triggers that could not be registered", async () => {
+    publishWorkflow.mockResolvedValue({
+      toolName: "wf_demo",
+      workflowInterface: {},
+      triggerRegistration: { ok: false, error: "listener is down" },
+    })
+    registerDeployedTriggers.mockResolvedValue({ ok: true })
+    wrap(<ControlledPublishSection />)
+    fireEvent.click(screen.getByTestId("workflow-publish-button"))
+    expect(await screen.findByTestId("workflow-publish-triggers-failed")).toHaveTextContent(
+      "listener is down"
+    )
+    expect(screen.getByText("wf_demo")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText("Update triggers again"))
+    await waitFor(() =>
+      expect(screen.queryByTestId("workflow-publish-triggers-failed")).not.toBeInTheDocument()
+    )
+    expect(registerDeployedTriggers).toHaveBeenCalledWith("wf1")
+    expect(publishWorkflow).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves publishing to the paired Host that owns the workflow", () => {
+    writeAuthority = "host"
+    wrap(<ControlledPublishSection initialPublished={{ at: 1, toolName: "wf_demo" }} />)
+    expect(screen.getByTestId("workflow-publish-on-host")).toHaveTextContent("publish on the Host")
+    expect(screen.getByText("wf_demo")).toBeInTheDocument()
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+  })
+
   it("publishes nothing when the editor changed while the save was writing", async () => {
-    const saveDraft = jest.fn(async () => ({ editedDuringSave: true }))
+    const saveDraft = jest.fn(async () => ({ editedDuringSave: true, updatedAt: 2 }))
     wrap(
       <WorkflowPublishSection
         workflowId="wf1"
@@ -338,7 +440,7 @@ describe("WorkflowPublishSection", () => {
   })
 
   it("does not save a clean editor before publishing", async () => {
-    const saveDraft = jest.fn(async () => ({ editedDuringSave: false }))
+    const saveDraft = jest.fn(async () => ({ editedDuringSave: false, updatedAt: 2 }))
     publishWorkflow.mockResolvedValue({
       toolName: "wf_demo",
       workflowInterface: {},

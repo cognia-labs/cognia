@@ -45,8 +45,8 @@ const defaultDeps: PlanWorkflowExportDeps = {
     return (await resolvePluginToolByName(toolName))?.pluginId
   },
   async createWorkflow(draft) {
-    const { createWorkflow } = await import("@/lib/db/workflows")
-    return createWorkflow(draft)
+    const { createAuthoredWorkflow } = await import("@/lib/workflow/remote/host-writes")
+    return createAuthoredWorkflow(draft)
   },
   async recordExport(planId, workflowId) {
     const { getPlanRuntime } = await import("./runtime")

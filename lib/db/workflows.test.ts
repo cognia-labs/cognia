@@ -1,8 +1,7 @@
 // CRUD coverage for the workflows table — list/get/create/update/replace/
-// delete plus duplicate, seed, and the regenerateNodeIds helper.
+// delete plus duplicate and seed.
 
 import {
-  __resetRunCountCacheForTesting,
   addTagToWorkflows,
   createWorkflow,
   deleteWorkflow,
@@ -14,7 +13,6 @@ import {
   listChildWorkflowRuns,
   queryWorkflowRunListPage,
   WorkflowSaveConflictError,
-  duplicateWorkflow,
   acknowledgeRun,
   getLastRunStatuses,
   getRecentlyFailedWorkflowIds,
@@ -23,7 +21,6 @@ import {
   getWorkflowRun,
   listDeadLetters,
   markReplayed,
-  saveWorkflowAsTemplate,
   listTemplateWorkflows,
   listUserWorkflows,
   listWorkflows,
@@ -34,7 +31,6 @@ import {
   moveWorkflowToFolder,
   putDerivedWorkflow,
   setWorkflowTags,
-  regenerateNodeIds,
   replaceWorkflow,
   seedBuiltInWorkflows,
   updateWorkflow,
@@ -68,7 +64,6 @@ beforeEach(async () => {
   await getDb().workflows.clear()
   await getDb().workflowFolders.clear()
   await getDb().workflowRuns.clear()
-  __resetRunCountCacheForTesting()
   syncWorkflowTriggersMock.mockReset().mockResolvedValue(undefined)
   unsyncWorkflowTriggersMock.mockClear()
 })
@@ -610,33 +605,6 @@ describe("putDerivedWorkflow", () => {
   })
 })
 
-describe("duplicateWorkflow", () => {
-  it("clones the row but resets isBuiltIn / isTemplate and renames", async () => {
-    const wf = await createWorkflow({ name: "Original" })
-    await seedBuiltInWorkflows([{ ...wf, id: "wf_builtin_z", isTemplate: true }])
-    const copy = await duplicateWorkflow("wf_builtin_z")
-    expect(copy.id).not.toBe("wf_builtin_z")
-    expect(copy.name).toBe("Original (copy)")
-    expect(copy.isBuiltIn).toBe(false)
-    expect(copy.isTemplate).toBe(false)
-  })
-
-  it("throws when the source is missing", async () => {
-    await expect(duplicateWorkflow("wf_missing")).rejects.toThrow(/not found/)
-  })
-
-  it("keeps the duplicated draft unregistered under its new id", async () => {
-    const wf = await createWorkflow({ name: "Original", nodes: [manualNode("n1")] })
-    unsyncWorkflowTriggersMock.mockClear()
-
-    const copy = await duplicateWorkflow(wf.id)
-
-    expect(unsyncWorkflowTriggersMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: copy.id, nodes: copy.nodes })
-    )
-  })
-})
-
 describe("seedBuiltInWorkflows", () => {
   it("is idempotent — repeat calls don't duplicate rows", async () => {
     const sample = await createWorkflow({ name: "Source" })
@@ -656,32 +624,6 @@ describe("seedBuiltInWorkflows", () => {
   it("ignores empty input", async () => {
     await seedBuiltInWorkflows([])
     expect(await listWorkflows()).toEqual([])
-  })
-})
-
-describe("regenerateNodeIds", () => {
-  it("rewrites node ids and patches edge endpoints", () => {
-    const wf: VisualWorkflow = {
-      id: "wf_x",
-      schemaVersion: 2,
-      name: "x",
-      createdAt: 0,
-      updatedAt: 0,
-      nodes: [manualNode("n_a"), manualNode("n_b", 200)],
-      edges: [{ id: "e1", source: "n_a", target: "n_b" }],
-      settings: {
-        errorPolicy: "stop",
-        timeoutMs: 60_000,
-        concurrency: 1,
-        retryDefaults: { attempts: 3, backoff: "exponential", baseMs: 1000 },
-      },
-    }
-    const fresh = regenerateNodeIds(wf)
-    expect(fresh.nodes[0].id).not.toBe("n_a")
-    expect(fresh.nodes[1].id).not.toBe("n_b")
-    // Edge endpoints follow the rename map.
-    expect(fresh.edges[0].source).toBe(fresh.nodes[0].id)
-    expect(fresh.edges[0].target).toBe(fresh.nodes[1].id)
   })
 })
 
@@ -751,6 +693,20 @@ describe("getRunCounts", () => {
     const counts = await getRunCounts([a.id, b.id])
     expect(counts.get(a.id)).toBe(2)
     expect(counts.get(b.id)).toBe(1)
+  })
+
+  // A process-wide memo answered the next folder with this one's counts.
+  it("answers for the workflows asked about, with runs added since", async () => {
+    const a = await createWorkflow({ name: "A" })
+    const b = await createWorkflow({ name: "B" })
+    const run = (id: string, workflowId: string) =>
+      getDb().workflowRuns.put({ id, workflowId, status: "succeeded", startedAt: 1 } as never)
+    await run("r1", a.id)
+    expect(await getRunCounts([a.id])).toEqual(new Map([[a.id, 1]]))
+    await run("r2", b.id)
+    expect(await getRunCounts([b.id])).toEqual(new Map([[b.id, 1]]))
+    await run("r3", a.id)
+    expect(await getRunCounts([a.id])).toEqual(new Map([[a.id, 2]]))
   })
 
   it("returns an empty map for empty input", async () => {
@@ -1185,52 +1141,6 @@ describe("schemaVersion 2 funnel", () => {
       expect(await getWorkflow(wf.id)).toBeUndefined()
       expect(await getDb().workflowRuns.where("workflowId").equals(wf.id).count()).toBe(0)
       expect(await getDb().workflowRunEvents.where("runId").equals("r1").count()).toBe(0)
-    })
-  })
-
-  describe("saveWorkflowAsTemplate", () => {
-    it("clones a workflow into a template copy", async () => {
-      const src = await createWorkflow({
-        name: "Pipeline",
-        nodes: [manualNode("n1")],
-        tags: ["x"],
-      })
-      const tpl = await saveWorkflowAsTemplate(src.id)
-      expect(tpl.id).not.toBe(src.id)
-      expect(tpl.name).toBe("Pipeline (template)")
-      expect(tpl.isTemplate).toBe(true)
-      expect(tpl.isBuiltIn).toBe(false)
-      expect(tpl.nodes).toHaveLength(1)
-      expect(tpl.tags).toEqual(["x"])
-      expect((await listTemplateWorkflows()).map((w) => w.id)).toContain(tpl.id)
-    })
-
-    it("keeps reusable content while clearing source publication identity", async () => {
-      const src = await createWorkflow({
-        name: "Published pipeline",
-        complexity: "intermediate",
-        variables: { REGION: "us" },
-        pinData: { n1: { sample: 1 } },
-        staticData: { cursor: 3 },
-        interface: { inputSchema: { type: "object" }, outputSchema: { type: "object" } },
-      })
-      await getDb().workflows.update(src.id, {
-        published: { at: 10, toolName: "published_pipeline" },
-      })
-
-      const tpl = await saveWorkflowAsTemplate(src.id)
-      expect(tpl).toMatchObject({
-        complexity: "intermediate",
-        variables: { REGION: "us" },
-        pinData: { n1: { sample: 1 } },
-        staticData: { cursor: 3 },
-        interface: { inputSchema: { type: "object" }, outputSchema: { type: "object" } },
-      })
-      expect(tpl.published).toBeUndefined()
-    })
-
-    it("throws when the source workflow is missing", async () => {
-      await expect(saveWorkflowAsTemplate("missing")).rejects.toThrow(/not found/)
     })
   })
 

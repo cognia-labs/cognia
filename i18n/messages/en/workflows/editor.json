@@ -87,12 +87,17 @@
   "edge": {
     "edgeKind": {
       "approved": "approved",
+      "conditional": "conditional",
+      "conflict": "conflict",
       "default": "default",
-      "else": "else",
       "error": "on error",
       "false": "false",
+      "loop": "loop",
+      "ok": "ok",
+      "parallel": "parallel",
+      "problems": "problems",
       "rejected": "rejected",
-      "then": "then",
+      "restacked": "restacked",
       "true": "true"
     },
     "editLabelHint": "Double-click to edit label",

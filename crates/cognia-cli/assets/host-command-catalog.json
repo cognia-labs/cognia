@@ -120125,6 +120125,12 @@
             "additionalProperties": {},
             "description": "Start inputs, read by nodes as fields of $trigger.payload.",
             "example": {}
+          },
+          "pinData": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Step outputs by step id, used in place of running those steps, for this run only.",
+            "example": {}
           }
         },
         "additionalProperties": false
@@ -121750,5 +121756,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "b9fbb05698203e33c8da4546921d9582048423d422580f133d0730f4e511d5b0"
+  "catalogHash": "4095fa38030ef2dd0bc18fe9358d3fd7f4fd81c53b32088af0f0d86a7a6ebddf"
 }

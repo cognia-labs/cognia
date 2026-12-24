@@ -132,15 +132,22 @@ it("maps the memory workspace filter and preserves a deep-linked git drawer", ()
   expect(record).toHaveBeenCalledWith("git", { initialDiffOpen: true })
 })
 
-it("forwards the same squad route and workflow instances without copying controller state", () => {
+it("forwards the same squad route and the workflow its runs belong to", () => {
   const route = { selectedId: "squad-1" } as SquadProps["route"]
-  const workflow = { id: "workflow-1" } as EditorProps["workflow"]
   render(<Squads route={route} />)
-  render(<Editor workflow={workflow} initialTemplateId="template-1" />)
   render(<Runs workflowId="workflow-1" />)
   expect(record).toHaveBeenCalledWith("squads", { route })
-  expect(record.mock.calls.find(([name]) => name === "editor")?.[1].workflow).toBe(workflow)
   expect(record).toHaveBeenCalledWith("runs", { workflowId: "workflow-1" })
+})
+
+it("opens the workflow editor with what its link asked for", () => {
+  const workflow = { id: "workflow-1", nodes: [], edges: [] } as unknown as EditorProps["workflow"]
+  render(<Editor workflow={workflow} initialTemplateId="template-1" />)
+  const { store } = record.mock.calls.find(([name]) => name === "editor")?.[1]
+  expect(store.getState()).toMatchObject({
+    baseWorkflow: { id: "workflow-1" },
+    requestedTemplateId: "template-1",
+  })
 })
 
 it("forwards the agents console's route state to the phone body", () => {

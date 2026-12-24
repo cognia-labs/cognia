@@ -204,7 +204,8 @@ function RunDetailRail({
   reactFlowInstance?: ReactFlowInstance | null
 }) {
   const t = useTranslations("workflowEditor.runs")
-  const run = useLiveQuery(() => getDb().workflowRuns.get(runId), [runId])
+  // `null` is a run that is gone; `undefined` is one still being read.
+  const run = useLiveQuery(async () => (await getDb().workflowRuns.get(runId)) ?? null, [runId])
   const events = useLiveQuery(
     async () =>
       getDb()

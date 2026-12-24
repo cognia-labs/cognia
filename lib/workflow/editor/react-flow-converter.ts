@@ -27,6 +27,16 @@ export type {
   RFWorkflowNode,
 } from "@cognia/plugin-contract/lib/workflow/editor/react-flow-converter"
 
+/**
+ * The React Flow node type a kind is drawn with. Loop containers render as a
+ * resizable sub-canvas and `annotation.group` as a resizable frame; both host
+ * their children, so a node created with another renderer takes none.
+ */
+export function rendererFor(kind: WorkflowNode["type"]): NonNullable<RFWorkflowNode["type"]> {
+  if (kind === "flow.loop") return "loopContainer"
+  return kind === "annotation.group" ? "groupContainer" : "workflowNode"
+}
+
 export interface ConvertedWorkflow {
   nodes: RFWorkflowNode[]
   edges: RFWorkflowEdge[]
@@ -59,14 +69,7 @@ export function workflowToReactFlow(wf: VisualWorkflow): ConvertedWorkflow {
   const nodes: RFWorkflowNode[] = ordered.map((n) => {
     const node: RFWorkflowNode = {
       id: n.id,
-      // Loop containers render as a resizable sub-canvas; annotation.group
-      // renders as a resizable group frame that hosts its children.
-      type:
-        n.type === "flow.loop"
-          ? "loopContainer"
-          : n.type === "annotation.group"
-            ? "groupContainer"
-            : "workflowNode",
+      type: rendererFor(n.type),
       position: { x: n.position.x, y: n.position.y },
       data: {
         ...n.data,
@@ -95,7 +98,7 @@ export function workflowToReactFlow(wf: VisualWorkflow): ConvertedWorkflow {
     if (e.sourceHandle !== undefined) edge.sourceHandle = e.sourceHandle
     if (e.targetHandle !== undefined) edge.targetHandle = e.targetHandle
     if (e.label !== undefined) edge.label = e.label
-    if (e.data) edge.data = { workflowKind: e.data.kind }
+    if (e.data) edge.data = { ...e.data }
     return edge
   })
 
@@ -157,7 +160,7 @@ export function reactFlowToWorkflow(
     target: e.target,
     targetHandle: e.targetHandle ?? undefined,
     label: typeof e.label === "string" ? e.label : undefined,
-    data: e.data?.workflowKind ? { kind: e.data.workflowKind } : undefined,
+    data: persistedEdgeData(e.data),
   }))
 
   const next: VisualWorkflow = {
@@ -167,6 +170,13 @@ export function reactFlowToWorkflow(
     viewport: toWorkflowViewport(viewport),
   }
   return next
+}
+
+/** What is saved of an edge's `data`: its kind and the author's note. */
+function persistedEdgeData(data: RFWorkflowEdge["data"]): WorkflowEdge["data"] {
+  const { kind, comment } = data ?? {}
+  if (!kind && !comment) return undefined
+  return { ...(kind ? { kind } : {}), ...(comment ? { comment } : {}) }
 }
 
 function toWorkflowViewport(v: Viewport): WorkflowViewport {

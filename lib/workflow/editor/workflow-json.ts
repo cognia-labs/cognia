@@ -6,6 +6,7 @@
 
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
+import type { EditorStore } from "./store"
 import {
   validateGraphIntegrity,
   validateWorkflow,
@@ -39,6 +40,30 @@ export function downloadWorkflowJson(wf: VisualWorkflow): void {
 export function parseWorkflowImport(jsonText: string): Partial<VisualWorkflow> {
   const parsed = JSON.parse(jsonText) as Partial<VisualWorkflow>
   return validateWorkflowShape(parsed)
+}
+
+/**
+ * Replace an editor's graph and settings with an exported workflow's, as one
+ * step Undo takes back. The open workflow keeps its identity, its place in the
+ * library and what is published of it. Throws on malformed input.
+ */
+export function importWorkflowJson(store: EditorStore, jsonText: string): void {
+  const imported = parseWorkflowImport(jsonText)
+  const { toWorkflow, applyWorkflowTransaction } = store.getState()
+  const current = toWorkflow()
+  applyWorkflowTransaction({
+    ...current,
+    ...imported,
+    id: current.id,
+    createdAt: current.createdAt,
+    updatedAt: current.updatedAt,
+    published: current.published,
+    interface: current.interface,
+    folderId: current.folderId,
+    isBuiltIn: current.isBuiltIn,
+    isTemplate: current.isTemplate,
+    derivedFrom: current.derivedFrom,
+  })
 }
 
 function validateWorkflowShape(parsed: unknown): Partial<VisualWorkflow> {
@@ -137,10 +162,11 @@ export interface PreparedImportedWorkflow {
 }
 
 export interface PreparedWorkflowImportPlan {
-  /** Ordered child-before-parent when acyclic so referenced children exist first. */
-  entries: PreparedImportedWorkflow[]
-  /** Number of node workflow references rewritten to freshly allocated bundle ids. */
-  remappedReferences: number
+  /**
+   * The workflows, those that refer to one another together. A group is created
+   * as a whole or not at all: a workflow without the one it calls cannot run.
+   */
+  groups: PreparedImportedWorkflow[][]
   /** Distinct workflow ids referenced by nodes that were NOT part of the imported batch. */
   externalReferences: string[]
 }
@@ -155,8 +181,8 @@ function defaultAllocateImportWorkflowId(): string {
  *   2. Rewrite in-bundle references (`flow.subworkflow` and
  *      `trigger.workflow.completed`) to the fresh ids.
  *   3. Strip stale `published` envelopes so fresh copies require explicit publish.
- *   4. Order children before parents (cycle-safe) and report unresolved
- *      external workflow references so the caller can warn the user.
+ *   4. Group the workflows that refer to one another, and report references to
+ *      workflows outside the batch so the caller can warn the user.
  */
 export function prepareImportedWorkflowsForCreation(
   workflows: ReadonlyArray<Partial<VisualWorkflow>>,
@@ -174,9 +200,8 @@ export function prepareImportedWorkflowsForCreation(
     allocated.push({ id: nextId, sourceId, raw: wf })
   }
 
-  let remappedReferences = 0
   const externalRefSet = new Set<string>()
-  const depsByEntryId = new Map<string, Set<string>>()
+  const linked = new Map(allocated.map(({ id }) => [id, new Set<string>()]))
 
   const rewriteRef = (
     ownerId: string,
@@ -187,15 +212,8 @@ export function prepareImportedWorkflowsForCreation(
     if (!trimmed) return undefined
     const mapped = idMap.get(trimmed)
     if (mapped) {
-      remappedReferences += 1
-      if (mapped !== ownerId) {
-        let deps = depsByEntryId.get(ownerId)
-        if (!deps) {
-          deps = new Set()
-          depsByEntryId.set(ownerId, deps)
-        }
-        deps.add(mapped)
-      }
+      linked.get(ownerId)!.add(mapped)
+      linked.get(mapped)!.add(ownerId)
       return { next: mapped, changed: mapped !== rawTarget }
     }
     externalRefSet.add(trimmed)
@@ -229,26 +247,19 @@ export function prepareImportedWorkflowsForCreation(
     })
   }
 
-  // Order dependencies (children) before dependents (parents) when acyclic.
-  const ordered: PreparedImportedWorkflow[] = []
-  const visited = new Set<string>()
-  const visiting = new Set<string>()
-  const visit = (id: string) => {
-    if (visited.has(id) || visiting.has(id)) return
-    visiting.add(id)
-    for (const dep of depsByEntryId.get(id) ?? []) {
-      visit(dep)
-    }
-    visiting.delete(id)
-    visited.add(id)
-    const entry = byId.get(id)
-    if (entry) ordered.push(entry)
+  const groups: PreparedImportedWorkflow[][] = []
+  const grouped = new Set<string>()
+  for (const { id } of allocated) {
+    if (grouped.has(id)) continue
+    const group = new Set([id])
+    // A set visits what is added to it while it is being iterated.
+    for (const member of group) for (const other of linked.get(member)!) group.add(other)
+    for (const member of group) grouped.add(member)
+    groups.push([...group].map((member) => byId.get(member)!))
   }
-  for (const item of allocated) visit(item.id)
 
   return {
-    entries: ordered,
-    remappedReferences,
+    groups,
     externalReferences: [...externalRefSet],
   }
 }

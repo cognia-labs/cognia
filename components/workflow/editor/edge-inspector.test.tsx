@@ -97,43 +97,57 @@ describe("EdgeInspector", () => {
     expect(screen.getByTestId("edge-target")).toHaveTextContent("Prompt")
   })
 
-  it("writes the label to both data.label (live) and top-level label (save)", () => {
+  it("writes the label where the canvas reads it and a save keeps it", () => {
     const store = createEditorStore(buildWorkflow())
     act(() => store.getState().setSelectedEdges(["e1"]))
     mount(store)
     act(() => {
       fireEvent.change(screen.getByLabelText("Label"), { target: { value: "retry" } })
     })
-    const e = edgeById(store, "e1")
-    expect(e.label).toBe("retry")
-    expect((e.data as { label?: string }).label).toBe("retry")
+    expect(edgeById(store, "e1").label).toBe("retry")
+    expect(store.getState().toWorkflow().edges[0].label).toBe("retry")
   })
 
   it("clearing the label stores undefined", () => {
     const store = createEditorStore(buildWorkflow())
     act(() => {
       store.getState().setSelectedEdges(["e1"])
-      store.getState().updateEdgeData("e1", { label: "x" })
+      store.getState().updateEdge("e1", { label: "x" })
     })
     mount(store)
     act(() => {
       fireEvent.change(screen.getByLabelText("Label"), { target: { value: "  " } })
     })
-    const e = edgeById(store, "e1")
-    expect(e.label).toBeUndefined()
-    expect((e.data as { label?: string }).label).toBeUndefined()
+    expect(edgeById(store, "e1").label).toBeUndefined()
   })
 
-  it("writes the kind to both data.kind (live) and data.workflowKind (save)", () => {
+  it("writes the kind where the canvas reads it and a save keeps it", () => {
     const store = createEditorStore(buildWorkflow())
     act(() => store.getState().setSelectedEdges(["e1"]))
     mount(store)
     act(() => {
       fireEvent.change(screen.getByTestId("edge-kind-select"), { target: { value: "error" } })
     })
-    const e = edgeById(store, "e1")
-    expect((e.data as { kind?: string }).kind).toBe("error")
-    expect((e.data as { workflowKind?: string }).workflowKind).toBe("error")
+    expect(edgeById(store, "e1").data?.kind).toBe("error")
+    expect(store.getState().toWorkflow().edges[0].data).toEqual({ kind: "error" })
+  })
+
+  // U08: the note reached React Flow's edge and was dropped on the way to the draft.
+  it("saves the note and shows it again after a reload", () => {
+    const store = createEditorStore(buildWorkflow())
+    act(() => store.getState().setSelectedEdges(["e1"]))
+    const { unmount } = mount(store)
+    act(() => {
+      fireEvent.change(screen.getByTestId("edge-comment"), { target: { value: "after review" } })
+    })
+    const saved = store.getState().toWorkflow()
+    expect(saved.edges[0].data).toEqual({ comment: "after review" })
+    unmount()
+
+    const reopened = createEditorStore(saved)
+    act(() => reopened.getState().setSelectedEdges(["e1"]))
+    mount(reopened)
+    expect(screen.getByTestId("edge-comment")).toHaveValue("after review")
   })
 
   it("reverse swaps the edge source and target", () => {

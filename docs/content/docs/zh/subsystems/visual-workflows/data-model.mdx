@@ -235,7 +235,7 @@ export async function deleteWorkflow(id: string): Promise<void> {
 }
 ```
 
-`deleteWorkflow(id)`（`lib/db/workflows.ts:144-165`）拒绝删除内置，记录 v61 同步墓碑，并级联删除 fan-out 订阅。`duplicateWorkflow(id)`（L172-187）以新 id 与 "(copy)" 后缀克隆，始终设 `isBuiltIn:false` 与 `isTemplate:false`，并保留节点 id。`seedBuiltInWorkflows()`（L207-216）批量 put 并打上 `isBuiltIn:true`。辅助函数：`regenerateNodeIds(w)`（L238-252）、`moveWorkflowToFolder` / `moveWorkflowsToFolder`（L263-279）、`addTagToWorkflows`（L283-297）、`getRunCounts(ids)`（L306-321，记忆化 30s）、`getRecentlyFailedWorkflowIds(sinceMs)`（L333-341）。编辑器如何封装这些见 [./editor-store](./editor-store)。
+`deleteWorkflow(id)`（`lib/db/workflows.ts:144-165`）拒绝删除内置，记录 v61 同步墓碑，并级联删除 fan-out 订阅。用户在本进程内新建的工作流都经由 `lib/workflow/remote/host-writes.ts`：`createAuthoredWorkflows` 一次添加多个，要么全部成功要么都不添加；`duplicateAuthoredWorkflow(id)` 以新 id 与 "(copy)" 后缀复制；`saveAuthoredWorkflowAsTemplate(id)` 复制为模板。副本未发布，并保留节点 id。在已配对的客户端上，镜像行与排队发往 Host 的写入处于同一事务，新建与保存（`saveWorkflowThroughHost`）都是如此。`seedBuiltInWorkflows()`（L207-216）批量 put 并打上 `isBuiltIn:true`。辅助函数：`moveWorkflowToFolder` / `moveWorkflowsToFolder`（L263-279）、`addTagToWorkflows`（L283-297）、`getRunCounts(ids)`、`getRecentlyFailedWorkflowIds(sinceMs)`（L333-341）。编辑器如何封装这些见 [./editor-store](./editor-store)。
 
 ## 22 个内置模板
 

@@ -92,7 +92,7 @@ e.dataTransfer.setData("text/plain", entry.kind);
 
 ### 配置派发器
 
-`getNodeConfigComponentForEntry`（`inspector/node-config-registry.tsx:198`）是规范派发器：内置 `REGISTRY`（`Partial<Record<WorkflowNodeKind, NodeConfigComponent>>`，约 70 条映射，`inspector/node-config-registry.tsx:97`）优先命中；否则 `paramsSchema` 驱动 `SchemaForm`（`inspector/node-config-registry.tsx:205`）；再否则 `GenericJsonConfig`。`getNodeConfigComponent(kind)`（`:188`）与 `hasDedicatedConfig`（`:215`）为查找辅助函数。
+`NodeConfigForm`（`inspector/node-config-registry.tsx`）根据步骤的目录条目渲染表单：内置 `REGISTRY`（`Partial<Record<WorkflowNodeKind, NodeConfigComponent>>`，约 70 条映射，`inspector/node-config-registry.tsx:97`）优先命中；否则 `paramsSchema` 驱动 `SchemaForm`；再否则 `GenericJsonConfig`。它是同一个组件，以步骤为 key，因此参数变化时字段焦点保持不变。`hasDedicatedConfig` / `hasDedicatedConfigForEntry` 用于判断某个 kind 或条目是否有表单。
 
 ```ts
 // node-config-registry.tsx:201
@@ -127,7 +127,7 @@ flowchart LR
 
 `inspector/forms/index.tsx`（2538 行）容纳约 70 个就地的按 kind 配置组件（如 `ManualTriggerConfig` `:54`、`CronConfig` `:60`）。`inspector/forms/shared.tsx` 提供 `Field`（盖戳 `data-invalid`，`:53`/`:81`）、`FieldErrorProvider`/`useFieldError`/`useTranslatedError`（`:16`/`:36`）、强制转换器 `readString`/`readNumber`/`readBoolean`（`:115-134`），以及 `patchParam`（`:140`）。`inspector/forms/schema-form.tsx` 为插件节点把 JSON-Schema 转成表单 —— `SchemaForm`（`:521`）、`StringField`（`:99`，enum→Select，format expression/textarea/password/url/email）、`NumberField`（`:217`）、`BooleanField`（`:262`）、`StringArrayField`（`:295`）、`JsonFallbackField`（`:350`）、`ObjectFields`（`:400`，递归 + 播种默认值 `:412-426`）。expression-field 及其它共享控件位于 `inspector/forms/shared/*`（expression-field 记录于 [./expressions-copilot](./expressions-copilot)）。
 
-`EdgeInspector`（memo，`edge-inspector.tsx:264`）编辑 label + kind（`EDGE_KINDS` `:40`）、反向与删除。它执行**双字段写入** —— 顶层 `label` + `data.label`，以及 `data.kind` + `data.workflowKind`（`edge-inspector.tsx:9-15`）—— 使实时渲染与保存均得以保留；`setLabel`（`:95`）、`setKind`（`:108`）、多边批量删除（`:133`）。`BulkNodeInspector`（memo，`bulk-node-inspector.tsx:196`）仅做跨 kind 安全的操作：三态 disabled（`:55-68`）+ 经 `updateNodeDataBatch` 的 notes 应用/清除（单次撤销，`:70`）；按设计 params **不**可批量编辑，批量删除经 `AlertDialog` 确认（`:149`）。
+`EdgeInspector`（memo，`edge-inspector.tsx:264`）编辑 label + kind（`EDGE_KINDS` `:40`）、反向与删除。两者都经由 `updateEdge`：label 存在连线上，kind 与备注存在 `data` 中；`setLabel`（`:95`）、`setKind`（`:108`）、多边批量删除（`:133`）。`BulkNodeInspector`（memo，`bulk-node-inspector.tsx:196`）仅做跨 kind 安全的操作：三态 disabled（`:55-68`）+ 经 `updateNodeDataBatch` 的 notes 应用/清除（单次撤销，`:70`）；按设计 params **不**可批量编辑，批量删除经 `AlertDialog` 确认（`:149`）。
 
 ## 右侧栏
 
@@ -144,7 +144,7 @@ flowchart LR
 
 ## 工作流库
 
-`WorkflowLibrary`（`workflow-library.tsx:56`）是页面编排器。UI 状态来自 `useWorkflowLibraryStore`（`currentFolderId`/`viewMode`/`sort`/`filters`/`query`，`:58-64`）；实时数据使用按文件夹作用域的 `listChildFolders`/`getFolderPath`/`listWorkflowsInFolder` 加上 `getRecentlyFailedWorkflowIds`/`getRunCounts`（`:66-87`）—— 文件夹作用域是主要的性能杠杆。可见集合为 `filterWorkflows` + `sortWorkflows`（`:89`）。文件夹拖放为 `@dnd-kit/core` 的 `DndContext` 配 `pointerWithin`（`:165`）；`handleDragEnd` 读取 `over.folderId`，运行 `resolveDragMoveIds`，再 `moveWorkflowsToFolder`（`:140-153`），配 `DragOverlay`（`:209`）。创建对话框由 `useUIStore.pendingCreateRequest` 驱动（`:114-122`）。
+`WorkflowLibrary`（`workflow-library.tsx:56`）是页面编排器。UI 状态来自 `useWorkflowLibraryStore`（`currentFolderId`/`viewMode`/`sort`/`filters`/`query`，`:58-64`）；实时数据使用按文件夹作用域的 `listChildFolders`/`getFolderPath`/`listWorkflowsInFolder` 加上 `getRecentlyFailedWorkflowIds`/`getRunCounts`（`:66-87`）—— 文件夹作用域是主要的性能杠杆。导入文件时，互相引用的工作流要么一起创建，要么都不创建。可见集合为 `filterWorkflows` + `sortWorkflows`（`:89`）。文件夹拖放为 `@dnd-kit/core` 的 `DndContext` 配 `pointerWithin`（`:165`）；`handleDragEnd` 读取 `over.folderId`，运行 `resolveDragMoveIds`，再 `moveWorkflowsToFolder`（`:140-153`），配 `DragOverlay`（`:209`）。创建对话框由 `useUIStore.pendingCreateRequest` 驱动（`:114-122`）。
 
 ```mermaid
 flowchart TD

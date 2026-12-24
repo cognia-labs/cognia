@@ -1,51 +1,48 @@
 "use client"
 
 /**
- * The mobile editor's runs: the top bar's Run, and the editor store's
- * "Run from here" / "Run only this node" requests that the long-press sheet
- * and the Inspector's Run step make.
+ * An editor's runs: its Run button, and the store's "Run from here" and "Run
+ * only this step" requests that menus, toolbars and the inspector make.
  *
- * Those requests used to be consumed only by the desktop canvas, which the
- * mobile editor never mounts, so on a phone they closed the sheet and did
- * nothing. This hook consumes them the way the desktop canvas does, and runs
- * every one as a draft preview through `startEditorPreviewRun`: on the Host's
- * saved copy when the phone is paired, locally on a standalone phone. A run
- * that started opens its run detail.
+ * Both editors run through this hook, so both run the same thing: a preview of
+ * what is on screen, on the Host's saved copy when this client is paired and
+ * in this process otherwise (`startEditorPreviewRun`). What happens with a run
+ * that started is up to the shell: `onStarted`.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import type { AskRunInputs } from "@/components/workflow/editor/run-inputs"
-import { impact } from "@/lib/capacitor/haptics"
+import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import {
   startEditorPreviewRun,
+  type EditorPreviewOutcome,
   type EditorPreviewRequest,
 } from "@/lib/workflow/remote/editor-preview-run"
-import { workflowRunHref } from "@/lib/workflow/runs/run-href"
+import type { AskRunInputs } from "./run-inputs"
 
-export interface UseMobilePreviewRunOptions {
-  /** Blocking diagnostics stopped the run; show where they are. */
-  onBlocked?: () => void
+export type StartedPreview = Extract<EditorPreviewOutcome, { status: "started" }>
+
+export interface UsePreviewRunOptions {
   /** Asks for the workflow's start inputs. */
   askInputs: AskRunInputs
+  /** Blocking diagnostics stopped the run; show where they are. */
+  onBlocked?: () => void
+  /** The run exists. The editor counts as running until this settles. */
+  onStarted: (run: StartedPreview) => void | Promise<void>
 }
 
-export interface MobilePreviewRun {
+export interface PreviewRun {
   running: boolean
   run: (request: EditorPreviewRequest) => Promise<void>
 }
 
-export function useMobilePreviewRun(
-  store: EditorStore,
-  options: UseMobilePreviewRunOptions
-): MobilePreviewRun {
-  const t = useTranslations("mobile.workflow.editor")
+export function usePreviewRun(store: EditorStore, options: UsePreviewRunOptions): PreviewRun {
+  const t = useTranslations("workflows.previewRun")
+  const tToast = useTranslations("workflows.canvasToast")
   const tDiag = useTranslations("workflows.diagnostics")
-  const router = useRouter()
   const [running, setRunning] = useState(false)
   // The state drives the button; the ref refuses a second run started in the
   // same tick, before React has re-rendered with `running`.
@@ -61,8 +58,16 @@ export function useMobilePreviewRun(
       runningRef.current = true
       setRunning(true)
       try {
-        const { askInputs } = optionsRef.current
-        const outcome = await startEditorPreviewRun(store, request, { askInputs })
+        const outcome = await startEditorPreviewRun(store, request, {
+          askInputs: optionsRef.current.askInputs,
+          persist: async (editor) => {
+            const saved = await persistEditorWorkflow(editor)
+            if (saved.triggerRegistration && !saved.triggerRegistration.ok) {
+              toast.error(tToast("triggerRegistrationFailed"))
+            }
+            return saved
+          },
+        })
         switch (outcome.status) {
           case "cancelled":
             return
@@ -74,36 +79,33 @@ export function useMobilePreviewRun(
             optionsRef.current.onBlocked?.()
             return
           case "host-pending":
-            toast.message(t("previewHostPending"))
+            toast.message(t("hostPending"))
             return
           case "refused":
             toast.error(
               outcome.reason === "host_write_refused"
-                ? t("previewSaveRefused", { detail: outcome.detail })
-                : t("previewRefused", { detail: outcome.detail })
+                ? t("saveRefused", { detail: outcome.detail })
+                : t("refused", { detail: outcome.detail })
             )
             return
           case "started":
             if (outcome.warningCount > 0) {
               toast.warning(tDiag("runWithWarnings", { count: outcome.warningCount }))
             }
-            void impact("light")
-            toast.success(t("previewStarted"))
-            router.push(workflowRunHref(outcome.workflowId, outcome.runId))
-            return
+            await optionsRef.current.onStarted(outcome)
         }
       } catch (err) {
-        toast.error(t("previewFailed", { message: err instanceof Error ? err.message : String(err) }))
+        toast.error(t("failed", { message: err instanceof Error ? err.message : String(err) }))
       } finally {
         runningRef.current = false
         setRunning(false)
       }
     },
-    [store, router, t, tDiag]
+    [store, t, tToast, tDiag]
   )
 
   // Each request is cleared before it runs, so the slot is free for the next
-  // one; a request made while a run is starting is dropped, as on desktop.
+  // one; a request made while a run is starting is dropped.
   const requestedRunFromStepId = store((s) => s.requestedRunFromStepId)
   useEffect(() => {
     if (!requestedRunFromStepId) return

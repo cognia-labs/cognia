@@ -3,6 +3,7 @@ import type {
   WorkflowNodeGroupInterface,
 } from "@cognia/plugin-sdk/templates"
 import type { RFWorkflowEdge, RFWorkflowNode } from "@/lib/workflow/editor/react-flow-converter"
+import { remapNodeReferences } from "@/lib/workflow/definition/node-references"
 import { materializeWorkflowNodeGroup } from "./materialize"
 
 interface NodeGroupInstanceRef {
@@ -80,7 +81,10 @@ export function planNodeGroupUpgrade(
       currentNode &&
       (currentNode.data.kind !== targetNode.type ||
         currentNode.data.typeVersion !== targetNode.typeVersion ||
-        JSON.stringify(currentNode.data.params) !== JSON.stringify(targetNode.data.params ?? {}))
+        // The definition names its steps by their own ids, the instance by the
+        // ids it was inserted with.
+        JSON.stringify(remapNodeReferences(currentNode.data.params, inverse)) !==
+          JSON.stringify(targetNode.data.params ?? {}))
     )
   })
   const blockers: string[] = []
@@ -160,6 +164,7 @@ export function applyNodeGroupUpgrade(
     ...node,
     id: generatedToDesired.get(node.id)!,
     parentId: node.parentId ? generatedToDesired.get(node.parentId) : node.parentId,
+    data: { ...node.data, params: remapNodeReferences(node.data.params, generatedToDesired) },
   }))
   const currentChildIds = new Set(Object.values(current.sourceNodeIds))
   const inverseCurrent = new Map(

@@ -14,8 +14,6 @@ import type {
   WorkflowRow,
   WorkflowRunRow,
   WorkflowSettings,
-  WorkflowEdge,
-  WorkflowNode,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
@@ -53,7 +51,7 @@ function nowMs(): number {
  * authoritative: a temporarily unavailable runtime must not roll back the
  * Dexie write, and startup reconciliation will retry the projection.
  */
-async function projectPersistedWorkflowTriggers(
+export async function projectPersistedWorkflowTriggers(
   workflow: VisualWorkflow
 ): Promise<WorkflowTriggerProjectionResult> {
   try {
@@ -129,20 +127,14 @@ export interface CreateWorkflowOptions extends WorkflowProjectionOptions {
   id?: string
 }
 
-export async function createWorkflow(
-  draft: WorkflowDraft,
-  options: CreateWorkflowOptions = {}
-): Promise<WorkflowRow> {
-  if (options.id !== undefined) {
-    if (!WORKFLOW_ID_PATTERN.test(options.id)) {
-      throw new Error(`createWorkflow: invalid workflow id ${JSON.stringify(options.id)}`)
-    }
-    const existing = await getDb().workflows.get(options.id)
-    if (existing) return existing
+/** The row a draft becomes, under `id` or a new one. Nothing is written. */
+export function buildWorkflowRow(draft: WorkflowDraft, id = newWorkflowId()): WorkflowRow {
+  if (!WORKFLOW_ID_PATTERN.test(id)) {
+    throw new Error(`createWorkflow: invalid workflow id ${JSON.stringify(id)}`)
   }
   const now = nowMs()
-  const workflow: VisualWorkflow = {
-    id: options.id ?? newWorkflowId(),
+  return {
+    id,
     schemaVersion: 2,
     name: draft.name.trim() || "Untitled workflow",
     description: draft.description,
@@ -170,6 +162,17 @@ export async function createWorkflow(
     viewport: draft.viewport ?? { x: 0, y: 0, zoom: 1 },
     interface: draft.interface,
     published: undefined,
+  }
+}
+
+export async function createWorkflow(
+  draft: WorkflowDraft,
+  options: CreateWorkflowOptions = {}
+): Promise<WorkflowRow> {
+  const workflow = buildWorkflowRow(draft, options.id)
+  if (options.id !== undefined) {
+    const existing = await getDb().workflows.get(options.id)
+    if (existing) return existing
   }
   await getDb().workflows.put(workflow)
   const triggerRegistration = await projectPersistedWorkflowTriggers(workflow)
@@ -320,34 +323,6 @@ export async function deleteWorkflow(id: string): Promise<void> {
 }
 
 /**
- * Clone a workflow (built-in or otherwise) into a new editable copy. The copy
- * is never marked built-in regardless of the source, and node ids are
- * preserved (callers wishing to reset ids can call `regenerateNodeIds`).
- */
-export async function duplicateWorkflow(id: string): Promise<WorkflowRow> {
-  const source = await getDb().workflows.get(id)
-  if (!source) throw new Error(`Workflow ${id} not found`)
-  const now = nowMs()
-  const copy: VisualWorkflow = {
-    ...source,
-    id: newWorkflowId(),
-    name: `${source.name} (copy)`,
-    isBuiltIn: false,
-    isTemplate: false,
-    published: undefined,
-    // Duplicating a derived workflow is how it is detached (ADR-0254 §2):
-    // the copy is an ordinary, editable workflow that no longer follows it.
-    derivedFrom: undefined,
-    readOnly: undefined,
-    createdAt: now,
-    updatedAt: now,
-  }
-  await getDb().workflows.put(copy)
-  await projectPersistedWorkflowTriggers(copy)
-  return copy
-}
-
-/**
  * Write a workflow compiled from a playbook (ADR-0254 §2). This is the one
  * write a read-only row accepts: the compiler owns it. The row keeps its
  * creation time, folder and the tags a person added across recompiles, so
@@ -417,28 +392,6 @@ function cloneSettings(s: WorkflowSettings): WorkflowSettings {
   }
 }
 
-/**
- * Returns a fresh copy of the workflow with new node ids assigned. Used by
- * the editor's "Duplicate workflow" path when the caller wants a graph that
- * can coexist with the original on the same canvas (rare; most duplicates
- * keep ids).
- */
-export function regenerateNodeIds(w: VisualWorkflow): VisualWorkflow {
-  const idMap = new Map<string, string>()
-  const fresh = (): string => "n_" + Math.random().toString(36).slice(2, 10)
-  const nodes: WorkflowNode[] = w.nodes.map((n) => {
-    const next = fresh()
-    idMap.set(n.id, next)
-    return { ...n, id: next }
-  })
-  const edges: WorkflowEdge[] = w.edges.map((e) => ({
-    ...e,
-    source: idMap.get(e.source) ?? e.source,
-    target: idMap.get(e.target) ?? e.target,
-  }))
-  return { ...w, nodes, edges }
-}
-
 // ── Library organization (ADR-0011 library upgrade) ──────────────────────────
 
 /** Workflows directly in a folder. Unsorted — the library store applies the
@@ -497,33 +450,20 @@ export async function addTagToWorkflows(ids: string[], tag: string): Promise<voi
   })
 }
 
-// Per-workflow run counts feed the "most runs" library sort. The count query
-// hits the `workflowId` index on `workflowRuns`, but firing one count per card
-// on every keystroke is wasteful, so results are memoized for a short window.
-// Only the runCount sort path calls this; the other four sorts never pay for it.
-const RUN_COUNT_TTL_MS = 30_000
-let runCountCache: { at: number; counts: Map<string, number> } | null = null
-
+/**
+ * Runs per workflow, counted on the `workflowId` index. Callers read it through
+ * a live query keyed on the workflows they show, which recounts when those or
+ * their runs change.
+ */
 export async function getRunCounts(ids: string[]): Promise<Map<string, number>> {
-  if (ids.length === 0) return new Map()
-  const now = nowMs()
-  if (runCountCache && now - runCountCache.at < RUN_COUNT_TTL_MS) {
-    return runCountCache.counts
-  }
-  const db = getDb()
-  const counts = new Map<string, number>()
-  await Promise.all(
-    ids.map(async (id) => {
-      counts.set(id, await db.workflowRuns.where("workflowId").equals(id).count())
-    })
+  const { workflowRuns } = getDb()
+  return new Map(
+    await Promise.all(
+      ids.map(
+        async (id) => [id, await workflowRuns.where("workflowId").equals(id).count()] as const
+      )
+    )
   )
-  runCountCache = { at: now, counts }
-  return counts
-}
-
-/** Test seam — drop the run-count memo so a fresh count is fetched. */
-export function __resetRunCountCacheForTesting(): void {
-  runCountCache = null
 }
 
 /**
@@ -949,24 +889,6 @@ export async function listChildWorkflowRuns(
     })
 
   return [...byId.values()].sort((a, b) => a.startedAt - b.startedAt)
-}
-
-/**
- * Clone a workflow into a reusable template copy (`isTemplate: true`). Reuses
- * {@link createWorkflow}, which mints a fresh workflow id; node ids are scoped
- * per-workflow so they need no regeneration. Throws if the source is missing.
- */
-export async function saveWorkflowAsTemplate(id: string): Promise<WorkflowRow> {
-  const source = await getDb().workflows.get(id)
-  if (!source) throw new Error(`Workflow ${id} not found`)
-  return createWorkflow({
-    ...source,
-    name: `${source.name} (template)`,
-    isTemplate: true,
-    // Publication is identity-bearing state tied to the source workflow id
-    // and stable tool name. The reusable interface is copied; the template
-    // must be explicitly published after instantiation.
-  })
 }
 
 /**

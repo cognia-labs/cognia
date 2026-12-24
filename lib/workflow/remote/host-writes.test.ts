@@ -13,9 +13,13 @@ jest.mock("./write-authority", () => ({ workflowWriteAuthority: () => writeAutho
 import {
   awaitWorkflowHostWritesSettled,
   createAuthoredWorkflow,
+  createAuthoredWorkflows,
+  duplicateAuthoredWorkflow,
+  saveAuthoredWorkflowAsTemplate,
   pendingWorkflowHostWriteIds,
   queueWorkflowCreateOnHost,
   queueWorkflowSaveOnHost,
+  saveWorkflowThroughHost,
   workflowDefinitionPayload,
   workflowHostChannel,
 } from "./host-writes"
@@ -167,10 +171,148 @@ describe("createAuthoredWorkflow", () => {
     })
   })
 
-  it("removes the mirror row again when the Host write cannot be queued", async () => {
+  it("keeps the id a caller already refers to", async () => {
+    const row = await createAuthoredWorkflow({ name: "Imported" }, { id: "wf_chosen" })
+    expect(row.id).toBe("wf_chosen")
+    expect((await getDb().mobileOutboundQueue.toArray())[0].payload).toMatchObject({
+      id: "wf_chosen",
+    })
+  })
+
+  it("creates no mirror row when the Host write cannot be queued", async () => {
     // Outside any routed Host the queue refuses to take the job.
     clearActiveRuntimeTargetContext()
     await expect(createAuthoredWorkflow({ name: "Orphan" })).rejects.toThrow()
     expect(await getDb().workflows.count()).toBe(0)
+  })
+})
+
+describe("createAuthoredWorkflows", () => {
+  it.each(["local", "host"] as const)(
+    "creates none of a group when one cannot be created (%s)",
+    async (authority) => {
+      writeAuthority = authority
+      await createAuthoredWorkflow({ name: "Taken" }, { id: "wf_taken" })
+      const [rowsBefore, jobsBefore] = await Promise.all([
+        getDb().workflows.count(),
+        getDb().mobileOutboundQueue.count(),
+      ])
+      await expect(
+        createAuthoredWorkflows([
+          { id: "wf_parent", draft: { name: "Parent" } },
+          { id: "wf_taken", draft: { name: "Child" } },
+        ])
+      ).rejects.toThrow()
+      expect(await getDb().workflows.count()).toBe(rowsBefore)
+      expect(await getDb().mobileOutboundQueue.count()).toBe(jobsBefore)
+    }
+  )
+})
+
+describe("copying a workflow", () => {
+  const source = workflow({
+    id: "wf_builtin_z",
+    name: "Original",
+    complexity: "intermediate",
+    variables: { REGION: "us" },
+    pinData: { n1: { sample: 1 } },
+    staticData: { cursor: 3 },
+    interface: { inputSchema: { type: "object" } },
+    tags: ["x"],
+    nodes: [
+      {
+        id: "n1",
+        type: "trigger.manual",
+        typeVersion: 1,
+        position: { x: 0, y: 0 },
+        data: { label: "Start", params: {} },
+      },
+    ],
+  })
+
+  it.each([
+    [duplicateAuthoredWorkflow, { name: "Original (copy)", isTemplate: false }],
+    [saveAuthoredWorkflowAsTemplate, { name: "Original (template)", isTemplate: true }],
+  ])(
+    "makes an ordinary, unpublished workflow of any other, and tells the Host",
+    async (copy, as) => {
+      await getDb().workflows.put({
+        ...source,
+        isBuiltIn: true,
+        isTemplate: !as.isTemplate,
+        readOnly: true,
+        published: { at: 1, toolName: "wf_original" },
+      })
+      const made = await copy(source.id)
+      expect(made).toMatchObject({
+        ...as,
+        isBuiltIn: false,
+        complexity: source.complexity,
+        variables: source.variables,
+        pinData: source.pinData,
+        staticData: source.staticData,
+        interface: source.interface,
+        tags: source.tags,
+        nodes: source.nodes,
+      })
+      expect(made.id).not.toBe(source.id)
+      expect(made.published).toBeUndefined()
+      expect(made.readOnly).toBeUndefined()
+      expect(await getDb().workflows.get(made.id)).toBeDefined()
+      expect((await getDb().mobileOutboundQueue.toArray())[0]).toMatchObject({
+        command: "workflow_create",
+        payload: { id: made.id },
+      })
+    }
+  )
+
+  it("refuses a workflow that is not there", async () => {
+    await expect(duplicateAuthoredWorkflow("wf_missing")).rejects.toThrow(/not found/)
+  })
+})
+
+describe("saveWorkflowThroughHost", () => {
+  it("moves the mirror and queues the same definition", async () => {
+    const row = await createAuthoredWorkflow({ name: "Phone draft" })
+    const saved = await saveWorkflowThroughHost(
+      { ...row, name: "Renamed" },
+      { expectedUpdatedAt: row.updatedAt }
+    )
+    expect(saved.workflow.updatedAt).toBeGreaterThan(row.updatedAt)
+    expect((await getDb().workflows.get(row.id))?.name).toBe("Renamed")
+    const queued = await getDb().mobileOutboundQueue.toArray()
+    expect(queued.map((job) => job.command).sort()).toEqual(["workflow_create", "workflow_update"])
+    expect(queued.find((job) => job.command === "workflow_update")?.payload).toMatchObject({
+      id: row.id,
+      patch: { name: "Renamed" },
+    })
+  })
+
+  // The mirror used to move alone, so the retry conflicted with its own save.
+  it("leaves the mirror as it was when the write cannot be queued, so the same save can be retried", async () => {
+    const row = await createAuthoredWorkflow({ name: "Phone draft" })
+    const save = () =>
+      saveWorkflowThroughHost({ ...row, name: "Renamed" }, { expectedUpdatedAt: row.updatedAt })
+
+    // Outside any routed Host the queue refuses to take the job.
+    clearActiveRuntimeTargetContext()
+    await expect(save()).rejects.toThrow()
+    expect(await getDb().workflows.get(row.id)).toMatchObject({
+      name: "Phone draft",
+      updatedAt: row.updatedAt,
+    })
+
+    setActiveRuntimeTargetContext(scope.accountId, scope.targetId)
+    await expect(save()).resolves.toMatchObject({ workflow: { name: "Renamed" } })
+  })
+
+  it("refuses to write over a mirror that moved on, and queues nothing", async () => {
+    const row = await createAuthoredWorkflow({ name: "Phone draft" })
+    await getDb().workflows.update(row.id, { updatedAt: row.updatedAt + 5 })
+    await getDb().mobileOutboundQueue.clear()
+    await expect(
+      saveWorkflowThroughHost(row, { expectedUpdatedAt: row.updatedAt })
+    ).rejects.toMatchObject({ name: "WorkflowSaveConflictError" })
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
   })
 })

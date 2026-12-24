@@ -361,8 +361,9 @@ describe("SettingsTab", () => {
       workflowInterface,
       created: true,
       skillId: "skill_wf",
+      draft: { from: 1, to: 20 },
     })
-    unpublishWorkflow.mockResolvedValue(undefined)
+    unpublishWorkflow.mockResolvedValue({ draft: { from: 20, to: 30 } })
     const store = mount()
 
     fireEvent.click(screen.getByTestId("workflow-publish-button"))
@@ -374,6 +375,7 @@ describe("SettingsTab", () => {
     })
     expect(store.getState().baseWorkflow.interface).toEqual(workflowInterface)
     expect(store.getState().dirty).toBe(false)
+    expect(store.getState().savedAt).toBe(20)
 
     fireEvent.click(screen.getByText("Unpublish"))
 
@@ -381,5 +383,6 @@ describe("SettingsTab", () => {
     expect(store.getState().baseWorkflow.published).toBeUndefined()
     expect(store.getState().baseWorkflow.interface).toBeUndefined()
     expect(store.getState().dirty).toBe(false)
+    expect(store.getState().savedAt).toBe(30)
   })
 })

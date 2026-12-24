@@ -1239,6 +1239,9 @@
         "label": "Dataset id",
         "placeholder": "evds_…"
       },
+      "judgeModel": {
+        "hint": "Leave empty to use the judge from the evaluation settings."
+      },
       "k": {
         "hint": "Repetitions per case for pass^k reliability.",
         "label": "Repetitions (k)"
@@ -1248,9 +1251,8 @@
         "label": "Run label"
       },
       "model": {
-        "hint": "Chat target model id.",
-        "label": "Model",
-        "placeholder": "claude-opus-4-8"
+        "hint": "The model that answers the cases. There is no default, so choose one.",
+        "label": "Model"
       },
       "scorerIds": {
         "hint": "Comma-separated scorer ids. Empty = all scorers.",

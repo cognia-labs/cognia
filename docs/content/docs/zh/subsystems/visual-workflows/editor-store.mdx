@@ -71,7 +71,7 @@ description: 每个工作流独立的 Zustand+zundo 编辑器 store、带拖拽�
 | `updateNodeData` | `store.ts:551` | 对单个节点的 `data` 浅合并 |
 | `updateNodeDataBatch` | `store.ts:560` | 一次 set 内多节点 data 补丁 |
 | `connect` | `store.ts:571` | 加连线；id 前缀 `e_` + `nanoid(8)` `store.ts:572` |
-| `updateEdgeData` / `replaceEdge` / `removeEdges` | `store.ts:585` / `598` / `608` | 连线编辑 |
+| `updateEdge` / `replaceEdge` / `removeEdges` | `store.ts:585` / `598` / `608` | 连线编辑 |
 | `duplicateNodes` / `pasteFromEnvelope` | `store.ts:692` / `706` | 效率类插入 |
 | `applyProposalOps` | `store.ts:719` | 应用 AI 批量（见 [./expressions-copilot](./expressions-copilot)） |
 | `groupSelected` | `store.ts:880` | 包裹选区；**先**插入分组节点 `store.ts:905` |
@@ -143,7 +143,7 @@ flowchart LR
 
 ## 信封、生命周期与运行状态
 
-信封变更器 `setName`/`setDescription`/`setSettings`/`setVariables`/`setCredentials` 跨越 `store.ts:622-649`；`pinNodeData`/`unpinNodeData`（`store.ts:650-665`）将固件存于 `baseWorkflow.pinData`。生命周期：`loadWorkflow` `store.ts:667`（重置 + 清空历史）、`toWorkflow` `store.ts:684`、`markSaved`/`resetDirty` `store.ts:689-690`。运行状态 setter **不**可撤销：`setRunStatus`/`setRunStatusBatch`/`clear` `store.ts:920-926`、`setValidation`/`Batch`/`clear` `store.ts:928-938`、`setLastRunByStepId` `store.ts:939`、`revalidateNode` `store.ts:947`、`revalidateAll` `store.ts:967`。选区位于 `store.ts:618-620`，`selectAll` 位于 `store.ts:912`。
+信封变更器 `setName`/`setDescription`/`setSettings`/`setVariables`/`setCredentials` 跨越 `store.ts:622-649`；`pinNodeData`/`unpinNodeData`（`store.ts:650-665`）将固件存于 `baseWorkflow.pinData`；复现某次运行期间，步骤的固定样本属于 `reproSession`，预览会使用它，保存从不写入。生命周期：`loadWorkflow` `store.ts:667`（重置 + 清空历史）、`toWorkflow` `store.ts:684`、`markSaved`/`resetDirty` `store.ts:689-690`。运行状态 setter **不**可撤销：`setRunStatus`/`setRunStatusBatch`/`clear` `store.ts:920-926`、`setValidation`/`Batch`/`clear` `store.ts:928-938`、`setLastRunByStepId` `store.ts:939`、`revalidateNode` `store.ts:947`、`revalidateAll` `store.ts:967`。选区位于 `store.ts:618-620`，`selectAll` 位于 `store.ts:912`。
 
 ## 每工作流 store 注册
 
@@ -208,7 +208,7 @@ if (target.data.kind.startsWith("trigger."))
 
 ## 剪贴板、对齐与套索
 
-`clipboard.ts` 使用格式 `cognia.workflow.clipboard.v1`（`clipboard.ts:16`）。`cloneNodesAndEdges(...,offset={x:24,y:24})`（`clipboard.ts:46`）重映射 id、丢弃子集外的连线、剥离 `selected`/`dragging`；`buildClipboardEnvelope`（`:89`）、`serializeClipboard`（`:106`）、`parseClipboard`（`:116`，畸形时返回 `null`）、`rehydrateFromEnvelope`（`:134`）、`selectionBounds`（`:151`）。
+`clipboard.ts` 使用格式 `cognia.workflow.clipboard.v1`（`clipboard.ts:16`）。`cloneNodesAndEdges(...,offset={x:24,y:24})`（`clipboard.ts:46`）复制容器时连同其内容一起复制，重映射 id 并同步改写引用它们的表达式（`definition/node-references.ts`）、丢弃子集外的连线、剥离 `selected`/`dragging`；`buildClipboardEnvelope`（`:89`）、`serializeClipboard`（`:106`）、`parseClipboard`（`:116`，畸形时返回 `null`）、`rehydrateFromEnvelope`（`:134`）、`selectionBounds`（`:151`）。
 
 `align-distribute.ts`：`computeAlign(rects,op)`（`align-distribute.ts:29`）需 ≥2 且对齐到包围盒；`computeDistribute(rects,axis)`（`:68`）需 ≥3 且均衡间隙。
 
@@ -246,7 +246,7 @@ export function resolveEffectiveTier(tier, opts): ResolvedPerformanceTier {
 
 `viewport-bookmarks-db.ts`：`WorkflowViewportBookmarkRow`（`:20`，id `vb_` + `nanoid`），含 `listBookmarks`（`:34`，`[workflowId+createdAt]` 索引）、`saveBookmark`（`:45`）、`deleteBookmark`（`:63`）、`renameBookmark`（`:67`）。`node-icons.ts` 映射约 40 种 kind（`ICONS` `:40`），带 `FALLBACK_NODE_ICON = WorkflowIcon`（`:82`）与 `getNodeIcon`（`:84`）。`export-image.ts` 限制在 `MIN_DIMENSION 512` / `MAX_DIMENSION 4096`（`:16-17`）；`renderWorkflowImageCanvas`（`:39`）串联 `getNodesBounds → getViewportForBounds → html2canvas` 作用于 `.react-flow__viewport`，并经 `onclone` 在**克隆**的 DOM 上施加自适应变换（默认 padding `0.12`）；`exportWorkflowImage`（`:69`）、`renderWorkflowImageBlob`（`:83`）。
 
-`persistEditorWorkflow(store)`（`persist-workflow.ts:19`）执行 `toWorkflow → replaceWorkflow → syncWorkflowTriggers`（仅 Tauri，空操作）`→ markSaved → revalidateAll`，且**绝不**因校验而阻塞。`workflow-json.ts`：`safeFileName`（`:9`）、`downloadWorkflowJson`（`:14`）、`parseWorkflowImport`（`:31`，浅校验，抛出可读错误并保留既有 id）。
+`persistEditorWorkflow(store)`（`persist-workflow.ts:19`）执行 `toWorkflow → replaceWorkflow → markSaved → revalidateAll`（在已配对的客户端上以 `saveWorkflowThroughHost` 代替 `replaceWorkflow`），返回已保存的修订号，且**绝不**因校验而阻塞。发布时会指明该修订号（`expectedUpdatedAt`）：此后在别处保存过的草稿会被拒绝，`syncPublication` 再把编辑器推进到发布所写入的修订号。`workflow-json.ts`：`safeFileName`（`:9`）、`downloadWorkflowJson`（`:14`）、`parseWorkflowImport`（浅校验，抛出可读错误）、`importWorkflowJson`（替换当前打开的图与设置，撤销一次即可恢复；工作流保留自身身份）。
 
 ## 注意事项
 

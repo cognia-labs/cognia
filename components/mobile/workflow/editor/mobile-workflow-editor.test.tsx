@@ -3,7 +3,7 @@
  */
 import "fake-indexeddb/auto"
 import "@testing-library/jest-dom"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
@@ -149,7 +149,8 @@ jest.mock("@/components/workflow/editor/derived-workflow-banner", () => ({
 }))
 
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { MobileWorkflowEditor } from "./mobile-workflow-editor"
+import { useWorkflowEditorStore } from "@/hooks/workflow/use-workflow-editor-store"
+import { MobileWorkflowEditor as Editor } from "./mobile-workflow-editor"
 
 function buildWorkflow(): VisualWorkflow {
   return {
@@ -188,6 +189,20 @@ beforeEach(() => {
   capturedStore = null
   fitViewMock.mockReset()
 })
+
+/** The editor over a workflow, with the store its route gives it. */
+function MobileWorkflowEditor({
+  workflow,
+  onReady,
+  initialTemplateId,
+}: {
+  workflow: VisualWorkflow
+  onReady?: () => void
+  initialTemplateId?: string
+}) {
+  const store = useWorkflowEditorStore({ workflow, initialTemplateId })
+  return <Editor store={store} onReady={onReady} />
+}
 
 /**
  * `TooltipProvider` is mounted once in `app/layout.tsx`, so every surface gets
@@ -228,6 +243,29 @@ describe("<MobileWorkflowEditor /> — a workflow compiled from a playbook (ADR-
   })
 })
 
+describe("<MobileWorkflowEditor /> — reproducing a run", () => {
+  it("shows whose samples the previews use until the user leaves them", () => {
+    renderEditor()
+    expect(screen.queryByTestId("workflow-repro-banner")).toBeNull()
+    act(() =>
+      capturedStore!.getState().applyReproSession({
+        workflowId: "wf_edit",
+        sourceRunId: "run_1",
+        sourceRunStatus: "failed",
+        sourceRunStartedAt: 1,
+        pinnedNodeIds: ["n1"],
+        pinData: { n1: { sample: 1 } },
+        redactedCount: 0,
+        redactionConfirmed: true,
+        stagedAt: 1,
+      })
+    )
+    expect(screen.getByTestId("workflow-repro-banner")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("workflow-repro-exit"))
+    expect(screen.queryByTestId("workflow-repro-banner")).toBeNull()
+  })
+})
+
 describe("<MobileWorkflowEditor />", () => {
   it("acknowledges readiness when the mobile flow instance is committed", () => {
     const onReady = jest.fn()
@@ -235,6 +273,15 @@ describe("<MobileWorkflowEditor />", () => {
     expect(onReady).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId("do-init"))
     expect(onReady).toHaveBeenCalledTimes(1)
+  })
+
+  it("opens the workbench for a template the route asked for", () => {
+    render(
+      <TooltipProvider>
+        <MobileWorkflowEditor workflow={buildWorkflow()} initialTemplateId="tpl" />
+      </TooltipProvider>
+    )
+    expect(screen.getByTestId("workbench-sidebar")).toHaveAttribute("data-drawer-open", "true")
   })
 
   it("defaults to read mode with the FAB hidden", () => {

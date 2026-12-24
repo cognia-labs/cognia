@@ -8,11 +8,15 @@
  * `workflow.published`, and registers a `kind:"workflow"` skill that exposes
  * the graph as the `wf_run_workflow_typed` tool. Unpublishing reverses both.
  *
- * What gets published is exactly what is saved: unsaved edits are saved first
- * (`saveDraft`), and when an edit lands while that save is in flight nothing
- * is published, because the saved row would not be what the editor shows. The
+ * What gets published is exactly what the editor shows: unsaved edits are saved
+ * first (`saveDraft`), nothing is published when an edit lands while that save
+ * is in flight, and publishing names the revision the editor holds, so a
+ * version saved elsewhere meanwhile is refused instead of published unseen. The
  * publish gate (`assertWorkflowPublishable`) refuses graphs the Problems panel
  * reports errors for; the refusal is shown here and opens that panel.
+ *
+ * A publication stands once it is committed. Triggers that could not be
+ * registered for it are reported next to it, with a retry of just that.
  *
  * Version history stays available after unpublishing: the versions are kept,
  * and viewing, exporting or restoring one to the draft does not need an active
@@ -41,11 +45,19 @@ import {
   promoteWorkflowStagingToProduction,
   publishWorkflow,
   publishWorkflowToStaging,
+  registerDeployedTriggers,
   rollbackWorkflow,
   unpublishWorkflow,
 } from "@/lib/workflow/publish/publish-workflow"
 import { WORKFLOW_EVAL_FAILURES, workflowEvaluation } from "@/lib/workflow/quality/deployment-gate"
 import { isWorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
+import type {
+  DraftRevisionStep,
+  PublishOptions,
+} from "@/lib/workflow/publish/publication-lifecycle"
+import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
+import type { WorkflowTriggerProjectionResult } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
+import { workflowWriteAuthority } from "@/lib/workflow/remote/write-authority"
 import {
   evaluateWorkflowPromotionPreflight,
   isWorkflowPromotionBlockedError,
@@ -80,33 +92,62 @@ function preflightBadgeVariant(
   return "outline"
 }
 
-export function WorkflowPublishSection({
+export function WorkflowPublishSection(props: WorkflowPublishSectionProps) {
+  const t = useTranslations("workflowEditor.settings.publish")
+  // The Host owns the workflow and its deployments; what this client holds is
+  // a copy of the draft, and a version minted from it would run nowhere.
+  if (workflowWriteAuthority() === "host") {
+    return (
+      <div className="space-y-2" data-testid="workflow-publish-on-host">
+        {props.published ? (
+          <p className="text-xs">
+            {t("publishedAs")}{" "}
+            <code className="rounded bg-muted px-1 py-0.5">{props.published.toolName}</code>
+          </p>
+        ) : null}
+        <p className="text-[11px] text-muted-foreground">{t("onHost")}</p>
+      </div>
+    )
+  }
+  return <LocalPublishSection {...props} />
+}
+
+interface WorkflowPublishSectionProps {
+  workflowId: string
+  published?: WorkflowPublication
+  /** The editor holds edits the saved row does not have. */
+  dirty?: boolean
+  /** The saved revision the editor holds. */
+  savedAt?: number | null
+  promotionGate?: WorkflowPromotionGatePolicy
+  onPromotionGateChange?: (next: WorkflowPromotionGatePolicy) => void
+  /** Persist the editor; reports whether an edit landed during the write. */
+  saveDraft?: () => Promise<{ editedDuringSave: boolean; updatedAt: number }>
+  onPublicationChange: (
+    published: WorkflowPublication | undefined,
+    workflowInterface: WorkflowInterface | undefined,
+    draft?: DraftRevisionStep
+  ) => void
+  onDraftRestored?: (workflow: VisualWorkflow) => void
+  /** Show the saved workflow in place of what the editor holds. */
+  onReload?: (workflow: VisualWorkflow) => void
+  /** The publish gate refused the graph; the host shows where. */
+  onPublishBlocked?: () => void
+}
+
+function LocalPublishSection({
   workflowId,
   published,
   dirty = false,
+  savedAt,
   promotionGate,
   onPromotionGateChange,
   saveDraft,
   onPublicationChange,
   onDraftRestored,
+  onReload,
   onPublishBlocked,
-}: {
-  workflowId: string
-  published?: WorkflowPublication
-  /** The editor holds edits the saved row does not have. */
-  dirty?: boolean
-  promotionGate?: WorkflowPromotionGatePolicy
-  onPromotionGateChange?: (next: WorkflowPromotionGatePolicy) => void
-  /** Persist the editor; reports whether an edit landed during the write. */
-  saveDraft?: () => Promise<{ editedDuringSave: boolean }>
-  onPublicationChange: (
-    published?: WorkflowPublication,
-    workflowInterface?: WorkflowInterface
-  ) => void
-  onDraftRestored?: (workflow: VisualWorkflow) => void
-  /** The publish gate refused the graph; the host shows where. */
-  onPublishBlocked?: () => void
-}) {
+}: WorkflowPublishSectionProps) {
   const t = useTranslations("workflowEditor.settings.publish")
   const evalT = useTranslations("eval.runConfig")
   const failureText = useTranslations("evalRepair.workflow")
@@ -120,6 +161,8 @@ export function WorkflowPublishSection({
   const [evalRevision, setEvalRevision] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [conflict, setConflict] = useState<VisualWorkflow | null>(null)
+  const [triggerFailure, setTriggerFailure] = useState<string | null>(null)
   const [versionName, setVersionName] = useState("")
   const [releaseNotes, setReleaseNotes] = useState("")
   const [filter, setFilter] = useState("")
@@ -169,6 +212,10 @@ export function WorkflowPublishSection({
 
   /** Show a failure; a publish-gate refusal gets its own copy and the panel. */
   const showFailure = (e: unknown) => {
+    if (e instanceof WorkflowSaveConflictError) {
+      setConflict(e.currentWorkflow)
+      return
+    }
     if (isWorkflowPublishBlockedError(e)) {
       setError(t("blockedByProblems", { count: e.problems.length }))
       onPublishBlocked?.()
@@ -185,6 +232,20 @@ export function WorkflowPublishSection({
     setError(e instanceof Error ? e.message : String(e))
   }
 
+  /** Run one publication change, one at a time, and report how it went. */
+  const change = async (action: () => Promise<void>) => {
+    setBusy(true)
+    setError(null)
+    setConflict(null)
+    try {
+      await action()
+    } catch (e) {
+      showFailure(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const applyPublication = (result: Awaited<ReturnType<typeof publishWorkflow>>, at: number) => {
     onPublicationChange(
       {
@@ -194,88 +255,63 @@ export function WorkflowPublishSection({
         deploymentId: result.deploymentId,
         deploymentRevision: result.deploymentRevision,
       },
-      result.workflowInterface
+      result.workflowInterface,
+      result.draft
     )
+    showTriggers(result.triggerRegistration)
   }
 
-  const onPublishStaging = async () => {
-    setBusy(true)
-    setError(null)
-    try {
+  const showTriggers = (outcome: WorkflowTriggerProjectionResult | undefined) =>
+    setTriggerFailure(outcome && !outcome.ok ? outcome.error : null)
+
+  /**
+   * Mint a version of what is on screen, never of another saved row: save
+   * first, stop when the editor changed again while that save was writing, and
+   * name the revision that is meant.
+   */
+  const publishShown = (publish: (at: number, options: PublishOptions) => Promise<void>) =>
+    change(async () => {
+      let expectedUpdatedAt = savedAt ?? undefined
       if (dirty && saveDraft) {
         const saved = await saveDraft()
         if (saved.editedDuringSave) {
           setError(t("changedWhileSaving"))
           return
         }
+        expectedUpdatedAt = saved.updatedAt
       }
-      await publishWorkflowToStaging(workflowId, Date.now(), {
+      await publish(Date.now(), {
         ...(versionName.trim() ? { versionName: versionName.trim() } : {}),
         ...(releaseNotes.trim() ? { releaseNotes: releaseNotes.trim() } : {}),
+        ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
       })
       setVersionName("")
       setReleaseNotes("")
-    } catch (e) {
-      showFailure(e)
-    } finally {
-      setBusy(false)
-    }
-  }
+    })
 
-  const onPromoteStaging = async () => {
-    setBusy(true)
-    setError(null)
-    try {
+  const onPublishStaging = () =>
+    publishShown(async (at, options) => {
+      await publishWorkflowToStaging(workflowId, at, options)
+    })
+
+  const onPublish = () =>
+    publishShown(async (at, options) => {
+      applyPublication(await publishWorkflow(workflowId, at, options), at)
+    })
+
+  const onPromoteStaging = () =>
+    change(async () => {
       const at = Date.now()
       const result = await promoteWorkflowStagingToProduction(workflowId, at)
       setPreflight(result.preflight)
       applyPublication(result, at)
-    } catch (e) {
-      showFailure(e)
-    } finally {
-      setBusy(false)
-    }
-  }
+    })
 
-  const onPublish = async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      // Publish what is on screen, never an older saved row: save first, and
-      // stop when the editor changed again while that save was writing.
-      if (dirty && saveDraft) {
-        const saved = await saveDraft()
-        if (saved.editedDuringSave) {
-          setError(t("changedWhileSaving"))
-          return
-        }
-      }
-      const at = Date.now()
-      const result = await publishWorkflow(workflowId, at, {
-        ...(versionName.trim() ? { versionName: versionName.trim() } : {}),
-        ...(releaseNotes.trim() ? { releaseNotes: releaseNotes.trim() } : {}),
-      })
-      applyPublication(result, at)
-      setVersionName("")
-      setReleaseNotes("")
-    } catch (e) {
-      showFailure(e)
-    } finally {
-      setBusy(false)
-    }
-  }
+  const onRetryTriggers = () =>
+    change(async () => showTriggers(await registerDeployedTriggers(workflowId)))
 
-  const onShowDetails = async (versionId: string) => {
-    setBusy(true)
-    setError(null)
-    try {
-      setDetails(await getWorkflowVersionDetails(workflowId, versionId))
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const onShowDetails = (versionId: string) =>
+    change(async () => setDetails(await getWorkflowVersionDetails(workflowId, versionId)))
 
   const [pendingRestore, setPendingRestore] = useState<{
     workflowId: string
@@ -288,22 +324,13 @@ export function WorkflowPublishSection({
     const target = activePendingRestore
     setPendingRestore(null)
     if (!target || target.workflowId !== workflowId) return
-    setBusy(true)
-    setError(null)
-    try {
-      const restored = await restoreWorkflowVersionToDraft(workflowId, target.versionId)
-      onDraftRestored?.(restored)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-    }
+    await change(async () => {
+      onDraftRestored?.(await restoreWorkflowVersionToDraft(workflowId, target.versionId))
+    })
   }
 
-  const onExport = async (versionId: string, sequence: number) => {
-    setBusy(true)
-    setError(null)
-    try {
+  const onExport = (versionId: string, sequence: number) =>
+    change(async () => {
       const bundle = await exportWorkflowVersion(workflowId, versionId)
       const url = URL.createObjectURL(
         new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" })
@@ -313,25 +340,13 @@ export function WorkflowPublishSection({
       anchor.download = `workflow-${workflowId}-v${sequence}.json`
       anchor.click()
       URL.revokeObjectURL(url)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-    }
-  }
+    })
 
-  const onDelete = async (versionId: string) => {
-    setBusy(true)
-    setError(null)
-    try {
+  const onDelete = (versionId: string) =>
+    change(async () => {
       await deleteWorkflowVersion(workflowId, versionId)
       setDetails(null)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-    }
-  }
+    })
 
   const hasVersions = (versions?.length ?? 0) > 0
   // Only an active production pointer has a "current" version; after
@@ -351,31 +366,15 @@ export function WorkflowPublishSection({
     ].some((value) => value?.toLocaleLowerCase().includes(normalizedFilter))
   })
 
-  const onRollback = async (versionId: string, at: number) => {
-    setBusy(true)
-    setError(null)
-    try {
-      const result = await rollbackWorkflow(workflowId, versionId, at)
-      applyPublication(result, at)
-    } catch (e) {
-      showFailure(e)
-    } finally {
-      setBusy(false)
-    }
-  }
+  const onRollback = (versionId: string, at: number) =>
+    change(async () => applyPublication(await rollbackWorkflow(workflowId, versionId, at), at))
 
-  const onUnpublish = async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      await unpublishWorkflow(workflowId)
-      onPublicationChange(undefined, undefined)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const onUnpublish = () =>
+    change(async () => {
+      const { draft, triggerRegistration } = await unpublishWorkflow(workflowId)
+      onPublicationChange(undefined, undefined, draft)
+      showTriggers(triggerRegistration)
+    })
 
   return (
     <div className="space-y-2" data-testid="workflow-publish-section">
@@ -742,6 +741,33 @@ export function WorkflowPublishSection({
         </div>
       ) : null}
       {error ? <p className="text-[11px] text-destructive">{error}</p> : null}
+      {conflict ? (
+        <div role="alert" className="space-y-1.5" data-testid="workflow-publish-conflict">
+          <p className="text-[11px] text-destructive">{t("savedElsewhere")}</p>
+          {onReload ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                onReload(conflict)
+                setConflict(null)
+              }}
+            >
+              {t("reloadLatest")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {triggerFailure ? (
+        <div role="alert" className="space-y-1.5" data-testid="workflow-publish-triggers-failed">
+          <p className="text-[11px] text-destructive">
+            {t("triggersNotRegistered", { error: triggerFailure })}
+          </p>
+          <Button size="sm" variant="outline" disabled={busy} onClick={onRetryTriggers}>
+            {t("retryTriggers")}
+          </Button>
+        </div>
+      ) : null}
       <AlertDialog
         open={activePendingRestore !== null}
         onOpenChange={(open) => {

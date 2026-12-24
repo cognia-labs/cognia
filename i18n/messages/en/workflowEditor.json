@@ -247,7 +247,12 @@
       "publishStaging": "Publish to staging",
       "publishVersion": "Publish this version",
       "stagingBadge": "Staging",
-      "stagingSummary": "Staging v{sequence} · revision {revision}"
+      "stagingSummary": "Staging v{sequence} · revision {revision}",
+      "onHost": "This workflow runs on the paired Host. Save your changes here, then publish on the Host.",
+      "savedElsewhere": "This workflow was saved somewhere else after you opened it, so nothing was published. Reload the latest version to review it first.",
+      "reloadLatest": "Reload latest",
+      "triggersNotRegistered": "The change is live, but its triggers could not be updated: {error}",
+      "retryTriggers": "Update triggers again"
     },
     "retention": {
       "failureDetailDays": "Failed log retention (days)",

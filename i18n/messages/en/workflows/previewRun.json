@@ -1,0 +1,6 @@
+{
+  "failed": "Couldn't start the run: {message}",
+  "hostPending": "Your desktop hasn't received the latest save yet. Try running again in a moment.",
+  "refused": "Your desktop couldn't start this run: {detail}",
+  "saveRefused": "Your desktop didn't accept the latest save, so nothing ran: {detail}"
+}

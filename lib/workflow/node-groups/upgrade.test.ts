@@ -120,6 +120,37 @@ describe("node group explicit upgrades", () => {
     expect(upgraded.edges.find((edge) => edge.id === "external-out")?.source).toBe("n_3")
   })
 
+  it("sees no change in a step that only reads another step of the instance", () => {
+    const reading = (version: string) => {
+      const group = definition(version)
+      group.payload.nodes = group.payload.nodes.map((node, index) => ({
+        ...node,
+        type: "data.template" as const,
+        data: {
+          ...node.data,
+          params: { template: index === 0 ? "x" : "{{ $node['a'] }}" },
+        },
+      }))
+      return group
+    }
+    let sequence = 0
+    const next = () => String(++sequence)
+    const { nodes, edges, groupId } = materializeWorkflowNodeGroup(
+      reading("1.0.0"),
+      { x: 0, y: 0 },
+      next
+    )
+    const target = reading("2.0.0")
+    expect(planNodeGroupUpgrade(nodes, edges, groupId, target)).toMatchObject({
+      compatible: true,
+      changedNodeIds: [],
+    })
+    const upgraded = applyNodeGroupUpgrade(nodes, edges, groupId, target, next)
+    expect(upgraded.nodes.find((node) => node.id === "n_3")?.data.params).toEqual({
+      template: "{{ $node['n_2'] }}",
+    })
+  })
+
   it("blocks an upgrade that removes a node attached to an external edge", () => {
     const current = graph()
     const target = definition("2.0.0", ["a"])

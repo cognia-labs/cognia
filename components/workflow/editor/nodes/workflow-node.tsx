@@ -585,12 +585,12 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
           motionEnabled={motionEnabled}
           onRun={() => storeBits.requestRunFromStep(id)}
           onCopy={async () => {
-            // Read node freshly from the store on click instead of
+            // Read the graph freshly from the store on click instead of
             // subscribing to the entire `nodes` array. Same data, no
             // per-mutation re-render.
-            const node = store?.getState().nodes.find((n) => n.id === id)
-            if (!node) return
-            const env = buildClipboardEnvelope([node], [], [node.id])
+            const graph = store?.getState()
+            if (!graph) return
+            const env = buildClipboardEnvelope(graph.nodes, graph.edges, [id])
             try {
               await writeTextToClipboardOrThrow(serializeClipboard(env))
             } catch {

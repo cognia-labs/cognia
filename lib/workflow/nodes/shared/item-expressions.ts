@@ -28,6 +28,16 @@ const ITEM_EXPRESSION_PATHS: Partial<Record<WorkflowNodeKind, readonly (readonly
   ],
 }
 
+/** Whether the param at `path` is evaluated once per list item, with `$item` bound to it. */
+export function isItemExpression(
+  kind: WorkflowNodeKind,
+  path: readonly (string | number)[]
+): boolean {
+  return (ITEM_EXPRESSION_PATHS[kind] ?? []).some(
+    (item) => item.length === path.length && item.every((key, index) => key === path[index])
+  )
+}
+
 type Params = Record<string, unknown>
 
 function isRecord(value: unknown): value is Params {

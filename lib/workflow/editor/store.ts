@@ -25,6 +25,7 @@ import type { Viewport } from "@xyflow/react"
 import type {
   VisualWorkflow,
   WorkflowCredentialRef,
+  WorkflowEdge,
   WorkflowInterface,
   WorkflowNodeData,
   WorkflowNodeKind,
@@ -34,6 +35,7 @@ import type {
 import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   reactFlowToWorkflow,
+  rendererFor,
   workflowToReactFlow,
   type RFWorkflowEdge,
   type RFWorkflowNode,
@@ -56,10 +58,12 @@ import { validateConnection } from "./connection-validator"
 import { computeSplitEdges } from "./edge-insert"
 import type { ProposalOp } from "./proposal-types"
 import { workflowEditorRevision } from "./editor-revision"
+import { subtreeOf } from "@/lib/workflow/definition/graph-scope"
 import { isWorkflowReadOnly } from "@/lib/workflow/definition/read-only"
 import type { PerformanceTier } from "./performance-tier"
 import type { LastRunSummary } from "@/lib/workflow/runtime/last-run-summary"
 import type { WorkflowReproSession } from "@/lib/workflow/runs/run-repro"
+import type { DraftRevisionStep } from "@/lib/workflow/publish/publication-lifecycle"
 import { runDiagnostics } from "@/lib/workflow/diagnostics/engine"
 import { EMPTY_DIAGNOSTICS, type DiagnosticsResult } from "@/lib/workflow/diagnostics/types"
 import { listRegisteredKinds } from "@/lib/workflow/nodes/registry"
@@ -73,6 +77,9 @@ import {
   applyNodeGroupUpgrade,
   type NodeGroupUpgradePlan,
 } from "@/lib/workflow/node-groups/upgrade"
+
+/** The parts of an edge an author writes. */
+export type WorkflowEdgePatch = Pick<WorkflowEdge, "label"> & NonNullable<WorkflowEdge["data"]>
 
 export interface EditorStateSnapshot {
   nodes: RFWorkflowNode[]
@@ -297,26 +304,6 @@ export interface EditorState extends EditorStateSnapshot {
     from: { sourceId: string; sourceHandle: string | null }
   ) => string | null
   /**
-   * Replace a selected node set with a single new node (extract-to-subworkflow,
-   * C5). Removes the selected nodes (cascading their container children) and
-   * every edge touching them, adds `replacement`, and rewires the boundary
-   * edges: external inbound → new node, new node → external outbound (deduped).
-   * One undo entry. Returns the new node id.
-   */
-  replaceSelectionWithNode: (
-    selectedIds: string[],
-    replacement: {
-      kind: WorkflowNodeKind
-      params: Record<string, unknown>
-      position: { x: number; y: number }
-      label?: string
-    },
-    rewires: {
-      inbound: Array<{ source: string; sourceHandle?: string }>
-      outbound: Array<{ target: string; targetHandle?: string }>
-    }
-  ) => string
-  /**
    * Out-of-band signal from the mini toolbar's "More" button → canvas.
    * The canvas subscribes and opens the F1 context menu anchored at
    * `screenAnchor` for the supplied target kind. Cleared by the canvas
@@ -486,8 +473,11 @@ export interface EditorState extends EditorStateSnapshot {
     sourceHandle?: string
     targetHandle?: string
   }) => string | null
-  /** Update an edge's `data` field (undoable). Returns true if the edge existed. */
-  updateEdgeData: (id: string, patch: Record<string, unknown>) => boolean
+  /**
+   * Change what an author can say about an edge (undoable). An empty label or
+   * note removes it. Returns true if the edge existed.
+   */
+  updateEdge: (id: string, patch: WorkflowEdgePatch) => boolean
   /**
    * Replace an edge in place (undoable). Returns true if found. Used by the
    * "Reverse direction" context-menu item, which needs to swap source/target.
@@ -519,19 +509,17 @@ export interface EditorState extends EditorStateSnapshot {
   unpinNodeData: (nodeId: string) => void
   /** Active isolated reproduction session loaded from a historical run (Gap 1). */
   reproSession: WorkflowReproSession | null
-  /** Overlay confirmed redacted pins from a historical run without dirtying the saved draft. */
+  /** Lay a historical run's pins over the draft's own. They are never part of the draft. */
   applyReproSession: (session: WorkflowReproSession) => void
-  /** Exit repro mode and restore the pre-repro `pinData`. */
+  /** Exit repro mode; the draft's own pins count again. */
   clearReproSession: () => void
 
   // ── lifecycle ─────────────────────────────────────────────────────────────
   /**
-   * Replace entire state with a fresh workflow (e.g., on route change).
-   * Imported content passes `dirty: true` until it is persisted under the
-   * current workflow id.
+   * Replace entire state with a saved workflow, such as its latest version.
    */
-  loadWorkflow: (wf: VisualWorkflow, options?: { dirty?: boolean }) => void
-  /** Apply a same-workflow external merge in one undoable editor transaction. */
+  loadWorkflow: (wf: VisualWorkflow) => void
+  /** Apply a new version of the draft (a merge, an import) as one undoable step. */
   applyWorkflowTransaction: (wf: VisualWorkflow) => boolean
   /**
    * Apply a historical version restored into the draft WITHOUT clearing the
@@ -551,8 +539,17 @@ export interface EditorState extends EditorStateSnapshot {
    * so `dirty` stays set; only the persisted metadata is synchronized.
    */
   markSaved: (workflow?: VisualWorkflow, options?: { revision?: number }) => void
-  /** Synchronize explicit publish/unpublish results without marking the graph dirty. */
-  syncPublication: (published?: WorkflowPublication, workflowInterface?: WorkflowInterface) => void
+  /**
+   * Synchronize explicit publish/unpublish results without marking the graph
+   * dirty. The change also moved the saved draft from one revision to the next
+   * (`draft`): an editor that held the first one holds the second now, so its
+   * next save does not conflict with its own publication.
+   */
+  syncPublication: (
+    published: WorkflowPublication | undefined,
+    workflowInterface: WorkflowInterface | undefined,
+    draft?: DraftRevisionStep
+  ) => void
   resetDirty: () => void
 
   // ── productivity actions (undoable) ──────────────────────────────────────
@@ -820,12 +817,25 @@ function editableWorkflowContentKey(wf: VisualWorkflow): string {
   })
 }
 
+/** The pins the data views show and a test run uses: the draft's, a repro session's on top. */
+export function activePins(
+  draft: Record<string, unknown> | undefined,
+  session: WorkflowReproSession | null
+): Record<string, unknown> | undefined {
+  return session ? { ...draft, ...session.pinData } : draft
+}
+
+const withSessionPins = (
+  session: WorkflowReproSession,
+  pinData: Record<string, unknown>
+): WorkflowReproSession => ({ ...session, pinData, pinnedNodeIds: Object.keys(pinData) })
+
 export function createEditorStore(initial: VisualWorkflow): EditorStore {
   const converted = workflowToReactFlow(initial)
   // Saved content baseline + latest persistence envelope so undo/redo after a
   // save accurately restores `dirty` without rewinding `updatedAt` / publication
   // metadata (ADV-07, ADV-06).
-  let savedContentKey: string | null = editableWorkflowContentKey(
+  let savedContentKey = editableWorkflowContentKey(
     reactFlowToWorkflow(initial, converted.nodes, converted.edges, converted.viewport)
   )
   let persistedEnvelope: Pick<
@@ -843,9 +853,6 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
   // Whether an edit (not just the press's own selection change) landed while
   // the drag was open — the only thing worth an undo entry.
   let dragHistoryEdited = false
-  // Snapshot of `pinData` before an isolated repro session overlaid its pins.
-  let preReproPinData: Record<string, unknown> | undefined
-  let hasPreReproPinData = false
   /**
    * Apply React Flow bookkeeping — a node measured on mount, a selection
    * click — without recording it. The history slice holds whole node arrays,
@@ -1067,7 +1074,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           const id = "n_" + nanoid(8)
           const node: RFWorkflowNode = {
             id,
-            type: "workflowNode",
+            type: rendererFor(kind),
             position,
             data: {
               label: overrides?.label ?? defaultLabelFor(kind),
@@ -1094,7 +1101,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           const newId = "n_" + nanoid(8)
           const newNode: RFWorkflowNode = {
             id: newId,
-            type: "workflowNode",
+            type: rendererFor(kind),
             position,
             data: {
               label: overrides?.label ?? defaultLabelFor(kind),
@@ -1155,7 +1162,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           const newId = "n_" + nanoid(8)
           const newNode: RFWorkflowNode = {
             id: newId,
-            type: "workflowNode",
+            type: rendererFor(kind),
             position,
             data: {
               label: defaultLabelFor(kind),
@@ -1192,86 +1199,10 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           return newId
         },
 
-        replaceSelectionWithNode: (selectedIds, replacement, rewires) => {
-          const { nodes, edges } = get()
-          // Cascade: removing a selected loop container also removes its body.
-          const removed = new Set(selectedIds)
-          let grew = true
-          while (grew) {
-            grew = false
-            for (const n of nodes) {
-              if (n.parentId && removed.has(n.parentId) && !removed.has(n.id)) {
-                removed.add(n.id)
-                grew = true
-              }
-            }
-          }
-          const newId = "n_" + nanoid(8)
-          const newNode: RFWorkflowNode = {
-            id: newId,
-            type: "workflowNode",
-            position: replacement.position,
-            data: {
-              label: replacement.label ?? defaultLabelFor(replacement.kind),
-              params: replacement.params,
-              kind: replacement.kind,
-              typeVersion: authoringTypeVersionFor(replacement.kind),
-            },
-          }
-          const keptNodes = nodes.filter((n) => !removed.has(n.id))
-          // Drop every edge touching a removed node; boundary edges are re-added rewired.
-          const keptEdges = edges.filter((e) => !removed.has(e.source) && !removed.has(e.target))
-          const seenIn = new Set<string>()
-          const inboundEdges: RFWorkflowEdge[] = []
-          for (const r of rewires.inbound) {
-            const key = `${r.source}\u0000${r.sourceHandle ?? ""}`
-            if (seenIn.has(key)) continue
-            seenIn.add(key)
-            inboundEdges.push({
-              id: "e_" + nanoid(8),
-              source: r.source,
-              target: newId,
-              sourceHandle: r.sourceHandle,
-              type: "default",
-            })
-          }
-          const seenOut = new Set<string>()
-          const outboundEdges: RFWorkflowEdge[] = []
-          for (const r of rewires.outbound) {
-            const key = `${r.target}\u0000${r.targetHandle ?? ""}`
-            if (seenOut.has(key)) continue
-            seenOut.add(key)
-            outboundEdges.push({
-              id: "e_" + nanoid(8),
-              source: newId,
-              target: r.target,
-              targetHandle: r.targetHandle,
-              type: "default",
-            })
-          }
-          set({
-            nodes: [...keptNodes, newNode],
-            edges: [...keptEdges, ...inboundEdges, ...outboundEdges],
-            selectedNodeIds: [newId],
-            dirty: true,
-          })
-          return newId
-        },
-
         removeNodes: (ids) => {
           // Deleting a loop container cascades to its body children (the
           // confirm dialog lives in the UI layer; the store just executes).
-          const idSet = new Set(ids)
-          let grew = true
-          while (grew) {
-            grew = false
-            for (const n of get().nodes) {
-              if (n.parentId && idSet.has(n.parentId) && !idSet.has(n.id)) {
-                idSet.add(n.id)
-                grew = true
-              }
-            }
-          }
+          const idSet = subtreeOf(get().nodes, ids)
           set({
             nodes: get().nodes.filter((n) => !idSet.has(n.id)),
             edges: get().edges.filter((e) => !idSet.has(e.source) && !idSet.has(e.target)),
@@ -1393,17 +1324,18 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           return id
         },
 
-        updateEdgeData: (id, patch) => {
-          const edges = get().edges
-          const idx = edges.findIndex((e) => e.id === id)
-          if (idx < 0) return false
-          const target = edges[idx]
-          const nextData = { ...((target.data as Record<string, unknown>) ?? {}), ...patch }
-          const next: RFWorkflowEdge = { ...target, data: nextData }
-          const arr = [...edges]
-          arr[idx] = next
-          set({ edges: arr, dirty: true })
-          return true
+        updateEdge: (id, { label, kind, comment }) => {
+          const edge = get().edges.find((e) => e.id === id)
+          if (!edge) return false
+          const written = (text: string) => (text.trim() ? text : undefined)
+          return get().replaceEdge(id, {
+            data: {
+              ...edge.data,
+              ...(kind === undefined ? {} : { kind }),
+              ...(comment === undefined ? {} : { comment: written(comment) }),
+            },
+            ...(label === undefined ? {} : { label: written(label) }),
+          })
         },
 
         replaceEdge: (id, patch) => {
@@ -1458,68 +1390,39 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             baseWorkflow: { ...s.baseWorkflow, credentials: next },
             dirty: true,
           })),
-        pinNodeData: (nodeId, value) =>
+        pinNodeData: (nodeId, value) => {
+          const session = get().reproSession
+          if (session && Object.hasOwn(session.pinData, nodeId)) {
+            set({ reproSession: withSessionPins(session, { ...session.pinData, [nodeId]: value }) })
+            return
+          }
           set((s) => ({
             baseWorkflow: {
               ...s.baseWorkflow,
               pinData: { ...s.baseWorkflow.pinData, [nodeId]: value },
             },
             dirty: true,
-          })),
-        unpinNodeData: (nodeId) =>
+          }))
+        },
+        unpinNodeData: (nodeId) => {
+          const session = get().reproSession
+          if (session && Object.hasOwn(session.pinData, nodeId)) {
+            const { [nodeId]: _unpinned, ...pinData } = session.pinData
+            set({ reproSession: withSessionPins(session, pinData) })
+            return
+          }
           set((s) => {
             const pin = s.baseWorkflow.pinData
             if (!pin || !(nodeId in pin)) return {}
             const nextPin = { ...pin }
             delete nextPin[nodeId]
             return { baseWorkflow: { ...s.baseWorkflow, pinData: nextPin }, dirty: true }
-          }),
-        applyReproSession: (session) => {
-          const cur = get()
-          if (!hasPreReproPinData) {
-            preReproPinData = cur.baseWorkflow.pinData
-              ? structuredClone(cur.baseWorkflow.pinData)
-              : undefined
-            hasPreReproPinData = true
-          }
-          setOutsideHistory({
-            reproSession: session,
-            baseWorkflow: {
-              ...cur.baseWorkflow,
-              pinData: {
-                ...(cur.baseWorkflow.pinData ?? {}),
-                ...structuredClone(session.pinData),
-              },
-            },
           })
         },
-        clearReproSession: () => {
-          const cur = get()
-          if (!cur.reproSession && !hasPreReproPinData) return
-          const restoredPins = preReproPinData ? structuredClone(preReproPinData) : undefined
-          preReproPinData = undefined
-          hasPreReproPinData = false
-          setOutsideHistory({
-            reproSession: null,
-            baseWorkflow: {
-              ...cur.baseWorkflow,
-              pinData: restoredPins,
-            },
-          })
-        },
+        applyReproSession: (session) => set({ reproSession: structuredClone(session) }),
+        clearReproSession: () => set({ reproSession: null }),
 
-        loadWorkflow: (wf, options) => {
-          const prev = get()
-          const sameWorkflowDirty = Boolean(options?.dirty && wf.id === prev.baseWorkflow.id)
-          const nextWf: VisualWorkflow = sameWorkflowDirty
-            ? {
-                ...wf,
-                createdAt: prev.baseWorkflow.createdAt,
-                updatedAt: prev.baseWorkflow.updatedAt,
-                published: prev.baseWorkflow.published,
-                interface: prev.baseWorkflow.interface,
-              }
-            : wf
+        loadWorkflow: (nextWf) => {
           const c = workflowToReactFlow(nextWf)
           persistedEnvelope = {
             schemaVersion: nextWf.schemaVersion,
@@ -1527,9 +1430,9 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             published: nextWf.published,
             updatedAt: nextWf.updatedAt,
           }
-          savedContentKey = options?.dirty
-            ? null
-            : editableWorkflowContentKey(reactFlowToWorkflow(nextWf, c.nodes, c.edges, c.viewport))
+          savedContentKey = editableWorkflowContentKey(
+            reactFlowToWorkflow(nextWf, c.nodes, c.edges, c.viewport)
+          )
           set({
             baseWorkflow: nextWf,
             nodes: c.nodes,
@@ -1538,12 +1441,8 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             viewport: c.viewport,
             selectedNodeIds: [],
             selectedEdgeIds: [],
-            dirty: options?.dirty ?? false,
-            savedAt: sameWorkflowDirty
-              ? prev.savedAt
-              : nextWf.updatedAt > 0
-                ? nextWf.updatedAt
-                : null,
+            dirty: false,
+            savedAt: nextWf.updatedAt > 0 ? nextWf.updatedAt : null,
           })
           // Reset history so the freshly loaded graph doesn't show "undo"
           // back to a prior workflow.
@@ -1638,21 +1537,20 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           })
           temporalState.resume()
         },
-        syncPublication: (published, workflowInterface) => {
+        syncPublication: (published, workflowInterface, draft) => {
           const temporalState = (useStore as EditorStore).temporal.getState()
           temporalState.pause()
           set((state) => {
+            const moved = draft && persistedEnvelope.updatedAt === draft.from ? draft.to : undefined
             persistedEnvelope = {
               ...persistedEnvelope,
               published,
               interface: workflowInterface,
+              ...(moved === undefined ? {} : { updatedAt: moved }),
             }
             return {
-              baseWorkflow: {
-                ...state.baseWorkflow,
-                published,
-                interface: workflowInterface,
-              },
+              baseWorkflow: { ...state.baseWorkflow, ...persistedEnvelope },
+              ...(moved === undefined ? {} : { savedAt: moved }),
             }
           })
           temporalState.resume()
@@ -1676,7 +1574,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
         pasteFromEnvelope: (envelope) => {
           if (!envelope || envelope.nodes.length === 0) return []
           const { nodes, edges } = get()
-          const cloned = rehydrateFromEnvelope(envelope)
+          const cloned = rehydrateFromEnvelope(envelope, nodes)
           set({
             nodes: [...nodes, ...cloned.nodes],
             edges: [...edges, ...cloned.edges],
@@ -1732,7 +1630,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
                 }
                 nodeById.set(op.nodeId, {
                   id: op.nodeId,
-                  type: "workflowNode",
+                  type: rendererFor(op.kind),
                   position: op.position,
                   data,
                 })
@@ -1744,14 +1642,15 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
                 if (!nodeById.has(op.nodeId)) {
                   return reject(`op ${i}: node id "${op.nodeId}" does not exist`)
                 }
-                nodeById.delete(op.nodeId)
-                // drop incident edges
-                for (const [eid, e] of edgeById) {
-                  if (e.source === op.nodeId || e.target === op.nodeId) {
-                    edgeById.delete(eid)
-                  }
+                // A container goes with what it holds and every incident edge.
+                const removed = subtreeOf([...nodeById.values()], [op.nodeId])
+                for (const id of removed) {
+                  nodeById.delete(id)
+                  touchedNodeIds.delete(id)
                 }
-                touchedNodeIds.delete(op.nodeId)
+                for (const [eid, e] of edgeById) {
+                  if (removed.has(e.source) || removed.has(e.target)) edgeById.delete(eid)
+                }
                 applied++
                 break
               }
@@ -1779,10 +1678,6 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
                 if (!connectionValidation.valid) {
                   return reject(`op ${i}: ${connectionValidation.reason}`)
                 }
-                const data =
-                  typeof op.label === "string" && op.label.length > 0
-                    ? { label: op.label }
-                    : undefined
                 edgeById.set(op.edgeId, {
                   id: op.edgeId,
                   source: op.source,
@@ -1790,7 +1685,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
                   sourceHandle: op.sourceHandle,
                   targetHandle: op.targetHandle,
                   type: "default",
-                  ...(data ? { data } : {}),
+                  ...(op.label ? { label: op.label } : {}),
                 })
                 applied++
                 break
@@ -2156,7 +2051,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
     const currentKey = editableWorkflowContentKey(
       reactFlowToWorkflow(syncedBase, after.nodes, after.edges, after.viewport)
     )
-    const nextDirty = savedContentKey === null || currentKey !== savedContentKey
+    const nextDirty = currentKey !== savedContentKey
     setOutsideHistory({
       baseWorkflow: syncedBase,
       dirty: nextDirty,

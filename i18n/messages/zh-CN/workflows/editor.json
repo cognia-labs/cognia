@@ -87,12 +87,17 @@
   "edge": {
     "edgeKind": {
       "approved": "已批准",
+      "conditional": "条件",
+      "conflict": "有冲突",
       "default": "默认",
-      "else": "否则",
       "error": "错误时",
       "false": "假",
+      "loop": "循环",
+      "ok": "通过",
+      "parallel": "并行",
+      "problems": "有问题",
       "rejected": "已拒绝",
-      "then": "然后",
+      "restacked": "已重排",
       "true": "真"
     },
     "editLabelHint": "双击编辑标签",

@@ -116,6 +116,15 @@ describe("RunsTab", () => {
     await waitFor(() => expect(screen.getByTestId("runs-tab")).toBeInTheDocument())
   })
 
+  it("says a run is gone when it is deleted while its detail is open", async () => {
+    await getDb().workflowRuns.put(runRow())
+    mount()
+    fireEvent.click(await screen.findByTestId("runs-tab-row-run_1"))
+    await screen.findByTestId("timeline-select")
+    await getDb().workflowRuns.delete("run_1")
+    expect(await screen.findByText("Run not found.")).toBeInTheDocument()
+  })
+
   it("reveals the selected step on the canvas", async () => {
     await getDb().workflowRuns.put(runRow())
     const setViewport = jest.fn()

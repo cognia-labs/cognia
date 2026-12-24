@@ -235,7 +235,7 @@ export async function deleteWorkflow(id: string): Promise<void> {
 }
 ```
 
-`deleteWorkflow(id)` (`lib/db/workflows.ts:144-165`) refuses built-ins, records a v61 sync tombstone, and cascade-drops fan-out subscriptions. `duplicateWorkflow(id)` (L172-187) clones with a new id and a "(copy)" suffix, always sets `isBuiltIn:false` and `isTemplate:false`, and preserves node ids. `seedBuiltInWorkflows()` (L207-216) bulk-puts and stamps `isBuiltIn:true`. Helpers: `regenerateNodeIds(w)` (L238-252), `moveWorkflowToFolder` / `moveWorkflowsToFolder` (L263-279), `addTagToWorkflows` (L283-297), `getRunCounts(ids)` (L306-321, memoized 30s), `getRecentlyFailedWorkflowIds(sinceMs)` (L333-341). See [./editor-store](./editor-store) for how the editor wraps these.
+`deleteWorkflow(id)` (`lib/db/workflows.ts:144-165`) refuses built-ins, records a v61 sync tombstone, and cascade-drops fan-out subscriptions. Workflows a user makes in this process go through `lib/workflow/remote/host-writes.ts`: `createAuthoredWorkflows` adds several together or none, `duplicateAuthoredWorkflow(id)` copies one under a new id with a "(copy)" suffix, and `saveAuthoredWorkflowAsTemplate(id)` copies one as a template. A copy is unpublished and keeps its node ids. On a paired client the mirror row and the write queued to the Host are one transaction, for creates and for saves (`saveWorkflowThroughHost`). `seedBuiltInWorkflows()` (L207-216) bulk-puts and stamps `isBuiltIn:true`. Helpers: `moveWorkflowToFolder` / `moveWorkflowsToFolder` (L263-279), `addTagToWorkflows` (L283-297), `getRunCounts(ids)`, `getRecentlyFailedWorkflowIds(sinceMs)` (L333-341). See [./editor-store](./editor-store) for how the editor wraps these.
 
 ## The 22 built-in templates
 

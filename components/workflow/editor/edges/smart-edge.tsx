@@ -4,7 +4,8 @@
  * Custom React Flow edge with:
  *   • Heuristic path routing (L-shape when handles align, bezier otherwise).
  *   • Single-blocker midpoint offset so curves bend around intermediate nodes.
- *   • Optional kind chip (`then` / `else` / `true` / `false` / `error`).
+ *   • Optional kind chip: the route the source handle stands for, else the
+ *     kind the author gave the connection.
  *   • Inline label editing — double-click the midpoint to enter edit mode;
  *     Enter commits, Esc reverts.
  *   • Hover ring on both endpoint nodes (via `hoveredEdgeId` in the store).
@@ -22,14 +23,13 @@ import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { useEditorStoreOrNull } from "@/lib/workflow/editor/store-context"
 import { useEdgeDiagnostics } from "@/lib/workflow/editor/use-diagnostics"
+import type { RFWorkflowEdgeData } from "@/lib/workflow/editor/react-flow-converter"
 import { computeSmartRoute, type HandlePosition } from "@/lib/workflow/editor/edge-routing"
 import { flagsForTier, resolveEffectiveTier } from "@/lib/workflow/editor/performance-tier"
 import { isImeComposing } from "@/lib/ui/ime"
 import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 
 type EdgeKind =
-  | "then"
-  | "else"
   | "true"
   | "false"
   | "error"
@@ -40,10 +40,11 @@ type EdgeKind =
   | "problems"
   | "restacked"
   | "conflict"
+  | "conditional"
+  | "parallel"
+  | "loop"
 
 const KIND_CLASSES: Record<EdgeKind, string> = {
-  then: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-  else: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
   true: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
   false: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
   error: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
@@ -54,23 +55,13 @@ const KIND_CLASSES: Record<EdgeKind, string> = {
   problems: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
   restacked: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
   conflict: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+  conditional: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  parallel: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+  loop: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
 }
 
 function isEdgeKind(v: unknown): v is EdgeKind {
-  return (
-    v === "then" ||
-    v === "else" ||
-    v === "true" ||
-    v === "false" ||
-    v === "error" ||
-    v === "default" ||
-    v === "approved" ||
-    v === "rejected" ||
-    v === "ok" ||
-    v === "problems" ||
-    v === "restacked" ||
-    v === "conflict"
-  )
+  return typeof v === "string" && Object.hasOwn(KIND_CLASSES, v)
 }
 
 function toRouteRect(n: {
@@ -104,6 +95,7 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
     markerEnd,
     animated,
     data,
+    label,
     selected,
   } = props
   const rf = useReactFlow()
@@ -121,7 +113,7 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
       setHoveredEdge: s.setHoveredEdge,
       isEditing: s.editingEdgeIdInline === id,
       setEditingEdgeIdInline: s.setEditingEdgeIdInline,
-      updateEdgeData: s.updateEdgeData,
+      updateEdge: s.updateEdge,
       performanceTier: s.performanceTier,
       // Subscribe to the node *count* (a primitive), not the `nodes` array —
       // otherwise every drag frame (which replaces the array) re-renders every
@@ -148,15 +140,14 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
     })
   }, [rf, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, source, target])
 
-  const kind = useMemo(() => {
-    const v = (data as { kind?: unknown } | undefined)?.kind
-    if (isEdgeKind(v)) return v
-    // Edges drawn from a node's "error" source handle are error-branch edges
-    // even when their data.kind hasn't been stamped. Branch/switch v2 handle
-    // ids likewise imply their chip without any data.kind stamp.
-    if (isEdgeKind(sourceHandleId)) return sourceHandleId as EdgeKind
-    return null
-  }, [data, sourceHandleId])
+  const edgeData = data as RFWorkflowEdgeData | undefined
+  // The handle an edge leaves by is what routes it, so it wins over the
+  // author's kind. "default" is that field's "no kind", not a chip of its own.
+  const kind = isEdgeKind(sourceHandleId)
+    ? sourceHandleId
+    : isEdgeKind(edgeData?.kind) && edgeData.kind !== "default"
+      ? edgeData.kind
+      : null
 
   // Switch-case chip — resolve the case label from the source node's params.
   // Read lazily via getState() (NOT a subscription): per the perf note above,
@@ -178,15 +169,8 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
     return typeof c.label === "string" && c.label.trim() ? c.label : (c.id ?? `case-${idx}`)
   }, [store, kind, sourceHandleId, source])
 
-  const customLabel = useMemo(() => {
-    const v = (data as { label?: unknown } | undefined)?.label
-    return typeof v === "string" ? v : ""
-  }, [data])
-
-  const comment = useMemo(() => {
-    const v = (data as { comment?: unknown } | undefined)?.comment
-    return typeof v === "string" && v.trim() ? v : null
-  }, [data])
+  const customLabel = typeof label === "string" ? label : ""
+  const comment = edgeData?.comment?.trim() ? edgeData.comment : null
 
   // Edge diagnostics — dangling endpoints, container-boundary crossings,
   // duplicate ids — colour the edge so structural problems are visible on the
@@ -217,7 +201,7 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
   }, [customLabel, isEditing])
 
   const commitLabel = () => {
-    storeBits?.updateEdgeData(id, { label: draft })
+    storeBits?.updateEdge(id, { label: draft })
     storeBits?.setEditingEdgeIdInline(null)
   }
   const cancelLabel = () => storeBits?.setEditingEdgeIdInline(null)

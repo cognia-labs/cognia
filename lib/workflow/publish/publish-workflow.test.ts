@@ -1,13 +1,22 @@
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflow, getWorkflow, updateWorkflow } from "@/lib/db/workflows"
+import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
+import { createEditorStore } from "@/lib/workflow/editor/store"
+import { syncWorkflowTriggers } from "@/lib/workflow/runtime/webhook-bridge"
 import {
   publishWorkflow,
+  registerDeployedTriggers,
   unpublishWorkflow,
   toolNameForWorkflow,
   workflowSkillCanonicalId,
   WORKFLOW_RUNNER_TOOL_NAME,
 } from "./publish-workflow"
+
+jest.mock("@/lib/workflow/runtime/webhook-bridge", () => {
+  const actual = jest.requireActual("@/lib/workflow/runtime/webhook-bridge")
+  return { ...actual, syncWorkflowTriggers: jest.fn(actual.syncWorkflowTriggers) }
+})
 
 const dbFixture = createDbTestFixture()
 
@@ -213,5 +222,49 @@ describe("unpublishWorkflow", () => {
     expect(reloaded?.published).toBeUndefined()
     expect(reloaded?.interface).toBeUndefined()
     expect(await getDb().skills.get(published.skillId)).toBeUndefined()
+  })
+})
+
+describe("a publication and its editor", () => {
+  // Publishing writes the draft row, so the editor that published held a
+  // revision its own publication had replaced, and its next save conflicted.
+  it("lets the editor that published and unpublished save its next edit", async () => {
+    const wf = await createWorkflow({ name: "Summarizer", nodes: nodesWithInterface(), edges: [] })
+    const store = createEditorStore(wf)
+
+    const published = await publishWorkflow(wf.id, 1, {
+      expectedUpdatedAt: store.getState().savedAt!,
+    })
+    store
+      .getState()
+      .syncPublication(
+        { at: 1, toolName: published.toolName, versionId: published.versionId },
+        published.workflowInterface,
+        published.draft
+      )
+    store.getState().setName("Edited after publishing")
+    await persistEditorWorkflow(store)
+
+    const { draft } = await unpublishWorkflow(wf.id)
+    store.getState().syncPublication(undefined, undefined, draft)
+    store.getState().setName("Edited after unpublishing")
+    await persistEditorWorkflow(store)
+
+    expect((await getWorkflow(wf.id))?.name).toBe("Edited after unpublishing")
+  })
+})
+
+describe("triggers of a committed publication", () => {
+  it("reports a registration failure next to the publication, and registers on a retry", async () => {
+    const wf = await createWorkflow({ name: "Summarizer", nodes: nodesWithInterface(), edges: [] })
+    jest.mocked(syncWorkflowTriggers).mockRejectedValueOnce(new Error("listener is down"))
+
+    const result = await publishWorkflow(wf.id, 1)
+    expect(result.triggerRegistration).toEqual({ ok: false, error: "listener is down" })
+    expect((await getWorkflow(wf.id))?.published?.versionId).toBe(result.versionId)
+
+    expect(await registerDeployedTriggers(wf.id)).toEqual({ ok: true })
+    // The retry registers the version; it does not mint another.
+    expect(await getDb().workflowVersions.count()).toBe(1)
   })
 })

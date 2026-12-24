@@ -44,38 +44,7 @@ import { InspectorExpressionProvider } from "./inspector/forms/shared/inspector-
 import { DataTabs } from "./inspector/data/data-tabs"
 import { BulkNodeInspector } from "./bulk-node-inspector"
 import { useMissingNodeCapabilities } from "./capability-badge"
-import {
-  getNodeConfigComponentForEntry,
-  hasDedicatedConfigForEntry,
-} from "./inspector/node-config-registry"
-
-// Module-scoped wrapper that resolves the per-entry config form via the
-// registry. Built-in nodes hit a dedicated component; plugin nodes with a
-// `paramsSchema` go through SchemaForm; everything else falls back to
-// the raw-JSON editor.
-//
-// Memoized so unrelated InspectorPanel re-renders (header text, error
-// badge count flipping) don't reach the per-kind config component, which
-// can host expensive controls (code editor, schema form, etc.).
-const NodeConfigFormSection = memo(function NodeConfigFormSection({
-  kind,
-  paramsSchema,
-  pluginId,
-  params,
-  onChange,
-}: {
-  kind: WorkflowNodeKind
-  paramsSchema?: Record<string, unknown>
-  pluginId?: string
-  params: Record<string, unknown>
-  onChange: (next: Record<string, unknown>) => void
-}) {
-  const Component = getNodeConfigComponentForEntry({ kind, paramsSchema, pluginId })
-  return (
-    // eslint-disable-next-line react-hooks/static-components
-    <Component params={params} onChange={onChange} />
-  )
-})
+import { NodeConfigForm, hasDedicatedConfigForEntry } from "./inspector/node-config-registry"
 
 /**
  * Shared empty-params reference so nodes with no `data.params` set don't
@@ -181,7 +150,7 @@ function InspectorPanelInner({
     [node, updateNodeData, scheduleRevalidateNode]
   )
 
-  // Stabilise the params reference so the memoized NodeConfigFormSection
+  // Stabilise the params reference so the memoized NodeConfigForm
   // can bail when `node.data.params` happens to be undefined on adjacent
   // renders (we hand it the shared frozen `EMPTY_PARAMS` instead of a
   // fresh `{}` literal).
@@ -384,10 +353,10 @@ function InspectorPanelInner({
               <Separator />
               <FieldErrorProvider errors={validation?.fields ?? null}>
                 <InspectorExpressionProvider store={useStore} currentNodeId={node.id}>
-                  <NodeConfigFormSection
-                    kind={node.data.kind as WorkflowNodeKind}
-                    paramsSchema={entry.paramsSchema}
-                    pluginId={entry.pluginId}
+                  {/* Keyed by step: one step's half-typed field is not another's. */}
+                  <NodeConfigForm
+                    key={node.id}
+                    entry={entry}
                     params={configFormParams}
                     onChange={handleParamsChange}
                   />

@@ -79,8 +79,10 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
     workflowId,
     published,
     dirty,
+    savedAt,
     syncPublication,
     applyRestoredDraft,
+    loadWorkflow,
     requestProblemsPanel,
     setSettings,
     setVariables,
@@ -93,8 +95,10 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
       workflowId: s.baseWorkflow.id,
       published: s.baseWorkflow.published,
       dirty: s.dirty,
+      savedAt: s.savedAt,
       syncPublication: s.syncPublication,
       applyRestoredDraft: s.applyRestoredDraft,
+      loadWorkflow: s.loadWorkflow,
       requestProblemsPanel: s.requestProblemsPanel,
       setSettings: s.setSettings,
       setVariables: s.setVariables,
@@ -560,11 +564,13 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
             workflowId={workflowId}
             published={published}
             dirty={dirty}
+            savedAt={savedAt}
             promotionGate={settings.promotionGate}
             onPromotionGateChange={(promotionGate) => setSettings({ promotionGate })}
             saveDraft={() => persistEditorWorkflow(useStore)}
             onPublicationChange={syncPublication}
             onDraftRestored={(workflow) => applyRestoredDraft(workflow)}
+            onReload={loadWorkflow}
             onPublishBlocked={requestProblemsPanel}
           />
         </section>

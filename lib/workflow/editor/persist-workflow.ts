@@ -23,11 +23,14 @@
 import type { WorkflowTriggerProjectionResult } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
 import { replaceWorkflow } from "@/lib/db/workflows"
 import type { EditorStore } from "@/lib/workflow/editor/store"
-import { queueWorkflowSaveOnHost } from "@/lib/workflow/remote/host-writes"
+import { saveWorkflowThroughHost } from "@/lib/workflow/remote/host-writes"
 import { workflowWriteAuthority } from "@/lib/workflow/remote/write-authority"
+import type { WorkflowMutationResult } from "@/lib/workflow/publish/publication-lifecycle"
 import { validateAllNodes } from "@/lib/workflow/nodes/validate-params"
 
 export interface PersistEditorWorkflowResult {
+  /** The revision of the row that was written. */
+  updatedAt: number
   /** Nodes with at least one param error in the workflow that was written. */
   issueCount: number
   triggerRegistration?: WorkflowTriggerProjectionResult
@@ -75,22 +78,20 @@ export async function persistEditorWorkflow(
       },
     }))
   )
-  const persisted = await replaceWorkflow(
-    wf,
-    expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : undefined
-  )
-  // On a paired client the row just written is a mirror; the Host owns the
-  // workflow. Queue the same definition to it before reporting the save, so
-  // a queue failure leaves the editor dirty instead of "saved" on the phone
-  // only. The queue carries it across reloads and retries.
+  const guard = expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : undefined
+  // On a paired client the row on this device is a mirror; the Host owns the
+  // workflow and gets the same definition through the durable queue.
   const hostWrite = workflowWriteAuthority() === "host"
-  if (hostWrite) await queueWorkflowSaveOnHost(persisted.workflow, persisted.workflow.name)
+  const persisted: WorkflowMutationResult & {
+    triggerRegistration?: WorkflowTriggerProjectionResult
+  } = hostWrite ? await saveWorkflowThroughHost(wf, guard) : await replaceWorkflow(wf, guard)
   store.getState().markSaved(persisted.workflow, { revision })
   // Re-sync the live caches with CURRENT data — the user may have kept typing
   // while the write was in flight, so this can differ from `savedIssues`.
   store.getState().revalidateAll()
   store.getState().recomputeDiagnostics()
   return {
+    updatedAt: persisted.workflow.updatedAt,
     issueCount: Object.keys(savedIssues).length,
     ...(persisted.triggerRegistration
       ? { triggerRegistration: persisted.triggerRegistration }

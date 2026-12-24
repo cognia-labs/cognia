@@ -201,7 +201,7 @@
   "import": {
     "button": "Import",
     "empty": "No valid workflows found",
-    "failed": "Couldn’t import {count} file(s)",
+    "failed": "Couldn’t import {count, plural, one {# item} other {# items}}",
     "success": "Imported {count} workflow(s)",
     "unresolvedReferences": "{count} external sub-workflow reference(s) were not found in this workspace."
   },

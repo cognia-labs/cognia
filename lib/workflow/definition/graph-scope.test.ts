@@ -1,5 +1,5 @@
 import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
-import { createGraphScope, reachableFrom, stepsOfFullRun } from "./graph-scope"
+import { createGraphScope, reachableFrom, stepsOfFullRun, subtreeOf } from "./graph-scope"
 
 const node = (id: string, type = "flow.set", parentId?: string) =>
   ({ id, type, ...(parentId ? { parentId } : {}) }) as WorkflowNode
@@ -38,6 +38,20 @@ describe("createGraphScope", () => {
       node("b", "annotation.group", "a"),
     ])
     expect(scope.loopOf("a")).toBeUndefined()
+  })
+})
+
+describe("subtreeOf", () => {
+  it("adds what containers hold, at any depth", () => {
+    const nodes = [
+      node("a"),
+      node("in", "flow.set", "inner"),
+      node("inner", "flow.loop", "outer"),
+      node("outer", "flow.loop"),
+      node("b"),
+    ]
+    expect([...subtreeOf(nodes, ["outer"])].sort()).toEqual(["in", "inner", "outer"])
+    expect([...subtreeOf(nodes, ["a", "inner"])].sort()).toEqual(["a", "in", "inner"])
   })
 })
 

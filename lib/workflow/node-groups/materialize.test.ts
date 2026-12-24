@@ -90,6 +90,14 @@ describe("workflow node-group materialization", () => {
     ])
   })
 
+  it("points references inside the group at the instance, not at the definition", () => {
+    const group = definition()
+    group.payload.nodes[1].data.params = { value: "{{ $node['prompt'].text }}" }
+    const ids = ["1", "2", "3", "4"]
+    const { nodes } = materializeWorkflowNodeGroup(group, { x: 0, y: 0 }, () => ids.shift()!)
+    expect(nodes[2].data.params).toEqual({ value: "{{ $node['n_2'].text }}" })
+  })
+
   it("rejects dangling edges, duplicate ids, parent cycles, and oversized groups", () => {
     const base = definition()
     expect(

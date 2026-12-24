@@ -14,6 +14,7 @@
  * callers see only the interface.
  */
 
+import type { WorkflowTriggerProjectionResult } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
 import { WORKFLOW_RUNNER_TOOL_NAME } from "./runner-tool"
 import {
   promoteWorkflowStagingToProductionLifecycle,
@@ -23,8 +24,10 @@ import {
   toolNameForWorkflow,
   unpublishWorkflowLifecycle,
   workflowSkillCanonicalId,
+  type DraftRevisionStep,
   type PromoteStagingToProductionOptions,
   type PromoteStagingToProductionResult,
+  type PublishOptions,
   type PublishWorkflowResult,
   type PublishWorkflowToStagingResult,
 } from "./publication-lifecycle"
@@ -35,6 +38,15 @@ export type PublishResult = PublishWorkflowResult
 export type PublishToStagingResult = PublishWorkflowToStagingResult
 export type PromoteToProductionResult = PromoteStagingToProductionResult
 
+/** A publication change that is committed, and what came of registering its triggers. */
+export type WithTriggerRegistration<T> = T & {
+  /**
+   * `ok: false` means the change stands and some trigger is not armed for it.
+   * {@link registerDeployedTriggers} tries again; so does the next start.
+   */
+  triggerRegistration?: WorkflowTriggerProjectionResult
+}
+
 /**
  * Publish (or re-publish) the workflow. Idempotent: re-publishing refreshes the
  * derived interface, the publication timestamp, and the skill entry.
@@ -42,49 +54,51 @@ export type PromoteToProductionResult = PromoteStagingToProductionResult
 export async function publishWorkflow(
   workflowId: string,
   at: number,
-  metadata: { versionName?: string; releaseNotes?: string; createdBy?: string } = {}
-): Promise<PublishResult> {
-  const result = await publishWorkflowLifecycle(workflowId, at, metadata)
-  await projectDeployedTriggers(workflowId)
-  return result
+  options: PublishOptions = {}
+): Promise<WithTriggerRegistration<PublishResult>> {
+  return withTriggers(workflowId, await publishWorkflowLifecycle(workflowId, at, options))
+}
+
+async function withTriggers<T>(
+  workflowId: string,
+  committed: T
+): Promise<WithTriggerRegistration<T>> {
+  const triggerRegistration = await registerDeployedTriggers(workflowId)
+  return { ...committed, ...(triggerRegistration ? { triggerRegistration } : {}) }
 }
 
 /**
- * Register the now-active version's triggers, keeping the operator's pause
- * overrides: a publish or a rollback must not silently resume a schedule the
- * Scheduler paused. A projection failure is recorded per trigger in
- * the registration health and retried by the next boot reconcile; it never
- * undoes the publication that already committed.
+ * Register the active version's triggers, or drop them all when no version is.
+ * The operator's pauses hold: a publish or a rollback must not silently resume
+ * a schedule the Scheduler paused. The registration health records a failure
+ * per trigger.
  */
-async function projectDeployedTriggers(workflowId: string): Promise<void> {
+export async function registerDeployedTriggers(
+  workflowId: string
+): Promise<WorkflowTriggerProjectionResult | undefined> {
   const [{ getWorkflow }, { projectWorkflowTriggerRegistrations }] = await Promise.all([
     import("@/lib/db/workflows"),
     import("@/lib/workflow/runtime/reconcile-trigger-registrations"),
   ])
   const draft = await getWorkflow(workflowId)
-  if (!draft) return
-  const projection = await projectWorkflowTriggerRegistrations(draft)
-  if (projection && !projection.ok) throw new Error(projection.error)
+  return draft && projectWorkflowTriggerRegistrations(draft)
 }
 
 /** Unpublish: clear the publication and drop the backing skill entry. */
-export async function unpublishWorkflow(workflowId: string): Promise<void> {
-  const { getWorkflow } = await import("@/lib/db/workflows")
-  const before = await getWorkflow(workflowId)
-  await unpublishWorkflowLifecycle(workflowId)
-  if (before) {
-    const { unsyncWorkflowTriggers } = await import("@/lib/workflow/runtime/webhook-bridge")
-    await unsyncWorkflowTriggers(before)
-  }
+export async function unpublishWorkflow(
+  workflowId: string
+): Promise<WithTriggerRegistration<{ draft?: DraftRevisionStep }>> {
+  const draft = await unpublishWorkflowLifecycle(workflowId)
+  return withTriggers(workflowId, draft ? { draft } : {})
 }
 
 /** Publish the saved draft to the `staging` channel without altering production. */
 export async function publishWorkflowToStaging(
   workflowId: string,
   at: number,
-  metadata: { versionName?: string; releaseNotes?: string; createdBy?: string } = {}
+  options: PublishOptions = {}
 ): Promise<PublishToStagingResult> {
-  return publishWorkflowToStagingLifecycle(workflowId, at, metadata)
+  return publishWorkflowToStagingLifecycle(workflowId, at, options)
 }
 
 /** Verify preflight gates on `staging` and atomically promote its version to `production`. */
@@ -92,10 +106,11 @@ export async function promoteWorkflowStagingToProduction(
   workflowId: string,
   at: number,
   options: PromoteStagingToProductionOptions = {}
-): Promise<PromoteToProductionResult> {
-  const result = await promoteWorkflowStagingToProductionLifecycle(workflowId, at, options)
-  await projectDeployedTriggers(workflowId)
-  return result
+): Promise<WithTriggerRegistration<PromoteToProductionResult>> {
+  return withTriggers(
+    workflowId,
+    await promoteWorkflowStagingToProductionLifecycle(workflowId, at, options)
+  )
 }
 
 /** Roll the production deployment pointer back to an existing version. */
@@ -103,8 +118,6 @@ export async function rollbackWorkflow(
   workflowId: string,
   versionId: string,
   at: number
-): Promise<PublishResult> {
-  const result = await rollbackWorkflowLifecycle(workflowId, versionId, at)
-  await projectDeployedTriggers(workflowId)
-  return result
+): Promise<WithTriggerRegistration<PublishResult>> {
+  return withTriggers(workflowId, await rollbackWorkflowLifecycle(workflowId, versionId, at))
 }

@@ -204,7 +204,7 @@ Phase 1 交付**14 个套件共 150 个测试**，全部绿：
 | 套件                                               | 覆盖                                                   |
 | -------------------------------------------------- | ------------------------------------------------------ |
 | `types/workflow/visual.test.ts`                    | 目录完整性、默认值                                     |
-| `lib/db/workflows.test.ts`                         | CRUD、duplicate、seed-built-ins、regenerateNodeIds     |
+| `lib/db/workflows.test.ts`                         | CRUD、seed-built-ins     |
 | `lib/workflow/definition/validate.test.ts`         | zod 信封、完整性（环、重复 id）                        |
 | `lib/workflow/definition/seed.test.ts`             | 每个模板都校验通过；重复 seed 幂等                     |
 | `lib/workflow/runtime/expression.test.ts`          | tokenize / evalToken / resolveExpression / resolveDeep |

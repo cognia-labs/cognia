@@ -13,7 +13,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useLatestRunOutputs } from "@/hooks/workflow/use-latest-run-outputs"
 import { useStepStream } from "@/hooks/workflow/use-step-stream"
 import { resolveNodeIo } from "@/lib/workflow/editor/node-io-data"
-import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
+import { activePins, type EditorState, type EditorStore } from "@/lib/workflow/editor/store"
 import { DataPanel } from "./data-panel"
 
 type Tab = "config" | "input" | "output"
@@ -30,12 +30,13 @@ export function DataTabs({
   const t = useTranslations("workflows.dataView")
   const [tab, setTab] = useState<Tab>("config")
 
-  const { nodes, edges, workflowId, pinData, isDraggingAny } = useStore(
+  const { nodes, edges, workflowId, draftPins, reproSession, isDraggingAny } = useStore(
     useShallow((s: EditorState) => ({
       nodes: s.nodes,
       edges: s.edges,
       workflowId: s.baseWorkflow.id,
-      pinData: s.baseWorkflow.pinData,
+      draftPins: s.baseWorkflow.pinData,
+      reproSession: s.reproSession,
       isDraggingAny: s.isDraggingAny,
     }))
   )
@@ -59,9 +60,9 @@ export function DataTabs({
         nodes: nodes as unknown as Parameters<typeof resolveNodeIo>[0]["nodes"],
         edges: edges as unknown as Parameters<typeof resolveNodeIo>[0]["edges"],
         latestOutputs,
-        pinData,
+        pinData: activePins(draftPins, reproSession),
       }),
-    [nodeId, nodes, edges, latestOutputs, pinData]
+    [nodeId, nodes, edges, latestOutputs, draftPins, reproSession]
   )
 
   return (

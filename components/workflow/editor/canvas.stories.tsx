@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
-import { fn } from "storybook/test"
 
+import { useWorkflowEditorStore } from "@/hooks/workflow/use-workflow-editor-store"
 import { WorkflowEditorCanvas } from "./canvas"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
@@ -94,9 +94,13 @@ const blank: VisualWorkflow = {
   settings: baseSettings,
 }
 
+function EditorCanvas({ workflow }: { workflow: VisualWorkflow }) {
+  return <WorkflowEditorCanvas store={useWorkflowEditorStore({ workflow })} />
+}
+
 const meta = {
   title: "Workflow/EditorCanvas",
-  component: WorkflowEditorCanvas,
+  component: EditorCanvas,
   parameters: { layout: "fullscreen" },
   // React Flow needs a sized host — the component is `h-full w-full`.
   decorators: [
@@ -106,17 +110,15 @@ const meta = {
       </DataAdapterProvider>
     ),
   ],
-  args: { onRequestRun: fn() },
-} satisfies Meta<typeof WorkflowEditorCanvas>
+  args: { workflow: populated },
+} satisfies Meta<typeof EditorCanvas>
 
 export default meta
 type Story = StoryObj<typeof meta>
 
 // A populated graph: trigger → summarize / wait → reply, with the full editor
 // chrome (left palette, canvas toolbar, minimap, right inspector).
-export const Populated: Story = {
-  args: { workflow: populated },
-}
+export const Populated: Story = {}
 
 // A brand-new workflow — the canvas shows the empty-state overlay alongside
 // the sidebars and toolbar.

@@ -17,10 +17,10 @@ jest.mock("@/stores/settings", () => ({ useSettingsStore: { getState: jest.fn() 
 jest.mock("@/stores/squads/agent-team-store/store", () => ({
   useAgentTeamStore: { getState: jest.fn() },
 }))
+jest.mock("@/lib/workflow/remote/host-writes", () => ({ createAuthoredWorkflow: jest.fn() }))
 jest.mock("@/lib/db/workflows", () => ({
   getWorkflow: jest.fn(),
   listWorkflows: jest.fn(),
-  createWorkflow: jest.fn(),
 }))
 // Which installed plugin registers a `tool_call` step's tool (export resolves it).
 jest.mock("@/lib/plugin/core/invoke-plugin-tool", () => ({
@@ -80,7 +80,8 @@ import { listPlanEvents } from "@/lib/db/plans"
 import { getSession } from "@/lib/db/sessions"
 import { useSettingsStore } from "@/stores/settings"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import { createWorkflow, getWorkflow, listWorkflows } from "@/lib/db/workflows"
+import { getWorkflow, listWorkflows } from "@/lib/db/workflows"
+import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { resolvePluginToolByName } from "@/lib/plugin/core/invoke-plugin-tool"
 import { dispatchPlanSubcommand } from "./plan"
 import type { SlashContext } from "../builtin"
@@ -96,7 +97,7 @@ const settingsStateMock = useSettingsStore.getState as jest.Mock
 const teamStateMock = useAgentTeamStore.getState as jest.Mock
 const getWorkflowMock = getWorkflow as jest.Mock
 const listWorkflowsMock = listWorkflows as jest.Mock
-const createWorkflowMock = createWorkflow as jest.Mock
+const createWorkflowMock = createAuthoredWorkflow as jest.Mock
 
 const createPlan = jest.fn()
 const getOpenPlanForSession = jest.fn()

@@ -1,7 +1,12 @@
 /**
  * @jest-environment jsdom
  */
-import { createEditorStore, EDITOR_HISTORY_LIMIT, REVALIDATE_DEBOUNCE_MS } from "./store"
+import {
+  activePins,
+  createEditorStore,
+  EDITOR_HISTORY_LIMIT,
+  REVALIDATE_DEBOUNCE_MS,
+} from "./store"
 import type {
   VisualWorkflow,
   WorkflowNodeKind,
@@ -480,21 +485,6 @@ describe("editor store — loadWorkflow", () => {
 
     expect(useStore.getState().performanceTier).toBe("reduced")
   })
-
-  it("can mark an imported workflow dirty while still clearing selection and history", () => {
-    const useStore = createEditorStore(emptyWorkflow())
-    useStore.getState().addNode("trigger.manual", { x: 0, y: 0 })
-    useStore.getState().setSelectedNodes(["selected-before-import"])
-
-    const imported = emptyWorkflow()
-    imported.name = "Imported"
-    useStore.getState().loadWorkflow(imported, { dirty: true })
-
-    expect(useStore.getState().baseWorkflow.name).toBe("Imported")
-    expect(useStore.getState().selectedNodeIds).toEqual([])
-    expect(useStore.getState().dirty).toBe(true)
-    expect(useStore.temporal.getState().pastStates).toEqual([])
-  })
 })
 
 describe("editor store — external workflow transaction", () => {
@@ -796,26 +786,30 @@ describe("editor store — ephemeral hover/edit/spotlight slices", () => {
 })
 
 describe("editor store — edge mutators", () => {
-  it("updateEdgeData merges into the existing edge's data field (undoable)", () => {
+  it("updateEdge writes the label on the edge and merges the rest (undoable)", () => {
     const useStore = createEditorStore(emptyWorkflow())
     const aId = useStore.getState().addNode("trigger.manual", { x: 0, y: 0 })
     const bId = useStore.getState().addNode("ai.prompt", { x: 200, y: 0 })
     const eId = useStore.getState().connect({ source: aId, target: bId })!
+    const edge = () => useStore.getState().edges.find((e) => e.id === eId)!
 
-    expect(useStore.getState().updateEdgeData(eId, { kind: "then" })).toBe(true)
-    const edge = useStore.getState().edges.find((e) => e.id === eId)
-    expect((edge?.data as Record<string, unknown> | undefined)?.kind).toBe("then")
+    expect(useStore.getState().updateEdge(eId, { kind: "conditional" })).toBe(true)
+    useStore.getState().updateEdge(eId, { label: "ok" })
+    useStore.getState().updateEdge(eId, { comment: "only on Fridays" })
+    expect(edge().label).toBe("ok")
+    expect(edge().data).toEqual({ kind: "conditional", comment: "only on Fridays" })
+    expect(useStore.getState().toWorkflow().edges[0]).toMatchObject({
+      label: "ok",
+      data: { kind: "conditional", comment: "only on Fridays" },
+    })
 
-    // Existing data is preserved on subsequent patches.
-    useStore.getState().updateEdgeData(eId, { label: "ok" })
-    const edge2 = useStore.getState().edges.find((e) => e.id === eId)
-    expect((edge2?.data as Record<string, unknown> | undefined)?.kind).toBe("then")
-    expect((edge2?.data as Record<string, unknown> | undefined)?.label).toBe("ok")
+    useStore.temporal.getState().undo()
+    expect(edge().data).toEqual({ kind: "conditional" })
   })
 
-  it("updateEdgeData returns false for unknown ids", () => {
+  it("updateEdge returns false for unknown ids", () => {
     const useStore = createEditorStore(emptyWorkflow())
-    expect(useStore.getState().updateEdgeData("missing", { kind: "then" })).toBe(false)
+    expect(useStore.getState().updateEdge("missing", { label: "x" })).toBe(false)
   })
 
   it("replaceEdge swaps source/target (powers Reverse Direction)", () => {
@@ -1468,6 +1462,41 @@ describe("editor store — pin data", () => {
     expect(useStore.getState().toWorkflow().pinData).toEqual({ n_a: { a: 1 }, n_b: { b: 2 } })
   })
 
+  it("keeps a repro session's pins out of the draft, edits to them included (U03)", () => {
+    const useStore = createEditorStore({ ...emptyWorkflow(), pinData: { n_a: "own", n_b: "own" } })
+    const shown = () => {
+      const { baseWorkflow, reproSession } = useStore.getState()
+      return activePins(baseWorkflow.pinData, reproSession)
+    }
+    useStore.getState().applyReproSession({
+      workflowId: "wf_test",
+      sourceRunId: "run_old",
+      sourceRunStatus: "failed",
+      sourceRunStartedAt: 1,
+      pinnedNodeIds: ["n_a", "n_c"],
+      pinData: { n_a: "historical", n_c: "historical" },
+      redactedCount: 0,
+      redactionConfirmed: true,
+      stagedAt: 1,
+    })
+    expect(shown()).toEqual({ n_a: "historical", n_b: "own", n_c: "historical" })
+    useStore.getState().pinNodeData("n_a", "edited sample")
+    useStore.getState().unpinNodeData("n_c")
+    expect(shown()).toEqual({ n_a: "edited sample", n_b: "own" })
+    expect(useStore.getState().reproSession?.pinnedNodeIds).toEqual(["n_a"])
+    expect(useStore.getState().dirty).toBe(false)
+
+    // A pin on any other step is an edit of the draft, and survives the session.
+    useStore.getState().pinNodeData("n_d", "mine")
+    expect(useStore.getState().toWorkflow().pinData).toEqual({
+      n_a: "own",
+      n_b: "own",
+      n_d: "mine",
+    })
+    useStore.getState().clearReproSession()
+    expect(shown()).toEqual({ n_a: "own", n_b: "own", n_d: "mine" })
+  })
+
   it("unpins a node, and is a no-op (no dirty) when the pin is absent", () => {
     const useStore = createEditorStore(emptyWorkflow())
     useStore.getState().pinNodeData("n_a", { a: 1 })
@@ -1904,59 +1933,6 @@ describe("editor store — addNodeConnected (C2/C3)", () => {
   })
 })
 
-describe("editor store — replaceSelectionWithNode (C5)", () => {
-  it("replaces the selection with one node and rewires boundary edges (one undo)", () => {
-    const useStore = createEditorStore(emptyWorkflow())
-    const trig = useStore.getState().addNode("trigger.manual", { x: 0, y: 0 })
-    const a = useStore.getState().addNode("ai.prompt", { x: 100, y: 0 })
-    const b = useStore.getState().addNode("ai.prompt", { x: 200, y: 0 })
-    const ext = useStore.getState().addNode("ai.prompt", { x: 300, y: 0 })
-    useStore.getState().connect({ source: trig, target: a })
-    useStore.getState().connect({ source: a, target: b })
-    useStore.getState().connect({ source: b, target: ext })
-
-    const newId = useStore.getState().replaceSelectionWithNode(
-      [a, b],
-      { kind: "flow.subworkflow", params: { workflowId: "wf_child" }, position: { x: 150, y: 0 } },
-      {
-        inbound: [{ source: trig, sourceHandle: undefined }],
-        outbound: [{ target: ext, targetHandle: undefined }],
-      }
-    )
-    const s = useStore.getState()
-    // trig, ext, and the new node remain (a + b removed).
-    expect(s.nodes.map((n) => n.id).sort()).toEqual([ext, newId, trig].sort())
-    // Rewired: trig → new → ext.
-    expect(s.edges.some((e) => e.source === trig && e.target === newId)).toBe(true)
-    expect(s.edges.some((e) => e.source === newId && e.target === ext)).toBe(true)
-    expect(s.edges).toHaveLength(2)
-    expect(s.nodes.find((n) => n.id === newId)?.data.params).toEqual({ workflowId: "wf_child" })
-
-    // One undo restores the original 4 nodes + 3 edges.
-    useStore.temporal.getState().undo()
-    expect(useStore.getState().nodes).toHaveLength(4)
-    expect(useStore.getState().edges).toHaveLength(3)
-  })
-
-  it("dedupes multiple inbound edges from the same source/handle", () => {
-    const useStore = createEditorStore(emptyWorkflow())
-    const src = useStore.getState().addNode("trigger.manual", { x: 0, y: 0 })
-    const a = useStore.getState().addNode("ai.prompt", { x: 100, y: 0 })
-    const newId = useStore.getState().replaceSelectionWithNode(
-      [a],
-      { kind: "flow.subworkflow", params: { workflowId: "w" }, position: { x: 0, y: 0 } },
-      {
-        inbound: [
-          { source: src, sourceHandle: undefined },
-          { source: src, sourceHandle: undefined },
-        ],
-        outbound: [],
-      }
-    )
-    expect(useStore.getState().edges.filter((e) => e.target === newId)).toHaveLength(1)
-  })
-})
-
 describe("editor store — setBulkOnError (C6 bulk)", () => {
   it("sets onError across the selection while preserving each node's retry", () => {
     const useStore = createEditorStore(emptyWorkflow())
@@ -2164,5 +2140,89 @@ describe("undo/redo dirty tracking (ADV-07) and undoable version restore (ADV-13
     expect(store.getState().baseWorkflow.name).toBe("Unsaved work")
     expect(store.getState().dirty).toBe(true)
     expect(store.getState().baseWorkflow.updatedAt).toBe(9_000)
+  })
+})
+
+// U07: a loop or group from the palette was an ordinary card until a reload.
+describe("editor store — containers", () => {
+  const rendererOf = (store: ReturnType<typeof createEditorStore>, id: string | null) =>
+    store.getState().nodes.find((n) => n.id === id)?.type
+
+  it("draws a new container as one, however it was added", () => {
+    const useStore = createEditorStore(emptyWorkflow())
+    const { addNode, addNodeConnected, connect, insertNodeOnEdge, applyProposalOps } =
+      useStore.getState()
+    const start = addNode("trigger.manual", { x: 0, y: 0 })
+    const loop = addNode("flow.loop", { x: 100, y: 0 })
+    expect(rendererOf(useStore, loop)).toBe("loopContainer")
+    expect(rendererOf(useStore, addNode("annotation.group", { x: 0, y: 300 }))).toBe(
+      "groupContainer"
+    )
+    const from = { sourceId: loop, sourceHandle: null }
+    expect(rendererOf(useStore, addNodeConnected("flow.loop", { x: 400, y: 0 }, from))).toBe(
+      "loopContainer"
+    )
+    const edgeId = connect({ source: start, target: loop })!
+    expect(rendererOf(useStore, insertNodeOnEdge(edgeId, "flow.loop", { x: 50, y: 0 }))).toBe(
+      "loopContainer"
+    )
+    applyProposalOps([
+      {
+        type: "add_node",
+        nodeId: "fromAi",
+        kind: "flow.loop",
+        typeVersion: 2,
+        position: { x: 0, y: 500 },
+      },
+    ])
+    expect(rendererOf(useStore, "fromAi")).toBe("loopContainer")
+    const reloaded = createEditorStore(useStore.getState().toWorkflow())
+    expect(reloaded.getState().nodes.map((n) => n.type)).toEqual(
+      useStore.getState().nodes.map((n) => n.type)
+    )
+  })
+
+  it("duplicates a loop with its body, whose steps read each other's copies", () => {
+    const wf = emptyWorkflow()
+    const step = (id: string, template: string) => ({
+      id,
+      type: "data.template" as const,
+      typeVersion: 1,
+      parentId: "loop",
+      position: { x: 10, y: 10 },
+      data: { label: id, params: { template } },
+    })
+    wf.nodes = [
+      {
+        id: "loop",
+        type: "flow.loop",
+        typeVersion: 2,
+        position: { x: 0, y: 0 },
+        data: { label: "loop", params: { mode: "times", times: 2 } },
+      },
+      step("a", "{{ $item }}"),
+      step("b", "{{ $node['a'] }}"),
+    ]
+    wf.edges = [{ id: "ab", source: "a", target: "b" }]
+    const useStore = createEditorStore(wf)
+    useStore.getState().duplicateNodes(["loop"])
+    const [loop, a, b] = useStore.getState().toWorkflow().nodes.slice(3)
+    expect([a.parentId, b.parentId]).toEqual([loop.id, loop.id])
+    expect(b.data.params.template).toBe(`{{ $node['${a.id}'] }}`)
+    expect(useStore.getState().edges).toHaveLength(2)
+
+    useStore.getState().removeNodes([loop.id])
+    expect(useStore.getState().nodes.map((n) => n.id)).toEqual(["loop", "a", "b"])
+  })
+
+  it("removes a container's steps when a proposal removes the container", () => {
+    const useStore = createEditorStore(emptyWorkflow())
+    const loop = useStore.getState().addNode("flow.loop", { x: 0, y: 0 })
+    const inside = useStore.getState().addNode("ai.prompt", { x: 0, y: 0 })
+    useStore.setState((s) => ({
+      nodes: s.nodes.map((n) => (n.id === inside ? { ...n, parentId: loop } : n)),
+    }))
+    useStore.getState().applyProposalOps([{ type: "remove_node", nodeId: loop }])
+    expect(useStore.getState().nodes).toEqual([])
   })
 })

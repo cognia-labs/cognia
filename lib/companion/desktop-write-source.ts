@@ -2742,15 +2742,24 @@ async function workflowPreviewRun(payload: Record<string, unknown>): Promise<{ r
   if (inputs !== undefined && (!inputs || typeof inputs !== "object" || Array.isArray(inputs))) {
     throw new Error("workflow_preview_run.inputs must be an object")
   }
+  const { pinData } = payload
+  if (
+    pinData !== undefined &&
+    (!pinData || typeof pinData !== "object" || Array.isArray(pinData))
+  ) {
+    throw new Error("workflow_preview_run.pinData must be an object")
+  }
   const deviceId = callerDeviceIdFor("workflow_preview_run", payload)
   const { startWorkflowPreviewRun } = await import("@/lib/workflow/remote/host-commands")
-  return startWorkflowPreviewRun({
+  const { runId } = await startWorkflowPreviewRun({
     workflowId,
     mode,
     ...(stepId ? { stepId } : {}),
     ...(inputs ? { inputs: inputs as Record<string, unknown> } : {}),
+    ...(pinData ? { pinData: pinData as Record<string, unknown> } : {}),
     triggeredBy: { source: "ui", deviceId },
   })
+  return { runId }
 }
 
 async function workflowPlacementProbe(payload: Record<string, unknown>): Promise<unknown> {

@@ -57,6 +57,17 @@ export function createGraphScope<N extends ScopeNode>(nodes: readonly N[]): Grap
   return { loopOf, topLevel, bodyOf: (loopId) => bodies.get(loopId) ?? [] }
 }
 
+/** The given nodes and everything their containers hold. */
+export function subtreeOf(
+  nodes: readonly { id: string; parentId?: string }[],
+  ids: Iterable<string>
+): Set<string> {
+  const children = nodes.flatMap(({ id, parentId }) =>
+    parentId === undefined ? [] : [{ source: parentId, target: id }]
+  )
+  return reachableFrom(ids, children)
+}
+
 /** Every node `roots` lead to over the edges, the roots included. */
 export function reachableFrom(
   roots: Iterable<string>,

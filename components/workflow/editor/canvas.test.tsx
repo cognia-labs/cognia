@@ -6,7 +6,8 @@ import "@testing-library/jest-dom"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { WorkflowEditorCanvas } from "./canvas"
+import { useWorkflowEditorStore } from "@/hooks/workflow/use-workflow-editor-store"
+import { WorkflowEditorCanvas as Canvas } from "./canvas"
 import { runSingleNode } from "@/lib/workflow/runtime/run-single-node"
 import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
 import { toast } from "sonner"
@@ -83,14 +84,20 @@ jest.mock("./right-sidebar", () => ({
   ),
 }))
 
+type StartedRun = { runId?: string; onPersisted?: (runId: string) => void }
+/** A run that is recorded, then succeeds. */
+const mockStart = ({ runId = "run", onPersisted }: StartedRun) => {
+  onPersisted?.(runId)
+  return { runId, status: "succeeded" as const }
+}
 // Mock the runtime so the run gate can be asserted without executing a real
 // workflow. Other tests in this suite never trigger a run, so the no-op
 // stand-ins are inert for them.
 jest.mock("@/lib/workflow/runtime/orchestrator", () => ({
-  runWorkflow: jest.fn(async () => ({ status: "succeeded" })),
+  runWorkflow: jest.fn(async (input: StartedRun) => mockStart(input)),
 }))
 jest.mock("@/lib/workflow/runtime/run-single-node", () => ({
-  runSingleNode: jest.fn(async () => ({ status: "succeeded" })),
+  runSingleNode: jest.fn(async (input: StartedRun) => mockStart(input)),
 }))
 // Overlay split-source translations in this suite until the orchestrator
 // regenerates the production aggregate.
@@ -232,6 +239,17 @@ function buildSample(): VisualWorkflow {
       retryDefaults: { attempts: 3, backoff: "exponential", baseMs: 1000 },
     },
   }
+}
+
+/** The canvas over a workflow, with the store its route gives it. */
+function WorkflowEditorCanvas({
+  workflow,
+  onReady,
+}: {
+  workflow: VisualWorkflow
+  onReady?: () => void
+}) {
+  return <Canvas store={useWorkflowEditorStore({ workflow })} onReady={onReady} />
 }
 
 describe("WorkflowEditorCanvas — cut and paste", () => {
@@ -404,6 +422,12 @@ describe("WorkflowEditorCanvas", () => {
     await waitFor(async () => {
       expect((await getWorkflow(wf.id))?.name).toBe("Imported graph")
     })
+
+    // U14: the import used to clear the history along with the old graph.
+    const { getEditorStore } = await import("@/lib/workflow/editor/store-registry")
+    act(() => getEditorStore(wf.id)!.temporal.getState().undo())
+    expect(screen.getByTestId("node-n_a")).toBeInTheDocument()
+    expect(screen.queryByTestId("node-imported-node")).toBeNull()
   })
 
   it("saves an imported draft without invalidating its immutable published version", async () => {
@@ -597,8 +621,8 @@ describe("WorkflowEditorCanvas — run gate", () => {
     const sample: VisualWorkflow = { ...buildSample(), id: wf.id }
     renderWithProviders(<WorkflowEditorCanvas workflow={sample} />)
     fireEvent.click(screen.getByTestId("workflow-run"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
     expect(runWorkflow).not.toHaveBeenCalled()
-    expect(toast.error).toHaveBeenCalled()
   })
 
   it("runs when there are no error diagnostics (warnings don't block)", async () => {

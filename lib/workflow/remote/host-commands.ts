@@ -54,6 +54,8 @@ export interface StartWorkflowPreviewRunInput {
   stepId?: string
   /** Start inputs entered in the editor. */
   inputs?: Record<string, unknown>
+  /** Pins of the editor's repro session, laid over the saved copy's own for this run. */
+  pinData?: Record<string, unknown>
   triggeredBy: WorkflowTriggeredFrom
 }
 
@@ -74,25 +76,29 @@ const defaultPreviewDeps: WorkflowPreviewRunDeps = {
 }
 
 /**
- * Start a draft preview of a saved workflow; resolves once its run row exists.
+ * Start a draft preview of a saved workflow; resolves once its run row exists,
+ * with `completion` settling when the run ends or stops to wait.
  * On the Host it reads its own saved copy. A process that owns its workflows
  * (a standalone phone) passes `getWorkflow` to preview the editor's copy.
  */
 export async function startWorkflowPreviewRun(
   input: StartWorkflowPreviewRunInput,
   overrides: Partial<WorkflowPreviewRunDeps> = {}
-): Promise<{ runId: string }> {
+): Promise<{ runId: string; completion: Promise<RunWorkflowResult> }> {
   const deps: WorkflowPreviewRunDeps = { ...defaultPreviewDeps, ...overrides }
   if (input.mode !== "full" && !input.stepId) {
     throw new WorkflowRunRejectedError("invalid_request", `${input.mode} needs a stepId`)
   }
-  const workflow = await deps.getWorkflow(input.workflowId)
-  if (!workflow) {
+  const saved = await deps.getWorkflow(input.workflowId)
+  if (!saved) {
     throw new WorkflowRunRejectedError(
       "workflow_not_found",
       `Workflow ${input.workflowId} is not on this Host`
     )
   }
+  const workflow = input.pinData
+    ? { ...saved, pinData: { ...saved.pinData, ...input.pinData } }
+    : saved
   const validation = validateWorkflow(workflow)
   if (!validation.ok) {
     throw new WorkflowRunRejectedError("workflow_invalid", validation.errors.join("; "))
@@ -142,7 +148,7 @@ export async function startWorkflowPreviewRun(
     void run.catch((error: unknown) => {
       console.warn(`workflow preview ${runId} ended with an error`, error)
     })
-    return { runId: first.id }
+    return { runId: first.id, completion: run }
   }
   if (first.kind === "threw") {
     const message = first.error instanceof Error ? first.error.message : String(first.error)
@@ -151,7 +157,7 @@ export async function startWorkflowPreviewRun(
   // Ended before it was announced: a capacity refusal or a failure the
   // orchestrator still recorded is a run the client can open; anything that
   // left no row is a run that never started.
-  if (await deps.getRun(runId)) return { runId }
+  if (await deps.getRun(runId)) return { runId, completion: run }
   throw new WorkflowRunRejectedError(
     "run_not_started",
     first.result.error?.message ?? `run ended ${first.result.status} before it started`

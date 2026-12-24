@@ -5,16 +5,9 @@
  * selected and no node is. Edits the edge's label and kind, reverses its
  * direction, or deletes it. Multi-edge selections collapse to a count + a
  * bulk delete.
- *
- * Field-naming note: the canvas edge renderer (`edges/smart-edge.tsx`) reads
- * `data.label` / `data.kind`, while the save converter
- * (`react-flow-converter.reactFlowToWorkflow`) reads the top-level `label`
- * and `data.workflowKind`. To make an edit both render live AND survive a
- * save, we write all of them: top-level `label`, `data.label`, `data.kind`
- * and `data.workflowKind`.
  */
 
-import { memo, useCallback, useMemo } from "react"
+import { memo, useCallback } from "react"
 import { useShallow } from "zustand/react/shallow"
 import { ArrowLeftRightIcon, Trash2Icon, AlertTriangleIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -35,7 +28,7 @@ import { cn } from "@/lib/utils"
 import { getNodeIndex } from "@/lib/workflow/editor/node-index"
 import { getEdgeIndex } from "@/lib/workflow/editor/edge-index"
 import type { WorkflowEdgeKind } from "@cognia/plugin-contract/types/workflow/visual"
-import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
+import type { EditorState, EditorStore, WorkflowEdgePatch } from "@/lib/workflow/editor/store"
 import { Field } from "./inspector/forms/shared"
 
 const EDGE_KINDS: WorkflowEdgeKind[] = ["default", "conditional", "parallel", "loop", "error"]
@@ -71,61 +64,24 @@ function EdgeInspectorInner({
     })
   )
 
-  const { updateEdgeData, replaceEdge, removeEdges } = useStore(
+  const { updateEdge, replaceEdge, removeEdges } = useStore(
     useShallow((s: EditorState) => ({
-      updateEdgeData: s.updateEdgeData,
+      updateEdge: s.updateEdge,
       replaceEdge: s.replaceEdge,
       removeEdges: s.removeEdges,
     }))
   )
 
-  const currentLabel = useMemo(() => {
-    const fromData = (edge?.data as { label?: unknown } | undefined)?.label
-    if (typeof fromData === "string") return fromData
-    return typeof edge?.label === "string" ? edge.label : ""
-  }, [edge])
+  const currentLabel = typeof edge?.label === "string" ? edge.label : ""
+  const currentKind: WorkflowEdgeKind =
+    edge?.data?.kind ?? (edge?.sourceHandle === "error" ? "error" : "default")
+  const currentComment = edge?.data?.comment ?? ""
 
-  const currentKind = useMemo<WorkflowEdgeKind>(() => {
-    const data = edge?.data as { kind?: unknown; workflowKind?: unknown } | undefined
-    const v = data?.kind ?? data?.workflowKind
-    if (typeof v === "string" && (EDGE_KINDS as string[]).includes(v)) return v as WorkflowEdgeKind
-    if (edge?.sourceHandle === "error") return "error"
-    return "default"
-  }, [edge])
-
-  const setLabel = useCallback(
-    (value: string) => {
-      if (!edge) return
-      const next = value.trim() ? value : undefined
-      // Top-level for the save path; data.label for the live canvas chip.
-      replaceEdge(edge.id, {
-        label: next,
-        data: { ...((edge.data as Record<string, unknown>) ?? {}), label: next },
-      })
+  const patchEdge = useCallback(
+    (patch: WorkflowEdgePatch) => {
+      if (edge) updateEdge(edge.id, patch)
     },
-    [edge, replaceEdge]
-  )
-
-  const setKind = useCallback(
-    (value: WorkflowEdgeKind) => {
-      if (!edge) return
-      // data.kind for the live canvas chip; data.workflowKind for the save path.
-      updateEdgeData(edge.id, { kind: value, workflowKind: value })
-    },
-    [edge, updateEdgeData]
-  )
-
-  const currentComment = useMemo(() => {
-    const v = (edge?.data as { comment?: unknown } | undefined)?.comment
-    return typeof v === "string" ? v : ""
-  }, [edge])
-
-  const setComment = useCallback(
-    (value: string) => {
-      if (!edge) return
-      updateEdgeData(edge.id, { comment: value.trim() ? value : undefined })
-    },
-    [edge, updateEdgeData]
+    [edge, updateEdge]
   )
 
   const reverse = useCallback(() => {
@@ -223,14 +179,17 @@ function EdgeInspectorInner({
             <Input
               id="edge-label"
               value={currentLabel}
-              onChange={(e) => setLabel(e.target.value)}
+              onChange={(e) => patchEdge({ label: e.target.value })}
               placeholder={t("labelPlaceholder")}
               maxLength={120}
             />
           </Field>
 
           <Field label={t("kind")} hint={t("kindHint")}>
-            <Select value={currentKind} onValueChange={(v) => setKind(v as WorkflowEdgeKind)}>
+            <Select
+              value={currentKind}
+              onValueChange={(v) => patchEdge({ kind: v as WorkflowEdgeKind })}
+            >
               <SelectTrigger data-testid="edge-kind-select">
                 <SelectValue />
               </SelectTrigger>
@@ -248,7 +207,7 @@ function EdgeInspectorInner({
             <Textarea
               id="edge-comment"
               value={currentComment}
-              onChange={(e) => setComment(e.target.value)}
+              onChange={(e) => patchEdge({ comment: e.target.value })}
               placeholder={t("commentPlaceholder")}
               rows={2}
               data-testid="edge-comment"

@@ -10,6 +10,7 @@ import {
   type WorkflowEdge,
   type WorkflowNode,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import { remapNodeReferences } from "@/lib/workflow/definition/node-references"
 import {
   workflowToReactFlow,
   type RFWorkflowEdge,
@@ -276,6 +277,7 @@ export function materializeWorkflowNodeGroup(
       id: idMap.get(node.id)!,
       parentId: mappedParent,
       extent: "parent",
+      data: { ...node.data, params: remapNodeReferences(node.data.params, idMap) },
       position: node.parentId
         ? node.position
         : {

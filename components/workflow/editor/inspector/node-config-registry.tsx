@@ -9,7 +9,7 @@
  * component fall back to a generic JSON editor.
  */
 
-import { useMemo, type ComponentType } from "react"
+import { memo, useMemo, type ComponentType } from "react"
 import { useTranslations } from "next-intl"
 import { ComputerUseTargetPicker } from "@/components/chat/composer/computer-use-target-picker"
 import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
@@ -183,10 +183,12 @@ import {
   IssueUpdateConfig,
 } from "./forms/issue-forms"
 
-export type NodeConfigComponent = ComponentType<{
+interface NodeConfigProps {
   params: Record<string, unknown>
   onChange: (next: Record<string, unknown>) => void
-}>
+}
+
+export type NodeConfigComponent = ComponentType<NodeConfigProps>
 
 const DesktopConfig: NodeConfigComponent = ({ params, onChange }) => {
   const target = computerUseTargetSchema.safeParse(params.target)
@@ -412,46 +414,61 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   "annotation.group": GroupAnnotationConfig,
 }
 
-/**
- * Resolve the config component for a given kind. Always returns a component —
- * unregistered kinds fall back to the generic JSON editor so users can always
- * tweak params at the JSON level.
- */
-export function getNodeConfigComponent(kind: WorkflowNodeKind): NodeConfigComponent {
-  return REGISTRY[kind] ?? GenericJsonConfig
+export interface NodeConfigFormProps extends NodeConfigProps {
+  /** The step's catalog entry: what its form is made from. */
+  entry: Pick<NodeCatalogEntry, "kind" | "paramsSchema" | "pluginId">
 }
 
 /**
- * Entry-aware variant: prefers the built-in REGISTRY hit, then a JSON Schema
- * driven `SchemaForm` (for entries that ship a `paramsSchema`), then the
- * raw-JSON fallback. This is what the inspector should call once it has a
- * `NodeCatalogEntry` in hand.
- *
- * The schema form's field text is localized like the node's own label: a
+ * The form for one step: its kind's own component, else one generated from the
+ * entry's JSON Schema, else the raw JSON editor, so params can always be
+ * edited. A component, not a lookup that returns one: a form type made while
+ * rendering is a new form on every keystroke, and typing loses its focus.
+ */
+export const NodeConfigForm = memo(function NodeConfigForm({
+  entry,
+  params,
+  onChange,
+}: NodeConfigFormProps) {
+  const Own = REGISTRY[entry.kind]
+  if (Own) return <Own params={params} onChange={onChange} />
+  if (entry.paramsSchema) {
+    return (
+      <SchemaConfig
+        kind={entry.kind}
+        pluginId={entry.pluginId}
+        schema={entry.paramsSchema}
+        params={params}
+        onChange={onChange}
+      />
+    )
+  }
+  return <GenericJsonConfig params={params} onChange={onChange} />
+})
+
+/**
+ * A schema's form. Its field text is localized like the node's own label: a
  * built-in node's under `workflows.nodes.<kind>.fields`, a plugin node's under
  * its `plugin.<pluginId>.workflow.nodes.<rawKind>.fields` overlay, with the
  * schema's text as the fallback.
  */
-export function getNodeConfigComponentForEntry(
-  entry: Pick<NodeCatalogEntry, "kind" | "paramsSchema" | "pluginId">
-): NodeConfigComponent {
-  const builtIn = REGISTRY[entry.kind]
-  if (builtIn) return builtIn
-  if (entry.paramsSchema) {
-    const schema = entry.paramsSchema
-    const { kind, pluginId } = entry
-    const SchemaFormForKind: NodeConfigComponent = ({ params, onChange }) => {
-      const tRoot = useTranslations()
-      const messages = useMemo(
-        () => nodeSchemaMessages(tRoot, { kind, ...(pluginId ? { pluginId } : {}) }),
-        [tRoot]
-      )
-      return <SchemaForm schema={schema} params={params} onChange={onChange} messages={messages} />
-    }
-    SchemaFormForKind.displayName = `SchemaFormFor(${entry.kind})`
-    return SchemaFormForKind
-  }
-  return GenericJsonConfig
+function SchemaConfig({
+  kind,
+  pluginId,
+  schema,
+  params,
+  onChange,
+}: NodeConfigProps & {
+  kind: WorkflowNodeKind
+  pluginId?: string
+  schema: Record<string, unknown>
+}) {
+  const tRoot = useTranslations()
+  const messages = useMemo(
+    () => nodeSchemaMessages(tRoot, { kind, ...(pluginId ? { pluginId } : {}) }),
+    [tRoot, kind, pluginId]
+  )
+  return <SchemaForm schema={schema} params={params} onChange={onChange} messages={messages} />
 }
 
 /** Whether a registered (non-fallback) component exists. */

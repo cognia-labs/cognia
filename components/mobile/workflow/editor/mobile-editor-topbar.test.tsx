@@ -3,7 +3,7 @@
  */
 import "fake-indexeddb/auto"
 import "@testing-library/jest-dom"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
@@ -42,8 +42,8 @@ jest.mock("@/lib/workflow/editor/persist-workflow", () => ({
 
 const downloadWorkflowJson = jest.fn()
 jest.mock("@/lib/workflow/editor/workflow-json", () => ({
+  ...jest.requireActual("@/lib/workflow/editor/workflow-json"),
   downloadWorkflowJson: (...a: unknown[]) => downloadWorkflowJson(...a),
-  parseWorkflowImport: (t: string) => JSON.parse(t),
 }))
 
 const autoLayoutMock = jest.fn(async () => ({}))
@@ -130,6 +130,23 @@ beforeEach(() => {
 })
 
 describe("<MobileEditorTopbar />", () => {
+  it("replaces the graph with an imported file, which Undo takes back", async () => {
+    const { store } = renderTopbar("edit")
+    const file = new File(
+      [JSON.stringify({ name: "From a file", nodes: [], edges: [] })],
+      "workflow.json"
+    )
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, {
+      target: { files: [file] },
+    })
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("imported"))
+    expect(store.getState().toWorkflow()).toMatchObject({ id: "wf_top", name: "From a file" })
+    expect(store.getState().nodes).toEqual([])
+
+    act(() => store.temporal.getState().undo())
+    expect(store.getState().nodes.map((node) => node.id)).toEqual(["ai_a"])
+  })
+
   it("shows the workflow name and a saved badge when clean", () => {
     renderTopbar()
     expect(screen.getByText("Daily Digest")).toBeInTheDocument()

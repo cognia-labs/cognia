@@ -11,6 +11,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react"
+import { toast } from "sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { WorkflowLibrary } from "./workflow-library"
 import { createFolder } from "@/lib/db/workflow-folders"
@@ -173,6 +174,46 @@ describe("WorkflowLibrary", () => {
       })
       expect(imported?.published).toBeUndefined()
     })
+  })
+
+  // The parent used to be saved with a reference to a child that was not.
+  it("imports workflows that call each other together or not at all, and names what failed", async () => {
+    const error = jest.spyOn(toast, "error")
+    const step = (workflowId: string) => ({
+      id: "call",
+      type: "flow.subworkflow",
+      typeVersion: 1,
+      position: { x: 0, y: 0 },
+      data: { label: "Call", params: { workflowId } },
+    })
+    const bundle = JSON.stringify({
+      version: 1,
+      workflows: [
+        { id: "wf_parent", name: "Parent", nodes: [step("wf_child")], edges: [] },
+        { id: "wf_child", name: "Child", nodes: [], edges: [] },
+        { id: "wf_other", name: "Unrelated", nodes: [], edges: [] },
+      ],
+    })
+    const refuse = (_key: unknown, row: { name: string }) => {
+      if (row.name === "Child") throw new Error("disk is full")
+    }
+    getDb().workflows.hook("creating", refuse)
+    try {
+      render(<WorkflowLibrary />)
+      await screen.findByTestId("workflow-empty-root")
+      fireEvent.change(screen.getByTestId("workflow-import-input"), {
+        target: { files: [new File([bundle], "bundle.json"), new File(["{"], "broken.json")] },
+      })
+      await waitFor(() =>
+        expect(error).toHaveBeenCalledWith("Couldn’t import 3 items", {
+          description: "broken.json, Parent, Child",
+        })
+      )
+      expect((await listWorkflows()).map((workflow) => workflow.name)).toEqual(["Unrelated"])
+    } finally {
+      getDb().workflows.hook("creating").unsubscribe(refuse)
+      error.mockRestore()
+    }
   })
 
   it("shows what a Dify file becomes before importing it, one file after the other", async () => {

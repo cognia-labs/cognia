@@ -14,10 +14,15 @@ let writeAuthority: "local" | "host" = "local"
 jest.mock("@/lib/workflow/remote/write-authority", () => ({
   workflowWriteAuthority: () => writeAuthority,
 }))
-const queueWorkflowSaveOnHost = jest.fn(async (_workflow: VisualWorkflow, _label?: string) => ({}))
+const saveWorkflowThroughHost = jest.fn(
+  async (workflow: VisualWorkflow, _options?: { expectedUpdatedAt?: number }) => ({
+    workflow: { ...workflow, updatedAt: 99 },
+    publicationInvalidated: false,
+  })
+)
 jest.mock("@/lib/workflow/remote/host-writes", () => ({
-  queueWorkflowSaveOnHost: (...a: unknown[]) =>
-    queueWorkflowSaveOnHost(a[0] as VisualWorkflow, a[1] as string | undefined),
+  saveWorkflowThroughHost: (...a: Parameters<typeof saveWorkflowThroughHost>) =>
+    saveWorkflowThroughHost(...a),
 }))
 
 import { persistEditorWorkflow } from "./persist-workflow"
@@ -52,7 +57,7 @@ function buildWorkflow(nodeType: string): VisualWorkflow {
 
 beforeEach(() => {
   replaceWorkflow.mockClear()
-  queueWorkflowSaveOnHost.mockClear()
+  saveWorkflowThroughHost.mockClear()
   writeAuthority = "local"
 })
 
@@ -68,16 +73,17 @@ describe("persistEditorWorkflow", () => {
     expect(store.getState().dirty).toBe(false)
     expect(store.getState().baseWorkflow.updatedAt).toBe(99)
     expect(result).toEqual({
+      updatedAt: 99,
       issueCount: 0,
       publicationInvalidated: false,
       editedDuringSave: false,
       hostWrite: false,
     })
     // The desktop owns its workflows: nothing goes to a Host.
-    expect(queueWorkflowSaveOnHost).not.toHaveBeenCalled()
+    expect(saveWorkflowThroughHost).not.toHaveBeenCalled()
   })
 
-  it("queues the saved definition to the paired Host that owns the workflow", async () => {
+  it("saves through the paired Host that owns the workflow", async () => {
     writeAuthority = "host"
     const store = createEditorStore(buildWorkflow("trigger.manual"))
     store.getState().setName("Edited on the phone")
@@ -85,19 +91,20 @@ describe("persistEditorWorkflow", () => {
     const result = await persistEditorWorkflow(store)
 
     expect(result.hostWrite).toBe(true)
-    expect(queueWorkflowSaveOnHost).toHaveBeenCalledTimes(1)
-    // The Host gets what the mirror stored, not what the editor holds later.
-    expect(queueWorkflowSaveOnHost.mock.calls[0][0]).toMatchObject({
-      id: "wf_persist",
-      name: "Edited on the phone",
-      updatedAt: 99,
-    })
+    expect(result.updatedAt).toBe(99)
+    expect(saveWorkflowThroughHost.mock.calls).toEqual([
+      [
+        expect.objectContaining({ id: "wf_persist", name: "Edited on the phone" }),
+        { expectedUpdatedAt: 1 },
+      ],
+    ])
+    expect(replaceWorkflow).not.toHaveBeenCalled()
     expect(store.getState().dirty).toBe(false)
   })
 
   it("leaves the editor dirty when the Host write cannot be queued", async () => {
     writeAuthority = "host"
-    queueWorkflowSaveOnHost.mockRejectedValueOnce(new Error("queue unavailable"))
+    saveWorkflowThroughHost.mockRejectedValueOnce(new Error("queue unavailable"))
     const store = createEditorStore(buildWorkflow("trigger.manual"))
     store.getState().setName("Edited on the phone")
 
