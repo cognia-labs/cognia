@@ -41844,7 +41844,11 @@
         "savedAsCogset": "Saved {name} as a cogset"
       },
       "retry": "Retry",
-      "searchPlaceholder": "Search the marketplace…"
+      "searchPlaceholder": "Search the marketplace…",
+      "sourceFailures": {
+        "hint": "Their plugins are missing from this list. The other sources are complete.",
+        "title": "{count, plural, =1 {A GitHub source could not be read} other {# GitHub sources could not be read}}"
+      }
     },
     "marketplaceCard": {
       "addToCompareAria": "Add {name} to comparison",
@@ -41886,7 +41890,8 @@
       "catalogError": {
         "invalid-json": "The marketplace.json file contains invalid JSON.",
         "no-catalog": "No marketplace.json yet. It is listed as soon as the repository publishes one.",
-        "no-listing": "The marketplace.json file has no plugin or cogpack list."
+        "no-listing": "The marketplace.json file has no plugin or cogpack list.",
+        "rate-limited": "GitHub's hourly request limit for this network is used up. Try again within the hour."
       },
       "catalogPath": "Catalog at {path}",
       "cogpack": "Cogpack",

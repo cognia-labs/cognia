@@ -18,6 +18,7 @@ import {
   parseGithubPluginRef,
   fetchGithubFile,
   githubRepoUrl,
+  GITHUB_RATE_LIMIT_MESSAGE,
   type GithubPluginRef,
 } from "./github-source"
 
@@ -80,11 +81,19 @@ export class MarketplaceCatalogError extends Error {
 }
 
 /**
+ * A failure the UI has words for. `rate-limited` says nothing about the
+ * catalog, so it never becomes a `MarketplaceCatalogError`: one of those drops
+ * the catalog read before it.
+ */
+export type SourceFailureCode = MarketplaceCatalogErrorCode | "rate-limited"
+
+/**
  * The code behind a stored failure message. A source row persists only the
  * message text, so this is how a surface that reads the row words a known
  * failure in the person's language instead of echoing the English sentence.
  */
-export function catalogErrorCode(message: string): MarketplaceCatalogErrorCode | null {
+export function sourceFailureCode(message: string): SourceFailureCode | null {
+  if (message === GITHUB_RATE_LIMIT_MESSAGE) return "rate-limited"
   for (const [code, text] of Object.entries(CATALOG_ERROR_MESSAGES)) {
     if (text === message) return code as MarketplaceCatalogErrorCode
   }

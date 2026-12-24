@@ -21,6 +21,7 @@ import { usePluginsStore } from "@/stores/plugins"
 import { PluginDiscoverHeader } from "./plugin-discover-header"
 
 beforeEach(() => {
+  process.env.NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL = "https://registry.example/api/v1"
   mockVscodeAvailable = true
   usePluginsStore.setState({
     discoverCuration: "all",
@@ -77,6 +78,16 @@ describe("PluginDiscoverHeader", () => {
     await userEvent.click(screen.getByTestId("plugin-discover-origin"))
     expect(screen.queryByRole("option", { name: "origin.vscode" })).toBeNull()
     expect(screen.getByRole("option", { name: "origin.registry" })).toBeInTheDocument()
+  })
+
+  it("offers neither the registry nor its rankings in a build without one", async () => {
+    delete process.env.NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL
+    usePluginsStore.setState({ discoverOrigin: "registry" })
+    render(<PluginDiscoverHeader />)
+    expect(screen.queryByTestId("plugin-discover-curation")).toBeNull()
+    await userEvent.click(screen.getByTestId("plugin-discover-origin"))
+    expect(screen.queryByRole("option", { name: "origin.registry" })).toBeNull()
+    expect(screen.getByRole("option", { name: "origin.workspace" })).toBeInTheDocument()
   })
 
   it("leaves the ranking live for registry-backed origins", () => {

@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { isVscodeHostAvailable } from "@/lib/plugin/core/vscode-loader"
+import { configuredPluginRegistryUrl } from "@/lib/plugin/package/registry-url"
 import {
   curationAnswerableBy,
   discoverOriginsFor,
@@ -57,12 +58,14 @@ export function PluginDiscoverHeader({ layout }: PluginDiscoverHeaderProps = {})
   const query = usePluginsStore((s) => s.filters.query)
   const setQuery = usePluginsStore((s) => s.setQuery)
   const curation = usePluginsStore((s) => s.discoverCuration)
-  // Open VSX is offered only where VS Code extensions can run.
-  const vscodeAvailable = isVscodeHostAvailable()
-  const origins = discoverOriginsFor(vscodeAvailable)
+  const available = {
+    vscode: isVscodeHostAvailable(),
+    registry: configuredPluginRegistryUrl() !== null,
+  }
+  const origins = discoverOriginsFor(available)
   const origin = effectiveDiscoverOrigin(
     usePluginsStore((s) => s.discoverOrigin),
-    vscodeAvailable
+    available
   )
   const setCuration = usePluginsStore((s) => s.setDiscoverCuration)
   const setOrigin = usePluginsStore((s) => s.setDiscoverOrigin)
@@ -121,7 +124,8 @@ export function PluginDiscoverHeader({ layout }: PluginDiscoverHeaderProps = {})
               ))}
             </SelectContent>
           </Select>
-          {curationEnabled ? (
+          {/* The rankings are the registry's. A build without one has none to pick. */}
+          {!available.registry ? null : curationEnabled ? (
             curationSelect
           ) : (
             // A disabled trigger swallows pointer events, so the tooltip

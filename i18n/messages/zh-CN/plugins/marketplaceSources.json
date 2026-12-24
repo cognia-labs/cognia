@@ -40,7 +40,8 @@
   "catalogError": {
     "no-catalog": "此仓库尚未发布 marketplace.json，发布后将在市场中展示。",
     "invalid-json": "marketplace.json 文件的 JSON 格式无效。",
-    "no-listing": "marketplace.json 文件中没有插件或 Cogpack 列表。"
+    "no-listing": "marketplace.json 文件中没有插件或 Cogpack 列表。",
+    "rate-limited": "当前网络每小时的 GitHub 请求额度已用完，请在一小时内稍后重试。"
   },
   "recommendedKind": {
     "first-party": "由 Cognia 团队维护的官方插件与 Cogpack。"

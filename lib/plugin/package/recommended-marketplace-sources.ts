@@ -1,10 +1,11 @@
 // Curated marketplace repositories offered in the GitHub sources dialog.
 //
 // The first-party repository `cognia-labs/cognia-plugins` is the recommended
-// source (ADR-0271 §10). Its `marketplace.json` ships with a cognia-plugins
-// release; until then a subscribed source shows "no catalog found" on its row
-// like any repository without one, and starts listing on the first sync after
-// the catalog is published.
+// source (ADR-0271 §10). Its `marketplace` branch holds the catalog and the
+// built packages: the default branch has only sources, which an install copies
+// without building. Each cognia-plugins release publishes to that branch; until
+// the first one does, a subscribed source shows "no catalog found" on its row
+// and starts listing on the first sync after it.
 //
 // `name` is a proper noun and stays untranslated. The description is worded
 // at the point of use from `kind`, so it is translated like every other
@@ -23,5 +24,9 @@ export interface RecommendedMarketplaceSource {
 }
 
 export const RECOMMENDED_MARKETPLACE_SOURCES: readonly RecommendedMarketplaceSource[] = [
-  { repoRef: "cognia-labs/cognia-plugins", name: "Cognia Plugins", kind: "first-party" },
+  {
+    repoRef: "cognia-labs/cognia-plugins@marketplace",
+    name: "Cognia Plugins",
+    kind: "first-party",
+  },
 ]

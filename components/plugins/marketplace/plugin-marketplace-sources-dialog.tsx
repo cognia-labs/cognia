@@ -16,7 +16,7 @@ import { toast } from "sonner"
 import { openUrl } from "@/lib/native/opener"
 import { useGithubMarketplaceSources } from "@/hooks/plugins/use-github-marketplace-sources"
 import { githubRepoUrl, parseGithubPluginRef } from "@/lib/plugin/package/github-source"
-import { catalogErrorCode, type MarketplaceCatalog } from "@/lib/plugin/package/github-marketplace"
+import { sourceFailureCode, type MarketplaceCatalog } from "@/lib/plugin/package/github-marketplace"
 import { RECOMMENDED_MARKETPLACE_SOURCES } from "@/lib/plugin/package/recommended-marketplace-sources"
 import type { PluginMarketplaceSourceRow } from "@/lib/db/plugin-types"
 
@@ -80,7 +80,7 @@ export function PluginMarketplaceSourcesDialog({ open, onOpenChange }: Props) {
   const { sources, syncingIds, preview, commitPreview, subscribe, remove, refresh, refreshSource } =
     useGithubMarketplaceSources()
   const describeFailure = (message: string) => {
-    const code = catalogErrorCode(message)
+    const code = sourceFailureCode(message)
     return code ? t(`catalogError.${code}` as never) : message
   }
 

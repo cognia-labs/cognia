@@ -184,7 +184,10 @@ The update diff and the transfer install read agent packages too.
   - Installed plugins, plugins this platform cannot run, and plugins marked "Not interested" are left out. "Not interested" is kept per account and can be undone from the message or later from the strip.
   - Without usage there is no strip, only the featured one. Ties are ordered by plugin id.
 - **Catalog shelf:** a GitHub `marketplace.json` catalog gains a `cogpacks` array, `{ name, description?, version?, url, sha256, publisherKey }`. `url` is repository-relative or HTTPS, `sha256` pins the file's bytes, and `publisherKey` is the key the cogpack's signature must verify against (ADR-0209). Discover shows those cogpacks on a shelf and installs them through the normal cogpack import, which refuses a mismatch.
-- **Recommended source:** the first-party repository `cognia-labs/cognia-plugins` ships such a catalog.
+- **Recommended source:** `cognia-labs/cognia-plugins@marketplace`. The branch holds the built packages and their catalog, because a GitHub install runs no build and refuses a plugin whose entry is TypeScript source. The repository's release job writes it.
+- **Registry:** optional. A build names one with `NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL`; without it, Discover offers neither the registry source nor its rankings, and nothing is requested.
+- **Updates from GitHub:** a plugin installed from a GitHub repository is compared with the version that repository's saved catalogs list, and installs through the same staged transaction as a registry update. GitHub packages are unsigned, so automatic updates offer them and never install them. A plugin no saved catalog lists cannot be checked.
+- **Unreadable sources:** Discover names each GitHub source it could not read and why, and does not show the empty state in that case.
 
 ### 11. Module boundaries
 

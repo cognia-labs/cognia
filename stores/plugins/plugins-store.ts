@@ -105,20 +105,41 @@ const DISCOVER_ORIGINS: readonly PluginDiscoverOrigin[] = [
   "vscode",
 ]
 
-/**
- * The origins Discover offers. Open VSX only where VS Code extensions can run
- * (the desktop app): elsewhere they could be browsed but never installed.
- */
-export function discoverOriginsFor(vscodeAvailable: boolean): readonly PluginDiscoverOrigin[] {
-  return vscodeAvailable ? DISCOVER_ORIGINS : DISCOVER_ORIGINS.filter((o) => o !== "vscode")
+/** Which of the optional sources this build and platform have. */
+export interface DiscoverSourceAvailability {
+  /** VS Code extensions can run here (the desktop app). */
+  vscode: boolean
+  /** This build names a plugin registry (`lib/plugin/package/registry-url.ts`). */
+  registry: boolean
 }
 
-/** The origin Discover shows: a remembered Open VSX choice falls back to all where it is not offered. */
+/**
+ * The origins Discover offers. Open VSX only where VS Code extensions can run:
+ * elsewhere they could be browsed but never installed. The registry only when
+ * the build has one: without it the source could never answer.
+ */
+export function discoverOriginsFor(
+  available: DiscoverSourceAvailability
+): readonly PluginDiscoverOrigin[] {
+  return DISCOVER_ORIGINS.filter(
+    (origin) => (origin !== "vscode" && origin !== "registry") || available[origin]
+  )
+}
+
+/** The origin Discover shows: a remembered choice falls back to all where it is not offered. */
 export function effectiveDiscoverOrigin(
   origin: PluginDiscoverOrigin,
-  vscodeAvailable: boolean
+  available: DiscoverSourceAvailability
 ): PluginDiscoverOrigin {
-  return discoverOriginsFor(vscodeAvailable).includes(origin) ? origin : "all"
+  return discoverOriginsFor(available).includes(origin) ? origin : "all"
+}
+
+/** The ranking Discover applies: only a registry publishes one, so without it there is none. */
+export function effectiveDiscoverCuration(
+  curation: PluginDiscoverCuration,
+  available: DiscoverSourceAvailability
+): PluginDiscoverCuration {
+  return available.registry ? curation : "all"
 }
 
 export function curationAnswerableBy(origin: PluginDiscoverOrigin): boolean {

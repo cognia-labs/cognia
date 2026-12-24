@@ -69,7 +69,9 @@ jest.mock("../package/marketplace", () => {
   const commitStagedPluginUpdate = jest.fn().mockResolvedValue(undefined)
   const discardStagedPluginUpdate = jest.fn().mockResolvedValue(undefined)
   const finalizeStagedPluginUpdate = jest.fn().mockResolvedValue(undefined)
+  const getRegistryUrl = jest.fn(() => "https://plugins.example.test/api/v1")
   return {
+    __getRegistryUrlSpy: getRegistryUrl,
     __getPluginSpy: getPlugin,
     __getVersionsSpy: getVersions,
     __installPluginSpy: installPlugin,
@@ -78,7 +80,7 @@ jest.mock("../package/marketplace", () => {
     __discardStagedPluginUpdateSpy: discardStagedPluginUpdate,
     __finalizeStagedPluginUpdateSpy: finalizeStagedPluginUpdate,
     getPluginMarketplace: () => ({
-      getRegistryUrl: () => "https://plugins.example.test/api/v1",
+      getRegistryUrl,
       getPlugin,
       getVersions,
       installPlugin,
@@ -89,6 +91,18 @@ jest.mock("../package/marketplace", () => {
     }),
   }
 })
+
+const lookupGithubReleases = jest.fn()
+const stageGithubUpdate = jest.fn()
+jest.mock("../package/github-updates", () => ({
+  lookupGithubReleases: (...args: unknown[]) => lookupGithubReleases(...args),
+  stageGithubUpdate: (...args: unknown[]) => stageGithubUpdate(...args),
+}))
+const updatePluginRow = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/db/plugins", () => ({
+  ...jest.requireActual("@/lib/db/plugins"),
+  updatePlugin: (...args: unknown[]) => updatePluginRow(...args),
+}))
 
 jest.mock("@/lib/plugin/vscode-shim/openvsx-client", () => ({
   getOpenVsxClient: jest.fn(),
@@ -184,6 +198,7 @@ import { getOpenVsxClient } from "@/lib/plugin/vscode-shim/openvsx-client"
 import { getCached, putCached } from "@/lib/plugin/vscode-shim/openvsx-cache"
 
 const marketplaceModule = jest.requireMock("../package/marketplace") as {
+  __getRegistryUrlSpy: jest.Mock<string | null, []>
   __getPluginSpy: jest.Mock
   __getVersionsSpy: jest.Mock
   __installPluginSpy: jest.Mock
@@ -198,6 +213,7 @@ const cogniaInstallPlugin = marketplaceModule.__installPluginSpy
 const stagePluginUpdate = marketplaceModule.__stagePluginUpdateSpy
 const commitStagedPluginUpdate = marketplaceModule.__commitStagedPluginUpdateSpy
 const discardStagedPluginUpdate = marketplaceModule.__discardStagedPluginUpdateSpy
+const getRegistryUrl = marketplaceModule.__getRegistryUrlSpy
 const finalizeStagedPluginUpdate = marketplaceModule.__finalizeStagedPluginUpdateSpy
 const proxyManagerModule = jest.requireMock("../ide/proxy-manager") as {
   __stageManagedIdeProxySpy: jest.Mock
@@ -274,6 +290,13 @@ describe("PluginUpdater", () => {
     updater = makeUpdater()
     jest.clearAllMocks()
     originOverrides.clear()
+    lookupGithubReleases
+      .mockReset()
+      .mockImplementation(
+        async (plugins: { id: string }[]) =>
+          new Map(plugins.map(({ id }) => [id, { releases: [], failures: [] }]))
+      )
+    stageGithubUpdate.mockReset()
     cogniaGetPlugin.mockResolvedValue({
       id: "plugin-a",
       latestVersion: "2.0.0",
@@ -1904,6 +1927,160 @@ describe("PluginUpdater", () => {
       expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({ success: false })
       expect(recordOriginSpy).not.toHaveBeenCalled()
     })
+  })
+
+  describe("plugins installed from GitHub", () => {
+    const origin: PluginInstallOrigin = {
+      kind: "github",
+      owner: "acme",
+      repo: "store",
+      subdir: "plugins/a",
+      commit: "a".repeat(40),
+    }
+    const ref = { owner: "acme", repo: "store", ref: "stable", subdir: "plugins/a" }
+    const answer = (versions: string[], failures: string[] = []) =>
+      lookupGithubReleases.mockResolvedValue(
+        new Map([
+          ["plugin-a", { releases: versions.map((version) => ({ version, ref })), failures }],
+        ])
+      )
+    const newOrigin = { ...origin, commit: "b".repeat(40) }
+    const details = { readme: "# A", sourceUrl: "https://github.com/acme/store/tree/b" }
+    const staged = {
+      transactionId: "223e4567-e89b-42d3-a456-426614174000",
+      pluginId: "plugin-a",
+      version: "2.0.0",
+      manifest: { id: "plugin-a", version: "2.0.0" },
+    }
+
+    beforeEach(() => {
+      originOverrides.set("plugin-a", origin)
+      stageGithubUpdate.mockResolvedValue({ staged, origin: newOrigin, details })
+    })
+
+    it("offers the newest stable version its repository's catalogs list", async () => {
+      answer(["1.5.0", "2.0.0", "3.0.0-beta.1"])
+      const report = await updater.checkForUpdatesDetailed()
+      expect(report.updates).toEqual([
+        {
+          pluginId: "plugin-a",
+          currentVersion: "1.0.0",
+          latestVersion: "2.0.0",
+          breaking: true,
+          unsigned: true,
+        },
+      ])
+      expect(report.checkedIds).toEqual(new Set(["plugin-a"]))
+      expect(report.uncheckableIds).toEqual(new Set())
+      expect(cogniaGetPlugin).not.toHaveBeenCalled()
+    })
+
+    it("tells up to date, not listed and not answered apart", async () => {
+      answer(["1.0.0"])
+      let report = await updater.checkForUpdatesDetailed()
+      expect(report).toMatchObject({ updates: [], failedIds: new Set() })
+      expect(report.uncheckableIds).toEqual(new Set())
+
+      answer([])
+      report = await updater.checkForUpdatesDetailed()
+      expect(report.uncheckableIds).toEqual(new Set(["plugin-a"]))
+
+      answer(["1.0.0"], ["GitHub API rate limit reached"])
+      report = await updater.checkForUpdatesDetailed()
+      expect(report.failedIds).toEqual(new Set(["plugin-a"]))
+      expect(report.checkedIds).toEqual(new Set())
+
+      lookupGithubReleases.mockRejectedValue(new Error("database closed"))
+      report = await updater.checkForUpdatesDetailed()
+      expect(report.failedIds).toEqual(new Set(["plugin-a"]))
+    })
+
+    it("installs through the same transaction as a registry update", async () => {
+      answer(["2.0.0"])
+      commitStagedPluginUpdate.mockImplementationOnce(async () => {
+        mockGetStoreState().plugins["plugin-a"].manifest.version = "2.0.0"
+      })
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({
+        success: true,
+        previousVersion: "1.0.0",
+        newVersion: "2.0.0",
+      })
+      expect(stageGithubUpdate).toHaveBeenCalledWith("plugin-a", { version: "2.0.0", ref })
+      expect(stagePluginUpdate).not.toHaveBeenCalled()
+      expect(backupModule.__createBackupSpy).toHaveBeenCalled()
+      expect(commitStagedPluginUpdate).toHaveBeenCalledWith(staged)
+      expect(finalizeStagedPluginUpdate).toHaveBeenCalledWith(staged)
+      expect(recordOriginSpy).toHaveBeenCalledWith({
+        pluginId: "plugin-a",
+        version: "2.0.0",
+        origin: newOrigin,
+      })
+      expect(updatePluginRow).toHaveBeenCalledWith("plugin-a", details)
+    })
+
+    it("asks before a version that wants more, and leaves nothing staged", async () => {
+      answer(["2.0.0"])
+      stageGithubUpdate.mockResolvedValue({
+        staged: { ...staged, manifest: { ...staged.manifest, permissions: ["shell:execute"] } },
+        origin: newOrigin,
+        details,
+      })
+      const result = await updater.installUpdate("plugin-a", "2.0.0")
+      expect(result.success).toBe(false)
+      expect(result.reviewRequired).toMatchObject({ targetVersion: "2.0.0" })
+      expect(discardStagedPluginUpdate).toHaveBeenCalled()
+      expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
+    })
+
+    it("does not fall back to the registry when no catalog lists the version", async () => {
+      answer([])
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({
+        success: false,
+        error: expect.stringContaining("no saved marketplace of acme/store lists it"),
+      })
+      answer([], ["GitHub API rate limit reached"])
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({
+        error: expect.stringContaining("GitHub API rate limit reached"),
+      })
+      expect(cogniaGetVersions).not.toHaveBeenCalled()
+      expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
+    })
+
+    it("is offered, never installed, by automatic updates", async () => {
+      answer(["1.1.0"])
+      updater.configureAutoUpdate({
+        enabled: false,
+        checkInterval: 3600000,
+        autoInstall: true,
+        notifyOnly: false,
+        excludePlugins: [],
+        allowPrerelease: false,
+      })
+      const offered = jest.fn()
+      window.addEventListener(PLUGIN_UPDATES_AVAILABLE_EVENT, offered)
+      await updater.runAutoUpdateOnce()
+      window.removeEventListener(PLUGIN_UPDATES_AVAILABLE_EVENT, offered)
+      expect(stageGithubUpdate).not.toHaveBeenCalled()
+      expect(offered.mock.calls[0][0].detail.updates).toEqual([
+        expect.objectContaining({ pluginId: "plugin-a", latestVersion: "1.1.0" }),
+      ])
+    })
+  })
+
+  it("checks and updates no registry plugin in a build without a registry", async () => {
+    getRegistryUrl.mockReturnValue(null)
+    try {
+      const report = await updater.checkForUpdatesDetailed()
+      expect(report.uncheckableIds).toEqual(new Set(["plugin-a"]))
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({
+        success: false,
+        error: expect.stringContaining("not from a registry this build uses"),
+      })
+      expect(cogniaGetPlugin).not.toHaveBeenCalled()
+      expect(stagePluginUpdate).not.toHaveBeenCalled()
+    } finally {
+      getRegistryUrl.mockReturnValue(REGISTRY_URL)
+    }
   })
 
   describe("lifecycle contract (ADR-0258)", () => {

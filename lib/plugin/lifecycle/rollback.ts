@@ -595,11 +595,12 @@ export class PluginRollbackManager {
     )
       return false
     const origin = resolvePluginOrigin(row, record)
+    const registryUrl = getPluginMarketplace().getRegistryUrl()
     return (
+      registryUrl !== null &&
       origin?.kind === "registry" &&
       origin.version === version &&
-      origin.registryUrl.replace(/\/+$/, "") ===
-        getPluginMarketplace().getRegistryUrl().replace(/\/+$/, "")
+      origin.registryUrl.replace(/\/+$/, "") === registryUrl.replace(/\/+$/, "")
     )
   }
 }

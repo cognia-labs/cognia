@@ -99,6 +99,7 @@ const setQuery = (query: string) => act(() => usePluginsStore.getState().setQuer
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 450)))
 
 beforeEach(() => {
+  process.env.NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL = "https://registry.example/api/v1"
   __resetPluginCatalogStoreForTests()
   usePluginMarketplaceStore.getState().reset()
   mockInstalledRows = []

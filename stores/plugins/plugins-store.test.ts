@@ -4,6 +4,7 @@ import {
   usePluginsStore,
   DEFAULT_PLUGIN_FILTERS,
   discoverOriginsFor,
+  effectiveDiscoverCuration,
   effectiveDiscoverOrigin,
   type PluginImportStaging,
   type ConflictSummary,
@@ -18,14 +19,34 @@ it("barrel re-exports usePluginsStore", () => {
 
 describe("Discover origins", () => {
   it("offers Open VSX only where VS Code extensions can run", () => {
-    expect(discoverOriginsFor(true)).toEqual(["all", "registry", "builtin", "workspace", "vscode"])
-    expect(discoverOriginsFor(false)).toEqual(["all", "registry", "builtin", "workspace"])
+    const registry = true
+    expect(discoverOriginsFor({ vscode: true, registry })).toEqual([
+      "all",
+      "registry",
+      "builtin",
+      "workspace",
+      "vscode",
+    ])
+    expect(discoverOriginsFor({ vscode: false, registry })).toEqual([
+      "all",
+      "registry",
+      "builtin",
+      "workspace",
+    ])
+  })
+
+  it("offers the registry and its rankings only in a build that has one", () => {
+    const without = { vscode: false, registry: false }
+    expect(discoverOriginsFor(without)).toEqual(["all", "builtin", "workspace"])
+    expect(effectiveDiscoverOrigin("registry", without)).toBe("all")
+    expect(effectiveDiscoverCuration("popular", without)).toBe("all")
+    expect(effectiveDiscoverCuration("popular", { ...without, registry: true })).toBe("popular")
   })
 
   it("shows everything for a remembered Open VSX choice where it is not offered", () => {
-    expect(effectiveDiscoverOrigin("vscode", true)).toBe("vscode")
-    expect(effectiveDiscoverOrigin("vscode", false)).toBe("all")
-    expect(effectiveDiscoverOrigin("builtin", false)).toBe("builtin")
+    expect(effectiveDiscoverOrigin("vscode", { vscode: true, registry: true })).toBe("vscode")
+    expect(effectiveDiscoverOrigin("vscode", { vscode: false, registry: true })).toBe("all")
+    expect(effectiveDiscoverOrigin("builtin", { vscode: false, registry: true })).toBe("builtin")
   })
 })
 

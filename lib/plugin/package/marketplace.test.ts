@@ -83,12 +83,14 @@ const { recordSilentFailure: mockRecordSilentFailure } = jest.requireMock(
   recordSilentFailure: jest.Mock
 }
 
+const REGISTRY_URL = "https://registry.example/api/v1"
+
 describe("PluginMarketplace", () => {
   let marketplace: PluginMarketplace
 
   beforeEach(() => {
     resetPluginMarketplace()
-    marketplace = new PluginMarketplace()
+    marketplace = new PluginMarketplace({ registryUrl: REGISTRY_URL })
     jest.clearAllMocks()
     isTauri.mockReturnValue(false)
     exists.mockResolvedValue(false)
@@ -943,6 +945,39 @@ describe("PluginMarketplace", () => {
       expect(mockInvoke).toHaveBeenLastCalledWith("plugin_discard_staged_update", {
         pluginId: "acme",
         transactionId: "123e4567-e89b-42d3-a456-426614174000",
+      })
+    })
+  })
+
+  describe("a build without a registry", () => {
+    beforeEach(() => {
+      delete process.env.NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL
+      marketplace = new PluginMarketplace()
+      mockFetch.mockReset()
+    })
+
+    it("answers that it lists nothing, without asking any host", async () => {
+      isTauri.mockReturnValue(true)
+      expect(marketplace.getRegistryUrl()).toBeNull()
+      await expect(marketplace.searchPluginsStrict({ query: "pdf" })).resolves.toEqual({
+        plugins: [],
+        total: 0,
+        hasMore: false,
+      })
+      await expect(marketplace.getPlugin("acme.pdf", { strict: true })).resolves.toBeNull()
+      await expect(marketplace.getVersions("acme.pdf", { strict: true })).resolves.toEqual([])
+      await expect(marketplace.getCategories()).resolves.toEqual([])
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(mockInvoke).not.toHaveBeenCalled()
+    })
+
+    it("refuses an install and says why", async () => {
+      isTauri.mockReturnValue(true)
+      await expect(marketplace.installPlugin("acme.pdf")).resolves.toEqual({
+        success: false,
+        error: "This build has no plugin registry to install from",
+        errorCategory: "unsupported_env",
+        retryable: false,
       })
     })
   })

@@ -40,7 +40,8 @@
   "catalogError": {
     "no-catalog": "No marketplace.json yet. It is listed as soon as the repository publishes one.",
     "invalid-json": "The marketplace.json file contains invalid JSON.",
-    "no-listing": "The marketplace.json file has no plugin or cogpack list."
+    "no-listing": "The marketplace.json file has no plugin or cogpack list.",
+    "rate-limited": "GitHub's hourly request limit for this network is used up. Try again within the hour."
   },
   "recommendedKind": {
     "first-party": "First-party plugins and cogpacks, maintained by the Cognia team."

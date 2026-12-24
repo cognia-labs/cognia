@@ -17,6 +17,8 @@ export function createRegistryReviewClient(
         installDependencies: false,
       }),
     preparePlugin: async (id, version) => {
+      const registryUrl = market.getRegistryUrl()
+      if (!registryUrl) throw new Error("reviewVersionUnavailable")
       const versions = await market.getVersions(id)
       const selected = version ? versions.find((v) => v.version === version) : versions[0]
       if (!selected) throw new Error("reviewVersionUnavailable")
@@ -36,7 +38,7 @@ export function createRegistryReviewClient(
             version: staged.version,
             origin: {
               kind: "registry",
-              registryUrl: market.getRegistryUrl(),
+              registryUrl,
               version: staged.version,
               ...(selected.checksum ? { checksum: selected.checksum } : {}),
             },

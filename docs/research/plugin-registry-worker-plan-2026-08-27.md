@@ -1,7 +1,8 @@
 # Plugin Registry on Cloudflare Workers — implementation plan
 
 **Date:** 2026-08-27
-**Status:** plan, not yet implemented
+**Status:** plan, not yet implemented. Since 2026-12-25 the client has no default
+registry: a build names one with `NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL`.
 **Scope:** a new `services/plugin-registry/` Cloudflare Worker that serves the plugin
 marketplace API the desktop app already speaks, plus the R2-backed bundle storage
 behind it.

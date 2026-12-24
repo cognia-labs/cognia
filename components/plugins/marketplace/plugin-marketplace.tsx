@@ -53,6 +53,7 @@ import { PluginMarketplacePresetCard } from "./plugin-marketplace-preset-card"
 import { PluginMarketplaceDetail } from "./plugin-marketplace-detail"
 import { PluginMarketplaceFavorites } from "./plugin-marketplace-favorites"
 import { PluginMarketplaceSourcesDialog } from "./plugin-marketplace-sources-dialog"
+import { PluginSourceFailures } from "./plugin-source-failures"
 import { PluginInstallFromGithubDialog } from "../dialogs/plugin-install-from-github-dialog"
 import { PluginDiscovery } from "../plugin-discovery"
 import { PluginDiscoveryRecommendations } from "../plugin-discovery-recommendations"
@@ -67,7 +68,12 @@ import { pluginDetailHref } from "@/hooks/plugins/plugin-links"
 import { pluginUninstallBlockReason } from "@/hooks/plugins/use-plugin-uninstall"
 import { isVscodeHostAvailable } from "@/lib/plugin/core/vscode-loader"
 import { usePluginMarketplaceStore } from "@/stores/plugin-runtime/plugin-marketplace-store"
-import { effectiveDiscoverOrigin, usePluginsStore } from "@/stores/plugins"
+import {
+  effectiveDiscoverCuration,
+  effectiveDiscoverOrigin,
+  usePluginsStore,
+} from "@/stores/plugins"
+import { configuredPluginRegistryUrl } from "@/lib/plugin/package/registry-url"
 
 const PAGE_SIZE = 12
 
@@ -187,11 +193,18 @@ export function PluginMarketplace() {
   const setQuery = usePluginsStore((s) => s.setQuery)
   const market = usePluginMarketplace({ query: storeQuery })
   const builtinEntries = useBuiltinPluginEntries()
-  const curation = usePluginsStore((s) => s.discoverCuration)
-  // A remembered Open VSX choice shows everything where extensions cannot run.
+  const available = {
+    vscode: isVscodeHostAvailable(),
+    registry: configuredPluginRegistryUrl() !== null,
+  }
+  const curation = effectiveDiscoverCuration(
+    usePluginsStore((s) => s.discoverCuration),
+    available
+  )
+  // A remembered choice this build or platform does not offer shows everything.
   const origin = effectiveDiscoverOrigin(
     usePluginsStore((s) => s.discoverOrigin),
-    isVscodeHostAvailable()
+    available
   )
   // Open VSX is a third-party registry: nothing is fetched until the user
   // actually selects it as the origin. `enabled` is the whole gate.
@@ -558,6 +571,9 @@ export function PluginMarketplace() {
   const showCogpacks = showCatalog && (cogpacks.length > 0 || rejectedCogpacks.length > 0)
 
   const isEmpty = sectionEntries.length === 0 && !showPresets && !showCogpacks
+  const sourceErrors = showCatalog ? sources.errors : []
+  // "Nothing in this section yet" is not known while a source is unread.
+  const emptyUnknown = isEmpty && query === "" && sourceErrors.length > 0
   // Under "All sources" the registry is one source of several: its failure is
   // said above what the others answered, not in place of it.
   const showContent =
@@ -708,7 +724,13 @@ export function PluginMarketplace() {
       ) : status.kind === "error" ? (
         <PluginErrorCard message={status.message} onRetry={status.retry} />
       ) : null}
-      {!showContent ? null : isEmpty ? (
+      <PluginSourceFailures
+        errors={sourceErrors}
+        retrying={sources.loading}
+        onRetry={() => void sources.refresh()}
+        onManage={() => setSourcesDialogOpen(true)}
+      />
+      {!showContent || emptyUnknown ? null : isEmpty ? (
         // Say which empty this is and offer the way out of it. A search that
         // matched nothing is cleared; a catalog with nothing in it is filled
         // by adding a source. "Nothing in this section yet" with no action

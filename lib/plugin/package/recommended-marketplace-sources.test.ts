@@ -23,9 +23,12 @@ describe("RECOMMENDED_MARKETPLACE_SOURCES", () => {
     }
   })
 
-  it("recommends the first-party cognia-plugins repository (ADR-0271 §10)", () => {
+  it("recommends the branch that holds built first-party packages (ADR-0271 §10)", () => {
     expect(RECOMMENDED_MARKETPLACE_SOURCES).toContainEqual(
-      expect.objectContaining({ repoRef: "cognia-labs/cognia-plugins", kind: "first-party" })
+      expect.objectContaining({
+        repoRef: "cognia-labs/cognia-plugins@marketplace",
+        kind: "first-party",
+      })
     )
   })
 })

@@ -31,7 +31,9 @@ describe("PluginMarketplace install descriptor", () => {
   })
 
   it("returns a normalized descriptor after successful desktop install", async () => {
-    const marketplace = new PluginMarketplace()
+    const marketplace = new PluginMarketplace({
+      registryUrl: "https://registry.example/api/v1",
+    })
 
     mockFetch.mockResolvedValueOnce({
       ok: true,

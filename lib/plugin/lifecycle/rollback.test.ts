@@ -22,6 +22,7 @@ const mockGetBackups = jest.fn()
 const mockCreateBackup = jest.fn()
 const mockRestoreToVersion = jest.fn()
 const mockRestore = jest.fn()
+const mockGetRegistryUrl = jest.fn((): string | null => "https://r.test")
 const mockGetVersions = jest.fn()
 const mockInstallPlugin = jest.fn()
 const mockStoreGetState = jest.fn()
@@ -63,7 +64,7 @@ jest.mock("./backup", () => ({
 
 jest.mock("../package/marketplace", () => ({
   getPluginMarketplace: () => ({
-    getRegistryUrl: () => "https://r.test",
+    getRegistryUrl: () => mockGetRegistryUrl(),
     getVersions: (...args: unknown[]) => mockGetVersions(...args),
     installPlugin: (...args: unknown[]) => mockInstallPlugin(...args),
   }),
@@ -318,6 +319,18 @@ describe("PluginRollbackManager", () => {
     expect(mockGetVersions).not.toHaveBeenCalled()
     expect(mockCreateBackup).not.toHaveBeenCalled()
     expect(mockInstallPlugin).not.toHaveBeenCalled()
+  })
+
+  it("offers only backups in a build without a registry", async () => {
+    mockGetRegistryUrl.mockReturnValueOnce(null)
+    mockReadOrigin.mockResolvedValue({
+      pluginId: "plugin-a",
+      version: "2.0.0",
+      origin: { kind: "registry", registryUrl: "https://r.test", version: "2.0.0" },
+    })
+    mockGetVersions.mockResolvedValue([{ version: "1.0.0" }])
+    expect((await manager.getRollbackInfo("plugin-a")).availableVersions).toEqual([])
+    expect(mockGetVersions).not.toHaveBeenCalled()
   })
 
   describe("rollback", () => {

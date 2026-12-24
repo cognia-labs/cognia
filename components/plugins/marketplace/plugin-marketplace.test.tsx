@@ -71,10 +71,10 @@ jest.mock("@/hooks/plugins/use-github-marketplace-sources", () => ({
     cogpacks: catalogPacks,
     rejectedCogpacks: rejectedPacks,
     loading: false,
-    errors: [],
+    errors: mockSourceErrors,
     add: jest.fn(async () => undefined),
     remove: jest.fn(async () => undefined),
-    refresh: jest.fn(async () => undefined),
+    refresh: mockRefreshSources,
   }),
 }))
 
@@ -181,7 +181,12 @@ const ENTRIES = [
   },
 ]
 
+const mockSourceErrors: Array<{ repoRef: string; message: string; code?: string }> = []
+const mockRefreshSources = jest.fn(async () => undefined)
+
 beforeEach(() => {
+  process.env.NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL = "https://registry.example/api/v1"
+  mockSourceErrors.length = 0
   mockLoadInstallClient = null
   mockVscodeAvailable = true
   // Both Discover axes live in the plugins store now, so reset them or a
@@ -867,6 +872,48 @@ describe("PluginMarketplace", () => {
 // registry client never had, so it threw on every click. It now asks for the
 // same confirmation the Library does, and the dialog host runs the real
 // (manager-backed) uninstall.
+describe("a GitHub source that cannot be read", () => {
+  it("is named with its reason and a retry instead of an empty section", async () => {
+    mockSourceErrors.push(
+      { repoRef: "acme/gone", message: "no marketplace.json found in this repository" },
+      { repoRef: "acme/busy", message: "GitHub API rate limit reached" }
+    )
+    usePluginsStore.setState({ discoverOrigin: "workspace" })
+    render(<PluginMarketplace />)
+    const notice = await screen.findByTestId("plugin-marketplace-source-failures")
+    expect(notice).toHaveTextContent("acme/gone: catalogError.no-catalog")
+    expect(notice).toHaveTextContent("acme/busy: catalogError.rate-limited")
+    expect(screen.queryByTestId("plugin-marketplace-empty-section")).toBeNull()
+
+    fireEvent.click(within(notice).getByRole("button", { name: "retry" }))
+    expect(mockRefreshSources).toHaveBeenCalledTimes(1)
+  })
+
+  it("stays out of the views that do not read GitHub sources", async () => {
+    mockSourceErrors.push({ repoRef: "acme/gone", message: "GitHub API 500 for marketplace.json" })
+    render(<PluginMarketplace />)
+    expect(await screen.findByTestId("plugin-marketplace-source-failures")).toBeInTheDocument()
+    act(() => usePluginsStore.getState().setDiscoverOrigin("registry"))
+    expect(screen.queryByTestId("plugin-marketplace-source-failures")).toBeNull()
+  })
+})
+
+describe("a build without a plugin registry", () => {
+  it("shows every source for a remembered registry choice and ranking", async () => {
+    delete process.env.NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL
+    githubSourceEntries.push({
+      id: "from-github",
+      name: "From GitHub",
+      version: "1.0.0",
+      type: "plugin",
+      github: { owner: "acme", repo: "store" },
+    })
+    usePluginsStore.setState({ discoverOrigin: "registry", discoverCuration: "featured" })
+    render(<PluginMarketplace />)
+    expect(await screen.findByText("From GitHub")).toBeInTheDocument()
+  })
+})
+
 describe("PluginMarketplace uninstall", () => {
   beforeEach(() => {
     usePluginsStore.setState({ deleteTarget: null, deleteQueue: [] })

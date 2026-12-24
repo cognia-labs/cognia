@@ -24,6 +24,8 @@
  * id, and an explicit `autoInstall` replaced it with that package. Only a
  * plugin whose recorded install origin (ADR-0209) is this registry is checked
  * against it, and only an extension installed from Open VSX is checked there.
+ * A plugin installed from a GitHub repository is checked against the saved
+ * marketplace catalogs of that same repository (`../package/github-updates`).
  * Everything else is updated from where it came from, which this class does
  * not do; `update()` refuses it rather than switching its source.
  *
@@ -44,6 +46,12 @@
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { prerelease, valid } from "semver"
 import { getPluginMarketplace } from "../package/marketplace"
+import {
+  lookupGithubReleases,
+  stageGithubUpdate,
+  type GithubInstallOrigin,
+  type StagedGithubUpdate,
+} from "../package/github-updates"
 import { compareVersions } from "../package/dependency-resolver"
 import { loggers } from "../core/logger"
 import { getPluginBackupManager } from "./backup"
@@ -61,6 +69,7 @@ import {
 } from "../security/wasm-grant"
 import { getDb } from "@/lib/db/schema"
 import { getInstallOrigin, getInstallOrigins } from "@/lib/db/plugin-install-origins"
+import { updatePlugin } from "@/lib/db/plugins"
 import { baselinePluginMigrationVersion, getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
 import { assertPluginDataVersion } from "@/lib/plugin/dexie/migration-runner"
 import { restoreDataTakenSince } from "@/lib/plugin/dexie/data-rollback"
@@ -76,7 +85,7 @@ import {
 } from "./runtime-state"
 import type { Plugin, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginInstallOrigin } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
-import type { StagedPluginUpdate } from "../package/marketplace"
+import type { StagedPluginTransaction } from "../package/marketplace"
 import type { PluginGraphReservation } from "../core/lifecycle-coordinator"
 // Type-only: erased at compile time, so the Open VSX modules stay behind the
 // dynamic imports in `checkOpenVsxUpdates` and out of the default bundle.
@@ -217,6 +226,10 @@ interface InstalledPluginRef {
   targetPlatform?: string
 }
 
+interface GithubInstalledRef extends InstalledPluginRef {
+  origin: GithubInstallOrigin
+}
+
 /**
  * How many Open VSX lookups may be in flight at once.
  *
@@ -285,15 +298,28 @@ async function resolveRecordedInstallOrigin(
   return resolvePluginOrigin({ path: row?.path }, await getInstallOrigin(pluginId))
 }
 
-function sameRegistry(a: string, b: string): boolean {
-  return a.replace(/\/+$/, "") === b.replace(/\/+$/, "")
+/** Whether an install came from the registry this build uses; null is no registry. */
+function sameRegistry(installedFrom: string, current: string | null): current is string {
+  return current !== null && installedFrom.replace(/\/+$/, "") === current.replace(/\/+$/, "")
 }
 
 function describeOrigin(origin: PluginInstallOrigin | undefined): string {
   if (!origin) return "an unrecorded source"
   if (origin.kind === "local") return `a local ${origin.via}`
   if (origin.kind === "registry") return `the registry ${origin.registryUrl}`
+  if (origin.kind === "github") return `the GitHub repository ${origin.owner}/${origin.repo}`
   return origin.kind
+}
+
+/** A package staged beside the installed one, and what to record once it is live. */
+interface StagedRelease {
+  staged: StagedPluginTransaction & {
+    manifest: PluginManifest
+    /** Absent for a source that carries no receipt, so no IDE proxy is built from it. */
+    stagedPath?: string
+  }
+  origin: PluginInstallOrigin
+  details?: StagedGithubUpdate["details"]
 }
 
 /** Stands in for a pin when the pins could not be read. */
@@ -380,18 +406,19 @@ export class PluginUpdater {
         failedIds.add(id)
       }
 
-      const [cognia, openVsx] = await Promise.all([
+      const [cognia, openVsx, github] = await Promise.all([
         this.checkCogniaUpdates(routed.registry, allowPrerelease),
         this.checkOpenVsxUpdates(routed.openVsx, allowPrerelease),
+        this.checkGithubUpdates(routed.github, allowPrerelease),
       ])
 
-      for (const id of [...cognia.checkedIds, ...openVsx.checkedIds]) {
+      for (const id of [...cognia.checkedIds, ...openVsx.checkedIds, ...github.checkedIds]) {
         checkedIds.add(id)
       }
-      for (const id of [...cognia.failedIds, ...openVsx.failedIds]) {
+      for (const id of [...cognia.failedIds, ...openVsx.failedIds, ...github.failedIds]) {
         failedIds.add(id)
       }
-      updates.push(...cognia.updates, ...openVsx.updates)
+      updates.push(...cognia.updates, ...openVsx.updates, ...github.updates)
 
       for (const id of pluginIds ?? []) {
         if (!checkedIds.has(id)) failedIds.add(id)
@@ -401,7 +428,7 @@ export class PluginUpdater {
         checkedIds,
         failedIds,
         missingIds: new Set([...cognia.missingIds, ...openVsx.missingIds]),
-        uncheckableIds: routed.uncheckableIds,
+        uncheckableIds: new Set([...routed.uncheckableIds, ...github.uncheckableIds]),
       }
     } finally {
       this.isChecking = false
@@ -412,12 +439,14 @@ export class PluginUpdater {
   private async routeByInstallOrigin(plugins: InstalledPluginRef[]): Promise<{
     registry: InstalledPluginRef[]
     openVsx: InstalledPluginRef[]
+    github: GithubInstalledRef[]
     uncheckableIds: Set<string>
     failedOriginIds: Set<string>
   }> {
     const registryUrl = getPluginMarketplace().getRegistryUrl()
     const registry: InstalledPluginRef[] = []
     const openVsx: InstalledPluginRef[] = []
+    const github: GithubInstalledRef[] = []
     const uncheckableIds = new Set<string>()
     const failedOriginIds = new Set<string>()
     let origins: (PluginInstallOrigin | undefined)[] | undefined
@@ -450,11 +479,13 @@ export class PluginUpdater {
         else uncheckableIds.add(plugin.id)
       } else if (origin?.kind === "registry" && sameRegistry(origin.registryUrl, registryUrl)) {
         registry.push(plugin)
+      } else if (origin?.kind === "github") {
+        github.push({ ...plugin, origin })
       } else {
         uncheckableIds.add(plugin.id)
       }
     }
-    return { registry, openVsx, uncheckableIds, failedOriginIds }
+    return { registry, openVsx, github, uncheckableIds, failedOriginIds }
   }
 
   /**
@@ -606,6 +637,66 @@ export class PluginUpdater {
   }
 
   /**
+   * Check plugins installed from GitHub against the saved catalogs of their own
+   * repository. One that no catalog lists has nothing to compare with.
+   */
+  private async checkGithubUpdates(
+    plugins: GithubInstalledRef[],
+    allowPrerelease: boolean
+  ): Promise<
+    Pick<UpdateCheckReport, "updates" | "checkedIds" | "failedIds"> & {
+      uncheckableIds: Set<string>
+    }
+  > {
+    const updates: UpdateInfo[] = []
+    const checkedIds = new Set<string>()
+    const failedIds = new Set<string>()
+    const uncheckableIds = new Set<string>()
+    if (plugins.length === 0) return { updates, checkedIds, failedIds, uncheckableIds }
+
+    let answers: Awaited<ReturnType<typeof lookupGithubReleases>>
+    try {
+      answers = await lookupGithubReleases(plugins)
+    } catch (error) {
+      loggers.manager.warn("[Updater] Failed to read the saved GitHub marketplaces:", error)
+      return {
+        updates,
+        checkedIds,
+        failedIds: new Set(plugins.map(({ id }) => id)),
+        uncheckableIds,
+      }
+    }
+    for (const { id, version } of plugins) {
+      const { releases, failures } = answers.get(id)!
+      const newest = releases
+        .filter((release) => allowPrerelease || !prerelease(release.version))
+        .sort((a, b) => compareVersions(b.version, a.version))[0]
+      if (newest && this.isNewerVersion(version, newest.version)) {
+        const updateInfo: UpdateInfo = {
+          pluginId: id,
+          currentVersion: version,
+          latestVersion: newest.version,
+          breaking: this.isMajorUpdate(version, newest.version),
+          unsigned: true,
+        }
+        this.pendingUpdates.set(id, updateInfo)
+        updates.push(updateInfo)
+        checkedIds.add(id)
+        continue
+      }
+      if (failures.length > 0) {
+        loggers.manager.warn(`[Updater] Failed to check ${id} on GitHub: ${failures.join("; ")}`)
+        failedIds.add(id)
+        continue
+      }
+      this.pendingUpdates.delete(id)
+      checkedIds.add(id)
+      if (releases.length === 0) uncheckableIds.add(id)
+    }
+    return { updates, checkedIds, failedIds, uncheckableIds }
+  }
+
+  /**
    * Resolve one extension under the effective prerelease policy, or `null` if
    * the registry has nothing installable.
    *
@@ -740,19 +831,19 @@ export class PluginUpdater {
       }
     }
 
-    // An update replaces the package from this registry, so it may only reach
-    // a plugin that was installed from it. Anything else is updated from its
-    // own source, never silently switched to a same-id registry package.
+    // An update replaces the package, so it may only come from where the plugin
+    // was installed: this registry, or its own GitHub repository. Anything else
+    // is updated from its own source, never switched to a same-id package.
     let origin: PluginInstallOrigin | undefined
     try {
       origin = await this.resolveInstallOrigin(pluginId)
     } catch (error) {
       loggers.manager.warn(`[Updater] Install origin of ${pluginId} is unreadable:`, error)
     }
-    if (
-      origin?.kind !== "registry" ||
-      !sameRegistry(origin.registryUrl, marketplace.getRegistryUrl())
-    ) {
+    const registryUrl = marketplace.getRegistryUrl()
+    const fromRegistry =
+      origin?.kind === "registry" && sameRegistry(origin.registryUrl, registryUrl)
+    if (!fromRegistry && origin?.kind !== "github") {
       return {
         success: false,
         pluginId,
@@ -760,7 +851,7 @@ export class PluginUpdater {
         newVersion: options.version || updateInfo?.latestVersion || "",
         duration: Date.now() - startTime,
         error:
-          `${pluginId} was installed from ${describeOrigin(origin)}, not from ${marketplace.getRegistryUrl()}; ` +
+          `${pluginId} was installed from ${describeOrigin(origin)}, not from ${registryUrl ?? "a registry this build uses"}; ` +
           `update it from where it was installed.`,
       }
     }
@@ -775,14 +866,14 @@ export class PluginUpdater {
     let restartRequired = false
     let backupId: string | undefined
     let packageMutationStarted = false
-    let stagedUpdate: StagedPluginUpdate | undefined
+    let stagedUpdate: StagedRelease["staged"] | undefined
     let stagedProxy: CodeServerProxyArtifact | null = null
     let lifecycleManager: ReturnType<typeof getPluginManager> | undefined
     let graphReservation: PluginGraphReservation | undefined
     let priorWasmPreopens: string[] | undefined
     try {
       signal.throwIfAborted()
-      if (!targetVersion) {
+      if (!targetVersion && origin?.kind !== "github") {
         const latest = await marketplace.getPlugin(pluginId)
         targetVersion = latest?.latestVersion || ""
         signal.throwIfAborted()
@@ -800,13 +891,11 @@ export class PluginUpdater {
         message: `Downloading version ${targetVersion}...`,
       })
 
-      const availableVersions = await marketplace.getVersions(pluginId)
-      signal.throwIfAborted()
-      const matchedVersion = availableVersions.find((version) => version.version === targetVersion)
-      if (!matchedVersion) {
-        throw new Error(`Version ${targetVersion} is not available in marketplace`)
-      }
-      stagedUpdate = await marketplace.stagePluginUpdate(pluginId, matchedVersion)
+      const release =
+        origin?.kind === "github"
+          ? await this.stageFromGithub(pluginId, origin, targetVersion, signal)
+          : await this.stageFromRegistry(pluginId, registryUrl!, targetVersion, signal)
+      stagedUpdate = release.staged
       signal.throwIfAborted()
       if (
         stagedUpdate.version !== targetVersion ||
@@ -819,10 +908,12 @@ export class PluginUpdater {
         stagedUpdate.manifest,
         options.approvedScopeReview
       )
-      stagedProxy = await stageManagedIdeProxy({
-        manifest: stagedUpdate.manifest,
-        path: stagedUpdate.stagedPath,
-      } as Plugin)
+      stagedProxy = stagedUpdate.stagedPath
+        ? await stageManagedIdeProxy({
+            manifest: stagedUpdate.manifest,
+            path: stagedUpdate.stagedPath,
+          } as Plugin)
+        : null
       signal.throwIfAborted()
 
       // Step 2: Quiesce the old runtime before the host atomically replaces
@@ -941,16 +1032,13 @@ export class PluginUpdater {
       // The origin describes the bytes now installed. Left at the previous
       // version, a cogpack export would no longer recognise this install as
       // the registry release and would embed it instead (ADR-0209).
-      await this.recordOrigin({
-        pluginId,
-        version: targetVersion,
-        origin: {
-          kind: "registry",
-          registryUrl: marketplace.getRegistryUrl(),
-          version: targetVersion,
-          ...(matchedVersion.checksum ? { checksum: matchedVersion.checksum } : {}),
-        },
-      })
+      await this.recordOrigin({ pluginId, version: targetVersion, origin: release.origin })
+      if (release.details) {
+        // Descriptive source metadata is not part of the update.
+        await updatePlugin(pluginId, release.details).catch((error) =>
+          loggers.manager.warn(`[Updater] Source details of ${pluginId} were not saved:`, error)
+        )
+      }
 
       // Complete
       this.emitProgress({
@@ -1144,6 +1232,46 @@ export class PluginUpdater {
     }
   }
 
+  private async stageFromRegistry(
+    pluginId: string,
+    registryUrl: string,
+    targetVersion: string,
+    signal: AbortSignal
+  ): Promise<StagedRelease> {
+    const marketplace = getPluginMarketplace()
+    const versions = await marketplace.getVersions(pluginId)
+    signal.throwIfAborted()
+    const matched = versions.find((version) => version.version === targetVersion)
+    if (!matched) throw new Error(`Version ${targetVersion} is not available in marketplace`)
+    return {
+      staged: await marketplace.stagePluginUpdate(pluginId, matched),
+      origin: {
+        kind: "registry",
+        registryUrl,
+        version: targetVersion,
+        ...(matched.checksum ? { checksum: matched.checksum } : {}),
+      },
+    }
+  }
+
+  private async stageFromGithub(
+    pluginId: string,
+    origin: GithubInstallOrigin,
+    targetVersion: string,
+    signal: AbortSignal
+  ): Promise<StagedRelease> {
+    const answer = (await lookupGithubReleases([{ id: pluginId, origin }])).get(pluginId)!
+    signal.throwIfAborted()
+    const release = answer.releases.find((candidate) => candidate.version === targetVersion)
+    if (!release) {
+      const reason = answer.failures.length
+        ? answer.failures.join("; ")
+        : `no saved marketplace of ${origin.owner}/${origin.repo} lists it`
+      throw new Error(`Version ${targetVersion} of ${pluginId} is not available: ${reason}`)
+    }
+    return stageGithubUpdate(pluginId, release)
+  }
+
   /**
    * Install a specific version of a plugin. Thin, explicitly-versioned wrapper
    * over {@link update} — this is the method the update dialog and the batch
@@ -1330,11 +1458,12 @@ export class PluginUpdater {
     }
 
     if (this.autoUpdateConfig.autoInstall) {
-      // A cogset pin is a request not to move this plugin (ADR-0209). Those
-      // updates are offered instead of installed.
-      const held = filteredUpdates.filter((u) => u.pinnedByCogset)
+      // A cogset pin is a request not to move this plugin (ADR-0209), and an
+      // unsigned package needs the user's say. Both are offered instead.
+      const isHeld = (u: UpdateInfo) => Boolean(u.pinnedByCogset || u.unsigned)
+      const held = filteredUpdates.filter(isHeld)
       for (const update of filteredUpdates) {
-        if (!update.breaking && !update.pinnedByCogset) {
+        if (!update.breaking && !isHeld(update)) {
           await this.update(update.pluginId)
         }
       }

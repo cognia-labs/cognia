@@ -18,7 +18,7 @@ describe("registry package review", () => {
     getVersions: jest.fn(async () => [{ version: "1.0.0", checksum: "digest" }]),
     stagePluginUpdate: jest.fn(async () => staged),
     discardStagedPluginUpdate: jest.fn(async () => undefined),
-    getRegistryUrl: jest.fn(() => "https://registry.example"),
+    getRegistryUrl: jest.fn((): string | null => "https://registry.example"),
     installPlugin: jest.fn(),
   })
 
@@ -72,6 +72,14 @@ describe("registry package review", () => {
     const client = createRegistryReviewClient(market as unknown as PluginMarketplace)
     await expect(client.preparePlugin!("dep", "2.0.0")).rejects.toThrow("reviewVersionUnavailable")
     expect(market.stagePluginUpdate).not.toHaveBeenCalled()
+  })
+
+  it("has no version to review in a build without a registry", async () => {
+    const market = makeMarket()
+    market.getRegistryUrl.mockReturnValue(null)
+    const client = createRegistryReviewClient(market as unknown as PluginMarketplace)
+    await expect(client.preparePlugin!("dep", "1.0.0")).rejects.toThrow("reviewVersionUnavailable")
+    expect(market.getVersions).not.toHaveBeenCalled()
   })
 
   it("disables implicit dependency installation on the direct adapter path", async () => {

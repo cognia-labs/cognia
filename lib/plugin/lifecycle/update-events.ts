@@ -28,6 +28,11 @@ export interface UpdateInfo {
    * Auto-update never installs such an update; it is offered to the user.
    */
   pinnedByCogset?: CogsetPin
+  /**
+   * Set when the package comes from a GitHub repository, which signs nothing.
+   * Auto-update never installs such an update; it is offered to the user.
+   */
+  unsigned?: true
 }
 
 /**

@@ -67,5 +67,9 @@
     "saveAsCogsetFailed": "无法保存 Cogset"
   },
   "retry": "重试",
-  "searchPlaceholder": "在市场中搜索…"
+  "searchPlaceholder": "在市场中搜索…",
+  "sourceFailures": {
+    "hint": "列表中缺少这些源的插件，其他来源不受影响。",
+    "title": "{count, plural, other {# 个 GitHub 源读取失败}}"
+  }
 }

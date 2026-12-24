@@ -191,7 +191,11 @@ export function sampleMarketplaceSources(): MarketplaceSourceItem[] {
  */
 export function sampleRecommendedSources(): RecommendedMarketplaceSource[] {
   return [
-    { repoRef: "cognia-labs/cognia-plugins", name: "Cognia Plugins", kind: "first-party" },
+    {
+      repoRef: "cognia-labs/cognia-plugins@marketplace",
+      name: "Cognia Plugins",
+      kind: "first-party",
+    },
     { repoRef: "cognia-labs/cognia-labs-extras", name: "Cognia Labs Extras", kind: "first-party" },
   ]
 }

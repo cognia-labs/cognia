@@ -1305,9 +1305,9 @@ it("offers the recommended source by repository when no marketplace is configure
       onSelectCommand: "plugin marketplace connect",
       items: [
         {
-          id: "cognia-labs/cognia-plugins",
+          id: "cognia-labs/cognia-plugins@marketplace",
           label: "Cognia Plugins",
-          hint: "cognia-labs/cognia-plugins",
+          hint: "cognia-labs/cognia-plugins@marketplace",
         },
         // Any other repository stays one step away (A16).
         { id: "", label: "Another repository…", hint: "owner/repo or owner/repo@ref" },

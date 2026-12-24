@@ -3,6 +3,7 @@ export {
   DEFAULT_PLUGIN_FILTERS,
   curationAnswerableBy,
   discoverOriginsFor,
+  effectiveDiscoverCuration,
   effectiveDiscoverOrigin,
   type PluginSortMode,
   type PluginFilters,
@@ -18,4 +19,5 @@ export {
   type PluginListViewMode,
   type PluginDiscoverCuration,
   type PluginDiscoverOrigin,
+  type DiscoverSourceAvailability,
 } from "./plugins-store"

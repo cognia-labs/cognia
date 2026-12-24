@@ -184,7 +184,10 @@ README 通过 `MarkdownRenderer` 渲染，对所有非内置插件开启 `untrus
   - 不推荐已安装的插件、当前平台无法运行的插件，以及标为“不感兴趣”的插件。“不感兴趣”按账户保存，可在提示消息中撤销，也可稍后在推荐区恢复。
   - 没有使用记录时不显示推荐区，只显示精选。得分相同时按插件 id 排序。
 - **Cogpack 货架：** GitHub 的 `marketplace.json` 目录新增 `cogpacks` 数组，格式为 `{ name, description?, version?, url, sha256, publisherKey }`。`url` 是仓库内相对路径或 HTTPS 地址，`sha256` 固定文件字节，`publisherKey` 是 Cogpack 签名必须通过验证的公钥（ADR-0209）。发现页把这些 Cogpack 放在一个货架上展示，并通过常规的 Cogpack 导入流程安装；任何不匹配都会被拒绝。
-- **推荐来源：** 第一方仓库 `cognia-labs/cognia-plugins` 提供这样一份目录。
+- **推荐来源：** `cognia-labs/cognia-plugins@marketplace`。该分支存放构建好的插件包及其目录，因为从 GitHub 安装时不做构建，入口是 TypeScript 源码的插件会被拒绝。该分支由仓库的发布任务写入。
+- **注册表：** 可选。构建时用 `NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL` 指定；未指定时，发现页不提供注册表来源及其排行，也不发出任何请求。
+- **GitHub 插件的更新：** 从 GitHub 仓库安装的插件，会与该仓库已保存目录中列出的版本比较，并通过与注册表更新相同的暂存事务安装。GitHub 上的包没有签名，因此自动更新只提示、不安装。没有任何已保存目录列出的插件无法检查更新。
+- **无法读取的来源：** 发现页会列出读取失败的 GitHub 来源及原因，此时不显示空状态。
 
 ### 11. 模块边界
 

@@ -1,10 +1,11 @@
 import {
-  catalogErrorCode,
   fetchAllSourceEntries,
   fetchMarketplaceCatalog,
   fetchSourceResult,
   MarketplaceCatalogError,
+  sourceFailureCode,
 } from "./github-marketplace"
+import { GITHUB_RATE_LIMIT_MESSAGE } from "./github-source"
 
 const fetchGithubFileMock = jest.fn()
 jest.mock("./github-source", () => ({
@@ -272,13 +273,14 @@ describe("catalog cogpacks", () => {
   })
 })
 
-describe("catalogErrorCode", () => {
+describe("sourceFailureCode", () => {
   it("recovers the code behind a stored message, and nothing else", () => {
-    expect(catalogErrorCode(new MarketplaceCatalogError("no-catalog").message)).toBe("no-catalog")
-    expect(catalogErrorCode(new MarketplaceCatalogError("invalid-json").message)).toBe(
+    expect(sourceFailureCode(new MarketplaceCatalogError("no-catalog").message)).toBe("no-catalog")
+    expect(sourceFailureCode(new MarketplaceCatalogError("invalid-json").message)).toBe(
       "invalid-json"
     )
-    expect(catalogErrorCode("GitHub API 500 for marketplace.json")).toBeNull()
+    expect(sourceFailureCode("GitHub API 500 for marketplace.json")).toBeNull()
+    expect(sourceFailureCode(GITHUB_RATE_LIMIT_MESSAGE)).toBe("rate-limited")
   })
 })
 

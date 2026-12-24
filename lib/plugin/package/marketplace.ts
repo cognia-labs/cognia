@@ -19,6 +19,7 @@ import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { PluginInstallCancelledError } from "../lifecycle/install-cancellation"
 import { compareVersions, satisfiesConstraint } from "./dependency-resolver"
+import { configuredPluginRegistryUrl } from "./registry-url"
 import { resolvePluginIcon } from "../utils/icon"
 
 // =============================================================================
@@ -136,10 +137,14 @@ export interface InstallationProgress {
   error?: string
 }
 
-export interface StagedPluginUpdate {
+/** What the host needs to commit, finalize or discard a staged package. */
+export interface StagedPluginTransaction {
   transactionId: string
   pluginId: string
   version: string
+}
+
+export interface StagedPluginUpdate extends StagedPluginTransaction {
   stagedPath: string
   manifest: PluginManifest
   sizeBytes: number
@@ -183,13 +188,13 @@ type InstallOperation = "install" | "update"
  * Marketplace configuration
  */
 export interface MarketplaceConfig {
-  registryUrl: string
+  /** The registry's base URL, or null when this build has none (`registry-url.ts`). */
+  registryUrl: string | null
   cacheTimeout: number
   verifySignatures: boolean
 }
 
-const DEFAULT_CONFIG: MarketplaceConfig = {
-  registryUrl: "https://plugins.cognia.app/api/v1",
+const DEFAULT_CONFIG: Omit<MarketplaceConfig, "registryUrl"> = {
   cacheTimeout: 300000, // 5 minutes
   verifySignatures: true,
 }
@@ -519,14 +524,16 @@ export class PluginMarketplace {
   private cacheGeneration = 0
 
   constructor(config: Partial<MarketplaceConfig> = {}) {
-    this.config = { ...DEFAULT_CONFIG, ...config }
+    this.config = { ...DEFAULT_CONFIG, registryUrl: configuredPluginRegistryUrl(), ...config }
   }
 
   /**
    * Strict search for plugins.
-   * Throws on transport or HTTP failures.
+   * Throws on transport or HTTP failures. Without a registry there is nothing
+   * to search, which is an empty answer and not a failure.
    */
   async searchPluginsStrict(options: PluginSearchOptions = {}): Promise<PluginSearchResult> {
+    if (!this.config.registryUrl) return { plugins: [], total: 0, hasMore: false }
     const cacheKey = `search:${JSON.stringify(options)}`
     const cached = this.getFromCache<PluginSearchResult>(cacheKey)
     if (cached) return cached
@@ -607,6 +614,7 @@ export class PluginMarketplace {
     pluginId: string,
     options: { strict?: boolean } = {}
   ): Promise<PluginRegistryEntry | null> {
+    if (!this.config.registryUrl) return null
     const cacheKey = `plugin:${pluginId}`
     const cached = this.getFromCache<PluginRegistryEntry>(cacheKey)
     if (cached) return cached
@@ -666,6 +674,7 @@ export class PluginMarketplace {
     pluginId: string,
     options: { strict?: boolean } = {}
   ): Promise<PluginVersionInfo[]> {
+    if (!this.config.registryUrl) return []
     const cacheKey = `versions:${pluginId}`
     const cached = this.getFromCache<PluginVersionInfo[]>(cacheKey)
     if (cached) return cached
@@ -733,6 +742,7 @@ export class PluginMarketplace {
    * Get plugin categories
    */
   async getCategories(): Promise<{ id: string; name: string; count: number }[]> {
+    if (!this.config.registryUrl) return []
     const cacheKey = "categories"
     const cached = this.getFromCache<{ id: string; name: string; count: number }[]>(cacheKey)
     if (cached) return cached
@@ -841,8 +851,11 @@ export class PluginMarketplace {
     }
   }
 
-  /** The registry this client installs from; a cogpack pins against it (ADR-0209). */
-  getRegistryUrl(): string {
+  /**
+   * The registry this client installs from; a cogpack pins against it
+   * (ADR-0209). Null when this build has none.
+   */
+  getRegistryUrl(): string | null {
     return this.config.registryUrl
   }
 
@@ -868,6 +881,15 @@ export class PluginMarketplace {
     } = {}
   ): Promise<PluginInstallResult> {
     const operation = options.operation || "install"
+    const { registryUrl } = this.config
+    if (!registryUrl) {
+      return {
+        success: false,
+        error: "This build has no plugin registry to install from",
+        errorCategory: "unsupported_env",
+        retryable: false,
+      }
+    }
     try {
       // Emit initial progress
       this.emitProgress({
@@ -1010,7 +1032,7 @@ export class PluginMarketplace {
         version: targetVersion.version,
         origin: {
           kind: "registry",
-          registryUrl: this.config.registryUrl,
+          registryUrl,
           version: targetVersion.version,
           ...(targetVersion.checksum ? { checksum: targetVersion.checksum } : {}),
         },
@@ -1099,7 +1121,7 @@ export class PluginMarketplace {
     return staged
   }
 
-  async commitStagedPluginUpdate(staged: StagedPluginUpdate): Promise<void> {
+  async commitStagedPluginUpdate(staged: StagedPluginTransaction): Promise<void> {
     const { invoke } = await import("@tauri-apps/api/core")
     await invoke("plugin_commit_staged_update", {
       pluginId: staged.pluginId,
@@ -1108,7 +1130,7 @@ export class PluginMarketplace {
     })
   }
 
-  async discardStagedPluginUpdate(staged: StagedPluginUpdate): Promise<void> {
+  async discardStagedPluginUpdate(staged: StagedPluginTransaction): Promise<void> {
     const { invoke } = await import("@tauri-apps/api/core")
     await invoke("plugin_discard_staged_update", {
       pluginId: staged.pluginId,
@@ -1116,7 +1138,7 @@ export class PluginMarketplace {
     })
   }
 
-  async finalizeStagedPluginUpdate(staged: StagedPluginUpdate): Promise<void> {
+  async finalizeStagedPluginUpdate(staged: StagedPluginTransaction): Promise<void> {
     const { invoke } = await import("@tauri-apps/api/core")
     await invoke("plugin_finalize_staged_update", {
       pluginId: staged.pluginId,
