@@ -2,7 +2,7 @@
 import { render, screen } from "@testing-library/react"
 import { RadarCoverageNotice } from "./radar-coverage"
 
-it("lists each gap once, with what it means", () => {
+it("gives every gap a line of its own, with what it means", () => {
   render(
     <RadarCoverageNotice
       coverage={[
@@ -15,7 +15,8 @@ it("lists each gap once, with what it means", () => {
   )
   expect(screen.getAllByRole("listitem").map((row) => row.textContent)).toEqual([
     "Gmail could not be read: it is not connected. Something may still be open there.",
-    "Outlook: it holds more than one read returns. Outlook: 2 more open items are not listed here.",
+    "Outlook: it holds more than one read returns.",
+    "Outlook: 2 more open items are not listed here.",
     "Your drafts, replies, goals and tasks: 4 more open items are not listed here.",
   ])
 })

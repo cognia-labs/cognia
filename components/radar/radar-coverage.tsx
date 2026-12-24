@@ -21,23 +21,17 @@ export function RadarCoverageNotice({
       <AlertTitle>{t("title")}</AlertTitle>
       <AlertDescription>
         <ul className="list-disc space-y-0.5 pl-4">
-          {gaps.map((row) => {
+          {gaps.flatMap((row) => {
             const source = t(`sources.${row.source}`)
-            return (
-              <li key={row.source}>
-                {row.status === "unavailable"
-                  ? t("unavailable", { source, reason: t(`reasons.${row.reason ?? "failed"}`) })
-                  : row.reason
-                    ? t("partial", { source, reason: t(`reasons.${row.reason}`) })
-                    : null}
-                {row.omitted ? (
-                  <span>
-                    {row.reason ? " " : null}
-                    {t("omitted", { source, count: row.omitted })}
-                  </span>
-                ) : null}
-              </li>
-            )
+            const lines = []
+            if (row.status === "unavailable")
+              lines.push(
+                t("unavailable", { source, reason: t(`reasons.${row.reason ?? "failed"}`) })
+              )
+            else if (row.reason)
+              lines.push(t("partial", { source, reason: t(`reasons.${row.reason}`) }))
+            if (row.omitted) lines.push(t("omitted", { source, count: row.omitted }))
+            return lines.map((line) => <li key={line}>{line}</li>)
           })}
         </ul>
       </AlertDescription>
