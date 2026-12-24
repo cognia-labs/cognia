@@ -72,6 +72,7 @@ import { toast } from "sonner"
 import { __resetPendingUpdate, checkForUpdate } from "@/lib/tauri/updater"
 import { detectOsFamily } from "@/lib/platform/os"
 import { openExternal } from "@/lib/tauri/opener"
+import { useChatStore } from "@/stores/chat/chat-store"
 import { UpdateCard } from "./update-card"
 
 const toastMock = toast as unknown as {
@@ -112,6 +113,34 @@ describe("<UpdateCard />", () => {
       })
     )
     expect(settingsState.settings.updateCenter).toEqual({ channel: "beta", rolloutBucket: 9876 })
+  })
+  it("asks again when a chat starts after the install was confirmed", async () => {
+    const running = (...ids: string[]) =>
+      useChatStore.setState({
+        sessions: Object.fromEntries(ids.map((id) => [id, { status: "streaming" }])) as never,
+      })
+    const update = {
+      version: "2.0.0",
+      download: jest.fn(async () => running("c1", "c2")),
+      install: jest.fn(async () => {}),
+    }
+    checkMock.mockResolvedValueOnce(update)
+    running("c1")
+    try {
+      render(<UpdateCard />)
+      fireEvent.click(screen.getByRole("button", { name: "Check for updates" }))
+      fireEvent.click(await screen.findByTestId("install-update"))
+      const dialog = () => screen.findByTestId("desktop-update-active-work-dialog")
+      expect(await dialog()).toHaveTextContent("1")
+      fireEvent.click(screen.getByTestId("desktop-update-proceed"))
+      await waitFor(() => expect(update.download).toHaveBeenCalled())
+      expect(await dialog()).toHaveTextContent("2")
+      expect(update.install).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId("desktop-update-proceed"))
+      await waitFor(() => expect(update.install).toHaveBeenCalledTimes(1))
+    } finally {
+      useChatStore.setState({ sessions: {} })
+    }
   })
   it("hands macOS off to the displayed release without auto-downloading (U13)", async () => {
     jest.mocked(detectOsFamily).mockReturnValue("macos")

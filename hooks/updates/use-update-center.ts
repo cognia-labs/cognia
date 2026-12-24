@@ -12,6 +12,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react"
 
 import { ASSET_KIND_GROUP, UPDATE_GROUP_ORDER, type UpdateGroup } from "@cognia/agent-config-types"
 
+import type { DesktopActiveWorkSummary } from "@/lib/tauri/updater"
 import type { UpdateItem } from "@/lib/updates/adapter"
 import type { UpdateCoordinator } from "@/lib/updates/coordinator"
 import { getUpdateCoordinator } from "@/lib/updates/runtime"
@@ -33,7 +34,10 @@ export interface UseUpdateCenter {
   apply: (
     key: string,
     consented?: boolean,
-    options?: { allowInterruptActiveWork?: boolean; allowUnverifiedHostVersion?: boolean }
+    options?: {
+      confirmedActiveWork?: DesktopActiveWorkSummary
+      allowUnverifiedHostVersion?: boolean
+    }
   ) => Promise<void>
   skip: (key: string) => Promise<void>
   defer: (key: string) => Promise<void>
@@ -96,7 +100,7 @@ export function useUpdateCenter(
       async (key, consented = true, options) => {
         await coordinator.apply(key, {
           consented,
-          allowInterruptActiveWork: options?.allowInterruptActiveWork,
+          confirmedActiveWork: options?.confirmedActiveWork,
           allowUnverifiedHostVersion: options?.allowUnverifiedHostVersion,
         })
       },

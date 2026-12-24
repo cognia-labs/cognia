@@ -200,7 +200,9 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
       const options = {
         expectedVersion: candidate.targetVersion,
         ...(binding ?? {}),
-        ...(context.allowInterruptActiveWork ? { allowInterruptActiveWork: true } : {}),
+        ...(context.confirmedActiveWork
+          ? { confirmedActiveWork: context.confirmedActiveWork }
+          : {}),
       }
       let result
       try {
@@ -242,7 +244,7 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
       return { state: context.downloadOnly ? "awaiting-consent" : "awaiting-restart" }
     },
 
-    async restart(options?: { allowInterruptActiveWork?: boolean }): Promise<void> {
+    async restart(options): Promise<void> {
       await import("../desktop-readiness")
         .then((m) => m.ensureDesktopReadinessGuard())
         .catch(() => undefined)

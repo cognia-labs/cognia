@@ -1097,21 +1097,66 @@ describe("downloadAndInstallUpdate", () => {
     const download = jest.fn(async () => {})
     const install = jest.fn(async () => {})
     checkMock.mockResolvedValueOnce({ version: "2.0.0", download, install })
-    registerDesktopActiveWorkGuard(() => ({
+    const summary = {
       activeChats: 1,
       runningTerminals: 0,
       unsavedSkillFiles: 0,
       hasActiveWork: true,
-    }))
+      workIds: ["chat:c1"],
+    }
+    registerDesktopActiveWorkGuard(() => summary)
     try {
       await expect(downloadAndInstallUpdate()).rejects.toBeInstanceOf(DesktopActiveWorkError)
       expect(install).not.toHaveBeenCalled()
       expect(relaunchMock).not.toHaveBeenCalled()
 
       await expect(
-        downloadAndInstallUpdate(undefined, { allowInterruptActiveWork: true })
+        downloadAndInstallUpdate(undefined, { confirmedActiveWork: summary })
       ).resolves.toBe("relaunching")
       expect(install).toHaveBeenCalledTimes(1)
+      expect(relaunchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      registerDesktopActiveWorkGuard(null)
+    }
+  })
+
+  it("asks again about work that started after the confirmation", async () => {
+    const working = (...workIds: string[]) => ({
+      activeChats: workIds.length,
+      runningTerminals: 0,
+      unsavedSkillFiles: 0,
+      hasActiveWork: workIds.length > 0,
+      workIds,
+    })
+    let running = working("chat:c1", "chat:c2")
+    const confirmed = running
+    const install = jest.fn(async () => {})
+    checkMock.mockResolvedValueOnce({
+      version: "2.0.0",
+      // c1 finishes while the update downloads, and another chat starts: as
+      // many as were confirmed, but not the same ones.
+      download: jest.fn(async () => {
+        running = working("chat:c2", "chat:c3")
+      }),
+      install,
+    })
+    registerDesktopActiveWorkGuard(() => running)
+    try {
+      await expect(
+        downloadAndInstallUpdate(undefined, { confirmedActiveWork: confirmed })
+      ).rejects.toMatchObject({
+        code: "active_work_in_progress",
+        summary: { workIds: ["chat:c2", "chat:c3"] },
+      })
+      expect(install).not.toHaveBeenCalled()
+      await expect(relaunchAfterUpdate({ confirmedActiveWork: confirmed })).rejects.toBeInstanceOf(
+        DesktopActiveWorkError
+      )
+      expect(relaunchMock).not.toHaveBeenCalled()
+
+      // Only work that was confirmed is left: nothing new to ask about.
+      running = working("chat:c2")
+      await relaunchAfterUpdate({ confirmedActiveWork: confirmed })
       expect(relaunchMock).toHaveBeenCalledTimes(1)
     } finally {
       registerDesktopActiveWorkGuard(null)

@@ -23,12 +23,14 @@ export function inspectDesktopActiveWork(): DesktopActiveWorkSummary {
   let unsavedSkillFiles = 0
   let runningWorkflows = 0
   let pendingDraftWrites = 0
+  const workIds: string[] = []
 
   try {
     const sessions = useChatStore.getState?.()?.sessions ?? {}
-    for (const session of Object.values(sessions)) {
+    for (const [id, session] of Object.entries(sessions)) {
       if (session?.status === "streaming" || session?.status === "awaiting_approval") {
         activeChats += 1
+        workIds.push(`chat:${id}`)
       }
     }
   } catch {
@@ -37,9 +39,10 @@ export function inspectDesktopActiveWork(): DesktopActiveWorkSummary {
 
   try {
     const terminals = useTerminalStore.getState?.()?.sessions ?? {}
-    for (const session of Object.values(terminals)) {
+    for (const [id, session] of Object.entries(terminals)) {
       if (session?.status === "running") {
         runningTerminals += 1
+        workIds.push(`terminal:${id}`)
       }
     }
   } catch {
@@ -47,10 +50,11 @@ export function inspectDesktopActiveWork(): DesktopActiveWorkSummary {
   }
 
   try {
-    const openFiles = useSkillsStore.getState?.()?.editorWorkspace?.openFiles ?? []
-    for (const file of openFiles) {
+    const workspace = useSkillsStore.getState?.()?.editorWorkspace
+    for (const file of workspace?.openFiles ?? []) {
       if (file.draftContent !== file.savedContent) {
         unsavedSkillFiles += 1
+        workIds.push(`file:${workspace?.activeSkillId}:${file.id}`)
       }
     }
   } catch {
@@ -58,7 +62,9 @@ export function inspectDesktopActiveWork(): DesktopActiveWorkSummary {
   }
 
   try {
-    runningWorkflows = heldRunIds().length
+    const runIds = heldRunIds()
+    runningWorkflows = runIds.length
+    workIds.push(...runIds.map((id) => `workflow:${id}`))
   } catch {
     // Workflow runtime unavailable in isolated tests.
   }
@@ -81,6 +87,7 @@ export function inspectDesktopActiveWork(): DesktopActiveWorkSummary {
       unsavedSkillFiles > 0 ||
       runningWorkflows > 0 ||
       pendingDraftWrites > 0,
+    workIds,
   }
 }
 

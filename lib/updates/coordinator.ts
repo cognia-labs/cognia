@@ -802,7 +802,7 @@ export class UpdateCoordinator {
       const desktop = this.supportedAdapters().find((adapter) => adapter.kind === "desktop")
       try {
         if (!desktop?.restart) throw new Error("desktop restart unavailable")
-        await desktop.restart({ allowInterruptActiveWork: options.allowInterruptActiveWork })
+        await desktop.restart({ confirmedActiveWork: options.confirmedActiveWork })
         if (this.disposed) return row
         row.failure = undefined
       } catch (error) {
@@ -922,7 +922,7 @@ export class UpdateCoordinator {
           consented: options.consented || !requiresConsent,
           downloadOnly: options.downloadOnly,
           signal: this.signal(options.signal),
-          allowInterruptActiveWork: options.allowInterruptActiveWork,
+          confirmedActiveWork: options.confirmedActiveWork,
           allowUnverifiedHostVersion: options.allowUnverifiedHostVersion,
           onProgress: (downloaded, total) => {
             if (this.disposed) return

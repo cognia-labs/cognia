@@ -348,6 +348,7 @@ describe("apply", () => {
           runningTerminals: 0,
           unsavedSkillFiles: 0,
           hasActiveWork: true,
+          workIds: ["chat:c1"],
         })
       },
     })

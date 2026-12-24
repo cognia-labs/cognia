@@ -18,6 +18,8 @@ import type {
   UpdateState,
 } from "@cognia/agent-config-types"
 
+import type { DesktopActiveWorkSummary } from "@/lib/tauri/updater"
+
 import type { CatalogEntry } from "./catalog-types"
 
 export type CatalogFetchResult =
@@ -77,8 +79,8 @@ export interface UpdateApplyContext {
   /** Report download progress in bytes. */
   onProgress?: (downloaded: number, total?: number) => void
   signal?: AbortSignal
-  /** Explicit user confirmation to interrupt live chats, terminals, or unsaved drafts (HU-05). */
-  allowInterruptActiveWork?: boolean
+  /** The live chats, terminals or unsaved drafts the user agreed to interrupt (HU-05). */
+  confirmedActiveWork?: DesktopActiveWorkSummary
   /**
    * Explicit user confirmation to fall back to legacy `host_update_install`
    * when an older paired host predates `host_update_install_checked` (HU-04).
@@ -146,7 +148,7 @@ export interface UpdateAdapter {
    */
   apply(candidate: UpdateCandidate, context: UpdateApplyContext): Promise<UpdateApplyResult>
   /** Desktop host restart, also used by assets whose runtime requires it. */
-  restart?: (options?: { allowInterruptActiveWork?: boolean }) => Promise<void>
+  restart?: (options?: { confirmedActiveWork?: DesktopActiveWorkSummary }) => Promise<void>
 }
 
 /** Per-asset row the Update Center renders. */

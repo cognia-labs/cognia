@@ -91,7 +91,10 @@ export function UpdateCenter({ autoCheck = false }: UpdateCenterProps) {
   const applyRow = useCallback(
     async (
       key: string,
-      options: { allowInterruptActiveWork?: boolean; allowUnverifiedHostVersion?: boolean } = {}
+      options: {
+        confirmedActiveWork?: DesktopActiveWorkSummary
+        allowUnverifiedHostVersion?: boolean
+      } = {}
     ) => {
       const row = items.find((item) => item.key === key)
       if (row?.kind === "character-pack" && row.action !== "restart-desktop") {
@@ -117,7 +120,7 @@ export function UpdateCenter({ autoCheck = false }: UpdateCenterProps) {
           row.action === "install-in-app" &&
           row.candidate !== null &&
           !(row.state === "failed" && row.failure?.code === "candidate_changed"))
-      if (isIrreversibleDesktopAction && !options.allowInterruptActiveWork) {
+      if (isIrreversibleDesktopAction && !options.confirmedActiveWork) {
         const summary = inspectDesktopActiveWork()
         if (summary.hasActiveWork) {
           setPendingActiveWork({ key, summary })
@@ -125,9 +128,11 @@ export function UpdateCenter({ autoCheck = false }: UpdateCenterProps) {
         }
       }
       const applyOpts =
-        options.allowInterruptActiveWork || options.allowUnverifiedHostVersion
+        options.confirmedActiveWork || options.allowUnverifiedHostVersion
           ? {
-              ...(options.allowInterruptActiveWork ? { allowInterruptActiveWork: true } : {}),
+              ...(options.confirmedActiveWork
+                ? { confirmedActiveWork: options.confirmedActiveWork }
+                : {}),
               ...(options.allowUnverifiedHostVersion ? { allowUnverifiedHostVersion: true } : {}),
             }
           : undefined
@@ -208,7 +213,7 @@ export function UpdateCenter({ autoCheck = false }: UpdateCenterProps) {
         onProceed={() => {
           const target = pendingActiveWork
           setPendingActiveWork(null)
-          if (target) void applyRow(target.key, { allowInterruptActiveWork: true })
+          if (target) void applyRow(target.key, { confirmedActiveWork: target.summary })
         }}
       />
 

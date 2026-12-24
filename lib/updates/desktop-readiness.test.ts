@@ -30,6 +30,7 @@ describe("inspectDesktopActiveWork (HU-05)", () => {
       runningWorkflows: 0,
       pendingDraftWrites: 0,
       hasActiveWork: false,
+      workIds: [],
     })
   })
 
@@ -80,6 +81,7 @@ describe("inspectDesktopActiveWork (HU-05)", () => {
       runningWorkflows: 0,
       pendingDraftWrites: 0,
       hasActiveWork: true,
+      workIds: ["chat:c1", "chat:c2", "terminal:t1", "file:s1:main"],
     })
     ensureDesktopReadinessGuard()
   })
@@ -96,6 +98,8 @@ describe("inspectDesktopActiveWork (HU-05)", () => {
         runningWorkflows: 2,
         pendingDraftWrites: 1,
         hasActiveWork: true,
+        // A draft write is flushed before the app closes, so it is not listed.
+        workIds: ["workflow:wf-run-1", "workflow:wf-run-2"],
       })
     } finally {
       stop1()

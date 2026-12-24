@@ -25,6 +25,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { DesktopActiveWorkDialog } from "@/components/updates/active-work-dialog"
+import { DesktopActiveWorkError } from "@/lib/tauri/updater"
 import {
   inspectDesktopActiveWork,
   type DesktopActiveWorkSummary,
@@ -106,8 +107,8 @@ export function PluginDevSessionWorkbench() {
 
   const stageSet = useMemo(() => new Set(attempt?.stages ?? []), [attempt?.stages])
 
-  async function restartApp(allowInterruptActiveWork = false): Promise<void> {
-    if (!allowInterruptActiveWork) {
+  async function restartApp(confirmedActiveWork?: DesktopActiveWorkSummary): Promise<void> {
+    if (!confirmedActiveWork) {
       const summary = inspectDesktopActiveWork()
       if (summary.hasActiveWork) {
         setPendingActiveWork(summary)
@@ -117,9 +118,13 @@ export function PluginDevSessionWorkbench() {
     setRestarting(true)
     try {
       const { relaunchApp } = await import("@/lib/tauri/updater")
-      await relaunchApp({ allowInterruptActiveWork })
+      await relaunchApp({ confirmedActiveWork })
     } catch (error) {
       setRestarting(false)
+      if (error instanceof DesktopActiveWorkError) {
+        setPendingActiveWork(error.summary)
+        return
+      }
       toast.error(
         t("actions.restartFailed", {
           message: error instanceof Error ? error.message : String(error),
@@ -240,7 +245,7 @@ export function PluginDevSessionWorkbench() {
                   variant="destructive"
                   disabled={restarting}
                   title={t("actions.restartRequired")}
-                  onClick={() => void restartApp(false)}
+                  onClick={() => void restartApp()}
                   data-testid="dev-session-restart-app"
                 >
                   <RotateCcwIcon aria-hidden="true" />
@@ -339,8 +344,9 @@ export function PluginDevSessionWorkbench() {
         summary={pendingActiveWork}
         onWait={() => setPendingActiveWork(null)}
         onProceed={() => {
+          const confirmed = pendingActiveWork
           setPendingActiveWork(null)
-          void restartApp(true)
+          if (confirmed) void restartApp(confirmed)
         }}
       />
     </div>

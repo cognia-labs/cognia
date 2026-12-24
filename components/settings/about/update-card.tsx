@@ -288,11 +288,11 @@ export function UpdateCard({ platformOverride, osFamilyOverride }: UpdateCardPro
     }
   }
 
-  const handleInstall = async (allowInterruptActiveWork = false) => {
+  const handleInstall = async (confirmedActiveWork?: DesktopActiveWorkSummary) => {
     if (!desktop || !available || installing || downloading) return
     if (installsInPlace && available.catalogMismatch) return
     ensureDesktopReadinessGuard()
-    if (installsInPlace && !allowInterruptActiveWork) {
+    if (installsInPlace && !confirmedActiveWork) {
       const summary = inspectDesktopActiveWork()
       if (summary.hasActiveWork) {
         setPendingActiveWork({ kind: "install", summary })
@@ -314,7 +314,7 @@ export function UpdateCard({ platformOverride, osFamilyOverride }: UpdateCardPro
         ...(checkedPolicy ? { expectedPolicy: checkedPolicy } : {}),
         ...(available.signature ? { expectedSignature: available.signature } : {}),
         ...(available.downloadUrl ? { expectedUrl: available.downloadUrl } : {}),
-        ...(allowInterruptActiveWork ? { allowInterruptActiveWork: true } : {}),
+        ...(confirmedActiveWork ? { confirmedActiveWork } : {}),
       }
       const result = downloaded
         ? await installUpdate(options)
@@ -358,9 +358,9 @@ export function UpdateCard({ platformOverride, osFamilyOverride }: UpdateCardPro
     }
   }
 
-  const handleRestart = async (allowInterruptActiveWork = false) => {
+  const handleRestart = async (confirmedActiveWork?: DesktopActiveWorkSummary) => {
     ensureDesktopReadinessGuard()
-    if (!allowInterruptActiveWork) {
+    if (!confirmedActiveWork) {
       const summary = inspectDesktopActiveWork()
       if (summary.hasActiveWork) {
         setPendingActiveWork({ kind: "restart", summary })
@@ -368,7 +368,7 @@ export function UpdateCard({ platformOverride, osFamilyOverride }: UpdateCardPro
       }
     }
     try {
-      await relaunchAfterUpdate({ allowInterruptActiveWork })
+      await relaunchAfterUpdate({ confirmedActiveWork })
     } catch (error) {
       if (error instanceof DesktopActiveWorkError) {
         setPendingActiveWork({ kind: "restart", summary: error.summary })
@@ -650,8 +650,8 @@ export function UpdateCard({ platformOverride, osFamilyOverride }: UpdateCardPro
         onProceed={() => {
           const target = pendingActiveWork
           setPendingActiveWork(null)
-          if (target?.kind === "install") void handleInstall(true)
-          else if (target?.kind === "restart") void handleRestart(true)
+          if (target?.kind === "install") void handleInstall(target.summary)
+          else if (target?.kind === "restart") void handleRestart(target.summary)
         }}
       />
     </AboutCard>

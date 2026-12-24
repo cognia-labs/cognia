@@ -74,6 +74,12 @@ export interface DesktopActiveWorkSummary {
   runningWorkflows?: number
   pendingDraftWrites?: number
   hasActiveWork: boolean
+  /**
+   * What the counts are made of, so work someone agreed to interrupt can be
+   * told from work that started afterwards. Pending draft writes are left out:
+   * they are flushed before the app closes.
+   */
+  workIds: readonly string[]
 }
 
 export class DesktopActiveWorkError extends Error {
@@ -107,10 +113,18 @@ async function flushPendingDraftsBestEffort(): Promise<void> {
   }
 }
 
-function assertNoBlockingActiveWork(allowInterruptActiveWork?: boolean): void {
-  if (allowInterruptActiveWork || !activeWorkProbe) return
+/**
+ * Refuse while there is work nobody agreed to interrupt. A confirmation covers
+ * the work it listed and nothing else: a download can run for minutes after
+ * it, and a chat or a workflow started meanwhile must be asked about again.
+ */
+function assertNoBlockingActiveWork(confirmed?: DesktopActiveWorkSummary): void {
+  if (!activeWorkProbe) return
   const summary = activeWorkProbe()
-  if (summary.hasActiveWork) throw new DesktopActiveWorkError(summary)
+  const blocking = confirmed
+    ? summary.workIds.some((id) => !confirmed.workIds.includes(id))
+    : summary.hasActiveWork
+  if (blocking) throw new DesktopActiveWorkError(summary)
 }
 
 type DownloadEvent =
@@ -611,8 +625,8 @@ export type InstallUpdateResult =
 export interface InstallUpdateOptions extends UpdateTargetOptions {
   /** Defaults to the persisted `updates.relaunchAfterInstall` preference. */
   relaunch?: boolean
-  /** Explicit user confirmation to interrupt live chats, terminals, or unsaved drafts (HU-05). */
-  allowInterruptActiveWork?: boolean
+  /** The live chats, terminals or unsaved drafts the user agreed to interrupt (HU-05). */
+  confirmedActiveWork?: DesktopActiveWorkSummary
 }
 
 /**
@@ -623,10 +637,10 @@ export interface InstallUpdateOptions extends UpdateTargetOptions {
  * than as a sentence telling the user to do it themselves.
  */
 export async function relaunchApp(
-  options: { allowInterruptActiveWork?: boolean } = {}
+  options: { confirmedActiveWork?: DesktopActiveWorkSummary } = {}
 ): Promise<void> {
   if (!isTauri()) return
-  assertNoBlockingActiveWork(options.allowInterruptActiveWork)
+  assertNoBlockingActiveWork(options.confirmedActiveWork)
   try {
     await flushPendingDraftsBestEffort()
     try {
@@ -681,7 +695,7 @@ export function installUpdate(options: InstallUpdateOptions = {}): Promise<Insta
     }
     // Guard against cutting off live chats, terminals, or unsaved edits before
     // handing control to an installer that may terminate this process (HU-05).
-    assertNoBlockingActiveWork(options.allowInterruptActiveWork)
+    assertNoBlockingActiveWork(options.confirmedActiveWork)
     if (pendingDraftFlusher) await flushPendingDraftsBestEffort()
 
     // The Windows NSIS installer terminates this process as part of the
@@ -717,7 +731,7 @@ export function installUpdate(options: InstallUpdateOptions = {}): Promise<Insta
     const shouldRelaunch = options.relaunch ?? currentUpdateSettings().relaunchAfterInstall
     if (!shouldRelaunch) return "installed" as const
     try {
-      await relaunchAfterUpdate({ allowInterruptActiveWork: options.allowInterruptActiveWork })
+      await relaunchAfterUpdate({ confirmedActiveWork: options.confirmedActiveWork })
     } catch (error) {
       if (error instanceof DesktopActiveWorkError) {
         // Installation already completed; rest in awaiting-restart instead of reporting install failure (HU-05).
@@ -769,7 +783,7 @@ export function __resetPendingUpdate(): void {
 
 /** Relaunch after a previously installed update. */
 export async function relaunchAfterUpdate(
-  options: { allowInterruptActiveWork?: boolean } = {}
+  options: { confirmedActiveWork?: DesktopActiveWorkSummary } = {}
 ): Promise<void> {
   return relaunchApp(options)
 }

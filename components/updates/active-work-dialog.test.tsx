@@ -20,6 +20,7 @@ describe("DesktopActiveWorkDialog (HU-05)", () => {
           runningWorkflows: 1,
           pendingDraftWrites: 1,
           hasActiveWork: true,
+          workIds: [],
         }}
         onWait={onWait}
         onProceed={onProceed}

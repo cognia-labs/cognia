@@ -9,6 +9,7 @@ import type { PluginRuntimeLogEntry } from "@/lib/plugin/devtools/runtime-log-st
 import { usePluginsStore } from "@/stores/plugins"
 import { useDevProjectStore } from "@/stores/plugins/dev-project-store"
 import { usePluginDevSessionStore } from "@/stores/plugins/plugin-dev-session-store"
+import { DesktopActiveWorkError } from "@/lib/tauri/updater"
 import { WASM_LOG_DRAIN_FAILURE_KIND } from "@/lib/plugin/wasm-bridge/log-buffer"
 
 const mockStatus = jest.fn()
@@ -40,8 +41,11 @@ jest.mock("@/lib/terminal/run-cognia", () => ({
 const mockToastError = jest.fn()
 jest.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => mockToastError(...args) } }))
 
-const relaunchAppMock = jest.fn(async () => {})
-jest.mock("@/lib/tauri/updater", () => ({ relaunchApp: () => relaunchAppMock() }))
+const relaunchAppMock = jest.fn(async (_options?: unknown) => {})
+jest.mock("@/lib/tauri/updater", () => ({
+  ...jest.requireActual("@/lib/tauri/updater"),
+  relaunchApp: (options: unknown) => relaunchAppMock(options),
+}))
 const mockGetLogs = jest.fn()
 const mockOnLog = jest.fn()
 jest.mock("@/lib/plugin/devtools/runtime-log-stream", () => ({
@@ -473,6 +477,26 @@ describe("PluginDevSessionWorkbench", () => {
       renderWorkbench()
       await userEvent.click(screen.getByTestId("dev-session-restart-app"))
       await waitFor(() => expect(relaunchAppMock).toHaveBeenCalled())
+    })
+
+    it("asks again when work started after the restart was asked for", async () => {
+      const summary = {
+        activeChats: 1,
+        runningTerminals: 0,
+        unsavedSkillFiles: 0,
+        hasActiveWork: true,
+        workIds: ["chat:c1"],
+      }
+      relaunchAppMock.mockRejectedValueOnce(new DesktopActiveWorkError(summary))
+      seedRestartRequired()
+      renderWorkbench()
+      await userEvent.click(screen.getByTestId("dev-session-restart-app"))
+      await userEvent.click(await screen.findByTestId("desktop-update-proceed"))
+      await waitFor(() =>
+        expect(relaunchAppMock).toHaveBeenLastCalledWith({ confirmedActiveWork: summary })
+      )
+      expect(relaunchAppMock).toHaveBeenCalledTimes(2)
+      expect(mockToastError).not.toHaveBeenCalled()
     })
 
     it("does not offer a restart for an ordinary failed attempt", () => {
