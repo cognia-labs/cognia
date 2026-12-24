@@ -108,6 +108,23 @@ describe("aside inheritance selection", () => {
     } as unknown as UIMessage
     expect(summarizeAsideInheritance([document]).attachments).toHaveLength(1)
   })
+
+  it("counts a tall image sent as pieces once", () => {
+    const tall = {
+      id: "tall",
+      role: "user",
+      parts: [0, 1, undefined].map((index) => ({
+        type: "file",
+        filename: "scroll.png",
+        mediaType: "image/png",
+        ...(index === undefined ? { text: "note" } : { url: "data:image/png;base64,YQ==" }),
+        imageSlice: { groupId: "a1", index, count: 2 },
+      })),
+    } as unknown as UIMessage
+    expect(summarizeAsideInheritance([tall]).attachments).toEqual([
+      expect.objectContaining({ filename: "scroll.png", partIndex: 0 }),
+    ])
+  })
 })
 
 describe("buildAsideContext", () => {

@@ -12,6 +12,7 @@ import { turnAdmissionMetaOf } from "@/lib/chat/turn-admission"
 import { CreatedDocumentAction } from "./message-parts/created-document-action"
 import { ChatDocumentSessionContext } from "./markdown/chat-link-options"
 import { useTranscriptSessionId } from "./transcript-session-context"
+import { imageSliceInfoOfPart } from "@/lib/chat/attachments/image-slices"
 import { REMOTE_DOC_PART_KEY } from "@/lib/chat/attachments/remote-document"
 import {
   Message,
@@ -687,11 +688,17 @@ function MessageRendererInner({
       if (file.type !== "file" || !file.url || !file.mediaType?.startsWith("image/")) return
       if (messageVideoAttachments.partIndexes.has(index)) return
       partIndexes.add(index)
+      const slice = imageSliceInfoOfPart(part)
+      const name = file.filename ?? t("attachmentAlt")
+      const label =
+        slice?.index === undefined
+          ? undefined
+          : t("tallImagePart", { name, index: slice.index + 1, count: slice.count })
       items.push({
         id: `${message.id}-${index}`,
         src: file.url,
-        alt: file.filename ?? t("attachmentAlt"),
-        filename: file.filename,
+        alt: label ?? name,
+        filename: label ?? file.filename,
       })
     })
     return {
@@ -1447,6 +1454,9 @@ function MessageRendererInner({
         />
       )
     }
+    // The note that tells the model a tall image's pieces are one picture.
+    const slice = imageSliceInfoOfPart(part)
+    if (slice && slice.index === undefined) return null
     if (messageImageGallery.partIndexes.has(index)) {
       if (index !== messageImageGallery.firstPartIndex) return null
       return (

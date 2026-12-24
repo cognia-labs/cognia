@@ -194,10 +194,11 @@ jest.mock("@/components/chat/markdown/rendering-policy", () => ({
 }))
 
 jest.mock("@/components/chat/renderers/message-image-gallery", () => ({
-  MessageImageGallery: ({ items }: { items: Array<{ src: string }> }) =>
+  MessageImageGallery: ({ items }: { items: Array<{ src: string; filename?: string }> }) =>
     ReactForMocks.createElement("div", {
       "data-testid": "message-image-gallery",
       "data-count": items.length,
+      "data-names": items.map((item) => item.filename).join("|"),
     }),
 }))
 
@@ -1197,6 +1198,36 @@ describe("file parts", () => {
     expect(screen.getAllByTestId("message-image-gallery")).toHaveLength(1)
     expect(screen.getByTestId("message-image-gallery")).toHaveAttribute("data-count", "2")
     expect(screen.getByText("archive.bin")).toBeInTheDocument()
+  })
+
+  it("names the pieces of a tall image and keeps the note for the model out of the bubble", () => {
+    const piece = (index?: number) => ({
+      type: "file",
+      mediaType: "image/png",
+      filename: "scroll.png",
+      ...(index === undefined
+        ? { text: "The 2 images just above are one picture." }
+        : { url: `data:image/png;base64,${index}` }),
+      imageSlice: { groupId: "a1", index, count: 2 },
+    })
+    render(
+      <MessageRenderer
+        message={
+          {
+            id: "f-tall",
+            role: "user",
+            parts: [piece(0), piece(1), piece(), { type: "text", text: "what is the total?" }],
+          } as unknown as UIMessage
+        }
+      />
+    )
+    expect(screen.getByTestId("message-image-gallery")).toHaveAttribute(
+      "data-names",
+      "tallImagePart|tallImagePart"
+    )
+    expect(screen.queryByText("scroll.png")).not.toBeInTheDocument()
+    expect(screen.queryByText(/are one picture/)).not.toBeInTheDocument()
+    expect(screen.getByText("what is the total?")).toBeInTheDocument()
   })
 
   it("folds a sent video's parts into one card, apart from the message's own images", () => {

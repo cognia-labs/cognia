@@ -386,6 +386,25 @@ describe("AttachmentPreviewDialog — model view", () => {
     expect(screen.getByText(/1568px/)).toHaveTextContent("4.0KB")
   })
 
+  it("says a tall image goes as several pieces", async () => {
+    const source = { type: "base64" as const, media_type: "image/png", data: "YQ==" }
+    const block = { type: "image" as const, source }
+    renderDialog({
+      target: IMG,
+      state: ready({
+        extracted: {
+          kind: "image",
+          block,
+          tokens: 0,
+          image: { mediaType: "image/png", bytes: 4096, moreSlices: [block, block] },
+        },
+      }),
+    })
+    await user().click(screen.getByRole("tab", { name: "Processed" }))
+    expect(screen.getByText(/sent as 3 overlapping parts/)).toHaveTextContent("4.0KB")
+    expect(screen.queryByText(/1568px/)).not.toBeInTheDocument()
+  })
+
   // The model view shows the FULL extraction; past its share of the first
   // turn's budget the file goes out as a relevance-selected excerpt instead.
   // Without a word about it, the view promised text the model never got.

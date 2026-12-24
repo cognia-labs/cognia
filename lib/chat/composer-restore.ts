@@ -37,6 +37,7 @@ import { readReplyTo } from "@/lib/chat/reply-to"
 import { stripSteerPrefix } from "@/lib/chat/steer"
 import { decodeDataUrl } from "@/lib/utils/image-bytes"
 import { getSessionAsset } from "@/lib/db/session-assets"
+import { imageSliceInfoOfPart } from "@/lib/chat/attachments/image-slices"
 import { VIDEO_ATTACHMENT_PART_KEY } from "@/lib/chat/attachments/video/attachment-info"
 
 export type { CarriedPromptPreamble }
@@ -129,9 +130,14 @@ export async function composerRestoreFromMessage(
   // A video or multi-page document spreads over several parts; its original
   // is attached to the first one only and restored once.
   const restoredSources = new Set<string>()
+  const restoredSlices = new Set<string>()
   let index = 0
   for (const part of message.parts) {
     if (!isFilePart(part)) continue
+    const slice = imageSliceInfoOfPart(part)
+    // The note about a tall image's pieces is ours, and once the whole picture
+    // is back its other pieces are copies. Without it they are all that is left.
+    if (slice && (slice.index === undefined || restoredSlices.has(slice.groupId))) continue
     index += 1
     const extraction = readAttachmentExtractedContent(part.extractedContent)
     if (extraction) {
@@ -139,6 +145,7 @@ export async function composerRestoreFromMessage(
       restoredSources.add(extraction.attachmentId)
       const asset = await deps.getSessionAsset(sessionId, extraction.attachmentId).catch(() => null)
       if (asset) {
+        if (slice) restoredSlices.add(slice.groupId)
         files.push(
           new File([asset.blob], asset.filename, {
             type: asset.mediaType || asset.blob.type,

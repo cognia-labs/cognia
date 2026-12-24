@@ -199,6 +199,43 @@ describe("composerRestoreFromMessage", () => {
   })
 })
 
+describe("a tall image sent as pieces", () => {
+  const piece = (index: number, extra: object = {}) => ({
+    type: "file",
+    url: `data:image/png;base64,${btoa(`piece ${index}`)}`,
+    mediaType: "image/png",
+    filename: "scroll.png",
+    imageSlice: { groupId: "a1", index, count: 2 },
+    ...extra,
+  })
+  const parts = [
+    piece(0, { extractedContent: extraction("a1") }),
+    piece(1),
+    {
+      type: "file",
+      mediaType: "image/png",
+      filename: "scroll.png",
+      text: "The 2 images just above",
+      imageSlice: { groupId: "a1", count: 2 },
+    },
+  ]
+
+  it("goes back to the composer as the one picture that was picked", async () => {
+    const original = new Blob(["whole"], { type: "image/png" })
+    const payload = await composerRestoreFromMessage("s1", message(parts), {
+      deps: deps({ a1: { blob: original, filename: "scroll.png", mediaType: "image/png" } }),
+    })
+    expect(payload.files.map((file) => [file.name, file.size])).toEqual([["scroll.png", 5]])
+    expect(payload.missing).toEqual([])
+  })
+
+  it("goes back as its pieces when the original is gone", async () => {
+    const payload = await composerRestoreFromMessage("s1", message(parts), { deps: deps({}) })
+    expect(payload.files.map((file) => file.size)).toEqual([7, 7])
+    expect(payload.missing).toEqual([])
+  })
+})
+
 describe("mergeComposerRestores", () => {
   it("joins follow-ups in send order and keeps every file, citation and envelope", () => {
     const a = new File(["a"], "a.png", { type: "image/png" })

@@ -5,6 +5,8 @@ import {
   combinePageText,
   decodeDataUrl,
   downscaleImage,
+  fitImageForModel,
+  planTallImageSlices,
   isPortableImageType,
   toPortableImage,
   effectiveFormat,
@@ -210,6 +212,129 @@ describe("bytesToBase64 / bytesToDataUrl", () => {
   it("renders a data URL with the supplied mime type", () => {
     const bytes = new TextEncoder().encode("abc")
     expect(bytesToDataUrl(bytes, "image/png")).toBe("data:image/png;base64,YWJj")
+  })
+})
+
+describe("planTallImageSlices", () => {
+  it.each([
+    ["a phone screenshot", 1080, 2400],
+    ["a photo", 4000, 3000],
+    ["a panorama", 8000, 2000],
+    ["a narrow strip that fits almost whole", 400, 2000],
+    ["an empty image", 0, 0],
+  ])("leaves %s whole", (_name, width, height) => {
+    expect(planTallImageSlices(width, height, 1568)).toBeNull()
+  })
+
+  it.each([
+    [1080, 3600],
+    [1080, 6000],
+    [1080, 12000],
+    [1170, 40000],
+    [2400, 9000],
+  ])("covers every row of %i×%i within the ceiling, with overlap", (width, height) => {
+    const plan = planTallImageSlices(width, height, 1568)!
+    expect(plan.rows.length).toBeGreaterThanOrEqual(2)
+    expect(plan.rows.length).toBeLessThanOrEqual(4)
+    expect(Math.max(plan.width, plan.height)).toBeLessThanOrEqual(1568)
+    expect(plan.rows[0]!.top).toBe(0)
+    const last = plan.rows.at(-1)!
+    expect(last.top + last.height).toBeCloseTo(height, 3)
+    const scale = plan.width / width
+    for (let index = 1; index < plan.rows.length; index++) {
+      const previous = plan.rows[index - 1]!
+      const shared = (previous.top + previous.height - plan.rows[index]!.top) * scale
+      expect(shared).toBeGreaterThan(90)
+      expect(shared).toBeLessThan(105)
+    }
+  })
+
+  it("keeps several times the width that fitting the whole image would", () => {
+    // Fitted whole, 1080×12000 is 141×1568.
+    expect(planTallImageSlices(1080, 12000, 1568)!.width).toBe(539)
+    // Three screens still go at full resolution.
+    expect(planTallImageSlices(1080, 5000, 1568)!.width).toBe(1080)
+  })
+})
+
+describe("fitImageForModel", () => {
+  const globals = ["createImageBitmap", "OffscreenCanvas"] as const
+  const saved = globals.map((name) => Object.getOwnPropertyDescriptor(globalThis, name))
+  const drawImage = jest.fn()
+  const close = jest.fn()
+  let canvases: Array<[number, number]> = []
+  let encoded: Array<Blob | null> = []
+
+  function install(width: number, height: number) {
+    Object.defineProperty(globalThis, "createImageBitmap", {
+      configurable: true,
+      value: jest.fn(async () => ({ width, height, close })),
+    })
+    Object.defineProperty(globalThis, "OffscreenCanvas", {
+      configurable: true,
+      value: class {
+        constructor(canvasWidth: number, canvasHeight: number) {
+          canvases.push([canvasWidth, canvasHeight])
+        }
+        getContext() {
+          return { drawImage }
+        }
+        async convertToBlob() {
+          return encoded.length > 0
+            ? encoded.shift()
+            : new Blob([new Uint8Array([canvases.length])], { type: "image/png" })
+        }
+      },
+    })
+  }
+
+  beforeEach(() => {
+    canvases = []
+    encoded = []
+    drawImage.mockClear()
+    close.mockClear()
+  })
+  afterEach(() => {
+    globals.forEach((name, index) => {
+      const descriptor = saved[index]
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else delete (globalThis as Record<string, unknown>)[name]
+    })
+  })
+
+  it("cuts a tall screenshot into pieces from one decode", async () => {
+    install(1080, 12000)
+    const out = await fitImageForModel(new Uint8Array(8), "image/png", 1568)
+    expect(out.map((piece) => Array.from(piece.bytes))).toEqual([[1], [2], [3], [4]])
+    expect(new Set(canvases.map(String))).toEqual(new Set(["539,1568"]))
+    const tops = drawImage.mock.calls.map((call) => call[2] as number)
+    expect(tops[0]).toBe(0)
+    expect([...tops].sort((a, b) => a - b)).toEqual(tops)
+    expect(createImageBitmap).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it("fits any other image whole", async () => {
+    install(4000, 2000)
+    const out = await fitImageForModel(new Uint8Array(8), "image/png", 1000)
+    expect(out).toHaveLength(1)
+    expect(canvases).toEqual([[1000, 500]])
+  })
+
+  it("fits a tall image whole when a piece cannot be encoded", async () => {
+    install(1080, 12000)
+    encoded = [new Blob([new Uint8Array([1])]), null, new Blob([new Uint8Array([7])])]
+    const out = await fitImageForModel(new Uint8Array(8), "image/png", 1568)
+    expect(out.map((piece) => Array.from(piece.bytes))).toEqual([[7]])
+    expect(canvases.at(-1)).toEqual([141, 1568])
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it("returns the input when the runtime cannot decode images", async () => {
+    const bytes = new Uint8Array(8)
+    expect(await fitImageForModel(bytes, "image/png", 1568)).toEqual([
+      { bytes, mimeType: "image/png" },
+    ])
   })
 })
 

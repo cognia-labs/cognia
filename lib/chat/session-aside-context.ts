@@ -2,6 +2,7 @@ import type { UIMessage } from "ai"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { contentFingerprint } from "@/lib/chat/mentions/content-fingerprint"
 import { readAttachmentExtractedContent } from "@cognia/agent-config-types/attachment"
+import { imageSliceInfoOfPart } from "@/lib/chat/attachments/image-slices"
 import { videoAttachmentInfoOfPart } from "@/lib/chat/attachments/video/attachment-info"
 import { extractContextText } from "@/lib/inbox/extract-plain-text"
 import { normalizeToolName, summarizeToolCall, type ToolPartLike } from "@/lib/chat/tool-summary"
@@ -186,7 +187,11 @@ function parentMessageAttachments(message: UIMessage) {
       (part as { extractedContent?: unknown }).extractedContent
     )
     const video = videoAttachmentInfoOfPart(part)
-    const key = extraction?.attachmentId ?? video?.groupId ?? `part:${partIndex}`
+    const key =
+      extraction?.attachmentId ??
+      video?.groupId ??
+      imageSliceInfoOfPart(part)?.groupId ??
+      `part:${partIndex}`
     if (seen.has(key)) return []
     seen.add(key)
     return [

@@ -183,6 +183,7 @@ export function AttachmentPreviewDialog(props: AttachmentPreviewDialogProps) {
   // The downscaled bytes the wire carries — NOT the on-disk size, which is what
   // makes this worth showing separately from the chip's size hint.
   const modelBytes = extracted?.image?.bytes
+  const modelSlices = extracted?.image?.moreSlices
 
   const lightboxItems = useMemo(() => {
     if (!target?.url || !isImage) return []
@@ -480,7 +481,9 @@ export function AttachmentPreviewDialog(props: AttachmentPreviewDialogProps) {
                           className="max-h-[40vh] w-auto rounded-md border object-contain"
                         />
                         <p className="text-xs text-muted-foreground">
-                          {t("preview.imageHint", { maxEdge: IMAGE_MAX_LONG_EDGE })}
+                          {modelSlices
+                            ? t("preview.tallImageHint", { count: modelSlices.length + 1 })
+                            : t("preview.imageHint", { maxEdge: IMAGE_MAX_LONG_EDGE })}
                           {modelBytes ? ` · ${formatBytesCompact(modelBytes)}` : ""}
                         </p>
                       </>

@@ -9247,6 +9247,7 @@
           "originalTab": "原文",
           "processedTab": "处理结果",
           "redactedNote": "高亮部分在发送前已被脱敏。",
+          "tallImageHint": "这张图太长，缩成一张会看不清文字，因此会分成 {count} 段发送，相邻两段略有重叠。",
           "tokens": "{tokens} tokens",
           "toolbarAria": "文件预览工具栏"
         },
@@ -11398,6 +11399,7 @@
       "showParsed": "查看解析",
       "showRaw": "查看原文",
       "stopReading": "停止朗读",
+      "tallImagePart": "{name}（第 {index} 段，共 {count} 段）",
       "toolCallFailed": "工具调用失败",
       "truncateFromLabel": "从这里删除",
       "truncateFromTooltip": "删除这条消息以及其后的全部内容",

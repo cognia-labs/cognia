@@ -41,6 +41,7 @@ import type { ProjectKnowledgeRetrievalSources } from "@/types/project-knowledge
 import type { AgentKnowledgeRetrievalSources } from "@/types/knowledge-base"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { extractUsage } from "@/lib/usage/usage-info"
+import { IMAGE_SLICE_PART_KEY, type ImageSliceInfo } from "@/lib/chat/attachments/image-slices"
 import { VIDEO_ATTACHMENT_PART_KEY } from "@/lib/chat/attachments/video/attachment-info"
 import { attachUsageToLastAssistant } from "@/lib/chat/message-run-metadata"
 import { mainChainEntryOf, withEngineEntry } from "@/lib/chat/native-rewind"
@@ -1577,6 +1578,7 @@ export function makeUserMessage(
 
   const parts: Parts = []
   const attachedSources = new Set<string>()
+  const placedSlices = new Map<string, number>()
   content.forEach((block, index) => {
     const entry = manifest?.[index]
     const video = entry?.kind === "video" ? entry.video : undefined
@@ -1632,6 +1634,23 @@ export function makeUserMessage(
       }
       return
     }
+    // A tall image went as `count` pieces, then a note about them. Anything
+    // after that (its OCR text) is an ordinary block of the same file.
+    let sliceTag: Record<string, ImageSliceInfo> = {}
+    if (entry?.imageSlices) {
+      const { groupId, count } = entry.imageSlices
+      const placed = placedSlices.get(groupId) ?? 0
+      placedSlices.set(groupId, placed + 1)
+      if (placed <= count) {
+        sliceTag = {
+          [IMAGE_SLICE_PART_KEY]: {
+            groupId,
+            ...(placed < count ? { index: placed } : {}),
+            count,
+          },
+        }
+      }
+    }
     if (block.type === "text") {
       // Only a block the manifest claims is an attachment becomes a file card;
       // the user's own prose (and merged link context) stays a text part.
@@ -1644,6 +1663,7 @@ export function makeUserMessage(
           // would balloon every message row). The extracted text is what the
           // model saw and what the card shows.
           text: block.text,
+          ...sliceTag,
           ...attachment,
         } as unknown as Part)
         return
@@ -1660,6 +1680,7 @@ export function makeUserMessage(
         url: dataUrl,
         mediaType: block.source.media_type,
         ...(entry?.filename ? { filename: entry.filename } : {}),
+        ...sliceTag,
         ...attachment,
       } as unknown as Part)
     } else if (block.type === "document") {

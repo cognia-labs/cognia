@@ -15,7 +15,8 @@
  * before send) and hands the result back via `DispatchOptions.precomputed`.
  *
  * Routing:
- *   - images  → `image` block (downscaled when the long edge is large)
+ *   - images  → `image` block (downscaled when the long edge is large; a tall
+ *     screenshot becomes several overlapping `image` blocks and a note)
  *   - documents (any non-`unknown` {@link detectDocumentType}) → extracted text
  *     wrapped in a `text` block (kept as `type:'text'` so the connector PII
  *     gate `isPiiSafeSendContent` can scan it)
@@ -38,7 +39,7 @@ import {
 } from "@/lib/docs-providers/document-provenance"
 import {
   decodeDataUrl,
-  downscaleImage,
+  fitImageForModel,
   bytesToBase64,
   isImageMimeType,
 } from "@/lib/utils/image-bytes"
@@ -56,6 +57,7 @@ import { COMPOSER_IMAGE_MAX_LONG_EDGE, audioMediaTypeOf } from "./prepare"
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import { getCustomImporterOwnersForFile } from "@/lib/plugin/api/import-api"
 import { authorizePluginAttachment } from "@/lib/plugin/api/files-api"
+import { imageSlicesNote } from "./image-slices"
 import { videoMediaTypeOf } from "./video/classify"
 import type { VideoAttachmentInfo } from "./video/attachment-info"
 import type { VideoPreprocessResult } from "./video/preprocess"
@@ -74,6 +76,8 @@ import { formatAttachmentLocator } from "@cognia/agent-config-types/attachment"
 export const IMAGE_MAX_LONG_EDGE = COMPOSER_IMAGE_MAX_LONG_EDGE
 
 export { buildSendContent, INLINE_TOKEN_CEILING } from "./send-content"
+
+type ImageBlock = Extract<SendContentBlock, { type: "image" }>
 
 /** A composer attachment staged for send. `url` is expected to be a data: URL. */
 export interface SubmittedFile {
@@ -154,7 +158,13 @@ export interface ExtractedAttachment {
   /** Post-redaction OCR text sent as a second block beside an image. */
   ocr?: { text: string; tokens: number }
   /** Downscaled image payload description (geometry is read off the rendered <img>). */
-  image?: { mediaType: string; bytes: number }
+  image?: {
+    mediaType: string
+    /** What the model receives, over every piece. */
+    bytes: number
+    /** The pieces of a tall image after `block`, which is the first one. */
+    moreSlices?: ImageBlock[]
+  }
   /** Prepared payloads for a video or animated GIF. */
   video?: ExtractedVideo
 }
@@ -174,6 +184,8 @@ export interface AttachmentManifestEntry {
   kind: "image" | "document" | "video" | "audio"
   extractedContent?: AttachmentExtractedContent
   original?: Blob
+  /** Set when a tall image was cut: `count` image blocks, then the note about them. */
+  imageSlices?: { groupId: string; count: number }
   /** Opaque byte handles keyed by the enabled importer plugin that owns them. */
   pluginHandles?: Record<string, string>
   /**
@@ -318,20 +330,22 @@ export function withImageOcrText(
   }
 }
 
-async function imageBlock(
+/** One block, or for a tall image one per piece, top to bottom. */
+async function imageBlocks(
   bytes: Uint8Array,
   mediaType: string,
   maxLongEdge: number
-): Promise<Extract<SendContentBlock, { type: "image" }>> {
-  const scaled = await downscaleImage(bytes, mediaType, maxLongEdge)
-  return {
+): Promise<[ImageBlock, ...ImageBlock[]]> {
+  const [first, ...rest] = await fitImageForModel(bytes, mediaType, maxLongEdge)
+  const toBlock = (image: { bytes: Uint8Array; mimeType: string }): ImageBlock => ({
     type: "image",
     source: {
       type: "base64",
-      media_type: scaled.mimeType,
-      data: bytesToBase64(scaled.bytes),
+      media_type: image.mimeType,
+      data: bytesToBase64(image.bytes),
     },
-  }
+  })
+  return [toBlock(first), ...rest.map(toBlock)]
 }
 
 /**
@@ -656,7 +670,7 @@ export async function extractAttachment(
   }
 
   if (looksLikeImage) {
-    const block = await imageBlock(decoded.bytes, mediaType, maxLongEdge)
+    const [block, ...moreSlices] = await imageBlocks(decoded.bytes, mediaType, maxLongEdge)
     return {
       kind: "image",
       block,
@@ -670,7 +684,11 @@ export async function extractAttachment(
       image: {
         mediaType: block.source.media_type,
         // base64 inflates by 4/3; report the decoded size the model actually gets.
-        bytes: Math.floor((block.source.data.length * 3) / 4),
+        bytes: [block, ...moreSlices].reduce(
+          (total, piece) => total + Math.floor((piece.source.data.length * 3) / 4),
+          0
+        ),
+        ...(moreSlices.length > 0 ? { moreSlices } : {}),
       },
     }
   }
@@ -845,10 +863,19 @@ export async function buildAttachmentBlocks(
       const remoteDocument =
         parseRemoteDocumentProvenance(f.remoteDocument) ??
         parseRemoteDocumentProvenance(cached?.remoteDocument)
+      const moreSlices = result.image?.moreSlices ?? []
       const entry: AttachmentManifestEntry = {
         filename,
         mediaType,
         kind: result.kind,
+        ...(moreSlices.length > 0
+          ? {
+              imageSlices: {
+                groupId: result.extractedContent?.attachmentId ?? f.id ?? `image-${index}`,
+                count: moreSlices.length + 1,
+              },
+            }
+          : {}),
         ...(remoteDocument ? { remoteDocument } : {}),
         extractedContent: result.extractedContent,
         original: result.original,
@@ -867,6 +894,10 @@ export async function buildAttachmentBlocks(
       // Pushed in lockstep with `blocks` so index alignment holds even when an
       // earlier file was rejected.
       manifest.push(entry)
+      if (moreSlices.length > 0) {
+        blocks.push(...moreSlices, { type: "text", text: imageSlicesNote(moreSlices.length + 1) })
+        manifest.push(...moreSlices.map(() => entry), entry)
+      }
       if (result.kind === "image" && result.ocr) {
         blocks.push({ type: "text", text: result.ocr.text })
         manifest.push(entry)

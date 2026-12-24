@@ -4,8 +4,8 @@
  * `makeUserMessage` (`lib/chat/sdk-message-adapter.ts`) turns every attachment block into
  * a `file` part. An extracted document, an audio transcript or an image's OCR
  * keeps its text. An image keeps its bytes: a data URL, or a `cognia-media:`
- * reference once the row is stored. Every part a video produced carries the
- * video's descriptor. That is the payload the model read, so an edit (the same
+ * reference once the row is stored. Every part a video or a tall image produced
+ * carries its descriptor. That is the payload the model read, so an edit (the same
  * files under a new question) and a regenerate (the same turn again) resend it
  * from the row, as other chat apps keep a message's files when it is edited,
  * instead of dropping the files and sending the text alone.
@@ -22,6 +22,7 @@ import { readAttachmentExtractedContent } from "@cognia/agent-config-types/attac
 import { isMediaRef } from "@/lib/db/message-media"
 import { materializeMessageMedia } from "@/lib/chat/media/normalize-message-media"
 import type { AttachmentManifestEntry } from "./dispatch"
+import { imageSliceInfoOfPart } from "./image-slices"
 import { videoAttachmentInfoOfPart } from "./video/attachment-info"
 
 export interface ResendableAttachments {
@@ -97,6 +98,7 @@ export async function resendableAttachments(
 ): Promise<ResendableAttachments> {
   const sources: Source[] = []
   const videos = new Map<string, Source>()
+  const slicedImages = new Map<string, Source>()
 
   for (const raw of parts) {
     const part = (raw ?? {}) as RowPart
@@ -136,6 +138,29 @@ export async function resendableAttachments(
     const extraction = readAttachmentExtractedContent(part.extractedContent)
     const url = stringOf(part.url)
     const text = stringOf(part.text)
+    const slice = imageSliceInfoOfPart(part)
+    if (slice) {
+      let source = slicedImages.get(slice.groupId)
+      if (!source) {
+        source = {
+          entry: {
+            filename,
+            mediaType,
+            kind: "image",
+            imageSlices: { groupId: slice.groupId, count: slice.count },
+          },
+          blocks: [],
+        }
+        slicedImages.set(slice.groupId, source)
+        sources.push(source)
+      }
+      if (extraction && !source.entry.extractedContent) source.entry.extractedContent = extraction
+      if (url !== undefined) {
+        const image = await imageSource(url)
+        source.blocks.push(image ? { type: "image", source: image } : null)
+      } else if (text !== undefined) source.blocks.push({ type: "text", text })
+      continue
+    }
     if (url !== undefined) {
       const image = await imageSource(url)
       sources.push({
@@ -156,7 +181,9 @@ export async function resendableAttachments(
         mediaType.startsWith("image/") &&
         previous?.entry.kind === "image" &&
         previous.entry.filename === filename &&
-        previous.blocks.length === 1
+        // The image, or every piece of a tall one and the note about them.
+        previous.blocks.length ===
+          (previous.entry.imageSlices ? previous.entry.imageSlices.count + 1 : 1)
       ) {
         previous.blocks.push({ type: "text", text })
         continue

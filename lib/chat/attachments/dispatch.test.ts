@@ -14,6 +14,11 @@ jest.mock("./pdf-ocr-fallback", () => ({
   ...jest.requireActual("./pdf-ocr-fallback"),
   runAttachmentPdfExtraction: jest.fn(),
 }))
+jest.mock("@/lib/utils/image-bytes", () => {
+  const actual =
+    jest.requireActual<typeof import("@/lib/utils/image-bytes")>("@/lib/utils/image-bytes")
+  return { ...actual, fitImageForModel: jest.fn(actual.fitImageForModel) }
+})
 import { runAttachmentPdfExtraction } from "./pdf-ocr-fallback"
 
 import { processDocumentAsync } from "@cognia/document/document-processor"
@@ -39,6 +44,10 @@ import {
   type SubmittedFile,
 } from "./dispatch"
 import type { VideoPreprocessResult } from "./video/preprocess"
+import { fitImageForModel } from "@/lib/utils/image-bytes"
+import { makeUserMessage } from "@/lib/chat/sdk-message-adapter"
+import { imageSliceInfoOfPart, imageSlicesNote } from "./image-slices"
+import { resendableAttachments } from "./resend"
 
 const processMock = processDocumentAsync as jest.Mock
 
@@ -117,6 +126,46 @@ describe("buildAttachmentBlocks — images", () => {
       }),
     ])
     expect(tokens).toBeGreaterThan(0)
+  })
+
+  it("sends a tall screenshot as pieces, then a note, then its OCR text", async () => {
+    const piece = (n: number) => ({ bytes: new Uint8Array([n, n, n]), mimeType: "image/png" })
+    jest.mocked(fitImageForModel).mockResolvedValueOnce([piece(1), piece(2), piece(3)])
+    const file = { id: "tall", url: PNG_1PX, filename: "scroll.png", mediaType: "image/png" }
+    const staged = withImageOcrText(await extractAttachment(file), file.filename, "Total 42")
+    expect(staged.image).toMatchObject({ bytes: 9, moreSlices: [{ type: "image" }, {}] })
+
+    const other = { id: "b", url: PNG_1PX, filename: "b.png", mediaType: "image/png" }
+    const { blocks, manifest } = await buildAttachmentBlocks([file, other], {
+      precomputed: new Map([[file.id, staged]]),
+    })
+    expect(blocks.map((block) => block.type)).toEqual([
+      "image",
+      "image",
+      "image",
+      "text",
+      "text",
+      "image",
+    ])
+    expect((blocks[3] as { text: string }).text).toBe(imageSlicesNote(3))
+    expect((blocks[4] as { text: string }).text).toContain("Total 42")
+    expect(manifest.map((entry) => entry.filename)).toEqual([
+      ...Array(5).fill("scroll.png"),
+      "b.png",
+    ])
+    expect(manifest[0]!.imageSlices).toEqual({ groupId: "tall", count: 3 })
+    expect(manifest[5]!.imageSlices).toBeUndefined()
+
+    // The row the turn becomes can be sent again as exactly the same blocks.
+    const row = makeUserMessage(blocks, "m1", manifest)
+    const again = await resendableAttachments(row.parts)
+    expect(again.blocks).toEqual(blocks)
+    expect(again.manifest.map((entry) => entry.imageSlices)).toEqual(
+      manifest.map((entry) => entry.imageSlices)
+    )
+    expect(
+      makeUserMessage(again.blocks, "m2", again.manifest).parts.map(imageSliceInfoOfPart)
+    ).toEqual(row.parts.map(imageSliceInfoOfPart))
   })
 
   it("preserves image token costs without double-counting replacement OCR", async () => {

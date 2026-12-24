@@ -9247,6 +9247,7 @@
           "originalTab": "Original",
           "processedTab": "Processed",
           "redactedNote": "Highlighted spans were redacted before sending.",
+          "tallImageHint": "Too tall to read when shrunk to one image, so it is sent as {count} overlapping parts.",
           "tokens": "{tokens} tokens",
           "toolbarAria": "File preview controls"
         },
@@ -11398,6 +11399,7 @@
       "showParsed": "Show parsed",
       "showRaw": "Show raw",
       "stopReading": "Stop reading",
+      "tallImagePart": "{name}, part {index} of {count}",
       "toolCallFailed": "Tool call failed",
       "truncateFromLabel": "Delete from here",
       "truncateFromTooltip": "Delete this message and everything after it",

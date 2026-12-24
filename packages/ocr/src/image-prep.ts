@@ -234,11 +234,21 @@ export async function downscaleImage(
   }
   const bitmap = await decodeBitmap(bytes, mimeType)
   if (!bitmap) return { bytes, mimeType }
-  const longEdge = Math.max(bitmap.width, bitmap.height)
-  if (longEdge <= maxLongEdge) {
+  try {
+    return await fitBitmap(bitmap, bytes, mimeType, maxLongEdge)
+  } finally {
     closeBitmap(bitmap)
-    return { bytes, mimeType }
   }
+}
+
+async function fitBitmap(
+  bitmap: ImageBitmapLike,
+  bytes: Uint8Array,
+  mimeType: string,
+  maxLongEdge: number
+): Promise<NormalizedImageInput> {
+  const longEdge = Math.max(bitmap.width, bitmap.height)
+  if (longEdge <= maxLongEdge) return { bytes, mimeType }
   const scale = maxLongEdge / longEdge
   const targetW = Math.max(1, Math.round(bitmap.width * scale))
   const targetH = Math.max(1, Math.round(bitmap.height * scale))
@@ -253,6 +263,110 @@ export async function downscaleImage(
     return { bytes: new Uint8Array(buf), mimeType: blob.type || mimeType }
   } catch {
     return { bytes, mimeType }
+  }
+}
+
+/** A picture this many times taller than wide is a scrolled page, not a photo. */
+const TALL_IMAGE_ASPECT = 3
+/** Fitting that keeps at least this much of the width is still readable. */
+const READABLE_FIT_SCALE = 2 / 3
+/**
+ * The most pieces one tall image becomes. Some providers refuse a request with
+ * more than five images, and each full piece costs about as much as an ordinary
+ * screenshot, so a taller image is shrunk to fit four rather than cut further.
+ */
+const MAX_TALL_IMAGE_SLICES = 4
+/** Shared by neighbouring pieces, so a line of text cut by one is whole in the other. */
+const TALL_IMAGE_SLICE_OVERLAP = 96
+
+export interface TallImageSlicePlan {
+  /** Output width of every piece. */
+  width: number
+  /** Output height of every piece. */
+  height: number
+  /** Source rows each piece covers, top to bottom. */
+  rows: Array<{ top: number; height: number }>
+}
+
+/**
+ * How to cut a tall image so its text survives, or null when fitting it whole
+ * is good enough.
+ *
+ * Fitting a scrolled screenshot to `maxLongEdge` takes the width down with the
+ * height: 1080×12000 becomes 141×1568, which no model can read. Every piece
+ * planned here is within `maxLongEdge` on both sides, so nothing downstream
+ * shrinks it again.
+ */
+export function planTallImageSlices(
+  width: number,
+  height: number,
+  maxLongEdge: number
+): TallImageSlicePlan | null {
+  if (!(width > 0) || !(height > 0) || !Number.isFinite(maxLongEdge)) return null
+  if (maxLongEdge <= TALL_IMAGE_SLICE_OVERLAP * 2) return null
+  if (height / width < TALL_IMAGE_ASPECT || maxLongEdge / height >= READABLE_FIT_SCALE) return null
+  const capacity =
+    MAX_TALL_IMAGE_SLICES * (maxLongEdge - TALL_IMAGE_SLICE_OVERLAP) + TALL_IMAGE_SLICE_OVERLAP
+  const scale = Math.min(1, maxLongEdge / width, capacity / height)
+  const total = Math.floor(height * scale)
+  const count = Math.ceil(
+    (total - TALL_IMAGE_SLICE_OVERLAP) / (maxLongEdge - TALL_IMAGE_SLICE_OVERLAP)
+  )
+  if (count < 2) return null
+  const pieceHeight = Math.ceil((total + (count - 1) * TALL_IMAGE_SLICE_OVERLAP) / count)
+  const sourceHeight = Math.min(height, pieceHeight / scale)
+  const step = (height - sourceHeight) / (count - 1)
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: pieceHeight,
+    rows: Array.from({ length: count }, (_, index) => ({
+      top: index * step,
+      height: sourceHeight,
+    })),
+  }
+}
+
+async function sliceBitmap(
+  bitmap: ImageBitmapLike,
+  mimeType: string,
+  maxLongEdge: number
+): Promise<NormalizedImageInput[] | null> {
+  const plan = planTallImageSlices(bitmap.width, bitmap.height, maxLongEdge)
+  if (!plan) return null
+  const slices: NormalizedImageInput[] = []
+  try {
+    for (const row of plan.rows) {
+      const blob = await rasterToBlob(bitmap, plan.width, plan.height, mimeType, row)
+      if (!blob) return null
+      slices.push({
+        bytes: new Uint8Array(await blob.arrayBuffer()),
+        mimeType: blob.type || mimeType,
+      })
+    }
+    return slices
+  } catch {
+    return null
+  }
+}
+
+/**
+ * An image as the model should receive it: the pieces of a tall one, top to
+ * bottom, or a single {@link downscaleImage} result for any other. A tall image
+ * this runtime cannot cut is fitted whole.
+ */
+export async function fitImageForModel(
+  bytes: Uint8Array,
+  mimeType: string,
+  maxLongEdge: number
+): Promise<[NormalizedImageInput, ...NormalizedImageInput[]]> {
+  const whole: [NormalizedImageInput] = [{ bytes, mimeType }]
+  if (!Number.isFinite(maxLongEdge) || maxLongEdge <= 0) return whole
+  if (typeof document === "undefined" && typeof OffscreenCanvas === "undefined") return whole
+  const bitmap = await decodeBitmap(bytes, mimeType)
+  if (!bitmap) return whole
+  try {
+    const [first, ...rest] = (await sliceBitmap(bitmap, mimeType, maxLongEdge)) ?? []
+    return first ? [first, ...rest] : [await fitBitmap(bitmap, bytes, mimeType, maxLongEdge)]
   } finally {
     closeBitmap(bitmap)
   }
@@ -363,8 +477,15 @@ async function rasterToBlob(
   bitmap: ImageBitmapLike,
   width: number,
   height: number,
-  mimeType: string
+  mimeType: string,
+  /** Source rows to draw. The whole bitmap when omitted. */
+  rows?: { top: number; height: number }
 ): Promise<Blob | null> {
+  const draw = (ctx: Pick<CanvasRenderingContext2D, "drawImage">) => {
+    const image = bitmap as unknown as CanvasImageSource
+    if (rows) ctx.drawImage(image, 0, rows.top, bitmap.width, rows.height, 0, 0, width, height)
+    else ctx.drawImage(image, 0, 0, width, height)
+  }
   if (typeof OffscreenCanvas !== "undefined") {
     const canvas = new OffscreenCanvas(width, height)
     const ctx = canvas.getContext("2d") as
@@ -373,7 +494,7 @@ async function rasterToBlob(
         })
       | null
     if (!ctx) return null
-    ctx.drawImage(bitmap as unknown as CanvasImageSource, 0, 0, width, height)
+    draw(ctx)
     try {
       return await canvas.convertToBlob({ type: mimeType })
     } catch {
@@ -386,7 +507,7 @@ async function rasterToBlob(
   canvas.height = height
   const ctx = canvas.getContext("2d")
   if (!ctx) return null
-  ctx.drawImage(bitmap as unknown as CanvasImageSource, 0, 0, width, height)
+  draw(ctx)
   return await new Promise<Blob | null>((resolve) => {
     canvas.toBlob((b) => resolve(b), mimeType)
   })
